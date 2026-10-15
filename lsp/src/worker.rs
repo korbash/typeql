@@ -77,7 +77,9 @@ impl Worker {
             // Capture saved declaration scopes too. Opening another unchanged
             // buffer can then use the existing graph instead of rebuilding it.
             for path in files.keys().filter(|path| {
-                path.starts_with(root.join("lua")) && !path.starts_with(root.join("lua/typeql"))
+                path.starts_with(root)
+                    && path.extension().is_some_and(|ext| ext == "lua")
+                    && !path.starts_with(root.join("lua/typeql"))
             }) {
                 let source = fs::read_to_string(path).map_err(|error| error.to_string())?;
                 let uri = file_uri(path);
@@ -108,6 +110,24 @@ impl Worker {
             files.insert(root.join(name), fingerprint(&root.join(name)));
         }
         if let Ok(workspace) = crate::workspace::Workspace::load(root) {
+            // A model namespace may live directly under the project root.
+            // Find it using the same layouts as the Lua runtime; dependencies
+            // discovered outside this namespace are tracked below as well.
+            let module = workspace.entrypoint.replace('.', "/");
+            'entrypoint: for prefix in [root.join("lua"), root.to_path_buf()] {
+                for path in [
+                    prefix.join(format!("{module}.lua")),
+                    prefix.join(&module).join("init.lua"),
+                ] {
+                    if path.is_file() {
+                        files.insert(path.clone(), fingerprint(&path));
+                        if let Some(parent) = path.parent().filter(|parent| *parent != root) {
+                            lua_files(parent, &mut files);
+                        }
+                        break 'entrypoint;
+                    }
+                }
+            }
             lua_files(&workspace.library.join("lua/typeql"), &mut files);
             lua_files(&workspace.library.join("scripts"), &mut files);
         }
@@ -434,44 +454,49 @@ end
 
     #[test]
     fn opening_and_closing_saved_builders_preserves_the_graph_and_captured_scopes() {
-        let fixture = Fixture::new();
-        let mut worker = Worker::default();
-        fixture.hover(&mut worker, SOURCE, json!([]));
-        assert_eq!(fixture.builds(), 1);
+        for directory in ["lua/sample", "sample"] {
+            let fixture = Fixture::new();
+            if directory == "sample" {
+                fs::rename(fixture.root.join("lua/sample"), fixture.root.join("sample")).unwrap();
+            }
+            let mut worker = Worker::default();
+            fixture.hover(&mut worker, SOURCE, json!([]));
+            assert_eq!(fixture.builds(), 1);
 
-        let path = fixture.root.join("lua/sample/project.lua");
-        let source = fs::read_to_string(&path).unwrap();
-        let uri = file_uri(&path);
-        let offset = source.find("model =").unwrap();
-        let prefix = &source[..offset];
-        let position = Position {
-            line: prefix.bytes().filter(|byte| *byte == b'\n').count(),
-            character: prefix.rsplit('\n').next().unwrap().len(),
-        };
-        let overlays = json!([{
-            "uri": uri, "source": source,
-            "probe_offsets": syntax::probe_offsets(&source).unwrap(),
-        }]);
-        let result = worker
-            .evaluate(
-                &fixture.root,
-                "hover",
-                json!({
-                    "source": source, "uri": uri, "position": position,
-                    "syntax": syntax::hover(&source, position).unwrap().unwrap(),
-                }),
-                overlays,
-                None,
-            )
-            .unwrap();
-        assert!(result["contents"]["value"]
-            .as_str()
-            .unwrap()
-            .contains("String"));
-        assert_eq!(fixture.builds(), 1);
+            let path = fixture.root.join(directory).join("project.lua");
+            let source = fs::read_to_string(&path).unwrap();
+            let uri = file_uri(&path);
+            let offset = source.find("model =").unwrap();
+            let prefix = &source[..offset];
+            let position = Position {
+                line: prefix.bytes().filter(|byte| *byte == b'\n').count(),
+                character: prefix.rsplit('\n').next().unwrap().len(),
+            };
+            let overlays = json!([{
+                "uri": uri, "source": source,
+                "probe_offsets": syntax::probe_offsets(&source).unwrap(),
+            }]);
+            let result = worker
+                .evaluate(
+                    &fixture.root,
+                    "hover",
+                    json!({
+                        "source": source, "uri": uri, "position": position,
+                        "syntax": syntax::hover(&source, position).unwrap().unwrap(),
+                    }),
+                    overlays,
+                    None,
+                )
+                .unwrap();
+            assert!(result["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("String"));
+            assert_eq!(fixture.builds(), 1);
 
-        fixture.hover(&mut worker, SOURCE, json!([]));
-        assert_eq!(fixture.builds(), 1);
+            fixture.hover(&mut worker, SOURCE, json!([]));
+            assert_eq!(fixture.builds(), 1);
+        }
     }
 
     #[test]

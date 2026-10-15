@@ -74,6 +74,12 @@ end
 if name == "--catalog" then
   local catalog = json.array()
   local catalog_values={}
+  local function relative_path(path)
+    if not path then return nil end
+    path=paths.absolute(path)
+    local root=paths.absolute(os.getenv('TYPEQL_ROOT') or os.getenv('PWD') or '.'):gsub('/+$','')..'/'
+    return path:sub(1,#root)==root and path:sub(#root+1) or path
+  end
   local function source_path(value, group)
     local path
     if type(value) == "function" then
@@ -82,7 +88,7 @@ if name == "--catalog" then
       local definition = inspection.definition(value)
       path = definition and definition.path
     end
-    return path and (path:match("(lua/.*)$") or path:gsub("^%./", "")) or nil
+    return relative_path(path)
   end
   local function collect(entries, prefix, group, ancestors)
     if type(entries)~='table' or ancestors[entries] then return end
@@ -115,7 +121,7 @@ if name == "--catalog" then
       catalog_values[value]=true
       local definition=type(value)=='function' and exp.definition or inspection.definition(value)
       catalog[#catalog+1]={name=exp.path,title=exp.name,group=ns.name,callable=type(value)=='function',
-        sourcePath=definition and definition.path,exports=N.metadata(registry.project,value)}
+        sourcePath=relative_path(definition and definition.path),exports=N.metadata(registry.project,value)}
     end
   end end
   return catalog

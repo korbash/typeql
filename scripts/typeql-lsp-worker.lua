@@ -6,7 +6,7 @@ local project_root = os.getenv("TYPEQL_ROOT") or os.getenv("PWD") or "."
 package.path = table.concat({
   library_root .. "/lua/?.lua", library_root .. "/lua/?/init.lua",
   project_root .. "/lua/?.lua", project_root .. "/lua/?/init.lua",
-  project_root .. "/?.lua", package.path,
+  project_root .. "/?.lua", project_root .. "/?/init.lua", package.path,
 }, ";")
 
 local completion = require("typeql.lsp.completion")

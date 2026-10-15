@@ -219,12 +219,16 @@ export class ExplorerSidebar {
   outgoingCount = computed(()=>this.state.prepared()?.outgoing || 0);
 
   isGraphFile = (file: string) => this.state.graphFiles().has(file);
-  allFiles = computed(() => [...new Set([
-    ...this.state.files(),
-    ...(this.mode()==='types'?this.state.typeData()?.edges.map(e=>e.file)||[]:[]),
-    ...this.code.files(),
-    ...this.catalog().filter(i=>i.group!=='types').map(i=>i.sourcePath || ''),
-  ].map(sourcePath).filter(file=>file.startsWith('lua/') && !file.startsWith('lua/typeql/')))].sort());
+  allFiles = computed(() => {
+    const declared = this.catalog().filter(i=>i.group!=='types').map(i=>sourcePath(i.sourcePath || '')).filter(Boolean);
+    const directories = [...new Set(declared.map(file=>file.match(/^(?:lua\/)?[^/]+\//)?.[0] || ''))];
+    return [...new Set([
+      ...this.state.files(),
+      ...(this.mode()==='types'?this.state.typeData()?.edges.map(e=>e.file)||[]:[]),
+      ...this.code.files(), ...declared,
+    ].map(sourcePath).filter(file=>file.endsWith('.lua') && !file.startsWith('lua/typeql/') &&
+      directories.some(directory=>file.startsWith(directory))))].sort();
+  });
   related(file:string) { const c=this.counts().get(file); return !!(c?.incoming || c?.outgoing) || ((this.mode()==='graph'||this.mode()==='types') && this.state.graphFiles().has(file)) || file===sourcePath(this.state.selection()?.definition?.path) || file===sourcePath(this.code.selected()?.path) && this.mode()==='code'; }
   visibleFiles = computed(() => this.allFiles().filter(file => {
     const q=this.search().trim().toLowerCase();
@@ -233,7 +237,7 @@ export class ExplorerSidebar {
   enabledCount = computed(() => this.allFiles().filter(file => !this.state.disabled().has(file)).length);
   hiddenCount = computed(()=>this.allFiles().length-this.visibleFiles().length);
   projectDirectory = computed(() => {
-    const prefixes = this.allFiles().map(file => file.match(/^lua\/[^/]+\//)?.[0] || '');
+    const prefixes = this.allFiles().map(file => file.match(/^(?:lua\/)?[^/]+\//)?.[0] || '');
     return prefixes.length && prefixes.every(prefix => prefix === prefixes[0]) ? prefixes[0] : '';
   });
   tree = computed(() => {

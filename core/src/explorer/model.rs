@@ -47,6 +47,7 @@ pub struct Link {
 }
 #[derive(Clone, Deserialize, Serialize, Debug)]
 pub struct Definition {
+    #[serde(serialize_with = "serialize_source_path")]
     pub path: String,
     pub line: usize,
 }
@@ -210,10 +211,26 @@ impl Document {
         self.link.kind.as_deref() == Some("metric")
     }
 }
+fn serialize_source_path<S: serde::Serializer>(
+    path: &str,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&source_path(path))
+}
 pub fn source_path(path: &str) -> String {
+    relative_source_path(path, std::env::var("TYPEQL_ROOT").ok().as_deref())
+}
+fn relative_source_path(path: &str, root: Option<&str>) -> String {
+    let path = path.replace('\\', "/");
+    if let Some(root) = root {
+        let root = root.replace('\\', "/");
+        if let Some(relative) = path.strip_prefix(&format!("{}/", root.trim_end_matches('/'))) {
+            return relative.to_owned();
+        }
+    }
     path.find("lua/")
         .map(|i| &path[i..])
-        .unwrap_or(path)
+        .unwrap_or(&path)
         .trim_start_matches("./")
         .into()
 }
@@ -230,4 +247,28 @@ pub fn encode(value: &str) -> String {
 }
 pub fn model_url(path: &str) -> String {
     format!("/m/{}?inspect=1", encode(path))
+}
+
+#[cfg(test)]
+mod source_path_tests {
+    use super::relative_source_path;
+    #[test]
+    fn paths_are_relative_to_the_project_regardless_of_source_folder() {
+        assert_eq!(
+            relative_source_path("/work/model/domain/base.lua", Some("/work/model")),
+            "domain/base.lua"
+        );
+        assert_eq!(
+            relative_source_path("C:\\work\\model\\domain\\base.lua", Some("C:\\work\\model")),
+            "domain/base.lua"
+        );
+        assert_eq!(
+            relative_source_path("/work/model-other/domain/base.lua", Some("/work/model")),
+            "/work/model-other/domain/base.lua"
+        );
+        assert_eq!(
+            relative_source_path("/work/model/lua/app/base.lua", Some("/work/model")),
+            "lua/app/base.lua"
+        );
+    }
 }

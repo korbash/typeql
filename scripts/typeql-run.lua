@@ -2,7 +2,7 @@
 local library = assert(os.getenv('TYPEQL_LIBRARY_ROOT'), 'use typeql-lsp --run SCRIPT')
 local project = assert(os.getenv('TYPEQL_ROOT'))
 package.path = table.concat({library..'/lua/?.lua',library..'/lua/?/init.lua',
-  project..'/lua/?.lua',project..'/lua/?/init.lua',project..'/?.lua',library..'/?.lua',package.path},';')
+  project..'/lua/?.lua',project..'/lua/?/init.lua',project..'/?.lua',project..'/?/init.lua',library..'/?.lua',package.path},';')
 local script = assert(arg[1], 'usage: typeql-lsp --run SCRIPT [ARGS]')
 table.remove(arg, 1)
 arg[0] = script

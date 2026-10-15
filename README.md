@@ -135,3 +135,10 @@ resulting complete directory to your installation location and add its `bin`
 to PATH. Keep the previous complete directory to roll back; replace the SDK
 as a unit. A consumer without a local override checks its lock and package
 checksums before loading the model. `typeql doctor` identifies the active SDK.
+
+### Model source layout
+
+A consumer may keep its namespace directly at the project root (for example,
+`domain/project.lua` with `entrypoint: "domain.project"`) or under `lua/`.
+CLI, saved LSP scopes and Explorer paths follow the selected project root.
+The SDK is installed separately; a consumer does not need an SDK subdirectory.

@@ -1,7 +1,7 @@
 -- Object transport for the Rust CLI. Command policy, traversal and output live in Rust.
 local sdk=assert(os.getenv('TYPEQL_LIBRARY_ROOT'))
 local root=assert(os.getenv('TYPEQL_ROOT'))
-package.path=table.concat({sdk..'/lua/?.lua',sdk..'/lua/?/init.lua',root..'/lua/?.lua',root..'/lua/?/init.lua',root..'/?.lua',sdk..'/?.lua',package.path},';')
+package.path=table.concat({sdk..'/lua/?.lua',sdk..'/lua/?/init.lua',root..'/lua/?.lua',root..'/lua/?/init.lua',root..'/?.lua',root..'/?/init.lua',sdk..'/?.lua',package.path},';')
 local J=require('typeql.json')
 require('typeql.native').binary_stdio()
 local output=io.stdout
