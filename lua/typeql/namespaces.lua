@@ -1,0 +1,440 @@
+-- Explicit export catalogs. Namespace identity never depends on a source file.
+local M={}
+local projects=setmetatable({}, {__mode='k'})
+local spaces=setmetatable({}, {__mode='k'})
+local imports=setmetatable({}, {__mode='k'})
+local proxies=setmetatable({}, {__mode='k'})
+local serial=0
+local semantic_cache=setmetatable({}, {__mode='k'})
+local function D() return require('typeql.dimensions.core') end
+local function E() return require('typeql.metric') end
+local function sorted(t) local out={};for k in pairs(t) do out[#out+1]=k end;table.sort(out);return out end
+local function identifier(name)
+  assert(type(name)=='string' and name:match('^[%a_][%w_]*$'),'namespace and export names must be identifiers')
+end
+function M.is(value) return spaces[value]~=nil or imports[value]~=nil or proxies[value]~=nil end
+function M.state(value) return spaces[value] or imports[value] end
+function M.project(project)
+  projects[project]=projects[project] or {revision=0,spaces={},order={},members=setmetatable({}, {__mode='k'})}
+  return projects[project]
+end
+function M.revision(project) return M.project(project).revision end
+function M.model_revision(project) return M.project(project).model_revision or 0 end
+local function changed(ps) ps.revision=ps.revision+1;ps.index=nil;ps.import_indexes=nil;ps.import_index_count=0 end
+-- A temporary formula cannot alter the published namespace catalogue. Only
+-- exported owners, their shared catalogues and indexed declarations invalidate it.
+function M.model_changed(project,value,catalog)
+  local ps=projects[project]
+  semantic_cache[value]=nil
+  if ps and (ps.members[value] or ps.index_members and ps.index_members[value]
+    or catalog and ps.catalogues and ps.catalogues[catalog]) then
+    ps.model_revision=(ps.model_revision or 0)+1;ps.index=nil;ps.import_indexes=nil
+  end
+end
+function M.get(project,name)
+  local value=assert(M.project(project).spaces[name],'unknown namespace '..tostring(name))
+  return value
+end
+local function semantic_input(value)
+  local d=D()
+  if not d.is(value) then return tostring(value) end
+  local ok,state=pcall(d.state,value)
+  local dtype=d.sets.state(d.type_of(value)).key
+  if not ok or not state.value then return 'type:'..dtype end
+  local raw=E().state(state.value)
+  local domain=state.domain or state.source
+  local domain_key=domain and d.sets.state(d.type_of(domain)).key or dtype
+  local expression=raw.formula or raw.expression
+  local source_revision=require('typeql.ast').source_revision(raw.source)
+  local cached=semantic_cache[value]
+  if cached and cached.expression==expression and cached.source==raw.source and cached.domain==domain_key and cached.dtype==dtype and cached.source_revision==source_revision then return cached.id end
+  local json=require('typeql.json')
+  local source_chain,domain_chain=json.array(),json.array()
+  local source,seen=raw.source,{}
+  while source and not seen[source] do
+    seen[source]=true;source_chain[#source_chain+1]={tag=source.tag,key=source.key,id=source.id};source=source.input
+  end
+  local shape=domain and d.sets.state(d.type_of(domain))
+  seen={}
+  while shape and not seen[shape] do
+    seen[shape]=true;domain_chain[#domain_chain+1]={key=shape.key,filtered=shape.filtered==true}
+    shape=shape.parent and d.sets.state(shape.parent)
+  end
+  return {domain=domain_key,type=dtype,domain_chain=domain_chain,source_chain=source_chain},
+    {expression=expression,source=raw.source,domain=domain_key,dtype=dtype,source_revision=source_revision}
+end
+function M.prepare_semantic_ids(values)
+  local json=require('typeql.json')
+  local entries,expressions,owners,snapshots=json.array(),{}, {},{}
+  local seen={}
+  for _,value in ipairs(values) do if not seen[value] then
+    seen[value]=true
+    local request,snapshot=semantic_input(value)
+    if type(request)=='table' then
+      entries[#entries+1]=request;expressions[#expressions+1]=snapshot.expression
+      owners[#owners+1]=value;snapshots[#snapshots+1]=snapshot
+    end
+  end end
+  if #entries==0 then return end
+  local graph=require('typeql.graph').snapshot(nil,{expressions=expressions,shallow_plans=true,skip_grouping=true})
+  local result=require('typeql.native').request{operation='expressions',method='semantic_id',graph=graph,entries=entries}
+  for i,value in ipairs(owners) do local cached=snapshots[i];cached.id=result.values[i];semantic_cache[value]=cached end
+end
+function M.semantic_id(value)
+  local request,snapshot=semantic_input(value)
+  if type(request)~='table' then return request end
+  local graph=require('typeql.graph').snapshot(nil,{expressions={snapshot.expression},shallow_plans=true,skip_grouping=true})
+  request.operation='expressions';request.method='semantic_id';request.graph=graph
+  local result=require('typeql.native').request(request)
+  snapshot.id=result.values[1];semantic_cache[value]=snapshot
+  return snapshot.id
+end
+
+function M.export(project,spec)
+  local ps=M.project(project)
+  local location=D().scope.location()
+  for _,name in ipairs(sorted(spec)) do
+    identifier(name)
+    if not ps.spaces[name] then
+      local value=setmetatable({}, {__index=function(self,key) return spaces[self].values[key] end,
+        __pairs=function(self) return pairs(spaces[self].values) end,
+        __newindex=function() error('namespaces are immutable; use project:export',2) end})
+      spaces[value]={name=name,project=project,values={},definitions={},imports={}}
+      ps.spaces[name]=value;ps.order[#ps.order+1]=name;changed(ps)
+    end
+    local ns=spaces[ps.spaces[name]]
+    for _,key in ipairs(sorted(spec[name])) do
+      identifier(key)
+      local value=spec[name][key]
+      assert(D().is(value) or type(value)=='function','namespace exports must be dimensions, metrics or functions')
+      assert(ns.values[key]==nil or rawequal(ns.values[key],value),'duplicate export '..name..'.'..key)
+      if ns.values[key]==nil then
+        changed(ps)
+        ns.values[key]=value;ns.definitions[key]=location
+        local entries=ps.members[value] or {};ps.members[value]=entries
+        entries[#entries+1]={namespace=name,name=key,path='namespaces.'..name..'.'..key,definition={path=location.path,line=location.line}}
+      end
+    end
+  end
+  return spec
+end
+-- Members of an exported dimension are imported with that dimension's catalog.
+local function raw_entries(namespace)
+  local ns=assert(spaces[namespace],'expected a namespace')
+  local result={}
+  for _,name in ipairs(sorted(ns.values)) do
+    local value=ns.values[name]
+    local path='namespaces.'..ns.name..'.'..name
+    local ok,st=pcall(D().state,value)
+    if ok and st.declaration then result[#result+1]={value=value,name=name,path=path,namespace=ns.name} end
+    for _,decl in ipairs(ok and st.catalog or {}) do
+      local state=D().state(decl)
+      if state.declaration then result[#result+1]={value=decl,name=state.name,path=path..'.'..state.name,namespace=ns.name} end
+    end
+  end
+  return result
+end
+-- A dependency owns its formulas. An extending namespace only contributes
+-- formulas not already supplied by its imports; inherited values retain provenance.
+local function build_index(ps)
+  if ps.index then return end
+  ps.import_indexes=nil
+  ps.catalogues=setmetatable({}, {__mode='k'})
+  for _,name in ipairs(ps.order) do for _,value in pairs(spaces[ps.spaces[name]].values) do
+    local ok,st=pcall(D().state,value)
+    if ok and st.catalog then ps.catalogues[st.catalog]=true end
+  end end
+  local json=require('typeql.json')
+  local descriptors,objects,handles=json.array(),{},{}
+  for _,name in ipairs(ps.order) do
+    local ns=spaces[ps.spaces[name]]
+    local node={name=name,imports=json.array(ns.imports),entries=json.array()}
+    for _,entry in ipairs(raw_entries(ps.spaces[name])) do
+      local id=handles[entry.value]
+      if not id then objects[#objects+1]=entry.value;id=#objects;handles[entry.value]=id end
+      node.entries[#node.entries+1]={value=id,name=entry.name,namespace=entry.namespace,path=entry.path,semantic_id=M.semantic_id(entry.value)}
+    end
+    descriptors[#descriptors+1]=node
+  end
+  ps.index_members=handles
+  local result=require('typeql.native').request{operation='namespaces',method='index',spaces=descriptors}
+  local function decode(entries)
+    local values={}
+    for i,entry in ipairs(entries) do values[i]={value=objects[entry.value],name=entry.name,namespace=entry.namespace,path=entry.path} end
+    return values
+  end
+  ps.index,ps.owned,ps.scoped={},{},{}
+  for id,entries in pairs(result.index) do
+    local metadata={};for i,entry in ipairs(entries) do metadata[i]={name=entry.name,namespace=entry.namespace,path=entry.path} end
+    ps.index[objects[tonumber(id)]]=metadata
+  end
+  for name,entries in pairs(result.owned) do ps.owned[name]=decode(entries) end
+  for name,entries in pairs(result.scoped) do ps.scoped[name]=decode(entries) end
+end
+
+function M.entries(namespace)
+  local ns=assert(spaces[namespace],'expected a namespace')
+  local ps=M.project(ns.project);build_index(ps)
+  return ps.scoped[ns.name]
+end
+function M.import_namespaces(project,spec)
+  local ps=M.project(project)
+  local json=require('typeql.json')
+  local descriptors=json.array()
+  for name,names in pairs(spec) do M.get(project,name);assert(type(names)=='table','namespace imports must be a list') end
+  for _,name in ipairs(ps.order) do descriptors[#descriptors+1]={name=name,imports=json.array(spec[name] or spaces[ps.spaces[name]].imports)} end
+  local imports=require('typeql.native').request{operation='namespaces',method='imports',spaces=descriptors}
+  for name in pairs(spec) do spaces[ps.spaces[name]].imports=imports[name] end
+  changed(ps)
+end
+local function expand(list)
+  local json=require('typeql.json')
+  local objects,ids,nodes,roots={}, {},json.array(),json.array()
+  local function add(value)
+    if ids[value] then return ids[value] end
+    local id=#objects+1;ids[value]=id;objects[id]=value
+    local node={id=id,dependencies=json.array()};nodes[#nodes+1]=node
+    local ns=spaces[value]
+    for _,name in ipairs(ns.imports) do node.dependencies[#node.dependencies+1]=add(M.get(ns.project,name)) end
+    return id
+  end
+  for _,value in ipairs(list) do roots[#roots+1]=add(value) end
+  local result=require('typeql.native').request{operation='namespaces',method='expand',nodes=nodes,roots=roots}
+  local values={};for i,id in ipairs(result) do values[i]=objects[id] end;return values
+end
+
+function M.metadata(project,value)
+  if not project or not projects[project] then return nil end
+  local ps=projects[project];build_index(ps)
+  local ok,st=pcall(D().state,value)
+  local direct=ok and st.declaration and {} or ps.members[value] or {}
+  local result,seen={},{}
+  for _,list in ipairs{direct,ps.index[value] or {}} do for _,entry in ipairs(list) do
+    if not seen[entry.path] then seen[entry.path]=true;result[#result+1]=entry end
+  end end
+  return #result>0 and result or nil
+end
+function M.aliases(value,context)
+  local index=M.import_index(context)
+  if not index then return nil end
+  local json=require('typeql.json')
+  if not index.aliases then
+    index.aliases=json.array()
+    for _,entry in ipairs(index.entries) do
+      index.aliases[#index.aliases+1]={namespace=entry.namespace,name=entry.name,path=entry.path,
+        semantic_id=M.semantic_id(entry.value),priority=entry.priority}
+    end
+  end
+  local entries=index.aliases
+  local result=require('typeql.native').request{operation='namespaces',method='aliases',semantic_id=M.semantic_id(value),entries=entries}
+  if #result==0 then return nil end
+  for _,entry in ipairs(result) do entry.priority=nil;entry.semantic_id=nil end
+  return result
+end
+
+function M.describe(project,spec)
+  changed(M.project(project))
+  for name,description in pairs(spec) do
+    local ns=spaces[M.get(project,name)]
+    ns.description=description.description
+    ns.title=description.title
+    ns.layer=description.layer
+  end
+end
+function M.catalog(project)
+  local out=require('typeql.json').array()
+  if not project then return out end
+  local ps=M.project(project);build_index(ps)
+  for _,name in ipairs(ps.order) do
+    local ns=spaces[ps.spaces[name]]
+    local dependencies=require('typeql.json').array()
+    for _,dependency in ipairs(ns.imports) do dependencies[#dependencies+1]=dependency end
+    local owned={};for _,item in ipairs(ps.owned[name]) do owned[item.path]=true end
+    local entry={name=name,title=ns.title,description=ns.description,layer=ns.layer,imports=dependencies,
+      exports=require('typeql.json').array(),metricCount=0,functionCount=0}
+    local formulas,functions={},{}
+    for _,key in ipairs(sorted(ns.values)) do
+      local value=ns.values[key]
+      local def=require('typeql.inspection').definition(value) or ns.definitions[key]
+      local exported={name=key,path='namespaces.'..name..'.'..key,definition={path=def.path,line=def.line},
+        exportDefinition={path=ns.definitions[key].path,line=ns.definitions[key].line},
+        kind=type(value)=='function' and 'function' or 'dimension',metrics=require('typeql.json').array()}
+      if type(value)=='function' then
+        exported.semanticId=M.semantic_id(value)
+        if not functions[value] then functions[value]=true;entry.functionCount=entry.functionCount+1 end
+      else
+        local st=D().state(value)
+        if st.declaration then exported.kind='metric' end
+        local declarations=st.declaration and {value} or st.catalog or {}
+        for _,decl in ipairs(declarations) do
+          local state=D().state(decl)
+          local metric_path=state.declaration and (st.declaration and exported.path or exported.path..'.'..state.name)
+          if state.declaration and owned[metric_path] then
+            local id=M.semantic_id(decl)
+            if not formulas[id] then formulas[id]=true;entry.metricCount=entry.metricCount+1 end
+            local location=require('typeql.inspection').definition(decl) or def
+            exported.metrics[#exported.metrics+1]={name=state.name,semanticId=id,
+              path=metric_path,
+              definition={path=location.path,line=location.line}}
+          end
+        end
+      end
+      if exported.kind~='metric' or #exported.metrics>0 then entry.exports[#entry.exports+1]=exported end
+    end
+    out[#out+1]=entry
+  end
+  return out
+end
+function M.use(list)
+  assert(type(list)=='table' and #list>0,'use expects an ordered list of namespaces')
+  local order,seen={},{}
+  local project
+  for _,ns in ipairs(list) do
+    local state=assert(spaces[ns],'use expects namespaces from project:namespace')
+    assert(not project or project==state.project,'namespaces belong to different projects');project=state.project
+    if not seen[ns] then seen[ns]=true;order[#order+1]=ns end
+  end
+  local roots=order;order=expand(order)
+  serial=serial+1
+  local bundle=setmetatable({}, {__index=function(self,key)
+    local state=imports[self]
+    local ps=M.project(state.project)
+    if state.revision~=ps.revision then
+      state.order=expand(state.roots);state.revision=ps.revision;state.exports=nil
+    end
+    if not state.exports then
+      local names,by_name={},{}
+      for _,ns in ipairs(state.order) do names[spaces[ns].name]=ns end
+      local level,seen=state.roots,{}
+      while #level>0 do
+        local current={}
+        for _,ns in ipairs(level) do
+          for name,value in pairs(spaces[ns].values) do
+            if not by_name[name] then
+              current[name]=current[name] or {};current[name][#current[name]+1]=value
+            end
+          end
+        end
+        for name,values in pairs(current) do by_name[name]=values end
+        local next_level={}
+        for _,ns in ipairs(level) do seen[ns]=true end
+        for _,ns in ipairs(level) do for _,name in ipairs(spaces[ns].imports) do
+          local dependency=M.get(state.project,name)
+          if not seen[dependency] then seen[dependency]=true;next_level[#next_level+1]=dependency end
+        end end
+        level=next_level
+      end
+      state.exports=by_name;state.names=names
+    end
+    if state.names[key] then return state.names[key] end
+    local found,identity
+    for _,value in ipairs(state.exports[key] or {}) do
+      local id=M.semantic_id(value)
+      assert(not found or identity==id,'ambiguous export '..key..'; qualify it with namespace.name')
+      found=found or value;identity=id
+    end
+    return found
+  end,__newindex=function() error('imports are immutable',2) end})
+  imports[bundle]={order=order,roots=roots,serial=serial,project=project,revision=M.revision(project)}
+  return bundle
+end
+function M.selected(context)
+  local bundles={}
+  for _,value in pairs(context and context.values or {}) do
+    if imports[value] then bundles[#bundles+1]=imports[value] end
+  end
+  table.sort(bundles,function(a,b) return a.serial<b.serial end)
+  local result,seen={},{}
+  for _,bundle in ipairs(bundles) do
+    local revision=M.revision(bundle.project)
+    if bundle.revision~=revision then
+      bundle.order=expand(bundle.roots);bundle.revision=revision;bundle.exports=nil
+    end
+    for _,ns in ipairs(bundle.order) do
+      if not seen[ns] then seen[ns]=true;result[#result+1]=ns end
+    end
+  end
+  return result
+end
+-- Import data is shared by every lexical context with the same ordered
+-- namespace selection. Local declarations are deliberately resolved separately.
+function M.import_index(context)
+  local selected=M.selected(context)
+  if #selected==0 then return nil end
+  local ps=M.project(spaces[selected[1]].project);build_index(ps)
+  if (ps.import_index_count or 0)>=128 then ps.import_indexes=nil;ps.import_index_count=0 end
+  ps.import_indexes=ps.import_indexes or {}
+  local cache=ps.import_indexes
+  for _,ns in ipairs(selected) do cache[ns]=cache[ns] or {};cache=cache[ns] end
+  local indexes={}
+  for _,ns in ipairs(selected) do
+    local owner=M.project(spaces[ns].project);build_index(owner);indexes[owner]=owner.index
+  end
+  local valid=cache.value~=nil
+  for owner,index in pairs(indexes) do if not cache.value or cache.value.indexes[owner]~=index then valid=false end end
+  if valid then return cache.value end
+  local result={entries={},by_name={},visible={},selected=selected,indexes=indexes}
+  local priorities={}
+  for priority,ns in ipairs(selected) do priorities[spaces[ns].name]=priority end
+  for priority,ns in ipairs(selected) do for _,item in ipairs(M.entries(ns)) do
+    local entry={value=item.value,name=item.name,namespace=item.namespace,path=item.path,
+      priority=priorities[item.namespace] or priority}
+    result.entries[#result.entries+1]=entry;result.visible[item.value]=true
+    local keys={item.name,item.namespace..'.'..item.name,(item.path:gsub('^namespaces%.',''))}
+    local seen={}
+    for _,key in ipairs(keys) do if not seen[key] then
+      seen[key]=true;result.by_name[key]=result.by_name[key] or {}
+      result.by_name[key][#result.by_name[key]+1]=entry
+    end end
+  end end
+  cache.value=result;ps.import_index_count=(ps.import_index_count or 0)+1;return result
+end
+function M.bound(ns,lookup,owner)
+  local proxy=setmetatable({}, {__index=function(_,name) return lookup(name) end})
+  proxies[proxy]={namespace=ns,lookup=lookup,owner=owner}
+  return proxy
+end
+function M.members(value)
+  if spaces[value] then return spaces[value].values end
+  if imports[value] then
+    local bundle=imports[value]
+    local revision=M.revision(bundle.project)
+    if bundle.revision~=revision then
+      bundle.order=expand(bundle.roots);bundle.revision=revision;bundle.exports=nil
+    end
+    local out,names={},{}
+    for _,ns in ipairs(imports[value].order) do for name in pairs(spaces[ns].values) do names[name]=true end end
+    for name in pairs(names) do
+      local ok,member=pcall(function() return value[name] end)
+      if ok then out[name]=member end
+    end
+    for _,ns in ipairs(imports[value].order) do out[spaces[ns].name]=ns end
+    return out
+  end
+  local proxy=proxies[value]
+  if proxy then
+    local out={}
+    for _,entry in ipairs(M.entries(proxy.namespace)) do
+      local prefix=proxy.owner and ('namespaces.'..spaces[proxy.namespace].name..'.'..proxy.owner..'.')
+      if not prefix or entry.path:sub(1,#prefix)==prefix then
+        local ok,metric=pcall(proxy.lookup,entry.name)
+        if ok then out[entry.name]=metric end
+      end
+    end
+    if not proxy.owner then for name,value in pairs(spaces[proxy.namespace].values) do
+      if D().sets.is(value) and out[name]==nil then
+        local ok,owner=pcall(proxy.lookup,name)
+        if ok then out[name]=owner end
+      end
+    end end
+    return out
+  end
+end
+-- Each metadata operation sees fresh source snapshots; nested reads share them.
+local aliases=M.aliases
+function M.aliases(...) return require('typeql.ast').read_sources(aliases,...) end
+local catalog=M.catalog
+function M.catalog(...) return require('typeql.ast').read_sources(catalog,...) end
+local prepare_semantic_ids=M.prepare_semantic_ids
+function M.prepare_semantic_ids(...) return require('typeql.ast').read_sources(prepare_semantic_ids,...) end
+return M

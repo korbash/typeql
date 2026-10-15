@@ -1,0 +1,137 @@
+# TypeQL
+
+A Lua query and metric API backed by Rust. The SDK includes a native semantic
+engine, CLI, LSP, Rust HTTP server, Angular Explorer and a Zed extension.
+Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
+
+## Build from source
+
+Install Rust/Cargo, a shared Lua 5.4 runtime and development libraries, and the
+platform OpenSSL development libraries. Node/npm are only needed to build/test
+Angular. Linux: lua5.4, liblua5.4-dev, libssl-dev, pkg-config. macOS: Lua 5.4 and
+OpenSSL via your package manager; expose their pkg-config paths. Windows: a matching
+Lua 5.4 DLL/import library and MSVC toolchain; set TYPEQL_LUA_LIB_DIR and
+TYPEQL_LUA_LIB_NAME (usually lua54). TYPEQL_LUA selects the interpreter.
+
+From this repository root, on every supported source platform:
+
+```sh
+cargo run --manifest-path tools/Cargo.toml -- build
+npm --prefix web ci
+npm --prefix web run build
+cargo run --manifest-path tools/Cargo.toml -- check
+```
+
+Executables are `bin/typeql` and the optional development SQL runner
+`bin/typeql-check` (`.exe` on Windows). Add this SDK's bin directory to PATH.
+For Zed also install Rust target wasm32-wasip2 and run:
+
+```sh
+cargo run --manifest-path tools/Cargo.toml -- zed
+```
+
+Install the development extension from `editors/zed`. Open a consumer directory
+as its own project. There is no required parent workspace or sibling checkout.
+
+## Consumer configuration
+
+Commit `typeql.json` with an entrypoint, for example:
+
+```json
+{"entrypoint":"acme.model"}
+```
+
+For local development create ignored `typeql.local.json`:
+
+```json
+{"library":"/absolute/path/to/typeql"}
+```
+
+Relative paths are relative to the descriptor. A local library overrides the
+committed library; otherwise the launcher finds its installed SDK. CLI, LSP and
+Explorer use that selection. `typeql doctor` reports the actual roots and version.
+Lua files are loaded directly; rebuild Rust explicitly in the SDK after changes.
+The consumer never builds the SDK or the editor extension as a launch prerequisite.
+On Windows close a process using an executable/DLL before replacing its binaries.
+
+For a pinned installed package commit `typeql.lock` containing `source`, exact
+`revision` and `version`. The package manifest must match it. A local library
+selection is an explicit development override and bypasses that version pin.
+Keep model credentials in consumer `.env.local`, never in the SDK or its package.
+
+## Commands
+
+```sh
+typeql sql QUERY --shift 1
+typeql sql --list
+typeql inspect base.Item --filter active=true
+typeql inspect base.Item --json
+typeql preview base.Item --inspect
+typeql schema
+typeql schema-check --expected expected.lua --catalog observed.json
+typeql benchmark base.Item
+typeql test
+typeql-check spec.sql_suite
+typeql --run examples/query.lua
+typeql --web
+```
+
+The schema commands consume explicit declarations/catalogs. They do not connect
+to a database to generate models. Test modules register `describe`/`it` callbacks;
+Rust owns execution/reporting and isolates each module in a fresh Lua process.
+SQL fixtures return named groups `{project,tables,queries,rows,expected}`; Rust
+exports metadata/SQL and checks seeded results. The SQL adapter is a development
+binary and is not linked into the normal CLI/LSP/HTTP binary.
+
+Benchmark output contains wall time, Lua CPU/memory, and native allocation,
+transport, operation and cache counters; it does not monkeypatch Lua functions.
+Non-Linux native CPU counters are currently unavailable (zero); wall time is portable.
+
+## Distribution
+
+The complete SDK is a relocatable directory with bin, Lua/native resources,
+worker scripts, prebuilt Angular and editor artifacts. Set TYPEQL_SOURCE_REVISION
+to the exact source commit, then run `cargo run --manifest-path tools/Cargo.toml -- package`.
+Output: `dist/typeql-OS-ARCH`, including version metadata and SHA-256 checksums.
+The system still supplies Lua 5.4 and the binary's platform dynamic libraries.
+Users of a built package do not need Cargo, Node or Python. Archives must be built
+and checked on their target host; a Linux `.so` is not a Windows/macOS binary.
+LuaRocks installs only the Lua/native API subset, not the whole SDK.
+
+The Tangled workflow targets Linux; its remote execution must be verified separately. Native Windows/macOS commands are supported in source,
+but a successful native run is required before publishing those platform bundles.
+No multi-platform release availability is implied by this source repository.
+
+## Tests
+
+`make check`, `make layout-check`, `make web-check` are Unix conveniences.
+The equivalent portable Cargo/npm commands above are authoritative.
+Use TYPEQL_TEST_PACKAGE to run the layout integration against a packaged SDK.
+Frontend development can test an explicit external consumer using
+`npm --prefix web run test:consumer -- /absolute/consumer`.
+Consumer tests live in its `tests/web/server` and `tests/web/e2e` directories;
+they are never a dependency of this repository's normal checks.
+An optional external Rust HTTP contract is selected at build time with
+TYPEQL_HTTP_CONTRACT and at runtime with TYPEQL_TEST_PROJECT.
+
+### Install a pinned source revision
+
+Read the consumer's `typeql.lock`. Clone its `source` into a new SDK directory
+using your version-control client, and check out its exact `revision` (a full
+commit ID). With Jujutsu, for example:
+
+```sh
+jj git clone https://tangled.org/korbash.tngl.sh/typeql SDK_DIRECTORY
+cd SDK_DIRECTORY
+jj new EXACT_COMMIT_ID
+cargo run --manifest-path tools/Cargo.toml -- build
+npm --prefix web ci
+npm --prefix web run build
+```
+
+Set `TYPEQL_SOURCE_REVISION=EXACT_COMMIT_ID` in your shell (PowerShell uses
+`$env:TYPEQL_SOURCE_REVISION`), then run the package command above. Move the
+resulting complete directory to your installation location and add its `bin`
+to PATH. Keep the previous complete directory to roll back; replace the SDK
+as a unit. A consumer without a local override checks its lock and package
+checksums before loading the model. `typeql doctor` identifies the active SDK.

@@ -1,0 +1,189 @@
+use super::{ApiError, ApiResult};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Component, Path, PathBuf},
+};
+
+#[derive(Clone, Default)]
+pub struct SnowflakeConfig {
+    pub account: String,
+    pub user: String,
+    pub database: String,
+    pub schema: String,
+    pub warehouse: String,
+    pub role: String,
+    pub private_key: String,
+    pub passphrase: String,
+}
+#[derive(Clone)]
+pub struct Settings {
+    pub root: PathBuf,
+    pub library: PathBuf,
+    pub port: u16,
+    pub preview_dir: PathBuf,
+    pub static_dir: PathBuf,
+    pub snowflake: SnowflakeConfig,
+}
+pub fn resolve(root: &Path, path: impl AsRef<Path>) -> PathBuf {
+    let mut result = PathBuf::new();
+    for component in root.join(path).components() {
+        match component {
+            Component::ParentDir => {
+                result.pop();
+            }
+            Component::CurDir => {}
+            other => result.push(other.as_os_str()),
+        }
+    }
+    result
+}
+pub fn hash(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+impl Settings {
+    pub fn load(root: &Path) -> ApiResult<Self> {
+        Self::with_environment(root, std::env::vars().collect())
+    }
+    pub fn with_environment(root: &Path, environment: HashMap<String, String>) -> ApiResult<Self> {
+        let workspace = crate::workspace::Workspace::load(root).map_err(ApiError::internal)?;
+        let root = workspace.root;
+        let library = workspace.library;
+        let mut env = HashMap::new();
+        for name in ["web/.env", "web/.env.local", ".env", ".env.local"] {
+            match fs::read_to_string(root.join(name)) {
+                Ok(source) => env.extend(parse_env(&source)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(ApiError::internal(e)),
+            }
+        }
+        env.extend(environment);
+        let get = |name: &str| env.get(name).cloned().unwrap_or_default();
+        let port = get("PORT");
+        let port = if port.is_empty() {
+            4310
+        } else {
+            let number = port
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| ApiError::new(500, "Некорректный PORT"))?;
+            if !number.is_finite() || number.fract() != 0.0 || !(1.0..=65535.0).contains(&number) {
+                return Err(ApiError::new(500, "Некорректный PORT"));
+            }
+            number as u16
+        };
+        if port == 0 {
+            return Err(ApiError::new(500, "Некорректный PORT"));
+        }
+        let account = get("SNOWFLAKE_ACCOUNT").trim().to_owned();
+        if !account.is_empty()
+            && !super::matches(r"^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$", &account)
+        {
+            return Err(ApiError::new(
+                500,
+                "Некорректный SNOWFLAKE_ACCOUNT: ожидается идентификатор аккаунта без URL",
+            ));
+        }
+        let previews = get("TYPEQL_PREVIEW_DIR");
+        Ok(Self {
+            preview_dir: resolve(
+                &root,
+                if previews.is_empty() {
+                    ".typeql/previews"
+                } else {
+                    &previews
+                },
+            ),
+            static_dir: library.join("web/dist/explorer/browser"),
+            library,
+            root,
+            port,
+            snowflake: SnowflakeConfig {
+                account,
+                user: get("SNOWFLAKE_USER"),
+                database: get("SNOWFLAKE_DATABASE"),
+                schema: get("SNOWFLAKE_SCHEMA"),
+                warehouse: get("SNOWFLAKE_WAREHOUSE"),
+                role: get("SNOWFLAKE_ROLE"),
+                private_key: get("SNOWFLAKE_PRIVATE_KEY"),
+                passphrase: get("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"),
+            },
+        })
+    }
+    pub fn identity(&self) -> String {
+        hash(serde_json::to_string(&[&self.root]).unwrap().as_bytes())
+    }
+}
+// Node parseEnv semantics: no shell expansion; quoted values may span lines.
+fn parse_env(source: &str) -> HashMap<String, String> {
+    let mut result = HashMap::new();
+    let mut lines = source.lines();
+    while let Some(line) = lines.next() {
+        let line = line.trim().strip_prefix("export ").unwrap_or(line.trim());
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if !super::matches(r"^[A-Za-z_][A-Za-z0-9_]*$", key) {
+            continue;
+        }
+        let value = value.trim_start();
+        let value = if let Some(quote) = value
+            .chars()
+            .next()
+            .filter(|c| ['\'', '"', '`'].contains(c))
+        {
+            let mut rest = value[1..].to_owned();
+            loop {
+                if let Some(end) = rest.find(quote) {
+                    rest.truncate(end);
+                    break;
+                }
+                match lines.next() {
+                    Some(next) => {
+                        rest.push('\n');
+                        rest.push_str(next);
+                    }
+                    None => break,
+                }
+            }
+            rest
+        } else {
+            value.split('#').next().unwrap_or("").trim().to_owned()
+        };
+        result.insert(key.to_owned(), value);
+    }
+    result
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn port_accepts_existing_integer_number_formats() {
+        for value in ["4310", " 4310 ", "4310.0", "4.31e3"] {
+            let settings = Settings::with_environment(
+                Path::new("/tmp/typeql-settings"),
+                HashMap::from([("PORT".into(), value.into())]),
+            )
+            .unwrap();
+            assert_eq!(settings.port, 4310);
+        }
+        for value in ["0", "65536", "4310.5", "NaN", "inf"] {
+            assert!(Settings::with_environment(
+                Path::new("/tmp/typeql-settings"),
+                HashMap::from([("PORT".into(), value.into())])
+            )
+            .is_err());
+        }
+    }
+    #[test]
+    fn dotenv_preserves_secrets_without_expansion() {
+        let env = parse_env(
+            "export A=one # comment\nK=\"line1\nline2\"\nP='op://vault/item/field'\nX=$A\n",
+        );
+        assert_eq!(env["A"], "one");
+        assert_eq!(env["K"], "line1\nline2");
+        assert_eq!(env["X"], "$A");
+    }
+}

@@ -1,0 +1,20 @@
+local expect=require('spec.support')
+local query=require('spec.golden_queries')
+local function expected(name)
+  local file=assert(io.open('spec/golden/'..name..'.sql','r'))
+  local sql=file:read('*a');file:close();return sql:gsub('%s+$','')
+end
+describe('Snowflake SQL golden output',function()
+  for _,name in ipairs{'aggregation','relation','union','metric_relation'} do
+    it('keeps '..name..' stable through the public DSL',function()
+      local project,value=query(name)
+      expect.equal(project:compile_sql(value),expected(name))
+    end)
+  end
+  it('does not leak global plan creation order into SQL aliases',function()
+    local first,value=query('relation');local sql=first:compile_sql(value)
+    query('aggregation')
+    local second,other=query('relation')
+    expect.equal(sql,second:compile_sql(other))
+  end)
+end)

@@ -1,0 +1,446 @@
+local assert = require('spec.support')
+local tq = require('typeql')
+local core = require('typeql.dimensions.core')
+local sets = core.sets
+
+local function user_project()
+  local project = tq.project()
+  local User = project:dimension('User', tq.Number)
+  local id = project:metric(User, 'id', tq.Number, { inverse = true })
+  return project, User, id
+end
+
+describe('Dimension and independent metric core', function()
+  it('keeps inferred classification nodes available while decoding native responses',function()
+    local left,right=sets.literal('native_a',tq.String),sets.literal('native_b',tq.String)
+    local retained=(left|right):named('RetainedClassification')
+    do local temporary=left|right end
+    collectgarbage('collect')
+    local response=sets.request('accessible',retained*(tq.Number|tq.Null))
+    collectgarbage('collect')
+    for _,part in ipairs(response) do
+      local dtype=sets.from_key(part.type)
+      assert.truthy(sets.is(dtype),'native response lost an inferred component')
+    end
+  end)
+  it('infers finite classification values through formulas, projections and unions',function()
+    local p=tq.project()
+    local A=p:dimension{name='ClassificationA',metrics={id=tq.returns(tq.Number),optional=tq.returns(tq.String,{nullable=true})}}
+    local B=p:dimension{name='ClassificationB',metrics={id=tq.returns(tq.Number)}}
+    local cv,lite=sets.literal('cv',tq.String),sets.literal('lite',tq.String)
+    assert.truthy(sets.equal(tq.type_of(A.id:literal('cv')),cv))
+    local choice=A.id:gt(0):choose('cv','lite')
+    assert.truthy(sets.equal(tq.type_of(choice),cv|lite))
+    local mapped=A.id:map({[0]='cv'},{default='lite'})
+    assert.truthy(sets.equal(tq.type_of(mapped),cv|lite))
+    local nullable=A.id:map{[0]='cv'}
+    assert.truthy(sets.equal(tq.type_of(nullable),cv|tq.Null))
+    assert.truthy(sets.equal(tq.type_of(nullable:coalesce('lite')),cv|lite))
+    assert.truthy(sets.equal(tq.type_of(A.optional:coalesce('cv')),tq.String))
+    A=A:alias{technology=A.id:literal('cv')}
+    B=B:alias{technology=B.id:literal('lite')}
+    local stored=A:materialized_as{database='DEFAULT',table='CLASSIFICATION_A'}
+    A:from(stored)
+    B:from(B:materialized_as{database='DEFAULT',table='CLASSIFICATION_B'})
+    assert.falsy(require('typeql.metric').state(core.unwrap(stored)).field_map.technology)
+    local a=A:assign{technology=A.technology}:rename{technology='tech'}:select{'id','tech'}
+    local b=B:select{'id','technology'}:rename{technology='tech'}
+    p:export{native={A=A,B=B}}
+    local function classify(rows)
+      local native=tq.use{p:namespace('native')}
+      return rows.tech
+    end
+    assert.truthy(sets.equal(tq.type_of(classify(a)),cv))
+    local rows=tq.one_of({a,b},{import={'id','tech'}})
+    assert.truthy(sets.equal(tq.type_of(rows.tech),cv|lite))
+    local sql=tq.compile_sql(rows.tech)
+    assert.contains(sql,"'cv'")
+    assert.contains(sql,"'lite'")
+    assert.contains(sql,'UNION ALL')
+  end)
+  it('infers filtered subsets and preserves them through row views and unions',function()
+    local p=tq.project()
+    local Deals=p:catalog{name='SubsetDeals',metrics={id=tq.returns(tq.Number),amount=tq.returns(tq.Number)},
+      rows={{id=1,amount=5},{id=2,amount=15}}}
+    local selected=Deals:filter(Deals.amount:gt(0)):named('SelectedDeals')
+    local expensive=selected:filter(selected.amount:gt(10)):named('ExpensiveDeals')
+    assert.truthy(tq.is_subtype(selected,Deals))
+    assert.falsy(tq.is_subtype(Deals,selected))
+    assert.truthy(tq.is_subtype(expensive,selected))
+    assert.truthy(tq.is_subtype(expensive,Deals))
+    local prepared=expensive:assign{double=expensive.amount*2}:rename{double='twice'}:select{'id','twice'}
+    assert.truthy(sets.equal(tq.type_of(prepared),tq.type_of(expensive)))
+    assert.truthy(tq.compile_sql(prepared))
+    local combined=tq.one_of{selected,expensive}
+    assert.truthy(tq.is_subtype(combined,Deals))
+    local report=tq.result('Different facts',{{'total',Deals.amount:sum()}})
+    assert.falsy(tq.is_subtype(report,Deals))
+    local graph=require('typeql.relationship_graph').build{project=p,base={Deals=Deals},dimensions={Selected=selected,Expensive=expensive}}
+    local ids={}
+    for _,node in ipairs(graph.nodes) do if node.path then ids[node.path]=node.id end end
+    local edges={}
+    for _,edge in ipairs(graph.typeEdges) do edges[edge.source..'>'..edge.target]=true end
+    assert.truthy(edges[ids['dimensions.Expensive']..'>'..ids['dimensions.Selected']])
+    assert.truthy(edges[ids['dimensions.Selected']..'>'..ids['base.Deals']])
+    assert.falsy(edges[ids['dimensions.Expensive']..'>'..ids['base.Deals']])
+    local A,B=sets.base('SubsetA'),sets.base('SubsetB')
+    local union=sets.refine('FilteredUnion',A|B)
+    assert.truthy(sets.subtype(union,A|B))
+    assert.falsy(sets.disjoint(union,A))
+    assert.falsy(sets.subtype(A,union))
+    local pair=sets.refine('FilteredPair',A*B)
+    assert.truthy(sets.subtype(pair,A*B))
+    assert.falsy(sets.is_empty(pair))
+    assert.truthy(sets.equal(sets.intersection(pair,A*B),pair))
+  end)
+  it('keeps names of private filtered branches when inferring union types',function()
+    local p=tq.project()
+    local Deals=p:catalog{name='Deals',metrics={id=tq.returns(tq.Number),amount=tq.returns(tq.Number)},
+      rows={{id=1,amount=5},{id=2,amount=15}}}
+    local cheap=Deals:filter(Deals.amount:lt(10))
+    local expensive=Deals:filter(Deals.amount:gte(10))
+    cheap=cheap:assign{double=cheap.amount*2}:select{'id','double'}:named('CheapDeals')
+    expensive=expensive:assign{double=expensive.amount*2}:select{'id','double'}:named('ExpensiveDeals')
+    assert.equal(sets.name(tq.type_of(cheap)),'CheapDeals')
+    assert.equal(sets.name(tq.type_of(expensive)),'ExpensiveDeals')
+    local combined=tq.one_of({cheap,expensive},{name='SelectedDeals'})
+    assert.truthy(tq.compile_sql(combined))
+    local graph=require('typeql.relationship_graph').build{project=p,dimensions={Deals=Deals,SelectedDeals=combined}}
+    local ids,counts={},{}
+    for _,node in ipairs(graph.nodes) do ids[node.name]=node.id;counts[node.name]=(counts[node.name] or 0)+1 end
+    for _,name in ipairs{'Deals','CheapDeals','ExpensiveDeals','SelectedDeals'} do assert.equal(counts[name],1,name) end
+    local edges={}
+    for _,edge in ipairs(graph.typeEdges) do edges[edge.source..'>'..edge.target]=true end
+    assert.truthy(edges[ids.CheapDeals..'>'..ids.SelectedDeals])
+    assert.truthy(edges[ids.ExpensiveDeals..'>'..ids.SelectedDeals])
+    assert.truthy(edges[ids.SelectedDeals..'>'..ids.Deals])
+  end)
+  it('declares overlapping nominal subtypes with compatible identities',function()
+    local p=tq.project()
+    local Code=p:dimension{name='ParentCode',identity=tq.String}
+    local Rbx=p:dimension{name='RobuxCode',parent=Code,identity=tq.String}
+    local Coins=p:dimension{name='CoinCode',parent=Code,identity=tq.String}
+    assert.truthy(sets.subtype(Rbx,Code))
+    assert.falsy(sets.subtype(Code,Rbx))
+    assert.falsy(sets.disjoint(Rbx,Coins))
+    local restricted=Rbx:filter(Rbx.id:ne('excluded'))
+    assert.raises('cannot prove',function() return Code.id:as_type(restricted) end)
+    local Imported=Rbx:import({'id'})
+    assert.truthy(sets.subtype(tq.type_of(Code.id:as_type(Imported)),Rbx))
+    assert.raises('same identity representation',function() p:dimension{name='BadCode',parent=Code,identity=tq.Number} end)
+    assert.raises('requires an identity',function() p:dimension{name='NoIdentity',parent=Code} end)
+  end)
+  it('declares finite literal dimensions and preserves them across nullable lowering',function()
+    local p=tq.project()
+    local Kind=p:dimension{name='Kind',one_of={'marketplace','worker','worker'}}
+    local Codes=p:dimension{name='Codes',one_of={0,1,2}}
+    local Flags=p:dimension{name='Flags',one_of={false,true}}
+    assert.truthy(sets.subtype(Kind,tq.String))
+    assert.truthy(tq.contains(Kind,'worker'))
+    assert.falsy(tq.contains(Kind,'unknown'))
+    assert.truthy(tq.contains(Codes,0))
+    assert.falsy(tq.contains(Codes,3))
+    assert.truthy(sets.equal(Flags,tq.Bool))
+    assert.truthy(sets.equal(tq.type_of(Kind.id),tq.String))
+    assert.truthy(sets.equal(require('typeql.result_type').scalar(Kind|tq.Null).returns,Kind|tq.Null))
+    assert.raises('literal does not belong',function() return Kind.id:literal('typo',Kind) end)
+    assert.raises('literal does not belong',function() return Kind.id:literal('typo',Kind|tq.Null) end)
+    assert.raises('one scalar kind',function() p:dimension{name='Mixed',one_of={'one',1}} end)
+    assert.raises('nonempty list',function() p:dimension{name='EmptyEnum',one_of={}} end)
+    assert.raises('finite',function() p:dimension{name='Infinite',one_of={math.huge}} end)
+    assert.raises('catalog value does not belong',function()
+      p:catalog{name='InvalidKinds',metrics={kind=tq.returns(Kind)},rows={{kind='typo'}}}
+    end)
+  end)
+
+  it('infers independent metrics from literal metadata without losing false or optional values',function()
+    local p=tq.project()
+    local Kind=p:dimension{name='DescribedKind',one_of={
+      {value='a',name='Alpha',enabled=false,comment=''},
+      {value='b',name='Beta',enabled=true},
+    }}
+    assert.truthy(sets.subtype(tq.type_of(Kind.name),tq.String))
+    assert.truthy(tq.contains(tq.type_of(Kind.name),'Alpha'))
+    assert.falsy(tq.contains(tq.type_of(Kind.name),'unknown'))
+    assert.truthy(sets.equal(tq.type_of(Kind.enabled),tq.Bool))
+    assert.truthy(sets.equal(tq.type_of(Kind.comment),sets.union(sets.literal('',tq.String),tq.Null)))
+    assert.equal(core.state(core.state(Kind.name).decl).domain,Kind)
+    local Named=p:dimension{name='NamedKind',one_of={{name='named_kind',comment='Short comment'}}}
+    assert.truthy(tq.contains(Named,'named_kind'))
+    assert.truthy(sets.equal(tq.type_of(Named.name),Named))
+    assert.truthy(sets.equal(tq.type_of(Named.comment),sets.literal('Short comment',tq.String)))
+    assert.raises('record requires id',function() p:dimension{name='Missing',one_of={{comment='Missing name'}}} end)
+    assert.raises('duplicate value metadata',function() p:dimension{name='Duplicate',one_of={{value='a',name='A'},{value='a',name='B'}}} end)
+    assert.raises('one scalar kind',function() p:dimension{name='MixedMetadata',one_of={{value='a',name='A'},{value='b',name=false}}} end)
+    assert.raises('scalar values',function() p:dimension{name='NestedMetadata',one_of={{value='a',name={}}}} end)
+  end)
+
+  it('reuses variant declarations through nested sums and compiles reference navigation',function()
+    local f=require('spec.normalization_sql_fixtures')()
+    local Bot,Actor,AnyActor,Kind=f.Bot,f.Actor,f.AnyActor,f.Kind
+    local decl=core.state(Bot.bot_type).decl
+    assert.equal(core.state(Actor.bot_type).decl,decl)
+    assert.equal(core.state(AnyActor.bot_type).decl,decl)
+    local imported=core.scope.with({values={AnyActor=AnyActor}},function() return AnyActor.bot_type end)
+    assert.equal(core.state(imported).decl,decl)
+    assert.truthy(sets.equal(tq.type_of(AnyActor.bot_type),Kind|tq.Null))
+    assert.truthy(sets.subtype(tq.type_of(Kind.name),tq.String))
+    assert.truthy(sets.equal(tq.type_of(Bot.bot_type.name),tq.type_of(Kind.name)))
+    assert.truthy(sets.equal(tq.type_of(Actor.bot_type.comment),tq.type_of(Kind.comment)|tq.Null))
+    assert.raises('no metric or operation email',function() return Bot.email end)
+    local entries={}
+    for _,entry in ipairs(AnyActor:interface().metrics) do entries[entry.name]=entry end
+    assert.equal(entries.bot_type.domain,Bot)
+    assert.equal(entries.bot_type.rank,2)
+    for _,query in pairs(f.queries) do assert.truthy(tq.compile_sql(query)) end
+  end)
+
+  it('infers literal result sets through finite actors, nested sums and projections',function()
+    local f=require('spec.finite_actor_sql_fixtures')()
+    local kinds=tq.type_of(f.Bot.bot_type)
+    assert.truthy(sets.subtype(kinds,tq.String))
+    assert.truthy(sets.equal(kinds,sets.union(sets.literal('worker',tq.String),sets.literal('market',tq.String))))
+    assert.truthy(sets.equal(tq.type_of(f.projected.bot_type),kinds))
+    assert.truthy(sets.equal(tq.type_of(f.Actor.bot_type),kinds|tq.Null))
+    assert.truthy(sets.equal(tq.type_of(f.AnyActor.bot_type),kinds|tq.Null))
+    assert.equal(core.state(f.Actor.bot_type).decl,core.state(f.Bot.bot_type).decl)
+    assert.truthy(sets.equal(require('typeql.result_type').scalar(kinds|tq.Null).returns,kinds|tq.Null))
+    for _,query in pairs(f.queries) do assert.truthy(tq.compile_sql(query)) end
+  end)
+
+  it('uses explicit literal ids consistently before and after inclusion in a sum',function()
+    local p=tq.project()
+    local Bot=p:dimension{name='ExplicitBot',one_of={{id='robot',bot_type='worker'}}}
+    assert.truthy(sets.equal(tq.type_of(Bot.id),tq.String))
+    assert.raises('no metric or operation value',function() return Bot.value end)
+    local User=p:dimension{name='ExplicitUser',identity=tq.String}
+    p:dimension{name='ExplicitActor',one_of={User,Bot}}
+    assert.truthy(sets.equal(tq.type_of(Bot.id),tq.String))
+    assert.raises('no metric or operation value',function() return Bot.value end)
+    local Codes=p:dimension{name='ExplicitCodes',one_of={{id=0},{id=1}}}
+    local Flags=p:dimension{name='ExplicitFlags',one_of={{id=false},{id=true}}}
+    assert.truthy(tq.contains(Codes,0));assert.truthy(tq.contains(Flags,false))
+    assert.truthy(tq.compile_sql(tq.result('Explicit ids',{{'id',Codes.id}})))
+    assert.truthy(tq.compile_sql(tq.result('Boolean ids',{{'id',Flags.id}})))
+    assert.raises('record requires id',function()
+      p:dimension{name='MixedIdentities',one_of={{id='a'},{value='b'}}}
+    end)
+  end)
+
+  it('decides inclusion, complements, finite booleans and product differences', function()
+    local A, B, C = sets.base('A'), sets.base('B'), sets.base('C')
+    assert.truthy(sets.equal((A | B) & (B | C), B))
+    assert.truthy(sets.equal(A | A, A))
+    assert.truthy(sets.disjoint(A, B))
+    assert.truthy(sets.equal(tq.True | tq.False, tq.Bool))
+    assert.truthy(sets.equal(sets.subtract(tq.Bool, tq.True), tq.False))
+    assert.truthy(sets.subtype(A * B, (A | C) * (B | C)))
+    assert.truthy(sets.disjoint(A * B, B * A))
+    assert.truthy(sets.equal(sets.subtract((A | B) * C, A * C), B * C))
+    assert.truthy(sets.is_empty(A & ~A))
+    assert.falsy(sets.subtype(tq.Any, A | B | C))
+  end)
+
+  it('uses visible names and expands aliases outside their scope', function()
+    local Human, Bot = sets.base('Human'), sets.base('Bot')
+    local User = sets.alias(Human | Bot,'User')
+    assert.equal(core.display_type(User,{values={User=User}}),'User')
+    assert.equal(core.display_type(User,{values={Human=Human,Bot=Bot}}),'Bot | Human')
+    assert.equal(core.display_type(tq.Bool,{values={}}),'false | true')
+    assert.equal(core.display_type(tq.Bool,{values={Bool=tq.Bool}}),'Bool')
+    assert.truthy(sets.equal(sets.alias(tq.Bool,'Boolean') & tq.Bool,tq.Bool))
+  end)
+  it('uses the shortest exact union of visible names including nullable aliases',function()
+    local A,B,C,Dd=sets.base('PartA'),sets.base('PartB'),sets.base('PartC'),sets.base('PartD')
+    local Good=sets.alias(A|B|C,'Good')
+    local visible={values={A=A,B=B,C=C,Good=Good,Null=tq.Null}}
+    assert.equal(core.display_type(A|B|C|tq.Null,visible),'Good | Null')
+    assert.equal(core.display_type(A|B,visible),'A | B')
+    assert.equal(core.display_type(A|B|C|tq.Null,{values={A=A,B=B,C=C,Null=tq.Null}}),'A | B | C | Null')
+    local AB,BC,CD=sets.alias(A|B,'AB'),sets.alias(B|C,'BC'),sets.alias(C|Dd,'CD')
+    assert.equal(core.display_type(A|B|C|Dd,{values={AB=AB,BC=BC,CD=CD}}),'AB | CD')
+  end)
+  it('finds visible aliases through shared modules at different lexical depths',function()
+    local p=tq.project()
+    local Hidden=p:dimension('Hidden')
+    local shared={nested={Public=Hidden}}
+    shared.self=shared
+    for i=1,32 do
+      local values={}
+      values['deep'..i]={first={second=shared}}
+      values['shallow'..i]=shared
+      assert.equal(core.display_type(Hidden,{values=values}),'Public')
+    end
+  end)
+
+  it('keeps declarations independent and null-absorbing', function()
+    local p, User, id = user_project()
+    local email = p:metric(User, 'email', tq.String | tq.Null)
+    assert.truthy(tq.is_dimension(User))
+    assert.equal(email(tq.null), tq.null)
+    assert.truthy(sets.equal(tq.type_of(User.email), tq.String | tq.Null))
+    assert.truthy(tq.contains(tq.Null, tq.null))
+    assert.falsy(tq.contains(tq.String, tq.null))
+    assert.truthy(tq.contains(tq.Bool, false))
+    assert.truthy(tq.contains(tq.Number, 0))
+    assert.truthy(tq.contains(tq.String, ''))
+    assert.raises('cannot return null', function()
+      p:metric(User, 'broken', tq.Number | tq.Null, { inverse = true })
+    end)
+  end)
+
+  it('prefers full coverage, then narrower domains, then lexical scope', function()
+    local p = tq.project()
+    local Human, Bot = p:dimension('Human'), p:dimension('Bot')
+    local User = p:dimension(Human | Bot, 'User')
+    local broad = p:metric(User, 'label', tq.String)
+    local narrow = p:metric(Bot, 'label', tq.String)
+    assert.equal(core.state(User.label).decl, broad)
+    assert.equal(core.state(Bot.label).decl, narrow)
+    local bots=User:filter(User:in_(Bot))
+    assert.truthy(sets.equal(tq.type_of(bots),Bot))
+    assert.equal(core.state(bots.label).decl,narrow)
+    do
+      local local_broad = p:metric(User, 'label', tq.String)
+      assert.equal(core.state(User.label).decl, local_broad)
+      assert.equal(core.state(Bot.label).decl, narrow)
+    end
+    assert.equal(core.state(User.label).decl, broad)
+  end)
+
+  it('keeps declarations reached through an imported table below local ones', function()
+    local p, User, id = user_project()
+    local imported = p:metric(User, 'email', tq.String)
+    local local_email = p:metric(User, 'email', tq.String)
+    local saved=core.scope.entry(imported).definition.path
+    core.scope.entry(imported).definition.path='imported_schema.lua'
+    local context=core.scope.capture()
+    context.values={schema={email=imported},local_email=local_email}
+    context.locals={schema=true,local_email=true}
+    local selected=core.resolve(User,'email',context)
+    assert.equal(selected.value,local_email)
+    assert.equal(selected.origin,'local')
+    core.scope.entry(imported).definition.path=saved
+  end)
+
+  it('queries genuine ambiguity with both declaration locations', function()
+    local p, User, id = user_project()
+    local a = p:metric(User, 'email', tq.String)
+    local b = p:metric(User, 'email', tq.String)
+    assert.raises('ambiguous metric email', function() return User.email end)
+  end)
+
+  it('captures lexical declarations for closures and excludes sibling blocks', function()
+    local p, User, id = user_project()
+    local name = p:metric(User, 'label', tq.String)
+    local get
+    do
+      local inner = p:metric(User, 'label', tq.String)
+      get = function() return User.label end
+      assert.equal(core.state(get()).decl, inner)
+    end
+    local outside = function() return User.label end
+    assert.equal(core.state(outside()).decl, name)
+  end)
+
+  it('selects an explicit physical source and recovers projections automatically', function()
+    local p, User, id = user_project()
+    local email = p:metric(User, 'email', tq.String | tq.Null)
+    local source = p:table('Users', { user_id = User.id, email = User.email })
+    User:from(source)
+    local report = tq.result('users', { { 'id', User.id }, { 'email', User.email } })
+    local sql = tq.compile_sql(report)
+    assert.contains(sql, '"DEFAULT"."Users"')
+    assert.contains(sql, 'AS "email"')
+    assert.falsy(sql:find('WHERE', 1, true))
+  end)
+
+  it('requires a manual inverse when stored formulas lose information', function()
+    local p, User, id = user_project()
+    local email = p:metric(User, 'email', tq.String)
+    local source = p:table('Users', { user_id = User.id, normalized = User.email:lower() })
+    assert.raises('cannot recover', function() User:from(source) end)
+    User:from(source, function(stored)
+      return { [id] = stored.user_id, [email] = stored.normalized }
+    end)
+    assert.contains(tq.compile_sql(tq.result('users', {{'email', User.email}})), 'NORMALIZED')
+  end)
+
+  it('recovers a reference through an invertible non-identity metric', function()
+    local p, User, id = user_project()
+    local email = p:metric(User, 'email', tq.String, { inverse=true })
+    local Deal = p:dimension('Deal', tq.Number)
+    local deal_id = p:metric(Deal, 'id', tq.Number, { inverse=true })
+    local buyer = p:metric(Deal, 'buyer', User | tq.Null)
+    local users = p:table('UsersByEmail', {id=User.id, email=User.email})
+    User:from(users)
+    local deals = p:table('DealsByEmail', {id=Deal.id, buyer_email=Deal.buyer.email})
+    Deal:from(deals)
+    local sql=tq.compile_sql(tq.result('Recovered buyer', {{'id', Deal.buyer.id}}))
+    assert.contains(sql,'LEFT JOIN')
+    assert.contains(sql,'buyer_email')
+    assert.equal(email:inverse(tq.null),tq.null)
+    assert.raises('no metric or operation missing', function() return User.missing end)
+  end)
+
+  it('uses IS NOT NULL for membership and preserves false', function()
+    local p, User, id = user_project()
+    local confirmed = p:metric(User, 'confirmed', tq.Bool | tq.Null)
+    local source = p:table('Users', { user_id = User.id, confirmed = User.confirmed })
+    User:from(source)
+    local present = tq.defined(User.confirmed)
+    local sql = tq.compile_sql(tq.result('present', {{'id', present.id}}))
+    assert.contains(sql, 'IS NOT NULL')
+    assert.falsy(sql:find('= TRUE', 1, true))
+  end)
+
+  it('compiles the complete modular example including inverse joins and null-free groups', function()
+    local old = arg; arg = {'--check'}
+    local demo = dofile('examples/dimensions/main.lua')
+    arg = old
+    local sql = tq.compile_sql(demo.queries.sales)
+    assert.contains(sql, 'LEFT JOIN')
+    assert.contains(sql, 'WHERE')
+    assert.contains(sql, 'IS NOT NULL')
+    assert.contains(sql, 'GROUP BY')
+    assert.truthy(sql:find('WHERE',1,true) < sql:find('GROUP BY',1,true))
+    local bots = tq.compile_sql(demo.queries.bots)
+    assert.contains(bots, 'Automated buyer')
+    assert.contains(bots, "'bot'")
+  end)
+end)
+
+describe('Dimension cache lifetime',function()
+  it('releases abandoned project graphs while retaining semantic equality',function()
+    local held=setmetatable({},{__mode='v'})
+    do
+      local p=tq.project()
+      local A=p:dimension('Transient')
+      local id=p:metric(A,'id',tq.Number)
+      held[1],held[2],held[3]=p,A,id
+      assert.truthy(tq.is_subtype(A|tq.Null,A|tq.Null))
+    end
+    collectgarbage('collect');collectgarbage('collect')
+    assert.equal(held[1],nil);assert.equal(held[2],nil);assert.equal(held[3],nil)
+  end)
+end)
+
+
+describe("Public Dimensions API", function()
+  it("exposes one syntax and keeps row-engine constructors internal", function()
+    local tq = require("typeql")
+    for _, name in ipairs { "types", "unused", "relation", "capability", "type_mixin", "mixin", "report", "ignored", "keys" } do
+      assert.equal(tq[name], nil)
+    end
+    local p = tq.project()
+    for _, name in ipairs { "types", "base", "model", "schema", "semantic_type", "finite_relation", "bind_type", "extend_type" } do
+      assert.equal(p[name], nil)
+    end
+    local Item = p:dimension { name = "PublicItem", metrics = { amount = tq.returns(tq.Number) } }
+    local doubled = tq.metric(Item, "doubled", tq.Number, function(item) return item.amount * 2 end)
+    Item:from(p:table("PublicItems", { amount = Item.amount }, { table = "items" }))
+    assert.contains(tq.compile_sql(doubled(Item)), "* 2")
+    assert.equal(tq.type_of(Item.amount), tq.Number)
+    assert.equal(tq.type_of(tq.null), tq.Null)
+  end)
+end)

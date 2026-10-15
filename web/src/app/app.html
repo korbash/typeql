@@ -1,0 +1,108 @@
+<header class="topbar" [class.has-graph-controls]="mode() === 'graph' || mode() === 'types'">
+  <button class="brand" (click)="home()" aria-label="TypeQL — главная"><span class="brand-mark">t<span>q</span></span><strong>TypeQL</strong><span class="product-name">Explorer</span></button>
+  <div class="topbar-source" [class.preparing]="preparing()" [attr.inert]="preparing() ? '' : null" [attr.aria-hidden]="preparing() ? true : null">
+    @if(currentSources().length) {
+      <nav class="explorer-source-bar" aria-label="Файлы объявления">
+        @for(file of currentSources(); track file.path + ':' + file.line) {
+          <button (click)="openDeclaration(file)" [title]="file.path + ':' + file.line" [attr.aria-label]="(mode() === 'code' ? 'Файл: ' : 'Файл объявления: ') + file.path + ':' + file.line"><svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 2h6l4 4v8H3V2Zm6 0v4h4M5 9h6M5 11h4" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg>{{sourceLabel(file.path)}}<span class="source-line">:{{file.line}}</span></button>
+        }
+      </nav>
+    }
+  </div>
+  @if(mode() === 'graph' || mode() === 'types') {
+    <div class="topbar-graph-controls" [class.preparing]="preparing()" [attr.inert]="preparing() ? '' : null" [attr.aria-hidden]="preparing() ? true : null">
+      @if(toolbarGraph(); as graphView) { <ng-container [ngTemplateOutlet]="graphView.toolbar" /> }
+    </div>
+  }
+</header>
+<div class="explorer-shell" [class.sidebar-collapsed]="sidebarCollapsed()" [style.--sidebar-width]="(sidebarCollapsed() ? 56 : sidebarWidth()) + 'px'">
+  <aside class="shared-sidebar" aria-label="Панель проекта">
+    <explorer-sidebar [busy]="preparing()" [catalog]="catalog()" [mode]="mode()" [collapsed]="sidebarCollapsed()" [graphAvailable]="loading() || !!inspection() && ['dimension','metric'].includes(inspection()!.kind)" (choose)="browse($event)" (modeChange)="changeMode($event)" (collapse)="collapseSidebar()" />
+  </aside>
+  @if(!sidebarCollapsed()) { <div class="sidebar-resizer" role="separator" tabindex="0" aria-label="Ширина панели" aria-orientation="vertical" [attr.aria-valuenow]="sidebarWidth()" aria-valuemin="220" aria-valuemax="620" (pointerdown)="resizeSidebar($event)" (keydown)="resizeSidebarKey($event)"></div> }
+  <div class="explorer-content" [class.is-preparing]="preparing()" [attr.aria-busy]="preparing()">
+    @if(preparing()) {
+      <section class="workspace-loading" aria-label="Загрузка представления" aria-busy="true"><div><span class="loading-spinner" aria-hidden="true"></span><p role="status">{{preparationLabel()}}</p></div></section>
+    }
+    <div class="explorer-view" [class.preparing]="preparing()" [attr.aria-hidden]="preparing() ? true : null" [attr.inert]="preparing() ? '' : null">
+    <code-panel [interactive]="!preparing()" />
+    @if(graphVisible()) { <relationship-graph [hidden]="codeBrowser.visible()" [kind]="graphKind()" [document]="inspection()!" [objectUrl]="objectUrl()" (navigate)="navigate($event)" (preparation)="graphPrepared.set($event)" (descriptionRequested)="setGraphView(false)" /> }
+    @if(((mode() === 'graph' || mode() === 'types') && !graphVisible()) || (mode() === 'code' && !codeBrowser.visible())) {
+      <section class="view-loading" aria-label="Загрузка представления" [attr.aria-busy]="loading()">
+        @if(error() || inspectionError()) {
+          <p role="alert">{{error() || inspectionError()}}</p>
+          <button (click)="openLocation()">Повторить загрузку</button>
+        } @else if(loading()) {
+          <p role="status">{{mode() === 'code' ? 'Загрузка исходника…' : mode() === 'types' ? 'Загрузка типов и подтипов…' : 'Загрузка графа связей…'}}</p>
+        } @else {
+          <p>Для этого представления выберите dimension или метрику в дереве.</p>
+        }
+      </section>
+    }
+  <main class="description-main" [hidden]="mode() !== 'description'">
+    @if (!inspection()) { <div class="open-file-bar"><button type="button" [disabled]="loading() && !inspection() && !preview()" (click)="openSourceFile()">Open File…</button></div> }
+    @if (!inspection()) { <section class="title-row"><h1>{{ title() }}</h1></section> }
+    @if (filteredInspection(); as description) {
+      @if(explorer.data()) {
+        <section class="description-connections" aria-label="Связи в подключённой области">
+          <details><summary>← Входящие · {{explorer.incoming().length}}</summary>@for(edge of explorer.incoming();track edge.id) {<a [title]="namespaceHint(edge)" [href]="edge.url" (click)="$event.preventDefault(); edge.url && navigate(edge.url)">{{edge.displayName || edge.name}} <small>{{edge.description}}</small></a>}</details>
+          <details><summary>Исходящие · {{explorer.outgoing().length}} →</summary>@for(edge of explorer.outgoing();track edge.id) {<a [title]="namespaceHint(edge)" [href]="edge.url" (click)="$event.preventDefault(); edge.url && navigate(edge.url)">{{edge.displayName || edge.name}} <small>{{edge.description}}</small></a>}</details>
+        </section>
+      }
+      @if (!explorer.prepared() && !explorer.error()) { <p role="status">Подготовка связей…</p> }
+      <model-inspection (openFile)="openSourceFile()" [title]="title()" [document]="description" [relationshipsPending]="!explorer.prepared() && !explorer.error()" [objectUrl]="objectUrl()" (navigate)="navigate($event)">
+        @if (signature()) { <model-configuration [signature]="signature()" [initial]="preview()?.configuration || null" [busy]="loading()" (apply)="configure($event)" /> }
+      </model-inspection>
+    }
+    @if (inspectionError()) { <p class="inspection-error">{{ inspectionError() }}</p> }
+    @if (error()) { <div class="alert error" role="alert"><strong>Не удалось выполнить запрос</strong><span>{{ error() }}</span></div> }
+    @if (preview(); as query) {
+      <section class="query-card">
+        <div class="query-toolbar" role="group" aria-label="SQL">
+          <button class="query-action" [attr.aria-expanded]="sqlVisible()" (click)="sqlVisible.set(!sqlVisible())">{{ sqlVisible() ? 'Скрыть SQL' : 'Показать SQL' }}</button>
+          <button class="query-action execute-action" [disabled]="loading() && !running()" (click)="running() ? cancel() : run()">{{ running() ? 'Остановить' : 'Выполнить SQL' }}</button>
+          <button class="query-action" (click)="copySql()">{{ copied() ? 'Скопировано' : 'Скопировать SQL' }}</button>
+        </div>
+        @if (sqlVisible()) {
+          <div class="sql-pane" role="region" aria-label="SQL запроса" tabindex="0">
+            @for (line of sqlLines(); track $index) {
+              <div class="sql-line"><span class="sql-gutter" aria-hidden="true">{{ $index + 1 }}</span><code>{{ line }}</code></div>
+            }
+          </div>
+        }
+        @if (query.parameters.length) {
+          <div class="parameters">
+            @for (parameter of query.parameters; track parameter.name) {
+              <label>{{ parameter.name }}<span class="parameter-type">{{ parameter.value_type }}</span><input [type]="parameterType(parameter)" [attr.aria-label]="parameter.name" [(ngModel)]="values[parameter.name]" [placeholder]="parameter.encoding === 'json_array' ? '[&quot;value&quot;]' : parameter.value_type.includes('Date') ? '2026-09-01' : 'Введите значение'"><small>{{ parameter.description }}</small></label>
+            }
+          </div>
+        }
+      </section>
+      <section class="result-card" [attr.aria-busy]="running()">
+        <div class="result-toolbar">
+          <div class="view-tabs" role="group" aria-label="Вид результата"><button [class.selected]="view() === 'table'" (click)="view.set('table')">▦ Таблица</button><button [class.selected]="view() === 'chart'" [disabled]="!measures().length" (click)="view.set('chart')">▥ График</button></div>
+          <div class="row-selection" role="group" aria-label="Показывать строки" title="Первые или последние строки загруженного результата">
+            <select aria-label="Какие строки показывать" [ngModel]="rowEnd()" (ngModelChange)="rowEnd.set($event)"><option value="first">Первые</option><option value="last">Последние</option></select>
+            <input type="number" aria-label="Количество строк" min="1" max="2000" step="1" [ngModel]="rowCount()" (ngModelChange)="setRowCount($event)"><span>строк</span>
+          </div>
+          <input class="result-search" aria-label="Поиск в результате" placeholder="Поиск в результате…" title="Поиск в загруженных строках" [ngModel]="quickFilter()" (ngModelChange)="quickFilter.set($event)">
+        </div>
+        @if (running()) { <div class="result-placeholder" role="status">Выполняется…</div> }
+        @else if (visibleResult(); as data) {
+          @if (!data.rowCount) { <p class="result-placeholder">Нет строк</p> }
+          @else if (view() === 'table') {
+            <ag-grid-angular style="width: 100%;" domLayout="autoHeight" [theme]="theme" [rowData]="rows()" [columnDefs]="columns()" [defaultColDef]="defaultColDef" [autoSizeStrategy]="autoSizeStrategy" [enableCellTextSelection]="true" [animateRows]="false" />
+          } @else {
+            <div class="chart-settings"><label>Ось X <select aria-label="Ось X" [(ngModel)]="chartX">@for (column of data.columns; track $index) { <option [ngValue]="$index">{{ column.displayName }}</option> }</select></label><label>Значение <select aria-label="Значение графика" [(ngModel)]="chartY">@for (column of measures(); track column.index) { <option [ngValue]="column.index">{{ column.displayName }}</option> }</select></label><select aria-label="Тип графика" [(ngModel)]="chartType"><option value="bar">Столбцы</option><option value="line">Линия</option></select></div>
+            <query-chart [result]="data" [x]="chartX" [y]="chartY" [type]="chartType" />
+          }
+        } @else { <p class="result-placeholder">{{ query.parameters.length ? 'Задайте параметры запроса' : 'Выполните SQL' }}</p> }
+      </section>
+    } @else if (loading()) { <p class="result-placeholder">Загрузка…</p> }
+    @else if (!inspection() && !inspectionError() && !error()) {
+      <section class="welcome-card"><div class="welcome-symbol">▦<span>↗</span></div><h2>Dimensions, метрики и данные</h2><p>Откройте ссылку из подсказки в редакторе<br>или выберите готовый запрос ниже.</p><div class="starter-queries">@for (item of catalog(); track item.name) { @if (['queries.purchases', 'queries.registrations', 'queries.topups'].includes(item.name)) { <button (click)="choose(item, true)"><span>▦</span><strong>{{ item.title }}</strong><span>→</span></button> } }</div><div class="welcome-note">Dimension → SQL → Snowflake → результат</div></section>
+    }
+  </main>
+    </div>
+</div>
+</div>

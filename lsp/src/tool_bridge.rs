@@ -1,0 +1,92 @@
+use crate::workspace::Workspace;
+use serde_json::{json, Value};
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+};
+pub type Result<T> = std::result::Result<T, String>;
+pub struct Bridge {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+}
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Bridge {
+    pub fn new(w: &Workspace) -> Result<Self> {
+        let mut cmd = Command::new(crate::platform::lua()?);
+        w.configure(&mut cmd);
+        cmd.env(
+            "TYPEQL_LSP_BIN",
+            w.library
+                .join(format!("bin/typeql{}", std::env::consts::EXE_SUFFIX)),
+        )
+        .env("TYPEQL_EXPLORER_AUTOSTART", "0");
+        let mut child = cmd
+            .arg(w.library.join("scripts/typeql-tool-worker.lua"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            input: child.stdin.take().unwrap(),
+            output: BufReader::new(child.stdout.take().unwrap()),
+            child,
+        })
+    }
+    pub fn request(&mut self, r: Value) -> Result<Value> {
+        writeln!(self.input, "{r}")
+            .and_then(|_| self.input.flush())
+            .map_err(|e| e.to_string())?;
+        let mut line = String::new();
+        self.output
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        let result: Value = serde_json::from_str(&line)
+            .map_err(|e| format!("Lua bridge response: {e}; process may have exited"))?;
+        if let Some(e) = result["error"].as_str() {
+            return Err(e.into());
+        }
+        Ok(result["result"].clone())
+    }
+    pub fn get(&mut self, o: &Value, k: impl Into<Value>) -> Result<Value> {
+        self.request(json!({"op":"get","object":o,"key":k.into()}))
+    }
+    pub fn call(&mut self, o: &Value, args: Vec<Value>) -> Result<Value> {
+        self.request(json!({"op":"call","object":o,"args":args}))
+    }
+    pub fn method(&mut self, o: &Value, n: &str, args: Vec<Value>) -> Result<Value> {
+        self.request(json!({"op":"method","object":o,"name":n,"args":args}))
+    }
+    pub fn data(&mut self, o: &Value) -> Result<Value> {
+        if o.get("ref").is_some() {
+            self.request(json!({"op":"json","object":o}))
+        } else {
+            Ok(o.clone())
+        }
+    }
+    pub fn keys(&mut self, o: &Value) -> Result<Vec<String>> {
+        let v = self.request(json!({"op":"keys","object":o}))?;
+        let mut k: Vec<_> = v
+            .as_array()
+            .ok_or("keys must be array")?
+            .iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect();
+        k.sort();
+        Ok(k)
+    }
+    pub fn module(&mut self, n: &str) -> Result<Value> {
+        self.request(json!({"op":"module","name":n}))
+    }
+    pub fn invoke(&mut self, m: &str, f: &str, args: Vec<Value>) -> Result<Value> {
+        let m = self.module(m)?;
+        let f = self.get(&m, f)?;
+        self.call(&f, args)
+    }
+}

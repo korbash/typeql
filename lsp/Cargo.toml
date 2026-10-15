@@ -1,0 +1,59 @@
+[package]
+name = "typeql-lsp"
+version = "0.3.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "process", "io-util", "fs"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
+sha2 = "0.10"
+base64 = "0.22"
+openssl = "0.10"
+regex = "1"
+uuid = { version = "1", features = ["v4"] }
+chrono = "0.4"
+httpdate = "1"
+ryu-js = "1"
+libc = "0.2"
+tree-sitter = "0.26.13"
+tree-sitter-lua = "0.5.0"
+ignore = "0.4"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "typeql-lsp"
+path = "src/main.rs"
+
+[features]
+sql-check = ["dep:rusqlite", "dep:sqlparser"]
+
+[[bin]]
+name = "typeql-check"
+path = "src/bin/typeql-check.rs"
+required-features = ["sql-check"]
+
+[dependencies.rusqlite]
+version = "0.40.2"
+default-features = false
+features = ["bundled", "functions"]
+optional = true
+
+[dependencies.sqlparser]
+version = "0.63.0"
+default-features = false
+features = ["std", "visitor"]
+optional = true
+
+[dev-dependencies]
+rusqlite = { version = "0.40.2", default-features = false, features = ["bundled", "functions"] }
+sqlparser = { version = "0.63.0", default-features = false, features = ["std", "visitor"] }

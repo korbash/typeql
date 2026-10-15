@@ -1,0 +1,995 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use tree_sitter::{Node, Parser, Tree};
+
+const COMPLETION_SENTINEL: &str = "__TYPEQL_COMPLETION_CURSOR__";
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Position {
+    pub line: usize,
+    pub character: usize,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+pub struct Range {
+    pub start: Position,
+    pub end: Position,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Identifier {
+    pub name: String,
+    pub range: Range,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Binding {
+    pub name: String,
+    pub expression: String,
+    pub declaration_start_offset: usize,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HoverRole {
+    Identifier,
+    Member,
+    Method,
+    MetricField,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct HoverSyntax {
+    pub lexical_scopes: Vec<LexicalScope>,
+    pub identifier: Identifier,
+    pub role: HoverRole,
+    pub line_start_offset: usize,
+    pub expression: Option<String>,
+    pub receiver: Option<String>,
+    pub call: Option<String>,
+    pub runtime_expression: Option<String>,
+    pub evaluation_line: usize,
+    pub bindings: Vec<Binding>,
+    pub probe_offset: Option<usize>,
+    pub probe_offsets: Vec<usize>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct CompletionSyntax {
+    pub method_access: bool,
+    pub lexical_scopes: Vec<LexicalScope>,
+    pub receiver: String,
+    pub prefix: String,
+    pub line_start_offset: usize,
+    pub evaluation_line: usize,
+    pub bindings: Vec<Binding>,
+    pub probe_offset: Option<usize>,
+    pub probe_offsets: Vec<usize>,
+    pub runtime_source: Option<String>,
+}
+
+// Byte boundaries, not line numbers: declarations can share a line, contain
+// multiline strings, or end immediately before their enclosing `end`.
+fn statement(node: Node<'_>) -> Option<Node<'_>> {
+    let mut current = node;
+    while let Some(parent) = current.parent() {
+        if matches!(parent.kind(), "block" | "chunk") {
+            return Some(current);
+        }
+        current = parent;
+    }
+    None
+}
+
+fn collect_probe_offsets(node: Node<'_>, offsets: &mut BTreeSet<usize>) {
+    if matches!(node.kind(), "block" | "chunk") {
+        for child in named_children(node) {
+            if matches!(child.kind(), "comment" | "hash_bang_line")
+                || child.is_error()
+                || child.is_missing()
+            {
+                continue;
+            }
+            offsets.insert(child.start_byte());
+            if matches!(
+                child.kind(),
+                "variable_declaration" | "assignment_statement" | "function_call"
+            ) {
+                offsets.insert(child.end_byte());
+            }
+        }
+    }
+    for child in named_children(node) {
+        collect_probe_offsets(child, offsets);
+    }
+}
+
+fn tree_probe_offsets(tree: &Tree) -> Vec<usize> {
+    let mut offsets = BTreeSet::new();
+    collect_probe_offsets(tree.root_node(), &mut offsets);
+    offsets.into_iter().collect()
+}
+
+pub fn probe_offsets(source: &str) -> Result<Vec<usize>, String> {
+    Ok(tree_probe_offsets(&parse(source)?))
+}
+
+fn parser() -> Result<Parser, String> {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&tree_sitter_lua::LANGUAGE.into())
+        .map_err(|failure| failure.to_string())?;
+    Ok(parser)
+}
+
+fn parse(source: &str) -> Result<Tree, String> {
+    parser()?
+        .parse(source, None)
+        .ok_or_else(|| "Tree-sitter did not return a Lua syntax tree".to_string())
+}
+
+fn text(source: &str, node: Node<'_>) -> String {
+    source[node.byte_range()].to_string()
+}
+
+fn utf16_position(source: &str, byte_offset: usize) -> Position {
+    let prefix = &source[..byte_offset.min(source.len())];
+    let line_start = prefix.rfind('\n').map_or(0, |index| index + 1);
+    Position {
+        line: prefix.bytes().filter(|byte| *byte == b'\n').count(),
+        character: source[line_start..byte_offset.min(source.len())]
+            .encode_utf16()
+            .count(),
+    }
+}
+
+fn range(source: &str, node: Node<'_>) -> Range {
+    Range {
+        start: utf16_position(source, node.start_byte()),
+        end: utf16_position(source, node.end_byte()),
+    }
+}
+
+pub fn byte_offset(source: &str, position: Position) -> Result<usize, String> {
+    let mut line_start = 0;
+    for _ in 0..position.line {
+        let relative = source[line_start..]
+            .find('\n')
+            .ok_or_else(|| "position line is outside the document".to_string())?;
+        line_start += relative + 1;
+    }
+    let line_end = source[line_start..]
+        .find('\n')
+        .map_or(source.len(), |relative| line_start + relative);
+    let line = &source[line_start..line_end];
+    let mut utf16_units = 0;
+    for (relative, character) in line.char_indices() {
+        if utf16_units == position.character {
+            return Ok(line_start + relative);
+        }
+        utf16_units += character.len_utf16();
+        if utf16_units > position.character {
+            return Err("position splits a UTF-16 surrogate pair".to_string());
+        }
+    }
+    if utf16_units == position.character {
+        Ok(line_end)
+    } else {
+        Err("position character is outside the line".to_string())
+    }
+}
+
+fn line_start_offset(source: &str, byte_offset: usize) -> usize {
+    source[..byte_offset]
+        .rfind('\n')
+        .map_or(1, |index| index + 2)
+}
+
+fn node_at(root: Node<'_>, source_len: usize, offset: usize) -> Option<Node<'_>> {
+    let candidates = [offset.min(source_len), offset.saturating_sub(1)];
+    for candidate in candidates {
+        let end = (candidate + 1).min(source_len);
+        if let Some(node) = root.descendant_for_byte_range(candidate, end) {
+            return Some(node);
+        }
+    }
+    None
+}
+
+fn ancestor_of_kind<'tree>(mut node: Node<'tree>, kind: &str) -> Option<Node<'tree>> {
+    loop {
+        if node.kind() == kind {
+            return Some(node);
+        }
+        node = node.parent()?;
+    }
+}
+
+fn inside_literal_or_comment(mut node: Node<'_>) -> bool {
+    loop {
+        if matches!(node.kind(), "string" | "comment") {
+            return true;
+        }
+        let Some(parent) = node.parent() else {
+            return false;
+        };
+        node = parent;
+    }
+}
+
+fn identifier_at(root: Node<'_>, source_len: usize, offset: usize) -> Option<Node<'_>> {
+    let candidates = [offset.min(source_len), offset.saturating_sub(1)];
+    for candidate in candidates {
+        let end = (candidate + 1).min(source_len);
+        let Some(node) = root.descendant_for_byte_range(candidate, end) else {
+            continue;
+        };
+        if inside_literal_or_comment(node) {
+            continue;
+        }
+        if let Some(identifier) = ancestor_of_kind(node, "identifier") {
+            return Some(identifier);
+        }
+    }
+    None
+}
+
+fn named_children(node: Node<'_>) -> Vec<Node<'_>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor).collect()
+}
+
+fn assignment_parts(node: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
+    let assignment = if node.kind() == "assignment_statement" {
+        node
+    } else {
+        node.parent()
+            .filter(|parent| parent.kind() == "assignment_statement")?
+    };
+    let children = named_children(assignment);
+    let variables = children
+        .iter()
+        .copied()
+        .find(|child| child.kind() == "variable_list")?;
+    let expressions = children
+        .iter()
+        .copied()
+        .find(|child| child.kind() == "expression_list")?;
+    Some((variables, expressions))
+}
+
+fn assignment_target<'tree>(
+    identifier: Node<'tree>,
+) -> Option<(Node<'tree>, Node<'tree>, Node<'tree>)> {
+    let mut variable = identifier;
+    let variables = loop {
+        let parent = variable.parent()?;
+        if parent.kind() == "variable_list" {
+            break parent;
+        }
+        if matches!(parent.kind(), "expression_list" | "field" | "arguments") {
+            return None;
+        }
+        variable = parent;
+    };
+    let assignment = variables.parent()?;
+    let (variables, expressions) = assignment_parts(assignment)?;
+    let variable_nodes = named_children(variables);
+    let expression_nodes = named_children(expressions);
+    let index = variable_nodes
+        .iter()
+        .position(|candidate| candidate.id() == variable.id())?;
+    let expression = *expression_nodes.get(index)?;
+    let statement = assignment
+        .parent()
+        .filter(|parent| parent.kind() == "variable_declaration")
+        .unwrap_or(assignment);
+    Some((variable, expression, statement))
+}
+
+fn enclosing_value_assignment<'tree>(
+    node: Node<'tree>,
+) -> Option<(Node<'tree>, Node<'tree>, Node<'tree>)> {
+    let mut expression = node;
+    while let Some(parent) = expression.parent() {
+        if parent.kind() == "expression_list" {
+            let assignment = parent
+                .parent()
+                .filter(|candidate| candidate.kind() == "assignment_statement")?;
+            let (variables, expressions) = assignment_parts(assignment)?;
+            let expression_nodes = named_children(expressions);
+            let index = expression_nodes
+                .iter()
+                .position(|candidate| candidate.id() == expression.id())?;
+            let target = *named_children(variables).get(index)?;
+            let statement = assignment
+                .parent()
+                .filter(|candidate| candidate.kind() == "variable_declaration")
+                .unwrap_or(assignment);
+            return Some((target, expression, statement));
+        }
+        if matches!(parent.kind(), "block" | "chunk") {
+            return None;
+        }
+        expression = parent;
+    }
+    None
+}
+
+fn enclosing_assign_call(source: &str, identifier: Node<'_>) -> Option<String> {
+    let field = identifier.parent().filter(|node| node.kind() == "field")?;
+    if field
+        .child_by_field_name("name")
+        .is_none_or(|name| name.id() != identifier.id())
+    {
+        return None;
+    }
+    let mut current = field;
+    while let Some(parent) = current.parent() {
+        if parent.kind() == "function_call" {
+            let name = parent.child_by_field_name("name")?;
+            if name.kind() == "method_index_expression" {
+                let method = name.child_by_field_name("method")?;
+                if text(source, method) == "assign" {
+                    return Some(text(source, parent));
+                }
+            }
+        }
+        current = parent;
+    }
+    None
+}
+
+fn native_metrics_receiver(source: &str, identifier: Node<'_>) -> Option<String> {
+    let field = identifier.parent().filter(|n| n.kind() == "field")?;
+    if field.child_by_field_name("name")?.id() != identifier.id() {
+        return None;
+    }
+    let table = field.parent().filter(|n| n.kind() == "table_constructor")?;
+    let arguments = table.parent().filter(|n| n.kind() == "arguments")?;
+    let call = arguments.parent().filter(|n| n.kind() == "function_call")?;
+    let method = call
+        .child_by_field_name("name")?
+        .child_by_field_name("method")?;
+    if text(source, method) != "metrics" {
+        return None;
+    }
+    Some(text(source, arguments.named_child(0)?))
+}
+
+fn constructor_hover(source: &str, tree: &Tree, offset: usize) -> Option<HoverSyntax> {
+    let token = ancestor_of_kind(node_at(tree.root_node(), source.len(), offset)?, "string")?;
+    let arguments = token.parent().filter(|n| n.kind() == "arguments")?;
+    let call = arguments.parent().filter(|n| n.kind() == "function_call")?;
+    let method = call
+        .child_by_field_name("name")?
+        .child_by_field_name("method")?;
+    if !matches!(
+        text(source, method).as_str(),
+        "dimension" | "metric" | "values" | "table"
+    ) {
+        return None;
+    }
+    let assignment = enclosing_value_assignment(call);
+    Some(HoverSyntax {
+        lexical_scopes: lexical_scopes(source).unwrap_or_default(),
+        identifier: Identifier {
+            name: text(source, token).trim_matches(['\'', '"']).to_string(),
+            range: range(source, token),
+        },
+        role: HoverRole::Identifier,
+        line_start_offset: line_start_offset(source, call.start_byte()),
+        expression: Some(text(source, assignment.map_or(call, |(_, value, _)| value))),
+        receiver: None,
+        call: None,
+        runtime_expression: assignment.map(|(target, _, _)| text(source, target)),
+        evaluation_line: assignment.map_or(call.end_position().row + 2, |(_, _, st)| {
+            st.end_position().row + 2
+        }),
+        bindings: bindings(source, tree, token, token.start_byte()),
+        probe_offset: assignment.map(|(_, _, st)| st.end_byte()),
+        probe_offsets: tree_probe_offsets(tree),
+    })
+}
+
+fn enclosing_schema_field_call(source: &str, identifier: Node<'_>) -> Option<String> {
+    let field = identifier.parent().filter(|node| node.kind() == "field")?;
+    if field
+        .child_by_field_name("name")
+        .is_none_or(|name| name.id() != identifier.id())
+    {
+        return None;
+    }
+    let table = field
+        .parent()
+        .filter(|node| node.kind() == "table_constructor")?;
+    let group = table.parent().filter(|node| node.kind() == "field")?;
+    let group_name = group.child_by_field_name("name")?;
+    if !matches!(text(source, group_name).as_str(), "metrics" | "relations") {
+        return None;
+    }
+    let mut current = group;
+    while let Some(parent) = current.parent() {
+        if parent.kind() == "function_call" {
+            let name = parent.child_by_field_name("name")?;
+            if name.kind() == "method_index_expression" {
+                let method = name.child_by_field_name("method")?;
+                if matches!(
+                    text(source, method).as_str(),
+                    "dimension" | "derive" | "catalog" | "table"
+                ) {
+                    return Some(text(source, parent));
+                }
+            }
+            return None;
+        }
+        current = parent;
+    }
+    None
+}
+
+fn scope_ids(mut node: Node<'_>) -> Vec<usize> {
+    let mut result = Vec::new();
+    loop {
+        if matches!(node.kind(), "block" | "chunk") {
+            result.push(node.id());
+        }
+        let Some(parent) = node.parent() else {
+            return result;
+        };
+        node = parent;
+    }
+}
+
+fn containing_scope(mut node: Node<'_>) -> Option<Node<'_>> {
+    loop {
+        if matches!(node.kind(), "block" | "chunk") {
+            return Some(node);
+        }
+        node = node.parent()?;
+    }
+}
+
+fn collect_bindings(
+    source: &str,
+    node: Node<'_>,
+    before_offset: usize,
+    visible_scopes: &[usize],
+    output: &mut Vec<Binding>,
+) {
+    if node.start_byte() >= before_offset {
+        return;
+    }
+    if node.kind() == "variable_declaration"
+        && node.end_byte() <= before_offset
+        && containing_scope(node).is_some_and(|scope| visible_scopes.contains(&scope.id()))
+    {
+        if let Some(assignment) = named_children(node)
+            .into_iter()
+            .find(|child| child.kind() == "assignment_statement")
+        {
+            if let Some((variables, expressions)) = assignment_parts(assignment) {
+                let variable_nodes = named_children(variables);
+                let expression_nodes = named_children(expressions);
+                for (variable, expression) in variable_nodes.iter().zip(expression_nodes.iter()) {
+                    if variable.kind() == "identifier" {
+                        output.push(Binding {
+                            name: text(source, *variable),
+                            expression: text(source, *expression),
+                            declaration_start_offset: node.start_byte() + 1,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_bindings(source, child, before_offset, visible_scopes, output);
+    }
+}
+
+fn bindings(
+    source: &str,
+    tree: &Tree,
+    cursor_node: Node<'_>,
+    before_offset: usize,
+) -> Vec<Binding> {
+    let scopes = scope_ids(cursor_node);
+    let mut result = Vec::new();
+    collect_bindings(
+        source,
+        tree.root_node(),
+        before_offset,
+        &scopes,
+        &mut result,
+    );
+    result.sort_by_key(|binding| binding.declaration_start_offset);
+    result
+}
+
+fn model_name_hover(source: &str, tree: &Tree, offset: usize) -> Option<HoverSyntax> {
+    let node = node_at(tree.root_node(), source.len(), offset)?;
+    let token =
+        ancestor_of_kind(node, "string").or_else(|| ancestor_of_kind(node, "identifier"))?;
+    let field = token.parent().filter(|node| node.kind() == "field")?;
+    if text(source, field.child_by_field_name("name")?) != "name" {
+        return None;
+    }
+    let table = field
+        .parent()
+        .filter(|node| node.kind() == "table_constructor")?;
+    let arguments = table.parent().filter(|node| node.kind() == "arguments")?;
+    let call = arguments
+        .parent()
+        .filter(|node| node.kind() == "function_call")?;
+    let method = call
+        .child_by_field_name("name")?
+        .child_by_field_name("method")?;
+    if !matches!(
+        text(source, method).as_str(),
+        "dimension" | "derive" | "catalog" | "table"
+    ) {
+        return None;
+    }
+    let assignment = enclosing_value_assignment(call);
+    Some(HoverSyntax {
+        lexical_scopes: lexical_scopes(source).unwrap_or_default(),
+        identifier: Identifier {
+            name: text(source, token).trim_matches(['\'', '"']).to_string(),
+            range: range(source, token),
+        },
+        role: HoverRole::Identifier,
+        line_start_offset: line_start_offset(source, call.start_byte()),
+        expression: Some(text(source, assignment.map_or(call, |(_, value, _)| value))),
+        receiver: None,
+        call: None,
+        runtime_expression: assignment.map(|(target, _, _)| text(source, target)),
+        evaluation_line: assignment.map_or(call.end_position().row + 2, |(_, _, statement)| {
+            statement.end_position().row + 2
+        }),
+        bindings: bindings(source, tree, token, token.start_byte()),
+        probe_offset: assignment
+            .map(|(_, _, statement)| statement.end_byte())
+            .or_else(|| statement(call).map(|node| node.start_byte())),
+        probe_offsets: tree_probe_offsets(tree),
+    })
+}
+
+pub fn hover(source: &str, position: Position) -> Result<Option<HoverSyntax>, String> {
+    let offset = byte_offset(source, position)?;
+    let tree = parse(source)?;
+    let root = tree.root_node();
+    if let Some(context) =
+        constructor_hover(source, &tree, offset).or_else(|| model_name_hover(source, &tree, offset))
+    {
+        return Ok(Some(context));
+    }
+    let Some(identifier_node) = identifier_at(root, source.len(), offset) else {
+        return Ok(None);
+    };
+    let name = text(source, identifier_node);
+    let identifier = Identifier {
+        name: name.clone(),
+        range: range(source, identifier_node),
+    };
+    let mut role = HoverRole::Identifier;
+    let assignment = assignment_target(identifier_node);
+    let mut expression = assignment
+        .map(|(_, value, _)| text(source, value))
+        .or_else(|| Some(name.clone()));
+    let mut receiver = None;
+    let mut call = None;
+    let mut runtime_expression = assignment.map(|(target, _, _)| text(source, target));
+    let mut evaluation_line = assignment.map_or(position.line + 1, |(_, _, statement)| {
+        statement.end_position().row + 2
+    });
+    let mut probe_offset = assignment
+        .map(|(_, _, statement)| statement.end_byte())
+        .or_else(|| statement(identifier_node).map(|node| node.start_byte()));
+
+    if let Some(parent) = identifier_node.parent() {
+        if parent.kind() == "dot_index_expression"
+            && parent
+                .child_by_field_name("field")
+                .is_some_and(|field| field.id() == identifier_node.id())
+        {
+            role = HoverRole::Member;
+            receiver = parent
+                .child_by_field_name("table")
+                .map(|node| text(source, node));
+            expression = Some(text(source, parent));
+        } else if parent.kind() == "method_index_expression"
+            && parent
+                .child_by_field_name("method")
+                .is_some_and(|method| method.id() == identifier_node.id())
+        {
+            if let Some(function_call) = parent
+                .parent()
+                .filter(|candidate| candidate.kind() == "function_call")
+            {
+                role = HoverRole::Method;
+                receiver = parent
+                    .child_by_field_name("table")
+                    .map(|node| text(source, node));
+                call = Some(text(source, function_call));
+                expression = None;
+            }
+        } else if let Some(domain) = native_metrics_receiver(source, identifier_node) {
+            role = HoverRole::MetricField;
+            receiver = Some(domain.clone());
+            runtime_expression = Some(domain);
+            expression = None;
+            if let Some(st) = statement(identifier_node) {
+                probe_offset = Some(st.end_byte());
+                evaluation_line = st.end_position().row + 2;
+            }
+        } else if let Some(assign_call) = enclosing_assign_call(source, identifier_node)
+            .or_else(|| enclosing_schema_field_call(source, identifier_node))
+        {
+            role = HoverRole::MetricField;
+            expression = None;
+            call = Some(assign_call);
+            if let Some((target, _, statement)) = enclosing_value_assignment(identifier_node) {
+                let target_expression = text(source, target);
+                receiver = Some(target_expression.clone());
+                runtime_expression = Some(target_expression);
+                evaluation_line = statement.end_position().row + 2;
+                probe_offset = Some(statement.end_byte());
+            }
+        }
+    }
+
+    Ok(Some(HoverSyntax {
+        lexical_scopes: lexical_scopes(source).unwrap_or_default(),
+        identifier,
+        role,
+        line_start_offset: line_start_offset(source, identifier_node.start_byte()),
+        expression,
+        receiver,
+        call,
+        runtime_expression,
+        evaluation_line,
+        bindings: bindings(source, &tree, identifier_node, identifier_node.start_byte()),
+        probe_offset,
+        probe_offsets: tree_probe_offsets(&tree),
+    }))
+}
+
+fn find_sentinel_identifier<'tree>(source: &str, node: Node<'tree>) -> Option<Node<'tree>> {
+    if node.kind() == "identifier" && text(source, node).contains(COMPLETION_SENTINEL) {
+        return Some(node);
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if let Some(found) = find_sentinel_identifier(source, child) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+pub fn completion(source: &str, position: Position) -> Result<Option<CompletionSyntax>, String> {
+    let offset = byte_offset(source, position)?;
+    let mut access = offset;
+    while access > 0
+        && (source.as_bytes()[access - 1].is_ascii_alphanumeric()
+            || source.as_bytes()[access - 1] == b'_')
+    {
+        access -= 1;
+    }
+    while access > 0 && source.as_bytes()[access - 1].is_ascii_whitespace() {
+        access -= 1;
+    }
+    let method_access = access > 0 && source.as_bytes()[access - 1] == b':';
+    let mut completed = String::with_capacity(source.len() + COMPLETION_SENTINEL.len());
+    completed.push_str(&source[..offset]);
+    completed.push_str(COMPLETION_SENTINEL);
+    completed.push_str(&source[offset..]);
+    // A method being typed may have no argument list yet. Read its receiver
+    // as a field in the probe-only source, preserving every byte position.
+    if method_access {
+        completed.replace_range(access - 1..access, ".");
+    }
+    let completed_tree = parse(&completed)?;
+    let Some(identifier) = find_sentinel_identifier(&completed, completed_tree.root_node()) else {
+        return Ok(None);
+    };
+    if inside_literal_or_comment(identifier) {
+        return Ok(None);
+    }
+    let Some(index) = identifier
+        .parent()
+        .filter(|parent| parent.kind() == "dot_index_expression")
+    else {
+        return Ok(None);
+    };
+    let Some(table) = index.child_by_field_name("table") else {
+        return Ok(None);
+    };
+    let field = text(&completed, identifier);
+    let prefix = field.replace(COMPLETION_SENTINEL, "");
+    let original_tree = parse(source)?;
+    let cursor_node = node_at(original_tree.root_node(), source.len(), offset)
+        .unwrap_or(original_tree.root_node());
+    // An unfinished `model.` cannot be loaded as Lua. The sentinel repairs
+    // only the field under completion; the probe still runs before that
+    // statement, with all preceding unsaved declarations intact.
+    let needs_repair = method_access || prefix.is_empty() || original_tree.root_node().has_error();
+    Ok(Some(CompletionSyntax {
+        method_access,
+        lexical_scopes: lexical_scopes(source).unwrap_or_default(),
+        receiver: text(&completed, table),
+        prefix,
+        line_start_offset: line_start_offset(source, offset),
+        evaluation_line: position.line + 1,
+        bindings: bindings(source, &original_tree, cursor_node, offset),
+        probe_offset: statement(if needs_repair {
+            identifier
+        } else {
+            cursor_node
+        })
+        .map(|node| node.start_byte()),
+        probe_offsets: tree_probe_offsets(if needs_repair {
+            &completed_tree
+        } else {
+            &original_tree
+        }),
+        runtime_source: needs_repair.then_some(completed),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(source: &str, needle: &str, inside: usize) -> Position {
+        let offset = source.find(needle).unwrap() + inside;
+        utf16_position(source, offset)
+    }
+
+    #[test]
+    fn rejects_strings_and_resolves_member_calls() {
+        let source = r#"local model = rows:filter(rows.ok)
+local value = model.seller
+model:named("DealAttempt", "doc")
+"#;
+        assert!(hover(source, at(source, "DealAttempt", 3))
+            .unwrap()
+            .is_none());
+        let seller = hover(source, at(source, "seller", 3)).unwrap().unwrap();
+        assert_eq!(seller.role, HoverRole::Member);
+        assert_eq!(seller.receiver.as_deref(), Some("model"));
+        assert_eq!(seller.expression.as_deref(), Some("model.seller"));
+        let filter = hover(source, at(source, "filter", 3)).unwrap().unwrap();
+        assert_eq!(filter.role, HoverRole::Method);
+        assert_eq!(filter.receiver.as_deref(), Some("rows"));
+        assert_eq!(filter.call.as_deref(), Some("rows:filter(rows.ok)"));
+    }
+
+    #[test]
+    fn resolves_declarations_assign_fields_and_visible_bindings() {
+        let source = r#"local rows = source.rows
+local union = rows:assign {
+  price = rows.amount + 1,
+}
+local selected = union.price
+"#;
+        let union = hover(source, at(source, "union =", 2)).unwrap().unwrap();
+        assert_eq!(
+            union.expression.as_deref(),
+            Some("rows:assign {\n  price = rows.amount + 1,\n}")
+        );
+        assert_eq!(union.runtime_expression.as_deref(), Some("union"));
+        assert_eq!(union.evaluation_line, 5);
+        let price = hover(source, at(source, "price =", 2)).unwrap().unwrap();
+        assert_eq!(price.role, HoverRole::MetricField);
+        assert!(price.call.as_deref().unwrap().starts_with("rows:assign"));
+        assert_eq!(price.receiver.as_deref(), Some("union"));
+        assert_eq!(price.runtime_expression.as_deref(), Some("union"));
+        assert_eq!(price.evaluation_line, 5);
+        let selected = hover(source, at(source, "union.price", 8))
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.bindings.len(), 2);
+        assert_eq!(selected.bindings[1].name, "union");
+    }
+
+    #[test]
+    fn resolves_metric_fields_in_model_builders() {
+        let source = r#"local goods = project:derive {
+  metrics = {
+    good_id = good.id,
+  },
+}
+"#;
+        let field = hover(source, at(source, "good_id", 3)).unwrap().unwrap();
+        assert_eq!(field.role, HoverRole::MetricField);
+        assert_eq!(field.receiver.as_deref(), Some("goods"));
+        assert_eq!(field.runtime_expression.as_deref(), Some("goods"));
+        assert_eq!(field.evaluation_line, 6);
+        assert!(field.call.as_deref().unwrap().starts_with("project:derive"));
+    }
+
+    #[test]
+    fn resolves_model_names_but_ignores_ordinary_strings() {
+        let source = "local goods = project:derive {\n  name = \"AdoptGoods\",\n  doc = \"Description\",\n}\nlocal other = { name = \"Unrelated\" }\n";
+        for token in ["AdoptGoods", "name ="] {
+            let model = hover(source, at(source, token, 2)).unwrap().unwrap();
+            assert_eq!(model.role, HoverRole::Identifier);
+            assert_eq!(model.runtime_expression.as_deref(), Some("goods"));
+            assert_eq!(model.evaluation_line, 5);
+            assert!(model
+                .expression
+                .as_deref()
+                .unwrap()
+                .starts_with("project:derive"));
+        }
+        for token in ["Description", "Unrelated"] {
+            assert!(hover(source, at(source, token, 2)).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn keeps_bindings_inside_their_lexical_scope() {
+        let source = r#"local value = source.outer
+do
+  local value = source.inner
+  local inside = value.metric
+end
+local outside = value.metric
+"#;
+        let inside = hover(source, at(source, "value.metric", 2))
+            .unwrap()
+            .unwrap();
+        let inside_values: Vec<_> = inside
+            .bindings
+            .iter()
+            .filter(|binding| binding.name == "value")
+            .collect();
+        assert_eq!(inside_values.len(), 2);
+        assert_eq!(inside_values[1].expression, "source.inner");
+
+        let outside_source = &source[source.find("local outside").unwrap()..];
+        let outside_position = at(outside_source, "value.metric", 2);
+        let outside_offset = source.find("local outside").unwrap();
+        let outside = hover(
+            source,
+            utf16_position(
+                source,
+                outside_offset + byte_offset(outside_source, outside_position).unwrap(),
+            ),
+        )
+        .unwrap()
+        .unwrap();
+        let outside_values: Vec<_> = outside
+            .bindings
+            .iter()
+            .filter(|binding| binding.name == "value")
+            .collect();
+        assert_eq!(outside_values.len(), 1);
+        assert_eq!(outside_values[0].expression, "source.outer");
+    }
+
+    #[test]
+    fn completes_empty_and_partial_fields_from_the_ast() {
+        let empty = "local rows = source.rows\nrows.\n";
+        let syntax = completion(empty, at(empty, "rows.", 5)).unwrap().unwrap();
+        assert_eq!(syntax.receiver, "rows");
+        assert_eq!(syntax.prefix, "");
+
+        let partial = "local rows = source.rows\nrows.sel\n";
+        let syntax = completion(partial, at(partial, "rows.sel", 8))
+            .unwrap()
+            .unwrap();
+        assert_eq!(syntax.receiver, "rows");
+        assert_eq!(syntax.prefix, "sel");
+    }
+
+    #[test]
+    fn rejects_comments_and_all_lua_string_forms() {
+        let source = r#"-- model.seller must stay plain text
+local quoted = "model.seller"
+local long = [[model.seller]]
+local model = source.rows
+"#;
+        assert!(hover(source, at(source, "model.seller", 8))
+            .unwrap()
+            .is_none());
+
+        let quoted = &source[source.find('\n').unwrap() + 1..];
+        assert!(hover(quoted, at(quoted, "model.seller", 8))
+            .unwrap()
+            .is_none());
+
+        let long = &quoted[quoted.find('\n').unwrap() + 1..];
+        assert!(hover(long, at(long, "model.seller", 8)).unwrap().is_none());
+
+        assert!(completion(
+            "local text = [[model.]]",
+            Position {
+                line: 0,
+                character: 21
+            }
+        )
+        .unwrap()
+        .is_none());
+    }
+
+    #[test]
+    fn converts_lsp_utf16_positions_without_losing_the_identifier_range() {
+        let source = "local emoji = '😀'\nlocal model = source.rows\nmodel.seller\n";
+        let syntax = hover(source, at(source, "seller", 3)).unwrap().unwrap();
+        assert_eq!(syntax.identifier.name, "seller");
+        assert_eq!(
+            syntax.identifier.range.start,
+            Position {
+                line: 2,
+                character: 6
+            }
+        );
+        assert_eq!(
+            syntax.identifier.range.end,
+            Position {
+                line: 2,
+                character: 12
+            }
+        );
+        assert_eq!(
+            byte_offset(
+                source,
+                Position {
+                    line: 0,
+                    character: 17
+                }
+            )
+            .unwrap(),
+            19
+        );
+        assert!(byte_offset(
+            source,
+            Position {
+                line: 0,
+                character: 16
+            }
+        )
+        .is_err());
+    }
+}
+
+/// Lexical block intervals used by the Lua runtime as well as editor analysis.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct LexicalScope {
+    pub id: usize,
+    pub parent: Option<usize>,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub start_byte: usize,
+    pub end_byte: usize,
+}
+
+pub fn lexical_scopes(source: &str) -> Result<Vec<LexicalScope>, String> {
+    fn walk(node: Node<'_>, parent: Option<usize>, scopes: &mut Vec<LexicalScope>) {
+        let parent = if matches!(node.kind(), "chunk" | "block") {
+            let id = scopes.len();
+            scopes.push(LexicalScope {
+                id,
+                parent,
+                start_line: node.start_position().row + 1,
+                end_line: node.end_position().row + 1,
+                start_byte: node.start_byte(),
+                end_byte: node.end_byte(),
+            });
+            Some(id)
+        } else {
+            parent
+        };
+        for child in named_children(node) {
+            walk(child, parent, scopes);
+        }
+    }
+    let tree = parse(source)?;
+    let mut scopes = Vec::new();
+    walk(tree.root_node(), None, &mut scopes);
+    Ok(scopes)
+}

@@ -1,0 +1,87 @@
+relationship-graph { display:block }
+.relationship-graph .rg-containers { margin-top:20px; border-top:1px solid #e4eaf0; padding-top:16px }
+.relationship-graph .rg-containers h3 { margin:0; font-size:12px; color:#526479 }
+.relationship-graph .rg-containers button { display:block; margin:8px 0; max-width:100%; overflow-wrap:anywhere; text-align:left; color:#287bbc }
+.relationship-graph { display:grid; grid-template-columns:300px minmax(0,1fr); height:calc(100dvh - 65px); min-height:320px; background:#fff; overflow:hidden }
+.relationship-graph button { border:1px solid #dfe7ef; border-radius:6px; padding:7px 10px; background:#fff; font-size:12px }
+.relationship-graph button:hover { background:#f1f7fd }
+.relationship-graph button.active { background:#eaf4fd; color:#287bbc; border-color:#c1dcef }
+.relationship-graph small { color:#8b9bac }
+.relationship-graph i { display:inline-block; flex-shrink:0; width:7px; height:7px; border-radius:50% }
+.relationship-graph .rg-sidebar { display:flex; flex-direction:column; min-height:0; overflow:auto; border-right:1px solid #e4eaf0; background:#fff }
+.relationship-graph .rg-sidebar-heading { display:flex; align-items:center; justify-content:space-between; padding:23px 20px 16px }
+.relationship-graph .rg-sidebar-heading h2 { margin:0; font-size:15px }
+.relationship-graph .rg-search { display:block; padding:0 16px 18px }
+.relationship-graph .rg-search input { width:100%; font-size:12px }
+.relationship-graph .rg-files { padding:0 16px 20px; font-size:12px }
+.relationship-graph .rg-files-heading { display:flex; align-items:center; justify-content:space-between; color:#8395a8 }
+.relationship-graph .rg-files h3 { font-size:12px; color:#526479; margin:0 }
+.relationship-graph .rg-file-actions { display:flex; gap:12px; margin:12px 0 }
+.relationship-graph .rg-file-actions button { padding:0; border:0; background:none; color:#398dcc; font-size:11px }
+.relationship-graph .rg-file-context { font-size:11px; line-height:1.5; color:#8b9bac; overflow-wrap:anywhere; margin:12px 0 8px }
+.relationship-graph .rg-file-list label { display:flex; align-items:center; gap:7px; padding:9px 4px; cursor:pointer; border-radius:5px }
+.relationship-graph .rg-file-list label:hover { background:#f1f7fd }
+.relationship-graph .rg-file-list input { margin:0; flex-shrink:0 }
+.relationship-graph .rg-file-list label span { overflow-wrap:anywhere; min-width:0; line-height:1.5; flex:1 }
+.relationship-graph .rg-file-list label:has(input:not(:checked)) { color:#91a0af }
+.relationship-graph .rg-main { display:flex; flex-direction:column; min-width:0; min-height:0 }
+.relationship-graph .rg-toolbar { display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:12px 16px; border-bottom:1px solid #e4eaf0 }
+.relationship-graph .rg-toolbar label { display:flex; align-items:center; gap:7px; font-size:12px; color:#728198 }
+.relationship-graph select { padding:6px; max-width:200px; font-size:12px }
+.relationship-graph .rg-segments { display:flex; gap:4px }
+.relationship-graph .rg-stage { position:relative; flex:1; min-height:0; background:#f8fafc; background-image:radial-gradient(#d8e3ed .7px,transparent .7px); background-size:22px 22px; min-width:0 }
+.relationship-graph svg { display:block; width:100%; height:100%; touch-action:none }
+.relationship-graph .rg-details { padding:22px 20px; border-top:1px solid #e4eaf0; min-width:0 }
+.relationship-graph .rg-kind { font-size:10px; letter-spacing:1px; color:#8b9bac; text-transform:uppercase }
+.relationship-graph .rg-details h2 { font-size:21px; margin:10px 0 14px; overflow-wrap:anywhere }
+.relationship-graph .rg-details p { font-size:12px; line-height:1.7; color:#738599; overflow-wrap:anywhere }
+.relationship-graph .rg-signature { font-family:ui-monospace,monospace; color:#34465a!important }
+.relationship-graph .rg-file-name { display:flex; gap:8px; align-items:center }
+.relationship-graph .rg-detail-action { display:block; margin:10px 0; color:#398dcc }
+.relationship-graph .rg-location { display:block; font-size:10px; overflow-wrap:anywhere; line-height:1.5 }
+.relationship-graph .rg-help { border-top:1px solid #e4eaf0; margin-top:24px; padding-top:16px; font-size:11px; line-height:1.7; color:#91a0af }
+.relationship-graph .rg-footer { position:absolute; bottom:12px; left:15px; right:15px; display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:11px; color:#8b9bac; pointer-events:none }
+.relationship-graph .rg-footer>div { display:flex; pointer-events:auto }
+.relationship-graph .rg-footer button { padding:5px 8px }
+.relationship-graph .rg-notice { margin:0; padding:10px 16px; background:#f1f7fd; font-size:12px; color:#52718d }
+.relationship-graph .rg-error { padding:12px 16px; color:#b14444 }
+.relationship-graph .rg-incoming { position:absolute; bottom:58px; left:16px; right:16px; background:#fff; border:1px solid #dfe7ef; border-radius:8px; padding:10px; display:flex; justify-content:space-between; align-items:center; font-size:12px }
+.relationship-graph .rg-mobile-toggle { display:none }
+.relationship-graph .rg-node,.relationship-graph .rg-metric{cursor:pointer;outline:none}.relationship-graph .rg-node>.rg-node-surface{fill:#e7eff5;stroke:#d1dee8;stroke-width:1}.relationship-graph .rg-node.rg-focused>.rg-node-surface{fill:#ccdfed;stroke:#b3cbdc;stroke-width:1.2}.relationship-graph .rg-node:hover>.rg-node-surface{fill:#dbe8f1;stroke:#becfdd}.relationship-graph .rg-node.rg-focused:hover>.rg-node-surface{fill:#c4d9e8}.relationship-graph .rg-node:focus-visible>.rg-node-surface{stroke:#718da4;stroke-width:2}.relationship-graph .rg-surface{fill:#fff;stroke-width:1;stroke-opacity:.95;stroke-linejoin:round}.relationship-graph .rg-metric:hover .rg-surface,.relationship-graph .rg-metric:focus .rg-surface{stroke-width:1.6}.relationship-graph .rg-name{font-size:13px;font-weight:600;fill:#34465a}.relationship-graph .rg-node .rg-name{font-size:16px;font-weight:750;fill:#253f54}.relationship-graph .rg-node .rg-caption{fill:#71889b}.relationship-graph .rg-caption{font-size:10px;fill:#8395a8}.relationship-graph .rg-file{font-size:9px;fill:#9aa9b7}.relationship-graph .rg-content{pointer-events:none}.relationship-graph .rg-line{fill:none;stroke-width:1.8;stroke-opacity:.95;stroke-linecap:butt}.relationship-graph .rg-arrow{fill-opacity:.95}
+@media(max-width:1000px) { .relationship-graph { grid-template-columns:260px minmax(0,1fr) } }
+@media(max-width:740px) {
+  .relationship-graph { grid-template-columns:minmax(0,1fr); position:relative }
+  .relationship-graph .rg-sidebar { display:none; position:absolute; z-index:4; top:0; bottom:0; left:0; width:min(310px,100%); box-shadow:8px 0 30px #23405a20 }
+  .relationship-graph .rg-sidebar-open { display:flex }
+  .relationship-graph .rg-mobile-toggle { display:block }
+  .relationship-graph .rg-toolbar { gap:8px; padding:10px }
+  .relationship-graph .rg-toolbar select { max-width:150px }
+  .relationship-graph .rg-footer { font-size:10px }
+}
+
+.relationship-graph .rg-view-tabs { margin:0 16px 18px; display:flex }
+.relationship-graph .rg-view-tabs button { flex:1; padding:9px 8px; border:0; background:transparent; font-size:12px }
+.relationship-graph .rg-view-tabs button.selected { background:#fff; color:#2476b5; box-shadow:0 1px 4px #24436024 }
+.relationship-graph .rg-description { font-size:11px; fill:#75889b }
+.relationship-graph svg text { pointer-events:auto; user-select:text; cursor:text }
+.relationship-graph .rg-row-hit { fill:transparent }
+.relationship-graph .rg-metric-row { cursor:pointer; outline:none }
+.relationship-graph .rg-metric-row .rg-name { fill:var(--namespace-color,#34465a) }
+.relationship-graph .rg-namespace-mark { pointer-events:none }
+.relationship-graph .rg-metric-row:hover .rg-row-hit,.relationship-graph .rg-metric-row:focus .rg-row-hit { fill:#eaf4fd }
+.relationship-graph .rg-row-divider { stroke:#dfe7ef; stroke-width:1; pointer-events:none }
+
+.relationship-graph .rg-composite-title { font-size:12px; font-weight:650; fill:#57748b }
+.relationship-graph .rg-composite-hit { fill:transparent; outline:none; cursor:pointer }
+.relationship-graph .rg-composite-hit:focus-visible { stroke:#718da4; stroke-width:2 }
+.relationship-graph .rg-component { cursor:pointer; outline:none }
+.relationship-graph .rg-component-surface { fill:#f8fbfd; stroke:#cedce7; stroke-width:1 }
+.relationship-graph .rg-component:hover .rg-component-surface { fill:#fff; stroke:#8eafc8 }
+.relationship-graph .rg-component:focus-visible .rg-component-surface { fill:#fff; stroke:#398dcc; stroke-width:2 }
+.relationship-graph .rg-component-name { font-size:14px; font-weight:750; fill:#253f54 }
+.relationship-graph .rg-component-operator { font-size:18px; font-weight:500; fill:#71889b }
+
+.relationship-graph .rg-files-legend { display:flex; justify-content:space-between; gap:8px; font-size:10px; color:#8b9bac; margin-bottom:8px }
+.relationship-graph .rg-file-counts { display:flex; flex-direction:column; flex-shrink:0; align-items:flex-end; gap:3px; min-width:32px; font-size:10px; font-variant-numeric:tabular-nums }
+.relationship-graph .rg-file-counts span { white-space:nowrap }
+.relationship-graph .rg-filtered-depth { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }

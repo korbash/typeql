@@ -1,0 +1,365 @@
+//! One source record per semantic key. Runtime handles are aliases; nested
+//! sources are ID links, expanded only when emitting a closed graph or response.
+use crate::catalog::Source;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+pub(crate) type Id = u64;
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Record {
+    // Child declarations have been removed from this body and replaced by IDs.
+    pub data: Source,
+    pub input: Option<Id>,
+    pub alternatives: Vec<Id>,
+    pub branches: Vec<Id>,
+}
+#[derive(Default)]
+pub(crate) struct Registry {
+    records: HashMap<Id, Record>,
+    keys: HashMap<String, Id>,
+    runtimes: HashMap<u64, Id>,
+    revisions: HashMap<Id, u64>,
+    revision_inputs: HashMap<Id, Vec<(Id, u64)>>,
+    pub registrations: u64,
+    pub expansions: std::cell::Cell<u64>,
+}
+impl Registry {
+    pub(crate) fn len(&self) -> usize {
+        self.records.len()
+    }
+    fn semantic_key(source: &Source) -> String {
+        if source.tag == "unit" {
+            "unit".into()
+        } else if let Some(id) = source.id {
+            format!("plan:{id}")
+        } else {
+            source.key.clone().unwrap_or_else(|| "unknown".into())
+        }
+    }
+    pub(crate) fn register(&mut self, value: &Value) -> Result<Id> {
+        let source = serde_json::from_value(value.clone())
+            .map_err(|e| format!("invalid source declaration: {e}"))?;
+        self.intern(source)
+    }
+    fn intern(&mut self, mut source: Source) -> Result<Id> {
+        let key = Self::semantic_key(&source);
+        let input = source.input.take().map(|s| self.intern(*s)).transpose()?;
+        let alternatives = std::mem::take(&mut source.alternatives)
+            .into_iter()
+            .map(|s| self.intern(s))
+            .collect::<Result<_>>()?;
+        let branches = std::mem::take(&mut source.branches)
+            .into_iter()
+            .map(|s| self.intern(s))
+            .collect::<Result<_>>()?;
+        let id = *self.keys.entry(key).or_insert_with(crate::allocate);
+        let record = Record {
+            data: source,
+            input,
+            alternatives,
+            branches,
+        };
+        self.registrations += 1;
+        self.revisions.remove(&id);
+        if self.records.get(&id) != Some(&record) {
+            self.records.insert(id, record);
+        }
+        Ok(id)
+    }
+    pub(crate) fn update(&mut self, updates: &Value) -> Result<()> {
+        for update in updates.as_array().into_iter().flatten() {
+            let handle = &update["handle"];
+            let runtime = handle["_runtime"]
+                .as_u64()
+                .ok_or("missing source runtime")?;
+            let revision = handle["_revision"]
+                .as_u64()
+                .ok_or("missing source revision")?;
+            let data: Source = serde_json::from_value(update["data"].clone())
+                .map_err(|e| format!("invalid source update: {e}"))?;
+            let input = if update["input"].is_object() {
+                Some(self.bind(&update["input"], None)?)
+            } else {
+                None
+            };
+            let mut children = [Vec::new(), Vec::new()];
+            for (i, name) in ["alternatives", "branches"].iter().enumerate() {
+                for child in update[name].as_array().into_iter().flatten() {
+                    children[i].push(self.bind(child, None)?);
+                }
+            }
+            let key = Self::semantic_key(&data);
+            let id = *self.keys.entry(key).or_insert_with(crate::allocate);
+            let mut expected = Vec::new();
+            if let Some(input) = input {
+                expected.push((
+                    input,
+                    update["input"]["_revision"]
+                        .as_u64()
+                        .ok_or("missing child source revision")?,
+                ));
+            }
+            for (i, name) in ["alternatives", "branches"].iter().enumerate() {
+                for (child, handle) in children[i]
+                    .iter()
+                    .zip(update[name].as_array().into_iter().flatten())
+                {
+                    expected.push((
+                        *child,
+                        handle["_revision"]
+                            .as_u64()
+                            .ok_or("missing child source revision")?,
+                    ));
+                }
+            }
+            self.revision_inputs.insert(id, expected);
+            self.records.insert(
+                id,
+                Record {
+                    data,
+                    input,
+                    alternatives: std::mem::take(&mut children[0]),
+                    branches: std::mem::take(&mut children[1]),
+                },
+            );
+            self.runtimes.insert(runtime, id);
+            self.revisions.insert(id, revision);
+            self.registrations += 1;
+        }
+        Ok(())
+    }
+    pub(crate) fn insert_record(&mut self, record: Record) -> Id {
+        let key = Self::semantic_key(&record.data);
+        let id = *self.keys.entry(key).or_insert_with(crate::allocate);
+        // A native change must be acknowledged by a Lua declaration before its
+        // versioned runtime handle can be used again.
+        self.revisions.remove(&id);
+        self.records.insert(id, record);
+        self.registrations += 1;
+        id
+    }
+    fn current(&self, id: Id, revision: u64, seen: &mut HashSet<Id>) -> bool {
+        if self.revisions.get(&id) != Some(&revision) {
+            return false;
+        }
+        if !seen.insert(id) {
+            return true;
+        }
+        self.revision_inputs
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .all(|(child, version)| self.current(*child, *version, seen))
+    }
+    pub(crate) fn bind(&mut self, handle: &Value, data: Option<&Value>) -> Result<Id> {
+        let runtime = handle["_runtime"].as_u64();
+        let id = if let Some(data) = data.filter(|v| v.is_object()) {
+            self.register(data)?
+        } else if let Some(runtime) = runtime {
+            *self
+                .runtimes
+                .get(&runtime)
+                .ok_or("missing metric source declaration")?
+        } else {
+            let source: Source = serde_json::from_value(handle.clone())
+                .map_err(|e| format!("invalid source handle: {e}"))?;
+            let key = Self::semantic_key(&source);
+            match self.keys.get(&key) {
+                Some(id) => *id,
+                None => self.intern(source)?,
+            }
+        };
+        if data.is_none() {
+            if let Some(revision) = handle["_revision"].as_u64() {
+                if !self.current(id, revision, &mut HashSet::new()) {
+                    return Err("stale source handle; resend declaration".into());
+                }
+            }
+        }
+        if let Some(runtime) = runtime {
+            self.runtimes.insert(runtime, id);
+        }
+        Ok(id)
+    }
+    pub(crate) fn bind_id(&mut self, handle: &Value, id: Id) -> Result<()> {
+        self.get(id)?;
+        let runtime = handle["_runtime"]
+            .as_u64()
+            .ok_or("missing source runtime")?;
+        self.runtimes.insert(runtime, id);
+        Ok(())
+    }
+    pub(crate) fn get(&self, id: Id) -> Result<&Record> {
+        self.records
+            .get(&id)
+            .ok_or("unknown canonical source".into())
+    }
+    pub(crate) fn key(&self, id: Id) -> Result<String> {
+        Ok(Self::semantic_key(&self.get(id)?.data))
+    }
+    pub(crate) fn runtime(&self, id: u64) -> Result<Value> {
+        self.expand(
+            *self
+                .runtimes
+                .get(&id)
+                .ok_or("unknown source runtime handle")?,
+        )
+    }
+    pub(crate) fn runtime_record(&self, runtime: u64) -> Result<&Record> {
+        self.get(
+            *self
+                .runtimes
+                .get(&runtime)
+                .ok_or("unknown source runtime handle")?,
+        )
+    }
+    /// Resolve a source for a newly registered formula, without a JSON roundtrip.
+    pub(crate) fn runtime_typed(&self, runtime: u64) -> Result<Source> {
+        fn visit(registry: &Registry, id: Id, active: &mut HashSet<Id>) -> Result<Source> {
+            if !active.insert(id) {
+                return Err("cyclic source declaration".into());
+            }
+            let record = registry.get(id)?;
+            let mut source = record.data.clone();
+            source.input = record
+                .input
+                .map(|id| visit(registry, id, active).map(Box::new))
+                .transpose()?;
+            source.alternatives = record
+                .alternatives
+                .iter()
+                .map(|id| visit(registry, *id, active))
+                .collect::<Result<_>>()?;
+            source.branches = record
+                .branches
+                .iter()
+                .map(|id| visit(registry, *id, active))
+                .collect::<Result<_>>()?;
+            active.remove(&id);
+            Ok(source)
+        }
+        visit(
+            self,
+            *self
+                .runtimes
+                .get(&runtime)
+                .ok_or("unknown source runtime handle")?,
+            &mut HashSet::new(),
+        )
+    }
+    pub(crate) fn expand(&self, id: Id) -> Result<Value> {
+        self.expansions.set(self.expansions.get() + 1);
+        fn visit(registry: &Registry, id: Id, active: &mut HashSet<Id>) -> Result<Value> {
+            if !active.insert(id) {
+                return Err("cyclic source declaration".into());
+            }
+            let record = registry.get(id)?;
+            let mut value = serde_json::to_value(&record.data).map_err(|e| e.to_string())?;
+            if let Some(input) = record.input {
+                value["input"] = visit(registry, input, active)?;
+            }
+            for (key, ids) in [
+                ("alternatives", &record.alternatives),
+                ("branches", &record.branches),
+            ] {
+                value[key] = json!(ids
+                    .iter()
+                    .map(|id| visit(registry, *id, active))
+                    .collect::<Result<Vec<_>>>()?);
+            }
+            active.remove(&id);
+            Ok(value)
+        }
+        visit(self, id, &mut HashSet::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn aliases_and_nested_sources_share_records_and_preserve_metadata() {
+        let mut registry = Registry::default();
+        let data = json!({"tag":"group","key":"group:a","input":{"tag":"plan","id":7,"dependency_tag":"filter","conditions":[8]},
+            "dimensions":[9],"dimension_metrics":[10],"dimension_filter":11,"key_names":{"axis":1},"custom":{"flag":false,"empty":[]}});
+        let first = registry
+            .bind(&json!({"_runtime":100}), Some(&data))
+            .unwrap();
+        let second = registry
+            .bind(&json!({"_runtime":101}), Some(&data))
+            .unwrap();
+        assert_eq!(first, second);
+        assert_eq!(registry.records.len(), 2);
+        assert!(registry.get(first).unwrap().data.input.is_none());
+        assert_eq!(
+            registry.runtime(100).unwrap(),
+            registry.runtime(101).unwrap()
+        );
+        let expanded = registry.expand(first).unwrap();
+        for key in [
+            "dimensions",
+            "dimension_metrics",
+            "dimension_filter",
+            "key_names",
+            "custom",
+        ] {
+            assert_eq!(expanded[key], data[key]);
+        }
+        registry
+            .register(&json!({"tag":"plan","id":7,"dependency_tag":"filter","conditions":[12]}))
+            .unwrap();
+        assert_eq!(
+            registry.runtime(100).unwrap()["input"]["conditions"],
+            json!([12])
+        );
+        assert_eq!(registry.records.len(), 2);
+        assert!(registry.runtime(999).is_err());
+    }
+    #[test]
+    fn cyclic_source_expansion_returns_an_error() {
+        let mut registry = Registry::default();
+        let id = registry
+            .register(&json!({"tag":"group","key":"cycle","input":{"tag":"group","key":"cycle"}}))
+            .unwrap();
+        assert!(registry.expand(id).unwrap_err().contains("cyclic"));
+    }
+}
+
+#[cfg(test)]
+mod revision_tests {
+    use super::*;
+    #[test]
+    fn versioned_handles_require_current_canonical_records_and_fresh_contexts() {
+        let mut registry = Registry::default();
+        let first = json!({"_runtime":101,"_revision":1});
+        let child = json!({"_runtime":102,"_revision":2});
+        registry
+            .update(&json!([
+                {"handle":child,"data":{"tag":"filter","key":"child","conditions":[7]}},
+                {"handle":first,"data":{"tag":"group","key":"parent"},"input":child}
+            ]))
+            .unwrap();
+        let id = registry.bind(&first, None).unwrap();
+        assert_eq!(
+            registry.expand(id).unwrap()["input"]["conditions"],
+            json!([7])
+        );
+        let alias = json!({"_runtime":103,"_revision":3});
+        registry.update(&json!([{"handle":alias,"data":{"tag":"group","key":"parent","dimensions":[9]},"input":child}])).unwrap();
+        assert!(registry.bind(&first, None).unwrap_err().contains("stale"));
+        assert_eq!(registry.bind(&alias, None).unwrap(), id);
+        assert!(Registry::default().bind(&alias, None).is_err());
+        let updated = json!({"_runtime":102,"_revision":4});
+        registry
+            .update(
+                &json!([{"handle":updated,"data":{"tag":"filter","key":"child","conditions":[8]}}]),
+            )
+            .unwrap();
+        assert_eq!(
+            registry.expand(id).unwrap()["input"]["conditions"],
+            json!([8])
+        );
+        assert!(registry.bind(&child, None).unwrap_err().contains("stale"));
+    }
+}

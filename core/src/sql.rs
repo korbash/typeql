@@ -1,0 +1,1669 @@
+//! SQL lowering over a closed graph. Plan references are IDs, including reverse
+//! bindings and semantic targets; no callback into the declaration language.
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+type Id = usize;
+type Result<T> = std::result::Result<T, String>;
+
+pub use crate::catalog::{Column, Physical, Plan, Source};
+pub use crate::formula::Expression;
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Entry {
+    pub name: String,
+    pub expression: Id,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Graph {
+    pub version: u32,
+    pub expressions: crate::formula::Expressions,
+    pub plans: Vec<Plan>,
+    #[serde(default)]
+    pub entries: Vec<Entry>,
+    pub source: Source,
+    pub row_plan: Option<Id>,
+    #[serde(default)]
+    pub export_grouping: bool,
+    pub grouping: Option<Value>,
+    #[serde(default = "dialect")]
+    pub dialect: String,
+}
+fn dialect() -> String {
+    "snowflake".into()
+}
+pub fn quote(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+pub fn qualified(value: &str) -> String {
+    value.split('.').map(quote).collect::<Vec<_>>().join(".")
+}
+fn label(value: &str) -> String {
+    value
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+fn literal(value: &Value) -> Result<String> {
+    Ok(match value {
+        Value::Null => "NULL".into(),
+        Value::Bool(v) => if *v { "TRUE" } else { "FALSE" }.into(),
+        Value::Number(v) => v.to_string(),
+        Value::String(v) => format!("'{}'", v.replace('\\', "\\\\").replace('\'', "''")),
+        _ => return Err("unsupported SQL literal type".into()),
+    })
+}
+fn sql_type(kind: &str) -> Result<&'static str> {
+    match kind {
+        "string" | "null" => Ok("VARCHAR"),
+        "number" => Ok("NUMBER"),
+        "boolean" => Ok("BOOLEAN"),
+        "date" => Ok("DATE"),
+        "datetime" => Ok("TIMESTAMP_TZ"),
+        "time" => Ok("TIME"),
+        "any" => Ok("VARIANT"),
+        _ => Err(format!("no SQL type for {kind}")),
+    }
+}
+fn indent(sql: &str) -> String {
+    sql.lines()
+        .map(|v| format!("  {v}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[derive(Default)]
+struct Renderer {
+    context: HashMap<Id, String>,
+    joins: Vec<Join>,
+    join_by_key: HashMap<String, String>,
+    semantic: HashMap<String, usize>,
+    overrides: HashMap<String, String>,
+    partition_grouping: HashMap<String, String>,
+    input_grouping: HashMap<String, String>,
+    dimension_filter: bool,
+}
+enum Join {
+    Sql(String),
+    Semantic {
+        plan: Id,
+        alias: String,
+        parent: String,
+        identity: String,
+        fields: BTreeSet<String>,
+    },
+}
+impl Renderer {
+    fn at(plan: Id, alias: String) -> Self {
+        Self {
+            context: HashMap::from([(plan, alias)]),
+            ..Self::default()
+        }
+    }
+}
+struct Compiler {
+    graph: Graph,
+    plans: HashMap<Id, Plan>,
+    keys: HashMap<Id, String>,
+    key_visiting: HashSet<Id>,
+    alias_index: usize,
+    aliases: HashMap<(Id, String), String>,
+    ctes: Vec<(String, String)>,
+    cte_by_sql: HashMap<String, String>,
+    sql_names: HashMap<String, String>,
+    plan_sql: HashMap<(Id, String), String>,
+    compiling: HashSet<(Id, String)>,
+}
+impl Compiler {
+    fn new(graph: Graph) -> Result<Self> {
+        if graph.version != 1 {
+            return Err(format!(
+                "unsupported TypeQL graph version {}",
+                graph.version
+            ));
+        }
+        if graph.dialect.to_ascii_lowercase() != "snowflake" {
+            return Err(format!("unsupported SQL dialect {}", graph.dialect));
+        }
+        let plans = graph.plans.iter().map(|p| (p.id, p.clone())).collect();
+        Ok(Self {
+            graph,
+            plans,
+            keys: HashMap::new(),
+            key_visiting: HashSet::new(),
+            alias_index: 0,
+            aliases: HashMap::new(),
+            ctes: Vec::new(),
+            cte_by_sql: HashMap::new(),
+            sql_names: HashMap::new(),
+            plan_sql: HashMap::new(),
+            compiling: HashSet::new(),
+        })
+    }
+    fn expr(&self, id: Id) -> Result<Expression> {
+        self.graph
+            .expressions
+            .get(id)
+            .cloned()
+            .ok_or_else(|| format!("unknown expression {id}"))
+    }
+    fn plan(&self, id: Id) -> Result<Plan> {
+        self.plans
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| format!("unknown plan {id}"))
+    }
+    fn key(&mut self, id: Id) -> Result<String> {
+        if let Some(v) = self.keys.get(&id) {
+            return Ok(v.clone());
+        }
+        if !self.key_visiting.insert(id) {
+            return Err("cyclic SQL expression graph".into());
+        }
+        let e = self.expr(id)?;
+        let mut data = e.data();
+        data.remove("origin");
+        for name in [
+            "left",
+            "right",
+            "operand",
+            "metric",
+            "parent",
+            "value",
+            "candidate",
+            "key",
+            "by",
+            "other",
+            "default",
+            "parameter",
+        ] {
+            if e.id(name) > 0 && is_expression_field(e.tag(), name) {
+                data.insert(name.into(), json!(self.key(e.id(name))?));
+            }
+        }
+        for name in [
+            "arguments",
+            "dimensions",
+            "candidates",
+            "partition_by",
+            "order_by",
+            "alternatives",
+            "values",
+        ] {
+            if data.contains_key(name) {
+                let mut keys = Vec::new();
+                for v in e.ids(name) {
+                    keys.push(self.key(v)?);
+                }
+                data.insert(name.into(), json!(keys));
+            }
+        }
+        if e.tag() == "case" {
+            let mut branches = Vec::new();
+            for branch in e.value("branches").as_array().into_iter().flatten() {
+                branches.push(json!([
+                    self.key(branch["when"].as_u64().unwrap_or(0) as Id)?,
+                    self.key(branch["then_value"].as_u64().unwrap_or(0) as Id)?
+                ]));
+            }
+            data.insert("branches".into(), json!(branches));
+        }
+        let key = format!(
+            "{}:{}",
+            e.tag(),
+            serde_json::to_string(&data).map_err(|v| v.to_string())?
+        );
+        self.key_visiting.remove(&id);
+        self.keys.insert(id, key.clone());
+        Ok(key)
+    }
+    fn children(&self, id: Id) -> Result<Vec<Id>> {
+        let mut e = self.expr(id)?;
+        let tag = e.tag();
+        let mut out = Vec::new();
+        e.map_links(false, &mut |child, name| {
+            let exclude = name == "named_fields"
+                || name == "dimension_filter"
+                || name == "field_parent"
+                || tag == "group"
+                || matches!(tag, "in_query" | "range_contains") && name != "value"
+                || matches!(tag, "property" | "relation" | "metric_relation") && name != "parent"
+                || tag == "in" && name == "candidates" && self.expr(child)?.tag() == "parameter";
+            if child > 0 && !exclude {
+                out.push(child);
+            }
+            Ok(child)
+        })?;
+        Ok(out)
+    }
+    fn walk(&self, id: Id, out: &mut Vec<Id>) -> Result<()> {
+        fn visit(
+            c: &Compiler,
+            id: Id,
+            out: &mut Vec<Id>,
+            seen: &mut HashSet<Id>,
+            active: &mut HashSet<Id>,
+        ) -> Result<()> {
+            if active.contains(&id) {
+                return Err("cyclic SQL expression graph".into());
+            }
+            if !seen.insert(id) {
+                return Ok(());
+            }
+            active.insert(id);
+            out.push(id);
+            for child in c.children(id)? {
+                visit(c, child, out, seen, active)?;
+            }
+            active.remove(&id);
+            Ok(())
+        }
+        visit(self, id, out, &mut HashSet::new(), &mut HashSet::new())
+    }
+    fn contains(&self, id: Id, tag: &str) -> Result<bool> {
+        let mut nodes = Vec::new();
+        self.walk(id, &mut nodes)?;
+        Ok(nodes.into_iter().any(|v| {
+            self.graph
+                .expressions
+                .get(v)
+                .is_some_and(|e| e.tag() == tag)
+        }))
+    }
+    fn unique(&mut self, ids: Vec<Id>) -> Result<Vec<Id>> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for id in ids {
+            if seen.insert(self.key(id)?) {
+                out.push(id);
+            }
+        }
+        Ok(out)
+    }
+    fn alias(&mut self, plan: Id, prefix: &str) -> String {
+        let key = (plan, prefix.into());
+        if let Some(v) = self.aliases.get(&key) {
+            return v.clone();
+        }
+        self.alias_index += 1;
+        let name = format!("{prefix}{}", self.alias_index);
+        self.aliases.insert(key, name.clone());
+        name
+    }
+    fn cte(&mut self, sql: &str, hint: Option<&str>) -> String {
+        if let Some(v) = self.cte_by_sql.get(sql) {
+            return quote(v);
+        }
+        let hint = hint
+            .or_else(|| self.sql_names.get(sql).map(String::as_str))
+            .unwrap_or("rows");
+        let name = format!(
+            "__typeql_{}_{}",
+            self.ctes.len() + 1,
+            label(hint).chars().take(64).collect::<String>()
+        );
+        self.ctes.push((name.clone(), sql.into()));
+        self.cte_by_sql.insert(sql.into(), name.clone());
+        quote(&name)
+    }
+    fn finish(&self, sql: String) -> String {
+        if self.ctes.is_empty() {
+            return sql;
+        }
+        format!(
+            "WITH\n{}\n\n{sql}",
+            self.ctes
+                .iter()
+                .map(|(name, sql)| format!("{} AS (\n{}\n)", quote(name), indent(sql)))
+                .collect::<Vec<_>>()
+                .join(",\n\n")
+        )
+    }
+    fn origin(&mut self, id: Id, seen: &mut HashSet<String>) -> Result<Id> {
+        let e = self.expr(id)?;
+        if e.tag() != "field" {
+            return Ok(id);
+        }
+        if !seen.insert(self.key(id)?) {
+            return Ok(id);
+        }
+        let p = self.plan(e.id("plan"))?;
+        let column = p.schema.iter().find(|c| c.name == e.text("name"));
+        if let Some(formula) = column.and_then(|c| c.formula.or(c.expression)) {
+            return self.origin(formula, seen);
+        }
+        Ok(id)
+    }
+    fn local_property(&mut self, id: Id, plan: Id) -> Result<Option<String>> {
+        let e = self.expr(id)?;
+        let parent = self.expr(e.id("parent"))?;
+        if parent.tag() != "field" || parent.id("plan") != plan {
+            return Ok(None);
+        }
+        let parent_id = self.origin(e.id("parent"), &mut HashSet::new())?;
+        let parent = self.expr(parent_id)?;
+        if parent.tag() != "field" {
+            return Ok(None);
+        }
+        let original = self.plan(parent.id("plan"))?;
+        if original.identity.as_deref() != Some(parent.text("name"))
+            || e.id("target_plan") != original.id
+        {
+            return Ok(None);
+        }
+        for column in self.plan(plan)?.schema {
+            if column.expression.is_none()
+                && column.formula.is_none()
+                && plan == parent.id("plan")
+                && column.name == e.text("name")
+            {
+                return Ok(Some(column.name));
+            }
+            if let Some(expr) = column.expression.or(column.formula) {
+                let origin = self.origin(expr, &mut HashSet::new())?;
+                let field = self.expr(origin)?;
+                if field.tag() == "field"
+                    && field.id("plan") == parent.id("plan")
+                    && field.text("name") == e.text("name")
+                {
+                    return Ok(Some(column.name));
+                }
+            }
+        }
+        Ok(None)
+    }
+    fn required(&mut self, expressions: &[Id], plan: Id) -> Result<BTreeSet<String>> {
+        let mut names = BTreeSet::new();
+        for expression in expressions {
+            let mut nodes = Vec::new();
+            self.walk(*expression, &mut nodes)?;
+            for id in nodes {
+                let e = self.expr(id)?;
+                if e.tag() == "field" && e.id("plan") == plan {
+                    names.insert(e.text("name").into());
+                } else if e.tag() == "property" {
+                    if let Some(name) = self.local_property(id, plan)? {
+                        names.insert(name);
+                    }
+                } else if e.tag() == "relation" {
+                    let parent = self.expr(e.id("parent"))?;
+                    if parent.tag() == "field" && parent.id("plan") == plan {
+                        let p = self.plan(plan)?;
+                        let physical = p
+                            .schema
+                            .iter()
+                            .find(|c| c.name == parent.text("name"))
+                            .and_then(|c| c.physical.as_ref());
+                        if physical.is_some_and(|v| {
+                            v.table == e.value("identity")["table"].as_str().unwrap_or("")
+                                && v.column == e.value("identity")["column"].as_str().unwrap_or("")
+                        }) {
+                            for c in p.schema {
+                                if c.physical.is_some_and(|v| {
+                                    v.table == e.value("target")["table"].as_str().unwrap_or("")
+                                        && v.column
+                                            == e.value("target")["column"].as_str().unwrap_or("")
+                                }) {
+                                    names.insert(c.name);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(names)
+    }
+    fn joins(&mut self, renderer: &Renderer) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        for join in &renderer.joins {
+            out.push(match join {
+                Join::Sql(v) => v.clone(),
+                Join::Semantic {
+                    plan,
+                    alias,
+                    parent,
+                    identity,
+                    fields,
+                } => {
+                    let sql = self.compile_plan(*plan, Some(fields.clone()))?;
+                    format!(
+                        "LEFT JOIN {} AS {} ON {parent} = {}.{}",
+                        self.cte(&sql, None),
+                        quote(alias),
+                        quote(alias),
+                        quote(identity)
+                    )
+                }
+            });
+        }
+        Ok(out)
+    }
+    fn select(
+        &mut self,
+        items: Vec<String>,
+        input: String,
+        alias: &str,
+        renderer: &Renderer,
+        tail: Vec<String>,
+    ) -> Result<String> {
+        let mut lines = vec![
+            "SELECT".into(),
+            format!("  {}", items.join(",\n  ")),
+            format!("FROM {} AS {}", self.cte(&input, None), quote(alias)),
+        ];
+        lines.extend(self.joins(renderer)?);
+        lines.extend(tail);
+        Ok(lines.join("\n"))
+    }
+}
+fn is_expression_field(tag: &str, key: &str) -> bool {
+    match key {
+        "value" => tag != "literal",
+        "key" => tag == "metric_relation",
+        "parameter" => tag == "range_contains",
+        _ => true,
+    }
+}
+
+impl Compiler {
+    fn render(&mut self, id: Id, r: &mut Renderer) -> Result<String> {
+        let key = self.key(id)?;
+        if let Some(v) = r.overrides.get(&key) {
+            return Ok(v.clone());
+        }
+        let e = self.expr(id)?;
+        Ok(match e.tag() {
+            "field" => {
+                let alias = r.context.get(&e.id("plan")).ok_or_else(|| {
+                    format!(
+                        "SQL renderer has no scope for field {} from plan {}",
+                        e.text("name"),
+                        e.id("plan")
+                    )
+                })?;
+                format!("{}.{}", quote(alias), quote(e.text("name")))
+            }
+            "null" => "NULL".into(),
+            "literal" => {
+                if e.flag("nonfinite") {
+                    return Err("SQL literals must be finite numbers".into());
+                }
+                literal(&e.value("value"))?
+            }
+            "parameter" => format!(":{}", e.text("name")),
+            "binary" | "compare" | "boolean" => format!(
+                "({} {} {})",
+                self.render(e.id("left"), r)?,
+                e.text("operator"),
+                self.render(e.id("right"), r)?
+            ),
+            "unary" => format!(
+                "({} {})",
+                e.text("operator"),
+                self.render(e.id("operand"), r)?
+            ),
+            "call" => self.call(&e, r)?,
+            "coalesce" => {
+                let values = self.render_list(e.ids("arguments"), r)?;
+                format!("COALESCE({})", values.join(", "))
+            }
+            "case" => {
+                let mut parts = vec!["CASE".into()];
+                for b in e.value("branches").as_array().into_iter().flatten() {
+                    parts.push(format!(
+                        "WHEN {} THEN {}",
+                        self.render(b["when"].as_u64().unwrap_or(0) as Id, r)?,
+                        self.render(b["then_value"].as_u64().unwrap_or(0) as Id, r)?
+                    ));
+                }
+                parts.push(format!("ELSE {}", self.render(e.id("default"), r)?));
+                parts.push("END".into());
+                parts.join(" ")
+            }
+            "in" => {
+                let ids = e.ids("candidates");
+                if ids.is_empty() {
+                    return Ok("FALSE".into());
+                }
+                let values = self.render_list(ids.clone(), r)?;
+                let value = self.render(e.id("value"), r)?;
+                if ids.len() == 1 && self.expr(ids[0])?.tag() == "parameter" {
+                    let kind = if e.text("value_kind").is_empty() {
+                        "string"
+                    } else {
+                        e.text("value_kind")
+                    };
+                    let target = if kind == "number" {
+                        "DOUBLE"
+                    } else {
+                        sql_type(kind)?
+                    };
+                    format!("({value} IN (SELECT CAST(value AS {target}) FROM TABLE(FLATTEN(INPUT => PARSE_JSON({})))))",values[0])
+                } else {
+                    format!("({value} IN ({}))", values.join(", "))
+                }
+            }
+            "in_query" => {
+                let source: Source = serde_json::from_value(e.value("candidate_source").clone())
+                    .map_err(|v| v.to_string())?;
+                let plan = source.plan().ok_or("IN query candidate has no row plan")?;
+                let wanted = self.required(&[e.id("candidate")], plan)?;
+                let input = self.compile_plan(plan, Some(wanted))?;
+                let alias = self.alias(plan, "set");
+                let mut candidate = Renderer::at(plan, alias.clone());
+                let selected = self.render(e.id("candidate"), &mut candidate)?;
+                let mut lines = vec![
+                    format!("SELECT {selected} AS \"__value\""),
+                    format!("FROM {} AS {}", self.cte(&input, None), quote(&alias)),
+                ];
+                lines.extend(self.joins(&candidate)?);
+                let candidates = self.cte(&lines.join("\n"), Some("candidates"));
+                format!(
+                    "({} IN (SELECT \"__value\" FROM {candidates}))",
+                    self.render(e.id("value"), r)?
+                )
+            }
+            "null_check" => {
+                let value = self.render(e.id("value"), r)?;
+                let check = format!(
+                    "({value} IS {}NULL)",
+                    if e.flag("negated") { "NOT " } else { "" }
+                );
+                if r.dimension_filter && e.flag("negated") {
+                    if let Some(flag) = r.input_grouping.get(&self.key(e.id("value"))?) {
+                        format!("({flag} = 1 OR {check})")
+                    } else {
+                        check
+                    }
+                } else {
+                    check
+                }
+            }
+            "range_contains" => {
+                let parameter = self.expr(e.id("parameter"))?;
+                let value = self.render(e.id("value"), r)?;
+                format!(
+                    "(({value} >= :{}_from) AND ({value} < :{}_to))",
+                    parameter.text("name"),
+                    parameter.text("name")
+                )
+            }
+            "property" => self.property(id, &e, r)?,
+            "relation" => self.relation(&e, r)?,
+            "metric_relation" => self.metric_relation(&e, r)?,
+            "aggregate" => {
+                let value = self.render(e.id("metric"), r)?;
+                match e.text("name") {
+                    "uniq" => format!("COUNT(DISTINCT {value})"),
+                    "count" => format!("COUNT({value})"),
+                    "sum" if e.text("metric_type") == "boolean" => {
+                        format!("COALESCE(COUNT_IF({value}), 0)")
+                    }
+                    name => format!("{}({value})", name.to_ascii_uppercase()),
+                }
+            }
+            "window" => {
+                let mut args = if e.text("name") == "row_number" {
+                    Vec::new()
+                } else {
+                    vec![self.render(e.id("metric"), r)?]
+                };
+                args.extend(self.render_list(e.ids("arguments"), r)?);
+                let mut clauses = Vec::new();
+                if !e.ids("partition_by").is_empty() {
+                    let mut values = Vec::new();
+                    for value in e.ids("partition_by") {
+                        values.push(self.render(value, r)?);
+                        if let Some(flag) = r.partition_grouping.get(&self.key(value)?) {
+                            values.push(flag.clone());
+                        }
+                    }
+                    clauses.push(format!("PARTITION BY {}", values.join(", ")));
+                }
+                if !e.ids("order_by").is_empty() {
+                    clauses.push(format!(
+                        "ORDER BY {}",
+                        self.render_list(e.ids("order_by"), r)?.join(", ")
+                    ));
+                }
+                format!(
+                    "{}({}) OVER ({})",
+                    e.text("name").to_ascii_uppercase(),
+                    args.join(", "),
+                    clauses.join(" ")
+                )
+            }
+            "grouping_flag" => {
+                if let Some(flag) = r.input_grouping.get(&self.key(e.id("value"))?) {
+                    flag.clone()
+                } else {
+                    format!("GROUPING({})", self.render(e.id("value"), r)?)
+                }
+            }
+            "cube" => self.render(e.id("value"), r)?,
+            "top" => self.top(&e, r)?,
+            "value_union" => format!(
+                "COALESCE({})",
+                self.render_list(e.ids("alternatives"), r)?.join(", ")
+            ),
+            tag => return Err(format!("unsupported SQL expression tag {tag}")),
+        })
+    }
+    fn render_list(&mut self, ids: Vec<Id>, r: &mut Renderer) -> Result<Vec<String>> {
+        ids.into_iter().map(|id| self.render(id, r)).collect()
+    }
+    fn call(&mut self, e: &Expression, r: &mut Renderer) -> Result<String> {
+        let args = self.render_list(e.ids("arguments"), r)?;
+        let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
+        let name = e.text("name");
+        Ok(match name {
+            "cast_string" | "cast_number" | "cast_boolean" | "cast_date" | "cast_time"
+            | "cast_timestamp" => format!(
+                "CAST({} AS {})",
+                arg(0),
+                match name {
+                    "cast_string" => "VARCHAR",
+                    "cast_number" => "NUMBER",
+                    "cast_boolean" => "BOOLEAN",
+                    "cast_date" => "DATE",
+                    "cast_time" => "TIME",
+                    _ => "TIMESTAMP_TZ",
+                }
+            ),
+            "to_number" if args.len() == 1 => format!("TO_DOUBLE({})", arg(0)),
+            "to_timestamp" => format!("TO_TIMESTAMP_TZ({})", args.join(", ")),
+            "convert_timezone" => format!("CONVERT_TIMEZONE({}, {})", arg(1), arg(0)),
+            "tuple" => format!("ARRAY_CONSTRUCT({})", args.join(", ")),
+            "utc_date" => format!(
+                "TO_TIMESTAMP_TZ(TO_CHAR({}, 'YYYY-MM-DD') || ' 00:00:00 +00:00')",
+                arg(0)
+            ),
+            "utc_week" => {
+                let utc = format!("CONVERT_TIMEZONE('UTC', {})", arg(0));
+                format!("DATEADD('day', 1 - DAYOFWEEKISO({utc}), DATE_TRUNC('day', {utc}))")
+            }
+            "add_elapsed_seconds" => format!(
+                "DATEADD('nanosecond', {} * 1000000000, CONVERT_TIMEZONE('UTC', {}))",
+                arg(1),
+                arg(0)
+            ),
+            "add_calendar_months" => format!(
+                "DATEADD('month', {}, CONVERT_TIMEZONE('UTC', {}))",
+                arg(1),
+                arg(0)
+            ),
+            "elapsed_seconds" => format!(
+                "(DATEDIFF('nanosecond', {}, {}) / 1000000000.0)",
+                arg(1),
+                arg(0)
+            ),
+            _ if name.starts_with("tuple_left_") || name.starts_with("tuple_right_") => {
+                let (index, kind) = if let Some(kind) = name.strip_prefix("tuple_left_") {
+                    (0, kind)
+                } else {
+                    (1, name.strip_prefix("tuple_right_").unwrap())
+                };
+                let value = format!("GET({}, {index})", arg(0));
+                let target = match kind {
+                    "string" => Some("VARCHAR"),
+                    "number" => Some("DOUBLE"),
+                    "boolean" => Some("BOOLEAN"),
+                    "datetime" => Some("TIMESTAMP_TZ"),
+                    "date" => Some("DATE"),
+                    "time" => Some("TIME"),
+                    _ => None,
+                };
+                target
+                    .map(|t| format!("CAST({value} AS {t})"))
+                    .unwrap_or(value)
+            }
+            _ if name.starts_with("utc_period_") => format!(
+                "DATE_TRUNC({}, CONVERT_TIMEZONE('UTC', {}))",
+                literal(&json!(&name[11..]))?,
+                arg(0)
+            ),
+            _ if name.starts_with("period_") => {
+                format!("DATE_TRUNC({}, {})", literal(&json!(&name[7..]))?, arg(0))
+            }
+            _ if name.starts_with("datediff_") => format!(
+                "DATEDIFF({}, {}, {})",
+                literal(&json!(&name[9..]))?,
+                arg(1),
+                arg(0)
+            ),
+            _ => format!("{}({})", name.to_ascii_uppercase(), args.join(", ")),
+        })
+    }
+    fn property(&mut self, id: Id, e: &Expression, r: &mut Renderer) -> Result<String> {
+        let parent = self.expr(e.id("parent"))?;
+        if parent.tag() == "field" {
+            if let Some(name) = self.local_property(id, parent.id("plan"))? {
+                let alias = r
+                    .context
+                    .get(&parent.id("plan"))
+                    .ok_or("semantic property is outside the SQL scope")?;
+                return Ok(format!("{}.{}", quote(alias), quote(&name)));
+            }
+        }
+        if e.id("target_plan") == 0 {
+            return Err(format!(
+                "semantic property {} has no declared base model",
+                e.text("name")
+            ));
+        }
+        let plan = self.plan(e.id("target_plan"))?;
+        let identity = plan.identity.clone().ok_or_else(|| {
+            format!(
+                "semantic property {}.{} requires a unique non-null identity",
+                plan.name,
+                e.text("name")
+            )
+        })?;
+        if !plan
+            .schema
+            .iter()
+            .any(|c| c.name == identity && c.unique && !c.nullable)
+        {
+            return Err(format!(
+                "semantic property {}.{} requires a unique non-null identity",
+                plan.name,
+                e.text("name")
+            ));
+        }
+        if !plan.schema.iter().any(|c| c.name == e.text("name")) {
+            return Err(format!(
+                "semantic property {}.{} has no row realization",
+                plan.name,
+                e.text("name")
+            ));
+        }
+        let rendered = self.render(e.id("parent"), r)?;
+        let key = format!("{rendered}->semantic:{}", plan.id);
+        let index = if let Some(index) = r.semantic.get(&key) {
+            *index
+        } else {
+            let index = r.joins.len();
+            let alias = format!("{}_{}", label(&plan.name), index + 1);
+            r.joins.push(Join::Semantic {
+                plan: plan.id,
+                alias,
+                parent: rendered,
+                identity: identity.clone(),
+                fields: BTreeSet::from([identity]),
+            });
+            r.semantic.insert(key, index);
+            index
+        };
+        if let Join::Semantic { alias, fields, .. } = &mut r.joins[index] {
+            fields.insert(e.text("name").into());
+            Ok(format!("{}.{}", quote(alias), quote(e.text("name"))))
+        } else {
+            Err("invalid semantic join".into())
+        }
+    }
+    fn relation(&mut self, e: &Expression, r: &mut Renderer) -> Result<String> {
+        let parent = self.expr(e.id("parent"))?;
+        let identity: Physical =
+            serde_json::from_value(e.value("identity").clone()).map_err(|v| v.to_string())?;
+        let target: Physical =
+            serde_json::from_value(e.value("target").clone()).map_err(|v| v.to_string())?;
+        if parent.tag() == "field" {
+            if let Some(alias) = r.context.get(&parent.id("plan")) {
+                let p = self.plan(parent.id("plan"))?;
+                let physical = p
+                    .schema
+                    .iter()
+                    .find(|c| c.name == parent.text("name"))
+                    .and_then(|c| c.physical.as_ref());
+                if physical
+                    .is_some_and(|v| v.table == identity.table && v.column == identity.column)
+                {
+                    if let Some(column) = p.schema.iter().find(|c| {
+                        c.physical
+                            .as_ref()
+                            .is_some_and(|v| v.table == target.table && v.column == target.column)
+                    }) {
+                        return Ok(format!("{}.{}", quote(alias), quote(&column.name)));
+                    }
+                }
+            }
+        }
+        let parent = self.render(e.id("parent"), r)?;
+        let key = format!("{parent}->{}:{}", target.table, identity.column);
+        let alias = if let Some(alias) = r.join_by_key.get(&key) {
+            alias.clone()
+        } else {
+            let base = target
+                .source_name
+                .as_deref()
+                .unwrap_or(&target.table)
+                .rsplit('.')
+                .next()
+                .unwrap_or("relation");
+            let alias = format!("{}_{}", label(base), r.joins.len() + 1);
+            r.join_by_key.insert(key, alias.clone());
+            r.joins.push(Join::Sql(format!(
+                "LEFT JOIN {} AS {} ON {parent} = {}.{}",
+                qualified(&target.table),
+                quote(&alias),
+                quote(&alias),
+                quote(&identity.column)
+            )));
+            alias
+        };
+        Ok(format!("{}.{}", quote(&alias), quote(&target.column)))
+    }
+    fn metric_relation(&mut self, e: &Expression, r: &mut Renderer) -> Result<String> {
+        let parent = self.render(e.id("parent"), r)?;
+        let key = format!(
+            "{parent}->metric:{}:{}:asof:{}",
+            self.key(e.id("key"))?,
+            self.key(e.id("value"))?,
+            e.text("asof")
+        );
+        let alias = if let Some(alias) = r.join_by_key.get(&key) {
+            alias.clone()
+        } else {
+            let name = if e.text("name").is_empty() {
+                "metric"
+            } else {
+                e.text("name")
+            };
+            let alias = format!("{}_{}", label(name), r.joins.len() + 1);
+            r.join_by_key.insert(key, alias.clone());
+            let source: Source = serde_json::from_value(e.value("value_source").clone())
+                .map_err(|v| v.to_string())?;
+            let entries = vec![
+                Entry {
+                    name: "__key".into(),
+                    expression: e.id("key"),
+                },
+                Entry {
+                    name: "__value".into(),
+                    expression: e.id("value"),
+                },
+            ];
+            let plan = source
+                .plan()
+                .ok_or("computed metric relation has no source plan")?;
+            let (outer, inner) = self.levels(&entries)?;
+            if outer.is_empty() && inner.is_empty() {
+                return Err("computed metric relation must contain an aggregation".into());
+            }
+            let mut sql = if inner.is_empty() {
+                self.flat(entries, plan, outer, false)?
+            } else {
+                self.nested(entries, plan, outer, inner, false)?
+            };
+            let asof = e.text("asof");
+            if !asof.is_empty() {
+                sql=format!("SELECT \"__key\", \"__value\", LEAD(\"__key\") OVER (ORDER BY \"__key\") AS \"__next\", ROW_NUMBER() OVER (ORDER BY \"__key\") AS \"__position\"\nFROM {}\nWHERE \"__key\" IS NOT NULL AND \"__value\" IS NOT NULL",self.cte(&sql,Some("asof_values")));
+            }
+            let target = format!("{}.", quote(&alias));
+            let condition = if asof.is_empty() {
+                format!("{parent} = {target}\"__key\"")
+            } else {
+                format!("{parent} IS NOT NULL AND ({parent} >= {target}\"__key\"{}) AND ({parent} < {target}\"__next\" OR {target}\"__next\" IS NULL)",if asof=="next"{format!(" OR {target}\"__position\" = 1")}else{String::new()})
+            };
+            r.joins.push(Join::Sql(format!(
+                "LEFT JOIN {} AS {} ON {condition}",
+                self.cte(&sql, Some(name)),
+                quote(&alias)
+            )));
+            alias
+        };
+        Ok(format!("{}.\"__value\"", quote(&alias)))
+    }
+    fn top(&mut self, e: &Expression, r: &mut Renderer) -> Result<String> {
+        let source: Source =
+            serde_json::from_value(e.value("input_source").clone()).map_err(|v| v.to_string())?;
+        let plan = source.plan().ok_or("top dimension has no row plan")?;
+        let wanted = self.required(&[e.id("value"), e.id("by")], plan)?;
+        let input = self.compile_plan(plan, Some(wanted))?;
+        let alias = self.alias(plan, "top");
+        let mut inner = Renderer::at(plan, alias.clone());
+        let value = self.render(e.id("value"), &mut inner)?;
+        let by = self.render(e.id("by"), &mut inner)?;
+        let mut lines = vec![
+            format!("SELECT {value} AS \"__value\""),
+            format!("FROM {} AS {}", self.cte(&input, None), quote(&alias)),
+        ];
+        lines.extend(self.joins(&inner)?);
+        lines.extend([
+            format!("GROUP BY {value}"),
+            format!("ORDER BY SUM({by}) DESC NULLS LAST"),
+            format!("LIMIT {}", e.value("limit")),
+        ]);
+        let candidates = self.cte(&lines.join("\n"), Some("top"));
+        let value = self.render(e.id("value"), r)?;
+        let key = format!("top:{candidates}:{value}");
+        let matched = if let Some(m) = r.join_by_key.get(&key) {
+            m.clone()
+        } else {
+            let m = format!("__top_match_{}", r.joins.len() + 1);
+            r.join_by_key.insert(key, m.clone());
+            r.joins.push(Join::Sql(format!(
+                "LEFT JOIN {candidates} AS {} ON {value} = {}.\"__value\"",
+                quote(&m),
+                quote(&m)
+            )));
+            m
+        };
+        Ok(format!(
+            "CASE WHEN {}.\"__value\" IS NOT NULL THEN {value} ELSE {} END",
+            quote(&matched),
+            self.render(e.id("other"), r)?
+        ))
+    }
+}
+
+pub fn compile(value: Value) -> Result<Value> {
+    let graph: Graph =
+        serde_json::from_value(value).map_err(|e| format!("invalid TypeQL graph: {e}"))?;
+    let mut compiler = Compiler::new(graph)?;
+    let parameters = compiler.parameters()?;
+    let sql = if let Some(plan) = compiler.graph.row_plan {
+        compiler.compile_plan(plan, None)?
+    } else {
+        compiler.compile_entries(
+            compiler.graph.entries.clone(),
+            compiler.graph.source.clone(),
+        )?
+    };
+    Ok(
+        json!({"dialect":"snowflake","sql":compiler.finish(sql),"parameters":parameters,"grouping":compiler.graph.grouping}),
+    )
+}
+
+impl Compiler {
+    fn compile_plan(&mut self, id: Id, required: Option<BTreeSet<String>>) -> Result<String> {
+        let p = self.plan(id)?;
+        let selected: Vec<_> = p
+            .schema
+            .iter()
+            .filter(|c| required.as_ref().is_none_or(|v| v.contains(&c.name)))
+            .cloned()
+            .collect();
+        let names: Vec<_> = selected.iter().map(|c| c.name.clone()).collect();
+        let cache = (id, names.join("\0"));
+        if let Some(sql) = self.plan_sql.get(&cache) {
+            return Ok(sql.clone());
+        }
+        if !self.compiling.insert(cache.clone()) {
+            return Err(format!(
+                "cyclic SQL realization of {}",
+                if p.name.is_empty() { &p.tag } else { &p.name }
+            ));
+        }
+        let sql = if let Some(reverse) = p.reverse {
+            self.compile_plan(reverse, Some(names.iter().cloned().collect()))?
+        } else {
+            match p.tag.as_str() {
+                "result" => {
+                    let entries = selected
+                        .iter()
+                        .map(|c| {
+                            Ok(Entry {
+                                name: c.name.clone(),
+                                expression: c.expression.ok_or("result field has no expression")?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    self.compile_entries(
+                        entries,
+                        p.result_source.clone().ok_or("result plan has no source")?,
+                    )?
+                }
+                "cross" => {
+                    let left = p.left.ok_or("cross plan has no left input")?;
+                    let right = p.right.ok_or("cross plan has no right input")?;
+                    let expressions = selected
+                        .iter()
+                        .filter_map(|c| c.expression)
+                        .collect::<Vec<_>>();
+                    let lw = self.required(&expressions, left)?;
+                    let rw = self.required(&expressions, right)?;
+                    let ls = self.compile_plan(left, Some(lw))?;
+                    let rs = self.compile_plan(right, Some(rw))?;
+                    let l = self.alias(left, "l");
+                    let r = self.alias(right, "r");
+                    let mut renderer = Renderer {
+                        context: HashMap::from([(left, l.clone()), (right, r.clone())]),
+                        ..Renderer::default()
+                    };
+                    let mut columns = Vec::new();
+                    for c in &selected {
+                        columns.push(format!(
+                            "{} AS {}",
+                            self.render(
+                                c.expression.ok_or("cross field has no expression")?,
+                                &mut renderer
+                            )?,
+                            quote(&c.name)
+                        ));
+                    }
+                    if columns.is_empty() {
+                        columns.push("1 AS \"__row\"".into());
+                    }
+                    format!(
+                        "SELECT\n  {}\nFROM {} AS {}\nCROSS JOIN {} AS {}",
+                        columns.join(",\n  "),
+                        self.cte(&ls, None),
+                        quote(&l),
+                        self.cte(&rs, None),
+                        quote(&r)
+                    )
+                }
+                "values" => {
+                    let mut rows = Vec::new();
+                    for row in &p.rows {
+                        let mut columns = Vec::new();
+                        for c in &selected {
+                            let value = row.get(&c.name).unwrap_or(&Value::Null);
+                            let value = if value.is_null()
+                                || matches!(c.kind.as_str(), "date" | "datetime" | "time")
+                            {
+                                format!("CAST({} AS {})", literal(value)?, sql_type(&c.kind)?)
+                            } else {
+                                literal(value)?
+                            };
+                            columns.push(format!("{value} AS {}", quote(&c.name)));
+                        }
+                        if columns.is_empty() {
+                            columns.push("1 AS \"__row\"".into());
+                        }
+                        rows.push(format!("SELECT {}", columns.join(", ")));
+                    }
+                    if rows.is_empty() {
+                        let mut columns = Vec::new();
+                        for c in &selected {
+                            columns.push(format!(
+                                "CAST(NULL AS {}) AS {}",
+                                sql_type(&c.kind)?,
+                                quote(&c.name)
+                            ));
+                        }
+                        if columns.is_empty() {
+                            columns.push("1 AS \"__row\"".into());
+                        }
+                        rows.push(format!("SELECT {} WHERE FALSE", columns.join(", ")));
+                    }
+                    rows.join("\nUNION ALL\n")
+                }
+                "model" => {
+                    return Err(format!(
+                    "virtual model {} has no reverse_from; explicitly select a materialized model",
+                    p.name
+                ))
+                }
+                "table" => {
+                    let alias = label(&p.name);
+                    let mut columns = Vec::new();
+                    for c in &selected {
+                        let physical = c
+                            .physical
+                            .as_ref()
+                            .ok_or("table field has no physical column")?;
+                        columns.push(format!(
+                            "{}.{} AS {}",
+                            quote(&alias),
+                            quote(&physical.column),
+                            quote(&c.name)
+                        ));
+                    }
+                    if columns.is_empty() {
+                        columns.push("1 AS \"__row\"".into());
+                    }
+                    format!(
+                        "SELECT\n  {}\nFROM {} AS {}",
+                        columns.join(",\n  "),
+                        qualified(p.table.as_deref().ok_or("table plan has no address")?),
+                        quote(&alias)
+                    )
+                }
+                "filter" => {
+                    let input = p.input.ok_or("filter has no input")?;
+                    let mut wanted = self.required(&p.conditions, input)?;
+                    wanted.extend(names.iter().cloned());
+                    let sql = self.compile_plan(input, Some(wanted))?;
+                    let alias = self.alias(input, "p");
+                    let mut renderer = Renderer::at(input, alias.clone());
+                    let mut columns = selected
+                        .iter()
+                        .map(|c| {
+                            format!("{}.{} AS {}", quote(&alias), quote(&c.name), quote(&c.name))
+                        })
+                        .collect::<Vec<_>>();
+                    if columns.is_empty() {
+                        columns.push("1 AS \"__row\"".into());
+                    }
+                    let (mut conditions, mut windows) = (Vec::new(), Vec::new());
+                    for condition in &p.conditions {
+                        let is_window = self.contains(*condition, "window")?;
+                        let rendered = self.render(*condition, &mut renderer)?;
+                        if is_window {
+                            windows.push(rendered);
+                        } else {
+                            conditions.push(rendered);
+                        }
+                    }
+                    let mut tail = Vec::new();
+                    if !conditions.is_empty() {
+                        tail.push(format!("WHERE {}", conditions.join(" AND ")));
+                    }
+                    if !windows.is_empty() {
+                        tail.push(format!("QUALIFY {}", windows.join(" AND ")));
+                    }
+                    self.select(columns, sql, &alias, &renderer, tail)?
+                }
+                "project" => {
+                    let input = p.input.ok_or("projection has no input")?;
+                    let expressions = selected
+                        .iter()
+                        .filter_map(|c| c.expression)
+                        .collect::<Vec<_>>();
+                    let wanted = self.required(&expressions, input)?;
+                    let sql = self.compile_plan(input, Some(wanted))?;
+                    let alias = self.alias(input, "p");
+                    let mut renderer = Renderer::at(input, alias.clone());
+                    let mut columns = Vec::new();
+                    for c in &selected {
+                        columns.push(format!(
+                            "{} AS {}",
+                            self.render(
+                                c.expression.ok_or("project field has no expression")?,
+                                &mut renderer
+                            )?,
+                            quote(&c.name)
+                        ));
+                    }
+                    if columns.is_empty() {
+                        columns.push("1 AS \"__row\"".into());
+                    }
+                    self.select(columns, sql, &alias, &renderer, Vec::new())?
+                }
+                "union" => {
+                    let mut branches = Vec::new();
+                    for id in &p.branches {
+                        let branch = self.plan(*id)?;
+                        let sql = self.compile_plan(*id, Some(names.iter().cloned().collect()))?;
+                        let alias = self.alias(*id, "u");
+                        let mut columns = Vec::new();
+                        for c in &selected {
+                            let available = branch.schema.iter().find(|v| v.name == c.name);
+                            let mut value = if available.is_some() {
+                                format!("{}.{}", quote(&alias), quote(&c.name))
+                            } else {
+                                format!("CAST(NULL AS {})", sql_type(&c.kind)?)
+                            };
+                            if c.kind == "any" && available.is_some_and(|v| v.kind != "any") {
+                                value = format!("TO_VARIANT({value})");
+                            }
+                            columns.push(format!("{value} AS {}", quote(&c.name)));
+                        }
+                        if columns.is_empty() {
+                            columns.push("1 AS \"__row\"".into());
+                        }
+                        branches.push(format!(
+                            "SELECT\n  {}\nFROM {} AS {}",
+                            columns.join(",\n  "),
+                            self.cte(&sql, None),
+                            quote(&alias)
+                        ));
+                    }
+                    branches.join("\nUNION ALL\n")
+                }
+                tag => return Err(format!("unsupported row plan {tag}")),
+            }
+        };
+        self.compiling.remove(&cache);
+        self.plan_sql.insert(cache, sql.clone());
+        self.sql_names
+            .insert(sql.clone(), if p.name.is_empty() { p.tag } else { p.name });
+        Ok(sql)
+    }
+    fn levels(&mut self, entries: &[Entry]) -> Result<(Vec<Id>, Vec<Id>)> {
+        let mut aggregates = Vec::new();
+        for entry in entries {
+            let mut nodes = Vec::new();
+            self.walk(entry.expression, &mut nodes)?;
+            for id in nodes {
+                if self.expr(id)?.tag() == "aggregate" {
+                    aggregates.push(id);
+                }
+            }
+        }
+        let aggregates = self.unique(aggregates)?;
+        let mut nested = HashSet::new();
+        for id in &aggregates {
+            let mut nodes = Vec::new();
+            self.walk(self.expr(*id)?.id("metric"), &mut nodes)?;
+            for id in nodes {
+                if self.expr(id)?.tag() == "aggregate" {
+                    nested.insert(self.key(id)?);
+                }
+            }
+        }
+        let (mut outer, mut inner) = (Vec::new(), Vec::new());
+        for id in aggregates {
+            let contains = self.contains(self.expr(id)?.id("metric"), "aggregate")?;
+            if nested.contains(&self.key(id)?) {
+                if contains {
+                    return Err("more than two aggregation levels are not supported".into());
+                }
+                inner.push(id);
+            } else {
+                outer.push(id);
+            }
+        }
+        if !inner.is_empty() {
+            for id in &outer {
+                if !self.contains(self.expr(*id)?.id("metric"), "aggregate")? {
+                    return Err(
+                        "mixing raw and nested aggregation levels in one result is ambiguous"
+                            .into(),
+                    );
+                }
+            }
+        }
+        Ok((outer, inner))
+    }
+    fn dimensions(&mut self, aggregates: &[Id]) -> Result<Vec<Id>> {
+        let mut values = Vec::new();
+        for id in aggregates {
+            values.extend(self.expr(*id)?.ids("dimensions"));
+        }
+        self.unique(values)
+    }
+    fn tail(
+        &mut self,
+        dimensions: &[Id],
+        r: &mut Renderer,
+        aggregates: &[Id],
+    ) -> Result<Vec<String>> {
+        let mut tail = Vec::new();
+        let mut predicates = Vec::new();
+        let mut seen = HashSet::new();
+        for id in aggregates {
+            let expr = self.expr(*id)?;
+            let predicate = expr.id("dimension_filter");
+            if predicate > 0 && seen.insert(self.key(predicate)?) {
+                r.dimension_filter = true;
+                predicates.push(self.render(predicate, r)?);
+                r.dimension_filter = false;
+            }
+        }
+        if !predicates.is_empty() {
+            tail.push(format!("WHERE {}", predicates.join(" AND ")));
+        }
+        if !dimensions.is_empty() {
+            let mut groups = Vec::new();
+            for id in dimensions {
+                let rendered = self.render(*id, r)?;
+                groups.push(if self.expr(*id)?.tag() == "cube" {
+                    format!("CUBE({rendered})")
+                } else {
+                    rendered
+                });
+            }
+            tail.push(format!("GROUP BY {}", groups.join(", ")));
+        }
+        Ok(tail)
+    }
+    fn flat(
+        &mut self,
+        entries: Vec<Entry>,
+        plan: Id,
+        aggregates: Vec<Id>,
+        export: bool,
+    ) -> Result<String> {
+        let mut expressions = entries.iter().map(|e| e.expression).collect::<Vec<_>>();
+        for id in &aggregates {
+            let e = self.expr(*id)?;
+            expressions.extend(e.ids("dimensions"));
+            if e.id("dimension_filter") > 0 {
+                expressions.push(e.id("dimension_filter"));
+            }
+        }
+        let wanted = self.required(&expressions, plan)?;
+        let input = self.compile_plan(plan, Some(wanted))?;
+        let alias = self.alias(plan, "q");
+        let mut renderer = Renderer::at(plan, alias.clone());
+        let dimensions = self.dimensions(&aggregates)?;
+        for id in &dimensions {
+            let e = self.expr(*id)?;
+            if e.tag() == "cube" {
+                let flag = format!("GROUPING({})", self.render(e.id("value"), &mut renderer)?);
+                renderer
+                    .partition_grouping
+                    .insert(self.key(*id)?, flag.clone());
+                renderer
+                    .partition_grouping
+                    .insert(self.key(e.id("value"))?, flag);
+            }
+        }
+        let mut columns = Vec::new();
+        for e in &entries {
+            columns.push(format!(
+                "{} AS {}",
+                self.render(e.expression, &mut renderer)?,
+                quote(&e.name)
+            ));
+        }
+        if export {
+            for (index, id) in dimensions.iter().enumerate() {
+                if self.expr(*id)?.tag() == "cube" {
+                    let name = format!("__typeql_grouping_{}", index + 1);
+                    if entries.iter().any(|e| e.name == name) {
+                        return Err(format!("reserved grouping column {name}"));
+                    }
+                    columns.push(format!(
+                        "{} AS {}",
+                        renderer
+                            .partition_grouping
+                            .get(&self.key(*id)?)
+                            .ok_or("missing grouping flag")?,
+                        quote(&name)
+                    ));
+                }
+            }
+        }
+        if columns.is_empty() {
+            columns.push("1 AS \"__row\"".into());
+        }
+        let tail = self.tail(&dimensions, &mut renderer, &aggregates)?;
+        self.select(columns, input, &alias, &renderer, tail)
+    }
+    fn nested(
+        &mut self,
+        entries: Vec<Entry>,
+        plan: Id,
+        outer: Vec<Id>,
+        inner: Vec<Id>,
+        export: bool,
+    ) -> Result<String> {
+        let wanted = self.required(
+            &entries.iter().map(|e| e.expression).collect::<Vec<_>>(),
+            plan,
+        )?;
+        let input = self.compile_plan(plan, Some(wanted))?;
+        let alias = self.alias(plan, "q");
+        let mut r = Renderer::at(plan, alias.clone());
+        let dimensions = self.dimensions(&inner)?;
+        let mut columns = Vec::new();
+        let mut projected = Vec::new();
+        let mut flags = HashMap::new();
+        for (index, id) in dimensions.iter().enumerate() {
+            let name = format!("__dim_{}", index + 1);
+            columns.push(format!("{} AS {}", self.render(*id, &mut r)?, quote(&name)));
+            projected.push((*id, name));
+            let e = self.expr(*id)?;
+            if e.tag() == "cube" {
+                let flag = format!("__grouping_{}", index + 1);
+                columns.push(format!(
+                    "GROUPING({}) AS {}",
+                    self.render(e.id("value"), &mut r)?,
+                    quote(&flag)
+                ));
+                flags.insert(self.key(*id)?, flag);
+            }
+        }
+        for (index, id) in inner.iter().enumerate() {
+            let name = format!("__agg_{}", index + 1);
+            columns.push(format!("{} AS {}", self.render(*id, &mut r)?, quote(&name)));
+            projected.push((*id, name));
+        }
+        let tail = self.tail(&dimensions, &mut r, &inner)?;
+        let sql = self.select(columns, input, &alias, &r, tail)?;
+        let level = "__level_1";
+        let mut r = Renderer::default();
+        for (id, name) in projected {
+            let key = self.key(id)?;
+            r.overrides
+                .insert(key.clone(), format!("{}.{}", quote(level), quote(&name)));
+            if let Some(flag) = flags.get(&key) {
+                let reference = format!("{}.{}", quote(level), quote(flag));
+                r.partition_grouping.insert(key, reference.clone());
+                r.partition_grouping
+                    .insert(self.key(self.expr(id)?.id("value"))?, reference);
+            }
+        }
+        r.input_grouping = r.partition_grouping.clone();
+        let mut columns = Vec::new();
+        for e in &entries {
+            columns.push(format!(
+                "{} AS {}",
+                self.render(e.expression, &mut r)?,
+                quote(&e.name)
+            ));
+        }
+        let mut groups = Vec::new();
+        for (index, id) in self.dimensions(&outer)?.iter().enumerate() {
+            let key = self.key(*id)?;
+            let e = self.expr(*id)?;
+            if export && e.tag() == "cube" {
+                let name = format!("__typeql_grouping_{}", index + 1);
+                if entries.iter().any(|e| e.name == name) {
+                    return Err(format!("reserved grouping column {name}"));
+                }
+                let reference = if let Some(flag) = r.partition_grouping.get(&key) {
+                    flag.clone()
+                } else {
+                    format!("GROUPING({})", self.render(*id, &mut r)?)
+                };
+                columns.push(format!("{reference} AS {}", quote(&name)));
+            }
+            if let Some(flag) = flags.get(&key) {
+                groups.push(self.render(*id, &mut r)?);
+                groups.push(format!("{}.{}", quote(level), quote(flag)));
+            } else {
+                let value = self.render(*id, &mut r)?;
+                groups.push(if e.tag() == "cube" {
+                    format!("CUBE({value})")
+                } else {
+                    value
+                });
+            }
+        }
+        let mut tail = self.tail(&[], &mut r, &outer)?;
+        if !groups.is_empty() {
+            tail.push(format!("GROUP BY {}", groups.join(", ")));
+        }
+        self.select(columns, sql, level, &r, tail)
+    }
+    fn compile_entries(&mut self, entries: Vec<Entry>, source: Source) -> Result<String> {
+        let plan = source
+            .plan()
+            .ok_or("SQL query requires at least one physical or constructed source")?;
+        let (mut outer, inner) = self.levels(&entries)?;
+        if outer.is_empty() && source.tag == "group" {
+            let mut data = BTreeMap::new();
+            data.insert("dimensions".into(), json!(source.dimensions));
+            if let Some(filter) = source.dimension_filter {
+                data.insert("dimension_filter".into(), json!(filter));
+            }
+            let id = self.graph.expressions.add(Expression::new("group", data));
+            outer.push(id);
+        }
+        if inner.is_empty() {
+            self.flat(entries, plan, outer, self.graph.export_grouping)
+        } else {
+            self.nested(entries, plan, outer, inner, self.graph.export_grouping)
+        }
+    }
+    fn parameters(&mut self) -> Result<Vec<Value>> {
+        let mut collector = Parameters {
+            ordered: Vec::new(),
+            by_name: HashMap::new(),
+            visited: HashSet::new(),
+        };
+        let entries = self.graph.entries.clone();
+        let mut expressions = Vec::new();
+        for entry in entries {
+            expressions.push(entry.expression);
+            self.parameter_expression(entry.expression, &mut collector)?;
+        }
+        if let Some(plan) = self.graph.row_plan.or(self.graph.source.plan()) {
+            let required = self.required(&expressions, plan)?;
+            self.parameter_plan(plan, Some(required), &mut collector)?;
+        }
+        Ok(collector.ordered)
+    }
+    fn parameter_expression(&mut self, id: Id, c: &mut Parameters) -> Result<()> {
+        let mut nodes = Vec::new();
+        self.walk(id, &mut nodes)?;
+        for id in nodes {
+            let e = self.expr(id)?;
+            match e.tag() {
+                "parameter" => c.add(e.text("name"), &e, "value")?,
+                "range_contains" => {
+                    let parameter = self.expr(e.id("parameter"))?;
+                    c.add(
+                        &format!("{}_from", parameter.text("name")),
+                        &parameter,
+                        "range_start",
+                    )?;
+                    c.add(
+                        &format!("{}_to", parameter.text("name")),
+                        &parameter,
+                        "range_end",
+                    )?;
+                }
+                "in" => {
+                    let ids = e.ids("candidates");
+                    if ids.len() == 1 {
+                        let p = self.expr(ids[0])?;
+                        if p.tag() == "parameter" {
+                            c.add(p.text("name"), &p, "set")?;
+                        }
+                    }
+                }
+                "in_query" => {
+                    self.parameter_expression(e.id("candidate"), c)?;
+                    let s: Source = serde_json::from_value(e.value("candidate_source").clone())
+                        .map_err(|v| v.to_string())?;
+                    if let Some(plan) = s.plan() {
+                        let wanted = self.required(&[e.id("candidate")], plan)?;
+                        self.parameter_plan(plan, Some(wanted), c)?;
+                    }
+                }
+                "metric_relation" => {
+                    self.parameter_expression(e.id("key"), c)?;
+                    self.parameter_expression(e.id("value"), c)?;
+                    let s: Source = serde_json::from_value(e.value("value_source").clone())
+                        .map_err(|v| v.to_string())?;
+                    if let Some(plan) = s.plan() {
+                        let wanted = self.required(&[e.id("key"), e.id("value")], plan)?;
+                        self.parameter_plan(plan, Some(wanted), c)?;
+                    }
+                }
+                "top" => {
+                    let s: Source = serde_json::from_value(e.value("input_source").clone())
+                        .map_err(|v| v.to_string())?;
+                    if let Some(plan) = s.plan() {
+                        let wanted = self.required(&[e.id("value"), e.id("by")], plan)?;
+                        self.parameter_plan(plan, Some(wanted), c)?;
+                    }
+                }
+                "property" => {
+                    let parent = self.expr(e.id("parent"))?;
+                    let local = parent.tag() == "field"
+                        && self.local_property(id, parent.id("plan"))?.is_some();
+                    if !local && e.id("target_plan") > 0 {
+                        let plan = self.plan(e.id("target_plan"))?;
+                        let mut names = BTreeSet::from([e.text("name").into()]);
+                        if let Some(identity) = plan.identity {
+                            names.insert(identity);
+                        }
+                        self.parameter_plan(plan.id, Some(names), c)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    fn parameter_plan(
+        &mut self,
+        id: Id,
+        required: Option<BTreeSet<String>>,
+        c: &mut Parameters,
+    ) -> Result<()> {
+        let p = self.plan(id)?;
+        let selected = p
+            .schema
+            .iter()
+            .filter(|v| required.as_ref().is_none_or(|r| r.contains(&v.name)))
+            .cloned()
+            .collect::<Vec<_>>();
+        let names = selected.iter().map(|v| v.name.clone()).collect::<Vec<_>>();
+        if !c.visited.insert((id, names.join("\0"))) {
+            return Ok(());
+        }
+        if let Some(reverse) = p.reverse {
+            return self.parameter_plan(reverse, Some(names.into_iter().collect()), c);
+        }
+        let mut expressions = Vec::new();
+        for column in selected {
+            if let Some(expr) = column.expression {
+                expressions.push(expr);
+                self.parameter_expression(expr, c)?;
+            }
+        }
+        for condition in p.conditions {
+            expressions.push(condition);
+            self.parameter_expression(condition, c)?;
+        }
+        for input in [p.left, p.right].into_iter().flatten() {
+            let wanted = self.required(&expressions, input)?;
+            self.parameter_plan(input, Some(wanted), c)?;
+        }
+        if let Some(input) = p.input {
+            let mut wanted = self.required(&expressions, input)?;
+            if p.tag == "filter" {
+                wanted.extend(names.iter().cloned());
+            }
+            self.parameter_plan(input, Some(wanted), c)?;
+        }
+        for branch in p.branches {
+            self.parameter_plan(branch, Some(names.iter().cloned().collect()), c)?;
+        }
+        Ok(())
+    }
+}
+struct Parameters {
+    ordered: Vec<Value>,
+    by_name: HashMap<String, Value>,
+    visited: HashSet<(Id, String)>,
+}
+impl Parameters {
+    fn add(&mut self, name: &str, p: &Expression, role: &str) -> Result<()> {
+        let mut item = json!({"name":name,"binding":format!(":{name}"),"value_type":p.value("value_type"),"role":role,"parameter":p.text("name")});
+        if !p.value("description").is_null() {
+            item["description"] = p.value("description").clone();
+        }
+        if role == "set" {
+            item["encoding"] = json!("json_array");
+        }
+        if let Some(previous) = self.by_name.get(name) {
+            if previous["value_type"] != item["value_type"]
+                || previous["description"] != item["description"]
+                || previous["role"] != item["role"]
+            {
+                return Err(format!("parameter {name} has conflicting declarations"));
+            }
+            return Ok(());
+        }
+        self.by_name.insert(name.into(), item.clone());
+        self.ordered.push(item);
+        Ok(())
+    }
+}

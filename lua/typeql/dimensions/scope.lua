@@ -1,0 +1,236 @@
+-- Runtime and LSP share declaration objects and this lexical resolver.
+local M = {}
+local paths = require('typeql.paths')
+local adapter_directory=assert(paths.source(debug.getinfo(1,'S').source):match('^(.*)/dimensions/[^/]+$'))..'/'
+local declarations = setmetatable({}, {__mode='k'})
+local modules, modules_by_name = {}, {}
+local exports=setmetatable({}, {__mode='k'})
+local exported_names=setmetatable({}, {__mode='k'})
+local contexts=setmetatable({}, {__mode='k'})
+function M.remember(value) contexts[value]=M.capture() end
+function M.recorded(value) return contexts[value] end
+function M.export(value, catalog)
+  exports[value]=catalog
+  local names={}
+  for _,decl in ipairs(catalog) do
+    local entry=declarations[decl]
+    if entry and entry.name then
+      names[entry.name]=names[entry.name] or {}
+      names[entry.name][#names[entry.name]+1]=decl
+    end
+  end
+  exported_names[value]=names
+  return value
+end
+local override
+local indexes={}
+function M.set_index(path, scopes) indexes[paths.source(path)]=scopes end
+local function index(path)
+  if indexes[path]~=nil then return indexes[path] end
+  local file=io.open(path,'rb')
+  if not file then indexes[path]=false; return nil end
+  file:close()
+  local root=paths.source(debug.getinfo(1,'S').source):match('^(.-)/lua/typeql/') or '.'
+  local installed=adapter_directory:match('^(.-)/share/lua/[^/]+/typeql/$')
+  local name='typeql'..paths.executable_suffix
+  local legacy='typeql-lsp'..paths.executable_suffix
+  local binary=os.getenv('TYPEQL_LSP_BIN') or (installed and installed..'/bin/'..name) or (root..'/bin/'..name)
+  local executable=io.open(binary,'rb')
+  if not executable then
+    binary=root..'/lsp/target/debug/'..legacy; executable=io.open(binary,'rb')
+  end
+  if not executable then
+    binary=root..'/lsp/target/release/'..legacy; executable=io.open(binary,'rb')
+  end
+  if not executable then error('lexical dimension scopes require the syntax helper; from the SDK run cargo run --manifest-path tools/Cargo.toml -- build',3) end
+  executable:close()
+  indexes[path]=require('typeql.native').scope_index(binary, path)
+  return indexes[path]
+end
+local function lexical(path,line)
+  local best
+  for _,s in ipairs(index(path) or {}) do
+    if s.start_line<=line and s.end_line>=line then
+      if not best or s.end_byte-s.start_byte<best.end_byte-best.start_byte then best=s end
+    end
+  end
+  return best
+end
+local function ancestor(path,outer,inner)
+  if not outer or not inner then return true end
+  local scopes=index(path)
+  while inner do
+    if inner.id==outer.id then return true end
+    inner=type(inner.parent)=='number' and scopes[inner.parent+1] or nil
+  end
+  return false
+end
+function M.distance(context,definition)
+  if not context.path or not definition or context.path~=definition.path then return nil end
+  local current=context.scope
+  local scopes=index(context.path)
+  local distance=0
+  while current do
+    if definition.scope and current.id==definition.scope.id then return distance end
+    current=type(current.parent)=='number' and scopes[current.parent+1] or nil
+    distance=distance+1
+  end
+end
+function M.with(values, callback)
+  local previous=override; override=values
+  local result=table.pack(pcall(callback)); override=previous
+  if not result[1] then error(result[2],0) end
+  return table.unpack(result,2,result.n)
+end
+local function external(info)
+  return info and info.what~='C'
+    and paths.source(info.source):sub(1,#adapter_directory)~=adapter_directory
+end
+function M.location()
+  for level=2,30 do
+    local info=debug.getinfo(level,'Slf')
+    if not info then break end
+    if external(info) then
+      local path=paths.source(info.source)
+      return {path=path,line=info.currentline,scope=lexical(path,info.currentline),
+        first=info.linedefined,last=info.lastlinedefined,fn=info.func,main=info.what=='main'}
+    end
+  end
+  return {path='<runtime>',line=1}
+end
+function M.register(value, entry)
+  entry.definition=entry.definition or M.location()
+  declarations[value]=entry
+  M.remember(value)
+  local p=entry.definition.path
+  modules[p]=modules[p] or setmetatable({}, {__mode='k'})
+  modules[p][value]=entry
+  modules_by_name[p]=modules_by_name[p] or {}
+  local name=entry.name or ''
+  modules_by_name[p][name]=modules_by_name[p][name] or setmetatable({}, {__mode='k'})
+  modules_by_name[p][name][value]=entry
+end
+function M.entry(value) return declarations[value] end
+function M.capture()
+  if override then return override end
+  for level=2,40 do
+    local info=debug.getinfo(level,'Slf')
+    if not info then break end
+    if external(info) then
+      local values,locals,seen={},{},{}
+      local i=1
+      while true do
+        local name,value=debug.getlocal(level,i); if not name then break end
+        if not name:match('^%(') then values[name]=value; locals[name]=true; seen[name]=true end
+        i=i+1
+      end
+      i=1
+      while true do
+        local name,value=debug.getupvalue(info.func,i); if not name then break end
+        if name~='_ENV' and not seen[name] then values[name]=value end
+        i=i+1
+      end
+      local path=paths.source(info.source)
+      return {values=values,locals=locals,path=path,line=info.currentline,fn=info.func,
+        scope=lexical(path,info.currentline),
+        first=info.linedefined,last=info.lastlinedefined}
+    end
+  end
+  return {values={}}
+end
+function M.candidates(context,wanted)
+  context=context or M.capture()
+  local out,seen,visited={},{},{}
+  local function add(value,origin,rank)
+    local entry=declarations[value]
+    if not entry or (wanted and entry.name~=wanted) then return end
+    if context.path and entry.definition.path~=context.path then origin,rank='import',10 end
+    if origin~='import' and entry.definition.scope then
+      local current=entry.definition.scope
+      while current and type(current.parent)=='number' do
+        rank=rank+0.01
+        current=index(entry.definition.path)[current.parent+1]
+      end
+    end
+    if not seen[value] or rank>seen[value].rank then
+      local candidate={value=value,entry=entry,origin=origin,rank=rank}
+      if seen[value] then
+        for i,v in ipairs(out) do if v.value==value then out[i]=candidate; break end end
+      else out[#out+1]=candidate end
+      seen[value]=candidate
+    end
+  end
+  local function walk(value,origin,rank,depth)
+    if exports[value] then
+      for _,decl in ipairs(wanted and (exported_names[value][wanted] or {}) or exports[value]) do add(decl,'import',10) end
+      return
+    end
+    if declarations[value] then add(value,origin,rank); return end
+    if type(value)~='table' or getmetatable(value)~=nil or visited[value] or depth>3 then return end
+    visited[value]=true
+    for _,child in pairs(value) do walk(child,origin,rank,depth+1) end
+  end
+  for name,value in pairs(context.values or {}) do
+    walk(value,context.locals and context.locals[name] and 'local' or 'outer',
+      context.locals and context.locals[name] and 100 or 50,0)
+  end
+  -- Find imported modules by declaration identity, without scanning every
+  -- declaration once for every member of every visible registry.
+  local imported_paths={}
+  local function imported(value)
+    local entry=declarations[value]
+    if entry then imported_paths[entry.definition.path]=true end
+  end
+  for _,value in pairs(context.values or {}) do
+    if not exports[value] then
+      imported(value)
+      if type(value)=='table' and getmetatable(value)==nil then
+        for _,child in pairs(value) do imported(child) end
+      end
+    end
+  end
+  local function declarations_for(path)
+    return wanted and (modules_by_name[path] or {})[wanted] or (not wanted and modules[path]) or {}
+  end
+  for path in pairs(imported_paths) do
+    for declared,entry in pairs(declarations_for(path)) do
+      if entry.definition.main and (not entry.definition.scope or entry.definition.scope.id==0) then
+        add(declared,'import',10)
+      end
+    end
+  end
+  -- Closures may refer to a dimension without explicitly capturing each metric.
+  -- Lexical intervals are refined by the syntax index when available.
+  for value,entry in pairs(declarations_for(context.path)) do
+    local d=entry.definition
+    if d.fn~=context.fn and d.line<=(context.line or 0)
+      and (d.main or (d.first<=(context.first or 0) and d.last>=(context.last or 0)))
+      and ancestor(context.path,d.scope,context.scope) then
+      add(value,'outer',50)
+    end
+  end
+  local N=require('typeql.namespaces')
+  local index=N.import_index(context)
+  if index then
+    local imported,imported_values={},{}
+    for _,item in ipairs(wanted and index.by_name[wanted] or (not wanted and index.entries) or {}) do
+      local entry=declarations[item.value]
+      if entry then
+        if item.declaration_entry~=entry then
+          local copy={};for k,v in pairs(entry) do copy[k]=v end
+          copy.name=item.name;item.declaration_entry=entry
+          item.candidate={value=item.value,entry=copy,origin='import',rank=10,
+            namespace=item.namespace,namespace_rank=item.priority,export_path=item.path}
+        end
+        imported[#imported+1]=item.candidate
+        imported_values[item.value]=true
+      end
+    end
+    local filtered={}
+    for _,item in ipairs(out) do if item.origin~='import' and not imported_values[item.value] then filtered[#filtered+1]=item end end
+    for _,item in ipairs(imported) do filtered[#filtered+1]=item end
+    out=filtered
+  end
+  return out
+end
+return M

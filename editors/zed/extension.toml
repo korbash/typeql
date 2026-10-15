@@ -1,0 +1,14 @@
+id = "typeql"
+name = "TypeQL"
+description = "Dynamic TypeQL completions for Lua projects."
+version = "0.2.0"
+schema_version = 1
+authors = ["korbash"]
+repository = "https://tangled.org/korbash.tngl.sh/typeql"
+
+[language_servers.typeql-lsp]
+name = "TypeQL LSP"
+languages = ["Lua"]
+
+[language_servers.typeql-lsp.language_ids]
+Lua = "lua"

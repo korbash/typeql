@@ -1,0 +1,23 @@
+when:
+  - event: [push, pull_request, manual]
+    branch: [main]
+engine: microvm
+image: nixos
+dependencies:
+  - gcc
+  - cargo
+  - rustc
+  - pkg-config
+  - openssl
+  - lua54
+  - nodejs_22
+steps:
+  - name: Rust and Lua
+    command: cargo run --manifest-path tools/Cargo.toml -- check
+  - name: Angular build and unit tests
+    command: |
+      npm --prefix web ci
+      npm --prefix web run build
+      npm --prefix web test
+  - name: Independent consumer
+    command: cargo test --manifest-path lsp/Cargo.toml --test project_layout -- --ignored --nocapture

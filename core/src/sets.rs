@@ -1,0 +1,710 @@
+//! Set algebra and literal predicates. The adapter supplies syntax nodes; all
+//! emptiness, inclusion and overlap decisions are made here.
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
+type TypeId = usize;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Node {
+    pub(crate) key: String,
+    pub(crate) tag: String,
+    #[serde(default)]
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) parts: Vec<String>,
+    #[serde(default)]
+    pub(crate) parent: String,
+    #[serde(default)]
+    pub(crate) left: String,
+    #[serde(default)]
+    pub(crate) right: String,
+    #[serde(default)]
+    pub(crate) primitive: String,
+    #[serde(default)]
+    pub(crate) schema: String,
+    #[serde(default)]
+    pub(crate) storage: String,
+    #[serde(default)]
+    pub(crate) value: Value,
+    #[serde(default)]
+    pub(crate) singleton: Value,
+    #[serde(default)]
+    pub(crate) temporal: String,
+    #[serde(default)]
+    pub(crate) unit: String,
+    pub(crate) step: Option<f64>,
+    #[serde(default)]
+    pub(crate) predicate: String,
+    #[serde(default)]
+    pub(crate) fields: Vec<Component>,
+    #[serde(default)]
+    pub(crate) base_union: bool,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Component {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub dtype: String,
+    #[serde(default)]
+    pub path: Vec<String>,
+}
+impl Node {
+    pub(crate) fn syntax(key: String, tag: &str) -> Self {
+        Self {
+            key,
+            tag: tag.into(),
+            name: String::new(),
+            parts: Vec::new(),
+            parent: String::new(),
+            left: String::new(),
+            right: String::new(),
+            primitive: String::new(),
+            schema: String::new(),
+            storage: String::new(),
+            value: Value::Null,
+            singleton: Value::Null,
+            temporal: String::new(),
+            unit: String::new(),
+            step: None,
+            predicate: String::new(),
+            fields: Vec::new(),
+            base_union: false,
+        }
+    }
+}
+#[derive(Default)]
+pub(crate) struct Engine {
+    pub(crate) nodes: HashMap<String, Rc<Node>>,
+    relation_hits: std::cell::Cell<u64>,
+    relation_misses: std::cell::Cell<u64>,
+    dnf_terms: std::cell::Cell<u64>,
+    type_ids: HashMap<String, TypeId>,
+    empty: HashMap<TypeId, bool>,
+    subtypes: HashMap<(TypeId, TypeId), bool>,
+    disjoint: HashMap<(TypeId, TypeId), bool>,
+}
+type Term = Vec<(String, bool)>;
+impl Engine {
+    pub(crate) fn node(&self, key: &str) -> Result<Rc<Node>, String> {
+        self.nodes
+            .get(key)
+            .cloned()
+            .ok_or_else(|| format!("unknown set node {key}"))
+    }
+    pub(crate) fn insert(&mut self, node: Node) -> String {
+        let key = node.key.clone();
+        let next = self.type_ids.len();
+        self.type_ids.entry(key.clone()).or_insert(next);
+        self.nodes
+            .entry(key.clone())
+            .or_insert_with(|| Rc::new(node));
+        key
+    }
+    fn type_id(&self, key: &str) -> Result<TypeId, String> {
+        self.type_ids
+            .get(key)
+            .copied()
+            .ok_or_else(|| format!("unknown set node {key}"))
+    }
+    pub(crate) fn stats(&self) -> Value {
+        json!({"nodes":self.nodes.len(),"empty_cache":self.empty.len(),"subtype_cache":self.subtypes.len(),"disjoint_cache":self.disjoint.len(),"relation_key_bytes":2*std::mem::size_of::<TypeId>(),"relation_hits":self.relation_hits.get(),"relation_misses":self.relation_misses.get(),"dnf_terms":self.dnf_terms.get()})
+    }
+    pub(crate) fn combine(&mut self, tag: &str, a: &str, b: &str) -> Result<String, String> {
+        if a == b {
+            return Ok(a.into());
+        }
+        if tag == "union" {
+            if a == "0" {
+                return Ok(b.into());
+            }
+            if b == "0" {
+                return Ok(a.into());
+            }
+            if a == "1" || b == "1" {
+                return Ok("1".into());
+            }
+        } else {
+            if a == "0" || b == "0" {
+                return Ok("0".into());
+            }
+            if a == "1" {
+                return Ok(b.into());
+            }
+            if b == "1" {
+                return Ok(a.into());
+            }
+        }
+        let mut parts = Vec::new();
+        for v in [a, b] {
+            let n = self.node(v)?;
+            if n.tag == tag {
+                parts.extend(n.parts.iter().cloned());
+            } else {
+                parts.push(v.into());
+            }
+        }
+        parts.sort();
+        parts.dedup();
+        let key = format!("{tag}({})", parts.join(","));
+        let mut n = Node::syntax(key, tag);
+        n.base_union = tag == "union"
+            && parts
+                .iter()
+                .all(|p| self.nodes.get(p).is_some_and(|n| n.base_union));
+        n.parts = parts;
+        Ok(self.insert(n))
+    }
+    pub(crate) fn negate(&mut self, key: &str) -> Result<String, String> {
+        let n = self.node(key)?;
+        if key == "0" {
+            return Ok("1".into());
+        }
+        if key == "1" {
+            return Ok("0".into());
+        }
+        if n.tag == "not" {
+            return Ok(n.parent.clone());
+        }
+        let mut n = Node::syntax(format!("!{key}"), "not");
+        n.parent = key.into();
+        Ok(self.insert(n))
+    }
+    pub(crate) fn carrier(&self, key: &str) -> Result<String, String> {
+        let mut key = key.to_string();
+        let mut seen = HashSet::new();
+        while seen.insert(key.clone()) {
+            let n = self.node(&key)?;
+            if n.tag != "refinement" {
+                return Ok(key);
+            }
+            key = n.parent.clone();
+        }
+        Err("cyclic refinement parent".into())
+    }
+    pub(crate) fn ancestor(&self, a: &str, b: &str) -> Result<bool, String> {
+        let mut key = a.to_string();
+        let mut seen = HashSet::new();
+        while seen.insert(key.clone()) {
+            if key == b {
+                return Ok(true);
+            }
+            let n = self.node(&key)?;
+            if n.tag != "refinement" {
+                return Ok(false);
+            }
+            key = n.parent.clone();
+        }
+        Err("cyclic refinement parent".into())
+    }
+    fn dnf(&self, key: &str, neg: bool) -> Result<Vec<Term>, String> {
+        let terms = self.dnf_inner(key, neg)?;
+        self.dnf_terms
+            .set(self.dnf_terms.get() + terms.len() as u64);
+        Ok(terms)
+    }
+    fn dnf_inner(&self, key: &str, neg: bool) -> Result<Vec<Term>, String> {
+        let n = self.node(key)?;
+        match n.tag.as_str() {
+            "not" => self.dnf(&n.parent, !neg),
+            "empty" => Ok(if neg { vec![vec![]] } else { vec![] }),
+            "any" => Ok(if neg { vec![] } else { vec![vec![]] }),
+            "refinement" => {
+                let mut terms = self.dnf(&n.parent, neg)?;
+                if neg {
+                    terms.push(vec![(key.into(), true)]);
+                } else {
+                    for term in &mut terms {
+                        term.push((key.into(), false));
+                    }
+                }
+                Ok(terms)
+            }
+            "union" | "intersection" => {
+                let union = (n.tag == "union") != neg;
+                let mut out = if union { Vec::new() } else { vec![Vec::new()] };
+                for part in &n.parts {
+                    let terms = self.dnf(&part, neg)?;
+                    if union {
+                        out.extend(terms);
+                    } else {
+                        let mut next = Vec::new();
+                        for a in &out {
+                            for b in &terms {
+                                let mut term = a.clone();
+                                term.extend(b.iter().cloned());
+                                next.push(term);
+                            }
+                        }
+                        out = next;
+                    }
+                }
+                Ok(out)
+            }
+            _ => Ok(vec![vec![(key.into(), neg)]]),
+        }
+    }
+    pub(crate) fn is_empty(&mut self, key: &str) -> Result<bool, String> {
+        let id = self.type_id(key)?;
+        if let Some(v) = self.empty.get(&id) {
+            return Ok(*v);
+        }
+        let mut answer = true;
+        for term in self.dnf(key, false)? {
+            if self.nonempty(term)? {
+                answer = false;
+                break;
+            }
+        }
+        self.empty.insert(id, answer);
+        Ok(answer)
+    }
+    fn nonempty(&mut self, term: Term) -> Result<bool, String> {
+        let (mut pos, mut neg) = (BTreeMap::new(), BTreeMap::new());
+        for (key, is_neg) in term {
+            let (own, other) = if is_neg {
+                (&mut neg, &pos)
+            } else {
+                (&mut pos, &neg)
+            };
+            if other.contains_key(&key) {
+                return Ok(false);
+            }
+            own.insert(key.clone(), self.node(&key)?);
+        }
+        let (mut atom, mut literal, mut product): (
+            Option<String>,
+            Option<Rc<Node>>,
+            Option<String>,
+        ) = (None, None, None);
+        let (mut left, mut right) = ("1".to_string(), "1".to_string());
+        for (key, n) in &pos {
+            match n.tag.as_str() {
+                "refinement" => {}
+                "product" => {
+                    if atom.is_some() || literal.is_some() {
+                        return Ok(false);
+                    }
+                    if product.as_ref().is_some_and(|v| v != &n.schema) {
+                        return Ok(false);
+                    }
+                    product = Some(n.schema.clone());
+                    left = self.combine("intersection", &left, &n.left)?;
+                    right = self.combine("intersection", &right, &n.right)?;
+                }
+                _ => {
+                    if product.is_some() {
+                        return Ok(false);
+                    }
+                    let kind = self.carrier(if n.tag == "literal" {
+                        &n.primitive
+                    } else {
+                        key
+                    })?;
+                    if atom.as_ref().is_some_and(|v| v != &kind) {
+                        return Ok(false);
+                    }
+                    atom = Some(kind);
+                    if n.tag == "literal" {
+                        if literal.as_ref().is_some_and(|v| v.key != n.key) {
+                            return Ok(false);
+                        }
+                        literal = Some(n.clone());
+                    }
+                }
+            }
+        }
+        if let Some(schema) = product {
+            let mut rectangles = vec![(left, right)];
+            for n in neg.values() {
+                if n.tag == "product" && n.schema == schema {
+                    let mut next = Vec::new();
+                    let nl = self.negate(&n.left)?;
+                    let nr = self.negate(&n.right)?;
+                    for (l, r) in rectangles {
+                        next.push((self.combine("intersection", &l, &nl)?, r.clone()));
+                        next.push((l, self.combine("intersection", &r, &nr)?));
+                    }
+                    rectangles = next;
+                }
+            }
+            for (l, r) in rectangles {
+                if !self.is_empty(&l)? && !self.is_empty(&r)? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+        if atom.as_ref().is_some_and(|a| neg.contains_key(a)) {
+            return Ok(false);
+        }
+        if let Some(lit) = literal {
+            let a = atom.as_ref().ok_or("literal has no carrier")?;
+            let n = self.node(a)?;
+            if !n.singleton.is_null() && lit.value != n.singleton {
+                return Ok(false);
+            }
+            for n in pos.values() {
+                if !self.accepts(n, &lit.value)? {
+                    return Ok(false);
+                }
+            }
+            for n in neg.values() {
+                if n.tag == "refinement"
+                    && self.carrier(&n.key)? == *a
+                    && self.has_predicate(n)
+                    && self.accepts(n, &lit.value)?
+                {
+                    return Ok(false);
+                }
+            }
+            return Ok(!neg.contains_key(&lit.key));
+        }
+        if let Some(atom) = atom {
+            let n = self.node(&atom)?;
+            if !n.singleton.is_null() {
+                return Ok(!neg
+                    .values()
+                    .any(|v| v.tag == "literal" && v.primitive == atom && v.value == n.singleton));
+            }
+            if n.primitive == "boolean" {
+                let mut excluded = HashSet::new();
+                for n in neg.values() {
+                    if n.tag == "literal" && self.carrier(&n.primitive)? == atom {
+                        if let Some(v) = n.value.as_bool() {
+                            excluded.insert(v);
+                        }
+                    }
+                }
+                return Ok(excluded.len() != 2);
+            }
+        }
+        Ok(true)
+    }
+    fn has_predicate(&self, n: &Node) -> bool {
+        !n.predicate.is_empty() || !n.temporal.is_empty()
+    }
+    pub(crate) fn accepts(&self, n: &Node, value: &Value) -> Result<bool, String> {
+        if n.predicate == "integer" {
+            return Ok(value
+                .as_f64()
+                .is_some_and(|v| v.is_finite() && v.fract() == 0.));
+        }
+        if n.temporal == "duration" || n.temporal == "calendar" {
+            return Ok(value
+                .as_f64()
+                .is_some_and(|v| v.is_finite() && n.step.is_none_or(|step| v % step == 0.)));
+        }
+        if n.temporal == "instant" {
+            let Some(value) = value.as_str() else {
+                return Ok(false);
+            };
+            let Some(p) = timestamp_parts(value) else {
+                return Ok(false);
+            };
+            if n.unit.is_empty() {
+                return Ok(true);
+            }
+            if p.fraction != 0. {
+                return Ok(false);
+            }
+            if n.unit == "second" {
+                return Ok(true);
+            }
+            if p.second != 0 {
+                return Ok(false);
+            }
+            if n.unit == "minute" {
+                return Ok(true);
+            }
+            if p.minute != 0 {
+                return Ok(false);
+            }
+            if n.unit == "hour" {
+                return Ok(true);
+            }
+            if p.hour != 0 {
+                return Ok(false);
+            }
+            if n.unit == "day" {
+                return Ok(true);
+            }
+            if n.unit == "week" {
+                let shifts = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+                let y = p.year - if p.month < 3 { 1 } else { 0 };
+                return Ok(
+                    (y + y / 4 - y / 100 + y / 400 + shifts[p.month as usize - 1] + p.day) % 7 == 1,
+                );
+            }
+            if p.day != 1 {
+                return Ok(false);
+            }
+            return Ok(n.unit == "month"
+                || n.unit == "quarter" && (p.month - 1) % 3 == 0
+                || n.unit == "year" && p.month == 1);
+        }
+        Ok(true)
+    }
+    pub(crate) fn subtype(&mut self, a: &str, b: &str) -> Result<bool, String> {
+        let key = (self.type_id(a)?, self.type_id(b)?);
+        if let Some(v) = self.subtypes.get(&key) {
+            self.relation_hits.set(self.relation_hits.get() + 1);
+            return Ok(*v);
+        }
+        self.relation_misses.set(self.relation_misses.get() + 1);
+        let (sa, sb) = (self.node(a)?, self.node(b)?);
+        let result = if a == b || sa.tag == "empty" || sb.tag == "any" {
+            true
+        } else if sa.tag == "product" && sb.tag == "product" {
+            self.is_empty(a)?
+                || sa.schema == sb.schema
+                    && self.subtype(&sa.left, &sb.left)?
+                    && self.subtype(&sa.right, &sb.right)?
+        } else if sa.tag == "union" {
+            let mut result = true;
+            for part in &sa.parts {
+                if !self.subtype(&part, b)? {
+                    result = false;
+                    break;
+                }
+            }
+            result
+        } else if sb.tag == "intersection" {
+            let mut result = true;
+            for part in &sb.parts {
+                if !self.subtype(a, &part)? {
+                    result = false;
+                    break;
+                }
+            }
+            result
+        } else if matches!(sa.tag.as_str(), "atom" | "refinement")
+            && matches!(sb.tag.as_str(), "atom" | "refinement")
+        {
+            if self.ancestor(a, b)? {
+                true
+            } else if self.node(&self.carrier(a)?)?.tag == "atom" {
+                false
+            } else {
+                let not = self.negate(b)?;
+                let intersection = self.combine("intersection", a, &not)?;
+                self.is_empty(&intersection)?
+            }
+        } else {
+            let not = self.negate(b)?;
+            let intersection = self.combine("intersection", a, &not)?;
+            self.is_empty(&intersection)?
+        };
+        self.subtypes.insert(key, result);
+        Ok(result)
+    }
+    pub(crate) fn disjoint(&mut self, a: &str, b: &str) -> Result<bool, String> {
+        let key = (self.type_id(a)?, self.type_id(b)?);
+        if let Some(v) = self.disjoint.get(&key) {
+            self.relation_hits.set(self.relation_hits.get() + 1);
+            return Ok(*v);
+        }
+        self.relation_misses.set(self.relation_misses.get() + 1);
+        let (sa, sb) = (self.node(a)?, self.node(b)?);
+        let result = if sa.tag == "product" && sb.tag == "product" {
+            sa.schema != sb.schema
+                || self.disjoint(&sa.left, &sb.left)?
+                || self.disjoint(&sa.right, &sb.right)?
+        } else if sa.tag == "union" {
+            let mut result = true;
+            for part in &sa.parts {
+                if !self.disjoint(&part, b)? {
+                    result = false;
+                    break;
+                }
+            }
+            result
+        } else if sb.tag == "union" {
+            self.disjoint(b, a)?
+        } else if matches!(sa.tag.as_str(), "atom" | "refinement")
+            && matches!(sb.tag.as_str(), "atom" | "refinement")
+        {
+            let ca = self.carrier(a)?;
+            let cb = self.carrier(b)?;
+            if self.node(&ca)?.tag == "atom" && self.node(&cb)?.tag == "atom" {
+                ca != cb
+            } else {
+                let i = self.combine("intersection", a, b)?;
+                self.is_empty(&i)?
+            }
+        } else {
+            let i = self.combine("intersection", a, b)?;
+            self.is_empty(&i)?
+        };
+        self.disjoint.insert(key, result);
+        Ok(result)
+    }
+}
+#[derive(Debug)]
+pub(crate) struct Timestamp {
+    pub year: i64,
+    pub month: i64,
+    pub day: i64,
+    pub hour: i64,
+    pub minute: i64,
+    pub second: i64,
+    pub fraction: f64,
+}
+pub(crate) fn timestamp_parts(value: &str) -> Option<Timestamp> {
+    let bytes = value.as_bytes();
+    if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let parse = |a: usize, b: usize| -> Option<i64> {
+        let s = value.get(a..b)?;
+        if !s.bytes().all(|v| v.is_ascii_digit()) {
+            return None;
+        }
+        s.parse().ok()
+    };
+    let (year, month, day) = (parse(0, 4)?, parse(5, 7)?, parse(8, 10)?);
+    let (mut hour, mut minute, mut second, mut fraction) = (0, 0, 0, 0.);
+    if bytes.len() > 10 {
+        let tail = value
+            .strip_suffix('Z')
+            .or_else(|| value.strip_suffix("+00:00"))
+            .unwrap_or(value);
+        let b = tail.as_bytes();
+        if b.len() < 19 || !matches!(b[10], b'T' | b' ') || b[13] != b':' || b[16] != b':' {
+            return None;
+        }
+        hour = parse(11, 13)?;
+        minute = parse(14, 16)?;
+        second = parse(17, 19)?;
+        if b.len() > 19 {
+            let s = tail.get(19..)?;
+            if s.len() > 10
+                || !s.starts_with('.')
+                || s.len() == 1
+                || !s[1..].bytes().all(|v| v.is_ascii_digit())
+            {
+                return None;
+            }
+            fraction = format!("0{s}").parse().ok()?;
+        }
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if year < 1
+        || !(1..=12).contains(&month)
+        || day < 1
+        || day > days[month as usize - 1]
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    Some(Timestamp {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        fraction,
+    })
+}
+pub(crate) fn with_engine<T>(
+    f: impl FnOnce(&mut Engine) -> Result<T, String>,
+) -> Result<T, String> {
+    crate::context::with(|context| f(&mut context.sets.borrow_mut()))
+}
+pub fn evaluate(request: &Value) -> Result<Value, String> {
+    let mut resolved = request.clone();
+    crate::catalog::resolve(&mut resolved)?;
+    let request = &resolved;
+    crate::context::with(|context| {
+        let cell = &context.sets;
+        let mut engine = cell.borrow_mut();
+        for value in request["nodes"].as_array().into_iter().flatten() {
+            let node: Node = serde_json::from_value(value.clone())
+                .map_err(|v| format!("invalid set node: {v}"))?;
+            engine.insert(node);
+        }
+        let a = request["left"].as_str().unwrap_or("");
+        let b = request["right"].as_str().unwrap_or("");
+        Ok(match request["method"].as_str().unwrap_or("") {
+            "empty" => json!(engine.is_empty(a)?),
+            "subtype" => json!(engine.subtype(a, b)?),
+            "disjoint" => json!(engine.disjoint(a, b)?),
+            "equal" => json!(a == b || engine.subtype(a, b)? && engine.subtype(b, a)?),
+            "accepts" => json!(engine.accepts(engine.node(a)?.as_ref(), &request["value"])?),
+            _ => return crate::dimensions::evaluate(&mut engine, request),
+        })
+    })
+}
+
+#[cfg(test)]
+mod compact_relation_tests {
+    use super::*;
+    #[test]
+    fn compact_keys_and_product_shortcuts_match_the_general_evaluator() {
+        let mut e = Engine::default();
+        for (key, tag) in [("0", "empty"), ("1", "any"), ("a", "atom"), ("b", "atom")] {
+            e.insert(Node::syntax(key.into(), tag));
+        }
+        let union = e.combine("union", "a", "b").unwrap();
+        let mut roots = vec![
+            "0".to_owned(),
+            "1".to_owned(),
+            "a".to_owned(),
+            "b".to_owned(),
+            union.clone(),
+        ];
+        for (key, left, right, schema) in [
+            ("aa", "a", "a", ""),
+            ("ua", &union, "a", ""),
+            ("empty-a", "0", "a", ""),
+            ("named-aa", "a", "a", "named"),
+            ("named-empty", "0", "b", "named"),
+        ] {
+            let mut node = Node::syntax(key.into(), "product");
+            node.left = left.into();
+            node.right = right.into();
+            node.schema = schema.into();
+            e.insert(node);
+            roots.push(key.into());
+        }
+        let mut refinement = Node::syntax("refined".into(), "refinement");
+        refinement.parent = "a".into();
+        e.insert(refinement);
+        roots.push("refined".into());
+        for a in &roots {
+            for b in &roots {
+                let not = e.negate(b).unwrap();
+                let difference = e.combine("intersection", a, &not).unwrap();
+                let expected = e.is_empty(&difference).unwrap();
+                assert_eq!(e.subtype(a, b).unwrap(), expected, "inclusion {a} <= {b}");
+                let intersection = e.combine("intersection", a, b).unwrap();
+                let expected = e.is_empty(&intersection).unwrap();
+                assert_eq!(e.disjoint(a, b).unwrap(), expected, "disjoint {a}, {b}");
+            }
+        }
+        assert_eq!(
+            std::mem::size_of::<(TypeId, TypeId)>(),
+            2 * std::mem::size_of::<usize>()
+        );
+        let read = e.node("aa").unwrap();
+        assert!(Rc::ptr_eq(&read, &e.node("aa").unwrap()));
+    }
+}

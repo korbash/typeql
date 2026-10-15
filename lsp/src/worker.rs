@@ -1,0 +1,648 @@
+use crate::protocol::{read_message, write_message, Explorer};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::BufReader;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+
+fn fingerprint(path: &Path) -> Option<u64> {
+    fs::read(path).ok().map(|contents| {
+        let mut hash = DefaultHasher::new();
+        contents.hash(&mut hash);
+        hash.finish()
+    })
+}
+
+pub use crate::platform::file_uri;
+
+fn lua_files(directory: &Path, files: &mut BTreeMap<PathBuf, Option<u64>>) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            lua_files(&path, files);
+        } else if path.extension().is_some_and(|extension| extension == "lua") {
+            files.insert(path.clone(), fingerprint(&path));
+        }
+    }
+}
+
+struct Process {
+    child: Child,
+    input: ChildStdin,
+    output: std::sync::mpsc::Receiver<Result<Option<Value>, String>>,
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // The worker owns its process group, including scope-index helpers and
+        // project subprocesses. Timeout/shutdown must not leave them running.
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+        }
+
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+// A single cached workspace generation. Restarting on dependency/overlay
+// changes also clears Lua's package.loaded, failed builds and captured scopes.
+#[derive(Default)]
+pub struct Worker {
+    process: Option<Process>,
+    files: BTreeMap<PathBuf, Option<u64>>,
+    dependencies: Vec<PathBuf>,
+    overlays: Value,
+    saved_overlays: BTreeMap<String, Value>,
+    results: BTreeMap<String, Value>,
+}
+
+impl Worker {
+    fn overlays(
+        &mut self,
+        root: &Path,
+        files: &BTreeMap<PathBuf, Option<u64>>,
+        open: Value,
+    ) -> Result<Value, String> {
+        if self.files != *files {
+            self.saved_overlays.clear();
+            // Capture saved declaration scopes too. Opening another unchanged
+            // buffer can then use the existing graph instead of rebuilding it.
+            for path in files.keys().filter(|path| {
+                path.starts_with(root.join("lua")) && !path.starts_with(root.join("lua/typeql"))
+            }) {
+                let source = fs::read_to_string(path).map_err(|error| error.to_string())?;
+                let uri = file_uri(path);
+                self.saved_overlays.insert(
+                    uri.clone(),
+                    json!({
+                        "uri": uri,
+                        "probe_offsets": crate::syntax::probe_offsets(&source)?,
+                        "source": source,
+                    }),
+                );
+            }
+        }
+        let mut overlays = self.saved_overlays.clone();
+        for overlay in open.as_array().into_iter().flatten() {
+            if let Some(uri) = overlay["uri"].as_str() {
+                overlays.insert(uri.to_owned(), overlay.clone());
+            }
+        }
+        Ok(Value::Array(overlays.into_values().collect()))
+    }
+
+    fn files(&self, root: &Path) -> BTreeMap<PathBuf, Option<u64>> {
+        let mut files = BTreeMap::new();
+        lua_files(&root.join("lua"), &mut files);
+        lua_files(&root.join("scripts"), &mut files);
+        for name in ["typeql.json", "typeql.local.json"] {
+            files.insert(root.join(name), fingerprint(&root.join(name)));
+        }
+        if let Ok(workspace) = crate::workspace::Workspace::load(root) {
+            lua_files(&workspace.library.join("lua/typeql"), &mut files);
+            lua_files(&workspace.library.join("scripts"), &mut files);
+        }
+        for path in &self.dependencies {
+            files.insert(path.clone(), fingerprint(path));
+        }
+        files
+    }
+
+    pub fn evaluate(
+        &mut self,
+        root: &Path,
+        operation: &str,
+        request: Value,
+        overlays: Value,
+        explorer: Option<&Explorer>,
+    ) -> Result<Value, String> {
+        for _ in 0..3 {
+            let result = self.evaluate_generation(
+                root,
+                operation,
+                request.clone(),
+                overlays.clone(),
+                explorer,
+            );
+            // Never publish a description built while its input files were changing.
+            if self.files(root) == self.files {
+                return result;
+            }
+            self.process = None;
+            self.results.clear();
+        }
+        Err("Workspace files are changing; retry the request".into())
+    }
+
+    fn evaluate_generation(
+        &mut self,
+        root: &Path,
+        operation: &str,
+        request: Value,
+        overlays: Value,
+        explorer: Option<&Explorer>,
+    ) -> Result<Value, String> {
+        let files = self.files(root);
+        let overlays = self.overlays(root, &files, overlays)?;
+        if self.files != files || self.overlays != overlays {
+            self.process = None;
+            self.results.clear();
+            self.files = files;
+            self.overlays = overlays;
+        }
+        let cache_key = format!("{operation}:{}", request);
+        if let Some(result) = self
+            .results
+            .get(&cache_key)
+            .filter(|_| operation != "explorer")
+        {
+            return Ok(result.clone());
+        }
+        let mut message = json!({ "operation": operation, "request": request });
+        if self.process.is_none() {
+            let mut command = Command::new(crate::platform::lua()?);
+            if let Some(explorer) = explorer {
+                command.env("TYPEQL_EXPLORER_URL", &explorer.url);
+            }
+            #[cfg(unix)]
+            {
+                command.process_group(0);
+            }
+            #[cfg(target_os = "linux")]
+            unsafe {
+                // A hard-killed stdio parent cannot run Drop. Do not leave its
+                // independently grouped Lua worker alive after editor shutdown.
+                let parent = std::process::id() as libc::pid_t;
+                command.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() != parent {
+                        libc::_exit(1);
+                    }
+                    Ok(())
+                });
+            }
+            let workspace = crate::workspace::Workspace::load(root)?;
+            workspace.configure(&mut command);
+            let mut child = command
+                .arg(workspace.library.join("scripts/typeql-lsp-worker.lua"))
+                .arg("--stdio")
+                .current_dir(root)
+                .env("PWD", root)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .map_err(|failure| format!("cannot start Lua worker: {failure}"))?;
+            let input = child.stdin.take().unwrap();
+            let mut reader = BufReader::new(child.stdout.take().unwrap());
+            let (sender, output) = std::sync::mpsc::channel();
+            std::thread::spawn(move || loop {
+                let response = read_message(&mut reader);
+                let ended = !matches!(response, Ok(Some(_)));
+                if sender.send(response).is_err() || ended {
+                    break;
+                }
+            });
+            self.process = Some(Process {
+                child,
+                input,
+                output,
+            });
+            message["overlays"] = self.overlays.clone();
+        }
+        let process = self.process.as_mut().unwrap();
+        let response = write_message(&mut process.input, &message)
+            .and_then(|()| {
+                process
+                    .output
+                    .recv_timeout(std::time::Duration::from_secs(60))
+                    .map_err(|failure| match failure {
+                        std::sync::mpsc::RecvTimeoutError::Timeout => {
+                            "Lua worker timed out".to_string()
+                        }
+                        _ => "Lua worker exited without a response".to_string(),
+                    })?
+            })
+            .and_then(|response| {
+                response.ok_or_else(|| "Lua worker exited without a response".to_string())
+            });
+        let response = match response {
+            Ok(response) => response,
+            Err(failure) => {
+                self.process = None;
+                self.results.clear();
+                return Err(failure);
+            }
+        };
+        if let Some(dependencies) = response.get("dependencies").and_then(Value::as_array) {
+            for dependency in dependencies.iter().filter_map(Value::as_str) {
+                let path = root.join(dependency);
+                if !self.dependencies.contains(&path) {
+                    self.files
+                        .entry(path.clone())
+                        .or_insert_with(|| fingerprint(&path));
+                    self.dependencies.push(path);
+                }
+            }
+        }
+        if response.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err(response
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Lua worker failed")
+                .to_string());
+        }
+        let result = response.get("result").cloned().unwrap_or(Value::Null);
+        // Bound retained source text and JSON descriptions in long editor sessions.
+        if self.results.len() >= 128 {
+            self.results.clear();
+        }
+        if operation != "explorer" {
+            self.results.insert(cache_key, result.clone());
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::syntax::{self, Position};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    struct Fixture {
+        root: PathBuf,
+    }
+
+    fn copy_tree(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &to.join(entry.file_name()));
+            } else {
+                fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+            }
+        }
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "typeql-worker-test-{}-{}",
+                std::process::id(),
+                SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ));
+            let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+            copy_tree(&repository.join("lua/typeql"), &root.join("lua/typeql"));
+            fs::create_dir_all(root.join("lsp/target/debug")).unwrap();
+            fs::copy(
+                repository.join(format!(
+                    "lsp/target/debug/typeql-lsp{}",
+                    std::env::consts::EXE_SUFFIX
+                )),
+                root.join(format!(
+                    "lsp/target/debug/typeql-lsp{}",
+                    std::env::consts::EXE_SUFFIX
+                )),
+            )
+            .unwrap();
+            fs::create_dir_all(root.join("scripts")).unwrap();
+            fs::create_dir_all(root.join("lua/sample")).unwrap();
+            fs::write(
+                root.join("typeql.json"),
+                r#"{"entrypoint":"sample.project"}"#,
+            )
+            .unwrap();
+            fs::copy(
+                repository.join("scripts/typeql-lsp-worker.lua"),
+                root.join("scripts/typeql-lsp-worker.lua"),
+            )
+            .unwrap();
+            fs::write(root.join("external.lua"), "return 'String'").unwrap();
+            fs::write(
+                root.join("lua/sample/project.lua"),
+                r#"
+local tq = require("typeql")
+local field_type = require("external")
+return function(options)
+  local count = io.open("builds", "a"); count:write("x"); count:close()
+  print("builder diagnostic")
+  local project = tq.project()
+  local model = project:dimension {
+    name = options and options.name or "Fixture",
+    doc = options and options.name,
+    identity = tq.String,
+    metrics = { field = tq.returns(tq[field_type]) },
+  }
+
+  return { project = project, base = { Model = model } }
+end
+"#,
+            )
+            .unwrap();
+            Self { root }
+        }
+
+        fn builds(&self) -> usize {
+            fs::read(self.root.join("builds")).unwrap().len()
+        }
+
+        fn hover(&self, worker: &mut Worker, source: &str, overlays: Value) -> Value {
+            let position = Position {
+                line: source.lines().count() - 1,
+                character: 17,
+            };
+            let syntax = syntax::hover(source, position).unwrap().unwrap();
+            worker.evaluate(&self.root, "hover", json!({
+                "source": source, "uri": "file:///tmp/consumer.lua", "position": position, "syntax": syntax,
+            }), overlays, None).unwrap()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    const SOURCE: &str = "local p = require('sample.project')()\nlocal value = p.base.Model.field\nlocal result = value\n";
+
+    #[test]
+    fn reuses_project_and_invalidates_disk_dependencies_even_at_the_same_length() {
+        let fixture = Fixture::new();
+        let mut worker = Worker::default();
+        for _ in 0..3 {
+            let result = fixture.hover(&mut worker, SOURCE, json!([]));
+            assert!(result["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("String"));
+        }
+        assert_eq!(fixture.builds(), 1);
+        // external.lua lies outside lua/, and both file versions have the same
+        // length: invalidation must follow dependencies and file contents.
+        fs::write(fixture.root.join("external.lua"), "return 'Number'").unwrap();
+        let result = fixture.hover(&mut worker, SOURCE, json!([]));
+        assert!(result["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("Number"));
+        assert_eq!(fixture.builds(), 2);
+    }
+
+    #[test]
+    fn applies_and_removes_unsaved_dependency_overlays() {
+        let fixture = Fixture::new();
+        let mut worker = Worker::default();
+        fixture.hover(&mut worker, SOURCE, json!([]));
+        let path = fixture.root.join("lua/sample/project.lua");
+        let unsaved = fs::read_to_string(&path)
+            .unwrap()
+            .replace("tq[field_type]", "tq.Bool");
+        let overlays = json!([{
+            "uri": file_uri(&path), "source": unsaved,
+            "probe_offsets": syntax::probe_offsets(&unsaved).unwrap(),
+        }]);
+        for _ in 0..2 {
+            let result = fixture.hover(&mut worker, SOURCE, overlays.clone());
+            assert!(result["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("true"));
+        }
+        assert_eq!(fixture.builds(), 2);
+        let result = fixture.hover(&mut worker, SOURCE, json!([]));
+        assert!(result["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("String"));
+        assert_eq!(fixture.builds(), 3);
+    }
+
+    #[test]
+    fn opening_and_closing_saved_builders_preserves_the_graph_and_captured_scopes() {
+        let fixture = Fixture::new();
+        let mut worker = Worker::default();
+        fixture.hover(&mut worker, SOURCE, json!([]));
+        assert_eq!(fixture.builds(), 1);
+
+        let path = fixture.root.join("lua/sample/project.lua");
+        let source = fs::read_to_string(&path).unwrap();
+        let uri = file_uri(&path);
+        let offset = source.find("model =").unwrap();
+        let prefix = &source[..offset];
+        let position = Position {
+            line: prefix.bytes().filter(|byte| *byte == b'\n').count(),
+            character: prefix.rsplit('\n').next().unwrap().len(),
+        };
+        let overlays = json!([{
+            "uri": uri, "source": source,
+            "probe_offsets": syntax::probe_offsets(&source).unwrap(),
+        }]);
+        let result = worker
+            .evaluate(
+                &fixture.root,
+                "hover",
+                json!({
+                    "source": source, "uri": uri, "position": position,
+                    "syntax": syntax::hover(&source, position).unwrap().unwrap(),
+                }),
+                overlays,
+                None,
+            )
+            .unwrap();
+        assert!(result["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("String"));
+        assert_eq!(fixture.builds(), 1);
+
+        fixture.hover(&mut worker, SOURCE, json!([]));
+        assert_eq!(fixture.builds(), 1);
+    }
+
+    #[test]
+    fn different_builder_hovers_reuse_captured_scopes_and_rebuild_after_an_edit() {
+        let fixture = Fixture::new();
+        let mut worker = Worker::default();
+        let path = fixture.root.join("lua/sample/project.lua");
+        let uri = file_uri(&path);
+        let original = fs::read_to_string(&path).unwrap();
+        for (generation, source) in [
+            original.clone(),
+            original.replace("tq[field_type]", "tq.Bool"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let overlays = json!([{
+                "uri": uri, "source": source,
+                "probe_offsets": syntax::probe_offsets(source).unwrap(),
+            }]);
+            for token in ["model =", "field =", "model =", "field ="] {
+                let offset = source.find(token).unwrap();
+                let prefix = &source[..offset];
+                let position = Position {
+                    line: prefix.bytes().filter(|byte| *byte == b'\n').count(),
+                    character: prefix.rsplit('\n').next().unwrap().len(),
+                };
+                let result = worker
+                    .evaluate(
+                        &fixture.root,
+                        "hover",
+                        json!({
+                            "source": source, "uri": uri, "position": position,
+                            "syntax": syntax::hover(source, position).unwrap().unwrap(),
+                        }),
+                        overlays.clone(),
+                        None,
+                    )
+                    .unwrap();
+                let markdown = result["contents"]["value"].as_str().unwrap();
+                assert!(
+                    markdown.contains(if generation == 0 { "String" } else { "Bool" }),
+                    "{markdown}"
+                );
+                assert_eq!(fixture.builds(), generation + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_options_and_changed_consumer_expressions_do_not_use_the_default_project() {
+        let fixture = Fixture::new();
+        let mut worker = Worker::default();
+        fixture.hover(&mut worker, SOURCE, json!([]));
+        // Hover may abbreviate the type to its visible registry alias Model.
+        // The description still proves which option reached the builder.
+        for name in ["First", "Second"] {
+            let source = format!("local p = require('sample.project')({{ name = '{name}' }})\nlocal value = p.base.Model\nlocal result = value\n");
+            let result = fixture.hover(&mut worker, &source, json!([]));
+            assert!(
+                result["contents"]["value"].as_str().unwrap().contains(name),
+                "{name}: {result}"
+            );
+        }
+        assert_eq!(fixture.builds(), 3);
+        fixture.hover(&mut worker, SOURCE, json!([]));
+        assert_eq!(fixture.builds(), 3);
+    }
+
+    #[test]
+    fn consumer_registry_mutations_do_not_leak_into_other_requests() {
+        let fixture = Fixture::new();
+        let mut worker = Worker::default();
+        let source = "local p = require('sample.project')()\nlocal value = p.base.Model.field\np.base.Model = nil\nlocal result = value\n";
+        let result = fixture.hover(&mut worker, source, json!([]));
+        assert!(result["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("String"));
+        let result = fixture.hover(&mut worker, SOURCE, json!([]));
+        assert!(result["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("String"));
+        assert_eq!(fixture.builds(), 1);
+    }
+
+    #[test]
+    fn resolves_unsaved_ordinary_imports_and_reuses_completed_hover_results() {
+        let fixture = Fixture::new();
+        let path = fixture.root.join("lua/accounts.lua");
+        let source = "local tq=require('typeql')\nlocal p=tq.project()\nlocal User=p:dimension('User')\np:metrics(User,{email=tq.returns(tq.String)})\nreturn {User=User}\n";
+        fs::write(&path, source).unwrap();
+        let consumer = "local accounts=require('accounts')\nlocal value=accounts.User.email\nlocal result = value\n";
+        let mut worker = Worker::default();
+        assert!(
+            fixture.hover(&mut worker, consumer, json!([]))["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("String")
+        );
+        let changed = source.replace("tq.String", "tq.Number");
+        let overlays = json!([{"uri":file_uri(&path),"source":changed,"probe_offsets":syntax::probe_offsets(&changed).unwrap()}]);
+        let first = fixture.hover(&mut worker, consumer, overlays.clone());
+        assert!(first["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("Number"));
+        assert_eq!(first, fixture.hover(&mut worker, consumer, overlays));
+        assert_eq!(worker.results.len(), 1);
+        assert!(
+            fixture.hover(&mut worker, consumer, json!([]))["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("String")
+        );
+    }
+
+    #[test]
+    fn restarts_after_a_worker_exits_and_does_not_retain_a_failed_generation() {
+        let fixture = Fixture::new();
+        let mut worker = Worker::default();
+        let source = "os.exit(0)\nlocal value = anything\n";
+        let position = Position {
+            line: 1,
+            character: 15,
+        };
+        let request = json!({ "source": source, "uri": "file:///tmp/exits.lua", "position": position,
+            "syntax": syntax::hover(source, position).unwrap().unwrap() });
+        assert!(worker
+            .evaluate(&fixture.root, "hover", request, json!([]), None)
+            .is_err());
+        fixture.hover(&mut worker, SOURCE, json!([]));
+        fs::write(
+            fixture.root.join("external.lua"),
+            "error('broken dependency')",
+        )
+        .unwrap();
+        // The hover fallback handles evaluation errors as null, never returning
+        // the previous generation's model.
+        let result = fixture.hover(&mut worker, SOURCE, json!([]));
+        assert!(result.is_null());
+        fs::write(fixture.root.join("external.lua"), "return 'Number'").unwrap();
+        let result = fixture.hover(&mut worker, SOURCE, json!([]));
+        assert!(result["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("Number"));
+    }
+    #[test]
+    fn explorer_keeps_sources_when_parent_pwd_is_another_workspace() {
+        let fixture = Fixture::new();
+        let mut worker = Worker::default();
+        let document = worker
+            .evaluate(
+                &fixture.root,
+                "explorer",
+                json!({"args":["base.Model", "--inspect"]}),
+                json!([]),
+                None,
+            )
+            .unwrap();
+        let sources = document["sourceFiles"]
+            .as_object()
+            .expect("saved source files");
+        assert!(
+            sources
+                .keys()
+                .any(|path| path.ends_with("/lua/sample/project.lua")),
+            "{document}"
+        );
+        assert!(document["sourceCode"]["code"].is_string(), "{document}");
+    }
+}

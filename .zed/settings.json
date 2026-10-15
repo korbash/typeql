@@ -1,0 +1,18 @@
+{
+  "languages": {
+    "Lua": {
+      "language_servers": ["typeql-lsp"],
+      "show_completions_on_input": true,
+      "show_completion_documentation": true
+    },
+    "JavaScript": {
+      "language_servers": ["!typescript-language-server", "vtsls", "!eslint", "..."]
+    },
+    "TypeScript": {
+      "language_servers": ["!typescript-language-server", "vtsls", "!eslint", "..."]
+    },
+    "TSX": {
+      "language_servers": ["!typescript-language-server", "vtsls", "!eslint", "..."]
+    }
+  }
+}

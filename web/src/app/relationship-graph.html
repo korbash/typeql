@@ -1,0 +1,33 @@
+<ng-template #toolbar>
+  <div class="rg-toolbar">
+    <input class="rg-inline-search" aria-label="Поиск метрик в графе" [placeholder]="kind === 'types' ? 'Тип…' : 'Метрика…'" [ngModel]="metricQuery()" (ngModelChange)="filterMetrics($event)">
+    <button type="button" (click)="back()" [disabled]="!canBack()">← Назад</button>
+    <label>В фокусе <select aria-label="Множество в фокусе" [ngModel]="focusId()" (ngModelChange)="refocus($event)">
+      @if(unnamedFocus()) { <option value="" disabled>Выберите тип</option> }
+      @for (node of choices(); track node.id) { <option [value]="node.id">{{ node.name }}{{ node.typeConflict ? ' · конфликт' : (node.declarationCount || 0) > 1 ? ' · несколько объявлений' : node.path ? ' · ' + node.path : '' }}</option> }
+    </select></label>
+    <div class="rg-segments" role="group" aria-label="Направление связей">
+      <button [class.active]="direction() === 'in'" [attr.aria-pressed]="direction() === 'in'" (click)="setDirection('in')">{{kind === 'types' ? '← Более узкие' : '← Входящие'}} <small>{{ incoming() }}</small></button>
+      <button [class.active]="direction() === 'out'" [attr.aria-pressed]="direction() === 'out'" (click)="setDirection('out')">{{kind === 'types' ? 'Более широкие →' : 'Исходящие →'}} <small>{{ outgoing() }}</small></button>
+      <button [class.active]="direction() === 'both'" [attr.aria-pressed]="direction() === 'both'" (click)="setDirection('both')">Оба</button>
+    </div>
+    @if(kind === 'types') { <label><input type="checkbox" [ngModel]="technicalTypes()" (ngModelChange)="setTechnicalTypes($event)"> Empty и Any</label> }
+    <label [title]="kind === 'types' ? 'Число переходов между ближайшими типами. Стрелка ведёт к более широкому типу.' : 'Число переходов по метрикам. У конечных типов продолжения нет.'">Глубина <select aria-label="Глубина графа" [ngModel]="depth()" (ngModelChange)="setDepth(+$event)"><option [ngValue]="1">1</option><option [ngValue]="2">2</option><option [ngValue]="3">3</option></select></label>
+  </div>
+</ng-template>
+<section class="relationship-graph" [attr.aria-label]="kind === 'types' ? 'Граф типов и подтипов' : 'Граф dimensions и метрик'" [attr.aria-busy]="loading()">
+  <div class="rg-main">
+  @if(selectedType(); as node) { @if(node.declarationCount !== undefined && (node.declarationCount !== 1 || !node.url)) { <section class="rg-notice" aria-label="Доступные объявления типа"><type-reference [link]="node" [objectUrl]="objectUrl" (navigate)="navigate.emit($event)" /></section> } }
+  @if(blockedMetrics()) { <div class="rg-notice rg-filtered-depth" role="status">Отключённые {{state.namespaces().length ? 'неймспейсы' : 'файлы'}} скрывают {{blockedMetrics()}} {{kind === 'types' ? 'связей типов и подтипов' : 'метрик'}} на выбранной глубине. <button (click)="enableContinuation()" [title]="'Подключить: ' + blockedFiles().join(', ')">{{kind === 'types' ? 'Показать скрытые типы' : 'Подключить ' + (state.namespaces().length ? 'неймспейсы' : 'файлы') + ' этих связей'}} · {{blockedFiles().length}}</button></div> }
+  @if (loading()) { <p class="rg-notice" role="status">Загрузка связей модели…</p> }
+  @if (!loading() && unnamedFocus()) { <p class="rg-notice" role="status">Безымянные составные типы не отображаются. Выберите тип в списке «В фокусе».</p> }
+  @if (error()) { <p class="rg-error" role="alert">{{ error() }} <button (click)="load()">Повторить</button></p> }
+    <div class="rg-stage">
+      <svg #canvas role="group" aria-label="Интерактивный граф" [attr.data-state]="moving() ? 'moving' : 'settled'"
+        (wheel)="wheel($event)" (pointerdown)="pointerDown($event)" (pointermove)="pointerMove($event)" (pointerup)="pointerUp()" (pointercancel)="pointerUp()"></svg>
+      @if (direction() === 'out' && incoming() && !outgoing()) { <div class="rg-incoming">Есть входящие связи <button (click)="setDirection('both')">Показать входящие</button></div> }
+      <div class="rg-footer"><span role="status">{{ stats() }} @if (omitted()) { · ещё {{ omitted() }} за пределами вида }</span><div><button aria-label="Отдалить граф" (click)="zoomBy(1/1.2)">−</button><button (click)="fit()">Вместить</button><button aria-label="Приблизить граф" (click)="zoomBy(1.2)">+</button></div></div>
+    </div>
+
+  </div>
+</section>

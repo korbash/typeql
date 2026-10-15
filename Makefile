@@ -1,0 +1,35 @@
+LUA ?= lua5.4
+.PHONY: build check test native-build native-check lsp-build lsp-check zed-check web web-build web-check run layout-check package
+build:
+	cargo run --manifest-path tools/Cargo.toml -- build
+native-build:
+	cargo run --manifest-path tools/Cargo.toml -- native
+lsp-build: native-build
+	cargo build --manifest-path lsp/Cargo.toml
+lsp-check: lsp-build
+	cargo test --manifest-path lsp/Cargo.toml
+native-check: native-build
+	cargo test --manifest-path core/Cargo.toml
+zed-check:
+	cargo run --manifest-path tools/Cargo.toml -- zed
+check:
+	cargo run --manifest-path tools/Cargo.toml -- check
+test: build
+	bin/typeql test
+web-build:
+	npm --prefix web ci
+	npm --prefix web run build
+web:
+	bin/typeql --web
+web-check: zed-check
+	cargo test --manifest-path lsp/Cargo.toml
+	cargo build --manifest-path lsp/Cargo.toml --example explorer_fixture
+	npm --prefix web test
+	npm --prefix web run build
+	npm --prefix web run test:e2e
+run:
+	bin/typeql --run "$(SCRIPT)" $(ARGS)
+layout-check:
+	cargo test --manifest-path lsp/Cargo.toml --test project_layout -- --ignored --nocapture
+package:
+	cargo run --manifest-path tools/Cargo.toml -- package

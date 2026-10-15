@@ -1,0 +1,252 @@
+-- Formula handles. Node contents and transformations belong to the Rust arena.
+local native=require('typeql.native')
+local json=require('typeql.json')
+local M={}
+local ids=setmetatable({}, {__mode='k'})
+local objects=setmetatable({}, {__mode='v'})
+local originals=setmetatable({}, {__mode='k'})
+local runtime=setmetatable({}, {__mode='v'})
+local runtime_ids=setmetatable({}, {__mode='k'})
+local plans=setmetatable({}, {__mode='v'})
+local plan_types=setmetatable({}, {__mode='v'})
+local pins=setmetatable({}, {__mode='k'})
+local labels=setmetatable({}, {__mode='k'})
+local schema=native.request{operation='arena',method='schema'}
+local function indexed(values) local out={};for _,key in ipairs(values) do out[key]=true end;return out end
+local children,lists,sources=indexed(schema.children),indexed(schema.lists),indexed(schema.sources)
+sources.source_type=true
+local mt={__newindex=function() error('Rust formulas are immutable',2) end}
+local function handle(value)
+  local id=runtime_ids[value]
+  if not id then id=native.request{operation='allocate'};runtime_ids[value]=id;runtime[id]=value end
+  return {_runtime=id}
+end
+function M.source(value) return handle(value) end
+function M.bind_runtime(value,id) runtime_ids[value]=id;runtime[id]=value end
+-- Source snapshots track their actual shallow declaration and child snapshots.
+-- Plans currently have a creation version, so version alone is insufficient:
+-- conditions, grouping dimensions and child sources can change in place.
+local source_descriptions=setmetatable({}, {__mode='k'})
+local sent_runtime=setmetatable({}, {__mode='k'})
+local sent_keys=setmetatable({}, {__mode='v'})
+local source_serial=0
+local source_lists={'alternatives','branches'}
+local empty_source_items={}
+local read_snapshots
+-- Share source DAG visits inside synchronous metadata reads. Mutation/creation
+-- paths always start a fresh scan and invalidate this operation-local memo.
+function M.read_sources(fn,...)
+  if read_snapshots then return fn(...) end
+  read_snapshots={}
+  local result=table.pack(pcall(fn,...))
+  read_snapshots=nil
+  if not result[1] then error(result[2],0) end
+  return table.unpack(result,2,result.n)
+end
+local function source_key(data)
+  return data.tag=='unit' and 'unit' or data.id and ('plan:'..data.id) or data.key or 'unknown'
+end
+local function source_entry(source,active,memo)
+  if memo[source] then return memo[source] end
+  if active[source] then error('cyclic runtime source declaration',2) end
+  active[source]=true
+  local cached=source_descriptions[source]
+  local input=source.input and source_entry(source.input,active,memo)
+  local tag=source._typeql_plan and 'plan' or source.tag
+  local id=source._typeql_plan and source.id or nil
+  local same=cached and cached.version==source._version and cached.data.tag==tag
+    and cached.data.id==id and cached.data.key==source.key
+    and cached.data.dependency_tag==source.tag and cached.input==input
+  local children={}
+  for _,name in ipairs(source_lists) do
+    local items=source[name]
+    local entries=items and {} or empty_source_items
+    for i,child in ipairs(items or empty_source_items) do entries[i]=source_entry(child,active,memo) end
+    children[name]=entries
+    local previous=cached and cached[name] or empty_source_items
+    if #entries~=#previous then same=false end
+    for i,entry in ipairs(entries) do if previous[i]~=entry then same=false end end
+  end
+  local dimensions,conditions=source.dimensions or empty_source_items,source.conditions or empty_source_items
+  local E=(#dimensions>0 or #conditions>0) and require('typeql.metric')
+  if cached then
+    if #(cached.data.dimensions or {})~=#dimensions or #(cached.data.conditions or {})~=#conditions then same=false end
+    for i,metric in ipairs(dimensions) do local state=E.state(metric)
+      if (cached.data.dimension_metrics or {})[i]~=state.native_id
+        or (cached.data.dimensions or {})[i]~=M.id(state.expression) then same=false end
+    end
+    for i,metric in ipairs(conditions) do if (cached.data.conditions or {})[i]~=E.state(metric).native_id then same=false end end
+    if cached.data.dimension_filter~=(source.dimension_filter and M.id(source.dimension_filter)) then same=false end
+  end
+  active[source]=nil
+  if same then memo[source]=cached;return cached end
+  local data={tag=tag,id=id,key=source.key,dependency_tag=source.tag}
+  if source.dimensions then
+    data.dimensions=json.array();data.dimension_metrics=json.array()
+    for i,metric in ipairs(dimensions) do local state=E.state(metric)
+      data.dimensions[i]=M.id(state.expression);data.dimension_metrics[i]=state.native_id
+    end
+  end
+  if source.conditions then
+    data.conditions=json.array();for i,metric in ipairs(conditions) do data.conditions[i]=E.state(metric).native_id end
+  end
+  data.dimension_filter=source.dimension_filter and M.id(source.dimension_filter)
+  source_serial=source_serial+1
+  local h=handle(source);h._revision=source_serial
+  local entry={data=data,input=input,alternatives=children.alternatives,branches=children.branches,
+    version=source._version,handle=h,source=source}
+  source_descriptions[source]=entry;memo[source]=entry
+  return entry
+end
+local function expanded(entry)
+  if entry.expanded then return entry.expanded end
+  local out={};for k,v in pairs(entry.data) do out[k]=v end
+  if entry.input then out.input=expanded(entry.input) end
+  for _,name in ipairs(source_lists) do
+    if #entry[name]>0 then out[name]=json.array();for i,child in ipairs(entry[name]) do out[name][i]=expanded(child) end end
+  end
+  entry.expanded=out;return out
+end
+function M.source_revision(source) return source and source_entry(source,{},read_snapshots or {}).handle._revision or 0 end
+function M.describe_source(source) return expanded(source_entry(source,{},{})) end
+function M.prepare_source(source,force)
+  if read_snapshots then read_snapshots={} end
+  local root=source_entry(source,{},{})
+  local updates,entries,seen=json.array(),{},{}
+  local function visit(entry)
+    if seen[entry] then return end;seen[entry]=true
+    if entry.input then visit(entry.input) end
+    for _,name in ipairs(source_lists) do for _,child in ipairs(entry[name]) do visit(child) end end
+    if force or sent_runtime[entry.source]~=entry or sent_keys[source_key(entry.data)]~=entry then
+      local update={handle=entry.handle,data=entry.data,input=entry.input and entry.input.handle}
+      for _,name in ipairs(source_lists) do
+        if #entry[name]>0 then update[name]=json.array();for i,child in ipairs(entry[name]) do update[name][i]=child.handle end end
+      end
+      updates[#updates+1]=update;entries[#entries+1]=entry
+    end
+  end
+  visit(root)
+  return root.handle,updates,entries
+end
+function M.confirm_sources(entries)
+  for _,entry in ipairs(entries) do
+    sent_runtime[entry.source]=entry;sent_keys[source_key(entry.data)]=entry
+  end
+end
+function M.runtime(id) return assert(runtime[id],'missing Lua declaration reference '..id) end
+function M.plan(id) return assert(plans[id],'missing Lua plan reference '..id) end
+function M.register_plan(plan,dtype) plans[plan.id]=plan;if dtype then plan_types[plan.id]=dtype end end
+local plans_by_type=setmetatable({}, {__mode='k'})
+function M.update_plan(p)
+  local E=require('typeql.metric')
+  local T=require('typeql.types')
+  local S=require('typeql.dimensions.set')
+  local out={id=p.id,tag=p.tag,name=p.name,identity=p.identity,table=p.table,schema=json.array()}
+  for _,d in ipairs(p.schema or {}) do
+    local state=d.metric and E.state(d.metric)
+    local column={name=d.name,kind=T.state(d.type).kind,value_type=S.name(d.type),type_key=S.state(d.type).key,description=d.doc,
+      nullable=d.nullable==true,unique=d.unique==true,unused=d.unused or state and state.unused,
+      expression=state and M.id(state.expression),formula=M.id(d.formula or state and (state.formula or state.expression))}
+    if d.physical then
+      local v=d.physical
+      column.physical={table=v.table,column=v.column,source_name=v.source_name,unique=v.unique,nullable=v.nullable,grain=v.grain}
+    end
+    out.schema[#out.schema+1]=column
+    local dependents=plans_by_type[d.type] or setmetatable({}, {__mode='k'})
+    plans_by_type[d.type]=dependents;dependents[p]=true
+  end
+  for _,name in ipairs{'input','left','right'} do if p[name] then out[name]=p[name].id end end
+  if p.branches then out.branches=json.array();for i,v in ipairs(p.branches) do out.branches[i]=v.id end end
+  if p.conditions then out.conditions=json.array();for i,v in ipairs(p.conditions) do out.conditions[i]=M.id(E.state(v).expression) end end
+  if p.rows then out.rows=json.array();for i,row in ipairs(p.rows) do out.rows[i]=json.object(row) end end
+  if p.result_source then out.result_source=M.describe_source(p.result_source) end
+  native.request{operation='catalog',method='register',plans=json.array{out}}
+end
+function M.update_type(t)
+  for p in pairs(plans_by_type[t] or {}) do M.update_plan(p) end
+end
+function M.bind_target(value,plan)
+  native.request{operation='catalog',method='target',runtime=handle(value)._runtime,plan=plan.id}
+end
+local decode
+local function decode_source(s)
+  if s._runtime then return M.runtime(s._runtime) end
+  if s.tag=='plan' then return M.plan(s.id) end
+  if s.tag=='unit' then return require('typeql.metric').unit_source() end
+  local out={tag=s.tag,key=s.key,input=s.input and s.input~=json.null and decode_source(s.input) or nil}
+  if s.dimensions then out.dimensions={};for i,id in ipairs(s.dimensions) do
+    local metric=require('typeql.metric');out.dimensions[i]=metric.from_expression(M.ref(id))
+  end end
+  if s.dimension_filter and s.dimension_filter~=json.null then out.dimension_filter=M.ref(s.dimension_filter) end
+  return out
+end
+decode=function(key,value,node)
+  if value==json.null then return nil end
+  if key=='plan' then return M.plan(value) end
+  if sources[key] then return decode_source(value) end
+  if children[key] or key=='value' and node.tag~='literal' and type(value)=='number' then return M.ref(value) end
+  if lists[key] then local out={};for i,id in ipairs(value) do out[i]=M.ref(id) end;return out end
+  if key=='branches' then local out={};for i,b in ipairs(value) do out[i]={when=M.ref(b.when),then_value=M.ref(b.then_value)} end;return out end
+  if key=='named_fields' then local out={};for i,f in ipairs(value) do out[i]={name=f.name,value=M.ref(f.value)} end;return out end
+  return value
+end
+function M.ref(id,node,keep)
+  if objects[id] then return objects[id] end
+  local value=setmetatable({},mt);ids[value]=id;objects[id]=value
+  node=node or native.request{operation='arena',method='get',id=id}
+  local supplied=keep~=nil
+  keep=keep or {};pins[value]=keep
+  local scalars={};labels[value]=scalars
+  for key,item in pairs(node) do
+    if type(item)~='table' and not children[key] and (key~='value' or node.tag=='literal') then scalars[key]=item end
+    if not supplied and (key~='source_type' or item._runtime) then
+      if item~=json.null then local decoded=decode(key,item,node);if type(decoded)=='table' then keep[#keep+1]=decoded end end
+    end
+  end
+  return value
+end
+mt.__index=function(value,key)
+  local id=ids[value]
+  local field=labels[value][key]
+  if field==nil then field=native.request{operation='arena',method='get',id=id,field=key} end
+  if key=='source_type' and field==json.null then
+    local plan=native.request{operation='arena',method='get',id=id,field='target_plan'}
+    return plan~=json.null and plan_types[plan] or nil
+  end
+  local tag=labels[value].tag
+  return decode(key,field,{tag=tag})
+end
+mt.__pairs=function(value)
+  local node=native.request{operation='arena',method='get',id=ids[value]}
+  local out={};for key,item in pairs(node) do out[key]=decode(key,item,node) end
+  return pairs(out)
+end
+function M.id(expression) return expression and (ids[expression] or ids[M.intern(expression)]) end
+function M.prepare(expression,keep)
+  if not expression then return nil end
+  keep=keep or {}
+  if ids[expression] then keep[#keep+1]=expression;return ids[expression] end
+  if originals[expression] then return ids[originals[expression]] end
+  local node={}
+  for key,value in pairs(expression) do
+    if key=='plan' then keep[#keep+1]=value;M.register_plan(value);node[key]=value.id
+    elseif sources[key] then keep[#keep+1]=value;node[key]=handle(value)
+    elseif children[key] or key=='value' and expression.tag~='literal' and type(value)=='table' and value.tag then node[key]=M.prepare(value,keep)
+    elseif lists[key] then node[key]=json.array();for i,child in ipairs(value) do node[key][i]=M.prepare(child,keep) end
+    elseif key=='branches' then node[key]=json.array();for i,b in ipairs(value) do node[key][i]={when=M.prepare(b.when,keep),then_value=M.prepare(b.then_value,keep)} end
+    elseif key=='named_fields' then node[key]=json.array();for i,f in ipairs(value) do node[key][i]={name=f.name,value=M.prepare(f.value,keep)} end
+    elseif key=='value' and type(value)=='number' and (value~=value or math.abs(value)==math.huge) then node.nonfinite=true
+    else node[key]=value end
+  end
+  return node
+end
+function M.intern(expression)
+  if not expression or ids[expression] then return expression end
+  if originals[expression] then return originals[expression] end
+  local keep={}
+  local result=native.request{operation='arena',method='put',node=M.prepare(expression,keep),describe=true}
+  local value=M.ref(result.id,result.node,keep)
+  originals[expression]=value;return value
+end
+
+return M

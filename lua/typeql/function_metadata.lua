@@ -1,0 +1,30 @@
+-- Documentation only: functions remain ordinary Lua and enforce their own
+-- contracts. Inspection never calls them to discover defaults.
+local M = {}
+local descriptions = setmetatable({}, { __mode = "k" })
+function M.describe(fn, description)
+  assert(type(fn) == "function", "expected a function")
+  descriptions[fn] = description
+  return fn
+end
+function M.get(fn) return descriptions[fn] end
+function M.has_fallback(fn, name)
+  local info = debug.getinfo(fn, "S")
+  if info.source:sub(1, 1) ~= "@" then return false end
+  local file = io.open(info.source:sub(2), "r")
+  if not file then return false end
+  local lines, index = {}, 0
+  for line in file:lines() do
+    index = index + 1
+    if index >= info.linedefined and index <= info.lastlinedefined then lines[#lines + 1] = line end
+    if index > info.lastlinedefined then break end
+  end
+  file:close()
+  -- Recognize the common top-level Lua default idiom. Require a complete
+  -- statement, rather than matching a mention in strings or comments.
+  for _, line in ipairs(lines) do
+    if line:match("^%s*" .. name .. "%s*=%s*" .. name .. "%s+or[%s{%(]") then return true end
+  end
+  return false
+end
+return M

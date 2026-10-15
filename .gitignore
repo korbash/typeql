@@ -1,0 +1,43 @@
+# Tool caches and generated package artifacts
+build/
+dist/
+*.rock
+lua_modules/
+
+# Local environments
+.luarocks/
+
+# IDE
+.zed/*
+!.zed/settings.json
+**/editors/zed/target/
+**/editors/zed/extension.wasm
+**/lsp/target/
+
+# Local development artifacts
+db.db
+node_modules
+.angular/
+.env
+.env.local
+**/web/test-results/
+**/web/playwright-report/
+**/core/target/
+**/lua/typeql/_native.so
+**/lua/typeql/_native.dll
+**/tools/target/
+*.typeql-tmp
+
+# Browser tests can also be launched from the repository root
+/test-results/
+/playwright-report/
+
+typeql.local.json
+agent-handoff.json
+
+
+.typeql/
+
+/bin/
+/typeql/bin/
+**/web/.typeql-tests/
