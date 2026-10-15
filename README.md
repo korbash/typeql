@@ -4,6 +4,17 @@ A Lua query and metric API backed by Rust. The SDK includes a native semantic
 engine, CLI, LSP, Rust HTTP server, Angular Explorer and a Zed extension.
 Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
 
+## Structure
+
+- `core/`: Rust semantics and SQL compilation.
+- `lua/typeql/`: public Lua API and adapters ([boundary](docs/lua-rust-boundary.md)).
+- `lsp/`: Rust CLI, language server and HTTP server.
+- `web/`: Angular Explorer and frontend tooling.
+- `scripts/`: Lua runtime workers; `tools/`: build and packaging commands.
+- `spec/` and `examples/`: independent SDK tests and models
+  ([built-in types](docs/builtin_dimensions.md)).
+- `editors/zed/`: Zed extension; `sdk.json`: SDK compatibility metadata.
+
 ## Build from source
 
 Install Rust/Cargo, a shared Lua 5.4 runtime and development libraries, and the
@@ -72,7 +83,7 @@ typeql schema-check --expected expected.lua --catalog observed.json
 typeql benchmark base.Item
 typeql test
 typeql-check spec.sql_suite
-typeql --run examples/query.lua
+typeql --run examples/dimensions/main.lua
 typeql --web
 ```
 
@@ -98,9 +109,10 @@ Users of a built package do not need Cargo, Node or Python. Archives must be bui
 and checked on their target host; a Linux `.so` is not a Windows/macOS binary.
 LuaRocks installs only the Lua/native API subset, not the whole SDK.
 
-The Tangled workflow targets Linux; its remote execution must be verified separately. Native Windows/macOS commands are supported in source,
-but a successful native run is required before publishing those platform bundles.
-No multi-platform release availability is implied by this source repository.
+The Tangled workflow targets Linux and still needs verification on its spindle.
+Before publishing versioned platform archives, select an explicit redistribution
+license and pass acceptance on each target host. Windows/macOS are supported in
+source; their native builds and packages have not yet been verified.
 
 ## Tests
 

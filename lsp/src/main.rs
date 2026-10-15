@@ -362,14 +362,14 @@ fn main() {
     } else if arguments.get(1).map(String::as_str) == Some("--syntax") {
         arguments
             .get(2)
-            .ok_or_else(|| "usage: typeql-lsp --syntax hover|completion".to_string())
+            .ok_or_else(|| "usage: typeql --syntax hover|completion".to_string())
             .and_then(|operation| run_syntax(operation))
     } else if arguments.get(1).is_none() || arguments.get(1).map(String::as_str) == Some("--stdio")
     {
         run_stdio()
     } else {
         Err(
-            "usage: typeql-lsp [--stdio] | --run SCRIPT [ARGS] | --web | --web-start | --syntax hover|completion"
+            "usage: typeql [--stdio] | --run SCRIPT [ARGS] | --web | --web-start | --syntax hover|completion"
                 .to_string(),
         )
     };

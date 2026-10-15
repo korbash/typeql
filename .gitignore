@@ -39,5 +39,4 @@ agent-handoff.json
 .typeql/
 
 /bin/
-/typeql/bin/
 **/web/.typeql-tests/

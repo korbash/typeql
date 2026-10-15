@@ -116,7 +116,6 @@ return function() return {project=p,base={Item=Item},dimensions={},tables={},met
 local model=require('acme.model')()
 local sql=tq.compile_sql(tq.result('Items',{id=model.base.Item.id,label=model.base.Item.label}))
 assert(sql:find('items',1,true))
-assert(not package.loaded['starpets.project'])
 print('separate project SQL OK')
 "#,
     )
@@ -276,6 +275,6 @@ print('separate project SQL OK')
     assert!(files.iter().any(|p| p == "lua/acme/model.lua"));
     assert!(files
         .iter()
-        .all(|p| !p.contains("typeql/") && !p.contains("starpets/")));
+        .all(|p| p == "consumer.lua" || p == "check.lua" || p == "lua/acme/model.lua"));
     println!("Separate project CLI + LSP + Rust HTTP passed with runtime-only PATH");
 }

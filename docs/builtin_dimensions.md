@@ -2,11 +2,11 @@
 
 Полный исполняемый пример: [examples/dimensions/builtins.lua](../examples/dimensions/builtins.lua).
 Определения встроенных множеств: [builtins.lua](../lua/typeql/dimensions/builtins.lua).
-Правила преобразований и арифметики: [temporal.lua](../lua/typeql/dimensions/temporal.lua).
+Правила преобразований и арифметики: [temporal.rs](../core/src/temporal.rs).
 
 ```sh
-make builtins-check
-lua5.4 examples/dimensions/builtins.lua
+make check
+bin/typeql --run examples/dimensions/builtins.lua
 ```
 
 Пример строит девять запросов: объединение, пересечение, разность, декартово

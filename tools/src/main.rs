@@ -132,8 +132,8 @@ fn walk(directory: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 fn test(sdk: &Path) -> Result<()> {
-    // Isolated worker fixtures copy the debug syntax helper.
-    cargo(sdk, "lsp", "build", &[])?;
+    // Integration fixtures use the debug syntax helper and Rust HTTP server.
+    cargo(sdk, "lsp", "build", &["--bins", "--examples"])?;
     let lua = lua()?;
     let mut files = Vec::new();
     for directory in ["lua", "scripts", "spec", "examples"] {
@@ -175,7 +175,7 @@ fn test(sdk: &Path) -> Result<()> {
             "--",
         ])
         .arg(sdk)
-        .arg("scripts/dimension_sql_fixtures.lua")
+        .arg("spec/dimension_sql_fixtures.lua")
         .env("TYPEQL_LUA", &lua)
         .env("LUA", lua))?;
     run(

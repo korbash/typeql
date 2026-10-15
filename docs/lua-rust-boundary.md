@@ -6,7 +6,7 @@ formulas. Rust never executes those functions. After construction, Rust owns set
 algebra, applicability, type inference, formula transformations, dependencies,
 reverse recovery and SQL compilation.
 
-## Remaining runtime modules
+## Lua adapter modules
 
 Every module under `lua/typeql/` belongs to one of the following adapter roles.
 The files remain separate where they have distinct callers or lifetimes.
@@ -27,7 +27,7 @@ query dependencies; the semantic decisions and records belong to Rust.
 | `native`, `json`, `lsp/protocol` | Load the native Lua module and marshal data; serialize external JSON and frame worker messages. | The native boundary has one direct table entry point. JSON text remains an external serialization format. |
 | `compiler`, `conformance`, `ir`, `reverse` | Wrap native results in the public Lua API and translate IDs to handles. Reverse recovery may invoke an explicitly supplied Lua builder. | Compilation, storage comparisons, IR structure and inverse analysis are native. |
 | `inspection`, `inspection_expression`, `inspection_graph`, `inspection_registry`, `relationship_graph`, `presentation` | Describe original Lua declarations, format their symbolic source notation, attach links/comments and map exported paths to UI cards. Bounded structure/lineage walks describe existing objects for display; they do not drive compilation or query dependency resolution. | Compact type presentation, equivalent graph nodes, set closure, lattice reduction, applicability and nearest types are calculated in Rust. |
-| `interaction`, `explorer`, `preview` | Invoke ordinary Lua functions, normalize interactive arguments, generate Lua examples and write/share preview artifacts. | SQL and semantic inspection are obtained from the native engine; Lua does not evaluate the query. |
+| `interaction`, `explorer`, `query_document` | Invoke ordinary Lua functions, normalize interactive arguments, generate Lua examples and write/share preview artifacts. | SQL and semantic inspection are obtained from the native engine; Lua does not evaluate the query. |
 | `lsp/session`, `lsp/evaluator` | Load draft Lua buffers in isolated environments, instrument lexical probes and invoke Lua chunks/closures at the actual source location. | Rust owns parsing, worker generation invalidation and semantic queries. |
 | `lsp/completion`, `lsp/hover`, `lsp/definition` | Map runtime Lua handles, lexical names and declaration locations into editor responses. | Applicability and inferred types come from the same native APIs used by model code and the web. |
 
@@ -56,14 +56,6 @@ query dependencies; the semantic decisions and records belong to Rust.
 - JSON-like `Value` requests and responses still exist at serialization and
   dispatch boundaries. Lowering builders can construct transport nodes before
   interning them; persistent formula storage validates and types them.
-
-## Changes made by the boundary audit
-
-The audit moved compact type-name search, duplicate metric dependency storage,
-builtin descriptors, persistent formula typing/traversal, equivalent graph-node
-selection, public member ownership, catalog lookup/validation and remaining
-identity/support/alignment and group-key validation/nullability decisions into Rust. It also removed the unused
-comment-annotation parser and the duplicate native JSON-string entry point.
 
 New semantic algorithms belong in Rust. Lua additions should be justified by a
 Lua runtime object, declaration/formula construction, table serialization,

@@ -98,7 +98,7 @@ fn request(
         .ok()?;
     Some((status, serde_json::from_slice(&response[end + 4..]).ok()?))
 }
-fn stop_stale(port: u16, settings: &Settings, revision: &str, health: &Value) -> bool {
+fn stop_stale(port: u16, settings: &Settings, health: &Value) -> bool {
     let Some((200, session)) = request(port, "GET", "/api/session", "", &Value::Null) else {
         return false;
     };
@@ -114,54 +114,9 @@ fn stop_stale(port: u16, settings: &Settings, revision: &str, health: &Value) ->
     ) else {
         return false;
     };
-    if status == 202 {
-        return true;
-    }
-    if status != 404 || !health["revision"].is_null() {
-        return false;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let Some(pid) = health["pid"]
-            .as_i64()
-            .filter(|p| *p > 1 && *p <= i32::MAX as i64)
-        else {
-            return false;
-        };
-        let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
-        let Ok(exe) = fs::read_link(proc.join("exe")) else {
-            return false;
-        };
-        if exe.file_name().and_then(|s| s.to_str()) != Some("node") {
-            return false;
-        }
-        let Ok(cwd) = fs::read_link(proc.join("cwd")) else {
-            return false;
-        };
-        let Ok(command) = fs::read(proc.join("cmdline")) else {
-            return false;
-        };
-        let script = settings.root.join("web/server/index.ts");
-        if !command
-            .split(|b| *b == 0)
-            .skip(1)
-            .filter_map(|b| std::str::from_utf8(b).ok())
-            .any(|arg| !arg.is_empty() && super::settings::resolve(&cwd, arg) == script)
-        {
-            return false;
-        }
-        if !matches!(probe(port,&settings.identity(),revision), Probe::Stale(current) if current["pid"]==health["pid"])
-        {
-            return false;
-        }
-        unsafe { libc::kill(pid as i32, libc::SIGTERM) == 0 }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = revision;
-        false
-    }
+    status == 202
 }
+
 pub fn start(root: &Path) -> Result<Explorer, String> {
     let settings = Settings::load(root).map_err(|e| e.message)?;
     let identity = settings.identity();
@@ -180,7 +135,7 @@ pub fn start(root: &Path) -> Result<Explorer, String> {
         match probe(port, &identity, &revision) {
             Probe::Ready => {}
             Probe::Stale(health) => {
-                if !stop_stale(port, &settings, &revision, &health) {
+                if !stop_stale(port, &settings, &health) {
                     continue;
                 }
                 let deadline = Instant::now() + Duration::from_secs(3);
@@ -193,8 +148,9 @@ pub fn start(root: &Path) -> Result<Explorer, String> {
                                 directory: settings.preview_dir.to_string_lossy().into(),
                             })
                         }
-                        Probe::Occupied => break,
-                        Probe::Stale(_) => {}
+                        // The owned server may reset an in-flight health probe while
+                        // stopping. Wait for its listener to close before choosing a port.
+                        Probe::Occupied | Probe::Stale(_) => {}
                     }
                     if Instant::now() >= deadline {
                         break;

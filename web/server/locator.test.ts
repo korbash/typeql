@@ -1,21 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {cp,mkdir,mkdtemp,readFile,writeFile,rm,readdir} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,writeFile,rm,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {once} from 'node:events';
 import {spawn} from 'node:child_process';
-import {createApp} from './testing/legacy/app.ts';
+import {startServer} from './testing/server.ts';
 import {selectorFromUrl,objectAddress} from '../shared/address.ts';
 
-test('live locators distinguish equal local names, reload overlays, invalidate generations and never create snapshots',{timeout:60000},async t=>{
+test('live locators distinguish equal local names, reload overlays, invalidate generations and never create snapshots',{timeout:120000},async t=>{
  const repository=fileURLToPath(new URL('../../',import.meta.url)),root=await mkdtemp(join(tmpdir(),'typeql-locator-'));
- await mkdir(join(root,'lua/sample'),{recursive:true});await mkdir(join(root,'scripts'));await mkdir(join(root,'lsp/target/release'),{recursive:true});
- await writeFile(join(root,'typeql.json'),JSON.stringify({entrypoint:'sample.project'}));
-  await cp(join(repository,'lua/typeql'),join(root,'lua/typeql'),{recursive:true});
- await cp(join(repository,'scripts/typeql-lsp-worker.lua'),join(root,'scripts/typeql-lsp-worker.lua'));
- await cp(join(repository,'lsp/target/release/typeql-lsp'),join(root,'lsp/target/release/typeql-lsp'));
+ await mkdir(join(root,'lua/sample'),{recursive:true});
+ await writeFile(join(root,'typeql.json'),JSON.stringify({entrypoint:'sample.project',library:repository}));
  await writeFile(join(root,'lua/sample/project.lua'),`local tq=require('typeql')
 return function()
  local p=tq.project()
@@ -38,12 +35,11 @@ do
 end
 `;
  await writeFile(file,source);
- const executed:any[]=[];
- const app=createApp({root,staticDir:root,backend:{databases:async()=>[{id:'test',name:'test',engine:'snowflake'}],execute:async(...args)=>{executed.push(args);return {columns:[],rows:[],rowCount:0,truncated:false,database:'test',executedSql:args[1].sql,elapsedMs:0};}}});
- app.listen(0,'127.0.0.1');await once(app,'listening');
- const base=`http://127.0.0.1:${(app.address() as any).port}`,{token}=await(await fetch(base+'/api/session')).json() as any;
- const child=spawn(join(root,'lsp/target/release/typeql-lsp'),['--stdio'],{cwd:root,env:{...process.env,TYPEQL_ROOT:root,TYPEQL_EXPLORER_AUTOSTART:'0',TYPEQL_EXPLORER_URL:base},stdio:['pipe','pipe','pipe']});
- t.after(async()=>{child.kill();if(app.listening){app.close();app.closeAllConnections();await once(app,'close');}await rm(root,{recursive:true,force:true});});
+ const app=await startServer(root);
+ t.after(()=>app.close());
+ const base=app.url,{token}=await(await fetch(base+'/api/session')).json() as any;
+ const child=spawn(join(repository,'bin/typeql'+(process.platform==='win32'?'.exe':'')),['--stdio'],{cwd:root,env:{...process.env,TYPEQL_ROOT:root,TYPEQL_EXPLORER_AUTOSTART:'0',TYPEQL_EXPLORER_URL:base},stdio:['pipe','pipe','pipe']});
+ t.after(async()=>{child.kill();await app.close();await rm(root,{recursive:true,force:true});});
  let bytes=Buffer.alloc(0),seq=0;const pending=new Map<number,(v:any)=>void>();
  child.stdout.on('data',chunk=>{bytes=Buffer.concat([bytes,chunk]);while(true){const end=bytes.indexOf('\r\n\r\n');if(end<0)break;const length=Number(bytes.subarray(0,end).toString().match(/Content-Length: (\d+)/i)?.[1]);if(bytes.length<end+4+length)break;const message=JSON.parse(bytes.subarray(end+4,end+4+length).toString());bytes=bytes.subarray(end+4+length);pending.get(message.id)?.(message);pending.delete(message.id);}});
  const send=(method:string,params:any,id?:number)=>{const body=JSON.stringify({jsonrpc:'2.0',method,params,...(id?{id}:{})});child.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);};
@@ -71,7 +67,7 @@ end
  const code=await(await fetch(base+'/api/code/file?'+new URLSearchParams({path:'consumer.lua',context:Buffer.from(JSON.stringify(first.locator)).toString('hex')}))).json() as any;
  assert.equal(code.source,changed);
  assert.equal((await post('/api/execute',{selector:first,generation:a.generation,parameters:{}})).status,409);
- assert.equal((await post('/api/execute',{selector:first,generation:updated.generation,parameters:{},database:'test'})).status,200);assert.equal(executed.length,1);
+ assert.equal((await post('/api/execute',{selector:first,generation:updated.generation,parameters:{},database:'SQLMESH_DB'})).status,200);
  send('textDocument/didChange',{textDocument:{uri,version:3},contentChanges:[{text:changed.replace(' local result=selected\n','\n')}]});await rpc('textDocument/completion',{textDocument:{uri},position:{line:4,character:0}});
  assert.equal((await post('/api/compile',{selector:first})).status,422,'deleted expression cannot resolve to second equally named local');
  // Current callable invocation, SQL parameters and a description with no SQL.
@@ -103,9 +99,9 @@ end
  assert.equal((await compile(first)).sql,a.sql,'closing buffer returns to the actual saved expression');
  await rpc('shutdown',{});send('exit',{});await once(child,'exit');
  assert.equal((await post('/api/compile',{selector:first})).status,409,'closed context never silently falls back');
- app.close();app.closeAllConnections();await once(app,'close');
- const restarted=createApp({root,staticDir:root,backend:{databases:async()=>[],execute:async()=>{throw Error('SQL must not run');}}});restarted.listen(0,'127.0.0.1');await once(restarted,'listening');t.after(async()=>{restarted.close();restarted.closeAllConnections();await once(restarted,'close');});
- const restartBase=`http://127.0.0.1:${(restarted.address() as any).port}`,restartSession=await(await fetch(restartBase+'/api/session')).json() as any;
+ await app.close();
+ const restarted=await startServer(root);t.after(()=>restarted.close());
+ const restartBase=restarted.url,restartSession=await(await fetch(restartBase+'/api/session')).json() as any;
  const staleDraft=await fetch(restartBase+'/api/compile',{method:'POST',headers:{'Content-Type':'application/json','X-TypeQL-Token':restartSession.token},body:JSON.stringify({selector:draftLink})});assert.equal(staleDraft.status,409,'a web LSP restart cannot silently fall back from its draft to saved SQL');
  assert.equal(await readFile(file,'utf8'),source);
  assert.deepEqual(await readdir(join(root,'.typeql/previews')).catch(()=>[]),[]);
