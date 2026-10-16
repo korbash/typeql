@@ -1,6 +1,6 @@
 # Zed extension
 
-Build SDK release artifacts with `cargo run --manifest-path tools/Cargo.toml -- zed`
+Build SDK release artifacts with `cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- zed`
 from the SDK root (install Rust target wasm32-wasip2 first). Install this directory
 as a development extension. Open any independent consumer with typeql.json.
 

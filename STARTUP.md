@@ -10,7 +10,7 @@
 
 ```sh
 rustup target add wasm32-wasip2
-cargo run --manifest-path tools/Cargo.toml -- zed
+cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- zed
 npm --prefix web ci
 npm --prefix web run build
 ```

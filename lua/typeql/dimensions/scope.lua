@@ -42,7 +42,7 @@ local function index(path)
   if not executable then
     binary=root..'/app/target/release/'..legacy; executable=io.open(binary,'rb')
   end
-  if not executable then error('lexical dimension scopes require the syntax helper; from the SDK run cargo run --manifest-path tools/Cargo.toml -- build',3) end
+  if not executable then error('lexical dimension scopes require the syntax helper; from the SDK run cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- build',3) end
   executable:close()
   indexes[path]=require('typeql.native').scope_index(binary, path)
   return indexes[path]

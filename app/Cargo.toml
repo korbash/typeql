@@ -3,6 +3,7 @@ name = "typeql-lsp"
 version = "0.3.0"
 edition = "2021"
 publish = false
+default-run = "typeql-lsp"
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
@@ -35,7 +36,15 @@ name = "typeql-lsp"
 path = "src/main.rs"
 
 [features]
+dev = []
 sql-check = ["dep:rusqlite", "dep:sqlparser"]
+
+[[bin]]
+name = "typeql-dev"
+path = "src/bin/typeql-dev.rs"
+required-features = ["dev"]
+test = false
+bench = false
 
 [[bin]]
 name = "typeql-check"

@@ -13,7 +13,7 @@ dependencies:
   - nodejs_22
 steps:
   - name: Rust and Lua
-    command: cargo run --manifest-path tools/Cargo.toml -- check
+    command: cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- check
   - name: Angular build and unit tests
     command: |
       npm --prefix web ci

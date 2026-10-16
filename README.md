@@ -11,13 +11,13 @@ Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
 - `core/`: Rust semantics and SQL compilation.
 - `lua/typeql/`: public Lua API and adapters ([boundary](docs/lua-rust-boundary.md)).
 - `app/`: Rust CLI, language server and HTTP server. Its descriptor parser is
-  also compiled into the WASM Zed extension.
+  also compiled into the WASM Zed extension. `src/bin/typeql-dev.rs` owns SDK
+  build, check and packaging commands.
 - `web/`: Angular Explorer and frontend tooling.
   `src/` is the application, `shared/` holds TypeScript transport contracts and
   UI helpers, `server/` contains Node build/test tooling (not a backend),
   `e2e/` contains browser tests, and `vendor/` pins the graph layout dependency.
 - `lua/typeql/runtime/`: Lua entry points and workers launched by the Rust app.
-- `tools/`: build and packaging commands.
 - `spec/` and `examples/`: independent SDK tests and models
   ([built-in types](docs/builtin_dimensions.md)).
 - `editors/zed/`: Zed extension; `sdk.json`: SDK compatibility metadata.
@@ -30,7 +30,7 @@ Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
 | `typeql.json` | CLI, LSP and Zed: redirects this source checkout to the example project in `examples/`. It is not included in the SDK package. |
 | `examples/typeql.json` | Selects the example's `project` module and this checkout as its SDK. |
 | `sdk.json` | Runtime compatibility and packaging: SDK version, native ABI and Lua version. Packaged copies also identify the source revision and platform. |
-| `Cargo.toml` and `Cargo.lock` in each Rust crate | Cargo: dependencies for the semantic core, runtime, build tool and WASM extension. |
+| `Cargo.toml` and `Cargo.lock` in each Rust crate | Cargo: dependencies for the semantic core, application and WASM extension. |
 | `typeql-scm-1.rockspec` | LuaRocks: installs the Lua/native API subset. |
 | `web/package.json` and `web/package-lock.json` | npm: frontend dependencies and build/test commands. |
 | `web/angular.json` | Angular: application assets, build and development server. |
@@ -71,18 +71,20 @@ TYPEQL_LUA_LIB_NAME (usually lua54). TYPEQL_LUA selects the interpreter.
 From this repository root, on every supported source platform:
 
 ```sh
-cargo run --manifest-path tools/Cargo.toml -- build
+cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- build
 npm --prefix web ci
 npm --prefix web run build
-cargo run --manifest-path tools/Cargo.toml -- check
+cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- check
 ```
 
 Executables are `bin/typeql` and the optional development SQL runner
 `bin/typeql-check` (`.exe` on Windows). Add this SDK's bin directory to PATH.
+The build utility `typeql-dev` is enabled by Cargo feature `dev` and stays in
+`app/target/`; it is not installed into `bin/` or included in SDK packages.
 For Zed also install Rust target wasm32-wasip2 and run:
 
 ```sh
-cargo run --manifest-path tools/Cargo.toml -- zed
+cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- zed
 ```
 
 Install the development extension from `editors/zed`. Open a consumer directory
@@ -151,7 +153,7 @@ Non-Linux native CPU counters are currently unavailable (zero); wall time is por
 
 The complete SDK is a relocatable directory with bin, Lua/native resources,
 worker scripts, prebuilt Angular and editor artifacts. Set TYPEQL_SOURCE_REVISION
-to the exact source commit, then run `cargo run --manifest-path tools/Cargo.toml -- package`.
+to the exact source commit, then run `cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- package`.
 Output: `dist/typeql-OS-ARCH`, including version metadata and SHA-256 checksums.
 The system still supplies Lua 5.4 and the binary's platform dynamic libraries.
 Users of a built package do not need Cargo, Node or Python. Archives must be built
@@ -185,7 +187,7 @@ commit ID). With Jujutsu, for example:
 jj git clone https://tangled.org/korbash.tngl.sh/typeql SDK_DIRECTORY
 cd SDK_DIRECTORY
 jj new EXACT_COMMIT_ID
-cargo run --manifest-path tools/Cargo.toml -- build
+cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- build
 npm --prefix web ci
 npm --prefix web run build
 ```

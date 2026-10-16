@@ -8,9 +8,9 @@ local adjacent=directory .. '/' .. paths.native_filename
 local file=io.open(adjacent,'rb')
 if file then file:close() end
 local filename = os.getenv('TYPEQL_CORE_LIBRARY') or (file and adjacent)
-  or assert(package.searchpath('typeql._native',package.cpath),'cannot find TypeQL Rust core; from the SDK run cargo run --manifest-path tools/Cargo.toml -- native')
+  or assert(package.searchpath('typeql._native',package.cpath),'cannot find TypeQL Rust core; from the SDK run cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- native')
 local loader, failure = package.loadlib(filename, 'luaopen_typeql_core')
-assert(loader, 'cannot load TypeQL Rust core; from the SDK run cargo run --manifest-path tools/Cargo.toml -- native: ' .. tostring(failure))
+assert(loader, 'cannot load TypeQL Rust core; from the SDK run cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- native: ' .. tostring(failure))
 local native = loader()
 local array_template, object_template = json.array(), json.object()
 local M = {library=filename}

@@ -1,3 +1,4 @@
+//! Portable SDK build/check/package orchestration, enabled only for development.
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -62,7 +63,11 @@ fn build(sdk: &Path, release: bool) -> Result<()> {
         sdk,
         "app",
         "build",
-        if release { &["--release"] } else { &[] },
+        if release {
+            &["--release", "--bin", "typeql-lsp"]
+        } else {
+            &["--bin", "typeql-lsp"]
+        },
     )?;
     if release {
         copy(
@@ -133,7 +138,8 @@ fn walk(directory: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
 }
 fn test(sdk: &Path) -> Result<()> {
     // Integration fixtures use the debug syntax helper and Rust HTTP server.
-    cargo(sdk, "app", "build", &["--bins", "--examples"])?;
+    // Do not rebuild this running development tool (notably on Windows).
+    cargo(sdk, "app", "build", &["--bin", "typeql-lsp", "--examples"])?;
     let lua = lua()?;
     let mut files = Vec::new();
     for directory in ["lua", "spec", "examples"] {
@@ -200,7 +206,7 @@ fn main() -> ExitCode {
             Some("build") => build(sdk, true),
             Some("zed") => zed(sdk),
             Some("check") => { build(sdk,true)?; test(sdk) },
-            _ => Err("usage: cargo run --manifest-path tools/Cargo.toml -- native|debug|build|zed|check|package".into()),
+            _ => Err("usage: cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- native|debug|build|zed|check|package".into()),
         }
     })();
     match result {
@@ -225,7 +231,9 @@ fn package(sdk: &Path) -> Result<()> {
         fs::remove_dir_all(&dest)?;
     }
     fs::create_dir_all(&dest)?;
-    let mut manifest = serde_json::Map::new();
+    // app enables serde_json/preserve_order; keep package manifests sorted as
+    // they were in the standalone build crate, independent of directory order.
+    let mut manifest = std::collections::BTreeMap::new();
     use sha2::{Digest, Sha256};
     for item in [
         "lua",
@@ -264,6 +272,7 @@ fn package(sdk: &Path) -> Result<()> {
         "Lua 5.4 shared runtime",
         "platform dynamic libraries (inspect with ldd/otool/dumpbin)"
     ]);
+    metadata.sort_all_objects();
     fs::write(dest.join("sdk.json"), serde_json::to_vec_pretty(&metadata)?)?;
     manifest.insert(
         "sdk.json".into(),

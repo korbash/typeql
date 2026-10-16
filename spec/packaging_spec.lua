@@ -16,7 +16,7 @@ describe("LuaRocks package", function()
       expect.equal(packaged[path], name, "runtime module is absent or misnamed in rockspec: " .. path)
     end
     expect.equal(spec.build.install.lib["typeql._native"],"lua/typeql/_native.so")
-    expect.equal(spec.build.build_command,"cargo run --manifest-path tools/Cargo.toml -- native")
+    expect.equal(spec.build.build_command,"cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- native")
     expect.equal(spec.build.platforms.windows.install.lib['typeql._native'],'lua/typeql/_native.dll')
   end)
 end)

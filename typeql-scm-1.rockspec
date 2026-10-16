@@ -25,7 +25,7 @@ dependencies = {
 
 build = {
   type = "command",
-  build_command = "cargo run --manifest-path tools/Cargo.toml -- native",
+  build_command = "cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- native",
   platforms = {
     windows = {
       install = {

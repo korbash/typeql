@@ -1,9 +1,9 @@
 LUA ?= lua5.4
 .PHONY: build check test native-build native-check app-build app-check zed-check web web-build web-check run layout-check package
 build:
-	cargo run --manifest-path tools/Cargo.toml -- build
+	cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- build
 native-build:
-	cargo run --manifest-path tools/Cargo.toml -- native
+	cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- native
 app-build: native-build
 	cargo build --manifest-path app/Cargo.toml
 app-check: app-build
@@ -11,9 +11,9 @@ app-check: app-build
 native-check: native-build
 	cargo test --manifest-path core/Cargo.toml
 zed-check:
-	cargo run --manifest-path tools/Cargo.toml -- zed
+	cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- zed
 check:
-	cargo run --manifest-path tools/Cargo.toml -- check
+	cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- check
 test: build
 	bin/typeql --run spec/run.lua
 web-build:
@@ -32,4 +32,4 @@ run:
 layout-check:
 	cargo test --manifest-path app/Cargo.toml --test project_layout -- --ignored --nocapture
 package:
-	cargo run --manifest-path tools/Cargo.toml -- package
+	cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- package

@@ -112,13 +112,13 @@ Do not add private consumer models, credentials, reports or tests to this public
 repository. Do not add Python. Database introspection/code generation is outside
 this migration. Tangled is the publication target; do not push to GitHub.
 
-Build with cargo run --manifest-path tools/Cargo.toml -- build. Lua source edits
+Build with cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- build. Lua source edits
 are read directly. Rebuild Rust explicitly. Run the same tool with check for
 Rust/Lua/SQL checks; npm --prefix web test and test:e2e for frontend work.
 External consumer regressions are explicitly selected, never normal test inputs.
 
 After changes to core, app, lua/typeql/lsp, Lua runtime bridges, editor or build configuration,
-run make zed-check (or tools ... zed) in the assigned task workspace. Install
+run make zed-check (or typeql-dev zed) in the assigned task workspace. Install
 matching bin/typeql, bin/typeql-check, lua/typeql/_native.so (Windows .dll),
 editors/zed/extension.wasm into the actual integrated SDK only after source hashes
 match. The release LSP under app/target/release must also be current for source
