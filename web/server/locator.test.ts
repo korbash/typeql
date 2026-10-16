@@ -67,7 +67,7 @@ end
  const code=await(await fetch(base+'/api/code/file?'+new URLSearchParams({path:'consumer.lua',context:Buffer.from(JSON.stringify(first.locator)).toString('hex')}))).json() as any;
  assert.equal(code.source,changed);
  assert.equal((await post('/api/execute',{selector:first,generation:a.generation,parameters:{}})).status,409);
- assert.equal((await post('/api/execute',{selector:first,generation:updated.generation,parameters:{},database:'SQLMESH_DB'})).status,200);
+ assert.equal((await post('/api/execute',{selector:first,generation:updated.generation,parameters:{},database:'FIXTURE_DB'})).status,200);
  send('textDocument/didChange',{textDocument:{uri,version:3},contentChanges:[{text:changed.replace(' local result=selected\n','\n')}]});await rpc('textDocument/completion',{textDocument:{uri},position:{line:4,character:0}});
  assert.equal((await post('/api/compile',{selector:first})).status,422,'deleted expression cannot resolve to second equally named local');
  // Current callable invocation, SQL parameters and a description with no SQL.

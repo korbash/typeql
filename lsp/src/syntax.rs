@@ -813,8 +813,8 @@ local selected = union.price
 
     #[test]
     fn resolves_model_names_but_ignores_ordinary_strings() {
-        let source = "local goods = project:derive {\n  name = \"AdoptGoods\",\n  doc = \"Description\",\n}\nlocal other = { name = \"Unrelated\" }\n";
-        for token in ["AdoptGoods", "name ="] {
+        let source = "local goods = project:derive {\n  name = \"SampleItems\",\n  doc = \"Description\",\n}\nlocal other = { name = \"Unrelated\" }\n";
+        for token in ["SampleItems", "name ="] {
             let model = hover(source, at(source, token, 2)).unwrap().unwrap();
             assert_eq!(model.role, HoverRole::Identifier);
             assert_eq!(model.runtime_expression.as_deref(), Some("goods"));

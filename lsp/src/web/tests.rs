@@ -16,7 +16,7 @@ impl Drop for Directory {
 struct Fixture;
 impl QueryBackend for Fixture {
     fn databases(&self) -> ApiResult<Value> {
-        Ok(json!([{"id":"SQLMESH_DB","name":"Test warehouse","engine":"snowflake"}]))
+        Ok(json!([{"id":"FIXTURE_DB","name":"Test warehouse","engine":"snowflake"}]))
     }
     fn execute<'a>(
         &'a self,
@@ -270,7 +270,7 @@ async fn http_disconnect_cancels_sql_and_releases_query_limit() {
     .await
     .unwrap();
     assert!(compiled["generation"].is_string(), "{compiled}");
-    let payload = json!({"selector":{"path":"queries.items"},"generation":compiled["generation"],"database":"SQLMESH_DB","parameters":{}});
+    let payload = json!({"selector":{"path":"queries.items"},"generation":compiled["generation"],"database":"FIXTURE_DB","parameters":{}});
     let path = "/api/execute".to_owned();
     let mut requests = Vec::new();
     for _ in 0..3 {

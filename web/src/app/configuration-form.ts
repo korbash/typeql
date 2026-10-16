@@ -14,7 +14,7 @@ import type { FunctionParameter, Configuration, Inspection } from '../../shared/
               <label [for]="'argument-' + p.name"><code>{{ p.name }}</code><span class="argument-type">: {{ p.type?.name || (p.kind === 'predicate' ? 'Boolean' : p.kind) }}</span><span> = </span></label>
               <div class="argument-value">
                 @if (fn.argumentStyle === 'lua') {
-                  <textarea [id]="'argument-' + p.name" [attr.aria-label]="'Аргумент ' + p.name" [(ngModel)]="args[p.name]" [placeholder]="p.name === 'options' ? '{&quot;days&quot;: 30}' : '30, &quot;text&quot; или {&quot;path&quot;: &quot;base.User&quot;}'" [rows]="argumentRows(args[p.name])"></textarea>
+                  <textarea [id]="'argument-' + p.name" [attr.aria-label]="'Аргумент ' + p.name" [(ngModel)]="args[p.name]" [placeholder]="p.name === 'options' ? '{&quot;days&quot;: 30}' : '30, &quot;text&quot; или {&quot;path&quot;: &quot;base.Item&quot;}'" [rows]="argumentRows(args[p.name])"></textarea>
                 } @else if (p.kind === 'metric' || p.kind === 'dimension') {
                   <select [id]="'argument-' + p.name" [attr.aria-label]="'Аргумент ' + p.name" [ngModel]="args[p.name]?.path || ''" (ngModelChange)="args[p.name] = $event ? { path: $event } : undefined"><option value="">{{ p.optional ? 'nil' : 'Выберите ' + p.kind }}</option>@for (choice of p.choices; track choice.path) { <option [value]="choice.path">{{ choice.name }}</option> }</select>
                 } @else if ((p.type?.kind === 'boolean' || p.type?.name === 'Boolean') || p.kind === 'predicate') {

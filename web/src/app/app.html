@@ -100,7 +100,7 @@
       </section>
     } @else if (loading()) { <p class="result-placeholder">Загрузка…</p> }
     @else if (!inspection() && !inspectionError() && !error()) {
-      <section class="welcome-card"><div class="welcome-symbol">▦<span>↗</span></div><h2>Dimensions, метрики и данные</h2><p>Откройте ссылку из подсказки в редакторе<br>или выберите готовый запрос ниже.</p><div class="starter-queries">@for (item of catalog(); track item.name) { @if (['queries.purchases', 'queries.registrations', 'queries.topups'].includes(item.name)) { <button (click)="choose(item, true)"><span>▦</span><strong>{{ item.title }}</strong><span>→</span></button> } }</div><div class="welcome-note">Dimension → SQL → Snowflake → результат</div></section>
+      <section class="welcome-card"><div class="welcome-symbol">▦<span>↗</span></div><h2>Dimensions, метрики и данные</h2><p>Откройте ссылку из подсказки в редакторе<br>или выберите готовый запрос ниже.</p><div class="starter-queries">@for (item of catalog(); track item.name) { @if (item.group === 'queries') { <button (click)="choose(item, true)"><span>▦</span><strong>{{ item.title }}</strong><span>→</span></button> } }</div><div class="welcome-note">Dimension → SQL → Snowflake → результат</div></section>
     }
   </main>
     </div>

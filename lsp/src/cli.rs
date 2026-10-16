@@ -159,6 +159,7 @@ fn export_group(b: &mut Bridge, g: &Value) -> Result<Value> {
     let queries = b.get(g, "queries")?;
     let rows = b.get(g, "rows")?;
     let expected = b.get(g, "expected")?;
+    let bindings = b.get(g, "bindings")?;
     let mut ts = vec![];
     for name in b.keys(&tables)? {
         let table = b.get(&tables, name.as_str())?;
@@ -197,6 +198,9 @@ fn export_group(b: &mut Bridge, g: &Value) -> Result<Value> {
     }
     let normalize = b.get(g, "normalize_dates")?;
     let mut result = json!({"tables":ts,"queries":qs});
+    if !bindings.is_null() {
+        result["bindings"] = b.data(&bindings)?;
+    }
     if !normalize.is_null() {
         result["normalize_dates"] = normalize;
     }

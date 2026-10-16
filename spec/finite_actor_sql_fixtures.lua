@@ -5,7 +5,7 @@ return function()
   local p=tq.project()
   local Bot=p:dimension{name='FiniteBot',one_of={
     {id='robot',bot_type='worker',comment='Work'},
-    {id='shared',bot_type='market',comment='Trade'},
+    {id='shared',bot_type='interactive',comment='Requests'},
     {id='historical',bot_type='worker',comment='Old work'},
   }}
   local User=p:dimension{name='Person',identity=tq.String}
@@ -39,14 +39,14 @@ return function()
 
   return {project=p,tables={},queries=queries,Bot=Bot,Actor=Actor,AnyActor=AnyActor,projected=projected,
     expected={
-      bots={{'robot','worker'},{'shared','market'},{'historical','worker'}},
-      actors={{'human',json.null},{'shared',json.null},{'robot','worker'},{'shared','market'},{'historical','worker'}},
-      nested={{'human',json.null},{'shared',json.null},{'robot','worker'},{'shared','market'},{'historical','worker'},{'service',json.null}},
+      bots={{'robot','worker'},{'shared','interactive'},{'historical','worker'}},
+      actors={{'human',json.null},{'shared',json.null},{'robot','worker'},{'shared','interactive'},{'historical','worker'}},
+      nested={{'human',json.null},{'shared',json.null},{'robot','worker'},{'shared','interactive'},{'historical','worker'},{'service',json.null}},
       references={{1,json.null,json.null},{2,'worker','Work'},{3,json.null,json.null},{4,json.null,json.null},{5,'worker','Old work'}},
-      projected={{'worker'},{'market'},{'worker'}},
+      projected={{'worker'},{'interactive'},{'worker'}},
       reference_flags={{1,false},{2,true},{3,json.null},{4,false},{5,true}},
       bot_flags={{'robot',true},{'shared',true},{'historical',true}},
-      other={{'service',json.null},{'robot','worker'},{'shared','market'},{'historical','worker'}},
+      other={{'service',json.null},{'robot','worker'},{'shared','interactive'},{'historical','worker'}},
     },
   }
 end

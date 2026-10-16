@@ -213,22 +213,47 @@ fn expand_cube(body: &mut SetExpr) {
 struct Translate;
 impl VisitorMut for Translate {
     type Break = ();
-    fn pre_visit_expr(&mut self, e: &mut Expr) -> ControlFlow<()> {
-        if let Expr::InSubquery {
-            expr: input,
-            subquery,
-            negated,
-        } = e
+    fn pre_visit_table_factor(&mut self, table: &mut TableFactor) -> ControlFlow<()> {
+        if let TableFactor::TableFunction {
+            expr: Expr::Function(flatten),
+            alias,
+        } = table
         {
-            let params = placeholders(subquery);
-            if params.contains("users") {
-                assert_eq!(params.len(), 1);
-                assert!(subquery.to_string().to_uppercase().contains("FLATTEN"));
-                *e = Expr::InList {
-                    expr: input.clone(),
-                    list: vec![expr("'u1'"), expr("'u2'")],
-                    negated: *negated,
+            if flatten.name.to_string().eq_ignore_ascii_case("FLATTEN") {
+                let FunctionArguments::List(arguments) = &flatten.args else {
+                    panic!("unsupported FLATTEN arguments");
                 };
+                assert_eq!(arguments.args.len(), 1, "unsupported FLATTEN options");
+                let argument = match &arguments.args[0] {
+                    FunctionArg::Named {
+                        name,
+                        arg: FunctionArgExpr::Expr(input),
+                        ..
+                    } if name.value.eq_ignore_ascii_case("INPUT") => input,
+                    _ => panic!("expected FLATTEN INPUT"),
+                };
+                let Expr::Function(parse) = argument else {
+                    panic!("expected PARSE_JSON input")
+                };
+                assert!(parse.name.to_string().eq_ignore_ascii_case("PARSE_JSON"));
+                let inputs = args(parse);
+                assert_eq!(inputs.len(), 1);
+                let mut parsed = Parser::parse_sql(
+                    &SnowflakeDialect {},
+                    &format!("SELECT value FROM json_each({})", inputs[0]),
+                )
+                .unwrap();
+                let Statement::Query(query) = parsed.remove(0) else {
+                    unreachable!()
+                };
+                let SetExpr::Select(mut select) = *query.body else {
+                    unreachable!()
+                };
+                let mut replacement = select.from.remove(0).relation;
+                if let TableFactor::Table { alias: target, .. } = &mut replacement {
+                    *target = alias.clone();
+                }
+                *table = replacement;
             }
         }
         ControlFlow::Continue(())
@@ -239,16 +264,6 @@ impl VisitorMut for Translate {
     }
     fn post_visit_expr(&mut self, e: &mut Expr) -> ControlFlow<()> {
         match e {
-            Expr::Value(v) => {
-                if let Value::Placeholder(p) = &v.value {
-                    *e = expr(match p.trim_start_matches(':') {
-                        "minimum" => "10",
-                        "gmv_from" => "'2026-01-01T00:00:00Z'",
-                        "gmv_to" => "'2026-02-01T00:00:00Z'",
-                        other => panic!("unbound parameter {other}"),
-                    });
-                }
-            }
             Expr::Cast {
                 expr: inner,
                 data_type,
@@ -287,8 +302,8 @@ impl VisitorMut for Translate {
         ControlFlow::Continue(())
     }
 }
-pub fn translate(sql: &str, parameters: &Json) -> String {
-    let mut statements = Parser::parse_sql(&SnowflakeDialect {}, sql)
+pub fn translate(sql: &str, parameters: &Json, bindings: &Json) -> String {
+    let statements = Parser::parse_sql(&SnowflakeDialect {}, sql)
         .unwrap_or_else(|e| panic!("Snowflake parse: {e}"));
     assert_eq!(statements.len(), 1);
     assert!(matches!(statements[0], Statement::Query(_)));
@@ -300,6 +315,9 @@ pub fn translate(sql: &str, parameters: &Json) -> String {
         .map(|p| p["name"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(placeholders(&statements), declared, "parameter contract");
+    let bound = typeql_lsp::web::bind_sql(&json!({"sql":sql,"parameters":parameters}), bindings)
+        .unwrap_or_else(|e| panic!("fixture bindings: {e}"));
+    let mut statements = Parser::parse_sql(&SnowflakeDialect {}, &bound).unwrap();
     let _ = VisitMut::visit(&mut statements, &mut Translate);
     statements[0].to_string()
 }
@@ -590,7 +608,11 @@ pub fn check(group: &Json, dates: bool) -> usize {
         }
     }
     for q in list(&group["queries"]) {
-        let sql = translate(q["sql"].as_str().unwrap(), &q["parameters"]);
+        let sql = translate(
+            q["sql"].as_str().unwrap(),
+            &q["parameters"],
+            &group["bindings"],
+        );
         let mut statement = db
             .prepare(&sql)
             .unwrap_or_else(|e| panic!("{}: {e}", q["name"]));
@@ -628,11 +650,6 @@ pub fn check(group: &Json, dates: bool) -> usize {
                 "{}",
                 q["name"]
             );
-        }
-        if q["name"] == "union" {
-            assert_eq!(rows.len(), 12);
-            assert_eq!(rows.iter().filter(|r| r[1].is_null()).count(), 6);
-            assert_eq!(rows.iter().filter_map(|r| r[1].as_f64()).sum::<f64>(), 55.0);
         }
     }
     list(&group["queries"]).len()
@@ -681,15 +698,34 @@ mod tests {
     }
     #[test]
     fn parameter_values_keep_sql_null_and_quote_semantics() {
-        let group = json!({"tables":[],"queries":[{"name":"bindings","parameters":[{"name":"minimum","role":"value"},{"name":"users","role":"set"}],
-            "sql":"SELECT 'a''b', :minimum / 4, NULL IN (SELECT VALUE FROM TABLE(FLATTEN(INPUT => PARSE_JSON(:users)))), 'u1' IN (SELECT VALUE FROM TABLE(FLATTEN(INPUT => PARSE_JSON(:users))))",
+        let group = json!({"tables":[],"bindings":{"threshold":10,"selected":["x","y"]},"queries":[{"name":"bindings","parameters":[{"name":"threshold","value_type":"Number","role":"value"},{"name":"selected","encoding":"json_array","role":"set"}],
+            "sql":"SELECT 'a''b', :threshold / 4, NULL IN (SELECT VALUE FROM TABLE(FLATTEN(INPUT => PARSE_JSON(:selected)))), 'x' IN (SELECT VALUE FROM TABLE(FLATTEN(INPUT => PARSE_JSON(:selected))))",
             "expected":[["a'b",2.5,null,true]]}]});
         assert_eq!(check(&group, false), 1);
     }
     #[test]
+    fn bindings_support_arbitrary_names_typed_sets_and_empty_sets() {
+        let group = json!({"tables":[],"bindings":{"factor":3,"enabled":false,"text":"O'Reilly","at":"2026-03-04T12:00:00Z","ids":[2,4],"none":[]},
+            "queries":[{"name":"union","parameters":[{"name":"factor","value_type":"Number"},{"name":"enabled","value_type":"Boolean"},{"name":"text","value_type":"String"},{"name":"at","value_type":"DateTime"},{"name":"ids","encoding":"json_array"},{"name":"none","encoding":"json_array"}],
+            "sql":"SELECT :factor * 2, :enabled, :text, :at, 2 IN (SELECT CAST(value AS DOUBLE) FROM TABLE(FLATTEN(INPUT => PARSE_JSON(:ids)))), 2 IN (SELECT VALUE FROM TABLE(FLATTEN(INPUT => PARSE_JSON(:none))))",
+            "expected":[[6,false,"O'Reilly","2026-03-04T12:00:00Z",true,false]]}]});
+        assert_eq!(check(&group, false), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "fixture bindings")]
+    fn declared_parameter_without_a_value_fails() {
+        translate(
+            "SELECT :threshold",
+            &json!([{"name":"threshold","value_type":"Number"}]),
+            &json!({}),
+        );
+    }
+
+    #[test]
     #[should_panic(expected = "parameter contract")]
     fn undeclared_binding_fails() {
-        translate("SELECT :minimum", &json!([]));
+        translate("SELECT :threshold", &json!([]), &json!({"threshold":10}));
     }
 
     #[test]
@@ -698,6 +734,7 @@ mod tests {
         translate(
             "WITH a AS (SELECT * FROM b), b AS (SELECT 1) SELECT * FROM a",
             &json!([]),
+            &json!({}),
         );
     }
 

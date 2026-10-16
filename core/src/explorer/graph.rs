@@ -933,19 +933,19 @@ mod tests {
             json!({"name":"0 | Number","kind":"union","operator":"union","parts":[{"name":"0","kind":"literal","literal":0,"literalBase":"types.Number"},number]}),
         );
         let project: Graph = serde_json::from_value(json!({
-            "root":"Deals","nodes":[{"id":"Deals","name":"Deals","path":"dimensions.Deals"},{"id":"money", "name":canonical["name"],"kind":canonical["kind"],"operator":canonical["operator"],"fieldNames":canonical["fieldNames"],"parts":canonical["parts"]}],
-            "edges":[{"id":"income","name":"income","semanticId":"same-result-formula","source":"Deals","target":"money"}]
+            "root":"Items","nodes":[{"id":"Items","name":"Items","path":"dimensions.Items"},{"id":"money", "name":canonical["name"],"kind":canonical["kind"],"operator":canonical["operator"],"fieldNames":canonical["fieldNames"],"parts":canonical["parts"]}],
+            "edges":[{"id":"total","name":"total","semanticId":"same-result-formula","source":"Items","target":"money"}]
         })).unwrap();
         let doc: Document = serde_json::from_value(json!({
-            "name":"Deals","path":"dimensions.Deals","kind":"dimension","types":[{"name":"Deals","path":"dimensions.Deals"}],
-            "metrics":[{"name":"income","kind":"metric","semanticId":"same-result-formula","types":[expanded]}]
+            "name":"Items","path":"dimensions.Items","kind":"dimension","types":[{"name":"Items","path":"dimensions.Items"}],
+            "metrics":[{"name":"total","kind":"metric","semanticId":"same-result-formula","types":[expanded]}]
         })).unwrap();
         let result = merge(&doc, "", &project, None, None);
         assert_eq!(
             result
                 .edges
                 .iter()
-                .filter(|edge| edge.link.name == "income")
+                .filter(|edge| edge.link.name == "total")
                 .count(),
             1
         );
@@ -953,7 +953,7 @@ mod tests {
             result
                 .edges
                 .iter()
-                .find(|edge| edge.link.name == "income")
+                .find(|edge| edge.link.name == "total")
                 .unwrap()
                 .target,
             "money"

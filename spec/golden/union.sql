@@ -1,62 +1,62 @@
 WITH
-"__typeql_1_storedsales" AS (
+"__typeql_1_storedreadings" AS (
   SELECT
-    "storedsales"."AMOUNT" AS "amount",
-    "storedsales"."USER" AS "user"
-  FROM "fixture"."sales" AS "storedsales"
+    "storedreadings"."SENSOR" AS "sensor",
+    "storedreadings"."VALUE" AS "value"
+  FROM "fixture"."readings" AS "storedreadings"
 ),
 
-"__typeql_2_storedsales" AS (
+"__typeql_2_storedreadings" AS (
   SELECT
-    "p1"."amount" AS "amount",
-    "p1"."user" AS "user"
-  FROM "__typeql_1_storedsales" AS "p1"
+    "p1"."sensor" AS "sensor",
+    "p1"."value" AS "value"
+  FROM "__typeql_1_storedreadings" AS "p1"
 ),
 
-"__typeql_3_sale" AS (
+"__typeql_3_reading" AS (
   SELECT
-    "p2"."amount" AS "amount",
-    "p2"."user" AS "user"
-  FROM "__typeql_2_storedsales" AS "p2"
+    "p2"."sensor" AS "sensor",
+    "p2"."value" AS "value"
+  FROM "__typeql_2_storedreadings" AS "p2"
 ),
 
-"__typeql_4_sale" AS (
+"__typeql_4_reading" AS (
   SELECT
-    "p3"."user" AS "user",
-    "p3"."amount" AS "amount"
-  FROM "__typeql_3_sale" AS "p3"
+    "p3"."sensor" AS "sensor",
+    "p3"."value" AS "value"
+  FROM "__typeql_3_reading" AS "p3"
 ),
 
-"__typeql_5_storedsales" AS (
+"__typeql_5_storedreadings" AS (
   SELECT
-    "storedsales"."USER" AS "user"
-  FROM "fixture"."sales" AS "storedsales"
+    "storedreadings"."SENSOR" AS "sensor"
+  FROM "fixture"."readings" AS "storedreadings"
 ),
 
-"__typeql_6_storedsales" AS (
+"__typeql_6_storedreadings" AS (
   SELECT
-    "p1"."user" AS "user"
-  FROM "__typeql_5_storedsales" AS "p1"
+    "p1"."sensor" AS "sensor"
+  FROM "__typeql_5_storedreadings" AS "p1"
 ),
 
-"__typeql_7_sale" AS (
+"__typeql_7_reading" AS (
   SELECT
-    "p2"."user" AS "user"
-  FROM "__typeql_6_storedsales" AS "p2"
+    "p2"."sensor" AS "sensor"
+  FROM "__typeql_6_storedreadings" AS "p2"
 ),
 
-"__typeql_8_sale" AS (
+"__typeql_8_reading" AS (
   SELECT
-    "p3"."user" AS "user"
-  FROM "__typeql_7_sale" AS "p3"
+    "p3"."sensor" AS "sensor"
+  FROM "__typeql_7_reading" AS "p3"
 )
 
 SELECT
-  "u4"."user" AS "user",
-  "u4"."amount" AS "amount"
-FROM "__typeql_4_sale" AS "u4"
+  "u4"."sensor" AS "sensor",
+  "u4"."value" AS "value"
+FROM "__typeql_4_reading" AS "u4"
 UNION ALL
 SELECT
-  "u5"."user" AS "user",
-  CAST(NULL AS NUMBER) AS "amount"
-FROM "__typeql_8_sale" AS "u5"
+  "u5"."sensor" AS "sensor",
+  CAST(NULL AS NUMBER) AS "value"
+FROM "__typeql_8_reading" AS "u5"

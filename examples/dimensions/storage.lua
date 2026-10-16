@@ -21,7 +21,7 @@ Bot:from(Users, function(stored)
   local bots = stored:filter(stored.kind:eq('bot'))
   return {
     [schema.bot_id] = bots.user_id,
-    [schema.bot_name] = bots.name:literal('Automated buyer'),
+    [schema.bot_name] = bots.name:literal('Automated agent'),
   }
 end)
 return { Users = Users, Deals = Deals }

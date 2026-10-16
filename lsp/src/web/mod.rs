@@ -4,6 +4,7 @@ mod code;
 mod freshness;
 mod in_flight;
 mod query;
+pub use query::bind_sql;
 pub mod settings;
 pub mod snowflake;
 mod start;

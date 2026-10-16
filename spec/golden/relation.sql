@@ -1,79 +1,79 @@
 WITH
-"__typeql_1_storedsales" AS (
+"__typeql_1_storedreadings" AS (
   SELECT
-    "storedsales"."AMOUNT" AS "amount",
-    "storedsales"."ID" AS "id",
-    "storedsales"."USER" AS "user"
-  FROM "fixture"."sales" AS "storedsales"
+    "storedreadings"."ID" AS "id",
+    "storedreadings"."SENSOR" AS "sensor",
+    "storedreadings"."VALUE" AS "value"
+  FROM "fixture"."readings" AS "storedreadings"
 ),
 
-"__typeql_2_storedsales" AS (
+"__typeql_2_storedreadings" AS (
   SELECT
-    "p1"."amount" AS "amount",
     "p1"."id" AS "id",
-    "p1"."user" AS "user"
-  FROM "__typeql_1_storedsales" AS "p1"
+    "p1"."sensor" AS "sensor",
+    "p1"."value" AS "value"
+  FROM "__typeql_1_storedreadings" AS "p1"
 ),
 
-"__typeql_3_sale" AS (
+"__typeql_3_reading" AS (
   SELECT
-    "p2"."amount" AS "amount",
     "p2"."id" AS "id",
-    "p2"."user" AS "user"
-  FROM "__typeql_2_storedsales" AS "p2"
+    "p2"."sensor" AS "sensor",
+    "p2"."value" AS "value"
+  FROM "__typeql_2_storedreadings" AS "p2"
 ),
 
-"__typeql_4_storedusers" AS (
+"__typeql_4_storedsensors" AS (
   SELECT
-    "storedusers"."COUNTRY" AS "country",
-    "storedusers"."EMAIL" AS "email",
-    "storedusers"."UID" AS "uid"
-  FROM "fixture"."users" AS "storedusers"
+    "storedsensors"."LABEL" AS "label",
+    "storedsensors"."SENSOR_KEY" AS "sensor_key",
+    "storedsensors"."SITE" AS "site"
+  FROM "fixture"."sensors" AS "storedsensors"
 ),
 
-"__typeql_5_storedusers" AS (
+"__typeql_5_storedsensors" AS (
   SELECT
-    "p4"."uid" AS "id",
-    "p4"."country" AS "country",
-    "p4"."email" AS "email"
-  FROM "__typeql_4_storedusers" AS "p4"
+    "p4"."sensor_key" AS "id",
+    "p4"."label" AS "label",
+    "p4"."site" AS "site"
+  FROM "__typeql_4_storedsensors" AS "p4"
 ),
 
-"__typeql_6_user" AS (
+"__typeql_6_sensor" AS (
   SELECT
     "p5"."id" AS "id",
-    "p5"."country" AS "country",
-    "p5"."email" AS "email"
-  FROM "__typeql_5_storedusers" AS "p5"
+    "p5"."label" AS "label",
+    "p5"."site" AS "site"
+  FROM "__typeql_5_storedsensors" AS "p5"
 ),
 
-"__typeql_7_storedcountries" AS (
+"__typeql_7_storedsites" AS (
   SELECT
-    "storedcountries"."CODE" AS "code",
-    "storedcountries"."ZONE" AS "zone"
-  FROM "fixture"."countries" AS "storedcountries"
+    "storedsites"."REGION" AS "region",
+    "storedsites"."SITE_KEY" AS "site_key"
+  FROM "fixture"."sites" AS "storedsites"
 ),
 
-"__typeql_8_storedcountries" AS (
+"__typeql_8_storedsites" AS (
   SELECT
-    "p6"."code" AS "id",
-    "p6"."zone" AS "zone"
-  FROM "__typeql_7_storedcountries" AS "p6"
+    "p6"."site_key" AS "id",
+    "p6"."region" AS "region"
+  FROM "__typeql_7_storedsites" AS "p6"
 ),
 
-"__typeql_9_country" AS (
+"__typeql_9_site" AS (
   SELECT
     "p7"."id" AS "id",
-    "p7"."zone" AS "zone"
-  FROM "__typeql_8_storedcountries" AS "p7"
+    "p7"."region" AS "region"
+  FROM "__typeql_8_storedsites" AS "p7"
 )
 
 SELECT
   "q3"."id" AS "id",
-  "q3"."user" AS "user",
-  "user_1"."email" AS "email",
-  "country_2"."zone" AS "zone",
-  "q3"."amount" AS "amount"
-FROM "__typeql_3_sale" AS "q3"
-LEFT JOIN "__typeql_6_user" AS "user_1" ON "q3"."user" = "user_1"."id"
-LEFT JOIN "__typeql_9_country" AS "country_2" ON "user_1"."country" = "country_2"."id"
+  "q3"."sensor" AS "sensor",
+  "sensor_1"."label" AS "label",
+  "site_2"."region" AS "region",
+  "q3"."value" AS "value"
+FROM "__typeql_3_reading" AS "q3"
+LEFT JOIN "__typeql_6_sensor" AS "sensor_1" ON "q3"."sensor" = "sensor_1"."id"
+LEFT JOIN "__typeql_9_site" AS "site_2" ON "sensor_1"."site" = "site_2"."id"

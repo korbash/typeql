@@ -35,7 +35,7 @@ local dimensions = {normalize_dates=false,tables={
 },queries=queries('examples/dimensions/main.lua', {
   profiles={{1,'a@example.org','2026-01-01'},{2,null,null},{3,'','2026-01-02'},{4,'a@example.org','2026-01-03'}},
   confirmed={{1,false},{2,true},{4,false}}, sales={{'a@example.org',25,3},{'',0,1}},
-  bots={{'Automated buyer'}},narrowed={{2,'Automated buyer','ROBOT'}},
+  bots={{'Automated agent'}},narrowed={{2,'Automated agent','ROBOT'}},
   inverse={{101,'a@example.org'},{102,'a@example.org'},{103,null},{104,null},{105,'a@example.org'},{106,null},{107,''}},
   membership={{1,true,false},{2,true,true},{3,false,false},{4,true,false}},
 })}

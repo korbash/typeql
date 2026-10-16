@@ -5,11 +5,11 @@ return function(name)
   if name=='relation' then return fixture.project,fixture.queries.join end
   if name=='metric_relation' then return fixture.project,fixture.queries.pullback end
   if name=='union' then return fixture.project,fixture.queries.union end
-  local Sale=fixture.Sale
-  local period=Sale.at:parameter('event_period','Dashboard event period')
-  local filtered=Sale:filter(period:contains(Sale.at),Sale.amount:gt(0))
+  local Reading=fixture.Reading
+  local period=Reading.at:parameter('time_range','Reading time range')
+  local filtered=Reading:filter(period:contains(Reading.at),Reading.value:gt(0))
   local day=filtered.at:to_day()
-  local events=filtered:count{by=day}
-  local amount=filtered.amount:sum{by=day}
-  return fixture.project,tq.result('Daily successful events',{{'day',amount._1},{'events',events},{'amount',amount},{'average',amount/events}})
+  local readings=filtered:count{by=day}
+  local value=filtered.value:sum{by=day}
+  return fixture.project,tq.result('Daily positive readings',{{'day',value._1},{'readings',readings},{'value',value},{'average',value/readings}})
 end

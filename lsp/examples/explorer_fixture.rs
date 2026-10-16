@@ -12,7 +12,7 @@ use typeql_lsp::web::{
 struct Fixture;
 impl QueryBackend for Fixture {
     fn databases(&self) -> ApiResult<Value> {
-        Ok(json!([{"id":"SQLMESH_DB","name":"Fixture warehouse","engine":"snowflake"}]))
+        Ok(json!([{"id":"FIXTURE_DB","name":"Fixture warehouse","engine":"snowflake"}]))
     }
     fn execute<'a>(
         &'a self,
@@ -34,7 +34,7 @@ async fn main() {
     let root = std::env::var("TYPEQL_ROOT")
         .unwrap_or_else(|_| std::env::current_dir().unwrap().to_string_lossy().into());
     let mut settings = Settings::load(Path::new(&root)).unwrap();
-    settings.snowflake.database = "SQLMESH_DB".into();
+    settings.snowflake.database = "FIXTURE_DB".into();
     if let Ok(directory) = std::env::var("TYPEQL_STATIC_DIR") {
         settings.static_dir = directory.into();
     }

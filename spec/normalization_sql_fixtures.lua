@@ -4,14 +4,14 @@ local json=require('typeql.json')
 return function()
   local p=tq.project()
   local Kind=p:dimension{name='Kind',one_of={
-    {id='marketplace',name='Market',comment='Trades items'},
+    {id='interactive',name='Interactive',comment='Handles requests'},
     {id='worker',name='Worker',comment='Runs background jobs'},
   }}
   local Flags=p:dimension{name='Flags',one_of={
     {id=false,label='Off',enabled=false,amount=0,note=''},
     {id=true,label='On',enabled=true,amount=1},
   }}
-  local InputKind=p:dimension{name='InputKind',one_of={'marketplace','worker','unknown'}}
+  local InputKind=p:dimension{name='InputKind',one_of={'interactive','worker','unknown'}}
   local kind_name=require('typeql.dimensions.core').state(Kind.name).decl
   local User=p:dimension{name='Human',identity=tq.String}
   p:metrics(User,{email=tq.returns(tq.String)})
@@ -24,7 +24,7 @@ return function()
     {id='human',email='human@example.test'}, {id='shared',email='shared@example.test'},
   }})
   Bot:from(p:catalog{name='Robots',metrics={id=tq.returns(Bot),bot_type=tq.returns(Kind)},rows={
-    {id='bot',bot_type='worker'}, {id='shared',bot_type='marketplace'},
+    {id='bot',bot_type='worker'}, {id='shared',bot_type='interactive'},
   }})
   Service:from(p:catalog{name='Services',metrics={id=tq.returns(Service)},rows={{id='service'}}})
   local Deal=p:dimension{name='Deal',identity=tq.Number}
@@ -50,16 +50,16 @@ return function()
 
   return {project=p,tables={},queries=queries,User=User,Bot=Bot,Actor=Actor,Kind=Kind,AnyActor=AnyActor,
     expected={
-      kinds={{'marketplace'},{'worker'}},
-      kind_details={{'marketplace','Market','Trades items'},{'worker','Worker','Runs background jobs'}},
+      kinds={{'interactive'},{'worker'}},
+      kind_details={{'interactive','Interactive','Handles requests'},{'worker','Worker','Runs background jobs'}},
       flags={{false,'Off',false,0,''},{true,'On',true,1,json.null}},
-      partial_names={{'marketplace','Market'},{'worker','Worker'},{'unknown',json.null}},
-      actors={{'human',json.null},{'shared',json.null},{'bot','worker'},{'shared','marketplace'}},
-      nested={{'human',json.null},{'shared',json.null},{'bot','worker'},{'shared','marketplace'},{'service',json.null}},
-      filtered={{'bot','worker'},{'shared','marketplace'}},
+      partial_names={{'interactive','Interactive'},{'worker','Worker'},{'unknown',json.null}},
+      actors={{'human',json.null},{'shared',json.null},{'bot','worker'},{'shared','interactive'}},
+      nested={{'human',json.null},{'shared',json.null},{'bot','worker'},{'shared','interactive'},{'service',json.null}},
+      filtered={{'bot','worker'},{'shared','interactive'}},
       references={{1,json.null},{2,'worker'},{3,json.null},{4,json.null}},
       reference_details={{1,json.null,json.null},{2,'Worker','Runs background jobs'},{3,json.null,json.null},{4,json.null,json.null}},
-      actor_names={{'human',json.null},{'shared',json.null},{'bot','Worker'},{'shared','Market'}},
+      actor_names={{'human',json.null},{'shared',json.null},{'bot','Worker'},{'shared','Interactive'}},
     },
   }
 end

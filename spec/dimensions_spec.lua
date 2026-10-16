@@ -118,21 +118,21 @@ describe('Dimension and independent metric core', function()
   it('declares overlapping nominal subtypes with compatible identities',function()
     local p=tq.project()
     local Code=p:dimension{name='ParentCode',identity=tq.String}
-    local Rbx=p:dimension{name='RobuxCode',parent=Code,identity=tq.String}
-    local Coins=p:dimension{name='CoinCode',parent=Code,identity=tq.String}
-    assert.truthy(sets.subtype(Rbx,Code))
-    assert.falsy(sets.subtype(Code,Rbx))
-    assert.falsy(sets.disjoint(Rbx,Coins))
-    local restricted=Rbx:filter(Rbx.id:ne('excluded'))
+    local Primary=p:dimension{name='PrimaryCode',parent=Code,identity=tq.String}
+    local Secondary=p:dimension{name='SecondaryCode',parent=Code,identity=tq.String}
+    assert.truthy(sets.subtype(Primary,Code))
+    assert.falsy(sets.subtype(Code,Primary))
+    assert.falsy(sets.disjoint(Primary,Secondary))
+    local restricted=Primary:filter(Primary.id:ne('excluded'))
     assert.raises('cannot prove',function() return Code.id:as_type(restricted) end)
-    local Imported=Rbx:import({'id'})
-    assert.truthy(sets.subtype(tq.type_of(Code.id:as_type(Imported)),Rbx))
+    local Imported=Primary:import({'id'})
+    assert.truthy(sets.subtype(tq.type_of(Code.id:as_type(Imported)),Primary))
     assert.raises('same identity representation',function() p:dimension{name='BadCode',parent=Code,identity=tq.Number} end)
     assert.raises('requires an identity',function() p:dimension{name='NoIdentity',parent=Code} end)
   end)
   it('declares finite literal dimensions and preserves them across nullable lowering',function()
     local p=tq.project()
-    local Kind=p:dimension{name='Kind',one_of={'marketplace','worker','worker'}}
+    local Kind=p:dimension{name='Kind',one_of={'interactive','worker','worker'}}
     local Codes=p:dimension{name='Codes',one_of={0,1,2}}
     local Flags=p:dimension{name='Flags',one_of={false,true}}
     assert.truthy(sets.subtype(Kind,tq.String))
@@ -199,7 +199,7 @@ describe('Dimension and independent metric core', function()
     local f=require('spec.finite_actor_sql_fixtures')()
     local kinds=tq.type_of(f.Bot.bot_type)
     assert.truthy(sets.subtype(kinds,tq.String))
-    assert.truthy(sets.equal(kinds,sets.union(sets.literal('worker',tq.String),sets.literal('market',tq.String))))
+    assert.truthy(sets.equal(kinds,sets.union(sets.literal('worker',tq.String),sets.literal('interactive',tq.String))))
     assert.truthy(sets.equal(tq.type_of(f.projected.bot_type),kinds))
     assert.truthy(sets.equal(tq.type_of(f.Actor.bot_type),kinds|tq.Null))
     assert.truthy(sets.equal(tq.type_of(f.AnyActor.bot_type),kinds|tq.Null))
@@ -405,7 +405,7 @@ describe('Dimension and independent metric core', function()
     assert.contains(sql, 'GROUP BY')
     assert.truthy(sql:find('WHERE',1,true) < sql:find('GROUP BY',1,true))
     local bots = tq.compile_sql(demo.queries.bots)
-    assert.contains(bots, 'Automated buyer')
+    assert.contains(bots, 'Automated agent')
     assert.contains(bots, "'bot'")
   end)
 end)

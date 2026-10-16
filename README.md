@@ -92,8 +92,10 @@ typeql --web
 The schema commands consume explicit declarations/catalogs. They do not connect
 to a database to generate models. Test modules register `describe`/`it` callbacks;
 Rust owns execution/reporting and isolates each module in a fresh Lua process.
-SQL fixtures return named groups `{project,tables,queries,rows,expected}`; Rust
-exports metadata/SQL and checks seeded results. The SQL adapter is a development
+SQL fixtures return named groups `{project,tables,queries,rows,expected,bindings}`; Rust
+exports metadata/SQL and checks seeded results. Optional `bindings` maps SQL
+parameter names to values (including arrays for set parameters); each fixture owns
+its inputs and expected rows. The SQL adapter is a development
 binary and is not linked into the normal CLI/LSP/HTTP binary.
 
 Benchmark output contains wall time, Lua CPU/memory, and native allocation,
