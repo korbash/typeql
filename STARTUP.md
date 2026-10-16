@@ -29,6 +29,7 @@ npm --prefix web run build
 и укажи папку `TypeQL/editors/zed`.
 
 Открой папку TypeQL как проект, затем `examples/project.lua`.
+Корень модели — `examples/`: логи и предпросмотры будут в `examples/.typeql/`.
 Настройки LSP в этом репозитории уже есть. Наведи курсор на `Item.label`:
 должна появиться подсказка с типом `String`.
 Zed сам запускает `bin/typeql --stdio`.

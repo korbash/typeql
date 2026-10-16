@@ -46,6 +46,12 @@ fn run_lua(arguments: &[String]) -> Result<i32, String> {
     let workspace = typeql_lsp::workspace::Workspace::discover()?;
     let mut command = std::process::Command::new(typeql_lsp::platform::lua()?);
     workspace.configure(&mut command);
+    // --run accepts a script path relative to the caller, including when a
+    // descriptor redirects model/runtime state to a nested project.
+    let cwd = env::current_dir().map_err(|e| e.to_string())?;
+    command
+        .current_dir(&cwd)
+        .env("PWD", typeql_lsp::platform::normalized(&cwd));
     command.env(
         "TYPEQL_LSP_BIN",
         workspace.library.join("bin").join(if cfg!(windows) {

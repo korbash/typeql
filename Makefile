@@ -15,7 +15,7 @@ zed-check:
 check:
 	cargo run --manifest-path tools/Cargo.toml -- check
 test: build
-	bin/typeql test
+	bin/typeql --run spec/run.lua
 web-build:
 	npm --prefix web ci
 	npm --prefix web run build

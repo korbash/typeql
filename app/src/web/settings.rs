@@ -160,6 +160,30 @@ fn parse_env(source: &str) -> HashMap<String, String> {
 mod tests {
     use super::*;
     #[test]
+    fn runtime_paths_follow_the_resolved_project_and_assets_follow_the_library() {
+        let sdk = std::env::temp_dir().join(format!("typeql-settings-{}", uuid::Uuid::new_v4()));
+        let project = sdk.join("example");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(sdk.join("typeql.json"), r#"{"project":"example"}"#).unwrap();
+        fs::write(project.join("typeql.json"), r#"{"library":".."}"#).unwrap();
+        let sdk = sdk.canonicalize().unwrap();
+        let project = project.canonicalize().unwrap();
+        let settings = Settings::with_environment(&sdk, HashMap::new()).unwrap();
+        assert_eq!(settings.root, project);
+        assert_eq!(settings.library, sdk.canonicalize().unwrap());
+        assert_eq!(settings.preview_dir, project.join(".typeql/previews"));
+        assert_eq!(settings.static_dir, sdk.join("web/dist/explorer/browser"));
+        let settings = Settings::with_environment(
+            &sdk,
+            HashMap::from([("TYPEQL_PREVIEW_DIR".into(), "scratch/previews".into())]),
+        )
+        .unwrap();
+        assert_eq!(settings.preview_dir, project.join("scratch/previews"));
+        assert!(!sdk.join(".typeql").exists());
+        fs::remove_dir_all(sdk).unwrap();
+    }
+
+    #[test]
     fn port_accepts_existing_integer_number_formats() {
         for value in ["4310", " 4310 ", "4310.0", "4.31e3"] {
             let settings = Settings::with_environment(

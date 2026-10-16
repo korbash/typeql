@@ -120,7 +120,7 @@ fn stop_stale(port: u16, settings: &Settings, health: &Value) -> bool {
 pub fn start(root: &Path) -> Result<Explorer, String> {
     let settings = Settings::load(root).map_err(|e| e.message)?;
     let identity = settings.identity();
-    let _lock = freshness::StartupLock::acquire(root)?;
+    let _lock = freshness::StartupLock::acquire(&settings.root)?;
     freshness::ensure_frontend(&settings)?;
     let revision = freshness::service_revision(&settings)?;
     let mut builder = fs::DirBuilder::new();
@@ -219,4 +219,25 @@ pub fn start(root: &Path) -> Result<Explorer, String> {
         });
     }
     Err("Нет свободного порта для TypeQL Explorer".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redirected_project_keeps_startup_state_out_of_the_sdk() {
+        let sdk = std::env::temp_dir().join(format!("typeql-start-{}", uuid::Uuid::new_v4()));
+        let project = sdk.join("example");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(sdk.join("typeql.json"), r#"{"project":"example"}"#).unwrap();
+        fs::write(project.join("typeql.json"), r#"{"library":".."}"#).unwrap();
+        // Missing assets stop startup before any server can be launched.
+        let error = start(&sdk).err().expect("frontend is deliberately absent");
+        assert!(error.contains("make web-build"), "{error}");
+        assert!(project.join(".typeql").is_dir());
+        assert!(!project.join(".typeql/explorer-start.lock").exists());
+        assert!(!sdk.join(".typeql").exists());
+        fs::remove_dir_all(sdk).unwrap();
+    }
 }

@@ -27,7 +27,8 @@ Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
 
 | File | Read by / purpose |
 | --- | --- |
-| `typeql.json` | CLI, LSP and Zed: selects `examples.project` when this source checkout is opened as a project. It is not included in the SDK package. |
+| `typeql.json` | CLI, LSP and Zed: redirects this source checkout to the example project in `examples/`. It is not included in the SDK package. |
+| `examples/typeql.json` | Selects the example's `project` module and this checkout as its SDK. |
 | `sdk.json` | Runtime compatibility and packaging: SDK version, native ABI and Lua version. Packaged copies also identify the source revision and platform. |
 | `Cargo.toml` and `Cargo.lock` in each Rust crate | Cargo: dependencies for the semantic core, runtime, build tool and WASM extension. |
 | `typeql-scm-1.rockspec` | LuaRocks: installs the Lua/native API subset. |
@@ -49,6 +50,14 @@ may also have an ignored `typeql.local.json` override and a committed
 Generated directories (`bin/`, crate `target/`, `web/node_modules/`,
 `web/dist/`, `.angular/`, `.typeql/` and browser test output) are ignored local
 artifacts. `.git/` and `.jj/` hold version-control state, not SDK source.
+
+Runtime data belongs to the resolved consumer workspace: `.typeql/explorer.log`,
+the Explorer startup lock and `.typeql/previews/`. Opening this checkout uses
+`examples/.typeql/`; an external consumer uses its own `.typeql/`. Relative
+`TYPEQL_PREVIEW_DIR` overrides are also resolved against that consumer's root.
+Frontend assets and compiler output remain SDK build artifacts. Graph layout
+and navigation caches currently live in browser memory; UI preferences use
+browser local storage. There is no graph cache file in the SDK.
 
 ## Build from source
 
@@ -121,6 +130,9 @@ typeql-check spec.sql_suite
 typeql --run examples/dimensions/main.lua
 typeql --web
 ```
+
+`--run` resolves the script and its relative file operations from the calling
+directory; model modules and runtime data still use the resolved project root.
 
 The schema commands consume explicit declarations/catalogs. They do not connect
 to a database to generate models. Test modules register `describe`/`it` callbacks;
