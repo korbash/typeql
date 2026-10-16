@@ -11,11 +11,44 @@ Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
 - `core/`: Rust semantics and SQL compilation.
 - `lua/typeql/`: public Lua API and adapters ([boundary](docs/lua-rust-boundary.md)).
 - `lsp/`: Rust CLI, language server and HTTP server.
+- `shared/`: the descriptor parser and SDK selection rules compiled into both
+  the native runtime and the WASM Zed extension.
 - `web/`: Angular Explorer and frontend tooling.
+  `src/` is the application, `shared/` holds TypeScript transport contracts and
+  UI helpers, `server/` contains Node build/test tooling (not a backend),
+  `e2e/` contains browser tests, and `vendor/` pins the graph layout dependency.
 - `scripts/`: Lua runtime workers; `tools/`: build and packaging commands.
 - `spec/` and `examples/`: independent SDK tests and models
   ([built-in types](docs/builtin_dimensions.md)).
 - `editors/zed/`: Zed extension; `sdk.json`: SDK compatibility metadata.
+- `docs/`: SDK reference; `.tangled/`: CI; `.agents/`: contributor workflows.
+
+### Configuration files
+
+| File | Read by / purpose |
+| --- | --- |
+| `typeql.json` | CLI, LSP and Zed: selects `examples.project` when this source checkout is opened as a project. It is not included in the SDK package. |
+| `sdk.json` | Runtime compatibility and packaging: SDK version, native ABI and Lua version. Packaged copies also identify the source revision and platform. |
+| `Cargo.toml` and `Cargo.lock` in each Rust crate | Cargo: dependencies for the semantic core, runtime, build tool and WASM extension. |
+| `typeql-scm-1.rockspec` | LuaRocks: installs the Lua/native API subset. |
+| `web/package.json` and `web/package-lock.json` | npm: frontend dependencies and build/test commands. |
+| `web/angular.json` | Angular: application assets, build and development server. |
+| `web/tsconfig.json` | TypeScript and Angular: browser application and template checks. |
+| `web/tsconfig.server.json` | TypeScript: Node build/test tools, with Node module resolution. |
+| `web/proxy.json` | Angular development server: forwards `/api` to the Rust server. |
+| `web/playwright.config.ts` | Playwright: browser tests and their fixture server. |
+| `.luarc.json` | LuaLS: Lua version, SDK module path and test globals for contributors using LuaLS. |
+| `.zed/settings.json` and `editors/zed/extension.toml` | Zed: project editor preferences and extension registration. |
+| `.gitignore`, `.gitattributes`, `.tangled/workflows/check.yml` | Version control exclusions, portable line endings and CI checks. |
+
+The SDK manifest and project descriptor have separate lifecycles: an installed
+SDK serves many consumer projects, each with its own `typeql.json`. A consumer
+may also have an ignored `typeql.local.json` override and a committed
+`typeql.lock` version pin; the SDK source checkout needs neither by default.
+
+Generated directories (`bin/`, crate `target/`, `web/node_modules/`,
+`web/dist/`, `.angular/`, `.typeql/` and browser test output) are ignored local
+artifacts. `.git/` and `.jj/` hold version-control state, not SDK source.
 
 ## Build from source
 

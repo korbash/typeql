@@ -1,6 +1,6 @@
-import type { NamespaceCatalog, NamespaceEntry, NamespaceMetric } from '../../shared/inspection.ts';
-import type { NamespaceTreeNode } from '../../shared/namespace-navigation.ts';
-export type { NamespaceCounts, NamespaceTreeNode } from '../../shared/namespace-navigation.ts';
+import type { NamespaceCatalog } from '../../shared/inspection.ts';
+import type { NamespaceTreeNode } from '../../shared/explorer.ts';
+export type { NamespaceCounts, NamespaceTreeNode } from '../../shared/explorer.ts';
 /** Search and layer grouping affect navigation only; Rust supplies the counts. */
 export function filterNamespaceTree(nodes:NamespaceTreeNode[],namespace:NamespaceCatalog,query:string,graphCounts?:Record<string,number>):NamespaceTreeNode[] {
   const decorate=(nodes:NamespaceTreeNode[]):NamespaceTreeNode[]=>nodes.map(n=>({...n,graphMetricCount:graphCounts?.[n.key],children:decorate(n.children)}));

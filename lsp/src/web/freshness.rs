@@ -52,10 +52,8 @@ pub fn frontend_revision(root: &Path) -> Result<String, String> {
         &[
             "web/src",
             "web/shared",
-            "web/public",
             "web/angular.json",
             "web/tsconfig.json",
-            "web/tsconfig.app.json",
             "web/package.json",
             "web/package-lock.json",
             "web/vendor",

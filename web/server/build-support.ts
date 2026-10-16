@@ -22,8 +22,8 @@ function fingerprint(root: string, paths: string[]): string {
 export const buildStampPath = (root: string) => resolve(root, 'web/dist/explorer/.typeql-build.json');
 export const dependencyRevision = (root: string) => fingerprint(root, ['web/package.json', 'web/package-lock.json', 'web/vendor']);
 export const frontendRevision = (root: string) => fingerprint(root, [
-  'web/src', 'web/shared', 'web/public', 'web/angular.json', 'web/tsconfig.json',
-  'web/tsconfig.app.json', 'web/package.json', 'web/package-lock.json', 'web/vendor',
+  'web/src', 'web/shared', 'web/angular.json', 'web/tsconfig.json',
+  'web/package.json', 'web/package-lock.json', 'web/vendor',
 ]);
 
 export function run(command: string, args: string[], cwd: string): Promise<void> {
@@ -34,4 +34,3 @@ export function run(command: string, args: string[], cwd: string): Promise<void>
     child.once('exit', code => code === 0 ? accept() : reject(new Error(`${command} завершился с кодом ${code}`)));
   });
 }
-

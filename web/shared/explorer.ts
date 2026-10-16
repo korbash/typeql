@@ -1,6 +1,7 @@
-import type { Inspection, InspectionLink, NamespaceCatalog } from './inspection.ts';
-import type { NamespaceCounts, NamespaceTreeNode } from './namespace-navigation.ts';
+import type { Inspection, InspectionLink, NamespaceCatalog, NamespaceEntry, NamespaceMetric } from './inspection.ts';
 import type { RelationshipNode, RelationshipEdge } from './relationship-graph.ts';
+export interface NamespaceCounts {graphMetricCount?:number;metricCount:number;hiddenMetricCount:number;functionCount:number;hiddenFunctionCount:number}
+export interface NamespaceTreeNode extends NamespaceCounts {key:string;name:string;kind:'folder'|'file'|'export'|'metric';children:NamespaceTreeNode[];entry?:NamespaceEntry|NamespaceMetric;source?:string}
 export interface GraphNode extends RelationshipNode {url?:string;componentIds?:string[];typeConflict?:boolean;declarationCount?:number}
 export interface GraphEdge extends RelationshipEdge {url?:string}
 export interface GraphData {nodes:GraphNode[];edges:GraphEdge[];root:string}
