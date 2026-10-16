@@ -106,7 +106,7 @@ impl Worker {
         let mut files = BTreeMap::new();
         lua_files(&root.join("lua"), &mut files);
         lua_files(&root.join("scripts"), &mut files);
-        for name in ["typeql.json", "typeql.local.json"] {
+        for name in ["typeql.json", "typeql.local.json", "typeql.lock"] {
             files.insert(root.join(name), fingerprint(&root.join(name)));
         }
         if let Ok(workspace) = crate::workspace::Workspace::load(root) {
@@ -213,6 +213,7 @@ impl Worker {
                 });
             }
             let workspace = crate::workspace::Workspace::load(root)?;
+            workspace.verify()?;
             workspace.configure(&mut command);
             let mut child = command
                 .arg(workspace.library.join("scripts/typeql-lsp-worker.lua"))
@@ -399,6 +400,40 @@ end
     }
 
     const SOURCE: &str = "local p = require('sample.project')()\nlocal value = p.base.Model.field\nlocal result = value\n";
+
+    #[test]
+    fn cached_hover_rejects_a_lock_changed_without_the_manifest() {
+        let fixture = Fixture::new();
+        fs::write(
+            fixture.root.join("typeql.json"),
+            json!({
+                "entrypoint":"sample.project", "sdk": {
+                    "source":"https://example.test/typeql", "version":"0.3.0",
+                    "revision":"0123456789abcdef0123456789abcdef01234567"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let workspace = crate::workspace::Workspace::load(&fixture.root).unwrap();
+        workspace.lock(false).unwrap();
+        let mut worker = Worker::default();
+        let original = fixture.hover(&mut worker, SOURCE, json!([]));
+        fs::write(fixture.root.join("typeql.lock"), "{}").unwrap();
+        let position = Position {
+            line: 2,
+            character: 17,
+        };
+        let syntax = syntax::hover(SOURCE, position).unwrap().unwrap();
+        let error = worker.evaluate(&fixture.root, "hover", json!({
+            "source":SOURCE, "uri":"file:///tmp/consumer.lua", "position":position, "syntax":syntax
+        }), json!([]), None).unwrap_err();
+        assert!(error.contains("typeql.lock does not match"), "{error}");
+        assert_eq!(fixture.builds(), 1);
+        workspace.lock(false).unwrap();
+        let restored = fixture.hover(&mut worker, SOURCE, json!([]));
+        assert_eq!(original["contents"], restored["contents"]);
+    }
 
     #[test]
     fn reuses_project_and_invalidates_disk_dependencies_even_at_the_same_length() {

@@ -352,6 +352,15 @@ fn benchmark(b: &mut Bridge, r: &Value, args: &[String], load_ms: f64) -> Result
 }
 pub fn run(command: &str, args: &[String]) -> Result<i32> {
     let w = Workspace::discover()?;
+    if command == "lock" {
+        let check_only = match args {
+            [] => false,
+            [option] if option == "--check" => true,
+            _ => return Err("usage: typeql lock [--check]".into()),
+        };
+        println!("{}", w.lock(check_only)?);
+        return Ok(0);
+    }
     if command == "doctor" {
         let read_json = |path| {
             fs::read(path)

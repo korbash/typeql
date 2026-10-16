@@ -14,6 +14,7 @@ struct Descriptor {
     project: Option<PathBuf>,
     library: Option<PathBuf>,
     entrypoint: Option<String>,
+    sdk: Option<serde_json::Value>,
 }
 #[derive(Clone, Debug)]
 pub struct Workspace {
@@ -41,6 +42,11 @@ impl Workspace {
         for _ in 0..8 {
             let mut config = descriptor(&root.join("typeql.json"))?;
             let local = descriptor(&root.join("typeql.local.json"))?;
+            if local.sdk.is_some() {
+                return Err(
+                    "Declare the SDK dependency in typeql.json, not typeql.local.json".into(),
+                );
+            }
             config.project = local.project.or(config.project);
             config.library = local.library.or(config.library);
             config.entrypoint = local.entrypoint.or(config.entrypoint);
@@ -97,6 +103,7 @@ impl Workspace {
         Self::load(root)
     }
     pub fn verify(&self) -> Result<(), String> {
+        self.verify_manifest_lock()?;
         let path = self.library.join("sdk.json");
         if !path.is_file() {
             return Ok(());
@@ -148,6 +155,81 @@ impl Workspace {
         }
         Ok(())
     }
+    fn desired_lock(&self) -> Result<Option<serde_json::Value>, String> {
+        use sha2::{Digest, Sha256};
+        let Some(sdk) = descriptor(&self.root.join("typeql.json"))?.sdk else {
+            return Ok(None);
+        };
+        // Fixed field order makes the digest independent of JSON formatting and key order.
+        #[derive(serde::Serialize)]
+        struct Requirement<'a> {
+            source: &'a str,
+            revision: &'a str,
+            version: &'a str,
+        }
+        let requirement = Requirement {
+            source: sdk["source"].as_str().unwrap(),
+            revision: sdk["revision"].as_str().unwrap(),
+            version: sdk["version"].as_str().unwrap(),
+        };
+        let bytes = serde_json::to_vec(&requirement).map_err(|e| e.to_string())?;
+        Ok(Some(serde_json::json!({
+            "lock_version": 1,
+            "source": requirement.source,
+            "revision": requirement.revision,
+            "version": requirement.version,
+            "manifest_sha256": format!("{:x}", Sha256::digest(bytes)),
+        })))
+    }
+    fn verify_manifest_lock(&self) -> Result<(), String> {
+        if let Some(expected) = self.desired_lock()? {
+            self.check_lock(&expected)?;
+        } else if self.root.join("typeql.lock").is_file() {
+            let bytes = fs::read(self.root.join("typeql.lock")).map_err(|e| e.to_string())?;
+            let lock: serde_json::Value =
+                serde_json::from_slice(&bytes).map_err(|e| format!("typeql.lock: {e}"))?;
+            if lock.get("lock_version").is_some() {
+                return Err(
+                    "Generated typeql.lock requires an sdk declaration in typeql.json".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+    fn check_lock(&self, expected: &serde_json::Value) -> Result<(), String> {
+        let bytes = fs::read(self.root.join("typeql.lock"))
+            .map_err(|e| format!("typeql.lock: {e}; run typeql lock"))?;
+        let actual: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("typeql.lock: {e}; run typeql lock"))?;
+        if &actual != expected {
+            return Err(
+                "typeql.lock does not match the SDK dependency in typeql.json; run typeql lock"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+    pub fn lock(&self, check_only: bool) -> Result<serde_json::Value, String> {
+        let expected = self
+            .desired_lock()?
+            .ok_or("Declare an sdk dependency in typeql.json before running typeql lock")?;
+        if check_only {
+            self.check_lock(&expected)?;
+        } else {
+            let mut bytes = serde_json::to_vec_pretty(&expected).map_err(|e| e.to_string())?;
+            bytes.push(b'\n');
+            let temporary = self
+                .root
+                .join(format!(".typeql-lock-{}.tmp", uuid::Uuid::new_v4()));
+            let result = fs::write(&temporary, bytes)
+                .and_then(|_| fs::rename(&temporary, self.root.join("typeql.lock")));
+            if let Err(error) = result {
+                let _ = fs::remove_file(temporary);
+                return Err(format!("Cannot write typeql.lock: {error}"));
+            }
+        }
+        Ok(expected)
+    }
     pub fn configure(&self, command: &mut Command) {
         command
             .current_dir(&self.root)
@@ -169,6 +251,53 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn generated_lock_tracks_dependency_changes_even_with_a_local_override() {
+        use serde_json::json;
+        let root = std::env::temp_dir().join(format!("typeql-lock-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let mut config = json!({"entrypoint":"demo.model", "sdk": {
+            "source":"https://example.test/typeql", "version":"0.3.0",
+            "revision":"0123456789abcdef0123456789abcdef01234567"
+        }});
+        fs::write(root.join("typeql.json"), config.to_string()).unwrap();
+        fs::write(root.join("typeql.local.json"), r#"{"library":"."}"#).unwrap();
+        let workspace = Workspace::load(&root).unwrap();
+        assert!(workspace.verify().unwrap_err().contains("typeql lock"));
+        let lock = workspace.lock(false).unwrap();
+        let bytes = fs::read(root.join("typeql.lock")).unwrap();
+        assert_eq!(lock["source"], config["sdk"]["source"]);
+        workspace.verify().unwrap();
+        // Project settings and JSON formatting do not change the dependency.
+        config["entrypoint"] = "other.model".into();
+        fs::write(
+            root.join("typeql.json"),
+            serde_json::to_vec_pretty(&config).unwrap(),
+        )
+        .unwrap();
+        workspace.lock(true).unwrap();
+        assert_eq!(bytes, fs::read(root.join("typeql.lock")).unwrap());
+        config["sdk"]["source"] = "https://other.test/typeql".into();
+        fs::write(root.join("typeql.json"), config.to_string()).unwrap();
+        assert!(workspace.verify().unwrap_err().contains("does not match"));
+        assert!(workspace.lock(true).is_err());
+        assert_eq!(bytes, fs::read(root.join("typeql.lock")).unwrap());
+        workspace.lock(false).unwrap();
+        workspace.verify().unwrap();
+        // Lockfile edits cannot supply a different dependency declaration.
+        let mut tampered = workspace.lock(true).unwrap();
+        tampered["revision"] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into();
+        fs::write(root.join("typeql.lock"), tampered.to_string()).unwrap();
+        assert!(workspace.verify().is_err());
+        workspace.lock(false).unwrap();
+        config.as_object_mut().unwrap().remove("sdk");
+        fs::write(root.join("typeql.json"), config.to_string()).unwrap();
+        assert!(workspace
+            .verify()
+            .unwrap_err()
+            .contains("requires an sdk declaration"));
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn installed_package_rejects_corruption_and_wrong_pin() {
         use serde_json::json;

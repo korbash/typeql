@@ -48,11 +48,33 @@ as its own project. There is no required parent workspace or sibling checkout.
 
 ## Consumer configuration
 
-Commit `typeql.json` with an entrypoint, for example:
+Commit `typeql.json` with an entrypoint and the SDK dependency, for example:
 
 ```json
-{"entrypoint":"acme.model"}
+{
+  "entrypoint": "acme.model",
+  "sdk": {
+    "source": "https://tangled.org/korbash.tngl.sh/typeql",
+    "revision": "0123456789abcdef0123456789abcdef01234567",
+    "version": "0.3.0"
+  }
+}
 ```
+
+Replace the illustrative revision with the full commit ID of the selected SDK.
+The initial dependency format uses exact versions and revisions, without version
+ranges or branch resolution. Generate and commit the lockfile:
+
+```sh
+typeql lock
+typeql lock --check
+```
+
+`typeql.json` is the source of the dependency declaration. `typeql lock` derives
+`typeql.lock` from it, adding the lock format version and SHA-256 of the canonical
+SDK declaration. JSON formatting, field order and unrelated project settings do
+not affect that hash. `--check` validates the lock without modifying it. Neither
+command downloads or builds the SDK, loads the model or executes SQL.
 
 For local development create ignored `typeql.local.json`:
 
@@ -67,9 +89,12 @@ Lua files are loaded directly; rebuild Rust explicitly in the SDK after changes.
 The consumer never builds the SDK or the editor extension as a launch prerequisite.
 On Windows close a process using an executable/DLL before replacing its binaries.
 
-For a pinned installed package commit `typeql.lock` containing `source`, exact
-`revision` and `version`. The package manifest must match it. A local library
-selection is an explicit development override and bypasses that version pin.
+The installed package manifest must match the generated pin. A missing or stale
+lock is rejected with instructions to run `typeql lock`. A local library selection
+is an explicit development override and bypasses the installed SDK version pin;
+it does not bypass consistency between `typeql.json` and `typeql.lock`. Declare
+`sdk` only in `typeql.json`, never in the local override. Legacy descriptors without
+an `sdk` field retain support for their existing manually maintained pins.
 Keep model credentials in consumer `.env.local`, never in the SDK or its package.
 
 ## Commands
