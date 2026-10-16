@@ -31,8 +31,13 @@ impl zed::Extension for TypeQlExtension {
                 contract::parse(&source).map_err(|error| format!("{path}: {error}"))?;
             let local_path = format!("{project}/typeql.local.json");
             if let Ok(source) = worktree.read_text_file(&local_path) {
-                let local: serde_json::Value = serde_json::from_str(&source)
-                    .map_err(|error| format!("{local_path}: {error}"))?;
+                let local: serde_json::Value =
+                    contract::parse(&source).map_err(|error| format!("{local_path}: {error}"))?;
+                if local.get("sdk").is_some() {
+                    return Err(
+                        "Declare the SDK dependency in typeql.json, not typeql.local.json".into(),
+                    );
+                }
                 for key in ["project", "library", "entrypoint"] {
                     if let Some(value) = local.get(key).filter(|v| !v.is_null()) {
                         config[key] = value.clone();
