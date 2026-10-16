@@ -1,7 +1,7 @@
 #!/usr/bin/env lua5.4
 
 local script_source = debug.getinfo(1, "S").source:gsub("^@", ""):gsub('\\', '/')
-local library_root = os.getenv("TYPEQL_LIBRARY_ROOT") or script_source:match("^(.*)/scripts/[^/]+$") or "."
+local library_root = os.getenv("TYPEQL_LIBRARY_ROOT") or script_source:match("^(.*)/lua/typeql/runtime/[^/]+$") or "."
 local project_root = os.getenv("TYPEQL_ROOT") or os.getenv("PWD") or "."
 package.path = table.concat({
   library_root .. "/lua/?.lua", library_root .. "/lua/?/init.lua",
@@ -63,7 +63,7 @@ if arg[1] == "--stdio" then
 else
   local input_path, output_path, operation = arg[1], arg[2], arg[3] or "completion"
   if not input_path or not output_path then
-    io.stderr:write("usage: typeql-lsp-worker.lua --stdio | INPUT OUTPUT [completion|hover]\n")
+    io.stderr:write("usage: lsp_worker.lua --stdio | INPUT OUTPUT [completion|hover]\n")
     os.exit(2)
   end
   local input = assert(io.open(input_path, "rb"))

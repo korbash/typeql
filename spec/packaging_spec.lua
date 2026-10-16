@@ -9,7 +9,7 @@ describe("LuaRocks package", function()
       source:close()
       packaged[path] = name
     end
-    -- lsp/tests/packaging.rs independently enumerates the source tree with
+    -- app/tests/packaging.rs independently enumerates the source tree with
     -- std::fs, so completeness does not depend on Unix find or Windows dir.
     for path in pairs(packaged) do
       local name = path:gsub("^lua/", ""):gsub("/init%.lua$", ""):gsub("%.lua$", ""):gsub("/", ".")

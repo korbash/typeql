@@ -1,6 +1,6 @@
 //! Resolve a user project independently of the SDK that runs it.
 use serde::Deserialize;
-#[path = "../../shared/descriptor.rs"]
+#[path = "descriptor.rs"]
 mod contract;
 use std::{
     fs,
@@ -62,7 +62,7 @@ impl Workspace {
                 &root,
                 Path::new(contract::library(
                     explicit.as_deref(),
-                    root.join("scripts/typeql-lsp-worker.lua").exists(),
+                    root.join("lua/typeql/runtime/lsp_worker.lua").exists(),
                     environment.as_deref(),
                     installed.as_deref(),
                 )),
@@ -91,7 +91,7 @@ impl Workspace {
         let root = cwd
             .ancestors()
             .find(|p| {
-                p.join("typeql.json").is_file() || p.join("scripts/typeql-lsp-worker.lua").is_file()
+                p.join("typeql.json").is_file() || p.join("lua/typeql/runtime/lsp_worker.lua").is_file()
             })
             .unwrap_or(&cwd);
         Self::load(root)

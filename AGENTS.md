@@ -102,8 +102,8 @@ This is an independent SDK repository. All relative paths below are relative to
 this root. It has no required parent repository or consumer checkout.
 
 - lua/typeql: public Lua API and minimal bridges to the Rust engine.
-- core: Rust semantic engine; lsp: Rust CLI, LSP and production HTTP.
-- scripts: SDK runtime bridges only; general algorithms and command policy live in Rust.
+- core: Rust semantic engine; app: Rust CLI, LSP and production HTTP.
+- lua/typeql/runtime: SDK runtime bridges only; general algorithms and command policy live in Rust.
 - web: Angular and its build/browser test tooling. Node is never a backend runtime.
 - bin: generated launchers; sdk.json: compatibility and distribution contract.
 - spec/examples: independent SDK models and tests.
@@ -117,11 +117,11 @@ are read directly. Rebuild Rust explicitly. Run the same tool with check for
 Rust/Lua/SQL checks; npm --prefix web test and test:e2e for frontend work.
 External consumer regressions are explicitly selected, never normal test inputs.
 
-After changes to core, lsp, lua/typeql/lsp, runtime scripts, editor or build configuration,
+After changes to core, app, lua/typeql/lsp, Lua runtime bridges, editor or build configuration,
 run make zed-check (or tools ... zed) in the assigned task workspace. Install
 matching bin/typeql, bin/typeql-check, lua/typeql/_native.so (Windows .dll),
 editors/zed/extension.wasm into the actual integrated SDK only after source hashes
-match. The release LSP under lsp/target/release must also be current for source
+match. The release LSP under app/target/release must also be current for source
 checks. Never restart user services, reload Zed or perform editor UI checks.
 Documentation-only changes need no rebuild. Do not copy binaries into a parent.
 

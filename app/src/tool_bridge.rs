@@ -27,7 +27,7 @@ impl Bridge {
         )
         .env("TYPEQL_EXPLORER_AUTOSTART", "0");
         let mut child = cmd
-            .arg(w.library.join("scripts/typeql-tool-worker.lua"))
+            .arg(w.library.join("lua/typeql/runtime/cli_worker.lua"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

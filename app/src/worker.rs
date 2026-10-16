@@ -105,7 +105,6 @@ impl Worker {
     fn files(&self, root: &Path) -> BTreeMap<PathBuf, Option<u64>> {
         let mut files = BTreeMap::new();
         lua_files(&root.join("lua"), &mut files);
-        lua_files(&root.join("scripts"), &mut files);
         for name in ["typeql.json", "typeql.local.json"] {
             files.insert(root.join(name), fingerprint(&root.join(name)));
         }
@@ -129,7 +128,6 @@ impl Worker {
                 }
             }
             lua_files(&workspace.library.join("lua/typeql"), &mut files);
-            lua_files(&workspace.library.join("scripts"), &mut files);
         }
         for path in &self.dependencies {
             files.insert(path.clone(), fingerprint(path));
@@ -215,7 +213,7 @@ impl Worker {
             let workspace = crate::workspace::Workspace::load(root)?;
             workspace.configure(&mut command);
             let mut child = command
-                .arg(workspace.library.join("scripts/typeql-lsp-worker.lua"))
+                .arg(workspace.library.join("lua/typeql/runtime/lsp_worker.lua"))
                 .arg("--stdio")
                 .current_dir(root)
                 .env("PWD", root)
@@ -327,28 +325,22 @@ mod tests {
             ));
             let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
             copy_tree(&repository.join("lua/typeql"), &root.join("lua/typeql"));
-            fs::create_dir_all(root.join("lsp/target/debug")).unwrap();
+            fs::create_dir_all(root.join("app/target/debug")).unwrap();
             fs::copy(
                 repository.join(format!(
-                    "lsp/target/debug/typeql-lsp{}",
+                    "app/target/debug/typeql-lsp{}",
                     std::env::consts::EXE_SUFFIX
                 )),
                 root.join(format!(
-                    "lsp/target/debug/typeql-lsp{}",
+                    "app/target/debug/typeql-lsp{}",
                     std::env::consts::EXE_SUFFIX
                 )),
             )
             .unwrap();
-            fs::create_dir_all(root.join("scripts")).unwrap();
             fs::create_dir_all(root.join("lua/sample")).unwrap();
             fs::write(
                 root.join("typeql.json"),
                 r#"{"entrypoint":"sample.project"}"#,
-            )
-            .unwrap();
-            fs::copy(
-                repository.join("scripts/typeql-lsp-worker.lua"),
-                root.join("scripts/typeql-lsp-worker.lua"),
             )
             .unwrap();
             fs::write(root.join("external.lua"), "return 'String'").unwrap();

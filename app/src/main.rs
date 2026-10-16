@@ -55,7 +55,7 @@ fn run_lua(arguments: &[String]) -> Result<i32, String> {
         }),
     );
     let status = command
-        .arg(workspace.library.join("scripts/typeql-run.lua"))
+        .arg(workspace.library.join("lua/typeql/runtime/run.lua"))
         .args(arguments)
         .status()
         .map_err(|e| e.to_string())?;

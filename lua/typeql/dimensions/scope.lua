@@ -37,10 +37,10 @@ local function index(path)
   local binary=os.getenv('TYPEQL_LSP_BIN') or (installed and installed..'/bin/'..name) or (root..'/bin/'..name)
   local executable=io.open(binary,'rb')
   if not executable then
-    binary=root..'/lsp/target/debug/'..legacy; executable=io.open(binary,'rb')
+    binary=root..'/app/target/debug/'..legacy; executable=io.open(binary,'rb')
   end
   if not executable then
-    binary=root..'/lsp/target/release/'..legacy; executable=io.open(binary,'rb')
+    binary=root..'/app/target/release/'..legacy; executable=io.open(binary,'rb')
   end
   if not executable then error('lexical dimension scopes require the syntax helper; from the SDK run cargo run --manifest-path tools/Cargo.toml -- build',3) end
   executable:close()

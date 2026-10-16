@@ -11,7 +11,7 @@ export async function startServer(root: string) {
   await once(socket, 'listening');
   const port = (socket.address() as { port: number }).port;
   await new Promise<void>((resolve, reject) => socket.close(error => error ? reject(error) : resolve()));
-  const binary = fileURLToPath(new URL('../../../lsp/target/debug/examples/explorer_fixture' + (process.platform === 'win32' ? '.exe' : ''), import.meta.url));
+  const binary = fileURLToPath(new URL('../../../app/target/debug/examples/explorer_fixture' + (process.platform === 'win32' ? '.exe' : ''), import.meta.url));
   const child = spawn(binary, [], {
     cwd: root, env: { ...process.env, TYPEQL_ROOT: root, PORT: String(port) },
     stdio: ['ignore', 'ignore', 'pipe'],

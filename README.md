@@ -10,14 +10,14 @@ Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
 
 - `core/`: Rust semantics and SQL compilation.
 - `lua/typeql/`: public Lua API and adapters ([boundary](docs/lua-rust-boundary.md)).
-- `lsp/`: Rust CLI, language server and HTTP server.
-- `shared/`: the descriptor parser and SDK selection rules compiled into both
-  the native runtime and the WASM Zed extension.
+- `app/`: Rust CLI, language server and HTTP server. Its descriptor parser is
+  also compiled into the WASM Zed extension.
 - `web/`: Angular Explorer and frontend tooling.
   `src/` is the application, `shared/` holds TypeScript transport contracts and
   UI helpers, `server/` contains Node build/test tooling (not a backend),
   `e2e/` contains browser tests, and `vendor/` pins the graph layout dependency.
-- `scripts/`: Lua runtime workers; `tools/`: build and packaging commands.
+- `lua/typeql/runtime/`: Lua entry points and workers launched by the Rust app.
+- `tools/`: build and packaging commands.
 - `spec/` and `examples/`: independent SDK tests and models
   ([built-in types](docs/builtin_dimensions.md)).
 - `editors/zed/`: Zed extension; `sdk.json`: SDK compatibility metadata.

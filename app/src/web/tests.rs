@@ -82,26 +82,20 @@ async fn disconnect_drops_queued_work_keeps_started_worker_and_reloads_changed_i
     let directory = Directory::new();
     let root = &directory.0;
     copy_tree(&repository.join("lua/typeql"), &root.join("lua/typeql"));
-    fs::create_dir_all(root.join("scripts")).unwrap();
     fs::create_dir_all(root.join("lua/sample")).unwrap();
     fs::write(
         root.join("typeql.json"),
         r#"{"entrypoint":"sample.project"}"#,
     )
     .unwrap();
-    fs::create_dir_all(root.join("lsp/target/debug")).unwrap();
-    fs::copy(
-        repository.join("scripts/typeql-lsp-worker.lua"),
-        root.join("scripts/typeql-lsp-worker.lua"),
-    )
-    .unwrap();
+    fs::create_dir_all(root.join("app/target/debug")).unwrap();
     fs::copy(
         repository.join(format!(
-            "lsp/target/debug/typeql-lsp{}",
+            "app/target/debug/typeql-lsp{}",
             std::env::consts::EXE_SUFFIX
         )),
         root.join(format!(
-            "lsp/target/debug/typeql-lsp{}",
+            "app/target/debug/typeql-lsp{}",
             std::env::consts::EXE_SUFFIX
         )),
     )
@@ -322,22 +316,16 @@ async fn live_expression_locators_follow_the_owner_and_current_source() {
     let directory = Directory::new();
     let root = &directory.0;
     copy_tree(&repository.join("lua/typeql"), &root.join("lua/typeql"));
-    fs::create_dir_all(root.join("scripts")).unwrap();
-    fs::create_dir_all(root.join("lsp/target/release")).unwrap();
+    fs::create_dir_all(root.join("app/target/release")).unwrap();
     fs::copy(
         repository.join(format!(
-            "lsp/target/release/typeql-lsp{}",
+            "app/target/release/typeql-lsp{}",
             std::env::consts::EXE_SUFFIX
         )),
         root.join(format!(
-            "lsp/target/release/typeql-lsp{}",
+            "app/target/release/typeql-lsp{}",
             std::env::consts::EXE_SUFFIX
         )),
-    )
-    .unwrap();
-    fs::copy(
-        repository.join("scripts/typeql-lsp-worker.lua"),
-        root.join("scripts/typeql-lsp-worker.lua"),
     )
     .unwrap();
     fs::create_dir_all(root.join("lua/sample")).unwrap();

@@ -1,4 +1,4 @@
-#[path = "../../../shared/descriptor.rs"]
+#[path = "../../../app/src/descriptor.rs"]
 mod contract;
 use zed::lsp::{Completion, CompletionKind};
 use zed::CodeLabelSpan;
@@ -60,7 +60,7 @@ impl zed::Extension for TypeQlExtension {
             let library = contract::library(
                 config["library"].as_str(),
                 worktree
-                    .read_text_file(&format!("{project}/scripts/typeql-lsp-worker.lua"))
+                    .read_text_file(&format!("{project}/lua/typeql/runtime/lsp_worker.lua"))
                     .is_ok(),
                 env.iter()
                     .find(|(key, _)| key == "TYPEQL_LIBRARY_ROOT")

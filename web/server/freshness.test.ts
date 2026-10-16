@@ -10,7 +10,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 
 const execute = promisify(execFile);
-const binary = process.env.TYPEQL_LSP_BIN || fileURLToPath(new URL('../../lsp/target/release/typeql-lsp', import.meta.url));
+const binary = process.env.TYPEQL_LSP_BIN || fileURLToPath(new URL('../../app/target/release/typeql-lsp', import.meta.url));
 const freshness = pathToFileURL(fileURLToPath(new URL('./build-support.ts', import.meta.url))).href;
 async function fixture(t: any) {
   const root = await mkdtemp(join(tmpdir(), 'typeql-rust-freshness-'));

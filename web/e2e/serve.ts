@@ -10,7 +10,7 @@ const directory=await mkdtemp(join(tmpdir(),'typeql-browser-test-'));
 await mkdir(join(root,'.typeql'),{recursive:true});
 const marker=join(root,'.typeql/browser-test-'+(process.env.TYPEQL_E2E_PORT || '4311')+'.json');
 await writeFile(marker,JSON.stringify({directory}),{mode:0o600});
-const child=spawn(join(sdk,'lsp/target/debug/examples/explorer_fixture'+(process.platform==='win32'?'.exe':'')),[],{
+const child=spawn(join(sdk,'app/target/debug/examples/explorer_fixture'+(process.platform==='win32'?'.exe':'')),[],{
   cwd:root,env:{...process.env,PATH:process.env.TYPEQL_NO_NODE_PATH || process.env.PATH,TYPEQL_ROOT:root,TYPEQL_LIBRARY_ROOT:sdk,TYPEQL_PREVIEW_DIR:directory,PORT:process.env.TYPEQL_E2E_PORT || '4311'},stdio:'inherit',
 });
 child.on('error',error=>{console.error(error);process.exitCode=1;});

@@ -12,7 +12,7 @@ lua_modules/
 !.zed/settings.json
 **/editors/zed/target/
 **/editors/zed/extension.wasm
-**/lsp/target/
+**/app/target/
 
 # Local development artifacts
 db.db

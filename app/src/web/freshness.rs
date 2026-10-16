@@ -151,7 +151,7 @@ pub fn service_revision(settings: &Settings) -> Result<String, String> {
         &[
             "web/dist/explorer/.typeql-build.json",
             crate::platform::NATIVE_MODULE,
-            "scripts/typeql-lsp-worker.lua",
+            "lua/typeql/runtime/lsp_worker.lua",
         ],
     )?);
     hash.update(

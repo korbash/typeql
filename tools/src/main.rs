@@ -54,13 +54,13 @@ fn native_module() -> &'static str {
     }
 }
 fn server(profile: &str) -> String {
-    format!("lsp/target/{profile}/typeql-lsp{}", env::consts::EXE_SUFFIX)
+    format!("app/target/{profile}/typeql-lsp{}", env::consts::EXE_SUFFIX)
 }
 fn build(sdk: &Path, release: bool) -> Result<()> {
     native(sdk)?;
     cargo(
         sdk,
-        "lsp",
+        "app",
         "build",
         if release { &["--release"] } else { &[] },
     )?;
@@ -71,7 +71,7 @@ fn build(sdk: &Path, release: bool) -> Result<()> {
         )?;
         cargo(
             sdk,
-            "lsp",
+            "app",
             "build",
             &[
                 "--release",
@@ -83,7 +83,7 @@ fn build(sdk: &Path, release: bool) -> Result<()> {
         )?;
         copy(
             &sdk.join(format!(
-                "lsp/target/release/typeql-check{}",
+                "app/target/release/typeql-check{}",
                 env::consts::EXE_SUFFIX
             )),
             &sdk.join(format!("bin/typeql-check{}", env::consts::EXE_SUFFIX)),
@@ -133,10 +133,10 @@ fn walk(directory: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
 }
 fn test(sdk: &Path) -> Result<()> {
     // Integration fixtures use the debug syntax helper and Rust HTTP server.
-    cargo(sdk, "lsp", "build", &["--bins", "--examples"])?;
+    cargo(sdk, "app", "build", &["--bins", "--examples"])?;
     let lua = lua()?;
     let mut files = Vec::new();
-    for directory in ["lua", "scripts", "spec", "examples"] {
+    for directory in ["lua", "spec", "examples"] {
         walk(&sdk.join(directory), &mut files)?;
     }
     files.push(sdk.join("typeql-scm-1.rockspec"));
@@ -151,8 +151,8 @@ fn test(sdk: &Path) -> Result<()> {
             .arg(file))?;
     }
     cargo(sdk, "core", "test", &[])?;
-    cargo(sdk, "lsp", "test", &[])?;
-    cargo(sdk, "lsp", "test", &["--example", "sql_check"])?;
+    cargo(sdk, "app", "test", &[])?;
+    cargo(sdk, "app", "test", &["--example", "sql_check"])?;
     for args in [
         &["spec/run.lua"][..],
         &["examples/dimensions/main.lua", "--check"],
@@ -169,7 +169,7 @@ fn test(sdk: &Path) -> Result<()> {
         .args([
             "run",
             "--manifest-path",
-            "lsp/Cargo.toml",
+            "app/Cargo.toml",
             "--example",
             "sql_check",
             "--",
@@ -229,7 +229,6 @@ fn package(sdk: &Path) -> Result<()> {
     use sha2::{Digest, Sha256};
     for item in [
         "lua",
-        "scripts",
         "bin",
         "sdk.json",
         "web/dist/explorer",
