@@ -1,0 +1,67 @@
+# Запуск TypeQL
+
+Короткий путь для Linux и Zed.
+Нужны Rust/Cargo через rustup, C-компилятор, pkg-config, Lua 5.4 и OpenSSL
+с библиотеками для разработки, Node.js 22 (от 22.22.3) с npm.
+
+## 1. Собрать
+
+В папке TypeQL:
+
+```sh
+rustup target add wasm32-wasip2
+cargo run --manifest-path tools/Cargo.toml -- zed
+npm --prefix web ci
+npm --prefix web run build
+```
+
+Должны появиться:
+
+- `bin/typeql` — CLI и LSP в одном файле.
+- `lua/typeql/_native.so` — Rust-движок для Lua.
+- `editors/zed/extension.wasm` — расширение Zed.
+- `web/dist/explorer/browser/index.html` — интерфейс Explorer.
+
+## 2. Подключить Zed
+
+В палитре команд Zed выбери
+[`zed: install dev extension`](https://zed.dev/docs/extensions/developing-extensions)
+и укажи папку `TypeQL/editors/zed`.
+
+Открой папку TypeQL как проект, затем `examples/project.lua`.
+Настройки LSP в этом репозитории уже есть. Наведи курсор на `Item.label`:
+должна появиться подсказка с типом `String`.
+Zed сам запускает `bin/typeql --stdio`.
+
+## 3. Подключить свой проект
+
+Открой папку своего проекта отдельно от SDK. Для модели в `domain/project.lua`
+создай в корне проекта три файла.
+
+`typeql.json` — имя модуля модели:
+
+```json
+{"entrypoint":"domain.project"}
+```
+
+`typeql.local.json` — абсолютный путь к собранному SDK:
+
+```json
+{"library":"/полный/путь/к/TypeQL"}
+```
+
+`.zed/settings.json` — выбор LSP для Lua:
+
+```json
+{"languages":{"Lua":{"language_servers":["typeql-lsp"]}}}
+```
+
+Открой Lua-файл модели в Zed. LSP запустится автоматически.
+
+Проверить выбранные папки можно из корня своего проекта:
+
+```sh
+/полный/путь/к/TypeQL/bin/typeql doctor
+```
+
+В выводе `project` должен указывать на твой проект, а `sdk` — на TypeQL.

@@ -4,6 +4,8 @@ A Lua query and metric API backed by Rust. The SDK includes a native semantic
 engine, CLI, LSP, Rust HTTP server, Angular Explorer and a Zed extension.
 Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
 
+[Быстрый запуск в Zed](STARTUP.md) — сборка и подключение LSP.
+
 ## Structure
 
 - `core/`: Rust semantics and SQL compilation.
