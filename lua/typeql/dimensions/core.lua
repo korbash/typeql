@@ -891,11 +891,31 @@ end
 function methods:from(physical,builder)
   local target=backing(self)
   local p=ds[self].project
+  local named=type(physical)=='table' and not M.is(physical)
+  local sources=physical
+  if named then
+    sources={}
+    for name,source in pairs(physical) do
+      assert(type(name)=='string' and name~='', 'from sources require nonempty string names')
+      assert(M.is(source), 'from source '..name..' must be a materialized model or finite catalog')
+      sources[name]=M.unwrap(source)
+    end
+    assert(next(sources), 'from expects at least one explicitly selected source')
+    assert(type(builder)=='function', 'from with named sources requires a builder function')
+  else sources=M.unwrap(physical) end
   local read_builder
-  if builder then read_builder=function(read)
-    local physical_view=view(M.type_of(physical),read,p)
-    ds[physical_view].physical=true
-    local values=builder(physical_view)
+  if type(builder)=='function' then read_builder=function(read)
+    local function physical_view(source,raw)
+      local result=view(M.type_of(source),raw,p)
+      ds[result].physical=true
+      return result
+    end
+    local input
+    if named then
+      input={}
+      for name,raw in pairs(read) do input[name]=physical_view(physical[name],raw) end
+    else input=physical_view(physical,read) end
+    local values=builder(input)
     if M.is(values) then return M.unwrap(values) end
     local out={}
     for key,value in pairs(values) do
@@ -908,8 +928,8 @@ function methods:from(physical,builder)
       if internal=='__fact' then out[internal]=engine.dimension_cast(out[internal],refs.type_of(target)) end
     end
     return engine.model(p,{name='reverse_'..sets.name(self):gsub('[^%w_]','_'),metrics=out})
-  end end
-  p:_reverse_from(target,M.unwrap(physical),read_builder)
+  end else read_builder=builder end
+  p:_reverse_from(target,sources,read_builder)
   return self
 end
 function methods:in_(dimension) return M.contains(dimension,self) end

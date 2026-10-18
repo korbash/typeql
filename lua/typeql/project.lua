@@ -207,14 +207,17 @@ end
 
 function methods:_reverse_binding(plan)
   local binding = get_state(self).reverse_bindings[plan]
-  return binding and util.copy_map(binding) or nil
+  if not binding then return nil end
+  local copy = util.copy_map(binding)
+  if not metric.is_metric(copy.from) then copy.from = util.copy_map(copy.from) end
+  return copy
 end
 
 
 function methods:reverse_bindings()
   local bindings = {}
   for _, binding in pairs(get_state(self).reverse_bindings) do
-    bindings[#bindings + 1] = util.copy_map(binding)
+    bindings[#bindings + 1] = self:_reverse_binding(metric.state(binding.target).plan)
   end
   table.sort(bindings, function(left, right)
     return metric.state(left.target).name < metric.state(right.target).name

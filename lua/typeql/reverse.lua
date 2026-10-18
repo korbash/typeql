@@ -9,20 +9,34 @@ local function snapshot(values)
   return graph.snapshot(nil,{metrics=values,project=metric.state(values[1]).project,allow_unused=true,skip_grouping=true})
 end
 function M.build(target,physical,builder)
+  local named=type(physical)=='table' and not metric.is_metric(physical)
+  local names,sources={},{}
+  if named then
+    for name in pairs(physical) do names[#names+1]=name end
+    table.sort(names)
+    for i,name in ipairs(names) do sources[i]=physical[name] end
+  elseif metric.is_metric(physical) then sources[1]=physical end
   local values={target}
-  if metric.is_metric(physical) then values[2]=physical end
-  local prepared=native.request{operation='reverse',method='prepare',graph=snapshot(values),builder_valid=builder==nil or type(builder)=='function'}
+  for _,source in ipairs(sources) do values[#values+1]=source end
+  local prepared=native.request{operation='reverse',method='prepare',graph=snapshot(values),
+    builder_valid=type(builder)=='function' or not named and builder==nil}
   local mode=builder==nil and 'auto' or 'manual'
-  local label=(mode=='auto' and 'auto_reverse_from ' or 'reverse_from ')..metric.state(target).name..' from '..metric.state(physical).name
-  local read=prepared.finite and physical or metric.materialization_read(physical)
+  local label=(mode=='auto' and 'auto_reverse_from ' or 'reverse_from ')..metric.state(target).name..' from '..
+    (named and table.concat(names,', ') or metric.state(physical).name)
+  local reads,input={},{}
+  for i,source in ipairs(sources) do
+    reads[i]=prepared.sources[i].finite and source or metric.materialization_read(source)
+    if named then input[names[i]]=reads[i] end
+  end
+  local read=reads[1]
   local restored
   if builder then
-    restored=builder(read)
+    restored=builder(named and input or read)
     if not metric.is_metric(restored) then
       if type(restored)~='table' then error(label..': reverse formula must return a model or field map',2) end
       restored=metric.derive_model(read,restored)
     end
-  elseif prepared.finite then restored=read
+  elseif prepared.sources[1].finite then restored=read
   else
     local values={target,physical,read}
     local inverses=json.array()
@@ -39,7 +53,9 @@ function M.build(target,physical,builder)
   end
   local state=metric.state(restored)
   if state.shape=='row' and state.plan==nil then restored=metric.result_model(restored) end
-  local result=native.request{operation='reverse',method='validate',graph=snapshot{target,read,restored},label=label}
+  local validation={target,restored}
+  for _,source in ipairs(reads) do validation[#validation+1]=source end
+  local result=native.request{operation='reverse',method='validate',graph=snapshot(validation),label=label}
   local selected={};local actual=metric.state(restored).field_map
   for _,name in ipairs(result.fields) do selected[#selected+1]={name,actual[name]} end
   return {mode=mode,target=target,from=physical,model=metric.derive_model(restored,fields.new(selected))}

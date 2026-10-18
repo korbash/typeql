@@ -65,25 +65,31 @@ fn prepare(f: &Formulas, roots: &[Root], request: &Value) -> Result<Value, Strin
     if target.shape != "row" || target.plan.is_none() || target.materialization {
         return Err("reverse_from expects a virtual row model".into());
     }
-    let physical = roots
-        .get(1)
-        .ok_or("reverse_from expects an explicitly selected materialized model")?;
-    let finite = physical
-        .plan
-        .map(|id| finite(f, id, &mut HashSet::new()))
-        .transpose()?
-        .unwrap_or(false)
-        && !physical.materialization;
-    if physical.shape != "row" || !physical.materialization && !finite {
-        return Err("reverse_from source must be a materialized model or finite catalog".into());
+    if roots.len() < 2 {
+        return Err("reverse_from expects an explicitly selected materialized model".into());
     }
-    if physical.project != target.project {
-        return Err("reverse_from source belongs to another project".into());
+    let mut sources = Vec::new();
+    for physical in &roots[1..] {
+        let finite = physical
+            .plan
+            .map(|id| finite(f, id, &mut HashSet::new()))
+            .transpose()?
+            .unwrap_or(false)
+            && !physical.materialization;
+        if physical.shape != "row" || !physical.materialization && !finite {
+            return Err(
+                "reverse_from source must be a materialized model or finite catalog".into(),
+            );
+        }
+        if physical.project != target.project {
+            return Err("reverse_from source belongs to another project".into());
+        }
+        sources.push(json!({"finite":finite}));
     }
     if request["builder_valid"] != true {
         return Err("reverse_from expects a function receiving the physical read".into());
     }
-    Ok(json!({"finite":finite}))
+    Ok(json!({"sources":sources}))
 }
 fn automatic(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value, String> {
     let (target, physical, read) = (&roots[0], &roots[1], &roots[2]);
@@ -213,7 +219,7 @@ fn automatic(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value,
 }
 struct Reader<'a> {
     f: &'a mut Formulas,
-    scan: usize,
+    scans: HashSet<usize>,
     label: &'a str,
     expressions: HashSet<(usize, usize)>,
     plans: HashSet<(usize, usize)>,
@@ -241,7 +247,7 @@ impl Reader<'_> {
         let p = self.f.plans.get(&id).ok_or("unknown reverse plan")?.clone();
         match p.tag.as_str() {
             "table" => {
-                if depth == 0 && id != self.scan {
+                if depth == 0 && !self.scans.contains(&id) {
                     return Err(format!(
                         "{}: reverse formula reads a different physical table",
                         self.label
@@ -347,7 +353,7 @@ impl Reader<'_> {
     }
 }
 fn validate(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value, String> {
-    let (target, read, actual) = (&roots[0], &roots[1], &roots[2]);
+    let (target, actual) = (&roots[0], &roots[1]);
     let label = request["label"].as_str().unwrap_or("reverse_from");
     if actual.shape != "row" || actual.plan.is_none() {
         return Err(format!("{label}: reverse formula must return a row model"));
@@ -389,7 +395,10 @@ fn validate(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value, 
     }
     let mut reader = Reader {
         f,
-        scan: read.plan.ok_or("physical read has no plan")?,
+        scans: roots[2..]
+            .iter()
+            .map(|read| read.plan.ok_or("physical read has no plan"))
+            .collect::<Result<_, _>>()?,
         label,
         expressions: HashSet::new(),
         plans: HashSet::new(),

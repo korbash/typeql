@@ -7,4 +7,7 @@ return {
  products=require('spec.product_sql_fixtures')(),
  normalization=require('spec.normalization_sql_fixtures')(),
  finite_actors=require('spec.finite_actor_sql_fixtures')(),
+ reverse_sources=require('spec.reverse_sources_fixture')(),
+ reverse_sources_filtered=require('spec.reverse_sources_fixture')('filtered'),
+ reverse_sources_archive=require('spec.reverse_sources_fixture')('archive'),
 }

@@ -23,6 +23,9 @@ Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
 - `editors/zed/`: Zed extension; `sdk.json`: SDK compatibility metadata.
 - `docs/`: SDK reference; `.tangled/`: CI; `.agents/`: contributor workflows.
 
+See [reverse bindings](docs/reverse-sources.md) for implementing one dimension
+from several explicitly selected physical sources, including archive fallback.
+
 ### Configuration files
 
 | File | Read by / purpose |
