@@ -1,142 +1,77 @@
-# Jujutsu version control and parallel work
+# Jujutsu workspace ownership
 
-## Shared MCP
+## Shared MCP and identity
 
-Use the MCP server `jj` for Jujutsu version-control operations. All Codex sessions
-connect to the same HTTP endpoint, http://127.0.0.1:8765/mcp. Never launch another
-jujutsu-mcp or proxy, register a stdio duplicate, or alter the shared service/config.
+Use the shared `jj` MCP at `http://127.0.0.1:8765/mcp` for version-control
+operations. Do not launch another backend, register a compatibility server,
+or bypass ownership with shell git/jj, scripts, libraries or metadata edits.
+If the MCP is unavailable, report the failure. User instructions take precedence.
 
-Do not invoke git or jj through shell commands, scripts, other MCP servers, or
-libraries to bypass this policy. Use dedicated jj MCP tools first; use its `run`
-tool only for a necessary Jujutsu operation without a dedicated tool, with explicit
-arguments and an explicit absolute `repo` path. File editing and builds/tests may
-use normal tools, within the assigned workspace.
+The server persists task leases outside source trees. Call `workspace_identity`
+when verifying a client integration: each session and child must have its own
+reliable executor identity. The integration forwards identity and any lease
+generation; the model must not invent IDs or copy lease tokens. Missing identity
+requires an integration fix. A session name is optional display metadata.
 
-If jj MCP is unavailable, stop version-control operations and report the problem.
-Do not fall back to CLI or start a replacement server. Existing user instructions
-take precedence over these defaults.
+## Before editing and through completion
 
-## Repository and task assignment
+Read/search/plan without a lock. Immediately before the first edit, call
+`workspace_lock` with the absolute `repo`, a clear `task` and `expected_seconds`.
+On a busy result, wait briefly (at most 30 seconds per call) or use `parallel:
+true` for an isolated server-managed copy. Use the returned workspace for every
+edit, process and MCP call; creating a copy does not switch the editor or cwd.
+Re-read the base, instructions and affected files after acquisition.
 
-These rules apply to Jujutsu repositories. Do not initialize/migrate an existing
-Git repository merely because this MCP is configured globally. If the user has
-requested Jujutsu for that repository, the coordinator may initialize it through
-`jj.run`; preserve existing files, history, index and uncommitted user changes.
-For a Git-only repository without that authorization, report that Jujutsu setup
-is needed before performing version-control writes.
+Keep the lease throughout all edits, checks and saving. Its duration is an
+estimate, never permission to take another writer's workspace. Acquisition
+retries return the same assignment. Sequential tasks reuse a prepared copy;
+additional copies are for concurrent work. Each executor acquires its own lock;
+a coordinator does not lend its identity or lease to a worker.
 
-For every parallel task, the coordinator assigns:
-- ROLE: worker or coordinator
-- TASK_ID: a unique task identifier
-- WORKSPACE: the absolute path of a dedicated Jujutsu workspace
-- CHANGE_ID: the full change ID prepared for this task
-- BASE_COMMIT_ID: the immutable commit used as the task base
-- SESSION_ID: the unique session or assignment identifier in the local registry
-- REGISTRY_REPO: the canonical absolute primary repository path for the registry
-- LEASE_TOKEN: the token reserved for this assignment before provisioning
+MCP ownership does not intercept filesystem tools. Use the participating client
+hooks for Edit/Write/apply_patch and shell/build/test activity. Where automatic
+hooks are unavailable, bracket file edits with `jj-workspace-activity begin/end`
+and run checks through `jj-workspace-exec`; see the project `jj-workspace` skill.
+Keep background processes registered until they have actually stopped. These
+helpers coordinate cooperating clients and do not sandbox arbitrary commands.
 
-Workers must obtain this assignment before editing. A worker may not appoint
-itself coordinator. For a single-agent task, the primary agent is the coordinator
-and should provision a dedicated task workspace before implementing changes.
+Read tools inspect saved snapshots without capturing live files. Use explicit
+commit IDs for consistent handoffs. To capture an authorized checkpoint, use
+`describe` while holding your lease; `status` alone does not snapshot edits.
+Preserve pre-existing work; do not follow an unexpected current change.
 
-One active writer owns each workspace/change. Never let multiple agents edit the
-same workspace, even if they intend to touch different files. Pass exactly the
-assigned WORKSPACE as `repo` in every worker MCP call. Set the editing and test
-working directory to that workspace; an MCP workspace creation does not switch
-Zed's project or the agent's working directory. Do not use tools that remain
-bound to the original project to edit files there.
+After all edits and processes stop and required checks pass, call
+`workspace_unlock` with the assigned `repo`, a final `message` and
+`checks_complete: true`. It saves/verifies the task and prepares an empty child.
+Report its saved commit/change and checks. Unlock does not merge work, move a
+bookmark, publish or create a PR. Failed completion keeps the reservation.
 
-## Local ownership registry
+## Integration, recovery and cleanup
 
-Before provisioning or assigning a workspace, reserve it with
-`~/.local/bin/jj-workspace-owner claim`. The shared registry is outside this
-repository at `~/.local/state/jj-workspace-owner/registry.sqlite3` (or under
-`XDG_STATE_HOME` when configured). Every session must use the same state location
-and the same canonical absolute primary repository path as `--repo`, including
-workers in sibling workspaces. Test database overrides must not be used for real
-assignments. This registry is a local coordination helper, not a Jujutsu backend;
-all version-control operations still use the shared jj MCP.
+Use dedicated local tools within the lease's allowed changes. The ownership
+backend refuses `run`, `undo`, fetch and push; never route around that refusal.
+Repository-wide maintenance requires an explicitly coordinated operator window
+with all affected writers/processes stopped. Only integrate completed saved task
+results; preserve other agents' changes and coordinate any shared bookmark move.
+Publishing needs authorization for the specific destination.
 
-`claim` requires `--repo`, `--workspace`, `--session`, `--task`, `--role` and
-`--base` (full commit ID). Use a unique session identifier and retain its returned
-lease token. SQLite transactions reject competing claims for the same canonical
-workspace, the same bound change within a repository, or a second coordinator in
-the repository. After MCP provisioning and `status`/`log @` validation, record
-the full change ID with `bind --token TOKEN --change CHANGE_ID` before editing.
-Pass workers `REGISTRY_REPO` and `LEASE_TOKEN` alongside their task assignment.
+`workspace_cleanup` removes eligible extra server-managed copies, retaining one
+warm idle copy. Release alone does not prove integration: every saved task head
+must reach local `main` (or an explicitly accepted named integration destination)
+by ancestry or exact saved-tree equivalence. Dirty, ignored, untracked or unknown
+content is preserved. Do not delete copies merely because they are old.
 
-At handoff, use `freeze --token TOKEN --commit COMMIT_ID` after the final
-snapshot and checks. The coordinator records verified integration with
-`integrate --token COORDINATOR_TOKEN --lease WORKER_TOKEN --commit FROZEN_COMMIT
---target INTEGRATED_COMMIT`, then `release --token WORKER_TOKEN` once workspace
-processes have stopped and its disposition is settled. The coordinator uses the
-same sequence for its own lease after completing integration. Release changes
-registry ownership only; it does not delete files, move bookmarks or authorize
-workspace deletion. An unbound reservation may also be released if provisioning
-failed and no agent can still be using it.
+Legacy copies retained during migration are quarantined reservations in the new
+state, not reusable pool entries. This includes old active assignments. Do not
+claim, edit, release or remove them without explicit owner/recovery inspection.
+The old `jj-workspace-owner` registry is historical; do not use it for new tasks.
+After a crash inspect retained work and processes, then resume only the original
+identity with `workspace_lock` and `resume: true`. Never force-steal by time.
 
-List current ownership with `jj-workspace-owner list --repo PRIMARY_REPO`.
-Leases never expire or transfer automatically. An interrupted session keeps its
-reservation until explicit reconciliation; a frozen handoff retains ownership.
-Existing unregistered workspaces are not assumed to be free. Verify their owner
-and saved work before adopting them. A registry conflict, missing helper or lost
-assignment stops new writes; do not bypass it with a different database, repo
-alias or direct metadata edits. The registry coordinates cooperating sessions;
-it does not enforce an OS-level ACL on MCP tools or filesystem writes.
-
-At startup, use `status` and `log` with revisions `@` to verify the current change
-matches CHANGE_ID and is not divergent. Preserve pre-existing user/unassigned
-changes; do not silently incorporate them into a task or publish them.
-
-## Worker protocol
-
-Workers use `status`, `log`, `show`, `diff`, `op_log`, and `describe` only. Keep all
-task edits in the assigned change. Use `describe` with the explicit assigned
-CHANGE_ID to maintain a clear description; Jujutsu snapshots files automatically,
-so a Git-style commit or `jj commit` is not required for a checkpoint.
-
-Do not change bookmarks, create/edit other changes, rebase, squash, split, restore,
-abandon, undo, fetch or push. Do not use `run`. Do not edit .jj/.git metadata or
-other workspaces. Do not follow an unexpected current change by editing it.
-
-If ownership, change ID, workspace freshness or repository state is unexpected,
-stop writes and ask the coordinator to resolve it. Do not run global recovery.
-Jujutsu may snapshot even during status/log/diff, so inspect your own workspace.
-
-Before handoff:
-1. Finish file edits and run appropriate tests in WORKSPACE.
-2. Update the assigned change description through `describe`.
-3. Call `status`, then inspect `diff` and `log` for the assigned change.
-4. Freeze the registry lease with the final commit ID; report TASK_ID, WORKSPACE,
-   REGISTRY_REPO, LEASE_TOKEN, full change_id and commit_id, tests and conflicts.
-5. Freeze the workspace/change after handoff until the coordinator reassigns it.
-
-## Coordinator protocol
-
-Only one coordinator integrates a repository at a time. Determine the integration
-bookmark and base explicitly; do not assume its name is main or master.
-
-Provision a unique workspace via `run` with arguments:
-`["workspace", "add", "--name", TASK_ID, "--revision", BASE_COMMIT_ID, WORKSPACE]`.
-Use the parent repository as `repo`. Then inspect the new workspace with `log @`
-and record its full change ID. Keep task workspaces outside the source tree, in a
-separate sibling workspace directory. Assign the workspace before starting work.
-
-Integrate only handed-off, frozen task changes. Inspect the reported immutable
-commit IDs and diffs. Combine changes with dedicated tools, resolve conflicts in
-the integration workspace, run tests, and update the integration bookmark only
-after verification. Coordinate before rewriting changes that active workers may
-depend on. Never use broad revsets or undo to repair another agent's active work.
-Push only when the user's task authorizes publishing; never push automatically
-merely because a worker completed. Do not remove workspaces without authorization.
-
-The shared MCP serializes individual writes per workspace. It does not reserve
-files, enforce roles, or lock an entire multi-step workflow. Workspace/change
-ownership and a single coordinator are mandatory even with one backend process.
-
-Service operations and recovery are documented in
-$HOME/.local/share/jj-mcp/README.md; do not restart a healthy shared service
-while other agents are working.
+Service operations and migration records:
+`$HOME/.local/share/jj-mcp/README.md`. Do not restart shared services or reload
+Zed during ordinary tasks. Create a new conversation if workspace tools are
+missing from a client's cached tool list.
 
 # TypeQL SDK
 

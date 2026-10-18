@@ -1,34 +1,29 @@
 ---
 name: jj-sync
-description: "Объединение завершённых изменений параллельных агентов в TypeQL через jj MCP: отдельные workspaces, handoff, разрешение конфликтов и минимально достаточные проверки. Используй для интеграции результатов агентов, синхронизации веток/bookmarks и переноса изменений jj в этом проекте."
+description: Integrate completed jj changes or synchronize local bookmarks in this project through the shared MCP, preserving concurrent work and running only checks justified by the integration diff.
 ---
 
-# Синхронизация веток jj
+# Integrate saved task results
 
-Интегрируй запрошенные изменения, сохраняя чужую работу. Проверяй ровно то, на что мог повлиять результат синхронизации. Не запускай весь набор тестов по привычке, после каждой операции jj или ради формальной галочки.
+Read applicable AGENTS.md and the adjacent [workspace skill](../jj-workspace/SKILL.md).
+Inspect bookmarks and immutable source commit IDs without a lease. Establish the
+requested destination and integration method; do not assume main/master.
+Only use completed saved results. An active writer's live files are not a handoff.
+If the requested result is already present, report it without creating changes.
 
-## Инструменты и владение
+Before the first write acquire `workspace_lock` with repo/task/expected_seconds.
+Use the returned workspace, revalidate the destination and source commits, and
+hold ownership through conflict resolution, required checks and saving. Each
+writer acquires its own identity/lease; do not spawn agents merely for this skill.
+Never use the historical registry, allocate manual workspaces through run, or
+copy tokens into model tool arguments.
 
-- Прочитай применимые `AGENTS.md`. Используй MCP-сервер `jj`: сначала специализированный инструмент; `run` — только для необходимой операции Jujutsu без отдельного инструмента, с явными аргументами и абсолютным `repo`. Не вызывай git/jj через shell, скрипты или библиотеки.
-- Используй общий MCP по адресу `http://127.0.0.1:8765/mcp`. Не запускай второй сервер или прокси, не меняй сервис и конфигурацию. При недоступности MCP останови операции с историей и сообщи причину; не обходи ограничение через CLI.
-- В обычной одиночной задаче действуй как координатор. В назначенной worker-задаче соблюдай роль и её ограничения: подготовь проверенное изменение и передай координатору; самостоятельно интеграцию не выполняй.
-- Один активный писатель на workspace/change и один координатор интеграции на репозиторий. Не запускай дополнительных агентов без отдельного основания в запросе или применимых инструкциях.
-- Перед созданием/назначением workspace используй общий локальный реестр `~/.local/bin/jj-workspace-owner`; порядок и команды — в [references/ownership.md](references/ownership.md). Реестр хранится вне SDK. Все сессии используют одну базу и канонический путь основного репозитория. Конфликт резервирования останавливает записи; пустая запись в реестре не доказывает, что старый workspace свободен.
-- Не инициализируй и не мигрируй Git-репозиторий в jj без разрешения пользователя. Не удаляй workspaces, не публикуй изменения и не выполняй push без соответствующей авторизации.
-
-## Установи границы синхронизации
-
-1. По запросу и локальным инструкциям определи исходные изменения, целевой bookmark, направление переноса и способ интеграции. Не предполагай `main` или `master`. Уточни только существенную неоднозначность, которую нельзя разрешить чтением состояния.
-2. В своём workspace вызови `status` и `log` с ревизией `@`; проверь полный change ID, commit ID и отсутствие неожиданной дивергенции. Просматривай состояние чужих активных workspaces только через согласованный handoff: даже чтение jj может сделать snapshot.
-3. Получи список bookmarks и ограниченный граф нужных ревизий. Выполняй fetch только когда задача требует удалённых изменений, в пределах согласованного remote. Зафиксируй исходный commit целевого bookmark и неизменяемые commit ID источников.
-4. Для интеграции используй только переданные и замороженные изменения. Не включай случайные пользовательские правки и незавершённую работу других агентов. Если нужны активные изменения, согласуй handoff с владельцем.
-5. До редактирования атомарно зарезервируй назначение координатора через `jj-workspace-owner claim`, затем создай выделенный workspace вне исходного дерева, в соседнем каталоге workspaces. Через `jj.run`, с родительским репозиторием в `repo`, передай:
-
-   `["workspace", "add", "--name", TASK_ID, "--revision", BASE_COMMIT_ID, WORKSPACE]`
-
-   Выбери уникальные `SESSION_ID`, `TASK_ID`, абсолютный `WORKSPACE` и явный неизменяемый `BASE_COMMIT_ID`. В новом workspace проверь `status` и `log @`; запиши `ROLE=coordinator`, `TASK_ID`, `WORKSPACE`, полный `CHANGE_ID`, `BASE_COMMIT_ID`, `REGISTRY_REPO`, `LEASE_TOKEN`. Перед правками привяжи полный change ID через `bind`. Все дальнейшие редактирования, команды проверки и MCP-вызовы выполняй в назначенном workspace с его абсолютным `repo`; только локальный реестр получает основной `REGISTRY_REPO`.
-
-Если запрошенный результат уже присутствует, сообщи об этом без создания пустой интеграции и запуска тестов. При неожиданном владельце, change ID или состоянии останови записи до выяснения причины.
+Dedicated MCP tools may modify only this lease's changes. If integrating an older
+result, restore its content into the current task explicitly and inspect the
+diff; do not rewrite another task's changes. A rejected cross-task rebase/squash,
+run, global undo, fetch or push needs coordinated operator maintenance, not a CLI
+bypass. Never switch the shared backend to compatibility mode in an ordinary task.
+Do not initialize jj, delete workspaces or publish without relevant authorization.
 
 ## Интеграция и выбор проверок
 
@@ -56,60 +51,28 @@ description: "Объединение завершённых изменений �
 
 Полный прогон оправдан явным требованием проекта/пользователя или конкретным широким влиянием, которое нельзя покрыть более узко. Если область неизвестна, сначала исследуй зависимости и команды выбора тестов. Само отсутствие фильтра не доказывает необходимость всех тестов: используй самый маленький доступный подходящий набор.
 
-## Выполнение
+## Execution and completion
 
-- Через специализированные инструменты выполни выбранное слияние или rebase по зафиксированным ревизиям. Не переписывай изменения, от которых зависят активные workers, без координации. Для завершённых changes обычно сохраняй их самостоятельность; squash используй, когда этого требует выбранный результат.
-- Разрешай конфликты в интеграционном workspace, сохраняя смысл обеих сторон. При неоднозначности бизнес-поведения запроси конкретное решение; продолжай независимую работу, если она есть.
-- Выполни выбранные проверки один раз на окончательном результате. После дополнительной правки повторяй только проверки, результаты которых она могла сделать недействительными.
-- При сбое изучи причину и исправь проблему в рамках синхронизации либо сообщи о блокере. Расширяй проверки только по свидетельству дополнительного риска. Не запускай бесконечные повторы, не исправляй несвязанные дефекты и не устанавливай недостающие сервисы/SDK ради необязательной проверки.
-- Соблюдай обязательные локальные gates. Если обязательную проверку выполнить нельзя, сообщи команду и причину и не объявляй результат полностью проверенным. Дороговизна не отменяет явное требование проекта.
+Resolve conflicts in the assigned workspace, preserving both sides' intended
+behaviour. Ask only about material business ambiguity; continue independent work.
+Run selected checks once on the final result, repeating only checks invalidated
+by later edits. Missing required checks must be reported and keep the task from
+being described as fully verified. Do not install unrelated services to satisfy
+optional checks or repair unrelated defects.
 
-## Завершение
+Before moving an authorized local bookmark, compare its current commit with the
+inspected destination. Do not overwrite a concurrent change. Use a dedicated
+tool and only a verified, conflict-free result permitted by the task lease.
+Unlock is not integration or publication: after all processes stop and required
+checks pass, call workspace_unlock with the final message/checks_complete.
+Record the returned saved commit/change and use that immutable result for handoff.
+No model-managed owner IDs or tokens belong in the handoff.
 
-1. Обнови описание назначенного change через `describe` с явным `CHANGE_ID`. Затем проверь `status`, diff интеграции и `log`; запиши итоговые полные change ID и commit ID, проверь отсутствие конфликтов и случайных файлов.
-2. Сверь целевой bookmark с исходно зафиксированным commit. Если другой координатор успел изменить цель, останови её обновление и согласуй владельца; не затирай новое состояние. Если поменялась база интеграции, пересмотри затронутые проверки.
-3. После успешных обязательных и выбранных проверок обнови только согласованный локальный bookmark через специализированный инструмент. Не перемещай его на конфликтный или непроверенный по обязательным требованиям результат. Push выполняй лишь при авторизации публикации именно этого репозитория и назначения.
-4. После последнего snapshot заморозь свою запись реестра с итоговым commit ID. Зафиксируй проверенную интеграцию через `integrate`, затем освободи завершённые назначения через `release`, когда остановлены их процессы и определена судьба каталогов. Для worker используй именно переданный frozen commit ID; при squash сверяй результат по diff, не только по ancestry. Прерванные или неинтегрированные назначения сохраняй занятыми. Освобождение записи не удаляет workspace и не разрешает его удаление.
-5. Дай короткий итог: что и куда перенесено, workspace и итоговые ID, конфликты, выполненные проверки и их результат, состояние назначений реестра. Если тесты пропущены или переиспользованы — одна конкретная причина и источник результатов. Явно отдели выполненную локальную интеграцию от публикации и заблокированных действий.
-
-Остановись после достижения запрошенного результата и достаточной проверки. Не добавляй финальный полный прогон «на всякий случай».
-
-## Параллельные агенты
-
-Координатор объединяет результаты уже работающих агентов. Если запрос включает распределение новой работы, сначала подготовь отдельный workspace/change для каждого worker, затем передай назначение; не отправляй нескольких писателей в одну рабочую копию. Само применение скилла не требует запуска дополнительных агентов.
-
-Назначение каждому участнику содержит:
-
-| Поле | Значение |
-| --- | --- |
-| `ROLE` | `worker` или `coordinator` |
-| `TASK_ID` | Уникальный идентификатор задачи |
-| `WORKSPACE` | Абсолютный путь отдельного workspace вне дерева исходников |
-| `CHANGE_ID` | Полный change ID, проверенный координатором после создания workspace |
-| `BASE_COMMIT_ID` | Точный commit, от которого создано изменение |
-| `REGISTRY_REPO` | Канонический абсолютный путь основного репозитория для общего реестра |
-| `SESSION_ID` | Идентификатор сессии/назначения исполнителя в реестре |
-| `LEASE_TOKEN` | Токен назначения, зарезервированного координатором для этой сессии |
-
-Координатор резервирует worker-запись до provisioning и привязывает полный change ID до выдачи назначения. Worker сверяет токен, сессию, workspace и change с `jj-workspace-owner list`. Он начинает редактирование только после назначения и проверки `status` / `log @`: change совпадает, нет дивергенции и неожиданных изменений. Он использует только jj-инструменты `status`, `log`, `show`, `diff`, `op_log`, `describe`; в каждом вызове — назначенный `WORKSPACE`. Локальный helper не вызывает jj и разрешён для чтения реестра и `freeze` собственного назначения. Изменения bookmarks, rebase, squash, new, run, fetch и push выполняет координатор в пределах задачи.
-
-Для handoff worker завершает необходимые проверки и описание своего `CHANGE_ID`, затем вызывает `status`, просматривает diff и log, выполняет `freeze` с итоговым commit ID и передаёт координатору:
-
-```text
-TASK_ID:
-WORKSPACE:
-CHANGE_ID:
-COMMIT_ID:
-REGISTRY_REPO:
-LEASE_TOKEN:
-Проверки: команды, результат, значимые условия окружения или причина пропуска.
-Конфликты и оставшиеся ограничения:
-Состояние: frozen; дальнейших записей до нового назначения нет.
-```
-
-Координатор читает переданные commit ID из своего интеграционного workspace, сопоставляет изменения и результаты проверок и интегрирует только frozen-результаты. Если агент ещё пишет, дождись handoff по нужному изменению; остальные независимые завершённые изменения можно подготовить к интеграции. Не снимай чужую заморозку самостоятельно. Если после handoff понадобилась правка, явно переназначь работу и получи новый commit ID до интеграции.
-
-Результаты разных workers могут взаимодействовать без текстового конфликта. Проверь изменённые контракты и их непосредственных потребителей; несвязанные завершённые задачи не требуют повторения всех тестов каждого worker.
+Report what reached the destination, the saved result, conflicts and check
+results (including a concrete reason/source for reused or omitted checks).
+Distinguish local integration from publishing and blocked maintenance. Stop when
+the requested result is complete and sufficiently verified; do not append an
+unjustified full test run.
 
 ## Проверки и границы TypeQL
 
