@@ -31,6 +31,9 @@ For every parallel task, the coordinator assigns:
 - WORKSPACE: the absolute path of a dedicated Jujutsu workspace
 - CHANGE_ID: the full change ID prepared for this task
 - BASE_COMMIT_ID: the immutable commit used as the task base
+- SESSION_ID: the unique session or assignment identifier in the local registry
+- REGISTRY_REPO: the canonical absolute primary repository path for the registry
+- LEASE_TOKEN: the token reserved for this assignment before provisioning
 
 Workers must obtain this assignment before editing. A worker may not appoint
 itself coordinator. For a single-agent task, the primary agent is the coordinator
@@ -42,6 +45,44 @@ assigned WORKSPACE as `repo` in every worker MCP call. Set the editing and test
 working directory to that workspace; an MCP workspace creation does not switch
 Zed's project or the agent's working directory. Do not use tools that remain
 bound to the original project to edit files there.
+
+## Local ownership registry
+
+Before provisioning or assigning a workspace, reserve it with
+`~/.local/bin/jj-workspace-owner claim`. The shared registry is outside this
+repository at `~/.local/state/jj-workspace-owner/registry.sqlite3` (or under
+`XDG_STATE_HOME` when configured). Every session must use the same state location
+and the same canonical absolute primary repository path as `--repo`, including
+workers in sibling workspaces. Test database overrides must not be used for real
+assignments. This registry is a local coordination helper, not a Jujutsu backend;
+all version-control operations still use the shared jj MCP.
+
+`claim` requires `--repo`, `--workspace`, `--session`, `--task`, `--role` and
+`--base` (full commit ID). Use a unique session identifier and retain its returned
+lease token. SQLite transactions reject competing claims for the same canonical
+workspace, the same bound change within a repository, or a second coordinator in
+the repository. After MCP provisioning and `status`/`log @` validation, record
+the full change ID with `bind --token TOKEN --change CHANGE_ID` before editing.
+Pass workers `REGISTRY_REPO` and `LEASE_TOKEN` alongside their task assignment.
+
+At handoff, use `freeze --token TOKEN --commit COMMIT_ID` after the final
+snapshot and checks. The coordinator records verified integration with
+`integrate --token COORDINATOR_TOKEN --lease WORKER_TOKEN --commit FROZEN_COMMIT
+--target INTEGRATED_COMMIT`, then `release --token WORKER_TOKEN` once workspace
+processes have stopped and its disposition is settled. The coordinator uses the
+same sequence for its own lease after completing integration. Release changes
+registry ownership only; it does not delete files, move bookmarks or authorize
+workspace deletion. An unbound reservation may also be released if provisioning
+failed and no agent can still be using it.
+
+List current ownership with `jj-workspace-owner list --repo PRIMARY_REPO`.
+Leases never expire or transfer automatically. An interrupted session keeps its
+reservation until explicit reconciliation; a frozen handoff retains ownership.
+Existing unregistered workspaces are not assumed to be free. Verify their owner
+and saved work before adopting them. A registry conflict, missing helper or lost
+assignment stops new writes; do not bypass it with a different database, repo
+alias or direct metadata edits. The registry coordinates cooperating sessions;
+it does not enforce an OS-level ACL on MCP tools or filesystem writes.
 
 At startup, use `status` and `log` with revisions `@` to verify the current change
 matches CHANGE_ID and is not divergent. Preserve pre-existing user/unassigned
@@ -66,7 +107,8 @@ Before handoff:
 1. Finish file edits and run appropriate tests in WORKSPACE.
 2. Update the assigned change description through `describe`.
 3. Call `status`, then inspect `diff` and `log` for the assigned change.
-4. Report TASK_ID, WORKSPACE, full change_id and commit_id, tests and conflicts.
+4. Freeze the registry lease with the final commit ID; report TASK_ID, WORKSPACE,
+   REGISTRY_REPO, LEASE_TOKEN, full change_id and commit_id, tests and conflicts.
 5. Freeze the workspace/change after handoff until the coordinator reassigns it.
 
 ## Coordinator protocol
