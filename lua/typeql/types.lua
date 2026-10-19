@@ -7,6 +7,7 @@ local by_key=setmetatable({}, {__mode='v'})
 local objects=setmetatable({}, {__mode='v'})
 local transmitted={}
 local query_cache={}
+function M.end_command() query_cache={} end
 local methods={}
 function M.is_type(value) return sets.is(value) end
 function M.state(value)
@@ -16,7 +17,7 @@ function M.state(value)
   local state=by_key[key]
   if not state then
     local info=sets.request('storage',value)
-    state={native_id=require('typeql.native').request{operation='allocate'},native_version=1,
+    state={native_id=require('typeql.native').identity('dimension-metadata',key,false),native_version=1,
       key=key,name=sets.name(value),kind=info.kind,capabilities=info.capabilities,properties={},alternatives={},
       definition=sets.state(value).definition}
     local shape=sets.state(value)
@@ -32,7 +33,8 @@ function M.configure(value,representation,options)
   local state=M.state(value)
   if options and options.project and (objects[state.native_id]~=value or state.project and state.project~=options.project) then
     local copy={};for key,item in pairs(state) do copy[key]=item end
-    copy.native_id=require('typeql.native').request{operation='allocate'}
+    copy.native_id=require('typeql.native').identity('dimension-view',{key=state.key,
+      project=require('typeql.project').state(options.project).native_id})
     copy.native_version=1;copy.properties={};state=copy
     metadata[value]=state;by_key[state.key]=state;objects[state.native_id]=value
   end

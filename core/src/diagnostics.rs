@@ -51,7 +51,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
         Ok(
             json!({"requests":c.stats.requests.borrow().clone(),"rust_allocations":c.stats.allocations.get(),"rust_reallocations":c.stats.reallocations.get(),"rust_deallocations":c.stats.deallocations.get(),"rust_requested_bytes":c.stats.requested_bytes.get(),"metric_reads":c.stats.metric_reads.get(),"metric_serializations":c.stats.metric_serializations.get(),
             // Metric intentionally has no production Clone implementation.
-            "metric_deep_copies":0,"metric_copied_fields":0,"metrics":catalog.metrics.len(),
+            "metric_deep_copies":0,"metric_copied_fields":0,"metrics":catalog.metrics.len(),"storage":c.store.stats(),
             "source_registrations":catalog.sources.registrations,"source_expansions":catalog.sources.expansions.get(),
             "sources":catalog.sources.len(),"types":c.sets.borrow().stats(),"arena":crate::arena::stats(),
             "transport_read_cpu_ns":c.stats.read_ns.get(),"dispatch_cpu_ns":c.stats.dispatch_ns.get(),"transport_write_cpu_ns":c.stats.write_ns.get(),

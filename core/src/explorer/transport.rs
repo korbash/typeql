@@ -2,11 +2,12 @@
 //! views contain row IDs, and later responses send only newly introduced rows.
 use serde_json::{json, Value};
 use std::collections::HashMap;
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Dictionary {
     pub id: String,
     rows: Vec<Value>,
     index: HashMap<String, usize>,
+    #[serde(skip)]
     views: HashMap<String, Value>,
 }
 impl Dictionary {

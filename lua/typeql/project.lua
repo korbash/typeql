@@ -64,6 +64,10 @@ function M.new(spec)
     materializations = {},
     reverse_bindings = {},
   }
+  local location=declaration_location() or {}
+  local native=require('typeql.native')
+  state.native_id=native.identity('project',{name=state.name,dialect=state.dialect,path=location.path,line=location.line})
+  native.request{operation='storage',method='scope',id=state.native_id,selector='project:'..state.name,path=location.path}
   put_state(object, state)
 
   return object

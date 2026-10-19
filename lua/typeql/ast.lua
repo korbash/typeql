@@ -27,6 +27,9 @@ function M.bind_runtime(value,id) runtime_ids[value]=id;runtime[id]=value end
 -- Plans currently have a creation version, so version alone is insufficient:
 -- conditions, grouping dimensions and child sources can change in place.
 local source_descriptions=setmetatable({}, {__mode='k'})
+function M.end_command()
+  for _,entry in pairs(source_descriptions) do entry.expanded=nil end
+end
 local sent_runtime=setmetatable({}, {__mode='k'})
 local sent_keys=setmetatable({}, {__mode='v'})
 local source_serial=0
@@ -109,24 +112,30 @@ local function expanded(entry)
 end
 function M.source_revision(source) return source and source_entry(source,{},read_snapshots or {}).handle._revision or 0 end
 function M.describe_source(source) return expanded(source_entry(source,{},{})) end
-function M.prepare_source(source,force)
+function M.prepare_source(source,force,batch)
   if read_snapshots then read_snapshots={} end
   local root=source_entry(source,{},{})
-  local updates,entries,seen=json.array(),{},{}
+  local updates,entries,seen=batch and batch.updates or json.array(),batch and batch.entries or {},{}
+  local current=batch and batch.current or sent_keys
   local function visit(entry)
     if seen[entry] then return end;seen[entry]=true
     if entry.input then visit(entry.input) end
     for _,name in ipairs(source_lists) do for _,child in ipairs(entry[name]) do visit(child) end end
-    if force or sent_runtime[entry.source]~=entry or sent_keys[source_key(entry.data)]~=entry then
+    local key=source_key(entry.data)
+    if force or sent_runtime[entry.source]~=entry or current[key]~=entry then
       local update={handle=entry.handle,data=entry.data,input=entry.input and entry.input.handle}
       for _,name in ipairs(source_lists) do
         if #entry[name]>0 then update[name]=json.array();for i,child in ipairs(entry[name]) do update[name][i]=child.handle end end
       end
       updates[#updates+1]=update;entries[#entries+1]=entry
+      if batch then current[key]=entry end
     end
   end
   visit(root)
   return root.handle,updates,entries
+end
+function M.source_batch()
+  return {updates=json.array(),entries={},current=setmetatable({}, {__index=sent_keys})}
 end
 function M.confirm_sources(entries)
   for _,entry in ipairs(entries) do
@@ -160,6 +169,11 @@ function M.update_plan(p)
   if p.conditions then out.conditions=json.array();for i,v in ipairs(p.conditions) do out.conditions[i]=M.id(E.state(v).expression) end end
   if p.rows then out.rows=json.array();for i,row in ipairs(p.rows) do out.rows[i]=json.object(row) end end
   if p.result_source then out.result_source=M.describe_source(p.result_source) end
+  if not p.id then
+    local definition=p.tag=='model' or p.tag=='table' or p.tag=='values'
+    p.id=native.identity('plan',{project=p._project_id,plan=out},definition)
+    out.id=p.id;M.register_plan(p)
+  end
   native.request{operation='catalog',method='register',plans=json.array{out}}
 end
 function M.update_type(t)
@@ -169,14 +183,44 @@ function M.bind_target(value,plan)
   native.request{operation='catalog',method='target',runtime=handle(value)._runtime,plan=plan.id}
 end
 local decode
+local function same_source_entry(entry,source)
+  if not entry then return source==nil or source==json.null end
+  if source==nil or source==json.null then return false end
+  local function present(value) if value~=json.null then return value end end
+  for _,key in ipairs{'tag','id','key','dependency_tag','dimension_filter'} do
+    if present(entry.data[key])~=present(source[key]) then return false end
+  end
+  for _,key in ipairs{'dimensions','dimension_metrics','conditions'} do
+    local left,right=entry.data[key] or {},source[key] or {}
+    if #left~=#right then return false end
+    for i,id in ipairs(left) do if id~=right[i] then return false end end
+  end
+  if not same_source_entry(entry.input,source.input) then return false end
+  for _,key in ipairs(source_lists) do
+    local left,right=entry[key] or {},source[key] or {}
+    if #left~=#right then return false end
+    for i,child in ipairs(left) do if not same_source_entry(child,right[i]) then return false end end
+  end
+  return true
+end
 local function decode_source(s)
   if s._runtime then return M.runtime(s._runtime) end
   if s.tag=='plan' then return M.plan(s.id) end
   if s.tag=='unit' then return require('typeql.metric').unit_source() end
+  local current=type(s.key)=='string' and sent_keys[s.key]
+  if current and same_source_entry(current,s) then return current.source end
   local out={tag=s.tag,key=s.key,input=s.input and s.input~=json.null and decode_source(s.input) or nil}
   if s.dimensions then out.dimensions={};for i,id in ipairs(s.dimensions) do
-    local metric=require('typeql.metric');out.dimensions[i]=metric.from_expression(M.ref(id))
+    local metric=require('typeql.metric')
+    local metric_id=s.dimension_metrics and s.dimension_metrics[i]
+    out.dimensions[i]=metric_id and metric_id~=json.null and metric.from_native(metric_id) or metric.from_expression(M.ref(id))
   end end
+  if s.conditions and #s.conditions>0 then
+    out.conditions={};for i,id in ipairs(s.conditions) do out.conditions[i]=require('typeql.metric').from_native(id) end
+  end
+  for _,key in ipairs(source_lists) do
+    if s[key] and #s[key]>0 then out[key]={};for i,child in ipairs(s[key]) do out[key][i]=decode_source(child) end end
+  end
   if s.dimension_filter and s.dimension_filter~=json.null then out.dimension_filter=M.ref(s.dimension_filter) end
   return out
 end
@@ -222,7 +266,7 @@ mt.__pairs=function(value)
   return pairs(out)
 end
 function M.id(expression) return expression and (ids[expression] or ids[M.intern(expression)]) end
-function M.prepare(expression,keep)
+function M.prepare(expression,keep,batch)
   if not expression then return nil end
   keep=keep or {}
   if ids[expression] then keep[#keep+1]=expression;return ids[expression] end
@@ -230,11 +274,14 @@ function M.prepare(expression,keep)
   local node={}
   for key,value in pairs(expression) do
     if key=='plan' then keep[#keep+1]=value;M.register_plan(value);node[key]=value.id
-    elseif sources[key] then keep[#keep+1]=value;node[key]=handle(value)
-    elseif children[key] or key=='value' and expression.tag~='literal' and type(value)=='table' and value.tag then node[key]=M.prepare(value,keep)
-    elseif lists[key] then node[key]=json.array();for i,child in ipairs(value) do node[key][i]=M.prepare(child,keep) end
-    elseif key=='branches' then node[key]=json.array();for i,b in ipairs(value) do node[key][i]={when=M.prepare(b.when,keep),then_value=M.prepare(b.then_value,keep)} end
-    elseif key=='named_fields' then node[key]=json.array();for i,f in ipairs(value) do node[key][i]={name=f.name,value=M.prepare(f.value,keep)} end
+    elseif sources[key] then
+      keep[#keep+1]=value
+      if key=='source_type' then node[key]=handle(value)
+      else node[key]=M.prepare_source(value,false,assert(batch,'formula source batch is required')) end
+    elseif children[key] or key=='value' and expression.tag~='literal' and type(value)=='table' and value.tag then node[key]=M.prepare(value,keep,batch)
+    elseif lists[key] then node[key]=json.array();for i,child in ipairs(value) do node[key][i]=M.prepare(child,keep,batch) end
+    elseif key=='branches' then node[key]=json.array();for i,b in ipairs(value) do node[key][i]={when=M.prepare(b.when,keep,batch),then_value=M.prepare(b.then_value,keep,batch)} end
+    elseif key=='named_fields' then node[key]=json.array();for i,f in ipairs(value) do node[key][i]={name=f.name,value=M.prepare(f.value,keep,batch)} end
     elseif key=='value' and type(value)=='number' and (value~=value or math.abs(value)==math.huge) then node.nonfinite=true
     else node[key]=value end
   end
@@ -244,7 +291,9 @@ function M.intern(expression)
   if not expression or ids[expression] then return expression end
   if originals[expression] then return originals[expression] end
   local keep={}
-  local result=native.request{operation='arena',method='put',node=M.prepare(expression,keep),describe=true}
+  local batch=M.source_batch()
+  local result=native.request{operation='arena',method='put',node=M.prepare(expression,keep,batch),source_updates=batch.updates,describe=true}
+  M.confirm_sources(batch.entries)
   local value=M.ref(result.id,result.node,keep)
   originals[expression]=value;return value
 end

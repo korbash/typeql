@@ -95,7 +95,7 @@ fn compare(roots: &[usize], operation: &Transform) -> Vec<usize> {
             .borrow()
             .nodes
             .iter()
-            .map(Expression::to_value)
+            .map(|(id, node)| (id, node.to_value()))
             .collect::<Vec<_>>()
     });
     let expected = legacy(roots, operation);
@@ -104,11 +104,8 @@ fn compare(roots: &[usize], operation: &Transform) -> Vec<usize> {
     crate::context::with(|c| {
         assert_eq!(c.stats.arena_captures.get(), captures);
         assert_eq!(c.stats.transform_captures.get(), 0);
-        for (index, original) in originals.iter().enumerate() {
-            assert_eq!(
-                c.arena.borrow().get(index + 1).unwrap().to_value(),
-                *original
-            );
+        for (id, original) in &originals {
+            assert_eq!(c.arena.borrow().get(*id).unwrap().to_value(), *original);
         }
     });
     assert_eq!(
@@ -391,7 +388,7 @@ fn malformed_handles_cycles_and_runtime_sources_return_errors_without_borrow_pan
             .contains("unknown formula"));
         let cyclic = crate::context::with(|c| {
             let mut arena = c.arena.borrow_mut();
-            let id = arena.nodes.len() + 1;
+            let id = arena.next_id();
             arena.add(Expression::Unary {
                 meta: Metadata::default(),
                 operator: "NOT".into(),

@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 pub(crate) type Id = u64;
 type Result<T> = std::result::Result<T, String>;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Record {
     // Child declarations have been removed from this body and replaced by IDs.
     pub data: Source,
@@ -14,17 +14,77 @@ pub(crate) struct Record {
     pub alternatives: Vec<Id>,
     pub branches: Vec<Id>,
 }
-#[derive(Default)]
 pub(crate) struct Registry {
-    records: HashMap<Id, Record>,
-    keys: HashMap<String, Id>,
+    records: crate::storage::ObjectMap<Id, Record>,
+    keys: crate::storage::IdIndex<String>,
     runtimes: HashMap<u64, Id>,
     revisions: HashMap<Id, u64>,
     revision_inputs: HashMap<Id, Vec<(Id, u64)>>,
     pub registrations: u64,
     pub expansions: std::cell::Cell<u64>,
 }
+impl Default for Registry {
+    fn default() -> Self {
+        Self::new(crate::storage::Store::memory().expect("source store"))
+    }
+}
 impl Registry {
+    pub(crate) fn new(store: std::rc::Rc<crate::storage::Store>) -> Self {
+        Self {
+            records: crate::storage::ObjectMap::new(
+                std::rc::Rc::clone(&store),
+                crate::storage::Role::Source,
+            ),
+            keys: crate::storage::IdIndex::new(store, crate::storage::Role::SourceKey),
+            runtimes: HashMap::new(),
+            revisions: HashMap::new(),
+            revision_inputs: HashMap::new(),
+            registrations: 0,
+            expansions: std::cell::Cell::new(0),
+        }
+    }
+    pub(crate) fn flush(&mut self) -> Result<()> {
+        self.records.flush()
+    }
+    pub(crate) fn clear_decoded(&mut self) {
+        self.records.clear_decoded();
+        self.keys.clear_decoded();
+    }
+    pub(crate) fn runtime_id(&self, runtime: u64) -> Result<Id> {
+        self.runtimes
+            .get(&runtime)
+            .copied()
+            .ok_or("unknown source runtime handle".into())
+    }
+    pub(crate) fn handle(&self, id: Id) -> Value {
+        // Runtime aliases can outlive weak Lua objects. A canonical source ID
+        // cannot identify an arbitrary live Lua occurrence of that source.
+        json!({"source_id":id})
+    }
+    pub(crate) fn snapshot(&self, source: &Source) -> Result<Id> {
+        let mut data = source.clone();
+        let input = data.input.take().map(|s| self.snapshot(&s)).transpose()?;
+        let alternatives = std::mem::take(&mut data.alternatives)
+            .iter()
+            .map(|s| self.snapshot(s))
+            .collect::<Result<Vec<_>>>()?;
+        let branches = std::mem::take(&mut data.branches)
+            .iter()
+            .map(|s| self.snapshot(s))
+            .collect::<Result<Vec<_>>>()?;
+        let record = Record {
+            data,
+            input,
+            alternatives,
+            branches,
+        };
+        if let Some(id) = self.keys.get(&Self::semantic_key(&record.data)) {
+            if self.get(*id)? == &record {
+                return Ok(*id);
+            }
+        }
+        self.records.intern(&record)
+    }
     pub(crate) fn len(&self) -> usize {
         self.records.len()
     }
@@ -53,7 +113,7 @@ impl Registry {
             .into_iter()
             .map(|s| self.intern(s))
             .collect::<Result<_>>()?;
-        let id = *self.keys.entry(key).or_insert_with(crate::allocate);
+        let id = self.keys.get_or_allocate(key);
         let record = Record {
             data: source,
             input,
@@ -90,7 +150,7 @@ impl Registry {
                 }
             }
             let key = Self::semantic_key(&data);
-            let id = *self.keys.entry(key).or_insert_with(crate::allocate);
+            let id = self.keys.get_or_allocate(key);
             let mut expected = Vec::new();
             if let Some(input) = input {
                 expected.push((
@@ -131,7 +191,7 @@ impl Registry {
     }
     pub(crate) fn insert_record(&mut self, record: Record) -> Id {
         let key = Self::semantic_key(&record.data);
-        let id = *self.keys.entry(key).or_insert_with(crate::allocate);
+        let id = self.keys.get_or_allocate(key);
         // A native change must be acknowledged by a Lua declaration before its
         // versioned runtime handle can be used again.
         self.revisions.remove(&id);
@@ -153,6 +213,10 @@ impl Registry {
             .all(|(child, version)| self.current(*child, *version, seen))
     }
     pub(crate) fn bind(&mut self, handle: &Value, data: Option<&Value>) -> Result<Id> {
+        if let Some(id) = handle["source_id"].as_u64() {
+            self.get(id)?;
+            return Ok(id);
+        }
         let runtime = handle["_runtime"].as_u64();
         let id = if let Some(data) = data.filter(|v| v.is_object()) {
             self.register(data)?

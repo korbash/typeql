@@ -34,7 +34,7 @@ function M.state(x) return assert(es[x] or ds[x],'expected a dimension or metric
 function M.is_group_result(x) return ds[x] and ds[x].group_result==true or false end
 function M.is(x) return sets.is(x) or M.is_expr(x) end
 function M.project_state(p)
-  projects[p]=projects[p] or {id=require('typeql.native').request{operation='allocate'},declarations={},pending={},dimensions={},by_key={},revision=0}
+  projects[p]=projects[p] or {id=require('typeql.project').state(p).native_id,declarations={},pending={},dimensions={},by_key={},revision=0}
   return projects[p]
 end
 local backing,wrap,apply,resolve,lookup,finite_backing
@@ -94,6 +94,11 @@ end
 function M.declaration_changed(decl)
   local st=es[decl]
   local ps=M.project_state(st.project)
+  if not st.native_id then
+    local definition=st.definition or {}
+    st.native_id=require('typeql.native').identity('declaration',{project=ps.id,name=st.name,
+      domain=sets.state(M.type_of(st.domain)).key,path=definition.path,line=definition.line})
+  end
   st.graph_revision=(st.graph_revision or 0)+1
   ps.pending[decl]=true;ps.revision=ps.revision+1
   local N=package.loaded['typeql.namespaces'];if N then N.model_changed(st.project,decl) end
@@ -105,13 +110,13 @@ function M.sync_declarations(project)
   ps.handles=ps.handles or {}
   for decl in pairs(ps.pending) do
     local st=es[decl]
-    st.native_id=st.native_id or require('typeql.native').request{operation='allocate'}
     ps.handles[st.native_id]=decl
     local domain=M.type_of(st.domain)
     local root=backing(st.domain)
     local raw=engine.state(root);local plans=json.array()
     if raw.plan then plans[1]={id=raw.plan.id,tag=raw.plan.tag,identity=raw.plan.identity} end
-    changes[#changes+1]={id=st.native_id,project=ps.id,name=st.name,domain=sets.state(domain).key,result=sets.state(st.type).key,identity=st.identity==true,
+    local definition=st.definition and {path=st.definition.path,line=st.definition.line}
+    changes[#changes+1]={id=st.native_id,project=ps.id,name=st.name,definition=definition,doc=st.doc,domain=sets.state(domain).key,result=sets.state(st.type).key,identity=st.identity==true,
       application={value=engine.state(st.value).native_id,domain=raw.native_id,internal=st.internal,
         formula=st.formula~=nil and st.formula~=false,identity=st.identity==true,
         source_type=require('typeql.ast').source(refs.type_of(root) or domain),graph={version=1,arena=true,plans=plans,source={tag='unit'}}}}
@@ -278,7 +283,7 @@ end
 M.backing=backing
 function M.dimension(p,name,representation)
   local definition=scope.location()
-  local t=sets.base(name,{definition=definition})
+  local t=sets.base(name,{definition=definition,project_id=M.project_state(p).id})
   attach(t,p)
   ds[t].representation=representation and representation or types.string
   backing(t)
@@ -1044,7 +1049,8 @@ local function operation(receiver,key)
       local filtered=info.filtered
       local output=view(dtype,result,engine.state(result).project,key=='filter' and receiver or nil)
       if filtered then
-        local subset=sets.refine(sets.name(receiver),dtype,{definition=scope.location()})
+        local subset=sets.refine(sets.name(receiver),dtype,{definition=scope.location(),
+          identity_key=engine.state(result).native_id})
         sets.state(subset).filtered=true
         ds[subset]=ds[output];ds[subset].type=subset;ds[subset].declared_parent=nil
         if ds[subset].catalog then M.catalog(subset,ds[subset].catalog) end
@@ -1249,7 +1255,7 @@ local function bin(a,b,symbol)
     right_literal=type(b)=='number' and require('typeql.native').scalar(b) or nil})
   local response=require('typeql.native').request{operation='metric_binary',semantics=semantics,operator=symbol,left=left,right=right}
   local raw=engine.materialize(response,{project=engine.state(parents[1]).project,
-    source=require('typeql.ast').runtime(response.source._runtime),parents=parents},preferred)
+    source=engine.source_from_native(response.source_metric),parents=parents},preferred)
   return wrap(raw,engine.state(raw).returns,source_of(M.is(a) and a or b))
 end
 

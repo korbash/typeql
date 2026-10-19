@@ -13,7 +13,12 @@ struct World {
     fields: BTreeMap<(usize, String), String>,
     facts: BTreeMap<usize, String>,
 }
-fn worlds(plan: usize, plans: &HashMap<u64, Plan>, world: World, depth: usize) -> Vec<World> {
+fn worlds(
+    plan: usize,
+    plans: &crate::storage::ObjectMap<u64, Plan>,
+    world: World,
+    depth: usize,
+) -> Vec<World> {
     if depth > 64 {
         return vec![world];
     }
@@ -57,7 +62,7 @@ struct Analysis<'a> {
     e: &'a mut Engine,
     null: &'a str,
     builtins: &'a Value,
-    plans: &'a HashMap<u64, Plan>,
+    plans: &'a crate::storage::ObjectMap<u64, Plan>,
     types: HashMap<usize, String>,
     cache: HashMap<(usize, World), String>,
 }

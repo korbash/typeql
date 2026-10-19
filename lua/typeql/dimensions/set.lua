@@ -23,19 +23,24 @@ M.empty = node { tag='empty', key='0', name='Empty', base_union=true }
 M.any = node { tag='any', key='1', name='Any' }
 function M.base(name, options)
   assert(type(name)=='string' and name:match('^[%a_][%w_]*$'), 'invalid dimension name')
-  serial = require('typeql.native').request{operation='allocate'}
   options = options or {}
+  local definition=options.definition or caller_definition() or {}
+  serial=require('typeql.native').identity('nominal-dimension',{name=name,project=options.project_id,
+    primitive=options.primitive,path=definition.path,line=definition.line})
   return node { tag='atom', key='a'..serial, name=name, primitive=options.primitive,
-    base_union=true, definition=options.definition or caller_definition(), description=options.description }
+    base_union=true, definition=definition, description=options.description }
 end
 -- Refinements share a carrier with their parent. Siblings may overlap: a
 -- Monday can also be the first day of a month. They are not nominal bases.
 function M.refine(name, parent, options)
   options=options or {}
   assert(options.accepts==nil,'Lua membership callbacks are unsupported; declare a Rust predicate')
-  serial=require('typeql.native').request{operation='allocate'}
+  local definition=options.definition or caller_definition() or {}
+  serial=require('typeql.native').identity('refinement',{name=name,parent=state(parent).key,
+    path=definition.path,line=definition.line,predicate=options.predicate,temporal=options.temporal,
+    unit=options.unit,step=options.step,identity_key=options.identity_key})
   return node { tag='refinement', key='r'..serial, name=name, parent=parent,
-    base_union=true, definition=options.definition or caller_definition(), predicate=options.predicate, temporal=options.temporal,
+    base_union=true, definition=definition, predicate=options.predicate, temporal=options.temporal,
     unit=options.unit, step=options.step, description=options.description }
 end
 local function construction(method,a,b)
@@ -133,6 +138,11 @@ local function import(nodes,preferred,root)
   return resolved
 end
 local input_packets=setmetatable({}, {__mode='k'})
+function M.end_command()
+  responses={};named_paths=setmetatable({}, {__mode='k'})
+  input_packets=setmetatable({}, {__mode='k'})
+  packet_count,packet_nodes,packet_roots=0,0,0
+end
 local packet_slot={}
 function M.prepare(method,a,b,options)
   local json=require('typeql.json')

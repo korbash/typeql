@@ -62,7 +62,6 @@ pub struct Worker {
     dependencies: Vec<PathBuf>,
     overlays: Value,
     saved_overlays: BTreeMap<String, Value>,
-    results: BTreeMap<String, Value>,
 }
 
 impl Worker {
@@ -156,7 +155,6 @@ impl Worker {
                 return result;
             }
             self.process = None;
-            self.results.clear();
         }
         Err("Workspace files are changing; retry the request".into())
     }
@@ -173,17 +171,8 @@ impl Worker {
         let overlays = self.overlays(root, &files, overlays)?;
         if self.files != files || self.overlays != overlays {
             self.process = None;
-            self.results.clear();
             self.files = files;
             self.overlays = overlays;
-        }
-        let cache_key = format!("{operation}:{}", request);
-        if let Some(result) = self
-            .results
-            .get(&cache_key)
-            .filter(|_| operation != "explorer")
-        {
-            return Ok(result.clone());
         }
         let mut message = json!({ "operation": operation, "request": request });
         if self.process.is_none() {
@@ -213,6 +202,22 @@ impl Worker {
             let workspace = crate::workspace::Workspace::load(root)?;
             workspace.verify()?;
             workspace.configure(&mut command);
+            let inputs: Vec<_> = self
+                .overlays
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|input| {
+                    let path = crate::platform::uri_path(input["uri"].as_str()?).ok()?;
+                    Some(
+                        json!({"path":crate::platform::normalized(&path),"source":input["source"]}),
+                    )
+                })
+                .collect();
+            command.env(
+                "TYPEQL_STORE_INPUTS",
+                serde_json::to_string(&inputs).map_err(|e| e.to_string())?,
+            );
             let mut child = command
                 .arg(workspace.library.join("lua/typeql/runtime/lsp_worker.lua"))
                 .arg("--stdio")
@@ -260,7 +265,6 @@ impl Worker {
             Ok(response) => response,
             Err(failure) => {
                 self.process = None;
-                self.results.clear();
                 return Err(failure);
             }
         };
@@ -276,6 +280,9 @@ impl Worker {
             }
         }
         if response.get("ok").and_then(Value::as_bool) != Some(true) {
+            // Lua declaration handles cannot survive a rolled-back command.
+            // Drop the owner together with the aborted semantic transaction.
+            self.process = None;
             return Err(response
                 .get("error")
                 .and_then(Value::as_str)
@@ -283,13 +290,6 @@ impl Worker {
                 .to_string());
         }
         let result = response.get("result").cloned().unwrap_or(Value::Null);
-        // Bound retained source text and JSON descriptions in long editor sessions.
-        if self.results.len() >= 128 {
-            self.results.clear();
-        }
-        if operation != "explorer" {
-            self.results.insert(cache_key, result.clone());
-        }
         Ok(result)
     }
 }
@@ -611,7 +611,7 @@ end
     }
 
     #[test]
-    fn resolves_unsaved_ordinary_imports_and_reuses_completed_hover_results() {
+    fn resolves_unsaved_ordinary_imports_and_repeats_hover_from_the_current_graph() {
         let fixture = Fixture::new();
         let path = fixture.root.join("lua/accounts.lua");
         let source = "local tq=require('typeql')\nlocal p=tq.project()\nlocal User=p:dimension('User')\np:metrics(User,{email=tq.returns(tq.String)})\nreturn {User=User}\n";
@@ -632,7 +632,6 @@ end
             .unwrap()
             .contains("Number"));
         assert_eq!(first, fixture.hover(&mut worker, consumer, overlays));
-        assert_eq!(worker.results.len(), 1);
         assert!(
             fixture.hover(&mut worker, consumer, json!([]))["contents"]["value"]
                 .as_str()

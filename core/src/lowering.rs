@@ -343,7 +343,7 @@ pub(crate) fn apply(request: &Value) -> Result<Value> {
     scalar["left"] = json!(returns_override.as_deref().unwrap_or(&value.returns));
     let draft = crate::metric_create::Draft {
         shape: MetricShape::Scalar,
-        source: receiver.source.clone(),
+        source: receiver.source(),
         source_id: Some(receiver.source_id),
         name: declaration.name.clone(),
         doc: declaration.doc.clone(),
@@ -427,7 +427,7 @@ pub(crate) fn binary(request: &Value) -> Result<Value> {
             shape: crate::catalog::MetricShape::Scalar,
             dtype: expected.as_str().ok_or("missing expected type")?.into(),
             returns: expected.as_str().unwrap().into(),
-            source: receiver.source.clone(),
+            source: receiver.source(),
             source_id: receiver.source_id,
             expression: Some(id),
             formula: Some(id),
@@ -480,12 +480,12 @@ pub(crate) fn binary(request: &Value) -> Result<Value> {
         std::mem::swap(&mut left, &mut right);
     }
     let receiver = if temporal.is_object()
-        && json!(left.source).is_object()
+        && left.source().is_object()
         && crate::metric_operation::source(&left)?["key"] != "unit"
     {
         left.clone()
     } else if temporal.is_object()
-        && json!(right.source).is_object()
+        && right.source().is_object()
         && crate::metric_operation::source(&right)?["key"] != "unit"
     {
         right.clone()
@@ -566,7 +566,7 @@ pub(crate) fn binary(request: &Value) -> Result<Value> {
     scalar["method"] = json!("scalar_result");
     scalar["left"] = returns;
     let draft = crate::metric_create::Draft {
-        source: receiver.source.clone(),
+        source: receiver.source(),
         source_id: Some(receiver.source_id),
         nullable: Some(nullable),
         parents: parents.iter().filter_map(Value::as_u64).collect(),
@@ -576,7 +576,8 @@ pub(crate) fn binary(request: &Value) -> Result<Value> {
         &json!({"scalar":scalar,"expression":nodes.remove("expression").unwrap(),"formula":nodes.remove("formula").unwrap()}),
         draft,
     )?;
-    out["source"] = json!(receiver.source).clone();
+    out["source"] = crate::context::with(|c| c.catalog.borrow().sources.handle(receiver.source_id));
+    out["source_metric"] = json!(receiver.id.or(first.id));
     Ok(out)
 }
 
@@ -607,7 +608,12 @@ mod warmup_tests {
                     "null":"null","identity":true}}))
                 .unwrap();
                 let metric = crate::catalog::metric_data(result["id"].as_u64().unwrap()).unwrap();
-                assert_eq!(metric.source, source);
+                assert_eq!(
+                    metric.source_id,
+                    crate::catalog::metric_data(id.as_u64().unwrap())
+                        .unwrap()
+                        .source_id
+                );
                 assert_eq!(
                     metric.expression,
                     crate::catalog::metric_data(id.as_u64().unwrap())

@@ -6,6 +6,8 @@ local imports=setmetatable({}, {__mode='k'})
 local proxies=setmetatable({}, {__mode='k'})
 local serial=0
 local semantic_cache=setmetatable({}, {__mode='k'})
+local function_ids=setmetatable({}, {__mode='k'})
+local anonymous_function_ids=setmetatable({}, {__mode='k'})
 local function D() return require('typeql.dimensions.core') end
 local function E() return require('typeql.metric') end
 local function sorted(t) local out={};for k in pairs(t) do out[#out+1]=k end;table.sort(out);return out end
@@ -37,7 +39,14 @@ function M.get(project,name)
 end
 local function semantic_input(value)
   local d=D()
-  if not d.is(value) then return tostring(value) end
+  if not d.is(value) then
+    if type(value)=='function' then
+      if function_ids[value] then return 'function:'..function_ids[value] end
+      anonymous_function_ids[value]=anonymous_function_ids[value] or require('typeql.native').request{operation='allocate'}
+      return 'anonymous_function:'..anonymous_function_ids[value]
+    end
+    return tostring(value)
+  end
   local ok,state=pcall(d.state,value)
   local dtype=d.sets.state(d.type_of(value)).key
   if not ok or not state.value then return 'type:'..dtype end
@@ -96,10 +105,17 @@ function M.export(project,spec)
   for _,name in ipairs(sorted(spec)) do
     identifier(name)
     if not ps.spaces[name] then
-      local value=setmetatable({}, {__index=function(self,key) return spaces[self].values[key] end,
+      local value=setmetatable({}, {__index=function(self,key)
+        local ns=spaces[self]
+        local bindings=require('typeql.native').request{operation='storage',method='name',scope_id=ns.id,name=key}
+        assert(#bindings<=1,'ambiguous namespace export '..tostring(key))
+        return #bindings==1 and ns.values[key] or nil
+      end,
         __pairs=function(self) return pairs(spaces[self].values) end,
         __newindex=function() error('namespaces are immutable; use project:export',2) end})
-      spaces[value]={name=name,project=project,values={},definitions={},imports={}}
+      local scope_id=require('typeql.native').request{operation='storage',method='scope',selector='namespace:'..name,parent_id=D().project_state(project).id,path=location.path}
+      spaces[value]={id=scope_id,name=name,project=project,values={},definitions={},imports={}}
+      require('typeql.native').request{operation='storage',method='bind',scope_id=D().project_state(project).id,name=name,target_id=scope_id,path=location.path,line=location.line}
       ps.spaces[name]=value;ps.order[#ps.order+1]=name;changed(ps)
     end
     local ns=spaces[ps.spaces[name]]
@@ -113,6 +129,29 @@ function M.export(project,spec)
         ns.values[key]=value;ns.definitions[key]=location
         local entries=ps.members[value] or {};ps.members[value]=entries
         entries[#entries+1]={namespace=name,name=key,path='namespaces.'..name..'.'..key,definition={path=location.path,line=location.line}}
+        local is_function=type(value)=='function'
+        local target_id=is_function and function_ids[value] or nil
+        if type(value)~='function' then
+          local ok,state=pcall(D().state,value)
+          if ok and state.declaration then D().sync_declarations(project);target_id=state.native_id
+          else
+            local dtype=D().type_of(value)
+            local types=require('typeql.types')
+            types.analyze('property_names',dtype)
+            target_id=types.native_id(dtype)
+          end
+        end
+        local info=is_function and debug.getinfo(value,'Su')
+        local parameters=require('typeql.json').array()
+        for i=1,info and info.nparams or 0 do parameters[i]=debug.getlocal(value,i) end
+        require('typeql.native').request{operation='storage',method='bind',scope_id=ns.id,name=key,target_id=target_id,
+          ['function']=is_function,selector='namespaces.'..name..'.'..key,path=location.path,line=location.line,
+          function_path=info and info.source:match('^@(.+)$'),parameters=parameters,vararg=info and info.isvararg,
+          start_line=info and info.linedefined>=1 and info.linedefined or nil,end_line=info and info.lastlinedefined>=1 and info.lastlinedefined or nil}
+        if is_function and not function_ids[value] then
+          local bindings=require('typeql.native').request{operation='storage',method='name',scope_id=ns.id,name=key}
+          function_ids[value]=assert(bindings[1]).binding.target_id
+        end
       end
     end
   end
@@ -184,7 +223,11 @@ function M.import_namespaces(project,spec)
   for name,names in pairs(spec) do M.get(project,name);assert(type(names)=='table','namespace imports must be a list') end
   for _,name in ipairs(ps.order) do descriptors[#descriptors+1]={name=name,imports=json.array(spec[name] or spaces[ps.spaces[name]].imports)} end
   local imports=require('typeql.native').request{operation='namespaces',method='imports',spaces=descriptors}
-  for name in pairs(spec) do spaces[ps.spaces[name]].imports=imports[name] end
+  for name in pairs(spec) do
+    local ns=spaces[ps.spaces[name]];ns.imports=imports[name]
+    local ids=json.array();for i,dependency in ipairs(ns.imports) do ids[i]=spaces[M.get(project,dependency)].id end
+    require('typeql.native').request{operation='storage',method='scope',id=ns.id,selector='namespace:'..name,parent_id=D().project_state(project).id,imports=ids}
+  end
   changed(ps)
 end
 local function expand(list)

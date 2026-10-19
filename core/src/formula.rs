@@ -7,6 +7,7 @@ pub type Id = usize;
 #[serde(untagged)]
 pub enum FormulaSource {
     Runtime { _runtime: u64 },
+    Stored { source_id: u64 },
     Data(crate::catalog::Source),
 }
 impl FormulaSource {
@@ -936,14 +937,19 @@ pub(crate) const SOURCES: &[&str] = &[
 pub struct Expressions {
     nodes: BTreeMap<usize, Expression>,
     next: usize,
+    global_ids: bool,
 }
 impl Expressions {
     pub fn get(&self, id: usize) -> Option<&Expression> {
         self.nodes.get(&id)
     }
     pub fn add(&mut self, node: Expression) -> usize {
-        let id = self.next;
-        self.next += 1;
+        let id = if self.global_ids {
+            crate::allocate() as usize
+        } else {
+            self.next
+        };
+        self.next = id + 1;
         self.nodes.insert(id, node);
         id
     }
@@ -954,6 +960,8 @@ impl<'de> serde::Deserialize<'de> for Expressions {
         struct Input {
             nodes: BTreeMap<String, Value>,
             next: usize,
+            #[serde(default)]
+            global_ids: bool,
         }
         let input = Input::deserialize(deserializer)?;
         let nodes = input
@@ -974,6 +982,7 @@ impl<'de> serde::Deserialize<'de> for Expressions {
         Ok(Self {
             nodes,
             next: input.next,
+            global_ids: input.global_ids,
         })
     }
 }

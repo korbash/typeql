@@ -1,6 +1,107 @@
 use serde_json::json;
 use std::{fs, path::Path, process::Command};
 #[test]
+fn durable_restart_rebinds_sources_decoded_from_asof_formulas() {
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let dir = std::env::temp_dir().join(format!("typeql asof restart {}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("typeql.json"), json!({"library":sdk}).to_string()).unwrap();
+    fs::write(dir.join("model.lua"),r#"
+local fixture=require('spec.asof_sql_fixtures')()
+local queries={}
+for _,name in ipairs{'lookup','renamed','aggregate'} do queries[name]=fixture.project:compile_sql(fixture.queries[name]) end
+print(require('typeql.json').encode(queries))
+"#).unwrap();
+    fs::write(dir.join("audit.lua"),"local n=require('typeql.native'); print(require('typeql.json').encode(n.request{operation='storage',method='audit'}))").unwrap();
+    let run = |script| {
+        let out = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
+            .args(["--run", script])
+            .current_dir(&dir)
+            .env("TYPEQL_SELECTED_LAUNCHER", "test")
+            .env("TYPEQL_ROOT", &dir)
+            .env("TYPEQL_STORE_FILE", dir.join("graph.redb"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let first = run("model.lua");
+    let before = run("audit.lua");
+    assert_eq!(first, run("model.lua"));
+    let after = run("audit.lua");
+    assert_eq!(before["valid"], true);
+    assert_eq!(after["valid"], true);
+    assert_eq!(
+        before["objects"], after["objects"],
+        "reconstructed sources duplicated formula objects"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn durable_owner_restart_reuses_definitions_plans_and_callable_bindings() {
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let dir = std::env::temp_dir().join(format!("typeql restart {}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("typeql.json"), json!({"library":sdk}).to_string()).unwrap();
+    fs::write(dir.join("model.lua"), r#"
+local tq=require('typeql')
+local N=require('typeql.native')
+local D=require('typeql.dimensions.core')
+local E=require('typeql.metric')
+local p=tq.project{name='restart'}
+local Item=p:dimension('Item',tq.Number)
+local id=p:metric(Item,'id',tq.Number,{inverse=true})
+Item:from(p:table('items',{id=Item.id}))
+local captured=3
+local query=function() return Item:filter(Item.id:eq(captured)):select{'id'} end
+p:export{example={Item=Item,query=query,alias=query}}
+D.sync_declarations(p)
+local binding=N.request{operation='storage',method='name',scope_id=require('typeql.namespaces').state(p:namespace('example')).id,name='query'}
+local alias=N.request{operation='storage',method='name',scope_id=require('typeql.namespaces').state(p:namespace('example')).id,name='alias'}
+assert(binding[1].binding.target_id==alias[1].binding.target_id)
+print(require('typeql.json').encode{project=require('typeql.project').state(p).native_id,
+  dimension=D.sets.state(Item).key,declaration=D.state(id).native_id,
+  plan=E.state(D.unwrap(Item)).plan.id,callable=binding[1].binding.target_id,sql=p:compile_sql(p:namespace('example').query())})
+"#).unwrap();
+    fs::write(dir.join("audit.lua"),"local n=require('typeql.native'); print(require('typeql.json').encode(n.request{operation='storage',method='audit'}))").unwrap();
+    let run = |script| {
+        let out = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
+            .args(["--run", script])
+            .current_dir(&dir)
+            .env("TYPEQL_SELECTED_LAUNCHER", "test")
+            .env("TYPEQL_ROOT", &dir)
+            .env("TYPEQL_STORE_FILE", dir.join("graph.redb"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let first = run("model.lua");
+    let audit = run("audit.lua");
+    assert_eq!(audit["valid"], true);
+    assert_eq!(first, run("model.lua"));
+    let second = run("audit.lua");
+    assert_eq!(second["valid"], true);
+    assert_eq!(
+        audit["objects"], second["objects"],
+        "unchanged replay appended semantic objects"
+    );
+    let source = fs::read_to_string(dir.join("model.lua")).unwrap();
+    fs::write(dir.join("model.lua"), format!("-- changed input\n{source}")).unwrap();
+    let changed = run("model.lua");
+    assert_ne!(first["project"], changed["project"]);
+    assert_eq!(first["sql"], changed["sql"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
 fn run_keeps_the_calling_directory_when_the_project_is_redirected() {
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let dir = std::env::temp_dir().join(format!("typeql run {}", uuid::Uuid::new_v4()));

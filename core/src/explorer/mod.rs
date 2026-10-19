@@ -37,20 +37,24 @@ struct Registration {
     #[serde(default)]
     namespaces: Vec<Value>,
 }
+#[derive(Serialize, Deserialize)]
 struct Session {
     document: Document,
     graph: Graph,
+    #[serde(skip)]
     scopes: HashMap<String, views::Scoped>,
+    #[serde(skip)]
     views: HashMap<String, Value>,
     dictionaries: HashMap<String, transport::Dictionary>,
 }
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     signature: String,
     version: String,
     pending: Option<(String, Registration)>,
     graph: Graph,
     sessions: HashMap<String, Session>,
+    #[serde(skip)]
     navigation: HashMap<String, std::rc::Rc<navigation::Navigation>>,
 }
 impl Store {
@@ -155,10 +159,12 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                     roots.extend([json!(d.domain), json!(d.result)]);
                 }
                 let topology = crate::sets::with_engine(|engine| {
-                    crate::inspection::evaluate(
-                        engine,
-                        &json!({"method":"graph_nodes","roots":roots,"paths":paths}),
-                    )
+                    engine.with_scratch(|engine| {
+                        crate::inspection::evaluate(
+                            engine,
+                            &json!({"method":"graph_nodes","roots":roots,"paths":paths}),
+                        )
+                    })
                 })?;
                 crate::context::with(|c| {
                     let mut s = c.explorer.borrow_mut();

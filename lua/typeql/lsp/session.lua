@@ -93,6 +93,7 @@ function M.new(overlays)
       return require(name)
     end
     self.dependencies[path] = true
+    require('typeql.native').observe(path,overlay and overlay.source)
     local source = overlay and overlay.source
     if not source then
       local input = assert(io.open(path, "rb"))

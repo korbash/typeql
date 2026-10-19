@@ -61,6 +61,6 @@ local function execute(r)
  error('unknown bridge operation: '..tostring(r.op))
 end
 for line in io.lines() do
- local ok,result=xpcall(function() return execute(J.decode(line)) end,debug.traceback)
+ local ok,result=xpcall(function() return require('typeql.native').command(execute,J.decode(line)) end,debug.traceback)
  output:write(J.encode(ok and {result=result} or {error=tostring(result)}),'\n');output:flush()
 end
