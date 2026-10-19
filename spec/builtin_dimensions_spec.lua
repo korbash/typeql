@@ -105,6 +105,26 @@ describe('Built-in dimensions and temporal precision',function()
     expect.truthy(S.equal((tq.Hour*tq.Bool)&(tq.Day*tq.Bool),tq.Day*tq.Bool))
   end)
 
+  it('keeps shifted calendar dates compatible with compound lookup keys',function()
+    local p=tq.project()
+    local Event=p:dimension{name='DatedEvent',metrics={
+      day=tq.returns(tq.Day),category=tq.returns(tq.String),value=tq.returns(tq.Number),
+    }}
+    Event:from(Event:materialized_as{database='test',table='dated_events'})
+    local key=tq.tuple{day=Event.day,category=Event.category}
+    local total=Event.value:sum{by=key}
+    for _,shift in ipairs{Event.day-tq.days(1),tq.days(1)+Event.day,Event.day+tq.months(1)} do
+      expect.truthy(S.equal(tq.type_of(shift),tq.Day))
+      local found=total:at(tq.tuple{day=shift,category=Event.category})
+      local sql=tq.compile_sql(tq.result('Shifted date lookup',{{'value',found}}))
+      expect.contains(sql,'CAST(DATEADD(')
+      expect.contains(sql,'AS DATE)')
+    end
+    local hour=Event.day+tq.hours(1)
+    expect.truthy(S.equal(tq.type_of(hour),tq.Hour))
+    expect.falsy(tq.compile_sql(tq.result('Hourly shift',{{'value',hour}})):find('AS DATE)',1,true))
+  end)
+
   it('preserves refined columns through queries, enumeration and windows',function()
     local p,Event,declarations=fixture()
     local hour=Event.at:to_hour()

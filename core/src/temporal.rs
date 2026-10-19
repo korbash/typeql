@@ -274,9 +274,10 @@ pub(crate) fn analyze(engine: &mut Engine, request: &Value) -> Result<Value, Str
                             request,
                         )?;
                     }
+                    let date_result = engine.subtype(&target, builtin(request, "Day")?)?;
                     return finish(
                         engine,
-                        json!({"action":"add","call":if bi.kind=="calendar"{"add_calendar_months"}else{"add_elapsed_seconds"},"negate":op=="-"}),
+                        json!({"action":"add","call":if bi.kind=="calendar"{"add_calendar_months"}else{"add_elapsed_seconds"},"negate":op=="-","date_result":date_result}),
                         &target,
                     );
                 }

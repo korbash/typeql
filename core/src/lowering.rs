@@ -532,7 +532,7 @@ pub(crate) fn binary(request: &Value) -> Result<Value> {
     for key in ["expression", "formula"] {
         let a = json!(left.node(key));
         let b = json!(right.node(key));
-        let node = match temporal["action"].as_str() {
+        let mut node = match temporal["action"].as_str() {
             Some("elapsed") => call(
                 "elapsed_seconds",
                 vec![
@@ -555,6 +555,11 @@ pub(crate) fn binary(request: &Value) -> Result<Value> {
             ),
             _ => json!({"tag":"binary","operator":if op==".." {"||"}else{op},"left":a,"right":b}),
         };
+        // Calendar-day results must retain DATE storage. In Snowflake, a DATE
+        // and a midnight timestamp compare differently inside an ARRAY key.
+        if temporal["date_result"] == true {
+            node = call("cast_date", vec![node]);
+        }
         nodes.insert(key.into(), node);
     }
     let mut scalar = semantics.clone();
