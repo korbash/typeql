@@ -48,12 +48,19 @@ bookmark, publish or create a PR. Failed completion keeps the reservation.
 
 ## Integration, recovery and cleanup
 
-Use dedicated local tools within the lease's allowed changes. The ownership
-backend refuses `run`, `undo`, fetch and push; never route around that refusal.
-Repository-wide maintenance requires an explicitly coordinated operator window
-with all affected writers/processes stopped. Only integrate completed saved task
-results; preserve other agents' changes and coordinate any shared bookmark move.
-Publishing needs authorization for the specific destination.
+A workspace lease protects its changes only until explicit unlock. Any executor
+holding its own workspace lease can merge, rebase, squash or edit released task
+results and move an authorized local bookmark, including main, with dedicated MCP
+tools. Preserve other outstanding leases, including against indirect rewrites.
+Changes adopted by the current task remain protected until its own unlock.
+
+Repository-wide undo, fetch and push require every other lease in that repository
+to be released. Generic run requires every other lease coordinated by the backend
+to be released because aliases and overrides can target another repository.
+These operations use the ordinary task lease; no separate operator mode is
+required. Do not bypass a refusal with shell git/jj. Publishing still needs
+authorization for the specific destination. Legacy quarantine protects its own
+changes without blocking unrelated local tasks or integration.
 
 `workspace_cleanup` removes eligible extra server-managed copies, retaining one
 warm idle copy. Release alone does not prove integration: every saved task head

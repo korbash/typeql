@@ -59,6 +59,10 @@ identity after inspecting work/processes; do not end a foreign activity.
 Use `workspace_cleanup` only within authorized cleanup scope. It independently
 checks integration into main or an explicitly accepted named destination, local
 file contents and idle limits. Legacy quarantine and local data remain protected.
+Unlock also releases protection of the task's changes. Another executor holding
+a workspace lease may merge, rebase, squash or edit them and move main with the
+ordinary MCP tools. Adopted changes are protected until that executor unlocks.
 For integration requests use the project `jj-sync` skill; its narrow check policy
-still applies. The ownership backend blocks run/undo/fetch/push until coordinated
-operator maintenance is available.
+still applies. Undo/fetch/push require other repository leases to be released;
+generic run requires all other leases coordinated by the backend to be released.
+There is no separate operator mode. Other outstanding leases remain protected.

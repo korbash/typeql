@@ -18,12 +18,18 @@ writer acquires its own identity/lease; do not spawn agents merely for this skil
 Never use the historical registry, allocate manual workspaces through run, or
 copy tokens into model tool arguments.
 
-Dedicated MCP tools may modify only this lease's changes. If integrating an older
-result, restore its content into the current task explicitly and inspect the
-diff; do not rewrite another task's changes. A rejected cross-task rebase/squash,
-run, global undo, fetch or push needs coordinated operator maintenance, not a CLI
-bypass. Never switch the shared backend to compatibility mode in an ordinary task.
-Do not initialize jj, delete workspaces or publish without relevant authorization.
+Unlock releases both the workspace and protection of the completed task's
+changes. While holding your own workspace lease, use dedicated MCP new, rebase,
+squash, edit and bookmark_set tools to integrate released results, including
+moving main. There is no permanent restriction based on which task created a
+change. Changes you adopt remain protected until your own unlock. Other
+outstanding leases, including legacy quarantine, retain their change protection.
+
+Global undo, fetch and push require all other leases in the repository to be
+released; generic run requires all other leases coordinated by the backend to be
+released. These operations use the ordinary task lease. Do not bypass a refusal
+with CLI or switch to compatibility mode. Do not initialize jj, delete workspaces
+or publish without relevant authorization.
 
 ## Интеграция и выбор проверок
 
