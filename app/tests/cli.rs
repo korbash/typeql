@@ -1,6 +1,49 @@
 use serde_json::json;
 use std::{fs, path::Path, process::Command};
 #[test]
+fn sql_lists_direct_namespace_queries() {
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let dir = std::env::temp_dir().join(format!("typeql namespace cli {}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(dir.join("lua/demo")).unwrap();
+    fs::write(
+        dir.join("typeql.json"),
+        json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("lua/demo/model.lua"),
+        r#"
+local tq=require('typeql')
+return function()
+  local p=tq.project{name='namespace_cli'}
+  local raw,queries=p:namespace('raw'),p:namespace('queries')
+  raw.Rows=p:derive{name='Rows',metrics={amount=tq.undefined(tq.Number)}}
+    :materialized_as{database='test',table='rows'}
+  queries.rows=function() return raw.Rows:select{'amount'} end
+  return {project=p,raw=raw,queries=queries}
+end
+"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
+        .args(["sql", "--list"])
+        .current_dir(&dir)
+        .env("TYPEQL_SELECTED_LAUNCHER", "test")
+        .env_remove("TYPEQL_ROOT")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        json!(["rows"])
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
 fn run_keeps_the_calling_directory_when_the_project_is_redirected() {
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let dir = std::env::temp_dir().join(format!("typeql run {}", uuid::Uuid::new_v4()));

@@ -477,10 +477,10 @@ resolve=function(receiver,name,context,apply_lookup)
   context.values={};for k,v in pairs(supplied.values or {}) do context.values[k]=v end
   context.values.__receiver=receiver
   context._apply_lookup=apply_lookup==true
-  -- Explicit grouped queries keep their own output columns when namespaces
-  -- are selected. Those columns are local to the result, not new imports.
+  -- Projected output columns stay local when namespaces are selected.
+  -- They are part of this result, not additional imported declarations.
   local owner=ds[receiver]
-  if owner and owner.group_result then
+  if owner and (owner.group_result or owner.row_fields) then
     context._available={}
     for _,candidate in ipairs(supplied._available or scope.candidates(context,name)) do
       context._available[#context._available+1]=candidate
@@ -1141,7 +1141,8 @@ lookup=function(receiver,key,internal)
     error('metric '..tostring(key)..' is not imported in '..sets.name(M.type_of(receiver)),2)
   end
   local namespace_context=scope.capture()
-  for _,ns in ipairs(require('typeql.namespaces').selected(namespace_context)) do
+  local row_field=dimension and dimension.row_fields and dimension.value.fields[key]
+  for _,ns in ipairs(not row_field and require('typeql.namespaces').selected(namespace_context) or {}) do
     if require('typeql.namespaces').state(ns).name==key then
       return require('typeql.namespaces').bound(ns,function(name)
         local candidate=resolve(receiver,key..'.'..name,namespace_context)
@@ -1177,8 +1178,7 @@ lookup=function(receiver,key,internal)
   if dimension and dimension.row_fields then
     local raw=dimension.value.fields[key]
     if raw then
-      -- A concrete row projection keeps its inferred return type even when
-      -- its declaration is outside the selected lexical namespaces.
+      -- Keep the concrete value when its declaration is outside the imports.
       local dtype
       for _,decl in ipairs(dimension.catalog or {}) do
         if es[decl] and es[decl].name==key then dtype=es[decl].type;break end

@@ -15,6 +15,20 @@ local function named(list,name)
   error('missing entry '..name)
 end
 describe('Project namespaces',function()
+  it('keeps row columns ahead of same-name namespace qualifiers',function()
+    local p=tq.project()
+    local imports=tq.use{p:namespace('raw')}
+    local rows=p:catalog{name='ColumnNamespaceRows',metrics={
+      raw=tq.returns(tq.String),amount=tq.returns(tq.Number),
+    },rows={{raw='sample',amount=3}}}
+    D.scope.with({values={imports=imports}},function()
+      local selected=rows:filter(rows.amount:gt(0))
+      expect.equal(tq.type_of(selected.raw),tq.String)
+      local result=selected:assign{doubled=selected.amount*2}
+      expect.equal(tq.type_of(result.raw),tq.String)
+      expect.contains(p:compile_sql(result),'"raw"')
+    end)
+  end)
   it('creates stable project namespaces and validates names and values',function()
     local p=tq.project()
     local core=p:namespace('core')

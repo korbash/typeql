@@ -122,6 +122,11 @@ fn compile(b: &mut Bridge, r: &Value, args: &[String]) -> Result<Value> {
     let queries = b.get(r, "queries")?;
     if name == "--list" {
         let names = b.get(&queries, "names")?;
+        if names.is_null() {
+            let mut names = b.keys(&queries)?;
+            names.sort();
+            return Ok(json!(names));
+        }
         return b.data(&names);
     }
     let mut options = Map::new();
