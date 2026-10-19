@@ -34,6 +34,9 @@ pub(crate) struct Operand {
     pub false_refinements: Vec<crate::catalog::Refinement>,
 }
 impl Operand {
+    pub(crate) fn source(&self) -> Value {
+        self.source.clone()
+    }
     pub(crate) fn metric(id: &Value) -> Result<Self> {
         let m = crate::catalog::metric_data(id.as_u64().ok_or("missing metric handle")?)?;
         Ok(Self {
@@ -41,7 +44,7 @@ impl Operand {
             shape: m.shape,
             dtype: m.dtype.clone(),
             returns: m.returns.clone(),
-            source: m.source.clone(),
+            source: m.source(),
             source_id: m.source_id,
             expression: m.expression,
             formula: m.formula,
@@ -152,7 +155,7 @@ fn argument(
         returns: dtype.clone(),
         dtype,
         nullable: is_null,
-        source: receiver.source.clone(),
+        source: receiver.source(),
         source_id: receiver.source_id,
         expression: Some(id),
         formula: Some(id),
@@ -658,8 +661,13 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
         draft,
     )?;
     result["parents"] = json!(parent_ids);
-    result["source"] = source_handle;
-    if result["source"] != receiver.source {
+    result["source_id"] = json!(source_id);
+    result["source"] = if source_handle["_runtime"].is_number() {
+        source_handle
+    } else {
+        crate::context::with(|c| c.catalog.borrow().sources.handle(source_id))
+    };
+    if source_id != receiver.source_id {
         result["source_data"] =
             crate::context::with(|c| c.catalog.borrow().sources.expand(source_id))?;
     }

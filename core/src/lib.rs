@@ -34,6 +34,7 @@ mod semantics;
 pub mod sets;
 mod sources;
 pub mod sql;
+mod storage;
 pub mod temporal;
 pub mod types;
 
@@ -47,12 +48,31 @@ pub fn dispatch(mut request: Value) -> Result<Value, String> {
             request["graph"]["expression_handles"] = serde_json::json!(handles);
         }
         request["graph"] = arena::capture(&request["graph"])?;
-        return arena::finish(dispatch_data(request)?);
+        let result = arena::finish(dispatch_data(&request)?)?;
+        context::with(|c| {
+            let mut sets = c.sets.borrow_mut();
+            sets.promote_value(&request)?;
+            sets.promote_value(&result)
+        })?;
+        return Ok(result);
     }
-    dispatch_data(request)
+    let result = dispatch_data(&request)?;
+    context::with(|c| {
+        let mut sets = c.sets.borrow_mut();
+        sets.promote_value(&request)?;
+        sets.promote_value(&result)
+    })?;
+    Ok(result)
 }
-fn dispatch_data(request: Value) -> Result<Value, String> {
+fn dispatch_data(request: &Value) -> Result<Value, String> {
     match request["operation"].as_str().unwrap_or("") {
+        "storage" => context::with(|c| match request["method"].as_str().unwrap_or("") {
+            method @ ("begin" | "commit" | "abort") => {
+                c.command(method)?;
+                Ok(serde_json::json!(true))
+            }
+            _ => c.store.evaluate(&request),
+        }),
         "diagnostics" => diagnostics::evaluate(&request),
         "allocate" => Ok(serde_json::json!(allocate())),
         "compile" => match request["method"].as_str() {
@@ -101,6 +121,10 @@ fn dispatch_data(request: Value) -> Result<Value, String> {
 }
 
 pub(crate) fn allocate() -> u64 {
-    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    context::with(|context| {
+        context
+            .store
+            .allocate()
+            .unwrap_or_else(|error| panic!("{error}"))
+    })
 }

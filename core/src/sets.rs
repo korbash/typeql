@@ -2,26 +2,27 @@
 //! emptiness, inclusion and overlap decisions are made here.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 type TypeId = usize;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct Node {
+pub(crate) struct Node<T = String> {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) key: String,
     pub(crate) tag: String,
     #[serde(default)]
     pub(crate) name: String,
     #[serde(default)]
-    pub(crate) parts: Vec<String>,
+    pub(crate) parts: Vec<T>,
     #[serde(default)]
-    pub(crate) parent: String,
+    pub(crate) parent: T,
     #[serde(default)]
-    pub(crate) left: String,
+    pub(crate) left: T,
     #[serde(default)]
-    pub(crate) right: String,
+    pub(crate) right: T,
     #[serde(default)]
-    pub(crate) primitive: String,
+    pub(crate) primitive: T,
     #[serde(default)]
     pub(crate) schema: String,
     #[serde(default)]
@@ -38,15 +39,15 @@ pub(crate) struct Node {
     #[serde(default)]
     pub(crate) predicate: String,
     #[serde(default)]
-    pub(crate) fields: Vec<Component>,
+    pub(crate) fields: Vec<Component<T>>,
     #[serde(default)]
     pub(crate) base_union: bool,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct Component {
+pub(crate) struct Component<T = String> {
     pub name: String,
     #[serde(rename = "type")]
-    pub dtype: String,
+    pub dtype: T,
     #[serde(default)]
     pub path: Vec<String>,
 }
@@ -74,19 +75,49 @@ impl Node {
         }
     }
 }
-#[derive(Default)]
 pub(crate) struct Engine {
-    pub(crate) nodes: HashMap<String, Rc<Node>>,
+    pub(crate) nodes: crate::storage::ObjectMap<String, Rc<Node>>,
     relation_hits: std::cell::Cell<u64>,
     relation_misses: std::cell::Cell<u64>,
     dnf_terms: std::cell::Cell<u64>,
-    type_ids: HashMap<String, TypeId>,
-    empty: HashMap<TypeId, bool>,
-    subtypes: HashMap<(TypeId, TypeId), bool>,
-    disjoint: HashMap<(TypeId, TypeId), bool>,
+    empty: crate::storage::ObjectMap<TypeId, bool>,
+    subtypes: crate::storage::ObjectMap<(TypeId, TypeId), bool>,
+    disjoint: crate::storage::ObjectMap<(TypeId, TypeId), bool>,
+    scratch: bool,
+}
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new(crate::storage::Store::memory().expect("set store"))
+    }
 }
 type Term = Vec<(String, bool)>;
 impl Engine {
+    pub(crate) fn new(store: Rc<crate::storage::Store>) -> Self {
+        use crate::storage::{ObjectMap, Role};
+        Self {
+            nodes: ObjectMap::new(Rc::clone(&store), Role::Set),
+            empty: ObjectMap::new(Rc::clone(&store), Role::EmptyFact),
+            subtypes: ObjectMap::new(Rc::clone(&store), Role::SubtypeFact),
+            disjoint: ObjectMap::new(store, Role::DisjointFact),
+            relation_hits: Default::default(),
+            relation_misses: Default::default(),
+            dnf_terms: Default::default(),
+            scratch: false,
+        }
+    }
+    pub(crate) fn flush(&mut self) -> Result<(), String> {
+        self.nodes.flush()?;
+        self.empty.flush()?;
+        self.subtypes.flush()?;
+        self.disjoint.flush()
+    }
+    pub(crate) fn clear_decoded(&mut self) {
+        self.scratch = false;
+        self.nodes.clear_decoded();
+        self.empty.clear_decoded();
+        self.subtypes.clear_decoded();
+        self.disjoint.clear_decoded();
+    }
     pub(crate) fn node(&self, key: &str) -> Result<Rc<Node>, String> {
         self.nodes
             .get(key)
@@ -95,17 +126,78 @@ impl Engine {
     }
     pub(crate) fn insert(&mut self, node: Node) -> String {
         let key = node.key.clone();
-        let next = self.type_ids.len();
-        self.type_ids.entry(key.clone()).or_insert(next);
-        self.nodes
-            .entry(key.clone())
-            .or_insert_with(|| Rc::new(node));
+        if !self.nodes.contains_key(&key) {
+            if self.scratch {
+                self.nodes.insert_ephemeral(key.clone(), Rc::new(node));
+            } else {
+                self.nodes.insert(key.clone(), Rc::new(node));
+            }
+        }
+        if !self.scratch {
+            self.nodes.promote(&key);
+        }
         key
     }
+    /// Lattice proofs are command-local scratch, not a precomputed persistent
+    /// relation matrix. Only types that escape in a semantic result are promoted.
+    pub(crate) fn with_scratch<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let previous = std::mem::replace(&mut self.scratch, true);
+        let result = f(self);
+        self.scratch = previous;
+        result
+    }
+    pub(crate) fn promote_value(&mut self, value: &Value) -> Result<(), String> {
+        if !self.nodes.has_ephemeral() {
+            return Ok(());
+        }
+        let mut roots = Vec::new();
+        fn collect(value: &Value, roots: &mut Vec<String>) {
+            match value {
+                Value::String(key) => roots.push(key.clone()),
+                Value::Array(values) => {
+                    for v in values {
+                        collect(v, roots)
+                    }
+                }
+                Value::Object(values) => {
+                    for (key, v) in values {
+                        roots.push(key.clone());
+                        collect(v, roots)
+                    }
+                }
+                _ => (),
+            }
+        }
+        collect(value, &mut roots);
+        while let Some(key) = roots.pop() {
+            let Some(node) = self.nodes.cached(key.as_str()).cloned() else {
+                continue;
+            };
+            if !self.nodes.promote(&key) {
+                continue;
+            }
+            roots.extend(
+                [
+                    node.parent.clone(),
+                    node.left.clone(),
+                    node.right.clone(),
+                    node.primitive.clone(),
+                ]
+                .into_iter()
+                .filter(|key| !key.is_empty()),
+            );
+            roots.extend(node.parts.iter().cloned());
+            roots.extend(node.fields.iter().map(|field| field.dtype.clone()));
+        }
+        Ok(())
+    }
     fn type_id(&self, key: &str) -> Result<TypeId, String> {
-        self.type_ids
-            .get(key)
-            .copied()
+        self.nodes
+            .object_id(key)
+            .map(|id| id as usize)
             .ok_or_else(|| format!("unknown set node {key}"))
     }
     pub(crate) fn stats(&self) -> Value {
@@ -257,7 +349,11 @@ impl Engine {
                 break;
             }
         }
-        self.empty.insert(id, answer);
+        if self.scratch {
+            self.empty.insert_ephemeral(id, answer);
+        } else {
+            self.empty.insert(id, answer);
+        }
         Ok(answer)
     }
     fn nonempty(&mut self, term: Term) -> Result<bool, String> {
@@ -496,7 +592,11 @@ impl Engine {
             let intersection = self.combine("intersection", a, &not)?;
             self.is_empty(&intersection)?
         };
-        self.subtypes.insert(key, result);
+        if self.scratch {
+            self.subtypes.insert_ephemeral(key, result);
+        } else {
+            self.subtypes.insert(key, result);
+        }
         Ok(result)
     }
     pub(crate) fn disjoint(&mut self, a: &str, b: &str) -> Result<bool, String> {
@@ -537,7 +637,11 @@ impl Engine {
             let i = self.combine("intersection", a, b)?;
             self.is_empty(&i)?
         };
-        self.disjoint.insert(key, result);
+        if self.scratch {
+            self.disjoint.insert_ephemeral(key, result);
+        } else {
+            self.disjoint.insert(key, result);
+        }
         Ok(result)
     }
 }
@@ -657,6 +761,36 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod compact_relation_tests {
     use super::*;
+    #[test]
+    fn lattice_scratch_is_discarded_and_escaping_types_are_promoted_transitively() {
+        let store = crate::storage::Store::memory().unwrap();
+        let mut engine = Engine::new(Rc::clone(&store));
+        for (key, tag) in [("0", "empty"), ("1", "any"), ("a", "atom"), ("b", "atom")] {
+            engine.insert(Node::syntax(key.into(), tag));
+        }
+        engine.flush().unwrap();
+        store.commit().unwrap();
+        engine.clear_decoded();
+        store.begin().unwrap();
+        let (output, discarded) = engine
+            .with_scratch(|engine| {
+                let negated = engine.negate("a")?;
+                let output = engine.combine("product", "a", &negated)?;
+                let discarded = engine.negate("b")?;
+                assert!(!engine.subtype("a", "b")?);
+                Ok((output, discarded))
+            })
+            .unwrap();
+        engine.promote_value(&json!({"type":output})).unwrap();
+        engine.flush().unwrap();
+        store.commit().unwrap();
+        engine.clear_decoded();
+        store.begin().unwrap();
+        assert_eq!(engine.node(&output).unwrap().tag, "product");
+        assert!(engine.node(&discarded).is_err());
+        assert_eq!(engine.subtypes.len(), 0);
+        assert_eq!(engine.nodes.len(), 6);
+    }
     #[test]
     fn compact_keys_and_product_shortcuts_match_the_general_evaluator() {
         let mut e = Engine::default();

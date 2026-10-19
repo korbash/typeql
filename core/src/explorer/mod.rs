@@ -3,6 +3,7 @@
 mod graph;
 mod model;
 mod navigation;
+mod normalized;
 mod provenance;
 mod transport;
 mod views;
@@ -37,21 +38,29 @@ struct Registration {
     #[serde(default)]
     namespaces: Vec<Value>,
 }
+#[derive(Clone, Serialize, Deserialize)]
 struct Session {
     document: Document,
     graph: Graph,
+    #[serde(skip)]
     scopes: HashMap<String, views::Scoped>,
-    views: HashMap<String, Value>,
+    #[serde(skip)]
+    views: HashMap<String, views::View>,
+    #[serde(skip)]
+    view_inputs: HashMap<String, views::Options>,
     dictionaries: HashMap<String, transport::Dictionary>,
 }
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     signature: String,
     version: String,
     pending: Option<(String, Registration)>,
     graph: Graph,
     sessions: HashMap<String, Session>,
+    #[serde(skip)]
     navigation: HashMap<String, std::rc::Rc<navigation::Navigation>>,
+    #[serde(skip)]
+    saved: Option<normalized::Root>,
 }
 impl Store {
     fn navigation(&mut self, order: &[String]) -> (String, std::rc::Rc<navigation::Navigation>) {
@@ -89,6 +98,9 @@ fn generation() -> String {
     )
 }
 pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
+    if let Some(result) = normalized::fast(request)? {
+        return Ok(result);
+    }
     if let Some(nodes) = request["nodes"]
         .as_array()
         .filter(|_| matches!(request["method"].as_str(), Some("prepare" | "provenance")))
@@ -155,14 +167,17 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                     roots.extend([json!(d.domain), json!(d.result)]);
                 }
                 let topology = crate::sets::with_engine(|engine| {
-                    crate::inspection::evaluate(
-                        engine,
-                        &json!({"method":"graph_nodes","roots":roots,"paths":paths}),
-                    )
+                    engine.with_scratch(|engine| {
+                        crate::inspection::evaluate(
+                            engine,
+                            &json!({"method":"graph_nodes","roots":roots,"paths":paths}),
+                        )
+                    })
                 })?;
                 crate::context::with(|c| {
                     let mut s = c.explorer.borrow_mut();
                     s.pending = Some((signature, data));
+                    c.explorer.changed();
                 });
                 Ok(topology)
             })
@@ -231,7 +246,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                 links(&mut n.link, &canonical);
             }
             let mut edges = Vec::new();
-            for d in data.declarations {
+            for mut d in data.declarations {
                 let source = mapping
                     .get(&d.domain)
                     .ok_or("missing metric domain")?
@@ -241,7 +256,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                     .ok_or("missing metric result")?
                     .clone();
                 let identity_reference =
-                    d.link.extra.get("identityReference") == Some(&json!(true));
+                    d.link.extra.remove("identityReference") == Some(json!(true));
                 edges.push(Edge {
                     id: format!(
                         "declaration:{}",
@@ -306,6 +321,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                     ]),
                     ..Graph::default()
                 };
+                c.explorer.changed();
                 Ok(json!({"version":s.version}))
             })
         }
@@ -362,9 +378,11 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                             graph,
                             scopes: HashMap::new(),
                             views: HashMap::new(),
+                            view_inputs: HashMap::new(),
                             dictionaries: HashMap::new(),
                         },
                     );
+                    c.explorer.changed();
                 }
                 let root = &s.sessions[&session].graph.root;
                 let resource = json!({"version":s.version});
@@ -434,16 +452,21 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                     );
                 }
                 let scope = &session.scopes[&scope_key];
-                let mut view = if let Some(v) = session.views.get(&view_key) {
+                let full = if let Some(v) = session.views.get(&view_key) {
                     v.clone()
                 } else {
-                    let v = json!(views::view(&session.graph, scope, &options));
+                    let v = views::view(&session.graph, scope, &options);
                     if session.views.len() >= 64 {
                         session.views.clear();
                     }
                     session.views.insert(view_key.clone(), v.clone());
+                    session
+                        .view_inputs
+                        .insert(view_key.clone(), options.clone());
+                    c.explorer.changed();
                     v
                 };
+                let mut view = json!(full);
                 view["version"] = json!(version);
                 view["scopeId"] = json!(scope_key);
                 if request["knownScope"] != scope_key {
@@ -654,7 +677,13 @@ mod tests {
         crate::dispatch(data).unwrap()
     }
     fn register(name: &str) -> String {
-        let registration = json!({"dimensions":[{"type":"explorer-atom","link":{"name":name,"path":"base.Model"}}],"aliases":{"dimensions.Alias":"explorer-atom"},"namespaces":[{"name":"core","exports":[]}]});
+        register_with_identity(name, false)
+    }
+    fn register_with_identity(name: &str, identity: bool) -> String {
+        let mut registration = json!({"dimensions":[{"type":"explorer-atom","link":{"name":name,"path":"base.Model"}}],"aliases":{"dimensions.Alias":"explorer-atom"},"namespaces":[{"name":"core","exports":[]}]});
+        if identity {
+            registration["declarations"] = json!([{"domain":"explorer-atom","result":"explorer-atom","link":{"name":"id","path":"base.Model.id","identityReference":true}}]);
+        }
         let topology = call(
             "prepare",
             json!({"registration":registration,"nodes":[{"key":"explorer-atom","tag":"atom","name":"Model"}]}),
@@ -683,6 +712,26 @@ mod tests {
             .as_str()
             .unwrap()
             .into()
+    }
+    #[test]
+    fn identity_reference_edge_survives_typed_storage_round_trip() {
+        let database = crate::storage::Store::memory().unwrap();
+        let expected = crate::context::enter(
+            Rc::new(crate::context::CoreContext::new(database.clone())),
+            || {
+                crate::context::with(|c| c.command("begin")).unwrap();
+                register_with_identity("Model", true);
+                let graph = call("graph", json!({}));
+                assert_eq!(graph["edges"][0]["identityReference"], true);
+                crate::context::with(|c| c.command("commit")).unwrap();
+                graph
+            },
+        );
+        crate::context::enter(Rc::new(crate::context::CoreContext::new(database)), || {
+            crate::context::with(|c| c.command("begin")).unwrap();
+            assert_eq!(call("graph", json!({})), expected);
+            crate::context::with(|c| c.command("commit")).unwrap();
+        });
     }
     #[test]
     fn shared_catalog_and_scope_are_sent_once_and_registration_invalidates_sessions() {
@@ -717,6 +766,56 @@ mod tests {
             assert_ne!(next_version, version);
             assert_eq!(call("view", request)["reset"], true);
         })
+    }
+    #[test]
+    fn ready_view_reopens_without_loading_the_workspace_or_writing_objects() {
+        let database = crate::storage::Store::memory().unwrap();
+        let (request, expected) = crate::context::enter(
+            Rc::new(crate::context::CoreContext::new(database.clone())),
+            || {
+                crate::context::with(|c| c.command("begin")).unwrap();
+                let version = register("Model");
+                crate::context::with(|c| c.command("commit")).unwrap();
+                crate::context::with(|c| c.command("begin")).unwrap();
+                let open = call(
+                    "open",
+                    json!({"compact":true,"options":{"order":["core"],"direction":"out","depth":1},"document":{"name":"Model","kind":"dimension","path":"base.Model","types":[{"name":"Model","path":"base.Model"}],"related":{"supersets":[{"name":"Related","kind":"dimension","metrics":[]}]}}}),
+                );
+                assert!(
+                    open["view"]["dictionary"]["size"].is_number(),
+                    "open must render its uncommitted new session"
+                );
+                let mut request = json!({"version":version,"session":open["session"],"compact":true,"options":{"order":["core"],"direction":"out","depth":1}});
+                let first = call("view", request.clone());
+                request["knownScope"] = first["scopeId"].clone();
+                request["dictionaryId"] = first["dictionary"]["id"].clone();
+                request["knownRows"] = first["dictionary"]["size"].clone();
+                let expected = call("view", request.clone());
+                crate::context::with(|c| c.command("commit")).unwrap();
+                (request, expected)
+            },
+        );
+        let before = database.stats();
+        let ids = database.next_id().unwrap();
+        crate::context::enter(
+            Rc::new(crate::context::CoreContext::new(database.clone())),
+            || {
+                crate::context::with(|c| c.command("begin")).unwrap();
+                assert_eq!(call("view", request), expected);
+                crate::context::with(|c| c.command("commit")).unwrap();
+            },
+        );
+        let after = database.stats();
+        assert_eq!(ids, database.next_id().unwrap());
+        assert_eq!(before["object_writes"], after["object_writes"]);
+        assert_eq!(
+            before["commits"], after["commits"],
+            "a ready view committed a read"
+        );
+        assert!(
+            after["decoded_bytes"].as_u64().unwrap() - before["decoded_bytes"].as_u64().unwrap()
+                < 16384
+        );
     }
     #[test]
     fn selected_document_is_graph_root_instead_of_its_parent_context() {

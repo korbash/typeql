@@ -22,9 +22,10 @@ end
 
 local function evaluate(request, operation)
   local ok, result = xpcall(function()
-    return assert(evaluators[operation], "unknown LSP worker operation")(request)
+    return require('typeql.native').command(assert(evaluators[operation], "unknown LSP worker operation"),request)
   end, debug.traceback)
-  return ok and { ok = true, result = result } or { ok = false, error = tostring(result) }
+  local rebind=not ok and type(result)=='table' and result.typeql_control=='rebind'
+  return ok and { ok = true, result = result } or { ok = false, error = rebind and 'model binding required' or tostring(result),code=rebind and 'rebind' or nil }
 end
 
 if arg[1] == "--stdio" then

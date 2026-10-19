@@ -6,4 +6,4 @@ package.path = table.concat({library..'/lua/?.lua',library..'/lua/?/init.lua',
 local script = assert(arg[1], 'usage: typeql --run SCRIPT [ARGS]')
 table.remove(arg, 1)
 arg[0] = script
-assert(loadfile(script))()
+require('typeql.native').command(assert(loadfile(script)))

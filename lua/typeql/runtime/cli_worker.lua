@@ -23,11 +23,14 @@ local suite
 local function execute(r)
  local v=unpack_value(r.object)
  local args={};for i,a in ipairs(r.args or {}) do args[i]=unpack_value(a) end
- if r.op=='load' then registry=require(assert(os.getenv('TYPEQL_PROJECT_MODULE')))();return pack(registry)
+ if r.op=='load' then registry=require('typeql.runtime.definitions').load(assert(os.getenv('TYPEQL_PROJECT_MODULE')));return pack(registry)
  elseif r.op=='module' then return pack(require(r.name))
+ elseif r.op=='invoke' then
+  local result=require('typeql.runtime.definitions').call(require(r.module)[r.name],table.unpack(args,1,#(r.args or {})))
+  return r.data and J.decode(J.encode(result)) or pack(result)
  elseif r.op=='file' then return pack(assert(loadfile(r.path,'t',r.data_only and {} or _G))())
  elseif r.op=='get' then return pack(v[r.key])
- elseif r.op=='call' then return pack(v(table.unpack(args,1,#(r.args or {}))))
+ elseif r.op=='call' then return pack(require('typeql.runtime.definitions').call(v,table.unpack(args,1,#(r.args or {}))))
  elseif r.op=='method' then return pack(v[r.name](v,table.unpack(args,1,#(r.args or {}))))
  elseif r.op=='keys' then local keys=J.array();for k in pairs(v) do keys[#keys+1]=k end;return keys
  elseif r.op=='json' then return J.decode(J.encode(v))
@@ -61,6 +64,7 @@ local function execute(r)
  error('unknown bridge operation: '..tostring(r.op))
 end
 for line in io.lines() do
- local ok,result=xpcall(function() return execute(J.decode(line)) end,debug.traceback)
- output:write(J.encode(ok and {result=result} or {error=tostring(result)}),'\n');output:flush()
+ local ok,result=xpcall(function() return require('typeql.native').command(execute,J.decode(line)) end,debug.traceback)
+ local rebind=not ok and type(result)=='table' and result.typeql_control=='rebind'
+ output:write(J.encode(ok and {result=result} or {error=rebind and 'model binding required' or tostring(result),code=rebind and 'rebind' or nil}),'\n');output:flush()
 end

@@ -46,7 +46,7 @@ impl Options {
         Ok(())
     }
 }
-#[derive(Clone, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Drawing {
     pub nodes: Vec<Node>,
@@ -160,7 +160,7 @@ pub fn namespace_edges(edges: &[Edge], order: &[String]) -> Vec<Edge> {
     })
     .collect()
 }
-#[derive(Clone, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct NamespaceMetrics {
     pub visible: Vec<Edge>,
     pub additions: Vec<Edge>,
@@ -298,7 +298,7 @@ impl Scoped {
         serde_json::json!({"id":self.id,"document":self.document,"resolutions":self.visibility.resolutions,"declarations":self.visibility.declarations,"identities":self.visibility.identities,"navigation":self.navigation.payload()})
     }
 }
-#[derive(Clone, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
     #[serde(flatten)]

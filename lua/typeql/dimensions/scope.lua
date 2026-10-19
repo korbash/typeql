@@ -1,6 +1,9 @@
 -- Runtime and LSP share declaration objects and this lexical resolver.
 local M = {}
 local paths = require('typeql.paths')
+-- The selected helper is covered by the native engine fingerprint. This is
+-- only an existence probe, not a read of the model's input data.
+local open_helper=io.open
 local adapter_directory=assert(paths.source(debug.getinfo(1,'S').source):match('^(.*)/dimensions/[^/]+$'))..'/'
 local declarations = setmetatable({}, {__mode='k'})
 local modules, modules_by_name = {}, {}
@@ -35,7 +38,7 @@ local function index(path)
   local name='typeql'..paths.executable_suffix
   local legacy='typeql-lsp'..paths.executable_suffix
   local binary=os.getenv('TYPEQL_LSP_BIN') or (installed and installed..'/bin/'..name) or (root..'/bin/'..name)
-  local executable=io.open(binary,'rb')
+  local executable=open_helper(binary,'rb')
   if not executable then
     binary=root..'/app/target/debug/'..legacy; executable=io.open(binary,'rb')
   end
@@ -98,10 +101,13 @@ function M.location(skip_source)
   end
   return {path='<runtime>',line=1}
 end
-function M.register(value, entry)
+function M.restore(value,entry,restore_scope)
   entry.definition=entry.definition or M.location()
+  if restore_scope~=false then
+    entry.restored=true
+    entry.definition.scope=entry.definition.scope or lexical(entry.definition.path,entry.definition.line)
+  end
   declarations[value]=entry
-  M.remember(value)
   local p=entry.definition.path
   modules[p]=modules[p] or setmetatable({}, {__mode='k'})
   modules[p][value]=entry
@@ -109,6 +115,10 @@ function M.register(value, entry)
   local name=entry.name or ''
   modules_by_name[p][name]=modules_by_name[p][name] or setmetatable({}, {__mode='k'})
   modules_by_name[p][name][value]=entry
+end
+function M.register(value,entry)
+  M.restore(value,entry,false)
+  M.remember(value)
 end
 function M.entry(value) return declarations[value] end
 function M.capture()
@@ -166,7 +176,7 @@ function M.candidates(context,wanted)
       return
     end
     if declarations[value] then add(value,origin,rank); return end
-    if type(value)~='table' or getmetatable(value)~=nil or visited[value] or depth>3 then return end
+    if not require('typeql.util').is_plain(value) or visited[value] or depth>3 then return end
     visited[value]=true
     for _,child in pairs(value) do walk(child,origin,rank,depth+1) end
   end
@@ -184,7 +194,7 @@ function M.candidates(context,wanted)
   for _,value in pairs(context.values or {}) do
     if not exports[value] then
       imported(value)
-      if type(value)=='table' and getmetatable(value)==nil then
+      if require('typeql.util').is_plain(value) then
         for _,child in pairs(value) do imported(child) end
       end
     end
@@ -203,8 +213,9 @@ function M.candidates(context,wanted)
   -- Lexical intervals are refined by the syntax index when available.
   for value,entry in pairs(declarations_for(context.path)) do
     local d=entry.definition
-    if d.fn~=context.fn and d.line<=(context.line or 0)
-      and (d.main or (d.first<=(context.first or 0) and d.last>=(context.last or 0)))
+    local same_frame=entry.restored and type(d.first)=='number' and type(d.last)=='number' and d.first==context.first and d.last==context.last
+    if d.fn~=context.fn and not same_frame and d.line<=(context.line or 0)
+      and (d.main==true or (type(d.first)=='number' and type(d.last)=='number' and d.first<=(context.first or 0) and d.last>=(context.last or 0)))
       and ancestor(context.path,d.scope,context.scope) then
       add(value,'outer',50)
     end

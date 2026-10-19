@@ -241,6 +241,10 @@ impl Store for Registered<'_> {
     }
     fn source(&self, source: &FormulaSource) -> Result<crate::catalog::Source> {
         Ok(match source {
+            FormulaSource::Stored { source_id } => {
+                serde_json::from_value(self.catalog.sources.expand(*source_id)?)
+                    .map_err(|e| e.to_string())?
+            }
             FormulaSource::Data(source) => source.clone(),
             FormulaSource::Runtime { _runtime } => {
                 self.catalog.sources.runtime_record(*_runtime)?.data.clone()

@@ -65,7 +65,7 @@ impl Members {
         }
     }
 }
-#[derive(Clone, Default, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Counts {
     pub metric_count: usize,
@@ -75,7 +75,7 @@ pub struct Counts {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub graph_metric_count: Option<usize>,
 }
-#[derive(Clone, Default, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Tree {
     pub key: String,
     pub name: String,
@@ -206,7 +206,7 @@ fn select(nodes: &[Tree], query: &str) -> Vec<Tree> {
         })
         .collect()
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Navigation {
     pub visible: Members,
     pub counts: BTreeMap<String, Counts>,

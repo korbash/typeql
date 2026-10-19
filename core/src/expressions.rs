@@ -17,6 +17,10 @@ impl crate::arena_transform::Store for Formulas {
     }
     fn source(&self, source: &crate::formula::FormulaSource) -> Result<crate::catalog::Source> {
         match source {
+            crate::formula::FormulaSource::Stored { source_id } => crate::context::with(|c| {
+                serde_json::from_value(c.catalog.borrow().sources.expand(*source_id)?)
+                    .map_err(|e| e.to_string())
+            }),
             crate::formula::FormulaSource::Data(source) => Ok(source.clone()),
             crate::formula::FormulaSource::Runtime { _runtime } => {
                 crate::context::with(|c| c.catalog.borrow().sources.runtime_typed(*_runtime))

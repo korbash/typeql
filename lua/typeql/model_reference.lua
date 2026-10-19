@@ -27,6 +27,15 @@ end
 function M.type_of(value)
   return type_by_model[value]
 end
+function M.restore(model,value_type)
+  local project=require('typeql.metric').state(model).project
+  if project then
+    sources[project]=sources[project] or setmetatable({}, {__mode='v'})
+    sources[project][require('typeql.dimensions.set').state(value_type).key]=model
+  end
+  type_by_model[model]=value_type;model_by_type[value_type]=model
+  require('typeql.ast').register_plan(require('typeql.metric').state(model).plan,value_type)
+end
 
 
 function M.model(value_type,project)

@@ -14,7 +14,7 @@ function M.document(value, title, options)
     -- Builders keep the original local while materialized_as returns a clone.
     -- Match that exact object, never another model with the same name (or a
     -- selected/filtered derivative), using the completed project's registry.
-    local physical = original.project:materializations()[original.name]
+    local physical = original.project:_materialization(original.name)
     if physical and rawequal(metric.state(physical).materialization_origin, value) then
       value = physical
       original = metric.state(value)

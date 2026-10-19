@@ -30,6 +30,7 @@ extern "C" {
     fn lua_rawget(state: *mut LuaState, index: c_int) -> c_int;
     fn lua_type(state: *mut LuaState, index: c_int) -> c_int;
     fn lua_gettop(state: *mut LuaState) -> c_int;
+    fn lua_checkstack(state: *mut LuaState, extra: c_int) -> c_int;
     fn lua_settop(state: *mut LuaState, index: c_int);
     fn lua_topointer(state: *mut LuaState, index: c_int) -> *const c_void;
     fn lua_toboolean(state: *mut LuaState, index: c_int) -> c_int;
@@ -68,6 +69,9 @@ unsafe fn read(
     null: *const c_void,
     seen: &mut HashSet<*const c_void>,
 ) -> Result<Value, String> {
+    if lua_checkstack(state, 8) == 0 {
+        return Err("TypeQL input exceeds the Lua stack limit".into());
+    }
     let index = if index < 0 {
         lua_gettop(state) + index + 1
     } else {
@@ -163,7 +167,10 @@ unsafe fn read(
 fn json_number(value: i64) -> Value {
     Value::Number(value.into())
 }
-unsafe fn output(state: *mut LuaState, value: &Value) {
+unsafe fn output(state: *mut LuaState, value: &Value) -> Result<(), String> {
+    if lua_checkstack(state, 8) == 0 {
+        return Err("TypeQL output exceeds the Lua stack limit".into());
+    }
     match value {
         Value::Null => lua_pushvalue(state, 2),
         Value::Bool(value) => lua_pushboolean(state, *value as c_int),
@@ -183,7 +190,7 @@ unsafe fn output(state: *mut LuaState, value: &Value) {
                 lua_setmetatable(state, -2);
             }
             for (index, value) in values.iter().enumerate() {
-                output(state, value);
+                output(state, value)?;
                 lua_rawseti(state, -2, index as i64 + 1);
             }
         }
@@ -194,11 +201,12 @@ unsafe fn output(state: *mut LuaState, value: &Value) {
             }
             for (key, value) in values {
                 push(state, key);
-                output(state, value);
+                output(state, value)?;
                 lua_settable(state, -3);
             }
         }
     }
+    Ok(())
 }
 unsafe extern "C" fn request_data(state: *mut LuaState) -> c_int {
     let context = match owner(state) {
@@ -243,7 +251,12 @@ unsafe extern "C" fn request_data(state: *mut LuaState) -> c_int {
         }
         result
     }))
-    .unwrap_or_else(|_| Err("TypeQL core encountered an internal error".into()));
+    .unwrap_or_else(|failure| {
+        Err(failure
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_else(|| "TypeQL core encountered an internal error".into()))
+    });
     let begin = if timed {
         crate::diagnostics::cpu_ns()
     } else {
@@ -251,8 +264,16 @@ unsafe extern "C" fn request_data(state: *mut LuaState) -> c_int {
     };
     let count = match result {
         Ok(value) => {
-            output(state, &value);
-            1
+            let top = lua_gettop(state);
+            match output(state, &value) {
+                Ok(()) => 1,
+                Err(error) => {
+                    lua_settop(state, top);
+                    lua_pushnil(state);
+                    push(state, &error);
+                    2
+                }
+            }
         }
         Err(error) => {
             lua_pushnil(state);
@@ -370,6 +391,14 @@ unsafe extern "C" fn binary_stdio(state: *mut LuaState) -> c_int {
 }
 #[no_mangle]
 pub unsafe extern "C" fn luaopen_typeql_core(state: *mut LuaState) -> c_int {
+    let context = match crate::context::CoreContext::configured() {
+        Ok(context) => context,
+        Err(failure) => {
+            lua_pushnil(state);
+            push(state, &failure);
+            return 2;
+        }
+    };
     lua_createtable(state, 0, 4);
     lua_pushcclosure(state, run_process, 0);
     lua_setfield(state, -2, b"run_process\0".as_ptr().cast());
@@ -378,9 +407,7 @@ pub unsafe extern "C" fn luaopen_typeql_core(state: *mut LuaState) -> c_int {
     lua_pushcclosure(state, binary_stdio, 0);
     lua_setfield(state, -2, b"binary_stdio\0".as_ptr().cast());
     let owner = lua_newuserdatauv(state, std::mem::size_of::<Owner>(), 0);
-    owner
-        .cast::<Owner>()
-        .write(Some(Rc::new(crate::context::CoreContext::default())));
+    owner.cast::<Owner>().write(Some(Rc::new(context)));
     lua_createtable(state, 0, 1);
     lua_pushcclosure(state, release_context, 0);
     lua_setfield(state, -2, b"__gc\0".as_ptr().cast());

@@ -1,4 +1,7 @@
 local M = {}
+function M.is_plain(value)
+  return type(value)=='table' and (getmetatable(value)==nil or getmetatable(value)=='TypeQL registry')
+end
 
 
 function M.pack(...)

@@ -2,16 +2,17 @@
 //! views contain row IDs, and later responses send only newly introduced rows.
 use serde_json::{json, Value};
 use std::collections::HashMap;
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Dictionary {
     pub id: String,
-    rows: Vec<Value>,
-    index: HashMap<String, usize>,
-    views: HashMap<String, Value>,
+    pub(super) rows: Vec<Value>,
+    pub(super) index: HashMap<Vec<u8>, usize>,
+    #[serde(skip)]
+    pub(super) views: HashMap<String, Value>,
 }
 impl Dictionary {
     fn row(&mut self, value: Value) -> Value {
-        let key = value.to_string();
+        let key = crate::storage::canonical_key(&value).expect("dictionary row key");
         let id = if let Some(id) = self.index.get(&key) {
             *id
         } else {

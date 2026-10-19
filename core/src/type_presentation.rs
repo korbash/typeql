@@ -236,6 +236,9 @@ fn render_uncached(
     }
 }
 pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, String> {
+    engine.with_scratch(|engine| evaluate_inner(engine, request))
+}
+fn evaluate_inner(engine: &mut Engine, request: &Value) -> Result<Value, String> {
     let mut aliases: Vec<Alias> =
         serde_json::from_value(request["aliases"].clone()).map_err(|e| e.to_string())?;
     for (i, a) in aliases.iter_mut().enumerate() {

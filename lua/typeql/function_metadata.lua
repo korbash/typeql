@@ -9,6 +9,9 @@ function M.describe(fn, description)
 end
 function M.get(fn) return descriptions[fn] end
 function M.has_fallback(fn, name)
+  local definitions=package.loaded['typeql.runtime.definitions']
+  local saved=definitions and definitions.function_info(fn)
+  if saved and saved.restored then return saved.fallbacks[name]==true end
   local info = debug.getinfo(fn, "S")
   if info.source:sub(1, 1) ~= "@" then return false end
   local file = io.open(info.source:sub(2), "r")

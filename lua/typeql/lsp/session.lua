@@ -63,7 +63,7 @@ local function instrument(source, offsets, name)
 end
 
 local function copy_registries(value, seen)
-  if type(value) ~= "table" or getmetatable(value) ~= nil then return value end
+  if not require('typeql.util').is_plain(value) then return value end
   if seen[value] then return seen[value] end
   local result = {}
   seen[value] = result
@@ -93,6 +93,7 @@ function M.new(overlays)
       return require(name)
     end
     self.dependencies[path] = true
+    require('typeql.native').observe(path,overlay and overlay.source)
     local source = overlay and overlay.source
     if not source then
       local input = assert(io.open(path, "rb"))
@@ -135,7 +136,7 @@ function M.new(overlays)
   function self.project()
     if not self.built then
       self.built, self.building = true, true
-      local ok, result = pcall(function() return load_module(entrypoint)() end)
+      local ok, result = pcall(function() return require('typeql.runtime.definitions').load(entrypoint,load_module) end)
       self.building = false
       if ok then self.value = result else self.failure = tostring(result) end
     end

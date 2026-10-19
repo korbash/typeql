@@ -15,7 +15,7 @@ local function exports(registry)
   local out,seen={},{}
   local function visit(value,path)
     if D.is(value) or type(value)=="function" then out[path]=value
-    elseif type(value)=="table" and getmetatable(value)==nil and not seen[value] then
+    elseif require('typeql.util').is_plain(value) and not seen[value] then
       seen[value]=true
       for name,child in pairs(value) do if type(name)=="string" then visit(child,path.."."..name) end end
       seen[value]=nil
@@ -34,6 +34,11 @@ local function definition(value)
   return d and {path=d.path,line=d.line}
 end
 function M.ensure(registry)
+  local definitions=package.loaded['typeql.runtime.definitions']
+  if definitions and definitions.is_restored(registry) and N.revision(registry.project)==0 and N.model_revision(registry.project)==0 then
+    local ready=native.request{operation='explorer',method='ready'}
+    if ready.ready then return ready.version end
+  end
   local revision=N.model_revision(registry.project)
   local namespace_revision=N.revision(registry.project)
   local inventory=exports(registry)

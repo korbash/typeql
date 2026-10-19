@@ -6,6 +6,9 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, String> {
+    engine.with_scratch(|engine| evaluate_inner(engine, request))
+}
+fn evaluate_inner(engine: &mut Engine, request: &Value) -> Result<Value, String> {
     let dtype = request["left"].as_str().unwrap_or("0");
     let null = request["null"].as_str().unwrap_or("");
     let method = request["method"].as_str().unwrap_or("");

@@ -505,6 +505,10 @@ pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, St
     let b = request["right"].as_str().unwrap_or("0");
     let null = request["null"].as_str().unwrap_or("");
     let value = match request["method"].as_str().unwrap_or("") {
+        "restore" => {
+            engine.node(a)?;
+            json!({"type":a})
+        }
         "union" | "intersection" | "negate" | "carrier" | "product" | "nonnull" => {
             let method = request["method"].as_str().unwrap();
             let key = match method {

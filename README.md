@@ -96,7 +96,8 @@ the Explorer startup lock and `.typeql/previews/`. Opening this checkout uses
 `TYPEQL_PREVIEW_DIR` overrides are also resolved against that consumer's root.
 Frontend assets and compiler output remain SDK build artifacts. Graph layout
 and navigation caches currently live in browser memory; UI preferences use
-browser local storage. There is no graph cache file in the SDK.
+browser local storage. The experimental [redb semantic store](docs/redb-storage.md)
+can use a file in the consumer's ignored `.typeql/` directory.
 
 ## Build from source
 

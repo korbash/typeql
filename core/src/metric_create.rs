@@ -7,6 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize)]
 pub(crate) struct Draft {
+    pub(crate) project_id: Option<u64>,
+    #[serde(default)]
+    pub(crate) annotations: crate::catalog::Annotations,
     pub(crate) shape: MetricShape,
     pub(crate) source: Value,
     pub(crate) source_data: Option<Value>,
@@ -39,6 +42,8 @@ pub(crate) struct Draft {
 impl Default for Draft {
     fn default() -> Self {
         Self {
+            project_id: None,
+            annotations: Default::default(),
             shape: MetricShape::Scalar,
             source: Value::Null,
             source_data: None,
@@ -133,7 +138,7 @@ pub(crate) fn create(request: &Value, draft: Draft) -> Result<Value, String> {
     let mut scalar_request = request["scalar"].clone();
     scalar_request["add_null"] = json!(metadata.nullable);
     let scalar = crate::sets::evaluate(&scalar_request)?;
-    let mut out = json!({"id":crate::allocate(),"metadata":metadata,"scalar":scalar});
+    let mut out = json!({"metadata":metadata,"scalar":scalar});
     for key in ["expression", "formula"] {
         let mut node = request[key].clone();
         if request["builder"]["tag"] == "membership" {
@@ -155,8 +160,20 @@ pub(crate) fn create(request: &Value, draft: Draft) -> Result<Value, String> {
         .as_u64()
         .map(|v| v as usize)
         .or(expression);
-    let metric = Metric {
-        id: out["id"].as_u64().unwrap(),
+    let mut metric = Metric {
+        id: 0,
+        project_id: draft.project_id.or_else(|| {
+            draft.parents.iter().find_map(|id| {
+                crate::context::with(|c| {
+                    c.catalog
+                        .borrow()
+                        .metrics
+                        .get(id)
+                        .and_then(|m| m.project_id)
+                })
+            })
+        }),
+        annotations: draft.annotations,
         shape: draft.shape,
         dtype: out["scalar"]["value"]["type"]
             .as_str()
@@ -167,7 +184,6 @@ pub(crate) fn create(request: &Value, draft: Draft) -> Result<Value, String> {
             .ok_or("missing metric result type")?
             .into(),
         nullable: out["scalar"]["value"]["nullable"] == true,
-        source: draft.source,
         source_id,
         expression,
         formula,
@@ -184,6 +200,8 @@ pub(crate) fn create(request: &Value, draft: Draft) -> Result<Value, String> {
         true_refinements: draft.true_refinements,
         false_refinements: draft.false_refinements,
     };
+    metric.id = crate::context::with(|c| c.store.identity("metric-instance", &metric, true))?;
+    out["id"] = json!(metric.id);
     crate::context::with(|c| {
         c.catalog
             .borrow_mut()

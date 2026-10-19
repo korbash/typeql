@@ -1,24 +1,25 @@
 //! SQL and navigation metadata for canonical set dimensions.
 //! Inclusion, intersections and narrowing use the set engine exclusively.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap, HashSet};
-#[derive(Clone, Deserialize)]
-pub(crate) struct Dimension {
-    id: usize,
-    key: String,
-    name: String,
-    kind: String,
-    base: Option<usize>,
+use std::collections::{BTreeSet, HashSet};
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct Dimension<T = String> {
+    pub(crate) id: usize,
+    pub(crate) key: T,
+    pub(crate) name: String,
+    pub(crate) kind: String,
+    pub(crate) base: Option<usize>,
     #[serde(default)]
-    properties: Vec<String>,
+    pub(crate) properties: Vec<String>,
 }
-fn get(nodes: &HashMap<usize, Dimension>, id: usize) -> Result<&Dimension, String> {
+type Nodes = crate::storage::ObjectMap<usize, Dimension>;
+fn get(nodes: &Nodes, id: usize) -> Result<&Dimension, String> {
     nodes
         .get(&id)
         .ok_or_else(|| format!("unknown dimension metadata {id}"))
 }
-fn chain(nodes: &HashMap<usize, Dimension>, id: usize) -> Result<Vec<usize>, String> {
+fn chain(nodes: &Nodes, id: usize) -> Result<Vec<usize>, String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut at = Some(id);
@@ -31,7 +32,7 @@ fn chain(nodes: &HashMap<usize, Dimension>, id: usize) -> Result<Vec<usize>, Str
     }
     Ok(out)
 }
-fn related(nodes: &HashMap<usize, Dimension>, a: usize, b: usize) -> Result<bool, String> {
+fn related(nodes: &Nodes, a: usize, b: usize) -> Result<bool, String> {
     let a = get(nodes, a)?;
     let b = get(nodes, b)?;
     crate::sets::with_engine(|engine| {

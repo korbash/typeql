@@ -9,6 +9,16 @@ local response_types = setmetatable({}, {__mode='k'})
 local methods, mt = {}, {}
 local function state(x) return assert(states[x], 'expected a dimension') end
 M.state = state
+function M.canonical(value) return cache[state(value).key] end
+function M.canonical_snapshot()
+  local values={};for key,value in pairs(cache) do values[key]=value end;return values
+end
+function M.restore_canonical_snapshot(values) cache=setmetatable(values,{__mode='v'}) end
+function M.restore_canonical(value,canonical)
+  local s=state(value)
+  if canonical and canonical~=value then s.canonical_of=canonical
+  else s.canonical_of=nil;cache[s.key]=value end
+end
 function M.is(x) return type(x) == 'table' and states[x] ~= nil end
 local function caller_definition()
   local info=debug.getinfo(3,"Sl");return info and {path=info.source:gsub("^@",""),line=info.currentline} or nil
@@ -23,19 +33,24 @@ M.empty = node { tag='empty', key='0', name='Empty', base_union=true }
 M.any = node { tag='any', key='1', name='Any' }
 function M.base(name, options)
   assert(type(name)=='string' and name:match('^[%a_][%w_]*$'), 'invalid dimension name')
-  serial = require('typeql.native').request{operation='allocate'}
   options = options or {}
+  local definition=options.definition or caller_definition() or {}
+  serial=require('typeql.native').identity('nominal-dimension',{name=name,project=options.project_id,
+    primitive=options.primitive,path=definition.path,line=definition.line})
   return node { tag='atom', key='a'..serial, name=name, primitive=options.primitive,
-    base_union=true, definition=options.definition or caller_definition(), description=options.description }
+    base_union=true, definition=definition, description=options.description }
 end
 -- Refinements share a carrier with their parent. Siblings may overlap: a
 -- Monday can also be the first day of a month. They are not nominal bases.
 function M.refine(name, parent, options)
   options=options or {}
   assert(options.accepts==nil,'Lua membership callbacks are unsupported; declare a Rust predicate')
-  serial=require('typeql.native').request{operation='allocate'}
+  local definition=options.definition or caller_definition() or {}
+  serial=require('typeql.native').identity('refinement',{name=name,parent=state(parent).key,
+    path=definition.path,line=definition.line,predicate=options.predicate,temporal=options.temporal,
+    unit=options.unit,step=options.step,identity_key=options.identity_key})
   return node { tag='refinement', key='r'..serial, name=name, parent=parent,
-    base_union=true, definition=options.definition or caller_definition(), predicate=options.predicate, temporal=options.temporal,
+    base_union=true, definition=definition, predicate=options.predicate, temporal=options.temporal,
     unit=options.unit, step=options.step, description=options.description }
 end
 local function construction(method,a,b)
@@ -95,7 +110,11 @@ end
 local transmitted={}
 local responses={}
 function M.from_key(key,response)
-  return response and response_types[response] and response_types[response][key] or cache[key]
+  local value=response and response_types[response] and response_types[response][key] or cache[key]
+  if value or key==nil or key=='' then return value end
+  local result=require('typeql.native').request{operation='sets',method='restore',left=key}
+  M.decode(result,{})
+  return assert(M.from_key(key,result),'missing saved dimension '..key)
 end
 local function import(nodes,preferred,root)
   -- Reuse immutable Lua types supplied by the caller. Only new nodes need
@@ -106,7 +125,7 @@ local function import(nodes,preferred,root)
     if key==nil or key=='' then return nil end
     if preferred[key] then
       local canonical=preferred[key]
-      while state(canonical).alias_of do canonical=state(canonical).alias_of end
+      while state(canonical).canonical_of or state(canonical).alias_of do canonical=state(canonical).canonical_of or state(canonical).alias_of end
       cache[key]=canonical;resolved[key]=preferred[key]
       return preferred[key]
     end
@@ -133,6 +152,11 @@ local function import(nodes,preferred,root)
   return resolved
 end
 local input_packets=setmetatable({}, {__mode='k'})
+function M.end_command()
+  responses={};named_paths=setmetatable({}, {__mode='k'})
+  input_packets=setmetatable({}, {__mode='k'})
+  packet_count,packet_nodes,packet_roots=0,0,0
+end
 local packet_slot={}
 function M.prepare(method,a,b,options)
   local json=require('typeql.json')
@@ -259,6 +283,23 @@ function M.alias(x,name,definition)
   s.name=name; s.definition=definition or s.definition; s.key=nil
   local y=node(s); state(y).key=state(x).key
   return y
+end
+function M.restore(key,spec)
+  local base=M.from_key(key)
+  if not spec.alias then
+    while state(base).alias_of do base=state(base).alias_of end
+    local s=state(base)
+    local composite=s.tag=='union' or s.tag=='intersection' or s.tag=='product' or s.tag=='not'
+    if s.name==spec.name and not (spec.isolate and composite) then
+      s.definition=spec.definition;s.description=spec.description
+      cache[key]=base;return base
+    end
+  end
+  local s={};for k,v in pairs(state(base)) do s[k]=v end
+  s.key=nil;s.alias_of=spec.alias and (s.alias_of or base) or nil
+  s.name=spec.name;s.definition=spec.definition;s.description=spec.description
+  local value=node(s);s.key=key
+  return value
 end
 function M.public_union(a,b)
   local result=construction('public_union',a,b)

@@ -29,14 +29,19 @@ function M.invoke(registry,fn,args)
   assert(type(fn)=='function','expected a Lua function')
   assert(type(args or {})=='table','arguments must be an object')
   args=args or {}
-  local info=debug.getinfo(fn,'u')
+  local definitions=package.loaded['typeql.runtime.definitions']
+  local saved=definitions and definitions.function_info(fn)
+  local info=saved and {nparams=#saved.parameters} or debug.getinfo(fn,'u')
   local values,accepted={},{}
   for i=1,info.nparams do
-    local name=debug.getlocal(fn,i) or ('arg'..i)
+    local name=saved and saved.parameters[i] or debug.getlocal(fn,i) or ('arg'..i)
     accepted[name]=true;values[i]=resolve(registry,args[name])
   end
   for name in pairs(args) do assert(accepted[name],'unknown argument '..tostring(name)) end
-  return D.scope.with({values={registry=registry}},function() return fn(table.unpack(values,1,info.nparams)) end)
+  return D.scope.with({values={registry=registry}},function()
+    if definitions then return definitions.call(fn,table.unpack(values,1,info.nparams)) end
+    return fn(table.unpack(values,1,info.nparams))
+  end)
 end
 function M.build(registry,path,configuration)
   configuration=configuration or {}

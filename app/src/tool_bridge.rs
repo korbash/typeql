@@ -5,6 +5,7 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 pub type Result<T> = std::result::Result<T, String>;
+pub const REBIND_REQUIRED: &str = "TypeQL ready model requires a fresh Lua binding owner";
 pub struct Bridge {
     child: Child,
     input: ChildStdin,
@@ -18,8 +19,14 @@ impl Drop for Bridge {
 }
 impl Bridge {
     pub fn new(w: &Workspace) -> Result<Self> {
+        Self::with_rebind(w, false)
+    }
+    pub fn with_rebind(w: &Workspace, rebind: bool) -> Result<Self> {
         let mut cmd = Command::new(crate::platform::lua()?);
         w.configure(&mut cmd);
+        if rebind {
+            cmd.env("TYPEQL_REBIND_READY", "1");
+        }
         cmd.env(
             "TYPEQL_LSP_BIN",
             w.library
@@ -49,6 +56,9 @@ impl Bridge {
             .map_err(|e| e.to_string())?;
         let result: Value = serde_json::from_str(&line)
             .map_err(|e| format!("Lua bridge response: {e}; process may have exited"))?;
+        if result["code"] == "rebind" {
+            return Err(REBIND_REQUIRED.into());
+        }
         if let Some(e) = result["error"].as_str() {
             return Err(e.into());
         }
@@ -85,8 +95,9 @@ impl Bridge {
         self.request(json!({"op":"module","name":n}))
     }
     pub fn invoke(&mut self, m: &str, f: &str, args: Vec<Value>) -> Result<Value> {
-        let m = self.module(m)?;
-        let f = self.get(&m, f)?;
-        self.call(&f, args)
+        self.request(json!({"op":"invoke","module":m,"name":f,"args":args}))
+    }
+    pub fn invoke_data(&mut self, m: &str, f: &str, args: Vec<Value>) -> Result<Value> {
+        self.request(json!({"op":"invoke","module":m,"name":f,"args":args,"data":true}))
     }
 }

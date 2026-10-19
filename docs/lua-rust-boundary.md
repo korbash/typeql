@@ -33,6 +33,10 @@ query dependencies; the semantic decisions and records belong to Rust.
 
 ## Canonical core data
 
+Canonical Rust records now use the transactional redb object tables described
+in [redb storage](redb-storage.md). Decoded records live for one command. The Lua
+facade and durable restart limitations are listed there explicitly.
+
 - `catalog::Metric` is the only persistent metric record. Dependency traversal
   reads its current parents, fields, source and unused origins; it has no second
   metric registry. Creation accepts one draft with parent IDs; Rust derives

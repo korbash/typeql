@@ -289,9 +289,8 @@ fn specs(w: &Workspace, args: &[String]) -> Result<Value> {
 fn measured(b: &mut Bridge, r: &Value, arguments: Value) -> Result<(Value, Value)> {
     let before = b.request(json!({"op":"diagnostics"}))?;
     let start = Instant::now();
-    let value = b.invoke("typeql.explorer", "run", vec![r.clone(), arguments])?;
+    let data = b.invoke_data("typeql.explorer", "run", vec![r.clone(), arguments])?;
     let wall = start.elapsed().as_secs_f64() * 1000.;
-    let data = b.data(&value)?;
     let after = b.request(json!({"op":"diagnostics"}))?;
     Ok((
         data.clone(),
@@ -356,6 +355,12 @@ fn benchmark(b: &mut Bridge, r: &Value, args: &[String], load_ms: f64) -> Result
     )
 }
 pub fn run(command: &str, args: &[String]) -> Result<i32> {
+    match run_mode(command, args, false) {
+        Err(error) if error == crate::tool_bridge::REBIND_REQUIRED => run_mode(command, args, true),
+        result => result,
+    }
+}
+fn run_mode(command: &str, args: &[String], rebind: bool) -> Result<i32> {
     let w = Workspace::discover()?;
     if command == "lock" {
         let check_only = match args {
@@ -383,7 +388,7 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
     } else if command == "fixtures" {
         fixtures(&w, args.first().ok_or("fixtures requires MODULE")?)?
     } else {
-        let mut b = Bridge::new(&w)?;
+        let mut b = Bridge::with_rebind(&w, rebind)?;
         if command == "schema-check" {
             let mut expected = None;
             let mut catalog = None;
@@ -427,10 +432,7 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
                 "sql" => compile(&mut b, &r, args)?,
                 "inspect" => inspect(&mut b, &r, &w, args)?,
                 "schema" => schema(&mut b, &r)?,
-                "preview" => {
-                    let v = b.invoke("typeql.explorer", "run", vec![r, json!(args)])?;
-                    b.data(&v)?
-                }
+                "preview" => b.invoke_data("typeql.explorer", "run", vec![r, json!(args)])?,
                 "benchmark" => benchmark(&mut b, &r, args, ms)?,
                 _ => return Err(format!("unknown command: {command}")),
             }

@@ -10,6 +10,7 @@ local M = {}
 local put_state, get_state, maybe_state = util.new_state_store("TypeQL Project")
 
 local methods = {}
+local restored=setmetatable({}, {__mode='v'})
 local metatable = {
   __index = function(self, key)
     local method = methods[key]
@@ -52,6 +53,15 @@ end
 function M.is_project(value)
   return type(value) == "table" and maybe_state(value) ~= nil
 end
+function M.restore(id,spec)
+  if restored[id] then return restored[id] end
+  assert(spec,'missing persisted project metadata '..tostring(id))
+  local object=setmetatable({},metatable)
+  put_state(object,{native_id=id,name=spec.name,dialect=spec.dialect,models={},materializations={},reverse_bindings={}})
+  restored[id]=object
+  return object
+end
+function M.from_native(id) return restored[id] end
 
 
 function M.new(spec)
@@ -64,7 +74,12 @@ function M.new(spec)
     materializations = {},
     reverse_bindings = {},
   }
+  local location=declaration_location() or {}
+  local native=require('typeql.native')
+  state.native_id=native.identity('project',{name=state.name,dialect=state.dialect,path=location.path,line=location.line})
+  native.request{operation='storage',method='scope',id=state.native_id,selector='project:'..state.name,path=location.path}
   put_state(object, state)
+  restored[state.native_id]=object
 
   return object
 end
@@ -183,12 +198,14 @@ function methods:_register_materialization(name, value)
     error("duplicate TypeQL materialization " .. name, 2)
   end
   state.materializations[name] = value
+  local definitions=package.loaded['typeql.runtime.definitions'];if definitions then definitions.model_changed() end
 end
 
 
 function methods:materializations()
   return util.copy_map(get_state(self).materializations)
 end
+function methods:_materialization(name) return get_state(self).materializations[name] end
 
 
 function methods:_reverse_from(model, physical, builder)
@@ -200,6 +217,7 @@ function methods:_reverse_from(model, physical, builder)
   -- Build and validate before publishing, so failures leave the project intact.
   local binding = require("typeql.reverse").build(model, physical, builder)
   state.reverse_bindings[plan] = binding
+  local definitions=package.loaded['typeql.runtime.definitions'];if definitions then definitions.model_changed() end
   require("typeql.native").request{operation="catalog",method="reverse",plan=plan.id,reverse=metric.state(binding.model).plan.id}
   return model
 end

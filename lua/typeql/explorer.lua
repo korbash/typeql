@@ -83,7 +83,7 @@ if name == "--catalog" then
   local function source_path(value, group)
     local path
     if type(value) == "function" then
-      path = debug.getinfo(value, "S").source:gsub("^@", "")
+      path = inspection.definition(value).path
     else
       local definition = inspection.definition(value)
       path = definition and definition.path
@@ -105,7 +105,7 @@ if name == "--catalog" then
         catalog_values[value]=true
         catalog[#catalog + 1] = { name = qualified, title = key, group = group, sourcePath = source_path(value, group), callable = type(value) == "function",
           exports=require('typeql.namespaces').metadata(registry.project,value) }
-      elseif type(value) == "table" and getmetatable(value)==nil then
+      elseif require('typeql.util').is_plain(value) then
         collect(value, qualified, group, ancestors)
       end
     end

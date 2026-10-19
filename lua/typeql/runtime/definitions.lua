@@ -1,0 +1,439 @@
+-- Persistent SDK definitions, not a serializer for Lua runtime objects.
+-- Formula/source/plan data stays in Rust; only facade metadata and IDs live here.
+local N=require('typeql.native')
+local J=require('typeql.json')
+local D=require('typeql.dimensions.core')
+local S=D.sets
+local E=require('typeql.metric')
+local T=require('typeql.types')
+local P=require('typeql.project')
+local NS=require('typeql.namespaces')
+local M={}
+local ids=setmetatable({}, {__mode='k'})
+local restored=setmetatable({}, {__mode='v'})
+local functions=setmetatable({}, {__mode='k'})
+local registry_module
+local registry_loader=require
+local current_registry
+local ready_registries=setmetatable({}, {__mode='k'})
+local reusable=true
+local model_dirty=false
+local publishing=false
+local observing=false
+local function with_inputs(fn,...)
+  if observing then return fn(...) end
+  observing=true
+  local open,lines,getenv,load,execute,popen,dofile_original,run_process=io.open,io.lines,os.getenv,loadfile,os.execute,io.popen,dofile,N.run_process
+  io.open=function(path,mode,...)
+    if type(path)=='string' and (mode==nil or mode:sub(1,1)=='r') then N.observe(require('typeql.paths').absolute(path)) end
+    return open(path,mode,...)
+  end
+  io.lines=function(path,...) if path then N.observe(require('typeql.paths').absolute(path)) else reusable=false end;return lines(path,...) end
+  os.getenv=function(name) N.request{operation='storage',method='environment',name=name};return getenv(name) end
+  loadfile=function(path,...) if path then N.observe(require('typeql.paths').absolute(path)) end;return load(path,...) end
+  dofile=function(path) if path then N.observe(require('typeql.paths').absolute(path)) else reusable=false end;return dofile_original(path) end
+  os.execute=function(...) reusable=false;return execute(...) end
+  io.popen=function(...) reusable=false;return popen(...) end
+  N.run_process=function(...) reusable=false;return run_process(...) end
+  local result=table.pack(pcall(fn,...))
+  io.open,io.lines,os.getenv,loadfile,os.execute,io.popen=open,lines,getenv,load,execute,popen
+  dofile,N.run_process=dofile_original,run_process
+  observing=false
+  if not result[1] then error(result[2],0) end
+  return table.unpack(result,2,result.n)
+end
+local function location(value)
+  return value and {path=value.path,line=value.line,first=type(value.first)=='number' and value.first or nil,last=type(value.last)=='number' and value.last or nil,main=value.main==true}
+end
+local function clean(value)
+  if value~=J.null then return value end
+end
+local function sorted(values)
+  local keys={};for key in pairs(values) do keys[#keys+1]=key end
+  table.sort(keys,function(a,b) return tostring(a)<tostring(b) end);return keys
+end
+local function key(value)
+  assert(type(value)=='string' or type(value)=='number','registry keys must be strings or numbers')
+  return type(value):sub(1,1)..':'..tostring(value)
+end
+local function unkey(value)
+  return value:sub(1,2)=='n:' and tonumber(value:sub(3)) or value:sub(3)
+end
+local function group(members,on_get)
+  local changed,values={},{}
+  local function lookup(name)
+    if changed[name] then return values[name] end
+    local id=members[key(name)]
+    local value=id and M.get(id)
+    if value and on_get then on_get(name,value) end
+    return value
+  end
+  return setmetatable({}, {
+    __index=function(_,name) return lookup(name) end,
+    __pairs=function()
+      local names={};for name in pairs(members) do names[unkey(name)]=true end
+      for name in pairs(changed) do names[name]=values[name]~=nil or nil end
+      local name
+      return function() name=next(names,name);if name then return name,lookup(name) end end
+    end,
+    __len=function() local n=0;while lookup(n+1)~=nil do n=n+1 end;return n end,
+    __newindex=function(_,name,value) changed[name]=true;values[name]=value end,
+    __metatable='TypeQL registry',
+  })
+end
+local function project_id(value) return value and P.state(value).native_id end
+local function reference(value)
+  if value==nil then return nil end
+  if rawequal(value,D.null) then return J.null end
+  if P.is_project(value) then return {kind='project',id=project_id(value)} end
+  if S.is(value) then
+    local st=D.stored_owner(value)
+    return {kind='dimension',key=S.state(value).key,name=S.name(value),project=st and project_id(st.project),value=st and st.value and E.state(st.value).native_id}
+  end
+  if E.is_metric(value) then local st=E.state(value);return {kind='metric',id=st.native_id} end
+  if D.is_value(value) then local st=D.fact_state(value);return {kind='fact',type=S.state(st.type).key,value=N.scalar(st.value)} end
+  return N.scalar(value)
+end
+local function expression_signature(st)
+  local result={value=E.state(st.value).native_id,dtype=S.state(st.type).key,project=project_id(st.project),source=reference(st.source),domain=reference(st.domain),definition=location(st.definition)}
+  for _,name in ipairs{'native_id','name','internal','doc','declaration','identity','inverse','imported','result_local'} do result[name]=st[name] end
+  result.formula=st.formula~=nil and st.formula~=false
+  result.decl=st.decl and D.state(st.decl).native_id
+  result.component=st.component and reference(st.component)
+  result.components=J.array();for i,value in ipairs(st.components or {}) do result.components[i]=reference(value) end
+  if st.projection then result.projection=J.object();for name,value in pairs(st.projection) do result.projection[name]=reference(value) end end
+  return result
+end
+local function type_shape(st,reference)
+  local shape=J.object()
+  for _,name in ipairs{'parent','left','right','primitive'} do
+    if S.is(st[name]) then shape[name]=reference(st[name]) end
+  end
+  if st.tag=='not' then shape.negated=reference(st.value) end
+  if st.parts then shape.parts=J.array();for i,value in ipairs(st.parts) do shape.parts[i]=reference(value) end end
+  if st.fields then
+    shape.fields=J.array()
+    for i,field in ipairs(st.fields) do shape.fields[i]={name=field.name,dtype=reference(field.type),path=field.path} end
+  end
+  return shape
+end
+local function definition_id(value,path,component_id,canonical)
+  if rawequal(value,D.null) then return N.identity('sdk-fact',{type=S.state(S.Null).key,value=J.null},false) end
+  if P.is_project(value) then return N.identity('sdk-project',project_id(value),false) end
+  local ns=NS.state(value)
+  if ns then return N.identity('sdk-namespace',ns.id,false) end
+  if S.is(value) then
+    local st=S.state(value)
+    local metadata=T.peek(value)
+    local signature={key=st.key,name=S.name(value),named=st.name~=nil,alias=st.alias_of~=nil,definition=location(st.definition),description=st.description,filtered=st.filtered==true,literal_variants=st.literal_variants,metadata=metadata and metadata.native_id}
+    signature.shape=type_shape(st,component_id)
+    signature.canonical=canonical and component_id(canonical) or nil
+    local owner=D.stored_owner(value)
+    if owner then
+      local data={project=project_id(owner.project),value=owner.value and E.state(owner.value).native_id,catalog=J.array(),lifted_fields=J.object()}
+      for _,name in ipairs{'type','representation','left','right','element_type','scalar_type','declared_parent'} do data[name]=reference(owner[name]) end
+      for _,name in ipairs{'operation','literal_identity','view','group_result','row_fields','enumerated','physical','masked_fields','imported_fields'} do data[name]=owner[name] end
+      for i,decl in ipairs(owner.catalog or {}) do data.catalog[i]=expression_signature(D.state(decl)) end
+      for name,decl in pairs(owner.lifted_fields or {}) do data.lifted_fields[name]=expression_signature(D.state(decl)) end
+      signature.owner=data
+    end
+    return N.identity('sdk-dimension',signature,false)
+  end
+  if D.is_expr(value) then return N.identity('sdk-expression',expression_signature(D.state(value)),false) end
+  if E.is_metric(value) then return N.identity('sdk-metric',E.state(value).native_id,false) end
+  if D.is_value(value) then local st=D.fact_state(value);return N.identity('sdk-fact',{type=S.state(st.type).key,value=N.scalar(st.value)},false) end
+  if type(value)=='function' then
+    if ids[value] then return ids[value] end
+    local saved=functions[value]
+    if saved and saved.restored then return assert(ids[value]) end
+    local native_id=NS.function_id(value)
+    local info=debug.getinfo(value,'S')
+    local signature=native_id and {native_id=native_id} or {module=registry_module,path=path,source=info.source,first=info.linedefined,last=info.lastlinedefined}
+    return N.identity('sdk-function',signature,false)
+  end
+  if type(value)=='string' or type(value)=='number' or type(value)=='boolean' then return N.identity('sdk-literal',value,false) end
+  return ids[value] or N.request{operation='allocate'}
+end
+function M.publish(value,selector)
+  local original_types=S.canonical_snapshot()
+  local seen={}
+  local identities={}
+  local canonical_views={}
+  local function identify(value,path)
+    if identities[value] then return identities[value] end
+    local primary=S.is(value) and original_types[S.state(value).key]
+    canonical_views[value]=primary~=value and primary or nil
+    local id=definition_id(value,path,identify,canonical_views[value])
+    identities[value]=id
+    return id
+  end
+  local save
+  local function ref(value,path) if value~=nil then return save(value,path) end end
+  local function refs(values,path)
+    local result=J.object()
+    for _,name in ipairs(sorted(values or {})) do result[key(name)]=save(values[name],path and (path..'.'..tostring(name))) end
+    return result
+  end
+  local function links(values)
+    local result=J.array();for i,v in ipairs(values or {}) do result[i]=save(v) end;return result
+  end
+  local function bools(values)
+    local out=J.object();for k,v in pairs(values or {}) do out[k]=v==true end;return out
+  end
+  save=function(value,path)
+    if seen[value] then return seen[value] end
+    local id=identify(value,path)
+    seen[value]=id
+    if type(value)=='table' or type(value)=='function' then ids[value]=id end
+    local spec
+    if P.is_project(value) then
+      local st=P.state(value);D.sync_declarations(value)
+      spec={kind='Project',native_id=st.native_id,name=st.name,dialect=st.dialect,namespaces=refs(NS.project(value).spaces,'namespaces'),namespace_order=J.array(NS.project(value).order),declarations=J.object()}
+      for _,decl in ipairs(D.project_state(value).declarations) do spec.declarations[tostring(D.state(decl).native_id)]=save(decl) end
+      spec.models=refs(st.models);spec.materializations=refs(st.materializations);spec.reverse=J.object()
+      for plan,binding in pairs(st.reverse_bindings) do spec.reverse[tostring(plan.id)]={mode=binding.mode,target=save(binding.target),from=save(binding.from),model=save(binding.model)} end
+    elseif NS.state(value) then
+      local st=NS.state(value)
+      spec={kind='Namespace',project=save(st.project),native_id=st.id,name=st.name,imports=J.array(st.imports),
+        members=refs(st.values,'namespaces.'..st.name),definitions=J.object(),title=st.title,description=st.description,layer=st.layer}
+      for name,definition in pairs(st.definitions) do spec.definitions[name]=location(definition) end
+    elseif S.is(value) then
+      local st=S.state(value)
+      -- Ensure every referenced type has a durable native row before publishing.
+      S.request('restore',value)
+      spec={kind='Dimension',key=st.key,name=S.name(value),named=st.name~=nil,definition=location(st.definition),description=st.description,alias=st.alias_of~=nil,filtered=st.filtered==true,literal_variants=st.literal_variants}
+      spec.shape=type_shape(st,save)
+      spec.canonical=canonical_views[value] and save(canonical_views[value]) or nil
+      local own=D.stored_owner(value)
+      if own then
+        local owner={masked_fields=own.masked_fields and bools(own.masked_fields),imported_fields=own.imported_fields and bools(own.imported_fields),lifted_fields=J.object(),catalog=links(own.catalog)}
+        for _,name in ipairs{'project','type','value','representation','left','right','element_type','scalar_type','declared_parent'} do owner[name=='type' and 'dtype' or name]=ref(own[name]) end
+        for _,name in ipairs{'operation','literal_identity','view','group_result','row_fields','enumerated','physical'} do owner[name]=own[name] end
+        for name,decl in pairs(own.lifted_fields or {}) do owner.lifted_fields[name]=save(decl) end
+        spec.owner=owner
+      end
+      local state=T.peek(value)
+      if state then
+        T.analyze('sync',value)
+        local meta={native_id=state.native_id,name=state.name,kind=state.kind,base=ref(state.base),parent=ref(state.parent),properties=J.object()}
+        for name,property in pairs(state.properties) do
+          local p=require('typeql.contract').state(property)
+          meta.properties[name]={source=save(p.source_type),returns=save(p.returns),unique=p.unique==true,unused=p.unused==true,doc=p.doc}
+        end
+        spec.metadata=meta
+      end
+    elseif D.is_expr(value) then
+      local st=D.state(value)
+      local syntax={value=E.state(st.value).native_id,dtype=save(st.type),project=ref(st.project),source=ref(st.source),domain=ref(st.domain),
+        native_id=st.native_id,name=st.name,internal=st.internal,doc=st.doc,definition=location(st.definition),
+        declaration=st.declaration==true,identity=st.identity==true,inverse=st.inverse==true,formula=st.formula~=nil and st.formula~=false,
+        imported=st.imported==true,result_local=st.result_local==true}
+      syntax.decl=ref(st.decl);syntax.component=ref(st.component);syntax.components=links(st.components)
+      if st.projection then syntax.projection=J.object();for name,field in pairs(st.projection) do syntax.projection[name]=save(field) end end
+      spec={kind='Expression',syntax=syntax}
+    elseif E.is_metric(value) then
+      local st=E.state(value)
+      spec={kind='Metric',native_id=st.native_id,project=ref(st.project)}
+    elseif D.is_value(value) or rawequal(value,D.null) then
+      local st=D.fact_state(value) or {type=S.Null,value=J.null};spec={kind='Fact',dtype=save(st.type),value=N.scalar(st.value)}
+    elseif type(value)=='function' then
+      local saved=functions[value]
+      if saved and saved.restored then
+        spec={};for name,item in pairs(saved) do spec[name]=item end
+      else
+      local info=debug.getinfo(value,'Su')
+      local parameters=J.array();for i=1,info.nparams do parameters[i]=debug.getlocal(value,i) end
+      spec={kind='Function',selector=assert(path,'a callable needs an exported selector'),path=assert(info.source:match('^@(.+)$'),'native functions cannot be model exports'),line=math.max(1,info.linedefined),last=math.max(1,info.lastlinedefined),parameters=parameters,vararg=info.isvararg}
+      spec.native_id=NS.function_id(value) or id;NS.restore_function(value,spec.native_id)
+      local metadata=require('typeql.function_metadata')
+      spec.fallbacks=J.object();for _,name in ipairs(parameters) do spec.fallbacks[name]=metadata.has_fallback(value,name) end
+      spec.documentation=metadata.get(value)
+      end
+      functions[value]=spec
+    elseif require('typeql.util').is_plain(value) then
+      spec={kind='Group',members=refs(value,path)}
+    elseif type(value)=='string' or type(value)=='number' or type(value)=='boolean' then
+      spec={kind='Literal',value=value}
+    else error('unsupported SDK export '..tostring(path)..': '..type(value)) end
+    N.request{operation='storage',method='definition_put',id=id,definition=spec}
+    return id
+  end
+  local ok,result=pcall(save,value,selector)
+  S.restore_canonical_snapshot(original_types)
+  if not ok then error(result,0) end
+  return result
+end
+function M.get(id)
+  if restored[id] then return restored[id] end
+  local spec=N.request{operation='storage',method='definition_get',id=id}
+  local function get(id) return clean(id) and M.get(id) end
+  local function members(values)
+    return group(values)
+  end
+  local value
+  if spec.kind=='Project' then
+    local existing=P.from_native(spec.native_id)
+    if existing then restored[id]=existing;return existing end
+    value=P.restore(spec.native_id,spec);restored[id]=value
+    local ps=D.project_state(value)
+    ps.by_key=setmetatable({}, {__mode='v'})
+    ps.handles=setmetatable({}, {__mode='v',__index=function(_,native_id) local id=spec.declarations[tostring(native_id)];return id and M.get(id) end})
+    ps.declarations={}
+    local native_ids={};for native_id in pairs(spec.declarations) do native_ids[#native_ids+1]=tonumber(native_id) end;table.sort(native_ids)
+    local declarations=J.object();for i,native_id in ipairs(native_ids) do declarations['n:'..i]=spec.declarations[tostring(native_id)] end
+    ps.declarations=group(declarations)
+    local project_state=P.state(value)
+    project_state.models=group(spec.models);project_state.materializations=group(spec.materializations)
+    local function reverse(plan)
+      local binding=spec.reverse[tostring(plan.id)]
+      if binding then return {mode=binding.mode,target=M.get(binding.target),from=M.get(binding.from),model=M.get(binding.model)} end
+    end
+    project_state.reverse_bindings=setmetatable({}, {__index=function(_,plan) return reverse(plan) end,__pairs=function()
+      local id
+      return function() id=next(spec.reverse,id);if id then local plan=require('typeql.ast').plan(tonumber(id));return plan,reverse(plan) end end
+    end})
+    if #spec.namespace_order>0 then
+      for _,name in ipairs(spec.namespace_order) do M.get(spec.namespaces[key(name)]) end
+    else
+      for _,name in ipairs(sorted(spec.namespaces)) do M.get(spec.namespaces[name]) end
+    end
+  elseif spec.kind=='Group' then
+    value=members(spec.members);restored[id]=value
+    if spec.members['s:project'] then value.project=M.get(spec.members['s:project']) end
+  elseif spec.kind=='Namespace' then
+    local project=M.get(spec.project)
+    local st={id=spec.native_id,project=project,name=spec.name,imports=spec.imports,values={},definitions=spec.definitions,
+      title=clean(spec.title),description=clean(spec.description),layer=clean(spec.layer)}
+    value=NS.restore(st);restored[id]=value
+    st.values=group(spec.members,function(name,member) NS.restore_member(value,name,member) end)
+  elseif spec.kind=='Dimension' then
+    value=S.restore(spec.key,{name=spec.named and spec.name or nil,definition=clean(spec.definition),description=clean(spec.description),alias=spec.alias,isolate=clean(spec.shape)~=nil});restored[id]=value
+    local shape=clean(spec.shape)
+    if shape then
+      local state=S.state(value)
+      for _,name in ipairs{'parent','left','right','primitive'} do if clean(shape[name]) then state[name]=M.get(shape[name]) end end
+      if clean(shape.negated) then state.value=M.get(shape.negated) end
+      if clean(shape.parts) then state.parts={};for i,id in ipairs(shape.parts) do state.parts[i]=M.get(id) end end
+      if clean(shape.fields) then state.fields={};for i,field in ipairs(shape.fields) do state.fields[i]={name=field.name,type=M.get(field.dtype),path=clean(field.path)} end end
+    end
+    if clean(spec.canonical) then S.restore_canonical(value,M.get(spec.canonical))
+    elseif not spec.alias then S.restore_canonical(value) end
+    S.state(value).filtered=spec.filtered;S.state(value).literal_variants=clean(spec.literal_variants)
+    local st=clean(spec.owner)
+    if st then
+      local owner={}
+      for _,name in ipairs{'project','dtype','value','representation','left','right','element_type','scalar_type','declared_parent'} do owner[name=='dtype' and 'type' or name]=get(st[name]) end
+      for _,name in ipairs{'operation','literal_identity','view','group_result','row_fields','enumerated','physical'} do owner[name]=clean(st[name]) end
+      owner.masked_fields=clean(st.masked_fields);owner.imported_fields=clean(st.imported_fields);owner.catalog={};owner.catalog_members={};owner.lifted_fields={}
+      for i,id in ipairs(st.catalog) do local decl=M.get(id);owner.catalog[i]=decl;owner.catalog_members[decl]=true end
+      for name,id in pairs(st.lifted_fields) do owner.lifted_fields[name]=M.get(id) end
+      D.restore_owner(value,owner,id)
+      if #owner.catalog>0 then D.scope.export(value,owner.catalog) end
+    end
+    local meta=clean(spec.metadata)
+    if meta then
+      local properties={}
+      local contract=require('typeql.contract')
+      for name,p in pairs(meta.properties) do properties[name]=contract.new(M.get(p.source),name,contract.declare(M.get(p.returns),{unique=p.unique,unused=p.unused,doc=clean(p.doc)})) end
+      T.restore_metadata(value,{native_id=meta.native_id,name=meta.name,kind=meta.kind,base=get(meta.base),parent=get(meta.parent),properties=properties})
+    end
+  elseif spec.kind=='Metric' then
+    get(spec.project)
+    value=E.from_native(spec.native_id);restored[id]=value
+  elseif spec.kind=='Expression' then
+    local st=spec.syntax
+    local state={}
+    for _,name in ipairs{'project','dtype','source','domain'} do state[name=='dtype' and 'type' or name]=get(st[name]) end
+    state.value=E.from_native(st.value)
+    state.decl=get(st.decl);state.component=get(st.component);state.components={}
+    for i,id in ipairs(st.components) do state.components[i]=M.get(id) end
+    if clean(st.projection) then state.projection={};for name,id in pairs(st.projection) do state.projection[name]=M.get(id) end end
+    for _,name in ipairs{'native_id','name','internal','doc','definition','declaration','identity','inverse','formula','imported','result_local'} do state[name]=clean(st[name]) end
+    value=D.restore_expression(state);restored[id]=value
+  elseif spec.kind=='Function' then
+    value=function(...) return M.invoke(value,...) end
+    restored[id]=value;functions[value]=spec;spec.restored=true
+    NS.restore_function(value,clean(spec.native_id) or id)
+    if clean(spec.documentation) then require('typeql.function_metadata').describe(value,spec.documentation) end
+  elseif spec.kind=='Literal' then value=spec.value
+  elseif spec.kind=='Fact' then
+    local dtype=M.get(spec.dtype)
+    if spec.value==J.null then value=D.null
+    elseif dtype==S.Unit and spec.value=='unit' then value=D.unit
+    else value=D.value(dtype,spec.value) end
+  else error('unknown SDK definition kind '..tostring(spec.kind)) end
+  if type(value)=='table' or type(value)=='function' then ids[value]=id;restored[id]=value end
+  return value
+end
+function M.function_info(value) return functions[value] end
+function M.load(module,loader)
+  if not os.getenv('TYPEQL_STORE_FILE') then return (loader or require)(module)() end
+  registry_module=module
+  registry_loader=loader or require
+  local id=N.request{operation='storage',method='registry_get',selector=module}
+  if id~=J.null and os.getenv('TYPEQL_REBIND_READY')~='1' then
+    N.request{operation='catalog',method='restore'}
+    current_registry=M.get(id);ready_registries[current_registry]=true;return current_registry
+  end
+  reusable=true
+  current_registry=with_inputs(function() return registry_loader(module)() end)
+  if not reusable then return current_registry end
+  local id=M.publish(current_registry,'')
+  N.request{operation='storage',method='registry_put',selector=module,id=id}
+  return current_registry
+end
+function M.is_restored(registry) return ready_registries[registry]==true end
+function M.model_changed()
+  if current_registry and not publishing then model_dirty=true end
+end
+function M.flush()
+  if not model_dirty or not current_registry or not registry_module then return end
+  publishing=true
+  local id=M.publish(current_registry,'')
+  N.request{operation='storage',method='registry_put',selector=registry_module,id=id}
+  publishing=false;model_dirty=false
+end
+function M.invoke(fn,...)
+  local spec=assert(functions[fn],'missing exported callable definition')
+  local args=table.pack(...)
+  local arguments=J.array()
+  local active={}
+  local function argument(value)
+    if type(value)=='table' and (D.is(value) or E.is_metric(value) or P.is_project(value)) then
+      return {kind='Object',value=assert(ids[value],'unpublished callable argument')}
+    elseif value~=J.null and type(value)=='table' then
+      local mt=getmetatable(value)
+      assert(require('typeql.util').is_plain(value) or type(mt)=='table' and mt.__typeql_json_kind,'runtime arguments need a fresh callable invocation')
+      assert(not active[value],'cyclic callable arguments');active[value]=true
+      local is_array=#value>0 or getmetatable(value) and getmetatable(value).__typeql_json_kind=='array'
+      local out=is_array and J.array() or J.object()
+      if is_array then for i,v in ipairs(value) do out[i]=argument(v) end
+      else for name,v in pairs(value) do assert(type(name)=='string','callable option names must be strings');out[name]=argument(v) end end
+      active[value]=nil;return {kind=is_array and 'List' or 'Map',value=out}
+    end
+    assert(value==nil or value==J.null or type(value)=='string' or type(value)=='number' or type(value)=='boolean','unsupported callable argument')
+    return {kind='Literal',value=value==nil and J.null or value}
+  end
+  local serializable=pcall(function() for i=1,args.n do arguments[i]=argument(args[i]) end end)
+  if serializable then
+    local id=N.request{operation='storage',method='application_get',function_id=assert(ids[fn]),arguments=arguments}
+    if id~=J.null then return M.get(id) end
+  end
+  -- Bind a missing application to the current module environment. Captured
+  -- values are reconstructed by Lua; they are never serialized into the DB.
+  local target=fn
+  if spec.restored then
+    N.require_rebind()
+  end
+  local result=with_inputs(target,table.unpack(args,1,args.n))
+  if not reusable then
+    N.request{operation='storage',method='registry_forget',selector=registry_module}
+    return result
+  end
+  if not serializable then return result end
+  local result_id=M.publish(result)
+  N.request{operation='storage',method='application_put',function_id=ids[fn],arguments=arguments,result=result_id}
+  return result
+end
+function M.call(fn,...) if functions[fn] then return M.invoke(fn,...) end;return fn(...) end
+return M

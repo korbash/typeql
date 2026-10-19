@@ -9,7 +9,6 @@ local M = {}
 
 local put_state, get_state, maybe_state = util.new_state_store("TypeQL Metric")
 
-local next_plan_id = 0
 local unit_source = { tag = "unit", id = 0 }
 
 local metric_metatable
@@ -36,17 +35,14 @@ local function remember_metric(object,state)
 end
 local function native_metric(id)
   local bucket=native_metrics[id]
-  return assert(bucket and next(bucket),'missing Lua metric handle '..tostring(id))
-end
-
-
-local function next_id()
-  next_plan_id = next_plan_id + 1
-  return next_plan_id
+  if bucket and next(bucket) then return next(bucket) end
+  return M.restore(id)
 end
 
 
 local function new_plan(spec)
+  local parent=spec.input or spec.left or spec.right or spec.branches and spec.branches[1]
+  spec._project_id=spec._project_id or parent and parent._project_id
   for _, definition in ipairs(spec.schema or {}) do
     local scalar = result_type.scalar(
       definition.returns or definition.type,
@@ -58,10 +54,8 @@ local function new_plan(spec)
     -- canonical semantic result is `returns`.
     definition.nullable = scalar.nullable
   end
-  spec.id = next_id()
   spec._typeql_plan = true
   spec._version=1
-  require('typeql.ast').register_plan(spec)
   require('typeql.ast').update_plan(spec)
   return spec
 end
@@ -121,11 +115,21 @@ local function new_metric(state)
     if #scalar_request.nodes==0 then scalar_packets[returns]={request=scalar_request,preferred=preferred} end
   end
   local expression_pins,formula_pins={},{}
-  local source_handle,source_updates,source_entries=ast.prepare_source(state.source)
-  local draft={shape=state.shape,name=state.name,doc=state.doc,unique=state.unique==true,parents=parents,ordered_fields=json.array(),
+  local draft={project_id=state.project and require('typeql.project').state(state.project).native_id,shape=state.shape,name=state.name,doc=state.doc,unique=state.unique==true,parents=parents,ordered_fields=json.array(),
     explicit_returns=state.returns~=nil,nullable=state.nullable,unused=state.unused==true,
     unused_origins=state.unused_origins and json.array(state.unused_origins),
-    source=source_handle,plan=state.plan and state.plan.id,fields=json.object()}
+    plan=state.plan and state.plan.id,fields=json.object()}
+  local function location(v) return v and {path=v.path,line=v.line} end
+  local annotations={is_result=state.is_result==true,definition=location(state.definition),source_definition=location(state.source_definition),
+    materialization_definition=location(state.materialization_definition),materialization=state.materialization,
+    materialization_origin=state.materialization_origin and get_state(state.materialization_origin).native_id,components=json.array()}
+  for i,v in ipairs(state.components or {}) do annotations.components[i]=get_state(v).native_id end
+  if state.physical then
+    local p=state.physical
+    annotations.physical={table=p.table,column=p.column,source_name=p.source_name,unique=p.unique,nullable=p.nullable,grain=p.grain,
+      type=p.type and sets.state(p.type).key,semantic_type=p.semantic_type and sets.state(p.semantic_type).key}
+  end
+  draft.annotations=annotations
   for name,field in pairs(state.field_map or {}) do draft.fields[name]=get_state(field).native_id end
   for i,field in ipairs(state.fields_ordered or {}) do draft.ordered_fields[i]=get_state(field).native_id end
   draft.semantic_fields=json.object()
@@ -134,12 +138,21 @@ local function new_metric(state)
     draft[name]=json.array()
     for i,r in ipairs(state[name] or {}) do draft[name][i]={target=r.target,subtype=sets.state(r.subtype).key,preserve_null=r.preserve_null} end
   end
-  local request={operation='metric_create',source_updates=source_updates,scalar=scalar_request,builder=state._builder,checks=state._checks,metric=draft,
-    expression=ast.prepare(state.expression,expression_pins),formula=ast.prepare(state.formula,formula_pins),
-  }
+  local request={operation='metric_create',scalar=scalar_request,builder=state._builder,checks=state._checks,metric=draft}
+  local function prepare(force)
+    local batch=ast.source_batch()
+    request.expression=ast.prepare(state.expression,expression_pins,batch)
+    request.formula=ast.prepare(state.formula,formula_pins,batch)
+    -- Publish the metric's own source last: equivalent decoded aliases can
+    -- carry different Lua revision counters for the same canonical source.
+    draft.source=ast.prepare_source(state.source,force,batch)
+    request.source_updates=batch.updates
+    return batch.entries
+  end
+  local source_entries=prepare(false)
   local ok,response=pcall(require('typeql.native').request,request)
   if not ok and tostring(response):find('stale source handle',1,true) then
-    draft.source,request.source_updates,source_entries=ast.prepare_source(state.source,true)
+    source_entries=prepare(true)
     ok,response=pcall(require('typeql.native').request,request)
   end
   if not ok then error(response,2) end
@@ -189,6 +202,47 @@ end
 
 function M.state(metric)
   return get_state(metric)
+end
+function M.source_from_native(id) return get_state(native_metric(id)).source end
+function M.from_native(id) return native_metric(id) end
+function M.restore(id)
+  local bucket=native_metrics[id]
+  if bucket and next(bucket) then return next(bucket) end
+  local n=require('typeql.native')
+  local record=n.request{operation='catalog',method='metric_get',id=id}
+  local J=require('typeql.json')
+  local S=require('typeql.dimensions.set')
+  local A=require('typeql.ast')
+  local function present(v) if v~=J.null then return v end end
+  local state={native_id=id,shape=record.shape,type=S.from_key(record.type),returns=S.from_key(record.returns),
+    parents={},field_map={},fields_ordered={},semantic_fields={},_native_nullable=record.nullable,
+    unique=record.unique,unused=record.unused,unused_origins=present(record.unused_origins),name=present(record.name),doc=present(record.doc)}
+  local object=setmetatable({},metric_metatable);put_state(object,state);remember_metric(object,state)
+  local project=present(record.project_id)
+  state.project=project and require('typeql.project').from_native(project)
+  state.expression=present(record.expression) and A.ref(record.expression,nil,{})
+  state.formula=present(record.formula) and A.ref(record.formula,nil,{})
+  state.plan=present(record.plan) and A.plan(record.plan)
+  state.source=A.decode_source(n.request{operation='catalog',method='source_get',id=record.source_id})
+  for i,parent in ipairs(record.parents) do state.parents[i]=native_metric(parent) end
+  for name,child in pairs(record.fields) do state.field_map[name]=native_metric(child) end
+  for name,child in pairs(record.semantic_fields) do state.semantic_fields[name]=native_metric(child) end
+  for i,child in ipairs(record.ordered_fields) do state.fields_ordered[i]=native_metric(child) end
+  for _,name in ipairs{'true_refinements','false_refinements'} do
+    state[name]={};for i,r in ipairs(record[name]) do state[name][i]={target=r.target,subtype=S.from_key(r.subtype),preserve_null=r.preserve_null} end
+  end
+  local annotations=record.annotations
+  for _,name in ipairs{'definition','source_definition','materialization_definition','materialization','is_result'} do state[name]=present(annotations[name]) end
+  if present(annotations.materialization_origin) then state.materialization_origin=native_metric(annotations.materialization_origin) end
+  state.components={};for i,child in ipairs(annotations.components) do state.components[i]=native_metric(child) end
+  if present(annotations.physical) then
+    local p=annotations.physical;state.physical={}
+    for name,v in pairs(p) do state.physical[name]=present(v) end
+    for _,name in ipairs{'type','semantic_type'} do state.physical[name]=present(p[name]) and S.from_key(p[name]) end
+  end
+  if state.plan and state.plan.tag=='model' then model_reference.restore(object,state.type) end
+  remember_metric(object,state)
+  return object
 end
 
 -- Public expressions and query expressions are the same metric handle. Only
@@ -704,7 +758,8 @@ local function native_operation(metric,name,arguments,options)
   local semantics,preferred=S.prepare('scalar_result',state.returns,nil,{types=values,builtins=operation_builtins})
   local response=require('typeql.native').request{operation='metric_operation',name=name,receiver=state.native_id,arguments=args,options=opts,semantics=semantics,public=public}
   local source=state.source
-  if response.source._runtime~=A.source(source)._runtime then
+  local source_id=require('typeql.native').request{operation='catalog',method='source_id',source=A.source(source)}
+  if response.source_id~=source_id then
     source={tag=response.source_data.tag,key=response.source_data.key,input=state.source,dimensions={}}
     for i,id in ipairs(response.group_refs or {}) do source.dimensions[i]=native_metric(id) end
     if response.source_data.dimension_filter~=J.null and response.source_data.dimension_filter then source.dimension_filter=A.ref(response.source_data.dimension_filter) end
@@ -922,7 +977,8 @@ end
 
 
 function M.value_rows(project, name, schema, rows, identity_name)
-  return record_from_plan(project,new_plan {tag="values",name=name,schema=schema,rows=rows,identity=identity_name or "value"}, {name=name})
+  return record_from_plan(project,new_plan {tag="values",name=name,schema=schema,rows=rows,identity=identity_name or "value",
+    _project_id=project and require('typeql.project').state(project).native_id}, {name=name})
 end
 
 function M.cross_rows(project, left, right)
@@ -1088,6 +1144,7 @@ function M.model(project, spec)
   end
   local plan = new_plan {
     tag = "model",
+    _project_id = require('typeql.project').state(project).native_id,
     name = name,
     schema = schema,
     identity = spec.identity,
@@ -1203,6 +1260,7 @@ function M.materialization_read(record)
   end
   return record_from_plan(state.project, new_plan {
     tag = "table",
+    _project_id = state.project and require('typeql.project').state(state.project).native_id,
     name = state.name,
     table = storage.database .. "." .. storage.table,
     schema = schema,
@@ -2053,7 +2111,8 @@ function M.result_model(result)
     local f=get_state(field)
     schema[#schema+1]={name=f.name,type=f.type,returns=f.returns,metric=field,doc=f.doc}
   end
-  local plan=new_plan{tag='result',name=state.name,schema=schema,input=input,result_source=state.source}
+  local plan=new_plan{tag='result',name=state.name,schema=schema,input=input,result_source=state.source,
+    _project_id=state.project and require('typeql.project').state(state.project).native_id}
   return record_from_plan(state.project,plan,{name=state.name,doc=state.doc})
 end
 

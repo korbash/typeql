@@ -1,7 +1,7 @@
 //! Reconciliation uses declared addresses, carrier/literal identity and explicit
 //! snapshot references. Names alone never identify a local expression.
 use super::model::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 fn literal_key(l: &Link, paths: &HashMap<String, String>) -> Option<String> {
@@ -563,7 +563,7 @@ fn merge_document(
         ..Graph::default()
     }
 }
-#[derive(Clone, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct EdgeGroup {
     pub id: String,
     pub source: String,
@@ -662,7 +662,7 @@ impl Adjacency {
         (nodes, edges, distance)
     }
 }
-#[derive(Clone, Default, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Counts {
     pub incoming: usize,
     pub outgoing: usize,

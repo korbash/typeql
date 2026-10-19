@@ -10,7 +10,12 @@ local M={}
 local function keys(t) local r={};for k in pairs(t or {}) do if type(k)=='string' then r[#r+1]=k end end;table.sort(r);return r end
 local function state(v) local ok,s=pcall(D.state,v);return ok and s or {} end
 local function definition(v)
-  if type(v)=='function' then local s=debug.getinfo(v,'S');return {path=s.source:gsub('^@',''),line=s.linedefined} end
+  if type(v)=='function' then
+    local saved=package.loaded['typeql.runtime.definitions']
+    saved=saved and saved.function_info(v)
+    if saved then return {path=saved.path,line=saved.line} end
+    local s=debug.getinfo(v,'S');return {path=s.source:gsub('^@',''),line=s.linedefined}
+  end
   if not D.is(v) then return nil end
   local s=state(v)
   if s.decl then return state(s.decl).definition end
@@ -64,7 +69,7 @@ function M.add_registry(context,registry)
           end
         end
       end
-    elseif type(v)=='table' and getmetatable(v)==nil and not seen[v] then
+    elseif require('typeql.util').is_plain(v) and not seen[v] then
       seen[v]=true;for _,k in ipairs(keys(v)) do visit(v[k],path..'.'..k) end
       seen[v]=nil
     end
@@ -142,12 +147,14 @@ local function type_info(t,context,form)
 end
 M.type_link=type_info
 local function function_description(fn,options,context)
-  local info=debug.getinfo(fn,'Su')
+  local saved=package.loaded['typeql.runtime.definitions']
+  saved=saved and saved.function_info(fn)
+  local info=saved and {nparams=#saved.parameters,isvararg=saved.vararg} or debug.getinfo(fn,'Su')
   local metadata=require('typeql.function_metadata')
   local description=metadata.get(fn) or {}
   local parameters=json.array()
   for i=1,info.nparams do
-    local name=debug.getlocal(fn,i) or ('arg'..i)
+    local name=saved and saved.parameters[i] or debug.getlocal(fn,i) or ('arg'..i)
     local supplied=(description.parameters or {})[name] or {}
     local hasDefault=supplied.default~=nil or supplied.optional==true or metadata.has_fallback(fn,name)
     parameters[#parameters+1]={name=name,kind='value',optional=hasDefault,hasDefault=hasDefault,
@@ -188,7 +195,7 @@ function M.describe(value,options)
     if S.is(v) then
       context.referenceable[v]=true
       if state(v).project then context.dimensions[#context.dimensions+1]={value=v} end
-    elseif type(v)=='table' and getmetatable(v)==nil and depth<3 then
+    elseif require('typeql.util').is_plain(v) and depth<3 then
       for _,child in pairs(v) do visible(child,depth+1) end
     end
   end

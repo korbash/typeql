@@ -39,6 +39,7 @@ build = {
     ["typeql.native"] = "lua/typeql/native.lua",
     ["typeql.runtime.run"] = "lua/typeql/runtime/run.lua",
     ["typeql.runtime.cli_worker"] = "lua/typeql/runtime/cli_worker.lua",
+    ["typeql.runtime.definitions"] = "lua/typeql/runtime/definitions.lua",
     ["typeql.runtime.lsp_worker"] = "lua/typeql/runtime/lsp_worker.lua",
     ["typeql.paths"] = "lua/typeql/paths.lua",
     ["typeql.graph"] = "lua/typeql/graph.lua",

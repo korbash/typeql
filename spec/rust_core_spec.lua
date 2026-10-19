@@ -3,6 +3,53 @@ local expect=require('spec.native_support')
 local native=require('typeql.native')
 local json=require('typeql.json')
 describe('Rust core boundary',function()
+  it('interns equal derived plans while preserving explicit projection order and project ownership',function()
+    local p=tq.project()
+    local Item=p:dimension{name='InternedPlanItem',identity=tq.Number,metrics={amount=tq.returns(tq.Number)}}
+    local D=require('typeql.dimensions.core')
+    local E=require('typeql.metric')
+    local function plan(value) return E.state(D.unwrap(value)).plan.id end
+    expect.equal(plan(Item:select{'id','amount'}),plan(Item:select{'id','amount'}))
+    expect.equal(plan(Item:select{'id','amount'})~=plan(Item:select{'amount','id'}),true)
+    local other=tq.project():dimension{name='InternedPlanItem',identity=tq.Number,metrics={amount=tq.returns(tq.Number)}}
+    expect.equal(plan(Item:select{'id','amount'})~=plan(other:select{'id','amount'}),true)
+  end)
+  it('keeps the actual operand source when canonical sources have collected Lua aliases',function()
+    local p=tq.project()
+    local Item=p:dimension{name='SourceAliasItem',identity=tq.Number}
+    local E=require('typeql.metric')
+    local D=require('typeql.dimensions.core')
+    local original=E.state(D.unwrap(Item.id))
+    local plan=original.source
+    for i=1,64 do
+      E.build{project=p,source={_typeql_plan=true,id=plan.id,tag=plan.tag},
+        returns=tq.Number,expression=original.expression}
+    end
+    collectgarbage('collect')
+    local result=Item.id+1
+    expect.equal(E.state(D.unwrap(result)).source,original.source)
+    expect.equal((Item.id+2)~=nil,true)
+  end)
+  it('stores function aliases as bindings to one callable definition',function()
+    local p=tq.project()
+    local identity=function(value) return value end
+    p:export{first={one=identity,two=identity},second={three=identity}}
+    local namespaces=require('typeql.namespaces')
+    local function target(space,name)
+      return native.request{operation='storage',method='name',scope_id=namespaces.state(p:namespace(space)).id,name=name}[1].binding.target_id
+    end
+    expect.equal(target('first','one'),target('first','two'))
+    expect.equal(target('first','one'),target('second','three'))
+    expect.equal(namespaces.semantic_id(identity),'function:'..target('first','one'))
+  end)
+  it('stores a column named _runtime as data',function()
+    local p=tq.project()
+    local Item=p:dimension{name='RuntimeNamedField',identity=tq.String,metrics={_runtime=tq.returns(tq.Number)}}
+    Item:from(p:table('RuntimeNamedStorage',{id=Item.id,_runtime=Item._runtime}))
+    p:export{example={Item=Item}}
+    expect.equal(p:namespace('example').Item,Item)
+    expect.equal(Item._runtime~=nil,true)
+  end)
   it('keeps false, Null, empty arrays and transport errors distinct',function()
     expect.equal(native.request{operation='metrics',method='same_source',left={tag='values',id=1},right={tag='values',id=2}},false)
     expect.equal(native.request{operation='metrics',method='nullable',policy='any',values=json.array()},false)
@@ -14,6 +61,26 @@ describe('Rust core boundary',function()
     expect.equal(ok,false);expect.contains(message,'cyclic')
     ok=pcall(native.request,{operation='metrics',method='source_key',left={callback=function() end}})
     expect.equal(ok,false)
+  end)
+  it('grows the Lua stack for deeply nested native input and output',function()
+    local nested={leaf='preserved'}
+    for _=1,80 do nested={child=nested} end
+    local id=native.request{operation='allocate'}
+    native.request{operation='storage',method='definition_put',id=id,definition={kind='Literal',value=nested}}
+    local restored=native.request{operation='storage',method='definition_get',id=id}.value
+    for _=1,80 do restored=restored.child end
+    expect.equal(restored.leaf,'preserved')
+  end)
+  it('restores distinct display names without changing a shared semantic type',function()
+    local S=require('typeql.dimensions.set')
+    local nullable=S.union(S.Number,S.Null)
+    local key=S.state(nullable).key
+    local named=S.restore(key,{name='NullableNumber',alias=false})
+    local anonymous=S.restore(key,{alias=false})
+    expect.equal(S.state(named).name,'NullableNumber')
+    expect.equal(S.state(anonymous).name,nil)
+    expect.equal(S.state(named).key,S.state(anonymous).key)
+    expect.truthy(S.equal(named,anonymous))
   end)
   it('returns global Null rows and filters lexical visibility by declaration identity',function()
     local p=tq.project()

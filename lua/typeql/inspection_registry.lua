@@ -20,7 +20,7 @@ function M.resolve(registry,path)
   if #selected>0 then context.values.imports=N.use(selected) end
   return D.scope.with(context,function()
     for i=2,#parts do
-      assert(D.is(value) or require('typeql.namespaces').is(value) or (type(value)=='table' and getmetatable(value)==nil),'path cannot be traversed')
+      assert(D.is(value) or require('typeql.namespaces').is(value) or require('typeql.util').is_plain(value),'path cannot be traversed')
       value=assert(value[parts[i]],'unknown dimension or metric '..parts[i])
     end
     assert(D.is(value) or type(value)=='function','path must resolve to a dimension, metric or Lua function')
