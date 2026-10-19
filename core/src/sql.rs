@@ -688,7 +688,7 @@ impl Compiler {
             ),
             "utc_week" => {
                 let utc = format!("CONVERT_TIMEZONE('UTC', {})", arg(0));
-                format!("DATEADD('day', 1 - DAYOFWEEKISO({utc}), DATE_TRUNC('day', {utc}))")
+                format!("CAST(DATEADD('day', 1 - DAYOFWEEKISO({utc}), DATE_TRUNC('day', {utc})) AS DATE)")
             }
             "add_elapsed_seconds" => format!(
                 "DATEADD('nanosecond', {} * 1000000000, CONVERT_TIMEZONE('UTC', {}))",
@@ -725,13 +725,18 @@ impl Compiler {
                     .map(|t| format!("CAST({value} AS {t})"))
                     .unwrap_or(value)
             }
-            _ if name.starts_with("utc_period_") => format!(
-                "DATE_TRUNC({}, CONVERT_TIMEZONE('UTC', {}))",
-                literal(&json!(&name[11..]))?,
-                arg(0)
-            ),
-            _ if name.starts_with("period_") => {
-                format!("DATE_TRUNC({}, {})", literal(&json!(&name[7..]))?, arg(0))
+            _ if name.starts_with("utc_period_") || name.starts_with("period_") => {
+                let (unit, value) = if let Some(unit) = name.strip_prefix("utc_period_") {
+                    (unit, format!("CONVERT_TIMEZONE('UTC', {})", arg(0)))
+                } else {
+                    (&name[7..], arg(0))
+                };
+                let truncated = format!("DATE_TRUNC({}, {value})", literal(&json!(unit))?);
+                if matches!(unit, "year" | "quarter" | "month" | "week" | "day") {
+                    format!("CAST({truncated} AS DATE)")
+                } else {
+                    truncated
+                }
             }
             _ if name.starts_with("datediff_") => format!(
                 "DATEDIFF({}, {}, {})",

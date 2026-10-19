@@ -125,6 +125,23 @@ describe('Built-in dimensions and temporal precision',function()
     expect.falsy(tq.compile_sql(tq.result('Hourly shift',{{'value',hour}})):find('AS DATE)',1,true))
   end)
 
+  it('uses DATE buckets when looking up stored calendar days',function()
+    local p=tq.project()
+    local Rate=p:dimension{name='CalendarRate',metrics={day=tq.returns(tq.Day),value=tq.returns(tq.Number)}}
+    local Event=p:dimension{name='TimedEvent',metrics={at=tq.returns(tq.Time)}}
+    Rate:from(Rate:materialized_as{database='test',table='calendar_rates'})
+    Event:from(Event:materialized_as{database='test',table='timed_events'})
+    local mapping=Rate.value:min{by=Rate.day}
+    for _,name in ipairs{'to_day','to_date','to_week','to_month','to_quarter','to_year'} do
+      local bucket=Event.at[name](Event.at)
+      local sql=tq.compile_sql(tq.result('Calendar rate',{{'value',mapping:asof(bucket)}}))
+      expect.contains(sql,'CAST(DATE')
+      expect.contains(sql,'AS DATE)')
+    end
+    local sql=tq.compile_sql(tq.result('Hourly bucket',{{'hour',Event.at:to_hour()}}))
+    expect.falsy(sql:find('AS DATE)',1,true))
+  end)
+
   it('preserves refined columns through queries, enumeration and windows',function()
     local p,Event,declarations=fixture()
     local hour=Event.at:to_hour()

@@ -103,7 +103,7 @@ return function()
     previous = Reading.at:lag { partition_by = Reading.sensor, order_by = Reading.at },
   }
   queries.window_filter = ranked:filter(ranked.previous:is_not_null()):count()
-  local calendar_day=Reading.at:to_string('YYYY-MM-DD'):to_date()
+  local calendar_day=Reading.at:to_day()
   local daily_total=Reading.value:sum{by=tq.tuple{day=calendar_day,sensor=Reading.sensor}}
   queries.previous_calendar_day=tq.result('Previous calendar day for the same sensor',{
     {'id',Reading.id},
