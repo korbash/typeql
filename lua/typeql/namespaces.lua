@@ -1,5 +1,6 @@
--- Explicit export catalogs. Namespace identity never depends on a source file.
+-- Project declaration catalogs. Namespace identity never depends on a source file.
 local M={}
+local source=require('typeql.paths').source(debug.getinfo(1,'S').source)
 local projects=setmetatable({}, {__mode='k'})
 local spaces=setmetatable({}, {__mode='k'})
 local imports=setmetatable({}, {__mode='k'})
@@ -90,31 +91,44 @@ function M.semantic_id(value)
   return snapshot.id
 end
 
-function M.export(project,spec)
+local function register(namespace,key,value,location)
+  identifier(key)
+  local ns=spaces[namespace]
+  local previous=ns.values[key]
+  if previous~=nil then
+    if rawequal(previous,value) then return end
+    local definition=ns.definitions[key]
+    error('duplicate export '..ns.name..'.'..key..'; previous definition at '..definition.path..':'..definition.line,3)
+  end
+  assert(D().is(value) or type(value)=='function','namespace exports must be dimensions, metrics or functions')
+  local ps=M.project(ns.project)
+  ns.values[key]=value;ns.definitions[key]=location
+  local entries=ps.members[value] or {};ps.members[value]=entries
+  entries[#entries+1]={namespace=ns.name,name=key,path='namespaces.'..ns.name..'.'..key,
+    definition={path=location.path,line=location.line}}
+  changed(ps)
+end
+function M.namespace(project,name)
+  identifier(name)
   local ps=M.project(project)
-  local location=D().scope.location()
+  if ps.spaces[name] then return ps.spaces[name] end
+  -- Bindings stay in private state so every assignment, including replacement
+  -- and deletion, passes through the registration guard.
+  local value=setmetatable({}, {
+    __index=function(self,key) return spaces[self].values[key] end,
+    __pairs=function(self) return pairs(spaces[self].values) end,
+    __newindex=function(self,key,member) register(self,key,member,D().scope.location(source)) end,
+    __metatable=false,
+  })
+  spaces[value]={name=name,project=project,values={},definitions={},imports={}}
+  ps.spaces[name]=value;ps.order[#ps.order+1]=name;changed(ps)
+  return value
+end
+function M.export(project,spec)
+  local location=D().scope.location(source)
   for _,name in ipairs(sorted(spec)) do
-    identifier(name)
-    if not ps.spaces[name] then
-      local value=setmetatable({}, {__index=function(self,key) return spaces[self].values[key] end,
-        __pairs=function(self) return pairs(spaces[self].values) end,
-        __newindex=function() error('namespaces are immutable; use project:export',2) end})
-      spaces[value]={name=name,project=project,values={},definitions={},imports={}}
-      ps.spaces[name]=value;ps.order[#ps.order+1]=name;changed(ps)
-    end
-    local ns=spaces[ps.spaces[name]]
-    for _,key in ipairs(sorted(spec[name])) do
-      identifier(key)
-      local value=spec[name][key]
-      assert(D().is(value) or type(value)=='function','namespace exports must be dimensions, metrics or functions')
-      assert(ns.values[key]==nil or rawequal(ns.values[key],value),'duplicate export '..name..'.'..key)
-      if ns.values[key]==nil then
-        changed(ps)
-        ns.values[key]=value;ns.definitions[key]=location
-        local entries=ps.members[value] or {};ps.members[value]=entries
-        entries[#entries+1]={namespace=name,name=key,path='namespaces.'..name..'.'..key,definition={path=location.path,line=location.line}}
-      end
-    end
+    local namespace=M.namespace(project,name)
+    for _,key in ipairs(sorted(spec[name])) do register(namespace,key,spec[name][key],location) end
   end
   return spec
 end
@@ -263,7 +277,8 @@ function M.catalog(project)
         exported.semanticId=M.semantic_id(value)
         if not functions[value] then functions[value]=true;entry.functionCount=entry.functionCount+1 end
       else
-        local st=D().state(value)
+        local ok,st=pcall(D().state,value)
+        if not ok then st={} end
         if st.declaration then exported.kind='metric' end
         local declarations=st.declaration and {value} or st.catalog or {}
         for _,decl in ipairs(declarations) do

@@ -72,7 +72,7 @@ end
 function methods:export(spec) return require('typeql.namespaces').export(self,spec) end
 function methods:import_namespaces(spec) return require('typeql.namespaces').import_namespaces(self,spec) end
 function methods:namespace(name)
-  return require('typeql.namespaces').get(self,name)
+  return require('typeql.namespaces').namespace(self,name)
 end
 function methods:describe_namespaces(spec)
   return require('typeql.namespaces').describe(self,spec)

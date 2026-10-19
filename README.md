@@ -26,6 +26,42 @@ Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
 See [reverse bindings](docs/reverse-sources.md) for implementing one dimension
 from several explicitly selected physical sources, including archive fallback.
 
+### Project namespaces
+
+`project:namespace(name)` creates a namespace or returns the same handle in that
+project. Assign dimensions, metrics and Lua functions directly to it:
+
+```lua
+local raw = project:namespace("raw")
+local core = project:namespace("core")
+require("datamodel.base.items").declare(project, raw)
+require("datamodel.semantic.items").declare(project, raw, core, sources)
+```
+
+An independently reusable declaration module keeps `return M` and registers
+objects when called, so the same required module can serve several projects:
+
+```lua
+local tq = require("typeql")
+local M = {}
+function M.declare(project, raw, core, sources)
+  core.Items = tq.one_of(sources, { name = "Items" })
+end
+return M
+```
+
+`core.Items` is immediately available to other modules, Explorer, inspection and
+`tq.use{core}`. No returned model table, merge or extra export is needed. Namespace
+and member names must be identifiers. Replacing or deleting an existing binding
+fails with its qualified name and the first registration's source location;
+registering the identical object again is allowed.
+
+During migration, `project:export{core={Items=items}}` uses the same registration
+mechanism and namespace handle. Existing `project:import_namespaces` inheritance,
+`project:describe_namespaces` metadata and `tq.use` metric resolution also apply
+to declarations registered by assignment. Namespace handles belong to a project;
+keep reusable modules free of cached project handles or model instances.
+
 ### Configuration files
 
 | File | Read by / purpose |

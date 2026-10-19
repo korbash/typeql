@@ -86,11 +86,11 @@ local function external(info)
   return info and info.what~='C'
     and paths.source(info.source):sub(1,#adapter_directory)~=adapter_directory
 end
-function M.location()
+function M.location(skip_source)
   for level=2,30 do
     local info=debug.getinfo(level,'Slf')
     if not info then break end
-    if external(info) then
+    if external(info) and paths.source(info.source)~=skip_source then
       local path=paths.source(info.source)
       return {path=path,line=info.currentline,scope=lexical(path,info.currentline),
         first=info.linedefined,last=info.lastlinedefined,fn=info.func,main=info.what=='main'}
