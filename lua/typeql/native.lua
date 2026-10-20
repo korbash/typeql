@@ -17,16 +17,18 @@ local array_template, object_template = json.array(), json.object()
 local M = {library=filename}
 local failed_command=false
 local rebind_requested=false
+function M.isolated_request(message,path,cpath)
+  local value,failure=native.isolated_request(json.encode(message),path,cpath)
+  if not value then return {ok=false,error=failure,code=tostring(failure):find('semantic owner generation changed',1,true) and 'restart' or nil} end
+  return json.decode(value)
+end
 function M.require_rebind()
   rebind_requested=true
   error({typeql_control='rebind'},0)
 end
-local observed={}
 function M.observe(path,overlay)
   path=paths.normalize(path)
-  if observed[path] then return end
   M.request{operation='storage',method='file',path=path,overlay=overlay}
-  observed[path]=true
 end
 function M.scope_index(binary, path, bindings)
   local output, failure = native.scope_index(binary, path, bindings)

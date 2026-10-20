@@ -183,6 +183,8 @@ pub struct Snapshot {
     pub library: Option<PathBuf>,
     pub files: BTreeMap<PathBuf, File>,
     pub tree_hash: String,
+    #[serde(default)]
+    pub layout_hash: String,
     pub content_reads: usize,
 }
 impl Snapshot {
@@ -289,8 +291,16 @@ impl Snapshot {
         }
         let mut hash = Sha256::new();
         hash.update(b"typeql-file-digests-v1");
+        let mut layout = Sha256::new();
+        layout.update(b"typeql-resolution-layout-v1");
         for (group, relative, path) in entries {
             let relative = relative.to_string_lossy();
+            layout.update([group]);
+            layout.update((relative.len() as u64).to_le_bytes());
+            layout.update(relative.as_bytes());
+            if group == 1 {
+                layout.update(files[&path].hash.as_deref().unwrap_or("missing").as_bytes());
+            }
             hash.update([group]);
             hash.update((relative.len() as u64).to_le_bytes());
             hash.update(relative.as_bytes());
@@ -301,6 +311,7 @@ impl Snapshot {
             library: library.map(Path::to_owned),
             files,
             tree_hash: format!("{:x}", hash.finalize()),
+            layout_hash: format!("{:x}", layout.finalize()),
             content_reads: reads.load(Ordering::Relaxed),
         };
         if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {

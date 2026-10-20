@@ -260,6 +260,18 @@ describe('Dimension and independent metric core', function()
     local AB,BC,CD=sets.alias(A|B,'AB'),sets.alias(B|C,'BC'),sets.alias(C|Dd,'CD')
     assert.equal(core.display_type(A|B|C|Dd,{values={AB=AB,BC=BC,CD=CD}}),'AB | CD')
   end)
+  it('keeps composite alias display identical after registry indexing',function()
+    local S=core.sets
+    local A,B,C,Dd=S.base('IndexA'),S.base('IndexB'),S.base('IndexC'),S.base('IndexD')
+    local module={AB=S.alias(A|B,'AB'),CD=S.alias(C|Dd,'CD')}
+    local root=A|B|C|Dd
+    assert.equal(core.display_type(root,{values={module=module}}),'AB | CD')
+    local definitions=require('typeql.runtime.definitions')
+    local id=definitions.publish(module,'alias-regression')
+    require('typeql.native').request{operation='storage',method='registry_put',selector='alias-regression',id=id}
+    assert.equal(core.display_type(root,{values={module=module}}),'AB | CD')
+    assert.equal(core.display_type(A|B,{values={module=module}}),'AB')
+  end)
   it('finds visible aliases through shared modules at different lexical depths',function()
     local p=tq.project()
     local Hidden=p:dimension('Hidden')

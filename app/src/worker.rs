@@ -1,7 +1,7 @@
 use crate::inputs::{Snapshot, Stamp};
 use crate::protocol::{read_message, write_message, Explorer};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{BufReader, Write};
 #[cfg(unix)]
@@ -119,6 +119,21 @@ impl Drop for SnapshotJob {
 // durable store's startup manifest in a private file for this worker's lifetime.
 struct InputManifest(PathBuf);
 impl InputManifest {
+    fn update(&self, inputs: &Value) -> Result<(), String> {
+        let pending = self.0.with_extension("pending");
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&pending).map_err(|e| e.to_string())?;
+        serde_json::to_writer(&mut file, inputs).map_err(|e| e.to_string())?;
+        file.flush().map_err(|e| e.to_string())?;
+        drop(file);
+        fs::rename(pending, &self.0).map_err(|e| e.to_string())
+    }
     fn new(root: &Path, inputs: &Value) -> Result<Self, String> {
         let directory = root.join(".typeql");
         fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
@@ -139,6 +154,7 @@ impl InputManifest {
 impl Drop for InputManifest {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+        let _ = fs::remove_file(self.0.with_extension("pending"));
     }
 }
 
@@ -153,16 +169,7 @@ impl OverlayStore {
         if let Some(parent) = base.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let mut name = base.as_os_str().to_owned();
-        name.push(".lock");
-        let lock = fs::File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(PathBuf::from(name))
-            .map_err(|e| e.to_string())?;
-        lock.lock().map_err(|e| e.to_string())?;
+        let _lock = crate::owner_lock::acquire(base)?;
         if base.is_file() {
             fs::copy(base, &store.0).map_err(|e| e.to_string())?;
         }
@@ -175,6 +182,9 @@ impl Drop for OverlayStore {
         let mut lock = self.0.as_os_str().to_owned();
         lock.push(".lock");
         let _ = fs::remove_file(PathBuf::from(lock));
+        let mut waiters = self.0.as_os_str().to_owned();
+        waiters.push(".waiters");
+        let _ = fs::remove_dir_all(PathBuf::from(waiters));
     }
 }
 
@@ -202,6 +212,7 @@ pub struct Worker {
     dependencies: Vec<PathBuf>,
     overlays: Value,
     overlay_store: Option<OverlayStore>,
+    model_inputs: HashSet<PathBuf>,
 }
 
 impl Worker {
@@ -356,14 +367,12 @@ impl Worker {
     ) -> Result<Value, String> {
         self.start_generation(root, &request, overlays, explorer, rebind)?;
         let process = self.process.as_mut().unwrap();
-        let timeout = std::time::Duration::from_secs(if process.completed_requests == 0 {
-            600
-        } else {
-            60
-        });
+        // Every command owns a fresh Lua VM and can rebuild an invalidated
+        // registry or a missing callable result, even on a retained transport.
+        let timeout = std::time::Duration::from_secs(600);
         if let Err(error) = write_message(
             &mut process.input,
-            &json!({"operation":operation,"request":request,"overlays":self.overlays}),
+            &json!({"operation":operation,"request":request,"overlays":self.overlays,"report_model_inputs":self.model_inputs.is_empty()}),
         ) {
             self.process = None;
             return Err(error);
@@ -399,6 +408,46 @@ impl Worker {
         let overlays = Value::Array(open);
         let overlays = self.overlays(root, &files, overlays)?;
         if self.files != files || self.overlays != overlays {
+            let restored_model_input =
+                self.overlays
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|previous| {
+                        let Some(uri) = previous["uri"].as_str() else {
+                            return false;
+                        };
+                        let Ok(path) = crate::platform::uri_path(uri) else {
+                            return false;
+                        };
+                        if !self.model_inputs.contains(&path) {
+                            return false;
+                        }
+                        let disk = fs::read_to_string(path).ok();
+                        if disk.as_deref() == previous["source"].as_str() {
+                            return false;
+                        }
+                        overlays
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|current| current["uri"] == uri)
+                            .is_none_or(|current| disk.as_deref() == current["source"].as_str())
+                    });
+            let reusable = self.process.is_some()
+                && !restored_model_input
+                && self.files == files
+                && self.overlay_store.is_some()
+                && overlays.as_array().is_some_and(|inputs| {
+                    inputs.iter().any(|input| {
+                        input["uri"]
+                            .as_str()
+                            .and_then(|uri| crate::platform::uri_path(uri).ok())
+                            .and_then(|path| fs::read_to_string(path).ok())
+                            .as_deref()
+                            != input["source"].as_str()
+                    })
+                });
             // A prewarmed owner has not processed an editor request. Saved
             // buffers still match disk and can use that prepared generation.
             let prepared = self
@@ -417,12 +466,25 @@ impl Worker {
                             == input["source"].as_str()
                     })
                 });
-            if !prepared {
+            if !prepared && !reusable {
                 self.process = None;
             }
-            self.overlay_store = None;
+            if !reusable {
+                self.overlay_store = None;
+            }
             self.files = files;
             self.overlays = overlays;
+            if reusable {
+                let inputs=self.overlays.as_array().into_iter().flatten().filter_map(|input|{
+                    let path=crate::platform::uri_path(input["uri"].as_str()?).ok()?;
+                    Some(json!({"path":crate::platform::normalized(&path),"source":input["source"]}))
+                }).collect::<Vec<_>>();
+                self.process
+                    .as_ref()
+                    .and_then(|process| process._inputs.as_ref())
+                    .ok_or("missing live overlay input manifest")?
+                    .update(&json!(inputs))?;
+            }
         }
         if self.process.is_none() {
             let mut command = Command::new(crate::platform::lua()?);
@@ -485,7 +547,10 @@ impl Worker {
                     // while editing a new consumer buffer must still survive
                     // shutting down this LSP and discarding its private overlay.
                     let mut saved = crate::tool_bridge::Bridge::new(&workspace)?;
-                    saved.request(json!({"op":"load"}))?;
+                    // A saved source can be broken while an unsaved overlay fixes
+                    // it. Preparation is best effort; the actual request validates
+                    // its private snapshot and handles model errors normally.
+                    let _ = saved.request(json!({"op":"load"}));
                     drop(saved);
                     self.overlay_store = Some(OverlayStore::new(root, &workspace.store_path())?);
                 }
@@ -567,6 +632,13 @@ impl Worker {
                 }
             }
         }
+        if let Some(inputs) = response.get("model_inputs").and_then(Value::as_array) {
+            self.model_inputs = inputs
+                .iter()
+                .filter_map(Value::as_str)
+                .map(PathBuf::from)
+                .collect();
+        }
         if response.get("ok").and_then(Value::as_bool) != Some(true) {
             // Lua declaration handles cannot survive a rolled-back command.
             // Drop the owner together with the aborted semantic transaction.
@@ -587,13 +659,13 @@ impl Worker {
         process.completed_requests += 1;
         if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
             eprintln!(
-                "typeql-storage: operation={operation} model_built={} rebind={rebind} object_reads={} decoded_bytes={} object_writes={}",
-                response["release_owner"] == true,response["storage"]["object_reads"],response["storage"]["decoded_bytes"],response["storage"]["object_writes"]
+                "typeql-storage: operation={operation} model_built={} rebind={rebind} object_reads={} decoded_bytes={} object_writes={} write_transactions={} commits={}",
+                response["model_built"] == true,response["storage"]["object_reads"],response["storage"]["decoded_bytes"],response["storage"]["object_writes"],response["storage"]["write_transactions"],response["storage"]["commits"]
             );
         }
-        // Only SDK preparation may remain idle. Semantic facades and lexical
-        // environments belong to this request; the next request reads redb.
-        if operation != "prepare" || rebind || response["release_owner"] == true {
+        // The transport and native database owner can stay idle. Semantic facades
+        // and lexical environments were destroyed with the disposable request VM.
+        if rebind || response["release_owner"] == true {
             self.process = None;
         }
         Ok(result)
@@ -702,7 +774,7 @@ end
     const SOURCE: &str = "local p = require('sample.project')()\nlocal value = p.base.Model.field\nlocal result = value\n";
 
     #[test]
-    fn prepares_sdk_without_building_model_and_releases_semantic_owner_after_request() {
+    fn reuses_transport_owner_with_fresh_request_vms_without_rebuilding_model() {
         let fixture = Fixture::new();
         let path = fixture.root.join("consumer.lua");
         fs::write(&path, SOURCE).unwrap();
@@ -724,7 +796,7 @@ end
             .as_str()
             .unwrap()
             .contains("String"));
-        // A cold model owner is deliberately released after publishing it.
+        // The transport stays alive; semantic objects belong to a closed VM.
         assert_eq!(fixture.builds(), 1);
         worker.prepare(&fixture.root, None);
         worker.finish_prepare(&fixture.root);
@@ -733,10 +805,49 @@ end
             .evaluate(&fixture.root, "hover", request, json!([]), None)
             .unwrap();
         assert_eq!(result["contents"], repeated["contents"]);
-        assert!(worker.process.is_none());
+        assert!(worker.process.is_some());
         assert_eq!(fixture.builds(), 1);
     }
 
+    #[test]
+    fn consumer_edits_and_unrelated_lua_changes_do_not_rebuild_the_saved_model() {
+        let fixture = Fixture::new();
+        let mut worker = Worker::default();
+        fs::write(fixture.root.join("unused.lua"), "return 1").unwrap();
+        fixture.hover(&mut worker, SOURCE, json!([]));
+        assert_eq!(fixture.builds(), 1);
+        fs::write(fixture.root.join("unused.lua"), "return 2").unwrap();
+        fixture.hover(&mut worker, SOURCE, json!([]));
+        assert_eq!(fixture.builds(), 1);
+        let changed = SOURCE.replace("local result = value", "local another = value");
+        fixture.hover(&mut worker, &changed, json!([]));
+        assert_eq!(fixture.builds(), 1);
+        let pid = worker.process.as_ref().unwrap().child.id();
+        let changed = SOURCE.replace("local result = value", "local yet_another = value");
+        fixture.hover(&mut worker, &changed, json!([]));
+        assert_eq!(fixture.builds(), 1);
+        assert_eq!(worker.process.as_ref().unwrap().child.id(), pid);
+    }
+    #[test]
+    fn modules_loaded_before_the_model_keep_their_dependency_in_the_registry() {
+        let fixture = Fixture::new();
+        let mut worker = Worker::default();
+        let source = format!("local preload=require('external');{SOURCE}");
+        assert!(
+            fixture.hover(&mut worker, &source, json!([]))["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("String")
+        );
+        fs::write(fixture.root.join("external.lua"), "return 'Number'").unwrap();
+        assert!(
+            fixture.hover(&mut worker, &source, json!([]))["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("Number")
+        );
+        assert_eq!(fixture.builds(), 2);
+    }
     #[test]
     fn cached_hover_rejects_a_lock_changed_without_the_manifest() {
         let fixture = Fixture::new();

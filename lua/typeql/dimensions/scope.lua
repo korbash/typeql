@@ -9,13 +9,16 @@ local declarations = setmetatable({}, {__mode='k'})
 local modules, modules_by_name = {}, {}
 local exports=setmetatable({}, {__mode='k'})
 local exported_names=setmetatable({}, {__mode='k'})
+local stored_exports=setmetatable({}, {__mode='k'})
 local contexts=setmetatable({}, {__mode='k'})
 local bound_environments=setmetatable({}, {__mode='k'})
 function M.bind_environment(environment) bound_environments[environment]=true end
 function M.remember(value) contexts[value]=M.capture() end
 function M.recorded(value) return contexts[value] end
-function M.export(value, catalog)
+function M.export(value, catalog,lookup)
   exports[value]=catalog
+  stored_exports[value]=lookup
+  if lookup then return value end
   local names={}
   for _,decl in ipairs(catalog) do
     local entry=declarations[decl]
@@ -193,7 +196,9 @@ function M.candidates(context,wanted)
   end
   local function walk(value,origin,rank,depth)
     if exports[value] then
-      for _,decl in ipairs(wanted and (exported_names[value][wanted] or {}) or exports[value]) do add(decl,'import',10) end
+      local catalog=stored_exports[value] and stored_exports[value](wanted)
+        or (wanted and (exported_names[value][wanted] or {}) or exports[value])
+      for _,decl in ipairs(catalog) do add(decl,'import',10) end
       return
     end
     if declarations[value] then add(value,origin,rank); return end

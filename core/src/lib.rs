@@ -15,6 +15,7 @@ mod lookup;
 mod lowering;
 mod metric_create;
 mod metric_operation;
+mod owner_lock;
 mod rows;
 mod type_presentation;
 

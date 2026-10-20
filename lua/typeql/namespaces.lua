@@ -36,7 +36,9 @@ function M.restore(state)
   })
   spaces[value]=state
   local ps=M.project(state.project)
-  ps.spaces[state.name]=value;ps.order[#ps.order+1]=state.name
+  ps.spaces[state.name]=value
+  local found=false;for _,name in ipairs(ps.order) do if name==state.name then found=true;break end end
+  if not found then ps.order[#ps.order+1]=state.name end
   return value
 end
 function M.project(project)

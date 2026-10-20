@@ -40,7 +40,7 @@ impl Store {
     fn type_name(&self, reference: TypeRef) -> Result<String> {
         match reference {
             TypeRef::Primitive(key) => Ok(key),
-            TypeRef::Id(id) => self.write(|tx| {
+            TypeRef::Id(id) => read!(self, tx, {
                 let keys = tx.open_table(TYPE_KEYS).map_err(|e| e.to_string())?;
                 let key = keys
                     .get(id)
@@ -246,6 +246,15 @@ impl Codec for catalog::Metric {
     }
     fn dependencies(&self, s: &Store, _: Role, _: &[u8]) -> Result<Vec<u64>> {
         let mut ids = vec![self.source_id];
+        for location in self
+            .annotations
+            .definition
+            .iter()
+            .chain(&self.annotations.source_definition)
+            .chain(&self.annotations.materialization_definition)
+        {
+            ids.push(s.file(&location.path, None)?);
+        }
         ids.extend(self.project_id);
         ids.extend(self.plan);
         ids.extend(self.expression.map(|n| n as u64));
@@ -550,7 +559,14 @@ impl Codec for serde_json::Value {
         Ok(b)
     }
     fn dependencies(&self, s: &Store, r: Role, k: &[u8]) -> Result<Vec<u64>> {
-        Store::record_dependencies(r, &decode(k)?, self, |key| s.lookup(Role::Set, key))
+        let mut ids =
+            Store::record_dependencies(r, &decode(k)?, self, |key| s.lookup(Role::Set, key))?;
+        if r == Role::Declaration {
+            if let Some(path) = self["definition"]["path"].as_str() {
+                ids.push(s.file(path, None)?);
+            }
+        }
+        Ok(ids)
     }
 }
 

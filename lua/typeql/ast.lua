@@ -7,6 +7,7 @@ local objects=setmetatable({}, {__mode='v'})
 local originals=setmetatable({}, {__mode='k'})
 local runtime=setmetatable({}, {__mode='v'})
 local runtime_ids=setmetatable({}, {__mode='k'})
+local runtime_serial=0
 local canonical_sources=setmetatable({}, {__mode='k'})
 local plans=setmetatable({}, {__mode='v'})
 local plan_types=setmetatable({}, {__mode='v'})
@@ -19,7 +20,7 @@ sources.source_type=true
 local mt={__newindex=function() error('Rust formulas are immutable',2) end}
 local function handle(value)
   local id=runtime_ids[value]
-  if not id then id=native.request{operation='allocate'};runtime_ids[value]=id;runtime[id]=value end
+  if not id then runtime_serial=runtime_serial+1;id=runtime_serial;runtime_ids[value]=id;runtime[id]=value end
   return {_runtime=id}
 end
 function M.source(value)

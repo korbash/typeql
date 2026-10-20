@@ -15,6 +15,24 @@ unsafe fn owner(state: *mut LuaState) -> Result<Rc<crate::context::CoreContext>,
         .ok_or("TypeQL core context has been released".into())
 }
 extern "C" {
+    fn luaL_newstate() -> *mut LuaState;
+    fn luaL_openlibs(state: *mut LuaState);
+    fn lua_close(state: *mut LuaState);
+    fn luaL_loadbufferx(
+        state: *mut LuaState,
+        source: *const c_char,
+        len: usize,
+        name: *const c_char,
+        mode: *const c_char,
+    ) -> c_int;
+    fn lua_pcallk(
+        state: *mut LuaState,
+        args: c_int,
+        results: c_int,
+        error: c_int,
+        context: isize,
+        continuation: *const c_void,
+    ) -> c_int;
     fn lua_newuserdatauv(state: *mut LuaState, size: usize, values: c_int) -> *mut c_void;
     fn lua_touserdata(state: *mut LuaState, index: c_int) -> *mut c_void;
     fn lua_tolstring(state: *mut LuaState, index: c_int, len: *mut usize) -> *const c_char;
@@ -396,6 +414,65 @@ unsafe extern "C" fn binary_stdio(state: *mut LuaState) -> c_int {
     lua_pushboolean(state, 1);
     1
 }
+// One fresh Lua VM per request, sharing only the disk store with the stable
+// transport owner. Closing the VM releases every facade, closure and scope.
+unsafe extern "C" fn isolated_request(state: *mut LuaState) -> c_int {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<String, String> {
+        let context = owner(state)?;
+        let message = string(state, 1)?;
+        let path = string(state, 2)?;
+        let cpath = string(state, 3)?;
+        context.store.reset_request();
+        crate::context::isolated(Rc::clone(&context.store), || {
+            let child = luaL_newstate();
+            if child.is_null() {
+                return Err("cannot create request Lua VM".into());
+            }
+            struct Vm(*mut LuaState);
+            impl Drop for Vm {
+                fn drop(&mut self) {
+                    unsafe { lua_close(self.0) }
+                }
+            }
+            let _vm = Vm(child);
+            luaL_openlibs(child);
+            let source=b"local message,path,cpath=...;package.path=path;package.cpath=cpath;io.stdout=io.stderr;io.output(io.stderr);print=function(...) local out={};for i=1,select('#',...) do out[i]=tostring(select(i,...)) end;io.stderr:write(table.concat(out,'\\t'),'\\n') end;local J=require('typeql.json');return J.encode(require('typeql.runtime.lsp_request').evaluate(J.decode(message)))";
+            if luaL_loadbufferx(
+                child,
+                source.as_ptr().cast(),
+                source.len(),
+                b"@typeql-request\0".as_ptr().cast(),
+                b"t\0".as_ptr().cast(),
+            ) != 0
+            {
+                return Err(string(child, -1)?);
+            }
+            push(child, &message);
+            push(child, &path);
+            push(child, &cpath);
+            if lua_pcallk(child, 3, 1, 0, 0, std::ptr::null()) != 0 {
+                return Err(string(child, -1)?);
+            }
+            string(child, -1)
+        })
+    }));
+    match result {
+        Ok(Ok(value)) => {
+            push(state, &value);
+            1
+        }
+        Ok(Err(error)) => {
+            lua_pushnil(state);
+            push(state, &error);
+            2
+        }
+        Err(_) => {
+            lua_pushnil(state);
+            push(state, "request VM panicked");
+            2
+        }
+    }
+}
 #[no_mangle]
 pub unsafe extern "C" fn luaopen_typeql_core(state: *mut LuaState) -> c_int {
     let context = match crate::context::CoreContext::configured() {
@@ -419,6 +496,9 @@ pub unsafe extern "C" fn luaopen_typeql_core(state: *mut LuaState) -> c_int {
     lua_pushcclosure(state, release_context, 0);
     lua_setfield(state, -2, b"__gc\0".as_ptr().cast());
     lua_setmetatable(state, -2);
+    lua_pushvalue(state, -1);
+    lua_pushcclosure(state, isolated_request, 1);
+    lua_setfield(state, -3, b"isolated_request\0".as_ptr().cast());
     lua_pushcclosure(state, request_data, 1);
     lua_setfield(state, -2, b"request_data\0".as_ptr().cast());
     1

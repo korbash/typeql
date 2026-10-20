@@ -2,6 +2,8 @@ pub mod cli;
 #[path = "../../core/src/inputs.rs"]
 pub mod inputs;
 pub mod live;
+#[path = "../../core/src/owner_lock.rs"]
+pub(crate) mod owner_lock;
 pub mod platform;
 pub mod protocol;
 pub mod requests;

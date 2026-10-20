@@ -24,9 +24,18 @@ local reusable=true
 local model_dirty=false
 local publishing=false
 local observing=false
+local registry_inputs
+local last_inputs
 local function with_inputs(fn,...)
-  if observing then return fn(...) end
+  if observing then
+    N.request{operation='storage',method='input_group_begin'}
+    local result=table.pack(pcall(fn,...))
+    last_inputs=N.request{operation='storage',method='input_group_end'}
+    if not result[1] then error(result[2],0) end
+    return table.unpack(result,2,result.n)
+  end
   observing=true
+  N.request{operation='storage',method='input_group_begin'}
   local open,lines,getenv,load,execute,popen,dofile_original,run_process=io.open,io.lines,os.getenv,loadfile,os.execute,io.popen,dofile,N.run_process
   io.open=function(path,mode,...)
     if type(path)=='string' and (mode==nil or mode:sub(1,1)=='r') then N.observe(require('typeql.paths').absolute(path)) end
@@ -43,9 +52,11 @@ local function with_inputs(fn,...)
   io.open,io.lines,os.getenv,loadfile,os.execute,io.popen=open,lines,getenv,load,execute,popen
   dofile,N.run_process=dofile_original,run_process
   observing=false
+  last_inputs=N.request{operation='storage',method='input_group_end'}
   if not result[1] then error(result[2],0) end
   return table.unpack(result,2,result.n)
 end
+M.with_inputs=with_inputs
 local function location(value)
   return value and {path=value.path,line=value.line,first=type(value.first)=='number' and value.first or nil,last=type(value.last)=='number' and value.last or nil,main=value.main==true}
 end
@@ -121,6 +132,20 @@ local function type_shape(st,reference)
     for i,field in ipairs(st.fields) do shape.fields[i]={name=field.name,dtype=reference(field.type),path=field.path} end
   end
   return shape
+end
+local function presentation_keys(value)
+  local keys,seen=J.array(),{}
+  local function visit(value)
+    if not S.is(value) then return end
+    local st=S.state(value)
+    if seen[st.key] then return end
+    seen[st.key]=true;keys[#keys+1]=st.key
+    for _,name in ipairs{'parent','left','right','primitive','value'} do visit(st[name]) end
+    for _,part in ipairs(st.parts or {}) do visit(part) end
+    for _,field in ipairs(st.fields or {}) do visit(field.type) end
+  end
+  visit(value)
+  return keys
 end
 local function definition_id(value,path,component_id,canonical)
   if rawequal(value,D.null) then return N.identity('sdk-fact',{type=S.state(S.Null).key,value=J.null},false) end
@@ -210,6 +235,7 @@ function M.publish(value,selector,reuse_known)
       -- Ensure every referenced type has a durable native row before publishing.
       S.request('restore',value)
       spec={kind='Dimension',key=st.key,name=S.name(value),named=st.name~=nil,definition=location(st.definition),description=st.description,alias=st.alias_of~=nil,filtered=st.filtered==true,literal_variants=st.literal_variants}
+      spec.presentation_keys=presentation_keys(value)
       spec.shape=type_shape(st,save)
       spec.canonical=canonical_views[value] and save(canonical_views[value]) or nil
       local own=D.stored_owner(value)
@@ -314,10 +340,13 @@ function M.get(id)
       local id
       return function() id=next(spec.reverse,id);if id then local plan=require('typeql.ast').plan(tonumber(id));return plan,reverse(plan) end end
     end})
+    local namespaces=NS.project(value)
+    namespaces.spaces=group(spec.namespaces)
+    namespaces.order={}
     if #spec.namespace_order>0 then
-      for _,name in ipairs(spec.namespace_order) do M.get(spec.namespaces[key(name)]) end
+      for i,name in ipairs(spec.namespace_order) do namespaces.order[i]=name end
     else
-      for _,name in ipairs(sorted(spec.namespaces)) do M.get(spec.namespaces[name]) end
+      for _,name in ipairs(sorted(spec.namespaces)) do namespaces.order[#namespaces.order+1]=unkey(name) end
     end
   elseif spec.kind=='Group' then
     value=members(spec.members);restored[id]=value
@@ -346,17 +375,31 @@ function M.get(id)
       local owner={}
       for _,name in ipairs{'project','dtype','value','representation','left','right','element_type','scalar_type','declared_parent'} do owner[name=='dtype' and 'type' or name]=get(st[name]) end
       for _,name in ipairs{'operation','literal_identity','view','group_result','row_fields','enumerated','physical'} do owner[name]=clean(st[name]) end
-      owner.masked_fields=clean(st.masked_fields);owner.imported_fields=clean(st.imported_fields);owner.catalog={};owner.catalog_members={};owner.lifted_fields={}
-      for i,id in ipairs(st.catalog) do local decl=M.get(id);owner.catalog[i]=decl;owner.catalog_members[decl]=true end
-      for name,id in pairs(st.lifted_fields) do owner.lifted_fields[name]=M.get(id) end
+      owner.masked_fields=clean(st.masked_fields);owner.imported_fields=clean(st.imported_fields)
+      local catalog=J.object();for i,id in ipairs(st.catalog) do catalog['n:'..i]=id end
+      owner.catalog=group(catalog)
+      local catalog_ids={};for _,id in ipairs(st.catalog) do catalog_ids[id]=true end
+      owner.catalog_members=setmetatable({}, {__index=function(_,decl) return catalog_ids[ids[decl]] or false end})
+      local lifted=J.object();for name,id in pairs(st.lifted_fields) do lifted['s:'..name]=id end
+      owner.lifted_fields=group(lifted)
       D.restore_owner(value,owner,id)
-      if #owner.catalog>0 then D.scope.export(value,owner.catalog) end
+      if #st.catalog>0 then D.scope.export(value,owner.catalog,function(name)
+        local rows=N.request{operation='storage',method='definition_catalog',scope=id,name=name}
+        local out={};for i,id in ipairs(rows) do out[i]=M.get(id) end;return out
+      end) end
     end
     local meta=clean(spec.metadata)
     if meta then
-      local properties={}
       local contract=require('typeql.contract')
-      for name,p in pairs(meta.properties) do properties[name]=contract.new(M.get(p.source),name,contract.declare(M.get(p.returns),{unique=p.unique,unused=p.unused,doc=clean(p.doc)})) end
+      local function property(name)
+        local p=meta.properties[name]
+        return p and contract.new(M.get(p.source),name,contract.declare(M.get(p.returns),{unique=p.unique,unused=p.unused,doc=clean(p.doc)}))
+      end
+      local properties=setmetatable({}, {__index=function(_,name) return property(name) end,
+        __pairs=function(self)
+          local names={};for name in pairs(meta.properties) do names[name]=true end;for name in next,self do names[name]=true end
+          local name;return function() name=next(names,name);if name then return name,rawget(self,name) or property(name) end end
+        end})
       T.restore_metadata(value,{native_id=meta.native_id,name=meta.name,kind=meta.kind,base=get(meta.base),parent=get(meta.parent),properties=properties})
     end
   elseif spec.kind=='Metric' then
@@ -509,9 +552,10 @@ function M.load(module,loader)
   reusable=true
   M.built=true
   current_registry=with_inputs(function() return registry_loader(module)() end)
+  registry_inputs=last_inputs
   if not reusable then return current_registry end
   local id=M.publish(current_registry,'')
-  N.request{operation='storage',method='registry_put',selector=module,id=id}
+  N.request{operation='storage',method='registry_put',selector=module,id=id,inputs=registry_inputs}
   return current_registry
 end
 function M.is_restored(registry) return ready_registries[registry]==true end
@@ -598,7 +642,7 @@ function M.invoke(fn,...)
   end
   if not serializable then return result end
   local result_id=M.publish(result)
-  N.request{operation='storage',method='application_put',function_id=ids[fn],arguments=arguments,result=result_id}
+  N.request{operation='storage',method='application_put',function_id=ids[fn],arguments=arguments,result=result_id,inputs=last_inputs}
   return result
 end
 function M.call(fn,...) if functions[fn] then return M.invoke(fn,...) end;return fn(...) end

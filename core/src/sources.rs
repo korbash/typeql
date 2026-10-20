@@ -79,7 +79,7 @@ impl Registry {
             branches,
         };
         if let Some(id) = self.keys.get(&Self::semantic_key(&record.data)) {
-            if self.get(id)? == record {
+            if self.records.get(&id).as_ref() == Some(&record) {
                 return Ok(id);
             }
         }

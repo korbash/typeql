@@ -89,7 +89,7 @@ local function copy_registries(value, seen, changes)
 end
 
 function M.new(overlays)
-  local self = { modules = {}, loading = {}, overlays = {}, snapshots = {}, pending = {}, dependencies = {} }
+  local self = { modules = {}, module_inputs={}, loading = {}, overlays = {}, snapshots = {}, pending = {}, dependencies = {} }
   local entrypoint=os.getenv("TYPEQL_PROJECT_MODULE") or "project"
   local namespace=entrypoint:match("^(.*)%.")
   self.namespace=namespace
@@ -100,7 +100,10 @@ function M.new(overlays)
   end
 
   local function load_module(name)
-    if self.modules[name] ~= nil then return self.modules[name] end
+    if self.modules[name] ~= nil then
+      require('typeql.native').request{operation='storage',method='input_group_merge',inputs=self.module_inputs[name] or {}}
+      return self.modules[name]
+    end
     if self.loading[name] then error("cyclic module dependency " .. name, 0) end
     local overlay = self.overlays[name]
     local path = overlay and overlay.path or package.searchpath(name, package.path)
@@ -110,7 +113,11 @@ function M.new(overlays)
       return require(name)
     end
     self.dependencies[path] = true
-    require('typeql.native').observe(path,overlay and overlay.source)
+    local native=require('typeql.native')
+    native.request{operation='storage',method='input_group_begin'}
+    self.loading[name]=true
+    local ok,result=pcall(function()
+    native.observe(path,overlay and overlay.source)
     local source = overlay and overlay.source
     if not source then
       local input = assert(io.open(path, "rb"))
@@ -141,9 +148,10 @@ function M.new(overlays)
       source = instrument(source, offsets, probe_name)
     end
     local chunk = assert(load(source, "@" .. path, "t", environment))
-    self.loading[name] = true
-    local ok, result = pcall(chunk)
+    return require('typeql.runtime.definitions').with_inputs(chunk)
+    end)
     self.loading[name] = nil
+    self.module_inputs[name]=native.request{operation='storage',method='input_group_end'}
     if not ok then error(result, 0) end
     if result == nil then result = true end
     self.modules[name] = result

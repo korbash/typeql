@@ -173,6 +173,11 @@ enum Definition {
     Group {
         members: BTreeMap<String, u64>,
     },
+    Registry {
+        value: u64,
+        #[serde(default, skip_serializing)]
+        inputs: Vec<u64>,
+    },
     Presentation {
         target: u64,
         path: String,
@@ -199,6 +204,8 @@ enum Definition {
     },
     Dimension {
         key: String,
+        #[serde(default)]
+        presentation_keys: Vec<String>,
         name: String,
         definition: Option<Location>,
         description: Option<String>,
@@ -245,6 +252,8 @@ enum Definition {
     },
     Application {
         function_id: u64,
+        #[serde(default, skip_serializing)]
+        inputs: Vec<u64>,
         arguments: Vec<Argument>,
         result: u64,
     },
@@ -346,6 +355,10 @@ impl Codec for Definition {
                 }
             }
             Self::Group { members } => ids.extend(members.values()),
+            Self::Registry { value, inputs } => {
+                ids.push(*value);
+                ids.extend(inputs);
+            }
             Self::Presentation { target, .. } => ids.push(*target),
             Self::NamespaceEntry { target, .. } => ids.push(*target),
             Self::Namespace {
@@ -359,12 +372,16 @@ impl Codec for Definition {
             }
             Self::Dimension {
                 key,
+                definition,
                 owner,
                 metadata,
                 shape,
                 canonical,
                 ..
             } => {
+                if let Some(location) = definition {
+                    ids.push(db.file(&location.path, None)?);
+                }
                 ids.extend(db.type_object_id(key)?);
                 ids.extend(canonical);
                 if let Some(s) = shape {
@@ -407,6 +424,9 @@ impl Codec for Definition {
                 ids.extend(project);
             }
             Self::Expression { syntax: s } => {
+                if let Some(location) = &s.definition {
+                    ids.push(db.file(&location.path, None)?);
+                }
                 ids.extend(
                     [s.project, s.source, s.domain, s.native_id]
                         .into_iter()
@@ -428,7 +448,9 @@ impl Codec for Definition {
                 function_id,
                 arguments,
                 result,
+                inputs,
             } => {
+                ids.extend(inputs);
                 ids.extend([*function_id, *result]);
                 for arg in arguments {
                     arg.references(&mut ids);
@@ -439,8 +461,7 @@ impl Codec for Definition {
     }
 }
 fn directory(db: &Store, scope: u64, name: &str) -> Result<Vec<u64>> {
-    db.write(|tx| {
-        use redb::ReadableMultimapTable;
+    read!(db, tx, {
         tx.open_multimap_table(NAMES)
             .map_err(|e| e.to_string())?
             .get((scope, name))
@@ -473,7 +494,6 @@ fn index_registry(db: &Store, root: u64) -> Result<()> {
                 return Ok(());
             }
             self.db.write(|tx| {
-                use redb::ReadableMultimapTable;
                 let mut names = tx.open_multimap_table(NAMES).map_err(|e| e.to_string())?;
                 let keys = names
                     .range((scope, "\0")..(scope, "\u{1}"))
@@ -560,8 +580,22 @@ fn index_registry(db: &Store, root: u64) -> Result<()> {
                     }
                     scopes.pop();
                 }
-                Definition::Dimension { key, owner, .. } => {
+                Definition::Dimension {
+                    key,
+                    presentation_keys,
+                    owner,
+                    ..
+                } => {
                     self.leaf(target, path, name, Some(&key), false, scopes, depth)?;
+                    let selector = format!("presentation:{}:{}:{path}", self.root, path.len());
+                    let id = self.db.selected_id(Role::Definition, &selector)?;
+                    for key in presentation_keys {
+                        for &(scope, at) in scopes.iter() {
+                            if depth - at <= 4 {
+                                directory_insert(self.db, scope, &format!("\0type:{key}"), id)?;
+                            }
+                        }
+                    }
                     if let Some(owner) = owner {
                         for id in owner.catalog {
                             if let Some(Definition::Expression { syntax }) =
@@ -698,7 +732,6 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 .ok_or("missing namespace index scope")?;
             let prefix = "\0ns:";
             db.write(|tx| {
-                use redb::ReadableMultimapTable;
                 let mut names = tx.open_multimap_table(NAMES).map_err(|e| e.to_string())?;
                 let keys = names
                     .range((scope, prefix)..(scope, "\0ns;"))
@@ -815,6 +848,14 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             }
             Ok(json!(paths))
         }
+        "definition_catalog" => {
+            let scope = request["scope"].as_u64().ok_or("missing catalog scope")?;
+            let key = request["name"]
+                .as_str()
+                .map(|name| format!("\0catalog:{name}"))
+                .unwrap_or_else(|| "\0catalog".into());
+            Ok(json!(directory(db, scope, &key)?))
+        }
         "definition_visible" => {
             let scope = request["scope"].as_u64().ok_or("missing visible scope")?;
             if directory(db, scope, "\0directory")?.is_empty() {
@@ -861,8 +902,10 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             let Some(id) = db.find_selected_id(Role::Definition, &selector)? else {
                 return Ok(json!([]));
             };
-            let Some(Definition::Group { members }) = db.load(Role::Definition, &id)? else {
-                return Err("invalid declaration directory".into());
+            let members = match db.load(Role::Definition, &id)? {
+                Some(Definition::Group { members }) => members,
+                None => return Ok(json!([])),
+                _ => return Err("invalid declaration directory".into()),
             };
             Ok(json!(members.values().collect::<Vec<_>>()))
         }
@@ -886,10 +929,10 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 let Some(id) = db.find_selected_id(Role::Definition, &selector)? else {
                     return Ok(Value::Null);
                 };
-                let Some(Definition::LexicalScope { bindings, .. }) =
-                    db.load(Role::Definition, &id)?
-                else {
-                    return Err("invalid lexical scope row".into());
+                let bindings = match db.load(Role::Definition, &id)? {
+                    Some(Definition::LexicalScope { bindings, .. }) => bindings,
+                    None => return Ok(Value::Null),
+                    _ => return Err("invalid lexical scope row".into()),
                 };
                 serde_json::to_value(bindings).map_err(|e| e.to_string())
             } else {
@@ -943,6 +986,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                     function_id: stored,
                     arguments: args,
                     result,
+                    ..
                 }) = db.load(Role::Definition, &id)?
                 else {
                     return Ok(Value::Null);
@@ -959,6 +1003,10 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                     &Definition::Application {
                         function_id,
                         arguments,
+                        inputs: request["inputs"]
+                            .as_array()
+                            .map(|files| files.iter().filter_map(Value::as_u64).collect())
+                            .unwrap_or_default(),
                         result: request["result"]
                             .as_u64()
                             .ok_or("missing application result")?,
@@ -972,6 +1020,38 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             let definition: Definition = serde_json::from_value(request["definition"].clone())
                 .map_err(|e| format!("invalid SDK definition: {e}"))?;
             db.save(Role::Definition, &id, &definition)?;
+            if let Definition::Dimension {
+                owner: Some(owner), ..
+            } = &definition
+            {
+                db.write(|tx| {
+                    let mut names = tx.open_multimap_table(NAMES).map_err(|e| e.to_string())?;
+                    let keys = names
+                        .range((id, "\0catalog")..(id, "\0cataloh"))
+                        .map_err(|e| e.to_string())?
+                        .map(|row| {
+                            row.map(|(key, _)| key.value().1.to_owned())
+                                .map_err(|e| e.to_string())
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    for key in keys {
+                        names
+                            .remove_all((id, key.as_str()))
+                            .map_err(|e| e.to_string())?;
+                    }
+                    Ok(())
+                })?;
+                for &decl in &owner.catalog {
+                    directory_insert(db, id, "\0catalog", decl)?;
+                    if let Some(Definition::Expression { syntax }) =
+                        db.load(Role::Definition, &decl)?
+                    {
+                        if let Some(name) = syntax.name {
+                            directory_insert(db, id, &format!("\0catalog:{name}"), decl)?;
+                        }
+                    }
+                }
+            }
             if let Definition::Expression { syntax } = &definition {
                 if syntax.declaration {
                     if let (Some(location), Some(name)) = (&syntax.definition, &syntax.name) {
@@ -1007,15 +1087,49 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 .as_str()
                 .ok_or("missing registry selector")?;
             let id = db.selected_id(Role::Definition, selector)?;
-            let definition = Definition::Group {
-                members: BTreeMap::from([(
-                    "registry".into(),
-                    request["id"].as_u64().ok_or("missing registry ID")?,
-                )]),
+            let value = request["id"].as_u64().ok_or("missing registry ID")?;
+            let inputs = match request["inputs"].as_array() {
+                Some(values) => values
+                    .iter()
+                    .map(|v| v.as_u64().ok_or("invalid registry input".into()))
+                    .collect::<Result<Vec<_>>>()?,
+                None => match db.load(Role::Definition, &id)? {
+                    Some(Definition::Registry { value, .. }) => db
+                        .dependencies_of(id)?
+                        .into_iter()
+                        .filter(|id| *id != value)
+                        .collect(),
+                    _ => Vec::new(),
+                },
+            };
+            let definition = Definition::Registry {
+                value,
+                inputs: inputs.clone(),
             };
             db.save(Role::Definition, &id, &definition)?;
+            db.extend_dependencies(value, &inputs)?;
             index_registry(db, request["id"].as_u64().ok_or("missing registry ID")?)?;
             Ok(json!(true))
+        }
+        "registry_inputs" => {
+            let selector = request["selector"]
+                .as_str()
+                .ok_or("missing registry selector")?;
+            let Some(id) = db.find_selected_id(Role::Definition, selector)? else {
+                return Ok(json!([]));
+            };
+            let ids = db.dependencies_of(id)?;
+            read!(db, tx, {
+                let files = tx.open_table(super::FILES).map_err(|e| e.to_string())?;
+                let mut paths = Vec::new();
+                for id in ids {
+                    if let Some(file) = files.get(id).map_err(|e| e.to_string())? {
+                        paths.push(decode::<super::FileRecord>(file.value())?.path);
+                    }
+                }
+                paths.sort();
+                Ok(json!(paths))
+            })
         }
         "registry_get" => {
             let selector = request["selector"]
@@ -1024,10 +1138,10 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             let Some(id) = db.find_selected_id(Role::Definition, selector)? else {
                 return Ok(Value::Null);
             };
-            let Some(Definition::Group { members }) = db.load(Role::Definition, &id)? else {
+            let Some(Definition::Registry { value, .. }) = db.load(Role::Definition, &id)? else {
                 return Ok(Value::Null);
             };
-            Ok(json!(members.get("registry")))
+            Ok(json!(value))
         }
         _ => Err("unknown SDK definition operation".into()),
     }

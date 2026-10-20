@@ -24,11 +24,16 @@ handles are rejected when writing canonical objects.
 
 ## Commands and lifetime
 
-CLI, LSP and script adapters wrap commands in one write transaction. A successful
-command flushes its changed rows and both dependency indexes, commits, and drops
-its temporary calculation state. Write transactions explicitly use redb
+CLI, LSP and script adapters start commands with a read transaction. A command
+that needs to change durable data upgrades to a write transaction after checking
+that its saved generation is still current. A successful write flushes its changed
+rows and both dependency indexes, commits, and drops its temporary calculation
+state. Write transactions explicitly use redb
 `Durability::Immediate`: commit returns after redb has made the transaction
-persistent. An unchanged transaction is aborted without a durable write.
+persistent. A ready read closes its read transaction without opening a writer.
+Unchanged pending records do not cause a write merely because the model revision
+advanced. Scratch IDs do not advance the durable allocator; values that escape
+into a saved result receive persistent IDs on promotion.
 The database page cache is limited to 32 MiB and managed by redb. Typed row
 reads return owned values directly from redb; they are not retained in an SDK
 row cache or key cache. Buffers contain only uncommitted writes and temporary
@@ -85,11 +90,15 @@ file; `:memory:` is an explicit isolated test backend. Embedders without a
 configured project root also keep their isolated native context. Failure to open
 the configured disk file is an error, never an implicit memory fallback.
 
-Each semantic command acquires the SDK's OS file lock, opens redb, validates the
-saved generation, and closes redb before releasing the lock. Idle workers retain
-no database file lock, write transaction or redb page cache. Concurrent processes
-wait for the current command. A changed database identity/model revision forces
-a fresh Lua owner before old facade IDs can be used. The OS releases the lock
+Read-only redb handles hold a shared SDK OS file lock. Several processes can read
+the committed model concurrently. A worker can retain its read-only handle and
+redb page cache between commands; it retains no transaction while idle. A writer
+publishes its intent, and idle readers close their handles before releasing their
+shared locks. Active reads finish before the writer takes the exclusive lock.
+Read-to-write promotion rechecks the saved storage revision under that lock and
+retries with a fresh owner if another process committed in the meantime. A writer
+closes after committing; subsequent reads can retain a new read-only handle.
+The OS releases the lock
 after a killed process; redb recovers its last committed transaction. No lock
 is stolen based on a timestamp and no user service is restarted.
 
@@ -105,13 +114,18 @@ selected, its startup input manifest is passed through a private temporary file
 in the consumer's `.typeql/` directory (`TYPEQL_STORE_INPUTS_FILE`), removed when
 the worker stops. Source text is never placed in the process environment by the
 LSP; large models must not depend on the operating system's argument limits.
-The first request to a new Lua owner allows up to 600 seconds for loading and
-instrumenting a model; requests reusing that owner retain the 60 second limit.
+Each semantic request allows up to 600 seconds because a fresh request VM may
+need to build a missing result or an invalidated registry.
 
 Opening a durable file validates schema, project identity, engine hash and input
-hashes before reading a ready graph. The current implementation conservatively
-rebuilds the whole model after an input/overlay/engine change and keeps the global
-ID counter monotonic. Closing a buffer restores its disk input. Changes detected
+hashes before reading a ready graph. A content change marks the changed file's
+reverse dependents dirty; unrelated object rows and indexes remain available.
+SDK, schema, environment and module-resolution changes still reset the model
+conservatively. The global ID counter remains monotonic. The imperative Lua model
+registry is a rebuild unit: changing one of its observed inputs can rerun its
+factory and invalidate its facade consumers. This does not implement statement
+level replay of arbitrary Lua side effects. Unchanged canonical rows survive
+that rebuild. Closing a buffer returns to the committed saved model. Changes detected
 during a command poison its transaction even if Lua catches the input error;
 the owner must restart. Project descriptors are tracked alongside Lua inputs.
 The Lua file inventory is hashed too, so adding a module or changing resolution
@@ -131,17 +145,19 @@ The CLI and LSP use the same instrumented source loader. Lexical scope rows
 retain named SDK references, literals and SDK module/member references. Nested
 plain namespace maps are separate interned rows reached through IDs, restored
 lazily. Each source position retains at most eight execution occurrences. VM
-stacks, file handles and arbitrary metatables are excluded. Cold LSP owners are
-released after publishing their scopes; warm requests read only their needed
+stacks, file handles and arbitrary metatables are excluded. Each LSP request VM is
+released after publishing its scopes; warm requests read their needed
 scope and SDK rows. The parent retains open buffer text rather than a second
 copy of every saved source file.
 Editor registry copies defer reading members until used; local assignment is
 isolated from the shared registry. Unmodified copies retain a durable reference
 when saving a lexical binding, instead of enumerating the complete model.
-The LSP releases its semantic Lua owner after every completed request. Only an
-SDK preparation owner may wait for its first request. The next request uses
-the persisted model and lexical rows rather than a retained model or lexical
-environment in RAM; it does not require another model factory execution.
+The LSP retains its transport process and native redb owner, and creates a fresh
+Lua VM for every command. The VM and its semantic objects are destroyed after
+the response. The next request uses the persisted model and lexical rows;
+an unchanged saved registry does not require another factory execution. Unsaved
+buffer edits can reuse a private database owner. Removing a model overlay returns
+to the saved base rather than rebuilding the saved model in that private database.
 File/name declaration directories use the existing object selector index to
 restore matching lexical declarations without scanning every project declaration.
 
@@ -158,6 +174,14 @@ the complete registry traversal, namespace catalogue, related-dimension graph
 or Explorer enrichment. Matching declaration/type directories and namespace
 bindings are selected from redb. Complete web documentation still requests the
 complete description explicitly.
+
+Dimension catalogs, property contracts and namespace members restore through
+ID-backed adapters; accessing one named member reads its indexed candidate rows.
+Composite aliases are indexed under component type keys as well as their exact
+key, preserving alias selection before and after publication. Some eager work
+remains: project headers contain the declaration ID directory, and restoring a
+dimension's shape can restore its type children. This is separate from loading
+every catalog declaration.
 
 Restored metrics keep parent/field/component links as IDs. A saved source is
 also an ID: reading its properties reads one source row and following a child
@@ -223,8 +247,9 @@ joining it; shutdown does not wait for the remaining artifact hashes.
 
 The protocol does not await preparation during `initialize`. It awaits the
 normal command barrier when a semantic request arrives. The preparation command
-releases redb and its OS lock before the worker becomes idle; shutting down the
-LSP also kills a child waiting for a database lock. The stable protocol thread
+closes its transaction before the worker becomes idle; its read-only redb handle
+can remain available until a writer needs it. Shutting down the LSP also kills
+a child waiting for a database lock. The stable protocol thread
 creates the child, preserving Linux parent-death signal semantics.
 
 Parent generation checks inspect metadata rather than hashing the same source

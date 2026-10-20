@@ -18,6 +18,10 @@ impl Default for CoreContext {
 }
 impl CoreContext {
     pub(crate) fn configured() -> Result<Self, String> {
+        if let Some(store) = REQUEST_STORE.with(|slot| slot.borrow().clone()) {
+            store.start_command()?;
+            return Ok(Self::new(store));
+        }
         let path = std::env::var_os("TYPEQL_STORE_FILE").or_else(|| {
             std::env::var_os("TYPEQL_ROOT").map(|root| {
                 std::path::PathBuf::from(root)
@@ -63,14 +67,28 @@ impl CoreContext {
                 });
                 let opened = crate::storage::Store::shared(std::path::Path::new(&path));
                 let snapshot = scan.join().map_err(|_| "input scanner panicked")??;
-                let store = opened?;
+                let mut store = opened?;
                 let engine = snapshot.engine_hash(
                     &native,
                     &helper,
                     std::env::var("TYPEQL_ENGINE_HASH").ok().as_deref(),
                 );
-                store.configure_snapshot(&root, &engine, snapshot)?;
-                store
+                for attempt in 0..3 {
+                    match store.configure_snapshot(&root, &engine, snapshot.clone()) {
+                        Ok(()) => return Ok(Self::new(store)),
+                        Err(error)
+                            if attempt < 2
+                                && error.contains("semantic owner generation changed") =>
+                        {
+                            let _ = store.abort();
+                            let _ = store.finish_command();
+                            drop(store);
+                            store = crate::storage::Store::shared(std::path::Path::new(&path))?;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                unreachable!()
             }
             None => crate::storage::Store::memory()?,
         };
@@ -139,6 +157,17 @@ impl CoreContext {
     }
 }
 thread_local! {static CURRENT: RefCell<Rc<CoreContext>> = RefCell::new(Rc::new(CoreContext::default()));}
+thread_local! {static REQUEST_STORE: RefCell<Option<Rc<crate::storage::Store>>> = const {RefCell::new(None)};}
+pub(crate) fn isolated<T>(store: Rc<crate::storage::Store>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Rc<crate::storage::Store>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            REQUEST_STORE.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(REQUEST_STORE.with(|slot| slot.replace(Some(store))));
+    f()
+}
 pub(crate) fn with<T>(f: impl FnOnce(&CoreContext) -> T) -> T {
     let context = CURRENT.with(|c| Rc::clone(&c.borrow()));
     f(&context)
