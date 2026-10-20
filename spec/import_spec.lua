@@ -76,7 +76,6 @@ describe('Explicit metric imports',function()
     end
     local sql=tq.compile_sql(f.public)
     expect.falsy(sql:find('BACKEND',1,true))
-    expect.falsy(sql:find('DISTINCT',1,true))
     expect.truthy(f.renamed.double_amount)
   end)
   it('supports declaration imports, literal metadata, and validates import bundles',function()

@@ -223,6 +223,9 @@ function M.attach_source(p,t,row)
   scope.remember(t)
   return value
 end
+function M.source_dimension(row)
+  return sources_by_plan[engine.state(row).plan]
+end
 local function identity(row,dimension)
   local state=engine.state(row)
   local fact=row.fields[(state.plan and state.plan.identity) or '__fact']
@@ -262,7 +265,7 @@ finite_backing=function(t)
   local identity_name=d.literal_identity or 'value'
   local rows={};for _,value in ipairs(plan.values) do rows[#rows+1]={[identity_name]=value} end
   d.enumerated=true
-  return engine.value_rows(d.project,sets.name(t),{{name=identity_name,type=d.scalar_type or kind,unique=true}},rows,identity_name)
+  return engine.value_rows(d.project,sets.name(t),{{name=identity_name,type=d.scalar_type or kind,unique=true}},rows,identity_name,sets.state(sets.carrier(kind)).key)
 end
 sets.on_operation=function(op,t,a,b)
   local p=owned(a) or owned(b)

@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+mod facts;
+
 type Id = usize;
 type Result<T> = std::result::Result<T, String>;
 
@@ -120,6 +122,8 @@ struct Compiler {
     sql_names: HashMap<String, String>,
     plan_sql: HashMap<(Id, String), String>,
     compiling: HashSet<(Id, String)>,
+    fact_domains: HashMap<String, String>,
+    fact_dependencies: HashMap<Id, BTreeSet<String>>,
 }
 impl Compiler {
     fn new(graph: Graph) -> Result<Self> {
@@ -145,6 +149,8 @@ impl Compiler {
             sql_names: HashMap::new(),
             plan_sql: HashMap::new(),
             compiling: HashSet::new(),
+            fact_domains: HashMap::new(),
+            fact_dependencies: HashMap::new(),
         })
     }
     fn expr(&self, id: Id) -> Result<Expression> {
@@ -974,7 +980,6 @@ pub fn compile(value: Value) -> Result<Value> {
     let graph: Graph =
         serde_json::from_value(value).map_err(|e| format!("invalid TypeQL graph: {e}"))?;
     let mut compiler = Compiler::new(graph)?;
-    let parameters = compiler.parameters()?;
     let sql = if let Some(plan) = compiler.graph.row_plan {
         compiler.compile_plan(plan, None)?
     } else {
@@ -983,6 +988,7 @@ pub fn compile(value: Value) -> Result<Value> {
             compiler.graph.source.clone(),
         )?
     };
+    let parameters = compiler.parameters()?;
     Ok(
         json!({"dialect":"snowflake","sql":compiler.finish(sql),"parameters":parameters,"grouping":compiler.graph.grouping}),
     )
@@ -1195,37 +1201,7 @@ impl Compiler {
                     }
                     self.select(columns, sql, &alias, &renderer, Vec::new())?
                 }
-                "union" => {
-                    let mut branches = Vec::new();
-                    for id in &p.branches {
-                        let branch = self.plan(*id)?;
-                        let sql = self.compile_plan(*id, Some(names.iter().cloned().collect()))?;
-                        let alias = self.alias(*id, "u");
-                        let mut columns = Vec::new();
-                        for c in &selected {
-                            let available = branch.schema.iter().find(|v| v.name == c.name);
-                            let mut value = if available.is_some() {
-                                format!("{}.{}", quote(&alias), quote(&c.name))
-                            } else {
-                                format!("CAST(NULL AS {})", sql_type(&c.kind)?)
-                            };
-                            if c.kind == "any" && available.is_some_and(|v| v.kind != "any") {
-                                value = format!("TO_VARIANT({value})");
-                            }
-                            columns.push(format!("{value} AS {}", quote(&c.name)));
-                        }
-                        if columns.is_empty() {
-                            columns.push("1 AS \"__row\"".into());
-                        }
-                        branches.push(format!(
-                            "SELECT\n  {}\nFROM {} AS {}",
-                            columns.join(",\n  "),
-                            self.cte(&sql, None),
-                            quote(&alias)
-                        ));
-                    }
-                    branches.join("\nUNION ALL\n")
-                }
+                "union" => self.compile_fact_union(&p, &selected, false)?,
                 tag => return Err(format!("unsupported row plan {tag}")),
             }
         };
@@ -1599,10 +1575,13 @@ impl Compiler {
     fn parameter_plan(
         &mut self,
         id: Id,
-        required: Option<BTreeSet<String>>,
+        mut required: Option<BTreeSet<String>>,
         c: &mut Parameters,
     ) -> Result<()> {
         let p = self.plan(id)?;
+        if let (Some(wanted), Some(fact)) = (&mut required, self.fact_dependencies.get(&id)) {
+            wanted.extend(fact.iter().cloned());
+        }
         let selected = p
             .schema
             .iter()
@@ -1612,6 +1591,17 @@ impl Compiler {
         let names = selected.iter().map(|v| v.name.clone()).collect::<Vec<_>>();
         if !c.visited.insert((id, names.join("\0"))) {
             return Ok(());
+        }
+        if self.fact_dependencies.contains_key(&id) {
+            if let Some(source) = &p.result_source {
+                for expression in source
+                    .dimensions
+                    .iter()
+                    .chain(source.dimension_filter.iter())
+                {
+                    self.parameter_expression(*expression, c)?;
+                }
+            }
         }
         if let Some(reverse) = p.reverse {
             return self.parameter_plan(reverse, Some(names.into_iter().collect()), c);

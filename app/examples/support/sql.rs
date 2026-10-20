@@ -380,7 +380,7 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
         "TO_DOUBLE" => json!(a[0]
             .as_f64()
             .or_else(|| a[0].as_str()?.parse().ok())
-            .ok_or("TO_DOUBLE value")?),
+            .ok_or_else(|| format!("TO_DOUBLE cannot convert {}", a[0]))?),
         "TO_TIMESTAMP_TZ" => stamp(date(0)?.with_timezone(&Utc).fixed_offset()),
         "TO_DATE" => stamp(
             date(0)?
@@ -616,6 +616,19 @@ pub fn check(group: &Json, dates: bool) -> usize {
         let mut statement = db
             .prepare(&sql)
             .unwrap_or_else(|e| panic!("{}: {e}", q["name"]));
+        if let Some(expected) = q["expected_error"].as_str() {
+            let result = statement.query([]).and_then(|mut cursor| {
+                while cursor.next()?.is_some() {}
+                Ok(())
+            });
+            let error = result.expect_err("expected the query to reject inconsistent facts");
+            assert!(
+                error.to_string().contains(expected),
+                "{}: {error}",
+                q["name"]
+            );
+            continue;
+        }
         let columns: Vec<_> = statement
             .column_names()
             .into_iter()

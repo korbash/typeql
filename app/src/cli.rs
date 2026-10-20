@@ -164,6 +164,7 @@ fn export_group(b: &mut Bridge, g: &Value) -> Result<Value> {
     let queries = b.get(g, "queries")?;
     let rows = b.get(g, "rows")?;
     let expected = b.get(g, "expected")?;
+    let expected_errors = b.get(g, "expected_errors")?;
     let bindings = b.get(g, "bindings")?;
     let mut ts = vec![];
     for name in b.keys(&tables)? {
@@ -198,6 +199,12 @@ fn export_group(b: &mut Bridge, g: &Value) -> Result<Value> {
         let mut entry = json!({"name":name,"sql":sql,"parameters":params});
         if !exp.is_null() {
             entry["expected"] = exp;
+        }
+        if !expected_errors.is_null() {
+            let error = b.get(&expected_errors, name.as_str())?;
+            if !error.is_null() {
+                entry["expected_error"] = b.data(&error)?;
+            }
         }
         qs.push(entry);
     }

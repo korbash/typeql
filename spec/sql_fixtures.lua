@@ -151,12 +151,9 @@ return function()
         { id = 5, value = 5, at = "2026-01-01T12:00:00Z" },
       },
     },
+    expected_errors = { union = 'TypeQL one_of: conflicting metric values for one fact' },
     expected = {
-      union = {
-        {"s1",10},{"s1",10},{"s1",20},{"s2",7},{"s3",3},{null,5},
-        {"s1",null},{"s1",null},{"s1",null},{"s2",null},{"s3",null},{null,null},
-      },
-      count = { { 6 } }, shared_union = { { 6 } }, empty = { { 0 } },
+      count = { { 6 } }, shared_union = { { 2 } }, empty = { { 0 } },
       flags = { { false }, { true }, { null } },
       parameter = { { 3 } }, window_filter = { { 2 } },
       previous_calendar_day={{1,null},{1,null},{2,20},{3,null},{4,null},{5,null}},

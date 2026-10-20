@@ -68,6 +68,10 @@ pub struct Plan<T = String, S = Source> {
     #[serde(default)]
     pub schema: Vec<Column<T>>,
     pub identity: Option<String>,
+    /// A newly declared dimension has its own fact identity, even when its
+    /// fields are projected from another dimension. Views leave this unset.
+    #[serde(default)]
+    pub fact_domain: Option<String>,
     pub table: Option<String>,
     pub reverse: Option<Id>,
     pub input: Option<Id>,

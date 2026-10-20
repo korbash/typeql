@@ -26,6 +26,26 @@ Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
 See [reverse bindings](docs/reverse-sources.md) for implementing one dimension
 from several explicitly selected physical sources, including archive fallback.
 
+### Set unions and fact identity
+
+`tq.one_of` accepts dimensions and returns their set union. Each fact occurs
+once, including repeated inputs, overlapping filters and nested unions.
+The compiler retains fact identity through `select`, `drop`, `rename`, `assign`
+and filters, even when the visible ID is omitted. Equal displayed values of
+different facts remain separate. Independent nominal dimensions retain their
+distinct identities when their raw IDs happen to match.
+
+A declared identity is used as the key. A dimension without a declared scalar
+identity uses a synthetic key from its complete record; a view retains the
+original key. Products use the identities of their components, and groups use
+their keys and cube grouping flags. New independent declarations retain their
+own dimension identity. The compiler carries these exact keys internally;
+they are not exposed as extra query fields or replaced with lossy hashes.
+
+Repeated occurrences must agree on requested metrics. Conflicting values for
+one fact raise a query error; no arbitrary first row is selected. This includes
+an absent metric on an overlapping branch conflicting with a present value.
+
 ### Inferred formula metrics
 
 Formula metrics infer their result type, including nullability:

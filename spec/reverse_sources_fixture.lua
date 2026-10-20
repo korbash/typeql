@@ -62,8 +62,8 @@ return function(mode, bind)
   local c = {'current','same','current','same',day,3,'current',true}
   local n = {'current','new-only','current','new-only',day,10,null,null}
   local e = {'current','','current','',day,0,'',false}
-  local expected = mode == 'archive' and {b,d,d,c,n,e}
-    or mode == 'filtered' and {a,d,d,c,e} or {a,b,d,d,c,n,e}
+  local expected = mode == 'archive' and {b,d,c,n,e}
+    or mode == 'filtered' and {a,d,c,e} or {a,b,d,c,n,e}
   return {
     project=p, Event=Event, Source=Source, restore=restore,
     tables={old=old,current=current}, rows={old=old_rows,current=current_rows},
