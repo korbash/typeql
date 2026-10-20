@@ -173,6 +173,19 @@ enum Definition {
     Group {
         members: BTreeMap<String, u64>,
     },
+    Presentation {
+        target: u64,
+        path: String,
+        name: String,
+    },
+    NamespaceEntry {
+        target: u64,
+        namespace: String,
+        name: String,
+        path: String,
+        semantic_id: Option<String>,
+        definition: Option<Location>,
+    },
     Namespace {
         project: u64,
         native_id: u64,
@@ -333,6 +346,8 @@ impl Codec for Definition {
                 }
             }
             Self::Group { members } => ids.extend(members.values()),
+            Self::Presentation { target, .. } => ids.push(*target),
+            Self::NamespaceEntry { target, .. } => ids.push(*target),
             Self::Namespace {
                 project,
                 native_id,
@@ -423,9 +438,417 @@ impl Codec for Definition {
         Ok(ids)
     }
 }
+fn directory(db: &Store, scope: u64, name: &str) -> Result<Vec<u64>> {
+    db.write(|tx| {
+        use redb::ReadableMultimapTable;
+        tx.open_multimap_table(NAMES)
+            .map_err(|e| e.to_string())?
+            .get((scope, name))
+            .map_err(|e| e.to_string())?
+            .map(|id| id.map(|id| id.value()).map_err(|e| e.to_string()))
+            .collect()
+    })
+}
+fn directory_insert(db: &Store, scope: u64, name: &str, id: u64) -> Result<()> {
+    db.write(|tx| {
+        tx.open_multimap_table(NAMES)
+            .map_err(|e| e.to_string())?
+            .insert((scope, name), id)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+/// Build relational name links while publishing a model, never while hovering.
+/// Each alias is one Binding row; secondary entries share objects.by_name.
+fn index_registry(db: &Store, root: u64) -> Result<()> {
+    struct Writer<'a> {
+        db: &'a Store,
+        root: u64,
+        active: std::collections::HashSet<u64>,
+        directories: std::collections::HashSet<u64>,
+    }
+    impl Writer<'_> {
+        fn prepare(&mut self, scope: u64) -> Result<()> {
+            if !self.directories.insert(scope) {
+                return Ok(());
+            }
+            self.db.write(|tx| {
+                use redb::ReadableMultimapTable;
+                let mut names = tx.open_multimap_table(NAMES).map_err(|e| e.to_string())?;
+                let keys = names
+                    .range((scope, "\0")..(scope, "\u{1}"))
+                    .map_err(|e| e.to_string())?
+                    .map(|row| {
+                        row.map(|(key, _)| key.value().1.to_owned())
+                            .map_err(|e| e.to_string())
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                for key in keys {
+                    names
+                        .remove_all((scope, key.as_str()))
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            })?;
+            directory_insert(self.db, scope, "\0directory", scope)
+        }
+        fn leaf(
+            &mut self,
+            target: u64,
+            path: &str,
+            name: &str,
+            dtype: Option<&str>,
+            declaration: bool,
+            scopes: &[(u64, usize)],
+            depth: usize,
+        ) -> Result<()> {
+            let selector = format!("presentation:{}:{}:{path}", self.root, path.len());
+            let id = self.db.selected_id(Role::Definition, &selector)?;
+            self.db.save(
+                Role::Definition,
+                &id,
+                &Definition::Presentation {
+                    target,
+                    path: path.into(),
+                    name: name.into(),
+                },
+            )?;
+            directory_insert(self.db, self.root, &format!("\0object:{target}"), id)?;
+            for &(scope, at) in scopes {
+                if depth - at > 4 {
+                    continue;
+                }
+                if let Some(dtype) = dtype {
+                    directory_insert(self.db, scope, &format!("\0type:{dtype}"), id)?;
+                }
+                if declaration {
+                    directory_insert(self.db, scope, "\0decl", id)?;
+                    directory_insert(self.db, scope, &format!("\0decl:{name}"), id)?;
+                }
+            }
+            Ok(())
+        }
+        fn walk(
+            &mut self,
+            target: u64,
+            path: &str,
+            name: &str,
+            scopes: &mut Vec<(u64, usize)>,
+            depth: usize,
+        ) -> Result<()> {
+            if !self.active.insert(target) {
+                return Ok(());
+            }
+            let Some(definition) = self.db.load::<_, Definition>(Role::Definition, &target)? else {
+                return Err("missing indexed definition".into());
+            };
+            match definition {
+                Definition::Group { members } | Definition::Namespace { members, .. } => {
+                    self.prepare(target)?;
+                    scopes.push((target, depth));
+                    for (key, id) in members {
+                        let key = key
+                            .strip_prefix("s:")
+                            .or_else(|| key.strip_prefix("n:"))
+                            .unwrap_or(&key);
+                        let path = if path.is_empty() {
+                            key.into()
+                        } else {
+                            format!("{path}.{key}")
+                        };
+                        self.walk(id, &path, key, scopes, depth + 1)?;
+                    }
+                    scopes.pop();
+                }
+                Definition::Dimension { key, owner, .. } => {
+                    self.leaf(target, path, name, Some(&key), false, scopes, depth)?;
+                    if let Some(owner) = owner {
+                        for id in owner.catalog {
+                            if let Some(Definition::Expression { syntax }) =
+                                self.db.load(Role::Definition, &id)?
+                            {
+                                if syntax.declaration {
+                                    if let Some(name) = syntax.name {
+                                        self.leaf(
+                                            id,
+                                            &format!("{path}.{name}"),
+                                            &name,
+                                            None,
+                                            true,
+                                            scopes,
+                                            depth,
+                                        )?;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Definition::Expression { syntax } => {
+                    self.leaf(target, path, name, None, syntax.declaration, scopes, depth)?
+                }
+                Definition::Function { .. } => {
+                    self.leaf(target, path, name, None, false, scopes, depth)?
+                }
+                _ => (),
+            }
+            self.active.remove(&target);
+            Ok(())
+        }
+    }
+    let mut writer = Writer {
+        db,
+        root,
+        active: Default::default(),
+        directories: Default::default(),
+    };
+    writer.walk(root, "", "", &mut Vec::new(), 0)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn presentation_reads_select_only_matching_bindings_and_track_renamed_members() {
+        let db = Store::memory().unwrap();
+        let root = db.allocate().unwrap();
+        let group = db.allocate().unwrap();
+        let target = db.allocate().unwrap();
+        let other = db.allocate().unwrap();
+        for (id, key, name) in [(target, "0", "Chosen"), (other, "1", "Unrelated")] {
+            evaluate(
+                &db,
+                &json!({"method":"definition_put","id":id,"definition":{
+                    "kind":"Dimension","key":key,"name":name,"named":true,"alias":false
+                }}),
+            )
+            .unwrap();
+        }
+        evaluate(&db,&json!({"method":"definition_put","id":group,"definition":{"kind":"Group","members":{"s:Chosen":target,"s:Unrelated":other}}})).unwrap();
+        evaluate(&db,&json!({"method":"definition_put","id":root,"definition":{"kind":"Group","members":{"s:base":group}}})).unwrap();
+        evaluate(
+            &db,
+            &json!({"method":"registry_put","selector":"fixture","id":root}),
+        )
+        .unwrap();
+        let before = db.reads.get();
+        let rows = evaluate(
+            &db,
+            &json!({"method":"definition_visible","scope":group,"types":["0"]}),
+        )
+        .unwrap();
+        assert_eq!(rows[0]["id"], target);
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert!(db.reads.get() - before <= 2);
+        assert_eq!(
+            evaluate(
+                &db,
+                &json!({"method":"definition_addresses","root":root,"target":target})
+            )
+            .unwrap(),
+            json!(["base.Chosen"])
+        );
+        evaluate(&db,&json!({"method":"definition_put","id":group,"definition":{"kind":"Group","members":{"s:Renamed":target}}})).unwrap();
+        evaluate(
+            &db,
+            &json!({"method":"registry_put","selector":"fixture","id":root}),
+        )
+        .unwrap();
+        assert_eq!(
+            evaluate(
+                &db,
+                &json!({"method":"definition_addresses","root":root,"target":target})
+            )
+            .unwrap(),
+            json!(["base.Renamed"])
+        );
+        assert_eq!(
+            evaluate(
+                &db,
+                &json!({"method":"definition_visible","scope":group,"types":["1"]})
+            )
+            .unwrap(),
+            json!([])
+        );
+    }
+}
 pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_json::Value> {
     use serde_json::{json, Value};
     match request["method"].as_str().unwrap_or("") {
+        "definition_semantic_id" => {
+            let target = request["target"]
+                .as_u64()
+                .ok_or("missing semantic target")?;
+            for id in directory(db, target, "\0ns:identity")? {
+                if let Some(Definition::NamespaceEntry {
+                    semantic_id: Some(id),
+                    ..
+                }) = db.load(Role::Definition, &id)?
+                {
+                    return Ok(json!(id));
+                }
+            }
+            Ok(Value::Null)
+        }
+        "namespace_index_put" => {
+            let scope = request["scope"]
+                .as_u64()
+                .ok_or("missing namespace index scope")?;
+            let prefix = "\0ns:";
+            db.write(|tx| {
+                use redb::ReadableMultimapTable;
+                let mut names = tx.open_multimap_table(NAMES).map_err(|e| e.to_string())?;
+                let keys = names
+                    .range((scope, prefix)..(scope, "\0ns;"))
+                    .map_err(|e| e.to_string())?
+                    .map(|row| {
+                        row.map(|(key, _)| key.value().1.to_owned())
+                            .map_err(|e| e.to_string())
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                for key in keys {
+                    names
+                        .remove_all((scope, key.as_str()))
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            })?;
+            for row in request["entries"]
+                .as_array()
+                .ok_or("missing namespace links")?
+            {
+                let target = row["id"].as_u64().ok_or("missing namespace link target")?;
+                let path = row["path"].as_str().ok_or("missing namespace link path")?;
+                let relation = row["relation"]
+                    .as_str()
+                    .ok_or("missing namespace link relation")?;
+                let selector = format!("namespace-link:{scope}:{relation}:{target}:{path}");
+                let id = db.selected_id(Role::Definition, &selector)?;
+                let name = row["name"].as_str().ok_or("missing namespace link name")?;
+                let namespace = row["namespace"].as_str().ok_or("missing namespace name")?;
+                db.save(
+                    Role::Definition,
+                    &id,
+                    &Definition::NamespaceEntry {
+                        target,
+                        namespace: namespace.into(),
+                        name: name.into(),
+                        path: path.into(),
+                        semantic_id: row["semantic_id"].as_str().map(str::to_owned),
+                        definition: serde_json::from_value(row["definition"].clone())
+                            .map_err(|e| e.to_string())?,
+                    },
+                )?;
+                directory_insert(db, scope, &format!("\0ns:{relation}"), id)?;
+                if row["semantic_id"].is_string() {
+                    directory_insert(db, target, "\0ns:identity", id)?;
+                }
+                if relation == "metadata" {
+                    directory_insert(db, scope, &format!("\0ns:metadata:{target}"), id)?;
+                } else {
+                    for key in [
+                        name.to_owned(),
+                        format!("{namespace}.{name}"),
+                        path.trim_start_matches("namespaces.").into(),
+                    ] {
+                        directory_insert(db, scope, &format!("\0ns:{relation}:name:{key}"), id)?;
+                    }
+                    if let Some(sid) = row["semantic_id"].as_str() {
+                        directory_insert(
+                            db,
+                            scope,
+                            &format!("\0ns:{relation}:semantic:{sid}"),
+                            id,
+                        )?;
+                    }
+                }
+            }
+            directory_insert(db, scope, "\0ns:ready", scope)?;
+            Ok(json!(true))
+        }
+        "namespace_index_get" => {
+            let scope = request["scope"]
+                .as_u64()
+                .ok_or("missing namespace index scope")?;
+            if directory(db, scope, "\0ns:ready")?.is_empty() {
+                return Ok(Value::Null);
+            }
+            let relation = request["relation"].as_str().unwrap_or("scoped");
+            let key = if let Some(target) = request["target"].as_u64() {
+                format!("\0ns:metadata:{target}")
+            } else if let Some(name) = request["name"].as_str() {
+                format!("\0ns:{relation}:name:{name}")
+            } else if let Some(id) = request["semantic_id"].as_str() {
+                format!("\0ns:{relation}:semantic:{id}")
+            } else {
+                format!("\0ns:{relation}")
+            };
+            let mut entries = Vec::new();
+            for id in directory(db, scope, &key)? {
+                if let Some(Definition::NamespaceEntry {
+                    target,
+                    namespace,
+                    name,
+                    path,
+                    semantic_id,
+                    definition,
+                }) = db.load(Role::Definition, &id)?
+                {
+                    entries.push(json!({"id":target,"namespace":namespace,"name":name,"path":path,"semantic_id":semantic_id,"definition":definition}));
+                }
+            }
+            Ok(json!(entries))
+        }
+        "definition_addresses" => {
+            let root = request["root"].as_u64().ok_or("missing registry")?;
+            let target = request["target"].as_u64().ok_or("missing address target")?;
+            let ids = directory(db, root, &format!("\0object:{target}"))?;
+            let mut paths = Vec::new();
+            for id in ids {
+                if let Some(Definition::Presentation { path, .. }) =
+                    db.load(Role::Definition, &id)?
+                {
+                    paths.push(path);
+                }
+            }
+            Ok(json!(paths))
+        }
+        "definition_visible" => {
+            let scope = request["scope"].as_u64().ok_or("missing visible scope")?;
+            if directory(db, scope, "\0directory")?.is_empty() {
+                return Ok(Value::Null);
+            }
+            let mut ids = Vec::new();
+            if let Some(types) = request["types"].as_array() {
+                for key in types {
+                    ids.extend(directory(
+                        db,
+                        scope,
+                        &format!("\0type:{}", key.as_str().ok_or("invalid visible type")?),
+                    )?);
+                }
+            } else {
+                let name = request["name"]
+                    .as_str()
+                    .map(|name| format!("\0decl:{name}"))
+                    .unwrap_or_else(|| "\0decl".into());
+                ids = directory(db, scope, &name)?;
+            }
+            let mut entries = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for id in ids {
+                if let Some(Definition::Presentation { target, name, path }) =
+                    db.load(Role::Definition, &id)?
+                {
+                    if seen.insert((target, name.clone())) {
+                        entries.push(json!({"id":target,"name":name,"path":path}));
+                    }
+                }
+            }
+            Ok(json!(entries))
+        }
         "declarations_get" => {
             let path = request["path"].as_str().ok_or("missing declaration file")?;
             let path = std::path::Path::new(path)
@@ -591,6 +1014,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 )]),
             };
             db.save(Role::Definition, &id, &definition)?;
+            index_registry(db, request["id"].as_u64().ok_or("missing registry ID")?)?;
             Ok(json!(true))
         }
         "registry_get" => {

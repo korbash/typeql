@@ -38,7 +38,7 @@ function M.evaluate(request)
   local value=values[1]
   local items=json.array()
   if dimensions.is(value) then
-    local doc=require('typeql.inspection').describe(value,{scope=request._dimension_context})
+    local doc=require('typeql.inspection').describe(value,{scope=request._dimension_context,detail='completion'})
     for _,entry in ipairs(doc.metrics) do
       if not request.syntax.method_access and matches_prefix(entry.name,request.syntax.prefix) then
         local detail=entry.error or (entry.typeLabel..' · '..(entry.applicability or 'full')..' · '..(entry.groupKey and 'ключ группировки' or entry.origin or 'declared'))

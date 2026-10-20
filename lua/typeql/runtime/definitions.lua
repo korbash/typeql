@@ -199,6 +199,7 @@ function M.publish(value,selector,reuse_known)
       for _,decl in ipairs(D.project_state(value).declarations) do spec.declarations[tostring(D.state(decl).native_id)]=save(decl) end
       spec.models=refs(st.models);spec.materializations=refs(st.materializations);spec.reverse=J.object()
       for plan,binding in pairs(st.reverse_bindings) do spec.reverse[tostring(plan.id)]={mode=binding.mode,target=save(binding.target),from=save(binding.from),model=save(binding.model)} end
+      NS.persist(value,save)
     elseif NS.state(value) then
       local st=NS.state(value)
       spec={kind='Namespace',project=save(st.project),native_id=st.id,name=st.name,imports=J.array(st.imports),
@@ -295,6 +296,7 @@ function M.get(id)
     local existing=P.from_native(spec.native_id)
     if existing then restored[id]=existing;return existing end
     value=P.restore(spec.native_id,spec);restored[id]=value
+    NS.project(value).persisted=true
     local ps=D.project_state(value)
     ps.by_key=setmetatable({}, {__mode='v'})
     ps.handles=setmetatable({}, {__mode='v',__index=function(_,native_id) local id=spec.declarations[tostring(native_id)];return id and M.get(id) end})
@@ -386,6 +388,26 @@ function M.get(id)
   return value
 end
 function M.function_info(value) return functions[value] end
+local function known_id(value)
+  local alias=scope_aliases[value]
+  if alias and alias.unchanged() then value=alias.source end
+  return ids[value]
+end
+M.known_id=known_id
+function M.address(value)
+  local root=current_registry and ids[current_registry]
+  local target=known_id(value)
+  if not root or not target then return nil end
+  local paths=N.request{operation='storage',method='definition_addresses',root=root,target=target}
+  return paths[1]
+end
+function M.visible(value,name,types)
+  local id=known_id(value)
+  if not id then return nil end
+  local entries=N.request{operation='storage',method='definition_visible',scope=id,name=name,types=types}
+  if entries==J.null then return nil end
+  return entries
+end
 function M.scope_alias(value,source,unchanged) scope_aliases[value]={source=source,unchanged=unchanged} end
 function M.restore_names(path,name)
   if M.built then return end

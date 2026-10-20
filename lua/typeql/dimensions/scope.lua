@@ -171,7 +171,7 @@ function M.candidates(context,wanted)
   context=context or M.capture()
   local definitions=package.loaded['typeql.runtime.definitions']
   if context.path and wanted and definitions and definitions.restore_names then definitions.restore_names(context.path,wanted) end
-  local out,seen,visited={},{},{}
+  local out,seen,visited,indexed={},{},{},{}
   local function add(value,origin,rank)
     local entry=declarations[value]
     if not entry or (wanted and entry.name~=wanted) then return end
@@ -198,6 +198,12 @@ function M.candidates(context,wanted)
     end
     if declarations[value] then add(value,origin,rank); return end
     if not require('typeql.util').is_plain(value) or visited[value] or depth>3 then return end
+    local rows=definitions and definitions.visible(value,wanted)
+    if rows then
+      indexed[value]=true
+      for _,row in ipairs(rows) do add(definitions.get(row.id),'import',10) end
+      return
+    end
     visited[value]=true
     for _,child in pairs(value) do walk(child,origin,rank,depth+1) end
   end
@@ -215,7 +221,7 @@ function M.candidates(context,wanted)
   for _,value in pairs(context.values or {}) do
     if not exports[value] then
       imported(value)
-      if require('typeql.util').is_plain(value) then
+      if not indexed[value] and require('typeql.util').is_plain(value) then
         for _,child in pairs(value) do imported(child) end
       end
     end
@@ -242,7 +248,7 @@ function M.candidates(context,wanted)
     end
   end
   local N=require('typeql.namespaces')
-  local index=N.import_index(context)
+  local index=N.import_index(context,wanted)
   if index then
     local imported,imported_values={},{}
     for _,item in ipairs(wanted and index.by_name[wanted] or (not wanted and index.entries) or {}) do

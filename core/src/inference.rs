@@ -196,7 +196,7 @@ impl Analysis<'_> {
         if let Some(t) = w.fields.get(&(plan, name.into())) {
             return Ok(t.clone());
         }
-        let Some(p) = self.plans.get(&(plan as u64)).cloned() else {
+        let Some(p) = self.plans.get(&(plan as u64)) else {
             return Ok("1".into());
         };
         if p.tag == "union" {

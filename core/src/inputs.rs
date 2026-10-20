@@ -8,11 +8,19 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::{Duration, Instant, SystemTime},
 };
 
 pub const THREADS: usize = 4;
+
+fn check_cancelled(cancel: Option<&AtomicBool>) -> Result<(), String> {
+    if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
+        Err("input scan cancelled".into())
+    } else {
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Stamp {
@@ -54,6 +62,10 @@ impl File {
         }
     }
     pub fn read(path: &Path) -> Result<Self, String> {
+        Self::read_cancellable(path, None)
+    }
+    fn read_cancellable(path: &Path, cancel: Option<&AtomicBool>) -> Result<Self, String> {
+        check_cancelled(cancel)?;
         let mut input = match fs::File::open(path) {
             Ok(input) => input,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -68,6 +80,7 @@ impl File {
         let mut hash = Sha256::new();
         let mut buffer = [0u8; 64 * 1024];
         loop {
+            check_cancelled(cancel)?;
             let n = input
                 .read(&mut buffer)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -183,6 +196,17 @@ impl Snapshot {
         hint: Option<&Self>,
         artifacts_only: &[PathBuf],
     ) -> Result<Self, String> {
+        Self::scan_cancellable(root, library, extra, hint, artifacts_only, None)
+    }
+    pub fn scan_cancellable(
+        root: &Path,
+        library: Option<&Path>,
+        extra: &[PathBuf],
+        hint: Option<&Self>,
+        artifacts_only: &[PathBuf],
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Self, String> {
+        check_cancelled(cancel)?;
         let begin = Instant::now();
         let entries = paths(root, library)?;
         // Interleave project, SDK and external inputs rather than queuing one
@@ -219,6 +243,10 @@ impl Snapshot {
                 workers.push(scope.spawn(|| {
                     let mut results = Vec::new();
                     loop {
+                        if let Err(error) = check_cancelled(cancel) {
+                            results.push(Err(error));
+                            break;
+                        }
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(path) = paths.get(i) else {
                             break;
@@ -234,7 +262,7 @@ impl Snapshot {
                             Some(file) => Ok(file.clone()),
                             None => {
                                 reads.fetch_add(1, Ordering::Relaxed);
-                                File::read(path)
+                                File::read_cancellable(path, cancel)
                             }
                         };
                         results.push(file.map(|file| (path.clone(), file)));
@@ -320,6 +348,26 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cancelled_scans_never_publish_a_partial_or_reused_snapshot() {
+        let cancel = AtomicBool::new(true);
+        assert_eq!(
+            File::read_cancellable(Path::new("not-opened.lua"), Some(&cancel)).unwrap_err(),
+            "input scan cancelled"
+        );
+        assert_eq!(
+            Snapshot::scan_cancellable(
+                Path::new("not-inventoried"),
+                None,
+                &[],
+                None,
+                &[],
+                Some(&cancel)
+            )
+            .unwrap_err(),
+            "input scan cancelled"
+        );
+    }
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {

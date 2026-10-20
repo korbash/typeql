@@ -14,7 +14,7 @@ pub(crate) struct Dimension<T = String> {
     pub(crate) properties: Vec<String>,
 }
 type Nodes = crate::storage::ObjectMap<usize, Dimension>;
-fn get(nodes: &Nodes, id: usize) -> Result<&Dimension, String> {
+fn get(nodes: &Nodes, id: usize) -> Result<Dimension, String> {
     nodes
         .get(&id)
         .ok_or_else(|| format!("unknown dimension metadata {id}"))

@@ -146,25 +146,17 @@ enum Part {
 }
 struct Repository<'a> {
     db: &'a Database,
-    rows: std::cell::RefCell<HashMap<Id, Rc<Part>>>,
 }
 impl<'a> Repository<'a> {
     fn new(db: &'a Database) -> Self {
-        Self {
-            db,
-            rows: Default::default(),
-        }
+        Self { db }
     }
     fn row(&self, id: Id) -> Result<Rc<Part>> {
-        if let Some(row) = self.rows.borrow().get(&id) {
-            return Ok(row.clone());
-        }
         let row: Rc<Part> = Rc::new(
             self.db
                 .load(Role::ExplorerPart, &id)?
                 .ok_or_else(|| format!("missing explorer object {id}"))?,
         );
-        self.rows.borrow_mut().insert(id, row.clone());
         Ok(row)
     }
     fn put(&self, row: Part) -> Result<Id> {
@@ -1084,7 +1076,6 @@ impl Codec for super::Store {
             pending,
             graph,
             sessions,
-            navigation: HashMap::new(),
             saved: Some(root),
         })
     }

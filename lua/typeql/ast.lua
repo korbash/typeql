@@ -37,23 +37,15 @@ end
 -- conditions, grouping dimensions and child sources can change in place.
 local source_descriptions=setmetatable({}, {__mode='k'})
 function M.end_command()
-  for _,entry in pairs(source_descriptions) do entry.expanded=nil end
+  source_descriptions=setmetatable({}, {__mode='k'})
 end
 local sent_runtime=setmetatable({}, {__mode='k'})
 local sent_keys=setmetatable({}, {__mode='v'})
 local source_serial=0
 local source_lists={'alternatives','branches'}
 local empty_source_items={}
-local read_snapshots
--- Share source DAG visits inside synchronous metadata reads. Mutation/creation
--- paths always start a fresh scan and invalidate this operation-local memo.
 function M.read_sources(fn,...)
-  if read_snapshots then return fn(...) end
-  read_snapshots={}
-  local result=table.pack(pcall(fn,...))
-  read_snapshots=nil
-  if not result[1] then error(result[2],0) end
-  return table.unpack(result,2,result.n)
+  return fn(...)
 end
 local function source_key(data)
   return data.tag=='unit' and 'unit' or data.id and ('plan:'..data.id) or data.key or 'unknown'
@@ -111,18 +103,25 @@ local function source_entry(source,active,memo)
   return entry
 end
 local function expanded(entry)
-  if entry.expanded then return entry.expanded end
   local out={};for k,v in pairs(entry.data) do out[k]=v end
   if entry.input then out.input=expanded(entry.input) end
   for _,name in ipairs(source_lists) do
     if #entry[name]>0 then out[name]=json.array();for i,child in ipairs(entry[name]) do out[name][i]=expanded(child) end end
   end
-  entry.expanded=out;return out
+  return out
 end
-function M.source_revision(source) return source and source_entry(source,{},read_snapshots or {}).handle._revision or 0 end
-function M.describe_source(source) return expanded(source_entry(source,{},{})) end
+function M.source_revision(source)
+  if canonical_sources[source] then return 0 end
+  return source and source_entry(source,{},{}).handle._revision or 0
+end
+function M.describe_source(source)
+  local id=canonical_sources[source]
+  if id then return native.request{operation='catalog',method='source_get',id=id} end
+  return expanded(source_entry(source,{},{}))
+end
 function M.prepare_source(source,force,batch)
-  if read_snapshots then read_snapshots={} end
+  local id=canonical_sources[source]
+  if id then return {source_id=id},batch and batch.updates or json.array(),batch and batch.entries or {} end
   local root=source_entry(source,{},{})
   local updates,entries,seen=batch and batch.updates or json.array(),batch and batch.entries or {},{}
   local current=batch and batch.current or sent_keys
@@ -231,6 +230,7 @@ local function same_source_entry(entry,source)
   return true
 end
 local function decode_source(s)
+  if s.source_id then return M.source_from_id(s.source_id) end
   if s._runtime then return M.runtime(s._runtime) end
   if s.tag=='plan' then return M.plan(s.id) end
   if s.tag=='unit' then return require('typeql.metric').unit_source() end
@@ -256,6 +256,60 @@ function M.decode_source(source,id)
   if id then canonical_sources[value]=id end
   return value
 end
+-- A saved source is a row ID, not a decoded source tree. Property access reads
+-- one row; child links stay IDs until the operation actually follows them.
+function M.source_from_id(id)
+  local value={}
+  local function read()
+    return native.request{operation='catalog',method='source_node',id=id}
+  end
+  local function field(record,key)
+    local data=record.data
+    if data.tag=='plan' then return M.plan(data.id)[key] end
+    if data.tag=='unit' then return require('typeql.metric').unit_source()[key] end
+    if key=='input' then return record.input~=json.null and M.source_from_id(record.input) or nil end
+    if key=='alternatives' or key=='branches' then
+      local out={};for i,child in ipairs(record[key] or {}) do out[i]=M.source_from_id(child) end
+      return #out>0 and out or nil
+    end
+    if key=='dimensions' then
+      local out={};for i,expression in ipairs(data.dimensions or {}) do
+        local metric=data.dimension_metrics and data.dimension_metrics[i]
+        out[i]=metric and metric~=json.null and require('typeql.metric').from_native(metric)
+          or require('typeql.metric').from_expression(M.ref(expression))
+      end
+      return #out>0 and out or nil
+    end
+    if key=='conditions' then
+      local out={};for i,metric in ipairs(data.conditions or {}) do out[i]=require('typeql.metric').from_native(metric) end
+      return #out>0 and out or nil
+    end
+    if key=='dimension_filter' then return data.dimension_filter~=json.null and data.dimension_filter and M.ref(data.dimension_filter) or nil end
+    if data[key]~=json.null then return data[key] end
+  end
+  local function materialize()
+    local record=read()
+    local out={}
+    if record.data.tag=='plan' then for key,item in pairs(M.plan(record.data.id)) do out[key]=item end
+    else
+      for key in pairs(record.data) do local item=field(record,key);if item~=nil then out[key]=item end end
+      for _,key in ipairs{'input','alternatives','branches'} do out[key]=field(record,key) end
+    end
+    return out
+  end
+  setmetatable(value,{
+    __index=function(_,key) return field(read(),key) end,
+    __pairs=function() return pairs(materialize()) end,
+    __newindex=function(_,key,item)
+      local out=materialize()
+      setmetatable(value,nil);canonical_sources[value]=nil
+      for name,child in pairs(out) do rawset(value,name,child) end
+      rawset(value,key,item)
+    end,
+  })
+  canonical_sources[value]=id
+  return value
+end
 decode=function(key,value,node)
   if value==json.null then return nil end
   if key=='plan' then return M.plan(value) end
@@ -269,6 +323,10 @@ end
 function M.ref(id,node,keep)
   if objects[id] then return objects[id] end
   local value=setmetatable({},mt);ids[value]=id;objects[id]=value
+  if not node and keep~=nil then
+    pins[value]=keep;labels[value]={}
+    return value
+  end
   node=node or native.request{operation='arena',method='get',id=id}
   local supplied=keep~=nil
   keep=keep or {};pins[value]=keep
@@ -284,12 +342,13 @@ end
 mt.__index=function(value,key)
   local id=ids[value]
   local field=labels[value][key]
-  if field==nil then field=native.request{operation='arena',method='get',id=id,field=key} end
+  if field==nil then field=native.request{operation='arena',method='get',id=id,field=key,source_refs=true} end
   if key=='source_type' and field==json.null then
     local plan=native.request{operation='arena',method='get',id=id,field='target_plan'}
     return plan~=json.null and plan_types[plan] or nil
   end
   local tag=labels[value].tag
+  if not tag and key=='value' then tag=native.request{operation='arena',method='get',id=id,field='tag'} end
   return decode(key,field,{tag=tag})
 end
 mt.__pairs=function(value)

@@ -1375,6 +1375,18 @@ function M.presentation_inputs(context,roots)
   context=context or scope.capture()
   local aliases,seen=context._visible_aliases or {},{}
   local prepared=context._visible_aliases~=nil
+  local definitions=package.loaded['typeql.runtime.definitions']
+  local type_keys,keys_seen=require('typeql.json').array(),{}
+  local function key(t)
+    if not sets.is(t) then return end
+    local s=sets.state(t)
+    if keys_seen[s.key] then return end
+    keys_seen[s.key]=true;type_keys[#type_keys+1]=s.key
+    for _,name in ipairs{'parent','left','right','primitive'} do key(s[name]) end
+    for _,part in ipairs(s.parts or {}) do key(part) end
+    for _,field in ipairs(s.fields or {}) do key(field.type) end
+  end
+  for _,t in ipairs(roots or {}) do key(t) end
   local function add(value,name,rank)
     if sets.is(value) and not M.is_group_result(value) then
       aliases[#aliases+1]={value=unview(value),dimension=value,name=name,rank=rank}
@@ -1383,6 +1395,11 @@ function M.presentation_inputs(context,roots)
   local function walk(value,name,rank,depth)
     if sets.is(value) then add(value,name,rank); return end
     if not require('typeql.util').is_plain(value) or seen[value] or depth>3 then return end
+    local rows=#type_keys>0 and definitions and definitions.visible(value,nil,type_keys)
+    if rows then
+      for _,row in ipairs(rows) do add(definitions.get(row.id),row.name,rank) end
+      return
+    end
     seen[value]=true
     for key,child in pairs(value) do if type(key)=='string' then walk(child,key,rank,depth+1) end end
     -- A shared module may also be visible through a shallower lexical path.

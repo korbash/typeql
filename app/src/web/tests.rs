@@ -90,14 +90,14 @@ async fn disconnect_drops_queued_work_keeps_started_worker_and_reloads_changed_i
         r#"{"entrypoint":"sample.project"}"#,
     )
     .unwrap();
-    fs::create_dir_all(root.join("app/target/debug")).unwrap();
+    fs::create_dir_all(root.join("app/target/release")).unwrap();
     fs::copy(
         repository.join(format!(
-            "app/target/debug/typeql-lsp{}",
+            "app/target/release/typeql-lsp{}",
             std::env::consts::EXE_SUFFIX
         )),
         root.join(format!(
-            "app/target/debug/typeql-lsp{}",
+            "app/target/release/typeql-lsp{}",
             std::env::consts::EXE_SUFFIX
         )),
     )
@@ -300,7 +300,9 @@ async fn http_disconnect_cancels_sql_and_releases_query_limit() {
     let p = path.clone();
     let payload = payload.clone();
     let replacement = tokio::spawn(async move { post(&c, &b, &t, &p, payload.clone()).await });
-    tokio::time::timeout(Duration::from_secs(2), started.recv())
+    // Cancellation itself is checked above with a two-second deadline.
+    // This wait also includes compiling in a fresh disk-backed semantic owner.
+    tokio::time::timeout(Duration::from_secs(30), started.recv())
         .await
         .expect("query slot release")
         .unwrap();

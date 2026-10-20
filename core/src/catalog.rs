@@ -293,6 +293,12 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
             "source_get" => catalog
                 .sources
                 .expand(request["id"].as_u64().ok_or("missing source ID")?),
+            "source_node" => serde_json::to_value(
+                catalog
+                    .sources
+                    .get(request["id"].as_u64().ok_or("missing source ID")?)?,
+            )
+            .map_err(|e| e.to_string()),
             "source" => {
                 let input = &request["source"];
                 let source_id = if input["source"].is_object() {
@@ -424,7 +430,6 @@ pub(crate) fn resolve(request: &mut Value) -> Result<(), String> {
                             catalog.restored || catalog.active_declarations.contains(&id)
                         })
                 })
-                .cloned()
                 .collect();
             declarations.sort_by_key(|d| d["id"].as_u64());
             request["declarations"] = json!(declarations);
@@ -475,7 +480,6 @@ pub(crate) fn source(project: u64, dtype: &str) -> Result<Value, String> {
             .borrow()
             .dimension_sources
             .get(&(project, dtype.into()))
-            .cloned()
             .ok_or_else(|| format!("dimension has no registered source: {dtype}"))?;
         Ok(
             json!({"plan":source.plan,"identity":source.identity,"expression":source.expression,"source":source.source_id.map(|id|json!({"source_id":id}))}),
@@ -490,7 +494,6 @@ pub(crate) fn metric_data(id: u64) -> Result<Rc<Metric>, String> {
             .borrow()
             .metrics
             .get(&id)
-            .cloned()
             .ok_or("unknown metric handle".into())
     })
 }

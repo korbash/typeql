@@ -20,7 +20,7 @@ pub(crate) enum Transform {
 pub(crate) trait Store {
     fn expression(&self, id: Id) -> Result<Expression>;
     fn insert(&mut self, expression: Expression) -> Result<Id>;
-    fn identity(&self, plan: Id) -> Option<&str>;
+    fn identity(&self, plan: Id) -> Option<String>;
     fn source(&self, source: &FormulaSource) -> Result<crate::catalog::Source>;
 }
 
@@ -57,7 +57,7 @@ pub(crate) fn transform<S: Store>(
                 if let Some(value) = projection.get(name) {
                     store.expression(*value)?;
                     *value
-                } else if store.identity(*from) == Some(name.as_str()) {
+                } else if store.identity(*from).as_deref() == Some(name.as_str()) {
                     store.expression(*parent)?;
                     *parent
                 } else {
@@ -199,7 +199,7 @@ impl Registered<'_> {
 }
 impl Store for Registered<'_> {
     fn expression(&self, id: Id) -> Result<Expression> {
-        self.arena.get(id).cloned()
+        self.arena.get(id)
     }
     fn insert(&mut self, mut expression: Expression) -> Result<Id> {
         // capture/finish previously resolved sources only in returned new nodes.
@@ -233,11 +233,11 @@ impl Store for Registered<'_> {
         meta.origin = None;
         self.arena.intern_typed(expression)
     }
-    fn identity(&self, plan: Id) -> Option<&str> {
+    fn identity(&self, plan: Id) -> Option<String> {
         self.catalog
             .plans
             .get(&(plan as u64))
-            .and_then(|plan| plan.identity.as_deref())
+            .and_then(|plan| plan.identity)
     }
     fn source(&self, source: &FormulaSource) -> Result<crate::catalog::Source> {
         Ok(match source {

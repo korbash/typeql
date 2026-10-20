@@ -58,23 +58,13 @@ pub(crate) struct Store {
     graph: Graph,
     sessions: HashMap<String, Session>,
     #[serde(skip)]
-    navigation: HashMap<String, std::rc::Rc<navigation::Navigation>>,
-    #[serde(skip)]
     saved: Option<normalized::Root>,
 }
 impl Store {
     fn navigation(&mut self, order: &[String]) -> (String, std::rc::Rc<navigation::Navigation>) {
         let id = format!("{}:{}", self.version, key(&json!(order)));
-        let navigation = if let Some(n) = self.navigation.get(&id) {
-            n.clone()
-        } else {
-            let n = std::rc::Rc::new(navigation::Navigation::new(&self.graph.namespaces, order));
-            if self.navigation.len() >= 32 {
-                self.navigation.clear();
-            }
-            self.navigation.insert(id.clone(), n.clone());
-            n
-        };
+        let navigation =
+            std::rc::Rc::new(navigation::Navigation::new(&self.graph.namespaces, order));
         (id, navigation)
     }
 }
@@ -309,7 +299,6 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                 s.signature = signature;
                 s.version = generation();
                 s.sessions.clear();
-                s.navigation.clear();
                 s.graph = Graph {
                     nodes,
                     edges,

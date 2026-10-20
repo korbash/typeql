@@ -79,8 +79,8 @@ impl Registry {
             branches,
         };
         if let Some(id) = self.keys.get(&Self::semantic_key(&record.data)) {
-            if self.get(*id)? == &record {
-                return Ok(*id);
+            if self.get(id)? == record {
+                return Ok(id);
             }
         }
         self.records.intern(&record)
@@ -122,7 +122,7 @@ impl Registry {
         };
         self.registrations += 1;
         self.revisions.remove(&id);
-        if self.records.get(&id) != Some(&record) {
+        if self.records.get(&id).as_ref() != Some(&record) {
             self.records.insert(id, record);
         }
         Ok(id)
@@ -230,7 +230,7 @@ impl Registry {
                 .map_err(|e| format!("invalid source handle: {e}"))?;
             let key = Self::semantic_key(&source);
             match self.keys.get(&key) {
-                Some(id) => *id,
+                Some(id) => id,
                 None => self.intern(source)?,
             }
         };
@@ -254,7 +254,7 @@ impl Registry {
         self.runtimes.insert(runtime, id);
         Ok(())
     }
-    pub(crate) fn get(&self, id: Id) -> Result<&Record> {
+    pub(crate) fn get(&self, id: Id) -> Result<Record> {
         self.records
             .get(&id)
             .ok_or("unknown canonical source".into())
@@ -270,7 +270,7 @@ impl Registry {
                 .ok_or("unknown source runtime handle")?,
         )
     }
-    pub(crate) fn runtime_record(&self, runtime: u64) -> Result<&Record> {
+    pub(crate) fn runtime_record(&self, runtime: u64) -> Result<Record> {
         self.get(
             *self
                 .runtimes

@@ -29,7 +29,7 @@ pub fn evaluate(r: &Value) -> Result<Value, String> {
         .and_then(|m| m.strip_prefix("catalog_"))
     {
         let id = r["plan"].as_u64().ok_or("missing catalogue plan")?;
-        let plan = crate::context::with(|c| c.catalog.borrow().plans.get(&id).cloned())
+        let plan = crate::context::with(|c| c.catalog.borrow().plans.get(&id))
             .ok_or("unknown catalogue plan")?;
         let rows = json!(plan.rows);
         let fields = plan

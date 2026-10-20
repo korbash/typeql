@@ -10,10 +10,8 @@ impl crate::arena_transform::Store for Formulas {
     fn insert(&mut self, expression: Expression) -> Result<usize> {
         Ok(self.graph.expressions.add(expression))
     }
-    fn identity(&self, plan: usize) -> Option<&str> {
-        self.plans
-            .get(&plan)
-            .and_then(|plan| plan.identity.as_deref())
+    fn identity(&self, plan: usize) -> Option<String> {
+        self.plans.get(&plan).and_then(|plan| plan.identity.clone())
     }
     fn source(&self, source: &crate::formula::FormulaSource) -> Result<crate::catalog::Source> {
         match source {

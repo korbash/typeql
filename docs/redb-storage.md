@@ -26,10 +26,13 @@ handles are rejected when writing canonical objects.
 
 CLI, LSP and script adapters wrap commands in one write transaction. A successful
 command flushes its changed rows and both dependency indexes, commits, and drops
-decoded Rust records. A ready read creates no object IDs or rows and makes no
-durable commit: its unchanged transaction is aborted. The database page cache
-is limited to 32 MiB. Objects decoded during one command use stable borrowed
-addresses; there is no second retained Rust semantic graph.
+its temporary calculation state. Write transactions explicitly use redb
+`Durability::Immediate`: commit returns after redb has made the transaction
+persistent. An unchanged transaction is aborted without a durable write.
+The database page cache is limited to 32 MiB and managed by redb. Typed row
+reads return owned values directly from redb; they are not retained in an SDK
+row cache or key cache. Buffers contain only uncommitted writes and temporary
+calculation results. There is no second retained Rust semantic graph.
 
 Failed commands abort. Their Lua owner must be discarded because Lua declaration
 handles may point at rolled-back IDs; the LSP worker restarts that owner before
@@ -65,8 +68,8 @@ selector indexes. It does not introduce another logical table.
 Collection position preserves ordering and repeated references; dependency
 edges remain a set. A ready view reads its own rows and only the missing suffix
 of its dictionary. It does not decode the entire explorer, other sessions or
-the full dictionary when the client already has it. Navigation and decoded-row
-memos remain local to the command. Session/scope/view directories retain their
+the full dictionary when the client already has it. Its row reader does not
+retain decoded rows or navigation objects in an SDK cache. Session/scope/view directories retain their
 existing bounds of 32/16/64; obsolete row collection is separate maintenance.
 
 Lattice construction creates temporary types and relation proofs. These remain
@@ -135,11 +138,38 @@ copy of every saved source file.
 Editor registry copies defer reading members until used; local assignment is
 isolated from the shared registry. Unmodified copies retain a durable reference
 when saving a lexical binding, instead of enumerating the complete model.
-Warm Lua owners are also recycled after 32 completed requests, bounding the
-lifetime of runtime aliases and adapter caches. Recycling uses the persisted
-model and lexical rows; it does not require another model factory execution.
+The LSP releases its semantic Lua owner after every completed request. Only an
+SDK preparation owner may wait for its first request. The next request uses
+the persisted model and lexical rows rather than a retained model or lexical
+environment in RAM; it does not require another model factory execution.
 File/name declaration directories use the existing object selector index to
 restore matching lexical declarations without scanning every project declaration.
+
+### Addressed editor reads
+
+Registry paths, visible declarations and namespace ownership are durable Binding
+variants in `objects`. Each alias or ownership link is an individual row. The
+existing name index also indexes these rows by target object, containing scope,
+type, name and semantic identity; there is no additional logical table.
+Publication builds these indexes in the same transaction as the model.
+
+Hover and completion request only their rendered description. They do not call
+the complete registry traversal, namespace catalogue, related-dimension graph
+or Explorer enrichment. Matching declaration/type directories and namespace
+bindings are selected from redb. Complete web documentation still requests the
+complete description explicitly.
+
+Restored metrics keep parent/field/component links as IDs. A saved source is
+also an ID: reading its properties reads one source row and following a child
+reads that child. Restoring a metric does not expand its source tree or restore
+all its parent and field metrics. Whole source trees are materialized only by
+the closed-graph/compiler interfaces that request them.
+
+The SDK does not memoize field-path results, type-property results or reusable
+transport-packet combinations. It does not install the diagnostic source-read
+cache used in the earlier profiling experiment. Weak references to live Lua
+facade identities and buffers for constructing/changing values are not copies
+of the persisted semantic model; the LSP disposes of them with the request.
 
 Computed callable applications refer to a function, complete typed arguments and
 a result definition. A known application restores that result. A missing
@@ -188,6 +218,8 @@ Unix inode/ctime checks detect atomic replacement and same-size edits with
 restored mtime; platforms without these identities rehash instead of accepting
 the startup hint. A missing/failed scan is an error, never an unvalidated read.
 The handoff file and its scanner are removed/joined when the owner stops.
+Stopping an owner cancels its background scan between read blocks before
+joining it; shutdown does not wait for the remaining artifact hashes.
 
 The protocol does not await preparation during `initialize`. It awaits the
 normal command barrier when a semantic request arrives. The preparation command

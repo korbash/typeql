@@ -245,7 +245,7 @@ fn grouping_request(source: &Value, semantics: &Value) -> Result<Value> {
             if !plans.insert(id) {
                 return Err("cyclic grouping source".into());
             }
-            source = crate::context::with(|c| c.catalog.borrow().plans.get(&id).cloned())
+            source = crate::context::with(|c| c.catalog.borrow().plans.get(&id))
                 .ok_or_else(|| "unknown grouping plan".to_owned())
                 .and_then(|p| serde_json::to_value(p).map_err(|e| e.to_string()))?;
             if let Some(input) = source["input"].as_u64() {

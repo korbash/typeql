@@ -121,7 +121,6 @@ impl Engine {
     pub(crate) fn node(&self, key: &str) -> Result<Rc<Node>, String> {
         self.nodes
             .get(key)
-            .cloned()
             .ok_or_else(|| format!("unknown set node {key}"))
     }
     pub(crate) fn insert(&mut self, node: Node) -> String {
@@ -340,7 +339,7 @@ impl Engine {
     pub(crate) fn is_empty(&mut self, key: &str) -> Result<bool, String> {
         let id = self.type_id(key)?;
         if let Some(v) = self.empty.get(&id) {
-            return Ok(*v);
+            return Ok(v);
         }
         let mut answer = true;
         for term in self.dnf(key, false)? {
@@ -546,7 +545,7 @@ impl Engine {
         let key = (self.type_id(a)?, self.type_id(b)?);
         if let Some(v) = self.subtypes.get(&key) {
             self.relation_hits.set(self.relation_hits.get() + 1);
-            return Ok(*v);
+            return Ok(v);
         }
         self.relation_misses.set(self.relation_misses.get() + 1);
         let (sa, sb) = (self.node(a)?, self.node(b)?);
@@ -603,7 +602,7 @@ impl Engine {
         let key = (self.type_id(a)?, self.type_id(b)?);
         if let Some(v) = self.disjoint.get(&key) {
             self.relation_hits.set(self.relation_hits.get() + 1);
-            return Ok(*v);
+            return Ok(v);
         }
         self.relation_misses.set(self.relation_misses.get() + 1);
         let (sa, sb) = (self.node(a)?, self.node(b)?);

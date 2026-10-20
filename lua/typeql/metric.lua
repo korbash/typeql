@@ -205,6 +205,28 @@ function M.state(metric)
 end
 function M.source_from_native(id) return get_state(native_metric(id)).source end
 function M.from_native(id) return native_metric(id) end
+local function metric_links(ids)
+  local changed,values={},{}
+  local function get(name)
+    if changed[name] then return values[name] end
+    return ids[name] and native_metric(ids[name]) or nil
+  end
+  return setmetatable({}, {
+    __index=function(_,name) return get(name) end,
+    __newindex=function(_,name,value) changed[name]=true;values[name]=value end,
+    __len=function()
+      local n=0
+      while (changed[n+1] and values[n+1]~=nil) or (not changed[n+1] and ids[n+1]~=nil) do n=n+1 end
+      return n
+    end,
+    __pairs=function()
+      local names={};for name in pairs(ids) do names[name]=true end
+      for name in pairs(changed) do names[name]=values[name]~=nil or nil end
+      local name
+      return function() name=next(names,name);if name~=nil then return name,get(name) end end
+    end,
+  })
+end
 function M.restore(id)
   local bucket=native_metrics[id]
   if bucket and next(bucket) then return next(bucket) end
@@ -215,7 +237,7 @@ function M.restore(id)
   local A=require('typeql.ast')
   local function present(v) if v~=J.null then return v end end
   local state={native_id=id,shape=record.shape,type=S.from_key(record.type),returns=S.from_key(record.returns),
-    parents={},field_map={},fields_ordered={},semantic_fields={},_native_nullable=record.nullable,
+    parents=metric_links(record.parents),field_map=metric_links(record.fields),fields_ordered=metric_links(record.ordered_fields),semantic_fields=metric_links(record.semantic_fields),_native_nullable=record.nullable,
     unique=record.unique,unused=record.unused,unused_origins=present(record.unused_origins),name=present(record.name),doc=present(record.doc)}
   local object=setmetatable({},metric_metatable);put_state(object,state);remember_metric(object,state)
   local project=present(record.project_id)
@@ -223,18 +245,14 @@ function M.restore(id)
   state.expression=present(record.expression) and A.ref(record.expression,nil,{})
   state.formula=present(record.formula) and A.ref(record.formula,nil,{})
   state.plan=present(record.plan) and A.plan(record.plan)
-  state.source=A.decode_source(n.request{operation='catalog',method='source_get',id=record.source_id},record.source_id)
-  for i,parent in ipairs(record.parents) do state.parents[i]=native_metric(parent) end
-  for name,child in pairs(record.fields) do state.field_map[name]=native_metric(child) end
-  for name,child in pairs(record.semantic_fields) do state.semantic_fields[name]=native_metric(child) end
-  for i,child in ipairs(record.ordered_fields) do state.fields_ordered[i]=native_metric(child) end
+  state.source=A.source_from_id(record.source_id)
   for _,name in ipairs{'true_refinements','false_refinements'} do
     state[name]={};for i,r in ipairs(record[name]) do state[name][i]={target=r.target,subtype=S.from_key(r.subtype),preserve_null=r.preserve_null} end
   end
   local annotations=record.annotations
   for _,name in ipairs{'definition','source_definition','materialization_definition','materialization','is_result'} do state[name]=present(annotations[name]) end
   if present(annotations.materialization_origin) then state.materialization_origin=native_metric(annotations.materialization_origin) end
-  state.components={};for i,child in ipairs(annotations.components) do state.components[i]=native_metric(child) end
+  state.components=metric_links(annotations.components)
   if present(annotations.physical) then
     local p=annotations.physical;state.physical={}
     for name,v in pairs(p) do state.physical[name]=present(v) end

@@ -55,7 +55,10 @@ function M.context(request,value)
   local session=require('typeql.lsp.session').for_request(request)
   local ok,state=pcall(D.state,value)
   local context=inspection.context(ok and state.project or nil,request._dimension_context)
-  if session.value then inspection.add_registry(context,session.value) end
+  -- A hover does not render the project catalogue or exploration graph.
+  -- Paths are resolved from persisted bindings for the requested objects.
+  local definitions=require('typeql.runtime.definitions')
+  setmetatable(context.paths,{__index=function(_,object) return definitions.address(object) end})
   for _,overlay in pairs(session.overlays) do context.sources[overlay.path]=overlay.source end
   return context
 end
@@ -64,7 +67,7 @@ function M.markdown(value,request)
   local identifier=request.syntax and request.syntax.identifier
   local name=identifier and identifier.name
   if request._method or request.syntax.role=='method' or not (name and name:match('^[%a_][%w_]*$')) then name=nil end
-  local doc=inspection.describe(value,{name=name,context=context,scope=request._dimension_context})
+  local doc=inspection.describe(value,{name=name,context=context,scope=request._dimension_context,detail='hover'})
   if request.uri and request.source and request.position then
     local path=paths.source(request.uri)
     context.sources[path]=request.source

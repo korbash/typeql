@@ -6,8 +6,6 @@ local metadata=setmetatable({}, {__mode='k'})
 local by_key=setmetatable({}, {__mode='v'})
 local objects=setmetatable({}, {__mode='v'})
 local transmitted={}
-local query_cache={}
-function M.end_command() query_cache={} end
 local methods={}
 function M.is_type(value) return sets.is(value) end
 function M.peek(value) return metadata[value] or by_key[sets.state(value).key] end
@@ -47,7 +45,6 @@ function M.configure(value,representation,options)
   end
   for key,item in pairs(options or {}) do state[key]=item end
   state.native_version=state.native_version+1
-  query_cache={}
   local ast=package.loaded["typeql.ast"];if ast then ast.update_type(value) end
   return value
 end
@@ -55,7 +52,6 @@ function M.add_property(value,name,descriptor)
   local state=M.state(value)
   assert(state.properties[name]==nil,'duplicate property '..name..' on dimension '..state.name)
   state.properties[name]=descriptor;state.native_version=state.native_version+1
-  query_cache={}
 end
 function M.native_id(value) return M.state(value).native_id end
 function M.restore_metadata(value,state)
@@ -68,9 +64,6 @@ function M.restore_metadata(value,state)
 end
 function M.from_native(id) return objects[id] end
 function M.analyze(method,left,right,options)
-  local cacheable=method=='property' or method=='property_names' or method=='cast'
-  local cache_key=cacheable and method..':'..(left and M.native_id(left) or '')..':'..(right and M.native_id(right) or '')..':'..json.encode(options or {})
-  if cacheable and query_cache[cache_key]~=nil then return query_cache[cache_key] end
   local nodes,seen=json.array(),{}
   local function add(value)
     if not value or seen[value] then return end
@@ -90,7 +83,6 @@ function M.analyze(method,left,right,options)
   if request.null then add(objects[request.null]) end
   local ok,result=pcall(require('typeql.native').request,request)
   if not ok then for _,node in ipairs(nodes) do transmitted[node.id]=nil end;error(result,2) end
-  if cacheable then query_cache[cache_key]=result end
   return result
 end
 function M.intersection(a,b) local t=sets.intersection(a,b);return not sets.is_empty(t) and t or nil end

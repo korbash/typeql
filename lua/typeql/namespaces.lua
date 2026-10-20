@@ -6,7 +6,6 @@ local spaces=setmetatable({}, {__mode='k'})
 local imports=setmetatable({}, {__mode='k'})
 local proxies=setmetatable({}, {__mode='k'})
 local serial=0
-local semantic_cache=setmetatable({}, {__mode='k'})
 local function_ids=setmetatable({}, {__mode='k'})
 local anonymous_function_ids=setmetatable({}, {__mode='k'})
 local register
@@ -47,6 +46,7 @@ end
 function M.revision(project) return M.project(project).revision end
 function M.model_revision(project) return M.project(project).model_revision or 0 end
 local function changed(ps)
+  ps.persisted=nil
   ps.revision=ps.revision+1;ps.index=nil;ps.import_indexes=nil;ps.import_index_count=0
   local definitions=package.loaded['typeql.runtime.definitions'];if definitions then definitions.model_changed() end
 end
@@ -54,10 +54,9 @@ end
 -- exported owners, their shared catalogues and indexed declarations invalidate it.
 function M.model_changed(project,value,catalog)
   local ps=projects[project]
-  semantic_cache[value]=nil
   if ps and (ps.members[value] or ps.index_members and ps.index_members[value]
     or catalog and ps.catalogues and ps.catalogues[catalog]) then
-    ps.model_revision=(ps.model_revision or 0)+1;ps.index=nil;ps.import_indexes=nil
+    ps.model_revision=(ps.model_revision or 0)+1;ps.index=nil;ps.import_indexes=nil;ps.persisted=nil
     local definitions=package.loaded['typeql.runtime.definitions'];if definitions then definitions.model_changed() end
   end
 end
@@ -83,8 +82,6 @@ local function semantic_input(value)
   local domain_key=domain and d.sets.state(d.type_of(domain)).key or dtype
   local expression=raw.formula or raw.expression
   local source_revision=require('typeql.ast').source_revision(raw.source)
-  local cached=semantic_cache[value]
-  if cached and cached.expression==expression and cached.source==raw.source and cached.domain==domain_key and cached.dtype==dtype and cached.source_revision==source_revision then return cached.id end
   local json=require('typeql.json')
   local source_chain,domain_chain=json.array(),json.array()
   local source,seen=raw.source,{}
@@ -115,16 +112,24 @@ function M.prepare_semantic_ids(values)
   if #entries==0 then return end
   local graph=require('typeql.graph').snapshot(nil,{expressions=expressions,shallow_plans=true,skip_grouping=true})
   local result=require('typeql.native').request{operation='expressions',method='semantic_id',graph=graph,entries=entries}
-  for i,value in ipairs(owners) do local cached=snapshots[i];cached.id=result.values[i];semantic_cache[value]=cached end
+  return result.values
 end
 function M.semantic_id(value)
+  local definitions=package.loaded['typeql.runtime.definitions']
+  local target=definitions and definitions.known_id(value)
+  if target then
+    local ok,state=pcall(D().state,value)
+    if ok and state.project and M.project(state.project).persisted then
+      local stored=require('typeql.native').request{operation='storage',method='definition_semantic_id',target=target}
+      if stored~=require('typeql.json').null then return stored end
+    end
+  end
   local request,snapshot=semantic_input(value)
   if type(request)~='table' then return request end
   local graph=require('typeql.graph').snapshot(nil,{expressions={snapshot.expression},shallow_plans=true,skip_grouping=true})
   request.operation='expressions';request.method='semantic_id';request.graph=graph
   local result=require('typeql.native').request(request)
-  snapshot.id=result.values[1];semantic_cache[value]=snapshot
-  return snapshot.id
+  return result.values[1]
 end
 
 register=function(namespace,key,value,location)
@@ -225,18 +230,21 @@ local function build_index(ps)
     if ok and st.catalog then ps.catalogues[st.catalog]=true end
   end end
   local json=require('typeql.json')
-  local descriptors,objects,handles=json.array(),{},{}
+  local descriptors,objects,handles,semantic_ids=json.array(),{},{},{}
   for _,name in ipairs(ps.order) do
     local ns=spaces[ps.spaces[name]]
     local node={name=name,imports=json.array(ns.imports),entries=json.array()}
     for _,entry in ipairs(raw_entries(ps.spaces[name])) do
       local id=handles[entry.value]
-      if not id then objects[#objects+1]=entry.value;id=#objects;handles[entry.value]=id end
-      node.entries[#node.entries+1]={value=id,name=entry.name,namespace=entry.namespace,path=entry.path,semantic_id=M.semantic_id(entry.value)}
+      if not id then
+        objects[#objects+1]=entry.value;id=#objects;handles[entry.value]=id
+        semantic_ids[entry.value]=M.semantic_id(entry.value)
+      end
+      node.entries[#node.entries+1]={value=id,name=entry.name,namespace=entry.namespace,path=entry.path,semantic_id=semantic_ids[entry.value]}
     end
     descriptors[#descriptors+1]=node
   end
-  ps.index_members=handles
+  ps.index_members=setmetatable(handles,{__mode='k'})
   local result=require('typeql.native').request{operation='namespaces',method='index',spaces=descriptors}
   local function decode(entries)
     local values={}
@@ -250,10 +258,16 @@ local function build_index(ps)
   end
   for name,entries in pairs(result.owned) do ps.owned[name]=decode(entries) end
   for name,entries in pairs(result.scoped) do ps.scoped[name]=decode(entries) end
+  return semantic_ids
 end
 
 function M.entries(namespace)
   local ns=assert(spaces[namespace],'expected a namespace')
+  if M.project(ns.project).persisted then
+    local rows=require('typeql.native').request{operation='storage',method='namespace_index_get',scope=ns.id}
+    local out={};for i,row in ipairs(rows) do out[i]={value=require('typeql.runtime.definitions').get(row.id),name=row.name,namespace=row.namespace,path=row.path} end
+    return out
+  end
   local ps=M.project(ns.project);build_index(ps)
   return ps.scoped[ns.name]
 end
@@ -289,6 +303,16 @@ end
 
 function M.metadata(project,value)
   if not project or not projects[project] then return nil end
+  if projects[project].persisted then
+    local id=require('typeql.runtime.definitions').known_id(value)
+    if not id then return nil end
+    local rows=require('typeql.native').request{operation='storage',method='namespace_index_get',scope=D().project_state(project).id,target=id}
+    local out={};for i,row in ipairs(rows) do
+      out[i]={name=row.name,namespace=row.namespace,path=row.path}
+      if row.definition~=require('typeql.json').null then out[i].definition={path=row.definition.path,line=row.definition.line} end
+    end
+    return #out>0 and out or nil
+  end
   local ps=projects[project];build_index(ps)
   local ok,st=pcall(D().state,value)
   local direct=ok and st.declaration and {} or ps.members[value] or {}
@@ -299,6 +323,21 @@ function M.metadata(project,value)
   return #result>0 and result or nil
 end
 function M.aliases(value,context)
+  local selected=M.selected(context)
+  if #selected>0 and M.project(spaces[selected[1]].project).persisted then
+    local J=require('typeql.json')
+    local id=M.semantic_id(value)
+    local entries,priorities=J.array(),{}
+    for i,ns in ipairs(selected) do priorities[spaces[ns].name]=i end
+    for i,ns in ipairs(selected) do
+      local rows=require('typeql.native').request{operation='storage',method='namespace_index_get',scope=spaces[ns].id,semantic_id=id}
+      for _,row in ipairs(rows) do entries[#entries+1]={namespace=row.namespace,name=row.name,path=row.path,semantic_id=id,priority=priorities[row.namespace] or i} end
+    end
+    local result=require('typeql.native').request{operation='namespaces',method='aliases',semantic_id=id,entries=entries}
+    if #result==0 then return nil end
+    for _,row in ipairs(result) do row.priority=nil;row.semantic_id=nil end
+    return result
+  end
   local index=M.import_index(context)
   if not index then return nil end
   local json=require('typeql.json')
@@ -443,9 +482,25 @@ function M.selected(context)
 end
 -- Import data is shared by every lexical context with the same ordered
 -- namespace selection. Local declarations are deliberately resolved separately.
-function M.import_index(context)
+function M.import_index(context,wanted)
   local selected=M.selected(context)
   if #selected==0 then return nil end
+  if M.project(spaces[selected[1]].project).persisted then
+    local result={entries={},by_name={},visible={},selected=selected}
+    local priorities={};for i,ns in ipairs(selected) do priorities[spaces[ns].name]=i end
+    for i,ns in ipairs(selected) do
+      local rows=require('typeql.native').request{operation='storage',method='namespace_index_get',scope=spaces[ns].id,name=wanted}
+      for _,row in ipairs(rows) do
+        local entry={value=require('typeql.runtime.definitions').get(row.id),name=row.name,namespace=row.namespace,path=row.path,priority=priorities[row.namespace] or i}
+        result.entries[#result.entries+1]=entry;result.visible[entry.value]=true
+        local seen={}
+        for _,key in ipairs{entry.name,entry.namespace..'.'..entry.name,(entry.path:gsub('^namespaces%.',''))} do
+          if not seen[key] then seen[key]=true;result.by_name[key]=result.by_name[key] or {};result.by_name[key][#result.by_name[key]+1]=entry end
+        end
+      end
+    end
+    return result
+  end
   local ps=M.project(spaces[selected[1]].project);build_index(ps)
   if (ps.import_index_count or 0)>=128 then ps.import_indexes=nil;ps.import_index_count=0 end
   ps.import_indexes=ps.import_indexes or {}
@@ -473,6 +528,38 @@ function M.import_index(context)
     end end
   end end
   cache.value=result;ps.import_index_count=(ps.import_index_count or 0)+1;return result
+end
+-- Persist the native namespace ownership result as individual Binding rows.
+-- Warm readers select one target, name or semantic identity through DB indexes.
+function M.persist(project,save)
+  local ps=M.project(project)
+  ps.index=nil
+  local semantic_ids=build_index(ps)
+  local J=require('typeql.json')
+  local rows,seen=J.array(),{}
+  local function entry(value,row,relation)
+    return {id=save(value),name=row.name,namespace=row.namespace,path=row.path,
+      semantic_id=semantic_ids[value] or M.semantic_id(value),
+      definition=row.definition,relation=relation}
+  end
+  for value,metadata in pairs(ps.members) do
+    local ok,st=pcall(D().state,value)
+    if not (ok and st.declaration) then for _,row in ipairs(metadata) do
+      local id=save(value);seen[id..'\0'..row.path]=true;rows[#rows+1]=entry(value,row,'metadata')
+    end end
+  end
+  for value,metadata in pairs(ps.index) do for _,row in ipairs(metadata) do
+    local id=save(value);local key=id..'\0'..row.path
+    if not seen[key] then seen[key]=true;rows[#rows+1]=entry(value,row,'metadata') end
+  end end
+  require('typeql.native').request{operation='storage',method='namespace_index_put',scope=D().project_state(project).id,entries=rows}
+  for _,name in ipairs(ps.order) do
+    local entries=J.array()
+    for _,row in ipairs(ps.scoped[name] or {}) do entries[#entries+1]=entry(row.value,row,'scoped') end
+    require('typeql.native').request{operation='storage',method='namespace_index_put',scope=spaces[ps.spaces[name]].id,entries=entries}
+  end
+  ps.persisted=true
+  ps.index=nil;ps.owned=nil;ps.scoped=nil;ps.import_indexes=nil
 end
 function M.bound(ns,lookup,owner)
   local proxy=setmetatable({}, {__index=function(_,name) return lookup(name) end})

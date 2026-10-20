@@ -32,7 +32,6 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                     .as_u64()
                     .ok_or("missing declaration handle")?,
             )
-            .cloned()
             .ok_or("unknown resolved declaration".to_owned())
     })?;
     let application = &declaration["application"];

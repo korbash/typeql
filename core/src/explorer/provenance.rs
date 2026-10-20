@@ -38,7 +38,7 @@ impl Renderer<'_> {
             return Ok("…".into());
         }
         self.remaining -= 1;
-        let e = crate::context::with(|c| c.arena.borrow().get(id).cloned())?;
+        let e = crate::context::with(|c| c.arena.borrow().get(id))?;
         let m = e.meta();
         if let (Some(name), Some(parent)) = (&m.field_name, m.field_parent) {
             return Ok(format!("{}.{name}", self.render(parent)?));
@@ -57,9 +57,8 @@ impl Renderer<'_> {
                 } else {
                     None
                 };
-                let plan_data = crate::context::with(|c| {
-                    c.catalog.borrow().plans.get(&(*plan as u64)).cloned()
-                });
+                let plan_data =
+                    crate::context::with(|c| c.catalog.borrow().plans.get(&(*plan as u64)));
                 let name = format!(
                     "{}{}",
                     plan_data
@@ -355,7 +354,7 @@ fn lineage(
     remaining: &mut usize,
     level: usize,
 ) -> Result<Value, String> {
-    let p = crate::context::with(|c| c.catalog.borrow().plans.get(&(id as u64)).cloned())
+    let p = crate::context::with(|c| c.catalog.borrow().plans.get(&(id as u64)))
         .ok_or("unknown construction plan")?;
     let mut out = json!({"operation":p.tag,"name":p.name,"children":[]});
     if let Some(path) = labels.plans.get(&id) {
@@ -406,7 +405,7 @@ fn source_lineage(
     remaining: &mut usize,
     level: usize,
 ) -> Result<Value, String> {
-    let record = crate::context::with(|c| c.catalog.borrow().sources.get(id).cloned())?;
+    let record = crate::context::with(|c| c.catalog.borrow().sources.get(id))?;
     if record.data.tag == "plan" {
         if let Some(plan) = record.data.id {
             return lineage(plan, labels, &mut HashSet::new(), remaining, level);

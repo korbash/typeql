@@ -199,7 +199,9 @@ function M.describe(value,options)
       for _,child in pairs(v) do visible(child,depth+1) end
     end
   end
-  for _,v in pairs(context.scope.values or {}) do visible(v,0) end
+  if not options.detail then
+    for _,v in pairs(context.scope.values or {}) do visible(v,0) end
+  end
   if type(value)=='function' then
     local doc=function_description(value,options,context)
     doc.exports=namespaces.metadata(context.project,value)
@@ -340,9 +342,11 @@ function M.describe(value,options)
     return doc
   end
   local doc=describe(value,options.name,options.path or context.paths[value],0)
-  doc.namespaces=namespaces.catalog(context.project)
-  require('typeql.inspection_graph').enrich(doc,value,context,type_info,definition)
-  if not options._reference and #context.referenceValues>0 then
+  if not options.detail then
+    doc.namespaces=namespaces.catalog(context.project)
+    require('typeql.inspection_graph').enrich(doc,value,context,type_info,definition)
+  end
+  if not options.detail and not options._reference and #context.referenceValues>0 then
     doc.references=json.object()
     local index=1
     while index<=#context.referenceValues and index<=32 do

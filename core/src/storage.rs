@@ -1,5 +1,4 @@
 //! Transactional object tables. Decoded records belong to one command only.
-use elsa::FrozenMap;
 use redb::{Database, MultimapTableDefinition, ReadableTable, TableDefinition, WriteTransaction};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -55,7 +54,7 @@ pub(crate) struct LazyRecord<T> {
     value: RefCell<Option<T>>,
     dirty: std::cell::Cell<bool>,
 }
-impl<T: Default + Codec> LazyRecord<T> {
+impl<T: Default + Clone + Codec> LazyRecord<T> {
     pub(crate) fn new(store: Rc<Store>, role: Role) -> Self {
         Self {
             store,
@@ -70,9 +69,11 @@ impl<T: Default + Codec> LazyRecord<T> {
                 Some(required(self.store.load_direct(self.role, "current")).unwrap_or_default());
         }
     }
-    pub(crate) fn borrow(&self) -> std::cell::Ref<'_, T> {
-        self.ensure();
-        std::cell::Ref::map(self.value.borrow(), |v| v.as_ref().unwrap())
+    pub(crate) fn borrow(&self) -> T {
+        if let Some(value) = self.value.borrow().as_ref() {
+            return value.clone();
+        }
+        required(self.store.load_direct(self.role, "current")).unwrap_or_default()
     }
     pub(crate) fn borrow_mut(&self) -> std::cell::RefMut<'_, T> {
         self.ensure();
@@ -415,14 +416,17 @@ impl Store {
         if self.transaction.borrow().is_some() {
             return Err("storage command already active".into());
         }
-        *self.transaction.borrow_mut() = Some(
-            self.database
-                .borrow()
-                .as_ref()
-                .ok_or("semantic database is closed")?
-                .begin_write()
-                .map_err(|e| e.to_string())?,
-        );
+        let mut transaction = self
+            .database
+            .borrow()
+            .as_ref()
+            .ok_or("semantic database is closed")?
+            .begin_write()
+            .map_err(|e| e.to_string())?;
+        transaction
+            .set_durability(redb::Durability::Immediate)
+            .map_err(|e| e.to_string())?;
+        *self.transaction.borrow_mut() = Some(transaction);
         Ok(())
     }
     pub(crate) fn configure_snapshot(
@@ -1768,11 +1772,22 @@ impl Store {
                     }
                 }
             }
-            "declarations_get" | "lexical_map_put" | "lexical_put" | "lexical_get"
-            | "definition_put" | "definition_get" | "registry_put" | "registry_get"
-            | "registry_forget" | "application_get" | "application_put" => {
-                facade::evaluate(self, request)
-            }
+            "definition_semantic_id"
+            | "namespace_index_put"
+            | "namespace_index_get"
+            | "definition_addresses"
+            | "definition_visible"
+            | "declarations_get"
+            | "lexical_map_put"
+            | "lexical_put"
+            | "lexical_get"
+            | "definition_put"
+            | "definition_get"
+            | "registry_put"
+            | "registry_get"
+            | "registry_forget"
+            | "application_get"
+            | "application_put" => facade::evaluate(self, request),
             "identity" => Ok(json!(self.identity(
                 request["kind"].as_str().ok_or("missing identity kind")?,
                 &request["parts"],
@@ -1955,55 +1970,46 @@ impl Store {
     }
 }
 
-/// A typed, lazy command view over rows in objects. Elsa keeps decoded values
-/// at stable addresses while algorithms borrow other records. end_command
-/// flushes mutations and discards all decoded values, including read caches.
+/// Typed access to rows in objects. Reads return owned records directly from
+/// redb; only uncommitted writes and temporary calculation results live here.
 pub(crate) struct ObjectMap<K: Eq + Hash, V> {
     store: Rc<Store>,
     role: Role,
-    cache: FrozenMap<K, Box<V>>,
+    pending: std::collections::HashMap<K, V>,
     dirty: HashSet<K>,
     ephemeral: HashSet<K>,
-    transient_ids: FrozenMap<K, Box<u64>>,
+    transient_ids: std::collections::HashMap<K, u64>,
 }
 
 pub(crate) struct IdIndex<K: Eq + Hash> {
     store: Rc<Store>,
     role: Role,
-    cache: FrozenMap<K, Box<u64>>,
+    marker: std::marker::PhantomData<K>,
 }
 impl<K: Eq + Hash + Clone + Serialize + DeserializeOwned> IdIndex<K> {
     pub(crate) fn new(store: Rc<Store>, role: Role) -> Self {
         Self {
             store,
             role,
-            cache: FrozenMap::new(),
+            marker: std::marker::PhantomData,
         }
     }
-    pub(crate) fn get<Q>(&self, key: &Q) -> Option<&u64>
+    pub(crate) fn get<Q>(&self, key: &Q) -> Option<u64>
     where
         K: Borrow<Q>,
         Q: Eq + Hash + Serialize + ?Sized,
     {
-        if let Some(value) = self.cache.get(key) {
-            return Some(value);
-        }
-        let value = required(self.store.lookup(self.role, key))?;
-        let owned = required(decode(&required(encode(key))));
-        Some(self.cache.insert(owned, Box::new(value)))
+        required(self.store.lookup(self.role, key))
     }
     pub(crate) fn get_or_allocate(&mut self, key: K) -> u64 {
         if let Some(id) = self.get(&key) {
-            return *id;
+            return id;
         }
         let id = required(self.store.allocate());
         required(self.store.bind(self.role, &key, id));
-        self.cache.as_mut().insert(key, Box::new(id));
         id
     }
-    pub(crate) fn clear_decoded(&mut self) {
-        self.cache = FrozenMap::new();
-    }
+    pub(crate) fn clear_decoded(&mut self) {}
 }
 impl<K, V> ObjectMap<K, V>
 where
@@ -2014,57 +2020,57 @@ where
         Self {
             store,
             role,
-            cache: FrozenMap::new(),
+            pending: Default::default(),
             dirty: HashSet::new(),
             ephemeral: HashSet::new(),
-            transient_ids: FrozenMap::new(),
+            transient_ids: Default::default(),
         }
     }
-    pub(crate) fn get<Q>(&self, key: &Q) -> Option<&V>
+    pub(crate) fn get<Q>(&self, key: &Q) -> Option<V>
     where
         K: Borrow<Q>,
         Q: Eq + Hash + Serialize + ?Sized,
     {
-        if let Some(value) = self.cache.get(key) {
-            return Some(value);
+        if let Some(value) = self.pending.get(key) {
+            return Some(value.clone());
         }
-        let value = required(self.store.load(self.role, key))?;
-        let owned: K = required(decode(&required(encode(key))));
-        Some(self.cache.insert(owned, Box::new(value)))
+        required(self.store.load(self.role, key))
     }
     pub(crate) fn contains_key<Q>(&self, key: &Q) -> bool
     where
         K: Borrow<Q>,
         Q: Eq + Hash + Serialize + ?Sized,
     {
-        self.cache.get(key).is_some() || required(self.store.lookup(self.role, key)).is_some()
+        self.pending.contains_key(key) || required(self.store.lookup(self.role, key)).is_some()
     }
     pub(crate) fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
     where
         K: Borrow<Q>,
         Q: Eq + Hash + Serialize + ?Sized,
     {
-        self.get(key)?;
+        if !self.pending.contains_key(key) {
+            let value = required(self.store.load(self.role, key))?;
+            self.pending
+                .insert(required(decode(&required(encode(key)))), value);
+        }
         self.dirty.insert(required(decode(&required(encode(key)))));
-        self.cache.as_mut().get_mut(key).map(Box::as_mut)
+        self.pending.get_mut(key)
     }
     pub(crate) fn insert(&mut self, key: K, value: V) {
         if self.role.owns_id() || self.role == Role::Set {
             let id = required(self.store.reserve(self.role, &key));
-            self.transient_ids
-                .as_mut()
-                .insert(key.clone(), Box::new(id));
+            self.transient_ids.insert(key.clone(), id);
         }
         self.dirty.insert(key.clone());
-        self.cache.as_mut().insert(key, Box::new(value));
+        self.pending.insert(key, value);
     }
     pub(crate) fn insert_ephemeral(&mut self, key: K, value: V) {
         if self.role == Role::Set && self.transient_ids.get(&key).is_none() {
             self.transient_ids
-                .insert(key.clone(), Box::new(required(self.store.allocate())));
+                .insert(key.clone(), required(self.store.allocate()));
         }
         self.ephemeral.insert(key.clone());
-        self.cache.as_mut().insert(key, Box::new(value));
+        self.pending.insert(key, value);
     }
     pub(crate) fn has_ephemeral(&self) -> bool {
         !self.ephemeral.is_empty()
@@ -2084,7 +2090,7 @@ where
         K: Borrow<Q>,
         Q: Eq + Hash + ?Sized,
     {
-        self.cache.get(key)
+        self.pending.get(key)
     }
     pub(crate) fn object_id<Q: Eq + Hash + Serialize + ?Sized>(&self, key: &Q) -> Option<u64>
     where
@@ -2093,10 +2099,7 @@ where
         if let Some(id) = self.transient_ids.get(key) {
             return Some(*id);
         }
-        let id = required(self.store.lookup(self.role, key))?;
-        let owned: K = required(decode(&required(encode(key))));
-        self.transient_ids.insert(owned, Box::new(id));
-        Some(id)
+        required(self.store.lookup(self.role, key))
     }
     pub(crate) fn intern(&self, value: &V) -> Result<u64> {
         self.store.intern(self.role, value)
@@ -2116,12 +2119,12 @@ where
         keys.extend(self.ephemeral.iter().cloned());
         keys
     }
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (K, &V)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (K, V)> + '_ {
         self.all_keys()
             .into_iter()
             .filter_map(|key| self.get(&key).map(|value| (key, value)))
     }
-    pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
+    pub(crate) fn values(&self) -> impl Iterator<Item = V> + '_ {
         self.iter().map(|(_, value)| value)
     }
     pub(crate) fn flush(&mut self) -> Result<()> {
@@ -2135,20 +2138,23 @@ where
             .dirty
             .iter()
             .map(|key| {
-                let value = self.cache.get(key).ok_or("missing dirty object")?;
+                let value = self.pending.get(key).ok_or("missing dirty object")?;
                 Ok((key, project(key, value)?))
             })
             .collect::<Result<Vec<_>>>()?;
         let borrowed: Vec<_> = rows.iter().map(|(key, value)| (*key, value)).collect();
         self.store.save_batch(self.role, &borrowed)?;
         self.dirty.clear();
+        self.pending.retain(|key, _| self.ephemeral.contains(key));
+        self.transient_ids
+            .retain(|key, _| self.ephemeral.contains(key));
         Ok(())
     }
     pub(crate) fn clear_decoded(&mut self) {
-        self.cache = FrozenMap::new();
+        self.pending.clear();
         self.dirty.clear();
         self.ephemeral.clear();
-        self.transient_ids = FrozenMap::new();
+        self.transient_ids.clear();
     }
 }
 
@@ -2453,10 +2459,25 @@ mod tests {
         store.bind_formula(b"literal:bool:false", id).unwrap();
         store.commit().unwrap();
         rows.clear_decoded();
-        assert_eq!(rows.cache.len(), 0);
+        assert_eq!(rows.pending.len(), 0);
         store.begin().unwrap();
         assert_eq!(rows.get(&id).unwrap().to_value()["value"], false);
+        assert!(rows.pending.is_empty());
+        assert!(rows.transient_ids.is_empty());
         assert_eq!(store.find_formula(b"literal:bool:false").unwrap(), Some(id));
+    }
+    #[test]
+    fn repeated_reads_go_to_redb_without_retaining_records_or_index_keys() {
+        let store = Store::memory().unwrap();
+        let rows = ObjectMap::<u64, String>::new(Rc::clone(&store), Role::Metric);
+        let id = store.allocate().unwrap();
+        store.save(Role::Metric, &id, &"first".to_owned()).unwrap();
+        assert_eq!(rows.get(&id).unwrap(), "first");
+        store.save(Role::Metric, &id, &"second".to_owned()).unwrap();
+        assert_eq!(rows.get(&id).unwrap(), "second");
+        assert!(rows.pending.is_empty());
+        assert!(rows.transient_ids.is_empty());
+        assert!(rows.dirty.is_empty());
     }
     #[test]
     fn rollback_removes_rows_formula_index_and_both_dependency_directions() {

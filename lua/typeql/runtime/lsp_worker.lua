@@ -33,7 +33,7 @@ local function evaluate(request, operation)
   end, debug.traceback)
   local rebind=not ok and type(result)=='table' and result.typeql_control=='rebind'
   local restart=not ok and tostring(result):find('semantic owner generation changed',1,true)
-  return ok and { ok = true, result = result,release_owner=require('typeql.runtime.definitions').built==true } or { ok = false, error = rebind and 'model binding required' or tostring(result),code=rebind and 'rebind' or restart and 'restart' or nil }
+  return ok and { ok = true, result = result,release_owner=require('typeql.runtime.definitions').built==true,storage=require('typeql.native').request{operation='storage',method='stats'} } or { ok = false, error = rebind and 'model binding required' or tostring(result),code=rebind and 'rebind' or restart and 'restart' or nil }
 end
 
 if arg[1] == "--stdio" then

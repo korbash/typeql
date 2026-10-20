@@ -83,18 +83,11 @@ function M.named_product(entries,binary)
   if result.reference=='left' then return binary end
   return assert(M.from_key(result.type))
 end
-local named_paths=setmetatable({}, {__mode='k'})
 local named_path_stats={hits=0,misses=0}
 local packet_count,packet_nodes,packet_roots=0,0,0
-local named_path_size={}
 function M.named_path(dtype,name)
-  local entries=named_paths[dtype]
-  if not entries then entries={[named_path_size]=0};named_paths[dtype]=entries end
-  if entries[name]~=nil then named_path_stats.hits=named_path_stats.hits+1;return entries[name] end
   named_path_stats.misses=named_path_stats.misses+1
-  local result=M.request('named_path',dtype,nil,{name=name})
-  if entries[named_path_size]>=512 then entries={[named_path_size]=0};named_paths[dtype]=entries end
-  entries[name]=result;entries[named_path_size]=entries[named_path_size]+1;return result
+  return M.request('named_path',dtype,nil,{name=name})
 end
 function M.cache_stats() return {named_path_hits=named_path_stats.hits,named_path_misses=named_path_stats.misses,packet_count=packet_count,packet_nodes=packet_nodes,packet_roots=packet_roots} end
 function M.components(x)
@@ -151,31 +144,16 @@ local function import(nodes,preferred,root)
   for _,n in ipairs(nodes or {}) do get(n.key) end
   return resolved
 end
-local input_packets=setmetatable({}, {__mode='k'})
 function M.end_command()
-  responses={};named_paths=setmetatable({}, {__mode='k'})
-  input_packets=setmetatable({}, {__mode='k'})
+  responses={}
   packet_count,packet_nodes,packet_roots=0,0,0
 end
-local packet_slot={}
 function M.prepare(method,a,b,options)
   local json=require('typeql.json')
   local roots={a or M.empty,b or M.empty,M.Null}
   for _,t in ipairs(options and options.types or {}) do roots[#roots+1]=t end
-  -- Bound retained combinations, including long catalogue root lists. Weak
-  -- type keys alone cannot bound packets whose roots belong to the live model.
-  if packet_count>=128 or packet_nodes>=8192 or packet_roots>=8192 then
-    input_packets=setmetatable({}, {__mode='k'})
-    packet_count,packet_nodes,packet_roots=0,0,0
-  end
-  local branch=input_packets
-  for _,root in ipairs(roots) do
-    local child=branch[root]
-    if not child then child=setmetatable({}, {__mode='k'});branch[root]=child end
-    branch=child
-  end
-  local packet=branch[packet_slot]
-  if not packet then
+  local packet
+  do
     local preferred,descriptions,seen={},json.array(),{}
     local function remember(x)
       if not x then return end
@@ -208,9 +186,7 @@ function M.prepare(method,a,b,options)
     remember(a);remember(b)
     for _,t in ipairs(options and options.types or {}) do remember(t) end
     local known=json.array();for key in pairs(preferred) do known[#known+1]=key end
-    packet_count=packet_count+1;packet_nodes=packet_nodes+#known;packet_roots=packet_roots+#roots
     packet={preferred=preferred,known=known,descriptions=descriptions}
-    branch[packet_slot]=packet
   end
   local nodes=json.array()
   for _,n in ipairs(packet.descriptions) do if not transmitted[n.key] then nodes[#nodes+1]=n end end

@@ -151,7 +151,7 @@ impl Arena {
     fn next_id(&self) -> usize {
         self.store.next_id().expect("next object ID") as usize
     }
-    pub(crate) fn get(&self, n: usize) -> Result<&crate::formula::Expression, String> {
+    pub(crate) fn get(&self, n: usize) -> Result<crate::formula::Expression, String> {
         self.nodes
             .get(&n)
             .ok_or_else(|| format!("unknown formula handle {n}"))
@@ -260,7 +260,7 @@ pub(crate) fn keys(roots: &[Value]) -> Result<Vec<Value>, String> {
 }
 
 pub(crate) fn node(id: usize) -> Result<Value, String> {
-    crate::context::with(|c| transport(c.arena.borrow().get(id)?, &c.catalog.borrow()))
+    crate::context::with(|c| transport(&c.arena.borrow().get(id)?, &c.catalog.borrow()))
 }
 pub(crate) fn put(node: Value) -> Result<usize, String> {
     crate::context::with(|c| c.arena.borrow_mut().intern(node))
@@ -285,17 +285,26 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
             "put" => {
                 let id = arena.intern(request["node"].clone())?;
                 if request["describe"] == true {
-                    Ok(json!({"id":id,"node":transport(arena.get(id)?,&context.catalog.borrow())?}))
+                    Ok(
+                        json!({"id":id,"node":transport(&arena.get(id)?,&context.catalog.borrow())?}),
+                    )
                 } else {
                     Ok(json!(id))
                 }
             }
             "get" => {
-                let node = transport(arena.get(id(&request["id"])?)?, &context.catalog.borrow())?;
-                let field = request["field"].as_str();
-                Ok(field
-                    .map(|f| node[f].clone())
-                    .unwrap_or_else(|| node.clone()))
+                let node = arena.get(id(&request["id"])?)?;
+                if let Some(field) = request["field"].as_str() {
+                    let mut value = node.to_value()[field].clone();
+                    if request["source_refs"] != true && SOURCES.contains(&field) {
+                        if let Some(id) = value["source_id"].as_u64() {
+                            value = context.catalog.borrow().sources.expand(id)?;
+                        }
+                    }
+                    Ok(value)
+                } else {
+                    transport(&node, &context.catalog.borrow())
+                }
             }
             "references" => {
                 let roots: Vec<usize> = serde_json::from_value(request["roots"].clone())

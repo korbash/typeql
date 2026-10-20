@@ -26,6 +26,7 @@ struct Process {
 struct SnapshotJob {
     path: PathBuf,
     thread: Option<std::thread::JoinHandle<()>>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 impl SnapshotJob {
     fn start(
@@ -46,6 +47,8 @@ impl SnapshotJob {
         let target = path.clone();
         let workspace = workspace.clone();
         let expected = expected.clone();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancellation = cancel.clone();
         let thread = std::thread::spawn(move || {
             let mut extra = vec![
                 workspace.library.join(crate::platform::NATIVE_MODULE),
@@ -55,16 +58,22 @@ impl SnapshotJob {
                 workspace.root.join("typeql.lock"),
             ];
             extra.extend(expected.keys().cloned());
-            let result =
-                Snapshot::scan(&workspace.root, Some(&workspace.library), &extra, None, &[])
-                    .and_then(|snapshot| {
-                        if expected.iter().any(|(path, stamp)| {
-                            snapshot.files.get(path).map(|file| &file.stamp) != Some(stamp)
-                        }) {
-                            return Err("source changed while starting its semantic owner".into());
-                        }
-                        Ok(snapshot)
-                    });
+            let result = Snapshot::scan_cancellable(
+                &workspace.root,
+                Some(&workspace.library),
+                &extra,
+                None,
+                &[],
+                Some(&cancellation),
+            )
+            .and_then(|snapshot| {
+                if expected.iter().any(|(path, stamp)| {
+                    snapshot.files.get(path).map(|file| &file.stamp) != Some(stamp)
+                }) {
+                    return Err("source changed while starting its semantic owner".into());
+                }
+                Ok(snapshot)
+            });
             let publish = || -> Result<(), String> {
                 let temporary = target.with_extension("pending");
                 let mut options = fs::OpenOptions::new();
@@ -90,11 +99,14 @@ impl SnapshotJob {
         Ok(Self {
             path,
             thread: Some(thread),
+            cancel,
         })
     }
 }
 impl Drop for SnapshotJob {
     fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Release);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -573,14 +585,15 @@ impl Worker {
         }
         let result = response.get("result").cloned().unwrap_or(Value::Null);
         process.completed_requests += 1;
-        let recycle = process.completed_requests >= 32;
         if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
             eprintln!(
-                "typeql-storage: operation={operation} model_built={} rebind={rebind}",
-                response["release_owner"] == true
+                "typeql-storage: operation={operation} model_built={} rebind={rebind} object_reads={} decoded_bytes={} object_writes={}",
+                response["release_owner"] == true,response["storage"]["object_reads"],response["storage"]["decoded_bytes"],response["storage"]["object_writes"]
             );
         }
-        if recycle || rebind || response["release_owner"] == true {
+        // Only SDK preparation may remain idle. Semantic facades and lexical
+        // environments belong to this request; the next request reads redb.
+        if operation != "prepare" || rebind || response["release_owner"] == true {
             self.process = None;
         }
         Ok(result)
@@ -619,14 +632,16 @@ mod tests {
             ));
             let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
             copy_tree(&repository.join("lua/typeql"), &root.join("lua/typeql"));
-            fs::create_dir_all(root.join("app/target/debug")).unwrap();
+            // Match the installed SDK helper. Hashing a large debug-symbol
+            // binary on each fresh owner is unrelated to model reuse.
+            fs::create_dir_all(root.join("app/target/release")).unwrap();
             fs::copy(
                 repository.join(format!(
-                    "app/target/debug/typeql-lsp{}",
+                    "app/target/release/typeql-lsp{}",
                     std::env::consts::EXE_SUFFIX
                 )),
                 root.join(format!(
-                    "app/target/debug/typeql-lsp{}",
+                    "app/target/release/typeql-lsp{}",
                     std::env::consts::EXE_SUFFIX
                 )),
             )
@@ -687,7 +702,7 @@ end
     const SOURCE: &str = "local p = require('sample.project')()\nlocal value = p.base.Model.field\nlocal result = value\n";
 
     #[test]
-    fn prepares_sdk_without_building_model_and_reuses_owner_for_saved_buffer() {
+    fn prepares_sdk_without_building_model_and_releases_semantic_owner_after_request() {
         let fixture = Fixture::new();
         let path = fixture.root.join("consumer.lua");
         fs::write(&path, SOURCE).unwrap();
@@ -713,12 +728,12 @@ end
         assert_eq!(fixture.builds(), 1);
         worker.prepare(&fixture.root, None);
         worker.finish_prepare(&fixture.root);
-        let prepared_pid = worker.process.as_ref().unwrap().child.id();
+        assert!(worker.process.is_some());
         let repeated = worker
             .evaluate(&fixture.root, "hover", request, json!([]), None)
             .unwrap();
         assert_eq!(result["contents"], repeated["contents"]);
-        assert_eq!(worker.process.as_ref().unwrap().child.id(), prepared_pid);
+        assert!(worker.process.is_none());
         assert_eq!(fixture.builds(), 1);
     }
 
