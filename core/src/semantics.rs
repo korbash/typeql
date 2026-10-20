@@ -281,13 +281,14 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, String> {
                     if constraint["target"] != metric["key"] {
                         continue;
                     }
-                    let next = e.combine(
-                        "intersection",
-                        &t,
-                        constraint["type"]
-                            .as_str()
-                            .ok_or("missing narrowing dimension")?,
-                    )?;
+                    let target = constraint["type"]
+                        .as_str()
+                        .ok_or("missing narrowing dimension")?;
+                    let next = if e.subtype(target, &t)? {
+                        target.to_owned()
+                    } else {
+                        e.combine("intersection", &t, target)?
+                    };
                     if !e.is_empty(&next)? {
                         t = next;
                         nullable &= constraint["preserve_null"] != false;

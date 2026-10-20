@@ -40,8 +40,7 @@ describe("Semantic SQL compiler", function()
     local sql = fixture.project:compile_sql(union)
     expect.equal(sql:sub(1, 5), "WITH\n")
     expect.equal(select(2, sql:gsub('FROM "fixture"."readings"', "")), 1)
-    expect.equal(select(2, sql:gsub('WHERE', "")), 1)
-    expect.contains(sql, "UNION ALL")
+    expect.equal(select(2, sql:gsub('WHERE', "")), 2)
     -- The internal compiler entry point must also emit its CTE definitions.
     local finite = fixture.queries.flags:select { "enabled" }
     expect.equal(fixture.project:compile_sql(finite),

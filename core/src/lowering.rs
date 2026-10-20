@@ -185,6 +185,14 @@ pub(crate) fn apply(request: &Value) -> Result<Value> {
     let action = plan["action"].as_str().unwrap_or("");
     let mut value = declaration.clone();
     let mut returns_override: Option<String> = None;
+    if semantics["identity"] == true {
+        returns_override = Some(
+            semantics["result"]
+                .as_str()
+                .ok_or("missing identity result")?
+                .into(),
+        );
+    }
     let mut clear_unused = false;
     let mut expression = json!(value.expression);
     let mut formula = json!(value.formula);
@@ -301,6 +309,15 @@ pub(crate) fn apply(request: &Value) -> Result<Value> {
         }
         action => return Err(format!("unknown application action {action}")),
     }
+    if semantics["identity"] == true && fact.nullable {
+        returns_override = Some(crate::sets::with_engine(|e| {
+            e.combine(
+                "union",
+                returns_override.as_deref().unwrap_or(&value.returns),
+                semantics["null"].as_str().ok_or("missing null dimension")?,
+            )
+        })?);
+    }
     if action != "null" {
         semantics["method"] = json!("application_result");
         semantics["inferred"] = json!(returns_override.as_deref().unwrap_or(&value.returns));
@@ -308,6 +325,9 @@ pub(crate) fn apply(request: &Value) -> Result<Value> {
         exposed = result["value"]["type"].clone();
         if (value.shape != MetricShape::Scalar
             || matches!(action, "local" | "local_formula" | "lifted"))
+            && returns_override
+                .as_ref()
+                .is_none_or(|returns| returns == &value.returns)
             && result["value"]["guard_domain"] != true
             && result["value"]["guard_null"] != true
         {

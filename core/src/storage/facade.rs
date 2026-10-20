@@ -100,6 +100,7 @@ struct Syntax {
     #[serde(default)]
     result_local: bool,
     decl: Option<u64>,
+    identity_owner: Option<u64>,
     component: Option<u64>,
     projection: Option<BTreeMap<String, u64>>,
     #[serde(default)]
@@ -433,7 +434,11 @@ impl Codec for Definition {
                         .flatten(),
                 );
                 ids.extend([s.value, s.dtype]);
-                ids.extend([s.decl, s.component].into_iter().flatten());
+                ids.extend(
+                    [s.decl, s.identity_owner, s.component]
+                        .into_iter()
+                        .flatten(),
+                );
                 ids.extend(s.components.iter());
                 if let Some(p) = &s.projection {
                     ids.extend(p.values());

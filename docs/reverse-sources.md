@@ -28,9 +28,11 @@ one binding. All selected reads can be used in expressions, filters and set
 membership within that binding. An unselected physical read or unrelated
 virtual model is rejected, even in a filter or membership expression.
 
-`one_of` emits `UNION ALL`. TypeQL adds no deduplication, source priority or
-filter. Repeated rows remain repeated rows. When IDs can overlap between
-sources, include explicit provenance in the model identity.
+`one_of` follows [set semantics and fact identity](../README.md#set-unions-and-fact-identity).
+It removes repeated occurrences of the same fact; it does not choose a source
+priority or reconcile conflicting metric values. Independent source dimensions
+remain distinct even when their raw IDs match. When recovering a common target
+identity, include explicit provenance if equal raw IDs denote different facts.
 
 ## Complete public example
 

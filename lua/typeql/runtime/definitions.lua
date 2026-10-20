@@ -115,6 +115,9 @@ local function expression_signature(st)
   for _,name in ipairs{'native_id','name','internal','doc','declaration','identity','inverse','imported','result_local'} do result[name]=st[name] end
   result.formula=st.formula~=nil and st.formula~=false
   result.decl=st.decl and D.state(st.decl).native_id
+  if st.identity_owner then
+    result.identity_owner=D.is_expr(st.identity_owner) and expression_signature(D.state(st.identity_owner)) or reference(st.identity_owner)
+  end
   result.component=st.component and reference(st.component)
   result.components=J.array();for i,value in ipairs(st.components or {}) do result.components[i]=reference(value) end
   if st.projection then result.projection=J.object();for name,value in pairs(st.projection) do result.projection[name]=reference(value) end end
@@ -262,7 +265,7 @@ function M.publish(value,selector,reuse_known)
         native_id=st.native_id,name=st.name,internal=st.internal,doc=st.doc,definition=location(st.definition),
         declaration=st.declaration==true,identity=st.identity==true,inverse=st.inverse==true,formula=st.formula~=nil and st.formula~=false,
         imported=st.imported==true,result_local=st.result_local==true}
-      syntax.decl=ref(st.decl);syntax.component=ref(st.component);syntax.components=links(st.components)
+      syntax.decl=ref(st.decl);syntax.identity_owner=ref(st.identity_owner);syntax.component=ref(st.component);syntax.components=links(st.components)
       if st.projection then syntax.projection=J.object();for name,field in pairs(st.projection) do syntax.projection[name]=save(field) end end
       spec={kind='Expression',syntax=syntax}
     elseif E.is_metric(value) then
@@ -410,7 +413,7 @@ function M.get(id)
     local state={}
     for _,name in ipairs{'project','dtype','source','domain'} do state[name=='dtype' and 'type' or name]=get(st[name]) end
     state.value=E.from_native(st.value)
-    state.decl=get(st.decl);state.component=get(st.component);state.components={}
+    state.decl=get(st.decl);state.identity_owner=get(st.identity_owner);state.component=get(st.component);state.components={}
     for i,id in ipairs(st.components) do state.components[i]=M.get(id) end
     if clean(st.projection) then state.projection={};for name,id in pairs(st.projection) do state.projection[name]=M.get(id) end end
     for _,name in ipairs{'native_id','name','internal','doc','definition','declaration','identity','inverse','formula','imported','result_local'} do state[name]=clean(st[name]) end

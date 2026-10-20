@@ -293,6 +293,34 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
                     }
                 }
             }
+            if options["operator"] == "=" && !literal.is_null() {
+                let primitive = builtin(
+                    s,
+                    if literal.is_string() {
+                        "String"
+                    } else if literal.is_boolean() {
+                        "Bool"
+                    } else {
+                        "Number"
+                    },
+                )?;
+                let exact = crate::sets::evaluate(
+                    &json!({"method":"literal","left":primitive,"value":literal}),
+                )?["value"]["type"]
+                    .clone();
+                if !crate::sets::with_engine(|e| {
+                    e.disjoint(
+                        &receiver.dtype,
+                        exact.as_str().ok_or("missing literal type")?,
+                    )
+                })? {
+                    let target = crate::arena::keys(&[json!(receiver.formula)])?[0].clone();
+                    refinements["true"]
+                        .as_array_mut()
+                        .ok_or("missing refinements")?
+                        .push(json!({"target":target,"subtype":exact,"preserve_null":false}));
+                }
+            }
             returns = builtin(s, "Bool")?;
             parents.push(b);
         }
@@ -356,6 +384,10 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
                 parents.push(b);
             }
             nullable_value = nullable("all", &parents)?;
+            if !receiver.nullable {
+                refinements =
+                    json!({"true":receiver.true_refinements,"false":receiver.false_refinements});
+            }
         }
         Operation::Where => {
             let condition = argument(&args[0], Some(&builtin(s, "Bool")?), &receiver, s, true)?;

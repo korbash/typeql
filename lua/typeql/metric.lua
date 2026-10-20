@@ -165,6 +165,14 @@ local function new_metric(state)
   state.native_id=response.id
   state.expression=response.expression and ast.ref(response.expression.id,response.expression.node,expression_pins)
   state.formula=response.formula and ast.ref(response.formula.id,response.formula.node,formula_pins)
+  if response.refinements then
+    for _,branch in ipairs{'true','false'} do
+      state[branch..'_refinements']={}
+      for i,r in ipairs(response.refinements[branch]) do
+        state[branch..'_refinements'][i]={target=r.target,subtype=sets.from_key(r.subtype),preserve_null=r.preserve_null}
+      end
+    end
+  end
   state._builder=nil;state._checks=nil
   local object = setmetatable({}, metric_metatable)
   put_state(object, state)
@@ -994,8 +1002,8 @@ local function record_from_plan(project, plan, options)
 end
 
 
-function M.value_rows(project, name, schema, rows, identity_name)
-  return record_from_plan(project,new_plan {tag="values",name=name,schema=schema,rows=rows,identity=identity_name or "value",
+function M.value_rows(project, name, schema, rows, identity_name, fact_domain)
+  return record_from_plan(project,new_plan {tag="values",name=name,schema=schema,rows=rows,identity=identity_name or "value",fact_domain=fact_domain,
     _project_id=project and require('typeql.project').state(project).native_id}, {name=name})
 end
 
@@ -2007,11 +2015,11 @@ function M.one_of(values, options)
     local semantics,preferred=sets.prepare('row_union_schema')
     local response=sets.decode(require('typeql.native').request{operation='row_union_schema',metrics=ids,semantics=semantics},preferred)
     local definitions={}
-    for i,field in ipairs(response) do definitions[i]={name=field.name,type=sets.from_key(field.type,response),
+    for i,field in ipairs(response.fields) do definitions[i]={name=field.name,type=sets.from_key(field.type,response),
       doc=field.doc~=json.null and field.doc or nil,nullable=field.nullable,unique=field.unique} end
     local branches = {}
-    for index, branch in ipairs(values) do
-      branches[index] = get_state(branch).plan
+    for index, id in ipairs(response.inputs) do
+      branches[index] = get_state(native_metric(id)).plan
     end
     local plan = new_plan {
       tag = "union",
@@ -2115,6 +2123,19 @@ function M.derive_model(record, field_set)
   return row_project(record, field_set)
 end
 
+-- A declaration creates new facts; ordinary select/assign/filter views keep
+-- their input facts. The compiler constructs the synthetic key in Rust.
+function M.fact_dimension(record, domain)
+  local state=get_state(record)
+  local columns={}
+  for _,field in ipairs(state.fields_ordered) do columns[#columns+1]={get_state(field).name,field} end
+  local row=row_project(record,fields_module.new(columns))
+  local plan=get_state(row).plan
+  plan.fact_domain=domain
+  require('typeql.ast').update_plan(plan)
+  return row
+end
+
 -- A grouped result is a relation too. Give it a reusable plan when an explicit
 -- reverse binding needs to recover entities from repeated storage rows.
 function M.result_model(result)
@@ -2141,7 +2162,7 @@ local function metric_literal(metric, value, value_type)
     value,
     state.project,
     state.source,
-    value_type or types.for_literal(value)
+    value_type or require('typeql.dimensions.set').literal(value, types.for_literal(value))
   )
 end
 

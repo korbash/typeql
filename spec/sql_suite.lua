@@ -1,6 +1,7 @@
 -- Independent SQL mechanics, owned by the SDK.
 return {
  sample=require('spec.sql_fixtures')(),
+ set_union=require('spec.set_union_sql_fixtures')(),
  money=require('spec.money_sql_fixtures')(),
  asof=require('spec.asof_sql_fixtures')(),
  imports=require('spec.import_sql_fixtures')(),

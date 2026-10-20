@@ -228,6 +228,39 @@ fn initialize_and_shutdown_remain_responsive_while_preparation_waits_for_databas
 }
 
 #[test]
+fn restored_identity_metric_keeps_its_owner_without_rebuilding_the_registry() {
+    let fixture = Fixture::new();
+    let model = fixture.0.join("lua/demo/model.lua");
+    let source = fs::read_to_string(&model).unwrap()
+        .replace("  local rows=function()", "  local identity=Item.id\n  local identity_field=function() return identity.field end\n  local rows=function()")
+        .replace("rows=rows}}", "rows=rows,identity_field=identity_field}}");
+    fs::write(&model, source).unwrap();
+    fixture.run(&["inspect", "dimensions.Item"]);
+    assert_eq!(fixture.runs(), (1, 1));
+    let first = fixture.run(&["sql", "identity_field"]).stdout;
+    assert!(String::from_utf8_lossy(&first).contains("FIELD"));
+    assert_eq!(first, fixture.run(&["sql", "identity_field"]).stdout);
+    assert_eq!(fixture.runs(), (1, 1));
+}
+
+#[test]
+fn set_union_fact_identity_survives_saved_plan_and_result_restarts() {
+    let fixture = Fixture::new();
+    let model = fixture.0.join("lua/demo/model.lua");
+    let source = fs::read_to_string(&model).unwrap().replace(
+        "local rows=function() return Item:select{'field'} end",
+        "local rows=function() return tq.one_of{Item:select{'field'},Item:select{'field'}} end",
+    );
+    fs::write(&model, source).unwrap();
+    fixture.run(&["inspect", "dimensions.Item"]);
+    assert_eq!(fixture.runs(), (1, 1));
+    let first = fixture.run(&["sql", "rows"]).stdout;
+    assert!(String::from_utf8_lossy(&first).contains("__typeql_fact_identity"));
+    assert_eq!(first, fixture.run(&["sql", "rows"]).stdout);
+    assert_eq!(fixture.runs(), (1, 1));
+}
+
+#[test]
 fn default_disk_model_serves_cli_and_restarted_lsp_without_reexecuting_modules() {
     let fixture = Fixture::new();
     // Building the registry does not execute the SQL callable. Its first call

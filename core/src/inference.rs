@@ -64,6 +64,7 @@ struct Analysis<'a> {
     builtins: &'a Value,
     plans: &'a crate::storage::ObjectMap<u64, Plan>,
     types: HashMap<usize, String>,
+    guards: HashMap<usize, [Vec<(usize, String, bool)>; 2]>,
     cache: HashMap<(usize, World), String>,
 }
 impl Analysis<'_> {
@@ -228,6 +229,16 @@ impl Analysis<'_> {
         Ok(t)
     }
     fn assume(&mut self, id: usize, truth: bool, w: &mut World, depth: usize) -> Result<()> {
+        if let Some(branches) = self.guards.get(&id).cloned() {
+            for (value, target, preserve_null) in &branches[usize::from(truth)] {
+                let actual = self.eval(*value, w, depth + 1)?;
+                let mut narrowed = self.e.combine("intersection", &actual, target)?;
+                if *preserve_null && !self.e.disjoint(&actual, self.null)? {
+                    narrowed = self.union(&narrowed, self.null)?;
+                }
+                w.facts.insert(*value, narrowed);
+            }
+        }
         let n = crate::arena::node(id)?;
         let child = |key: &str| n[key].as_u64().unwrap_or(0) as usize;
         match n["tag"].as_str().unwrap_or("") {
@@ -533,29 +544,66 @@ pub(crate) fn result(
     semantics: &Value,
 ) -> Result<String> {
     let mut types = HashMap::new();
+    let mut metrics = Vec::new();
     fn collect(
         m: std::rc::Rc<Metric>,
         types: &mut HashMap<usize, String>,
         seen: &mut HashSet<u64>,
+        metrics: &mut Vec<std::rc::Rc<Metric>>,
     ) -> Result<()> {
         if !seen.insert(m.id) {
             return Ok(());
         }
         for id in &m.parents {
-            collect(crate::catalog::metric_data(*id)?, types, seen)?;
+            collect(crate::catalog::metric_data(*id)?, types, seen, metrics)?;
         }
         if let Some(id) = m.formula.or(m.expression) {
             types.insert(id, m.returns.clone());
         }
+        metrics.push(m);
         Ok(())
     }
     let mut seen = HashSet::new();
     for p in parents {
         if let Some(id) = p.id {
-            collect(crate::catalog::metric_data(id)?, &mut types, &mut seen)?;
+            collect(
+                crate::catalog::metric_data(id)?,
+                &mut types,
+                &mut seen,
+                &mut metrics,
+            )?;
         }
     }
     types.insert(id, fallback.into());
+    let expressions: Vec<_> = types.keys().copied().collect();
+    let keys = crate::arena::keys(&expressions.iter().map(|id| json!(id)).collect::<Vec<_>>())?;
+    let mut by_key = HashMap::<String, Vec<usize>>::new();
+    for (id, key) in expressions.into_iter().zip(keys) {
+        by_key
+            .entry(key.as_str().ok_or("missing inference value key")?.into())
+            .or_default()
+            .push(id);
+    }
+    let mut guards = HashMap::<usize, [Vec<(usize, String, bool)>; 2]>::new();
+    for metric in metrics {
+        let Some(id) = metric.formula.or(metric.expression) else {
+            continue;
+        };
+        for (branch, constraints) in [
+            (0, &metric.false_refinements),
+            (1, &metric.true_refinements),
+        ] {
+            for constraint in constraints {
+                for value in by_key.get(&constraint.target).into_iter().flatten() {
+                    guards.entry(id).or_default()[branch].push((
+                        *value,
+                        constraint.subtype.clone(),
+                        constraint.preserve_null,
+                    ));
+                }
+            }
+        }
+    }
     crate::context::with(|c| {
         let catalog = c.catalog.borrow();
         let mut source_id = source;
@@ -583,6 +631,7 @@ pub(crate) fn result(
                 builtins: &semantics["builtins"],
                 plans: &catalog.plans,
                 types,
+                guards,
                 cache: HashMap::new(),
             };
             let mut out = "0".to_owned();

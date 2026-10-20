@@ -91,6 +91,13 @@ function M.inferred(row,name,dtype,previous,hints,local_metrics,reuse)
   dtype=dtype or grouping
   local d=dtype and S.alias(dtype,name or S.name(dtype),core.scope.location()) or S.base(name or s.name or ('Result'..serial),{definition=core.scope.location(),description=s.doc})
   S.state(d).description=s.doc or S.state(d).description
+  if not dtype and s.plan then
+    if core.source_dimension(row) then row=E.fact_dimension(row,S.state(d).key)
+    else
+      s.plan.fact_domain=S.state(d).key
+      require('typeql.ast').update_plan(s.plan)
+    end
+  end
   core.attach_source(s.project,d,row)
   declarations(s.project,d,row,nil,previous,hints,reuse)
   if previous then
@@ -315,6 +322,8 @@ function M.dimension(p,spec)
     local metrics={}
     for name,c in pairs(spec.metrics or {}) do metrics[name]=c end
     row=E.model(p,{name=spec.name,metrics=metrics,doc=spec.doc})
+    E.state(row).plan.fact_domain=S.state(d).key
+    require('typeql.ast').update_plan(E.state(row).plan)
     core.attach_source(p,d,row)
     declarations(p,d,row)
   end
@@ -373,7 +382,16 @@ function M.catalog_method(d,key)
 end
 function M.union(values,options)
   local raw,dtype={},S.empty
-  for i,v in ipairs(values) do raw[i]=core.unwrap(v);dtype=S.union(dtype,core.type_of(v)) end
+  for i,v in ipairs(values) do
+    assert(S.is(v),'one_of expects dimensions')
+    raw[i]=core.unwrap(v)
+    if not E.state(raw[i]).plan then
+      raw[i]=E.result_model(raw[i])
+      E.state(raw[i]).plan.fact_domain=S.state(core.type_of(v)).key
+      require('typeql.ast').update_plan(E.state(raw[i]).plan)
+    end
+    dtype=S.union(dtype,core.type_of(v))
+  end
   local row=E.one_of(raw,options)
   local hints={}
   for name in pairs(E.state(row).field_map or {}) do

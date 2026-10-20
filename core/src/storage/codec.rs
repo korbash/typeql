@@ -320,6 +320,7 @@ impl<T, S> catalog::Plan<T, S> {
                 })
                 .collect::<Result<_>>()?,
             identity: self.identity,
+            fact_domain: self.fact_domain,
             table: self.table,
             reverse: self.reverse,
             input: self.input,

@@ -158,7 +158,7 @@ function M.plan(id)
   local spec=native.request{operation='catalog',method='plan_get',id=id}
   local p={id=id,tag=spec.tag,name=spec.name,_typeql_plan=true,_version=1,_restored=true,schema={}}
   plans[id]=p
-  for _,key in ipairs{'identity','table'} do if spec[key]~=json.null then p[key]=spec[key] end end
+  for _,key in ipairs{'identity','fact_domain','table'} do if spec[key]~=json.null then p[key]=spec[key] end end
   for _,key in ipairs{'input','left','right','reverse'} do if spec[key]~=json.null then p[key]=M.plan(spec[key]) end end
   for i,child in ipairs(spec.branches) do p.branches=p.branches or {};p.branches[i]=M.plan(child) end
   for i,c in ipairs(spec.schema) do
@@ -176,7 +176,7 @@ function M.update_plan(p)
   local E=require('typeql.metric')
   local T=require('typeql.types')
   local S=require('typeql.dimensions.set')
-  local out={id=p.id,tag=p.tag,name=p.name,identity=p.identity,table=p.table,schema=json.array()}
+  local out={id=p.id,tag=p.tag,name=p.name,identity=p.identity,fact_domain=p.fact_domain,table=p.table,schema=json.array()}
   for _,d in ipairs(p.schema or {}) do
     local state=d.metric and E.state(d.metric)
     local column={name=d.name,kind=T.state(d.type).kind,value_type=S.name(d.type),type_key=S.state(d.type).key,description=d.doc,
