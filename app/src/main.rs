@@ -106,6 +106,7 @@ fn run_stdio() -> Result<i32, String> {
                     explorer = start_explorer(&root);
                     explorer_started = true;
                 }
+                worker.prepare(&root, explorer.as_ref());
                 response(
                     id,
                     json!({

@@ -1,4 +1,6 @@
 pub mod cli;
+#[path = "../../core/src/inputs.rs"]
+pub mod inputs;
 pub mod live;
 pub mod platform;
 pub mod protocol;

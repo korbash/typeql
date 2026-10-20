@@ -155,6 +155,79 @@ impl Drop for Lsp {
 }
 
 #[test]
+fn initialize_and_shutdown_remain_responsive_while_preparation_waits_for_database_lock() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(fixture.0.join(".typeql")).unwrap();
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(fixture.0.join(".typeql/model.redb.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let mut child = fixture
+        .command()
+        .arg("--stdio")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let (send, receive) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        while let Ok(Some(message)) = read_message(&mut output) {
+            if send.send(message).is_err() {
+                break;
+            }
+        }
+    });
+    for (id, method) in [(1, "initialize"), (2, "shutdown")] {
+        write_message(
+            &mut input,
+            &json!({"jsonrpc":"2.0","id":id,"method":method,"params":{}}),
+        )
+        .unwrap();
+        let reply = receive.recv_timeout(Duration::from_secs(5));
+        if reply.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let reply = reply.expect("LSP protocol blocked on background DB preparation");
+        assert_eq!(reply["id"], id);
+        assert!(reply.get("error").is_none(), "{reply}");
+    }
+    write_message(&mut input, &json!({"jsonrpc":"2.0","method":"exit"})).unwrap();
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            child.kill().unwrap();
+            let _ = child.wait();
+            panic!("shutdown failed to cancel a preparing worker");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(status.success());
+    reader.join().unwrap();
+    assert!(!fixture.0.join("factory-runs").exists());
+    assert!(fs::read_dir(fixture.0.join(".typeql"))
+        .unwrap()
+        .all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("input-snapshot-")
+        }));
+    drop(lock);
+}
+
+#[test]
 fn default_disk_model_serves_cli_and_restarted_lsp_without_reexecuting_modules() {
     let fixture = Fixture::new();
     // Building the registry does not execute the SQL callable. Its first call

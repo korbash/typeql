@@ -28,19 +28,10 @@ impl CoreContext {
         let store = match path {
             Some(path) if path == ":memory:" => crate::storage::Store::memory()?,
             Some(path) => {
-                use sha2::{Digest, Sha256};
-                let store = crate::storage::Store::shared(std::path::Path::new(&path))?;
-                let engine = std::env::var("TYPEQL_ENGINE_HASH")
-                    .ok()
-                    .or_else(|| {
-                        std::env::var_os("TYPEQL_CORE_LIBRARY")
-                            .and_then(|path| std::fs::read(path).ok())
-                            .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
-                    })
-                    .unwrap_or_default();
-                // The syntax helper is an engine artifact, not a model input.
-                // Fingerprint it once per owner instead of hashing its binary
-                // at every semantic command boundary.
+                let root = std::env::var("TYPEQL_ROOT").unwrap_or_default();
+                let library = std::env::var_os("TYPEQL_LIBRARY_ROOT")
+                    .filter(|_| !root.is_empty())
+                    .map(std::path::PathBuf::from);
                 let helper = std::env::var_os("TYPEQL_LSP_BIN")
                     .map(std::path::PathBuf::from)
                     .or_else(|| {
@@ -49,15 +40,36 @@ impl CoreContext {
                                 .join("bin")
                                 .join(format!("typeql{}", std::env::consts::EXE_SUFFIX))
                         })
-                    });
-                let mut identity = Sha256::new();
-                identity.update(engine.as_bytes());
-                if let Some(helper) = helper {
-                    identity.update(b"syntax-helper");
-                    identity.update(std::fs::read(helper).unwrap_or_default());
-                }
-                let engine = format!("{:x}", identity.finalize());
-                store.configure(&std::env::var("TYPEQL_ROOT").unwrap_or_default(), &engine)?;
+                    })
+                    .unwrap_or_default();
+                let native = std::env::var_os("TYPEQL_CORE_LIBRARY")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_default();
+                let hint = std::env::var_os("TYPEQL_INPUT_SNAPSHOT_FILE");
+                let scan_root = root.clone();
+                let scan_native = native.clone();
+                let scan_helper = helper.clone();
+                // Input I/O overlaps opening/recovering redb. The LSP can start
+                // this scan even earlier, in parallel with spawning its owner.
+                let scan = std::thread::spawn(move || match hint {
+                    Some(path) => crate::inputs::Snapshot::wait(std::path::Path::new(&path)),
+                    None => crate::inputs::Snapshot::scan(
+                        std::path::Path::new(&scan_root),
+                        library.as_deref(),
+                        &[scan_native, scan_helper],
+                        None,
+                        &[],
+                    ),
+                });
+                let opened = crate::storage::Store::shared(std::path::Path::new(&path));
+                let snapshot = scan.join().map_err(|_| "input scanner panicked")??;
+                let store = opened?;
+                let engine = snapshot.engine_hash(
+                    &native,
+                    &helper,
+                    std::env::var("TYPEQL_ENGINE_HASH").ok().as_deref(),
+                );
+                store.configure_snapshot(&root, &engine, snapshot)?;
                 store
             }
             None => crate::storage::Store::memory()?,

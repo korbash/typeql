@@ -264,6 +264,7 @@ pub(crate) struct Store {
     shared_path: Option<std::path::PathBuf>,
     owner_lock: RefCell<Option<std::fs::File>>,
     configuration: RefCell<Option<(String, String)>>,
+    input_snapshot: RefCell<Option<crate::inputs::Snapshot>>,
     generation: RefCell<Option<(String, u64)>>,
     transaction: RefCell<Option<WriteTransaction>>,
     project: RefCell<Option<Project>>,
@@ -349,6 +350,7 @@ impl Store {
             shared_path,
             owner_lock: RefCell::new(lock),
             configuration: RefCell::new(None),
+            input_snapshot: RefCell::new(None),
             generation: RefCell::new(None),
             transaction: RefCell::new(None),
             project: RefCell::new(None),
@@ -423,8 +425,13 @@ impl Store {
         );
         Ok(())
     }
-    pub(crate) fn configure(&self, root: &str, engine: &str) -> Result<()> {
-        self.prepare(root, engine)?;
+    pub(crate) fn configure_snapshot(
+        &self,
+        root: &str,
+        engine: &str,
+        snapshot: crate::inputs::Snapshot,
+    ) -> Result<()> {
+        self.prepare_snapshot(root, engine, Some(snapshot))?;
         *self.configuration.borrow_mut() = Some((root.into(), engine.into()));
         Ok(())
     }
@@ -1339,55 +1346,58 @@ impl Store {
     pub(crate) fn is_scope(&self, id: u64) -> Result<bool> {
         Ok(self.load::<_, Scope>(Role::Scope, &id)?.is_some())
     }
-    fn input_tree_hash(root: &str) -> Result<String> {
-        fn visit(path: &Path, base: &Path, hash: &mut Sha256) -> Result<()> {
-            if !path.is_dir() {
-                return Ok(());
-            }
-            let mut entries = std::fs::read_dir(path)
-                .map_err(|e| format!("{}: {e}", path.display()))?
-                .collect::<std::io::Result<Vec<_>>>()
-                .map_err(|e| e.to_string())?;
-            entries.sort_by_key(|entry| entry.file_name());
-            for entry in entries {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if matches!(
-                    name.as_ref(),
-                    ".git" | ".jj" | ".typeql" | "node_modules" | ".angular"
-                ) {
-                    continue;
-                }
-                if name == "target" && path.join("Cargo.toml").is_file() {
-                    continue;
-                }
-                let path = entry.path();
-                let kind = entry.file_type().map_err(|e| e.to_string())?;
-                if kind.is_dir() {
-                    visit(&path, base, hash)?;
-                } else if path.extension().is_some_and(|ext| ext == "lua") {
-                    let relative = path
-                        .strip_prefix(base)
-                        .map_err(|e| e.to_string())?
-                        .to_string_lossy();
-                    let bytes =
-                        std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                    hash.update((relative.len() as u64).to_le_bytes());
-                    hash.update(relative.as_bytes());
-                    hash.update((bytes.len() as u64).to_le_bytes());
-                    hash.update(bytes);
-                }
-            }
-            Ok(())
+    fn input_files(&self) -> Result<Vec<FileRecord>> {
+        self.write(|tx| {
+            tx.open_table(FILES)
+                .map_err(|e| e.to_string())?
+                .iter()
+                .map_err(|e| e.to_string())?
+                .map(|entry| {
+                    let (_, value) = entry.map_err(|e| e.to_string())?;
+                    decode(value.value())
+                })
+                .collect()
+        })
+    }
+    fn scan_inputs(
+        &self,
+        root: &str,
+        files: &[FileRecord],
+        startup: Option<&crate::inputs::Snapshot>,
+    ) -> Result<crate::inputs::Snapshot> {
+        let library = (!root.is_empty())
+            .then(|| std::env::var_os("TYPEQL_LIBRARY_ROOT"))
+            .flatten()
+            .map(std::path::PathBuf::from);
+        let artifacts: Vec<_> = ["TYPEQL_CORE_LIBRARY", "TYPEQL_LSP_BIN"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .map(std::path::PathBuf::from)
+            .filter(|_| {
+                !root.is_empty() || startup.is_some() || self.configuration.borrow().is_some()
+            })
+            .collect();
+        let mut extra: Vec<_> = files
+            .iter()
+            .map(|file| Path::new(&file.path).to_owned())
+            .collect();
+        extra.extend(artifacts.iter().cloned());
+        if !root.is_empty() {
+            extra.extend(
+                ["typeql.json", "typeql.local.json", "typeql.lock"]
+                    .map(|name| Path::new(root).join(name)),
+            );
         }
-        let mut hash = Sha256::new();
-        visit(Path::new(root), Path::new(root), &mut hash)?;
-        if let Some(library) = std::env::var_os("TYPEQL_LIBRARY_ROOT") {
-            let library = std::path::PathBuf::from(library).join("lua");
-            hash.update(b"sdk-lua");
-            visit(&library, &library, &mut hash)?;
-        }
-        Ok(format!("{:x}", hash.finalize()))
+        let previous = self.input_snapshot.borrow();
+        // Reuse the parent's startup scan once. Every later boundary hashes
+        // sources afresh; the path and dependency checks share those digests.
+        crate::inputs::Snapshot::scan(
+            Path::new(root),
+            library.as_deref(),
+            &extra,
+            startup.or_else(|| previous.as_ref().filter(|_| !artifacts.is_empty())),
+            if startup.is_some() { &[] } else { &artifacts },
+        )
     }
     fn environment_hash(name: &str) -> Option<String> {
         std::env::var_os(name)
@@ -1400,28 +1410,32 @@ impl Store {
             let project = project.as_ref().unwrap();
             (project.root.clone(), project.input_tree_hash.clone())
         };
-        let tree_changed = !expected.is_empty() && Self::input_tree_hash(&root)? != expected;
-        let file_changed = self.write(|tx| {
-            for entry in tx
-                .open_table(FILES)
-                .map_err(|e| e.to_string())?
-                .iter()
-                .map_err(|e| e.to_string())?
-            {
-                let (_, bytes) = entry.map_err(|e| e.to_string())?;
-                let file: FileRecord = decode(bytes.value())?;
-                if file.overlay.is_none() {
-                    let hash = std::fs::read(&file.path)
-                        .ok()
-                        .map(|bytes| format!("{:x}", Sha256::digest(bytes)));
-                    if hash != file.active_hash {
-                        *self.conflict_reason.borrow_mut() = Some(file.path.clone());
-                        return Ok(true);
-                    }
-                }
+        let files = self.input_files()?;
+        let snapshot =
+            self.scan_inputs(if expected.is_empty() { "" } else { &root }, &files, None)?;
+        let tree_changed = !expected.is_empty() && snapshot.tree_hash != expected;
+        let file_changed = files.iter().any(|file| {
+            let changed = file.overlay.is_none()
+                && snapshot.hash(Path::new(&file.path)) != file.active_hash.as_deref();
+            if changed {
+                *self.conflict_reason.borrow_mut() = Some(file.path.clone());
             }
-            Ok(false)
-        })?;
+            changed
+        });
+        let engine_changed = !expected.is_empty()
+            && self
+                .input_snapshot
+                .borrow()
+                .as_ref()
+                .is_some_and(|previous| {
+                    ["TYPEQL_CORE_LIBRARY", "TYPEQL_LSP_BIN"]
+                        .into_iter()
+                        .filter_map(std::env::var_os)
+                        .any(|path| {
+                            previous.hash(Path::new(&path)) != snapshot.hash(Path::new(&path))
+                        })
+                });
+        *self.input_snapshot.borrow_mut() = Some(snapshot);
         let environment_changed = self
             .project
             .borrow()
@@ -1430,20 +1444,44 @@ impl Store {
             .environment
             .iter()
             .any(|(name, expected)| Self::environment_hash(name) != *expected);
-        if tree_changed || file_changed || environment_changed {
+        if tree_changed || file_changed || environment_changed || engine_changed {
             if tree_changed {
                 *self.conflict_reason.borrow_mut() = Some("Lua file inventory changed".into());
             }
             if environment_changed {
                 *self.conflict_reason.borrow_mut() = Some("observed environment changed".into());
             }
+            if engine_changed {
+                *self.conflict_reason.borrow_mut() = Some("SDK engine changed".into());
+            }
             self.input_conflict.set(true);
         }
         Ok(())
     }
     pub(crate) fn prepare(&self, root: &str, engine_hash: &str) -> Result<()> {
+        self.prepare_snapshot(root, engine_hash, None)
+    }
+    fn prepare_snapshot(
+        &self,
+        root: &str,
+        engine_hash: &str,
+        startup: Option<crate::inputs::Snapshot>,
+    ) -> Result<()> {
         self.ensure_project()?;
-        let input_tree_hash = Self::input_tree_hash(root)?;
+        let files = self.input_files()?;
+        let snapshot = self.scan_inputs(root, &files, startup.as_ref())?;
+        if let Some(startup) = &startup {
+            if startup.root != snapshot.root
+                || startup.library != snapshot.library
+                || ["TYPEQL_CORE_LIBRARY", "TYPEQL_LSP_BIN"]
+                    .into_iter()
+                    .filter_map(std::env::var_os)
+                    .any(|path| startup.hash(Path::new(&path)) != snapshot.hash(Path::new(&path)))
+            {
+                return Err("SDK changed during owner startup; restart its owner".into());
+            }
+        }
+        let input_tree_hash = snapshot.tree_hash.clone();
         let incompatible = {
             let project = self.project.borrow();
             let project = project.as_ref().unwrap();
@@ -1489,23 +1527,10 @@ impl Store {
             .collect();
         // A new Lua owner has no unsaved buffers. Validate every recorded input
         // before it can read a ready object; v1 rebuilds the whole model.
-        let files: Vec<FileRecord> = self.write(|tx| {
-            tx.open_table(FILES)
-                .map_err(|e| e.to_string())?
-                .iter()
-                .map_err(|e| e.to_string())?
-                .map(|entry| {
-                    let (_, value) = entry.map_err(|e| e.to_string())?;
-                    decode(value.value())
-                })
-                .collect()
-        })?;
         let mut changed = incompatible;
         let mut current = Vec::new();
         for mut file in files {
-            let hash = std::fs::read(&file.path)
-                .ok()
-                .map(|bytes| format!("{:x}", Sha256::digest(bytes)));
+            let hash = snapshot.hash(Path::new(&file.path)).map(str::to_owned);
             let overlay = inputs
                 .get(&file.path)
                 .cloned()
@@ -1521,6 +1546,7 @@ impl Store {
             file.overlay = overlay;
             current.push(file);
         }
+        *self.input_snapshot.borrow_mut() = Some(snapshot);
         // An unobserved editor buffer is not a dependency of the saved model.
         // Existing dependencies above are checked against their active overlay;
         // new files are recorded if the command actually reads them.
@@ -1620,9 +1646,21 @@ impl Store {
                 .transpose();
             value
         })?;
-        let disk_hash = std::fs::read(&path)
-            .ok()
-            .map(|bytes| format!("{:x}", Sha256::digest(bytes)));
+        let cached = self
+            .input_snapshot
+            .borrow()
+            .as_ref()
+            .and_then(|snapshot| snapshot.files.get(Path::new(&path)))
+            .filter(|file| file.unchanged(Path::new(&path)))
+            .cloned();
+        let input = match cached {
+            Some(input) => input,
+            None => crate::inputs::File::read(Path::new(&path))?,
+        };
+        let disk_hash = input.hash.clone();
+        if let Some(snapshot) = self.input_snapshot.borrow_mut().as_mut() {
+            snapshot.files.insert(Path::new(&path).to_owned(), input);
+        }
         let overlay = overlay.unwrap_or_else(|| old.as_ref().and_then(|file| file.overlay.clone()));
         let overlay = overlay
             .filter(|text| Some(format!("{:x}", Sha256::digest(text.as_bytes()))) != disk_hash);

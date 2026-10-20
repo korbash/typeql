@@ -23,6 +23,7 @@ pub mod dependencies;
 mod dimensions;
 pub mod expressions;
 pub mod finite;
+mod inputs;
 mod inspection;
 mod lua;
 mod membership;

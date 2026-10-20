@@ -167,6 +167,48 @@ The native `storage` operation exposes `meta`, `stats`, `audit`, `identity`, `sc
 `name` and `file` for adapter use. `audit` checks stored object identities, transient
 handle exclusion, dependency targets, both edge indexes and formula-index targets.
 
+## Input validation and background preparation
+
+Project and SDK inputs share a Rust inventory and SHA-256 scanner. One pool of
+at most four readers interleaves project files, SDK files and external
+dependencies. Each reader streams through a 64 KiB buffer. Duplicate paths are
+read once per validation phase; tree hashes are computed from the resulting
+per-file hashes in deterministic inventory order. The file dependency checks
+and input observations use the same hashes instead of reading the tree again.
+The inventory includes names, so adding/removing a Lua module still invalidates
+the model. The digest format is versioned; upgrading from the old format
+invalidates the old saved model, as an SDK change normally does.
+
+On LSP `initialize`, input scanning starts in the background while the Lua owner
+starts and loads its SDK. This does not run the model factory. A private,
+atomically published `.typeql/input-snapshot-*.json` transfers only hashes and
+file metadata to the native owner. The native owner must await a successful
+scan and check its root, inventory and file identities before using saved rows.
+Unix inode/ctime checks detect atomic replacement and same-size edits with
+restored mtime; platforms without these identities rehash instead of accepting
+the startup hint. A missing/failed scan is an error, never an unvalidated read.
+The handoff file and its scanner are removed/joined when the owner stops.
+
+The protocol does not await preparation during `initialize`. It awaits the
+normal command barrier when a semantic request arrives. The preparation command
+releases redb and its OS lock before the worker becomes idle; shutting down the
+LSP also kills a child waiting for a database lock. The stable protocol thread
+creates the child, preserving Linux parent-death signal semantics.
+
+Parent generation checks inspect metadata rather than hashing the same source
+contents again. Native command boundaries remain authoritative: they perform
+fresh content scans before semantic use and before commit. A startup digest is
+reused only once after checking its metadata; it is not a permanent source
+cache. Engine binary hashes can be reused within an owner while Unix file
+identities remain unchanged. Source/environment/engine changes during a command
+still reject that command. Package integrity verification remains a separate
+check when launching a packaged SDK.
+
+`TYPEQL_STORAGE_TRACE=1` reports input count, content-read attempts, reader count
+and scan time, plus the first request's wait for SDK preparation. It separates
+validation cost from model factory execution; a background preparation entry is
+not evidence that the project model was built.
+
 ## Reproducible measurements
 
 `app/examples/measure_process.rs` records fresh-process wall time and sampled

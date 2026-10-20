@@ -232,6 +232,8 @@ impl Workspace {
         Ok(expected)
     }
     pub fn configure(&self, command: &mut Command) {
+        // A scan handoff belongs only to the owner that created it.
+        command.env_remove("TYPEQL_INPUT_SNAPSHOT_FILE");
         command.env("TYPEQL_STORE_FILE", self.store_path());
         command
             .current_dir(&self.root)

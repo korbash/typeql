@@ -15,6 +15,9 @@ local json = require("typeql.json")
 local protocol = require("typeql.lsp.protocol")
 local session_module = require("typeql.lsp.session")
 local evaluators = { completion = completion.evaluate, hover = hover.evaluate, definition=require("typeql.lsp.definition").evaluate }
+-- A background parent may prepare the SDK while the editor opens documents.
+-- Use the ordinary command barrier and release its DB lock before becoming idle.
+evaluators.prepare = function() return true end
 
 evaluators.explorer = function(request)
   return require("typeql.explorer").run(request._session.project(), request.args or {}, request)

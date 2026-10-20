@@ -1,46 +1,106 @@
+use crate::inputs::{Snapshot, Stamp};
 use crate::protocol::{read_message, write_message, Explorer};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufReader, Write};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 
-fn fingerprint(path: &Path) -> Option<u64> {
-    fs::read(path).ok().map(|contents| {
-        let mut hash = DefaultHasher::new();
-        contents.hash(&mut hash);
-        hash.finish()
-    })
-}
-#[cfg(unix)]
-type ArtifactStamp = Option<(u64, u64, u64, i64, i64, i64, i64)>;
-
 pub use crate::platform::file_uri;
-
-fn lua_files(directory: &Path, files: &mut BTreeMap<PathBuf, Option<u64>>) {
-    let Ok(entries) = fs::read_dir(directory) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            lua_files(&path, files);
-        } else if path.extension().is_some_and(|extension| extension == "lua") {
-            files.insert(path.clone(), fingerprint(&path));
-        }
-    }
-}
 
 struct Process {
     child: Child,
     input: ChildStdin,
     output: std::sync::mpsc::Receiver<Result<Option<Value>, String>>,
     _inputs: Option<InputManifest>,
+    _snapshot: Option<SnapshotJob>,
     completed_requests: usize,
+}
+
+// A unique, private rendezvous file lets the child load its SDK while the
+// parent scans inputs. Publish atomically; the child must await success before
+// touching saved semantic rows. Drop joins the scanner before removing files.
+struct SnapshotJob {
+    path: PathBuf,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl SnapshotJob {
+    fn start(
+        workspace: &crate::workspace::Workspace,
+        expected: &BTreeMap<PathBuf, Option<Stamp>>,
+    ) -> Result<Self, String> {
+        let directory = workspace.root.join(".typeql");
+        fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+        let path = directory.join(format!("input-snapshot-{}.json", uuid::Uuid::new_v4()));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(&path).map_err(|e| e.to_string())?;
+        let target = path.clone();
+        let workspace = workspace.clone();
+        let expected = expected.clone();
+        let thread = std::thread::spawn(move || {
+            let mut extra = vec![
+                workspace.library.join(crate::platform::NATIVE_MODULE),
+                workspace.syntax_helper_path(),
+                workspace.root.join("typeql.json"),
+                workspace.root.join("typeql.local.json"),
+                workspace.root.join("typeql.lock"),
+            ];
+            extra.extend(expected.keys().cloned());
+            let result =
+                Snapshot::scan(&workspace.root, Some(&workspace.library), &extra, None, &[])
+                    .and_then(|snapshot| {
+                        if expected.iter().any(|(path, stamp)| {
+                            snapshot.files.get(path).map(|file| &file.stamp) != Some(stamp)
+                        }) {
+                            return Err("source changed while starting its semantic owner".into());
+                        }
+                        Ok(snapshot)
+                    });
+            let publish = || -> Result<(), String> {
+                let temporary = target.with_extension("pending");
+                let mut options = fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                let mut file = options.open(&temporary).map_err(|e| e.to_string())?;
+                serde_json::to_writer(&mut file, &result).map_err(|e| e.to_string())?;
+                file.flush().map_err(|e| e.to_string())?;
+                fs::rename(temporary, &target).map_err(|e| e.to_string())
+            };
+            if let Err(error) = publish() {
+                // A failed handoff is an error, never permission to skip validation.
+                let _ = fs::write(
+                    &target,
+                    serde_json::to_vec(&Result::<Snapshot, String>::Err(error)).unwrap(),
+                );
+            }
+        });
+        Ok(Self {
+            path,
+            thread: Some(thread),
+        })
+    }
+}
+impl Drop for SnapshotJob {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_file(self.path.with_extension("pending"));
+    }
 }
 
 // Source buffers can exceed execve's per-environment-variable limit. Keep the
@@ -124,20 +184,65 @@ impl Drop for Process {
 // changes also clears Lua's package.loaded, failed builds and captured scopes.
 #[derive(Default)]
 pub struct Worker {
+    preparing: bool,
     process: Option<Process>,
-    files: BTreeMap<PathBuf, Option<u64>>,
+    files: BTreeMap<PathBuf, Option<Stamp>>,
     dependencies: Vec<PathBuf>,
     overlays: Value,
     overlay_store: Option<OverlayStore>,
-    #[cfg(unix)]
-    artifact_fingerprints: BTreeMap<PathBuf, (ArtifactStamp, Option<u64>)>,
 }
 
 impl Worker {
+    /// Start after project initialization, without blocking the protocol loop.
+    /// This only prepares SDK modules/validation, never the model factory.
+    pub fn prepare(&mut self, root: &Path, explorer: Option<&Explorer>) {
+        if self.preparing || self.process.is_some() {
+            return;
+        }
+        // Spawn from the stable protocol thread: Linux PDEATHSIG is tied to
+        // the creating thread. Hashing and the child run concurrently; no wait
+        // for validation, database ownership or a protocol response happens here.
+        let result = self
+            .start_generation(root, &json!({}), json!([]), explorer, false)
+            .and_then(|()| {
+                write_message(
+                    &mut self.process.as_mut().unwrap().input,
+                    &json!({"operation":"prepare","request":{},"overlays":[]}),
+                )
+            });
+        match result {
+            Ok(()) => self.preparing = true,
+            Err(error) => {
+                self.process = None;
+                eprintln!("typeql-lsp: cannot prepare SDK: {error}");
+            }
+        }
+    }
+    fn finish_prepare(&mut self, root: &Path) {
+        if self.preparing {
+            self.preparing = false;
+            let wait = std::time::Instant::now();
+            if let Err(error) =
+                self.receive_response(root, "prepare", false, std::time::Duration::from_secs(600))
+            {
+                self.process = None;
+                eprintln!("typeql-lsp: preparation failed; retrying on request: {error}");
+            }
+            if let Some(process) = self.process.as_mut() {
+                process.completed_requests = 0;
+            }
+            if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+                eprintln!(
+                    "typeql-preparation: request_wait_ms={:.3}",
+                    wait.elapsed().as_secs_f64() * 1000.
+                );
+            }
+        }
+    }
     fn overlays(
         &mut self,
         _root: &Path,
-        _files: &BTreeMap<PathBuf, Option<u64>>,
+        _files: &BTreeMap<PathBuf, Option<Stamp>>,
         open: Value,
     ) -> Result<Value, String> {
         // Saved lexical scopes are in objects. Retain only open buffers here;
@@ -151,76 +256,37 @@ impl Worker {
         Ok(Value::Array(overlays.into_values().collect()))
     }
 
-    fn artifact_fingerprint(&mut self, path: &Path) -> Option<u64> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let stamp = fs::metadata(path).ok().map(|m| {
-                (
-                    m.dev(),
-                    m.ino(),
-                    m.len(),
-                    m.mtime(),
-                    m.mtime_nsec(),
-                    m.ctime(),
-                    m.ctime_nsec(),
-                )
-            });
-            if let Some((old, value)) = self.artifact_fingerprints.get(path) {
-                if *old == stamp {
-                    return *value;
-                }
-            }
-            let value = fingerprint(path);
-            self.artifact_fingerprints
-                .insert(path.to_owned(), (stamp, value));
-            value
-        }
-        #[cfg(not(unix))]
-        {
-            fingerprint(path)
-        }
-    }
-    fn files(&mut self, root: &Path) -> BTreeMap<PathBuf, Option<u64>> {
-        let mut files = BTreeMap::new();
-        lua_files(&root.join("lua"), &mut files);
-        for name in ["typeql.json", "typeql.local.json", "typeql.lock"] {
-            files.insert(root.join(name), fingerprint(&root.join(name)));
-        }
-        if let Ok(workspace) = crate::workspace::Workspace::load(root) {
+    fn files(&self, root: &Path) -> Result<BTreeMap<PathBuf, Option<Stamp>>, String> {
+        let workspace = crate::workspace::Workspace::load(root)?;
+        let mut extra = self.dependencies.clone();
+        extra.extend([
+            workspace.syntax_helper_path(),
+            workspace.library.join(crate::platform::NATIVE_MODULE),
+            workspace.library.join("sdk.json"),
+        ]);
+        extra.extend(
+            ["typeql.json", "typeql.local.json", "typeql.lock"].map(|name| root.join(name)),
+        );
+        // Keep the parent's owner-generation policy: model namespaces and
+        // actual runtime dependencies. The native scanner validates the full
+        // project inventory, including previously unseen resolution candidates.
+        let mut files = crate::inputs::stamps(&root.join("lua"), Some(&workspace.library), &extra)?;
+        let module = workspace.entrypoint.replace('.', "/");
+        'entrypoint: for prefix in [root.join("lua"), root.to_owned()] {
             for path in [
-                workspace.syntax_helper_path(),
-                workspace.library.join(crate::platform::NATIVE_MODULE),
-                workspace.library.join("sdk.json"),
+                prefix.join(format!("{module}.lua")),
+                prefix.join(&module).join("init.lua"),
             ] {
-                files.insert(path.clone(), self.artifact_fingerprint(&path));
-            }
-            // A model namespace may live directly under the project root.
-            // Find it using the same layouts as the Lua runtime; dependencies
-            // discovered outside this namespace are tracked below as well.
-            let module = workspace.entrypoint.replace('.', "/");
-            'entrypoint: for prefix in [root.join("lua"), root.to_path_buf()] {
-                for path in [
-                    prefix.join(format!("{module}.lua")),
-                    prefix.join(&module).join("init.lua"),
-                ] {
-                    if path.is_file() {
-                        files.insert(path.clone(), fingerprint(&path));
-                        if let Some(parent) = path.parent().filter(|parent| *parent != root) {
-                            lua_files(parent, &mut files);
-                        }
-                        break 'entrypoint;
+                if path.is_file() {
+                    files.insert(path.clone(), Stamp::at(&path));
+                    if let Some(parent) = path.parent().filter(|parent| *parent != root) {
+                        files.extend(crate::inputs::stamps(parent, None, &[])?);
                     }
+                    break 'entrypoint;
                 }
             }
-            lua_files(&workspace.library.join("lua/typeql"), &mut files);
         }
-        for path in &self.dependencies {
-            if !files.contains_key(path) {
-                files.insert(path.clone(), fingerprint(path));
-            }
-        }
-        files
+        Ok(files)
     }
 
     pub fn evaluate(
@@ -231,6 +297,7 @@ impl Worker {
         overlays: Value,
         explorer: Option<&Explorer>,
     ) -> Result<Value, String> {
+        self.finish_prepare(root);
         let mut rebind = false;
         for _ in 0..3 {
             let result = self.evaluate_generation(
@@ -258,7 +325,7 @@ impl Worker {
                 continue;
             }
             // Never publish a description built while its input files were changing.
-            if self.files(root) == self.files {
+            if self.files(root)? == self.files {
                 return result;
             }
             self.process = None;
@@ -275,7 +342,32 @@ impl Worker {
         explorer: Option<&Explorer>,
         rebind: bool,
     ) -> Result<Value, String> {
-        let files = self.files(root);
+        self.start_generation(root, &request, overlays, explorer, rebind)?;
+        let process = self.process.as_mut().unwrap();
+        let timeout = std::time::Duration::from_secs(if process.completed_requests == 0 {
+            600
+        } else {
+            60
+        });
+        if let Err(error) = write_message(
+            &mut process.input,
+            &json!({"operation":operation,"request":request,"overlays":self.overlays}),
+        ) {
+            self.process = None;
+            return Err(error);
+        }
+        self.receive_response(root, operation, rebind, timeout)
+    }
+
+    fn start_generation(
+        &mut self,
+        root: &Path,
+        request: &Value,
+        overlays: Value,
+        explorer: Option<&Explorer>,
+        rebind: bool,
+    ) -> Result<(), String> {
+        let files = self.files(root)?;
         // Direct SDK callers, as well as stdio, must register the active buffer.
         // Otherwise a later command could mistake its unsaved text for a disk edit.
         let mut open = overlays.as_array().cloned().unwrap_or_default();
@@ -295,15 +387,31 @@ impl Worker {
         let overlays = Value::Array(open);
         let overlays = self.overlays(root, &files, overlays)?;
         if self.files != files || self.overlays != overlays {
-            self.process = None;
+            // A prewarmed owner has not processed an editor request. Saved
+            // buffers still match disk and can use that prepared generation.
+            let prepared = self
+                .process
+                .as_ref()
+                .is_some_and(|p| p.completed_requests == 0)
+                && self.files == files
+                && self.overlays == json!([])
+                && overlays.as_array().is_some_and(|inputs| {
+                    inputs.iter().all(|input| {
+                        input["uri"]
+                            .as_str()
+                            .and_then(|uri| crate::platform::uri_path(uri).ok())
+                            .and_then(|path| fs::read_to_string(path).ok())
+                            .as_deref()
+                            == input["source"].as_str()
+                    })
+                });
+            if !prepared {
+                self.process = None;
+            }
             self.overlay_store = None;
             self.files = files;
             self.overlays = overlays;
         }
-        let mut message = json!({ "operation": operation, "request": request });
-        // A cold owner loads and instruments the entire model before it can
-        // answer its first request. Subsequent requests reuse that graph.
-        let timeout = std::time::Duration::from_secs(if self.process.is_none() { 600 } else { 60 });
         if self.process.is_none() {
             let mut command = Command::new(crate::platform::lua()?);
             if let Some(explorer) = explorer {
@@ -331,6 +439,13 @@ impl Worker {
             let workspace = crate::workspace::Workspace::load(root)?;
             workspace.verify()?;
             workspace.configure(&mut command);
+            let snapshot = if workspace.store_path() != Path::new(":memory:") {
+                let job = SnapshotJob::start(&workspace, &self.files)?;
+                command.env("TYPEQL_INPUT_SNAPSHOT_FILE", &job.path);
+                Some(job)
+            } else {
+                None
+            };
             if rebind {
                 command.env("TYPEQL_REBIND_READY", "1");
             }
@@ -396,23 +511,29 @@ impl Worker {
                 input,
                 output,
                 _inputs: inputs,
+                _snapshot: snapshot,
                 completed_requests: 0,
             });
-            message["overlays"] = self.overlays.clone();
         }
+        Ok(())
+    }
+
+    fn receive_response(
+        &mut self,
+        root: &Path,
+        operation: &str,
+        rebind: bool,
+        timeout: std::time::Duration,
+    ) -> Result<Value, String> {
         let process = self.process.as_mut().unwrap();
-        let response = write_message(&mut process.input, &message)
-            .and_then(|()| {
-                process
-                    .output
-                    .recv_timeout(timeout)
-                    .map_err(|failure| match failure {
-                        std::sync::mpsc::RecvTimeoutError::Timeout => {
-                            "Lua worker timed out".to_string()
-                        }
-                        _ => "Lua worker exited without a response".to_string(),
-                    })?
+        let response = process
+            .output
+            .recv_timeout(timeout)
+            .map_err(|failure| match failure {
+                std::sync::mpsc::RecvTimeoutError::Timeout => "Lua worker timed out".to_string(),
+                _ => "Lua worker exited without a response".to_string(),
             })
+            .and_then(|response| response)
             .and_then(|response| {
                 response.ok_or_else(|| "Lua worker exited without a response".to_string())
             });
@@ -429,7 +550,7 @@ impl Worker {
                 if !self.dependencies.contains(&path) {
                     self.files
                         .entry(path.clone())
-                        .or_insert_with(|| fingerprint(&path));
+                        .or_insert_with(|| Stamp::at(&path));
                     self.dependencies.push(path);
                 }
             }
@@ -564,6 +685,42 @@ end
     }
 
     const SOURCE: &str = "local p = require('sample.project')()\nlocal value = p.base.Model.field\nlocal result = value\n";
+
+    #[test]
+    fn prepares_sdk_without_building_model_and_reuses_owner_for_saved_buffer() {
+        let fixture = Fixture::new();
+        let path = fixture.root.join("consumer.lua");
+        fs::write(&path, SOURCE).unwrap();
+        let mut worker = Worker::default();
+        worker.prepare(&fixture.root, None);
+        worker.finish_prepare(&fixture.root);
+        assert!(!fixture.root.join("builds").exists());
+        let position = Position {
+            line: 2,
+            character: 17,
+        };
+        let syntax = syntax::hover(SOURCE, position).unwrap().unwrap();
+        let request =
+            json!({"source":SOURCE,"uri":file_uri(&path),"position":position,"syntax":syntax});
+        let result = worker
+            .evaluate(&fixture.root, "hover", request.clone(), json!([]), None)
+            .unwrap();
+        assert!(result["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("String"));
+        // A cold model owner is deliberately released after publishing it.
+        assert_eq!(fixture.builds(), 1);
+        worker.prepare(&fixture.root, None);
+        worker.finish_prepare(&fixture.root);
+        let prepared_pid = worker.process.as_ref().unwrap().child.id();
+        let repeated = worker
+            .evaluate(&fixture.root, "hover", request, json!([]), None)
+            .unwrap();
+        assert_eq!(result["contents"], repeated["contents"]);
+        assert_eq!(worker.process.as_ref().unwrap().child.id(), prepared_pid);
+        assert_eq!(fixture.builds(), 1);
+    }
 
     #[test]
     fn cached_hover_rejects_a_lock_changed_without_the_manifest() {
