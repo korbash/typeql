@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::BufReader;
+use std::io::{BufReader, Write};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -37,6 +37,34 @@ struct Process {
     child: Child,
     input: ChildStdin,
     output: std::sync::mpsc::Receiver<Result<Option<Value>, String>>,
+    _inputs: Option<InputManifest>,
+}
+
+// Source buffers can exceed execve's per-environment-variable limit. Keep the
+// durable store's startup manifest in a private file for this worker's lifetime.
+struct InputManifest(PathBuf);
+impl InputManifest {
+    fn new(root: &Path, inputs: &Value) -> Result<Self, String> {
+        let directory = root.join(".typeql");
+        fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+        let manifest = Self(directory.join(format!("worker-inputs-{}.json", uuid::Uuid::new_v4())));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&manifest.0).map_err(|e| e.to_string())?;
+        serde_json::to_writer(&mut file, inputs).map_err(|e| e.to_string())?;
+        file.flush().map_err(|e| e.to_string())?;
+        Ok(manifest)
+    }
+}
+impl Drop for InputManifest {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 impl Drop for Process {
@@ -187,6 +215,9 @@ impl Worker {
             self.overlays = overlays;
         }
         let mut message = json!({ "operation": operation, "request": request });
+        // A cold owner loads and instruments the entire model before it can
+        // answer its first request. Subsequent requests reuse that graph.
+        let timeout = std::time::Duration::from_secs(if self.process.is_none() { 600 } else { 60 });
         if self.process.is_none() {
             let mut command = Command::new(crate::platform::lua()?);
             if let Some(explorer) = explorer {
@@ -229,10 +260,15 @@ impl Worker {
                     )
                 })
                 .collect();
-            command.env(
-                "TYPEQL_STORE_INPUTS",
-                serde_json::to_string(&inputs).map_err(|e| e.to_string())?,
-            );
+            command.env_remove("TYPEQL_STORE_INPUTS");
+            command.env_remove("TYPEQL_STORE_INPUTS_FILE");
+            let inputs = if std::env::var_os("TYPEQL_STORE_FILE").is_some() {
+                let inputs = InputManifest::new(root, &json!(inputs))?;
+                command.env("TYPEQL_STORE_INPUTS_FILE", &inputs.0);
+                Some(inputs)
+            } else {
+                None
+            };
             let mut child = command
                 .arg(workspace.library.join("lua/typeql/runtime/lsp_worker.lua"))
                 .arg("--stdio")
@@ -257,6 +293,7 @@ impl Worker {
                 child,
                 input,
                 output,
+                _inputs: inputs,
             });
             message["overlays"] = self.overlays.clone();
         }
@@ -265,7 +302,7 @@ impl Worker {
             .and_then(|()| {
                 process
                     .output
-                    .recv_timeout(std::time::Duration::from_secs(60))
+                    .recv_timeout(timeout)
                     .map_err(|failure| match failure {
                         std::sync::mpsc::RecvTimeoutError::Timeout => {
                             "Lua worker timed out".to_string()

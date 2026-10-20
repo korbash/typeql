@@ -81,6 +81,14 @@ The default context currently uses an in-memory redb backend. Set
 directory to use a durable file. Native redb locking prevents a second owner of
 that file; automatic multi-process sharing is not implemented yet.
 
+LSP source buffers travel over its worker protocol. When a durable store is
+selected, its startup input manifest is passed through a private temporary file
+in the consumer's `.typeql/` directory (`TYPEQL_STORE_INPUTS_FILE`), removed when
+the worker stops. Source text is never placed in the process environment by the
+LSP; large models must not depend on the operating system's argument limits.
+The first request to a new Lua owner allows up to 600 seconds for loading and
+instrumenting a model; requests reusing that owner retain the 60 second limit.
+
 Opening a durable file validates schema, project identity, engine hash and input
 hashes before reading a ready graph. The current implementation conservatively
 rebuilds the whole model after an input/overlay/engine change and keeps the global

@@ -1348,9 +1348,12 @@ impl Store {
             path: String,
             source: Option<String>,
         }
-        let inputs: Vec<Input> = serde_json::from_str(
-            &std::env::var("TYPEQL_STORE_INPUTS").unwrap_or_else(|_| "[]".into()),
-        )
+        let input_manifest = match std::env::var_os("TYPEQL_STORE_INPUTS_FILE") {
+            Some(path) => std::fs::read_to_string(&path)
+                .map_err(|e| format!("storage input manifest {}: {e}", Path::new(&path).display()))?,
+            None => std::env::var("TYPEQL_STORE_INPUTS").unwrap_or_else(|_| "[]".into()),
+        };
+        let inputs: Vec<Input> = serde_json::from_str(&input_manifest)
         .map_err(|e| format!("storage input manifest: {e}"))?;
         let inputs: std::collections::HashMap<String, Option<String>> = inputs
             .into_iter()
