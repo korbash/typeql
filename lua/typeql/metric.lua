@@ -223,7 +223,7 @@ function M.restore(id)
   state.expression=present(record.expression) and A.ref(record.expression,nil,{})
   state.formula=present(record.formula) and A.ref(record.formula,nil,{})
   state.plan=present(record.plan) and A.plan(record.plan)
-  state.source=A.decode_source(n.request{operation='catalog',method='source_get',id=record.source_id})
+  state.source=A.decode_source(n.request{operation='catalog',method='source_get',id=record.source_id},record.source_id)
   for i,parent in ipairs(record.parents) do state.parents[i]=native_metric(parent) end
   for name,child in pairs(record.fields) do state.field_map[name]=native_metric(child) end
   for name,child in pairs(record.semantic_fields) do state.semantic_fields[name]=native_metric(child) end

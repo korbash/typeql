@@ -232,6 +232,7 @@ impl Workspace {
         Ok(expected)
     }
     pub fn configure(&self, command: &mut Command) {
+        command.env("TYPEQL_STORE_FILE", self.store_path());
         command
             .current_dir(&self.root)
             .env("PWD", crate::platform::normalized(&self.root))
@@ -241,11 +242,35 @@ impl Workspace {
                 crate::platform::normalized(&self.library),
             )
             .env("TYPEQL_PROJECT_MODULE", &self.entrypoint);
+        command.env("TYPEQL_LSP_BIN", self.syntax_helper_path());
         // The Lua adapter and its native module always come from the same SDK.
         command.env(
             "TYPEQL_CORE_LIBRARY",
             crate::platform::normalized(&self.library.join(crate::platform::NATIVE_MODULE)),
         );
+    }
+    pub fn store_path(&self) -> PathBuf {
+        std::env::var_os("TYPEQL_STORE_FILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.root.join(".typeql/model.redb"))
+    }
+    pub fn syntax_helper_path(&self) -> PathBuf {
+        let helper = self
+            .library
+            .join(format!("bin/typeql{}", std::env::consts::EXE_SUFFIX));
+        if helper.is_file() {
+            return helper;
+        }
+        ["debug", "release"]
+            .into_iter()
+            .map(|profile| {
+                self.library.join(format!(
+                    "app/target/{profile}/typeql-lsp{}",
+                    std::env::consts::EXE_SUFFIX
+                ))
+            })
+            .find(|path| path.is_file())
+            .unwrap_or(helper)
     }
 }
 

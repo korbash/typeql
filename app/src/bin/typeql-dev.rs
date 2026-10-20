@@ -168,6 +168,7 @@ fn test(sdk: &Path) -> Result<()> {
             .current_dir(sdk)
             .arg("--run")
             .args(args)
+            .env("TYPEQL_STORE_FILE", ":memory:")
             .env("TYPEQL_LUA", &lua))?;
     }
     run(Command::new("cargo")
@@ -182,11 +183,13 @@ fn test(sdk: &Path) -> Result<()> {
         ])
         .arg(sdk)
         .arg("spec/dimension_sql_fixtures.lua")
+        .env("TYPEQL_STORE_FILE", ":memory:")
         .env("TYPEQL_LUA", &lua)
         .env("LUA", lua))?;
     run(
         Command::new(sdk.join(format!("bin/typeql-check{}", env::consts::EXE_SUFFIX)))
             .current_dir(sdk)
+            .env("TYPEQL_STORE_FILE", ":memory:")
             .arg("spec.sql_suite"),
     )
 }

@@ -93,7 +93,10 @@ fn collect_probe_offsets(node: Node<'_>, offsets: &mut BTreeSet<usize>) {
             offsets.insert(child.start_byte());
             if matches!(
                 child.kind(),
-                "variable_declaration" | "assignment_statement" | "function_call"
+                "variable_declaration"
+                    | "assignment_statement"
+                    | "function_call"
+                    | "function_declaration"
             ) {
                 offsets.insert(child.end_byte());
             }
@@ -112,6 +115,54 @@ fn tree_probe_offsets(tree: &Tree) -> Vec<usize> {
 
 pub fn probe_offsets(source: &str) -> Result<Vec<usize>, String> {
     Ok(tree_probe_offsets(&parse(source)?))
+}
+
+#[derive(Serialize)]
+pub struct CallableBinding {
+    first: usize,
+    last: usize,
+    start: usize,
+    end: usize,
+    offset: usize,
+    method: bool,
+}
+pub fn callable_bindings(source: &str) -> Result<Vec<CallableBinding>, String> {
+    fn visit(node: Node<'_>, bindings: &mut Vec<CallableBinding>) {
+        if matches!(node.kind(), "function_definition" | "function_declaration") {
+            if let (Some(parameters), Some(statement)) =
+                (node.child_by_field_name("parameters"), statement(node))
+            {
+                let after = matches!(
+                    statement.kind(),
+                    "variable_declaration"
+                        | "assignment_statement"
+                        | "function_call"
+                        | "function_declaration"
+                );
+                bindings.push(CallableBinding {
+                    first: node.start_position().row + 1,
+                    last: node.end_position().row + 1,
+                    start: parameters.start_byte(),
+                    end: node.end_byte(),
+                    offset: if after {
+                        statement.end_byte()
+                    } else {
+                        statement.start_byte()
+                    },
+                    method: node
+                        .child_by_field_name("name")
+                        .is_some_and(|name| name.kind() == "method_index_expression"),
+                });
+            }
+        }
+        for child in named_children(node) {
+            visit(child, bindings)
+        }
+    }
+    let tree = parse(source)?;
+    let mut bindings = Vec::new();
+    visit(tree.root_node(), &mut bindings);
+    Ok(bindings)
 }
 
 fn parser() -> Result<Parser, String> {

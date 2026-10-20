@@ -52,7 +52,7 @@ function M.evaluate(request)
     for _,group in ipairs{{'functions','TypeQL function'},{'commonFunctions','Common function'}} do
       for _,entry in ipairs(doc[group[1]]) do if matches_prefix(entry.name,request.syntax.prefix) then items[#items+1]=function_item(entry,group[2]) end end
     end
-  elseif namespaces.is(value) or type(value)=='table' and getmetatable(value)==nil then
+  elseif namespaces.is(value) or require('typeql.util').is_plain(value) then
     for name,child in pairs(namespaces.members(value) or value) do
       if type(name)=='string' and matches_prefix(name,request.syntax.prefix) and (dimensions.is(child) or type(child)=='function' or type(child)=='table') then
         items[#items+1]={label=name,kind=dimensions.sets.is(child) and 7 or type(child)=='function' and 3 or 9,

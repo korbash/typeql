@@ -74,12 +74,28 @@ command-local. A type escaping in a semantic response is promoted together with
 its immediate type dependencies. The persistent Fact rows do not contain a
 precomputed lattice matrix.
 
-## File-backed experiment
+## Default disk storage and process ownership
 
-The default context currently uses an in-memory redb backend. Set
-`TYPEQL_STORE_FILE` to an absolute path under the consumer's ignored `.typeql/`
-directory to use a durable file. Native redb locking prevents a second owner of
-that file; automatic multi-process sharing is not implemented yet.
+CLI, LSP and Explorer use the project's `.typeql/model.redb` by default. No
+storage environment variable is required. `TYPEQL_STORE_FILE` can select another
+file; `:memory:` is an explicit isolated test backend. Embedders without a
+configured project root also keep their isolated native context. Failure to open
+the configured disk file is an error, never an implicit memory fallback.
+
+Each semantic command acquires the SDK's OS file lock, opens redb, validates the
+saved generation, and closes redb before releasing the lock. Idle workers retain
+no database file lock, write transaction or redb page cache. Concurrent processes
+wait for the current command. A changed database identity/model revision forces
+a fresh Lua owner before old facade IDs can be used. The OS releases the lock
+after a killed process; redb recovers its last committed transaction. No lock
+is stolen based on a timestamp and no user service is restarted.
+
+Unsaved buffers use a private on-disk overlay seeded from the committed saved
+model while holding the same base lock. The saved model is prepared separately
+first, so closing an editor or discarding a buffer cannot discard the only built
+model. CLI and other LSP instances continue to use saved disk semantics. A
+worker's overlay files are removed when that worker generation is discarded;
+abruptly terminated parents can leave unused overlay files in `.typeql/overlays`.
 
 LSP source buffers travel over its worker protocol. When a durable store is
 selected, its startup input manifest is passed through a private temporary file
@@ -108,14 +124,34 @@ descriptions are closed typed Binding variants in `objects`; they contain IDs,
 annotations and callable source selectors, not Lua VM snapshots or arbitrary
 closure environments. Materialization and reverse metadata is retained too.
 
+The CLI and LSP use the same instrumented source loader. Lexical scope rows
+retain named SDK references, literals and SDK module/member references. Nested
+plain namespace maps are separate interned rows reached through IDs, restored
+lazily. Each source position retains at most eight execution occurrences. VM
+stacks, file handles and arbitrary metatables are excluded. Cold LSP owners are
+released after publishing their scopes; warm requests read only their needed
+scope and SDK rows. The parent retains open buffer text rather than a second
+copy of every saved source file.
+Editor registry copies defer reading members until used; local assignment is
+isolated from the shared registry. Unmodified copies retain a durable reference
+when saving a lexical binding, instead of enumerating the complete model.
+Warm Lua owners are also recycled after 32 completed requests, bounding the
+lifetime of runtime aliases and adapter caches. Recycling uses the persisted
+model and lexical rows; it does not require another model factory execution.
+File/name declaration directories use the existing object selector index to
+restore matching lexical declarations without scanning every project declaration.
+
 Computed callable applications refer to a function, complete typed arguments and
 a result definition. A known application restores that result. A missing
-application rolls back its attempt and requests a fresh internal Lua owner to
-bind the current module environment and execute the builder. CLI/LSP retry the
-operation once; no user service is restarted. The LSP drops this temporary owner
-after the response, preserving the ready database;
-captured values are reconstructed by Lua. Runtime arguments that cannot be
-represented as literals or SDK references bypass application reuse.
+application compiles that callable's validated source span against its saved
+lexical references. This executes the requested function without executing the
+model factory. Callable metadata includes parameter/upvalue names and a source
+binding position. It does not contain Lua bytecode or a serialized closure.
+Unsupported/ambiguous lexical environments retain the explicit fresh-owner
+fallback: abort the attempt and bind from source in a temporary Lua owner.
+CLI/LSP retry once and the LSP releases that temporary owner afterward. Runtime
+arguments that cannot be represented as literals or SDK references bypass
+application reuse.
 
 Persisted constructor identities reuse project, nominal dimension, declaration,
 plan, metric-instance and binding IDs when rebinding unchanged source.

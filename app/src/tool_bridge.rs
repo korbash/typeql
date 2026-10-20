@@ -6,6 +6,7 @@ use std::{
 };
 pub type Result<T> = std::result::Result<T, String>;
 pub const REBIND_REQUIRED: &str = "TypeQL ready model requires a fresh Lua binding owner";
+pub const RESTART_REQUIRED: &str = "TypeQL semantic generation changed";
 pub struct Bridge {
     child: Child,
     input: ChildStdin,
@@ -27,12 +28,7 @@ impl Bridge {
         if rebind {
             cmd.env("TYPEQL_REBIND_READY", "1");
         }
-        cmd.env(
-            "TYPEQL_LSP_BIN",
-            w.library
-                .join(format!("bin/typeql{}", std::env::consts::EXE_SUFFIX)),
-        )
-        .env("TYPEQL_EXPLORER_AUTOSTART", "0");
+        cmd.env("TYPEQL_EXPLORER_AUTOSTART", "0");
         let mut child = cmd
             .arg(w.library.join("lua/typeql/runtime/cli_worker.lua"))
             .stdin(Stdio::piped())
@@ -58,6 +54,9 @@ impl Bridge {
             .map_err(|e| format!("Lua bridge response: {e}; process may have exited"))?;
         if result["code"] == "rebind" {
             return Err(REBIND_REQUIRED.into());
+        }
+        if result["code"] == "restart" {
+            return Err(RESTART_REQUIRED.into());
         }
         if let Some(e) = result["error"].as_str() {
             return Err(e.into());

@@ -55,7 +55,7 @@ end
     assert_eq!(first, run("2"));
     assert_eq!(
         fs::read_to_string(dir.join("executions.txt")).unwrap(),
-        "run\nrun\n"
+        "run\n"
     );
     fs::write(dir.join("external.txt"), "9").unwrap();
     let changed = run("2");
@@ -63,14 +63,14 @@ end
     assert_eq!(changed, run("2"));
     assert_eq!(
         fs::read_to_string(dir.join("executions.txt")).unwrap(),
-        "run\nrun\nrun\n"
+        "run\nrun\n"
     );
     let environment_changed = run_with("2", "1");
     assert_ne!(changed, environment_changed);
     assert_eq!(environment_changed, run_with("2", "1"));
     assert_eq!(
         fs::read_to_string(dir.join("executions.txt")).unwrap(),
-        "run\nrun\nrun\nrun\n"
+        "run\nrun\nrun\n"
     );
     fs::remove_dir_all(dir).unwrap();
 }

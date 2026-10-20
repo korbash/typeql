@@ -10,6 +10,8 @@ local modules, modules_by_name = {}, {}
 local exports=setmetatable({}, {__mode='k'})
 local exported_names=setmetatable({}, {__mode='k'})
 local contexts=setmetatable({}, {__mode='k'})
+local bound_environments=setmetatable({}, {__mode='k'})
+function M.bind_environment(environment) bound_environments[environment]=true end
 function M.remember(value) contexts[value]=M.capture() end
 function M.recorded(value) return contexts[value] end
 function M.export(value, catalog)
@@ -28,11 +30,7 @@ end
 local override
 local indexes={}
 function M.set_index(path, scopes) indexes[paths.source(path)]=scopes end
-local function index(path)
-  if indexes[path]~=nil then return indexes[path] end
-  local file=io.open(path,'rb')
-  if not file then indexes[path]=false; return nil end
-  file:close()
+local function helper()
   local root=paths.source(debug.getinfo(1,'S').source):match('^(.-)/lua/typeql/') or '.'
   local installed=adapter_directory:match('^(.-)/share/lua/[^/]+/typeql/$')
   local name='typeql'..paths.executable_suffix
@@ -40,14 +38,24 @@ local function index(path)
   local binary=os.getenv('TYPEQL_LSP_BIN') or (installed and installed..'/bin/'..name) or (root..'/bin/'..name)
   local executable=open_helper(binary,'rb')
   if not executable then
-    binary=root..'/app/target/debug/'..legacy; executable=io.open(binary,'rb')
+    binary=root..'/app/target/debug/'..legacy; executable=open_helper(binary,'rb')
   end
   if not executable then
-    binary=root..'/app/target/release/'..legacy; executable=io.open(binary,'rb')
+    binary=root..'/app/target/release/'..legacy; executable=open_helper(binary,'rb')
   end
   if not executable then error('lexical dimension scopes require the syntax helper; from the SDK run cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- build',3) end
   executable:close()
-  indexes[path]=require('typeql.native').scope_index(binary, path)
+  return binary
+end
+function M.binding_index(path)
+  return require('typeql.native').scope_index(helper(),path,true)
+end
+local function index(path)
+  if indexes[path]~=nil then return indexes[path] end
+  local file=io.open(path,'rb')
+  if not file then indexes[path]=false; return nil end
+  file:close()
+  indexes[path]=require('typeql.native').scope_index(helper(), path)
   return indexes[path]
 end
 local function lexical(path,line)
@@ -82,6 +90,12 @@ end
 function M.with(values, callback)
   local previous=override; override=values
   local result=table.pack(pcall(callback)); override=previous
+  if not result[1] then error(result[2],0) end
+  return table.unpack(result,2,result.n)
+end
+function M.with_bound(callback,...)
+  local previous=override;override=nil
+  local result=table.pack(pcall(callback,...));override=previous
   if not result[1] then error(result[2],0) end
   return table.unpack(result,2,result.n)
 end
@@ -137,6 +151,11 @@ function M.capture()
       i=1
       while true do
         local name,value=debug.getupvalue(info.func,i); if not name then break end
+        if name=='_ENV' and bound_environments[value] then
+          for key,child in pairs(value) do
+            if key~='__typeql_locals' and not seen[key] then values[key]=child;seen[key]=true end
+          end
+        end
         if name~='_ENV' and not seen[name] then values[name]=value end
         i=i+1
       end
@@ -150,6 +169,8 @@ function M.capture()
 end
 function M.candidates(context,wanted)
   context=context or M.capture()
+  local definitions=package.loaded['typeql.runtime.definitions']
+  if context.path and wanted and definitions and definitions.restore_names then definitions.restore_names(context.path,wanted) end
   local out,seen,visited={},{},{}
   local function add(value,origin,rank)
     local entry=declarations[value]

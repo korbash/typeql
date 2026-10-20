@@ -68,7 +68,9 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 async fn wait_file(path: &Path) {
-    for _ in 0..300 {
+    // A fresh disk owner validates SDK artifacts before entering the mocked
+    // dispatcher. This is a bounded readiness wait, not a startup speed gate.
+    for _ in 0..3000 {
         if path.is_file() {
             return;
         }

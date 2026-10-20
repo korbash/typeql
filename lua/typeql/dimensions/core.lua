@@ -553,7 +553,7 @@ local function transform(value,seen)
   end
   if M.is(value) or M.is_value(value) then return M.unwrap(value) end
   if rawequal(value,M.null) then return nil end
-  if type(value)~='table' or getmetatable(value)~=nil then return value end
+  if not require('typeql.util').is_plain(value) then return value end
   seen=seen or {}; if seen[value] then return seen[value] end
   local out={};seen[value]=out
   for k,v in pairs(value) do out[k]=transform(v,seen) end
@@ -583,7 +583,7 @@ local function membership_request(method,dimension,value,dtype,prepare)
       local fact=facts[value];types[#types+1]=fact.type
       return {['$typeql_fact']={type=sets.state(fact.type).key,value=native.scalar(fact.value)}}
     end
-    if type(value)=='table' and getmetatable(value)==nil then
+    if require('typeql.util').is_plain(value) then
       local out={};for name,child in pairs(value) do out[name]=encode(child) end;return out
     end
     return native.scalar(value)

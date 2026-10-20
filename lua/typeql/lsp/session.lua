@@ -62,17 +62,34 @@ local function instrument(source, offsets, name)
   return table.concat(chunks)
 end
 
-local function copy_registries(value, seen)
+local function copy_registries(value, seen, changes)
   if not require('typeql.util').is_plain(value) then return value end
   if seen[value] then return seen[value] end
-  local result = {}
+  changes=changes or {dirty=false}
+  local result,loaded,values={},{},{}
   seen[value] = result
-  for key, child in pairs(value) do result[key] = copy_registries(child, seen) end
+  local function lookup(name)
+    if not loaded[name] then loaded[name]=true;values[name]=copy_registries(value[name],seen,changes) end
+    return values[name]
+  end
+  setmetatable(result,{
+    __index=function(_,name) return lookup(name) end,
+    __newindex=function(_,name,child) changes.dirty=true;loaded[name]=true;values[name]=child end,
+    __len=function() local n=0;while lookup(n+1)~=nil do n=n+1 end;return n end,
+    __pairs=function()
+      local names={};for name in pairs(value) do names[name]=true end
+      for name in pairs(loaded) do names[name]=values[name]~=nil or nil end
+      local name
+      return function() name=next(names,name);if name then return name,lookup(name) end end
+    end,
+    __metatable='TypeQL registry',
+  })
+  require('typeql.runtime.definitions').scope_alias(result,value,function() return not changes.dirty end)
   return result
 end
 
 function M.new(overlays)
-  local self = { modules = {}, loading = {}, overlays = {}, snapshots = {}, dependencies = {} }
+  local self = { modules = {}, loading = {}, overlays = {}, snapshots = {}, pending = {}, dependencies = {} }
   local entrypoint=os.getenv("TYPEQL_PROJECT_MODULE") or "project"
   local namespace=entrypoint:match("^(.*)%.")
   self.namespace=namespace
@@ -100,11 +117,18 @@ function M.new(overlays)
       source = input:read("*a"); input:close()
     end
     local environment = setmetatable({ require = self.require }, { __index = _G })
-    if overlay then
+    local offsets=overlay and overlay.offsets
+    if not offsets then
+      local index=require('typeql.dimensions.scope').binding_index(path)
+      offsets=index.offsets
+      require('typeql.dimensions.scope').set_index(path,index.scopes)
+    end
+    if offsets then
       local probe_name = "__typeql_lsp_capture"
       while source:find(probe_name, 1, true) do probe_name = probe_name .. "_" end
       local snapshots = {}
       self.snapshots[path] = snapshots
+      self.pending[path]=snapshots
       environment[probe_name] = function(offset)
         local entries = snapshots[offset] or {}
         snapshots[offset] = entries
@@ -114,7 +138,7 @@ function M.new(overlays)
           entries[#entries + 1] = environment_at(3, debug.getinfo(2, "f"))
         end
       end
-      source = instrument(source, overlay.offsets, probe_name)
+      source = instrument(source, offsets, probe_name)
     end
     local chunk = assert(load(source, "@" .. path, "t", environment))
     self.loading[name] = true
@@ -189,6 +213,18 @@ function M.new(overlays)
   return self
 end
 
+function M.flush(self)
+  local definitions=require('typeql.runtime.definitions')
+  definitions.begin_scopes()
+  for path,snapshots in pairs(self.pending) do
+    for offset,entries in pairs(snapshots) do
+      for ordinal,snapshot in ipairs(entries) do definitions.save_scope(path,offset,ordinal,snapshot) end
+    end
+    self.snapshots[path]=nil
+  end
+  self.pending={}
+end
+
 function M.for_request(request)
   if not request._session then
     local repaired = request.syntax and request.syntax.runtime_source
@@ -213,6 +249,11 @@ function M.runtime(request)
       session.modules[name]=nil
       session.overlays[name]={path=path,source=source,offsets=request.syntax.probe_offsets}
     end
+  end
+  local saved=os.getenv('TYPEQL_REBIND_READY')~='1' and require('typeql.runtime.definitions').load_scope(path,request.syntax.probe_offset) or {}
+  if #saved>0 then
+    session.project()
+    return saved,path,nil
   end
   local ok,failure
   if name == (os.getenv("TYPEQL_PROJECT_MODULE") or "project") or

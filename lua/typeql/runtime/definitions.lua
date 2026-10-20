@@ -9,6 +9,10 @@ local T=require('typeql.types')
 local P=require('typeql.project')
 local NS=require('typeql.namespaces')
 local M={}
+local decode_scope
+local scope_maps=setmetatable({}, {__mode='k'})
+local scope_aliases=setmetatable({}, {__mode='k'})
+local callable_indexes={}
 local ids=setmetatable({}, {__mode='k'})
 local restored=setmetatable({}, {__mode='v'})
 local functions=setmetatable({}, {__mode='k'})
@@ -59,12 +63,13 @@ end
 local function unkey(value)
   return value:sub(1,2)=='n:' and tonumber(value:sub(3)) or value:sub(3)
 end
-local function group(members,on_get)
+local function group(members,on_get,restore_value)
   local changed,values={},{}
   local function lookup(name)
     if changed[name] then return values[name] end
     local id=members[key(name)]
-    local value=id and M.get(id)
+    local value
+    if id then if restore_value then value=restore_value(id) else value=M.get(id) end end
     if value and on_get then on_get(name,value) end
     return value
   end
@@ -144,6 +149,7 @@ local function definition_id(value,path,component_id,canonical)
   if D.is_value(value) then local st=D.fact_state(value);return N.identity('sdk-fact',{type=S.state(st.type).key,value=N.scalar(st.value)},false) end
   if type(value)=='function' then
     if ids[value] then return ids[value] end
+    if path and path:sub(1,9)=='#lexical:' then return N.request{operation='allocate'} end
     local saved=functions[value]
     if saved and saved.restored then return assert(ids[value]) end
     local native_id=NS.function_id(value)
@@ -154,7 +160,7 @@ local function definition_id(value,path,component_id,canonical)
   if type(value)=='string' or type(value)=='number' or type(value)=='boolean' then return N.identity('sdk-literal',value,false) end
   return ids[value] or N.request{operation='allocate'}
 end
-function M.publish(value,selector)
+function M.publish(value,selector,reuse_known)
   local original_types=S.canonical_snapshot()
   local seen={}
   local identities={}
@@ -181,6 +187,7 @@ function M.publish(value,selector)
     local out=J.object();for k,v in pairs(values or {}) do out[k]=v==true end;return out
   end
   save=function(value,path)
+    if reuse_known and ids[value] then return ids[value] end
     if seen[value] then return seen[value] end
     local id=identify(value,path)
     seen[value]=id
@@ -239,7 +246,7 @@ function M.publish(value,selector)
     elseif type(value)=='function' then
       local saved=functions[value]
       if saved and saved.restored then
-        spec={};for name,item in pairs(saved) do spec[name]=item end
+        spec={};for name,item in pairs(saved) do if name~='bound' then spec[name]=item end end
       else
       local info=debug.getinfo(value,'Su')
       local parameters=J.array();for i=1,info.nparams do parameters[i]=debug.getlocal(value,i) end
@@ -248,6 +255,18 @@ function M.publish(value,selector)
       local metadata=require('typeql.function_metadata')
       spec.fallbacks=J.object();for _,name in ipairs(parameters) do spec.fallbacks[name]=metadata.has_fallback(value,name) end
       spec.documentation=metadata.get(value)
+      spec.upvalues=J.array()
+      for i=1,info.nups do local name=debug.getupvalue(value,i);spec.upvalues[#spec.upvalues+1]=name end
+      local path=spec.path
+      if not callable_indexes[path] then callable_indexes[path]=D.scope.binding_index(path).functions or {} end
+      local binding
+      for _,candidate in ipairs(callable_indexes[path]) do
+        if candidate.first==spec.line and candidate.last==spec.last then
+          if binding then binding=false;break end
+          binding=candidate
+        end
+      end
+      if binding then spec.binding={start=binding.start,['end']=binding['end'],offset=binding.offset,method=binding.method} end
       end
       functions[value]=spec
     elseif require('typeql.util').is_plain(value) then
@@ -271,7 +290,8 @@ function M.get(id)
     return group(values)
   end
   local value
-  if spec.kind=='Project' then
+  if spec.kind=='LexicalMap' then value=group(spec.members,nil,function(value) return decode_scope(value) end)
+  elseif spec.kind=='Project' then
     local existing=P.from_native(spec.native_id)
     if existing then restored[id]=existing;return existing end
     value=P.restore(spec.native_id,spec);restored[id]=value
@@ -366,8 +386,97 @@ function M.get(id)
   return value
 end
 function M.function_info(value) return functions[value] end
+function M.scope_alias(value,source,unchanged) scope_aliases[value]={source=source,unchanged=unchanged} end
+function M.restore_names(path,name)
+  if M.built then return end
+  for _,id in ipairs(N.request{operation='storage',method='declarations_get',path=path,name=name}) do M.get(id) end
+end
+function M.begin_scopes() scope_maps=setmetatable({}, {__mode='k'}) end
+-- Lexical bindings contain SDK references and small literal/module bindings,
+-- never a serialized VM, closure or arbitrary metatable.
+function M.save_scope(path,offset,ordinal,snapshot)
+  local modules={}
+  for name,value in pairs(package.loaded) do
+    if name=='typeql' or name:match('^typeql%.') then modules[value]={kind='Module',value=name} end
+  end
+  for name,value in pairs(package.loaded) do
+    if (name=='typeql' or name:match('^typeql%.')) and type(value)=='table' then
+      for field,member in pairs(value) do
+        if type(field)=='string' and type(member)=='function' and not modules[member] then modules[member]={kind='Member',value={module=name,name=field}} end
+      end
+    end
+  end
+  local active={}
+  local function encode(value,depth)
+    if value==nil or value==J.null then return {kind='Literal',value=J.null} end
+    if ids[value] then return {kind='Object',value=ids[value]} end
+    local alias=scope_aliases[value]
+    if alias and alias.unchanged() and ids[alias.source] then return {kind='Object',value=ids[alias.source]} end
+    if modules[value] then return modules[value] end
+    if scope_maps[value] then return {kind='Map',value=scope_maps[value]} end
+    if S.is(value) or D.is_expr(value) or E.is_metric(value) or P.is_project(value) or D.is_value(value) then
+      return {kind='Object',value=M.publish(value,'',true)}
+    end
+    local kind=type(value)
+    if kind=='function' then
+      local info=debug.getinfo(value,'S')
+      if info.what=='Lua' and info.source:sub(1,1)=='@' then
+        return {kind='Object',value=M.publish(value,'#lexical:'..info.source..':'..info.linedefined..':'..info.lastlinedefined,true)}
+      end
+      return nil
+    end
+    if kind=='string' or kind=='boolean' or kind=='number' and value==value and math.abs(value)~=math.huge then return {kind='Literal',value=value} end
+    if kind~='table' or not require('typeql.util').is_plain(value) or active[value] or depth>3 then return nil end
+    active[value]=true
+    local members=J.object()
+    for name,child in pairs(value) do
+      if type(name)=='string' or type(name)=='number' then
+        local encoded=encode(child,depth+1)
+        if not encoded then active[value]=nil;return nil end
+        members[key(name)]=encoded
+      else active[value]=nil;return nil end
+    end
+    active[value]=nil
+    local id=N.request{operation='storage',method='lexical_map_put',members=members}
+    scope_maps[value]=id
+    return {kind='Map',value=id}
+  end
+  local bindings=J.object()
+  local locals=snapshot.__typeql_locals or {}
+  for name,value in pairs(snapshot) do
+    if name~='__typeql_locals' and name~='__typeql_lsp_probe' and name~='_ENV' then
+      local encoded=encode(value,0)
+      if encoded then bindings[name]={value=encoded,['local']=locals[name]==true} end
+    end
+  end
+  for name in pairs(locals) do
+    if rawget(snapshot,name)==nil and name~='_ENV' then bindings[name]={value={kind='Literal',value=J.null},['local']=true} end
+  end
+  N.request{operation='storage',method='lexical_put',path=path,offset=offset,ordinal=ordinal,bindings=bindings}
+end
+decode_scope=function(value)
+    if value.kind=='Object' then return M.get(value.value)
+    elseif value.kind=='Module' then return require(value.value)
+    elseif value.kind=='Member' then return require(value.value.module)[value.value.name]
+    elseif value.kind=='Literal' then return clean(value.value)
+    elseif value.kind=='Map' then return M.get(value.value)
+    end
+    error('invalid lexical binding')
+end
+function M.load_scope(path,offset)
+  local result={}
+  for ordinal=1,8 do
+    local bindings=N.request{operation='storage',method='lexical_get',path=path,offset=offset,ordinal=ordinal}
+    if bindings==J.null then break end
+    local values,locals={},{}
+    for name,binding in pairs(bindings) do values[name]=decode_scope(binding.value);if binding['local'] then locals[name]=true end end
+    values.__typeql_locals=locals
+    result[#result+1]=setmetatable(values,{__index=function(_,name) if not locals[name] then return _G[name] end end})
+  end
+  return result
+end
 function M.load(module,loader)
-  if not os.getenv('TYPEQL_STORE_FILE') then return (loader or require)(module)() end
+  if not os.getenv('TYPEQL_STORE_FILE') and not os.getenv('TYPEQL_ROOT') or os.getenv('TYPEQL_STORE_FILE')==':memory:' then return (loader or require)(module)() end
   registry_module=module
   registry_loader=loader or require
   local id=N.request{operation='storage',method='registry_get',selector=module}
@@ -376,6 +485,7 @@ function M.load(module,loader)
     current_registry=M.get(id);ready_registries[current_registry]=true;return current_registry
   end
   reusable=true
+  M.built=true
   current_registry=with_inputs(function() return registry_loader(module)() end)
   if not reusable then return current_registry end
   local id=M.publish(current_registry,'')
@@ -383,6 +493,37 @@ function M.load(module,loader)
   return current_registry
 end
 function M.is_restored(registry) return ready_registries[registry]==true end
+local function bind_callable(spec)
+  if spec.bound then return spec.bound end
+  local binding=clean(spec.binding)
+  if not binding then return nil end
+  local scopes=M.load_scope(spec.path,binding.offset)
+  -- Multiple executions of a declaration need an occurrence discriminator.
+  -- Fall back rather than bind a closure to another loop iteration's values.
+  if #scopes~=1 then return nil end
+  local environment=scopes[1]
+  local present=environment.__typeql_locals
+  for _,name in ipairs(spec.upvalues or {}) do
+    if name~='_ENV' and rawget(environment,name)==nil and not present[name] then return nil end
+  end
+  environment.require=function(name)
+    if name==registry_module then return function(options)
+      if options~=nil then N.require_rebind() end
+      return current_registry
+    end end
+    return registry_loader(name)
+  end
+  D.scope.bind_environment(environment)
+  local file=assert(io.open(spec.path,'rb'));local source=file:read('*a');file:close()
+  local body=source:sub(binding.start+1,binding['end'])
+  if binding.method then body=body:gsub('^%(',function() return body:match('^%(%s*%)') and '(self' or '(self,' end,1) end
+  local chunk=load(string.rep('\n',spec.line-1)..'return function'..body,'@'..spec.path,'t',environment)
+  if not chunk then return nil end
+  local ok,fn=pcall(chunk)
+  if not ok or type(fn)~='function' then return nil end
+  spec.bound=fn
+  return fn
+end
 function M.model_changed()
   if current_registry and not publishing then model_dirty=true end
 end
@@ -419,13 +560,16 @@ function M.invoke(fn,...)
     local id=N.request{operation='storage',method='application_get',function_id=assert(ids[fn]),arguments=arguments}
     if id~=J.null then return M.get(id) end
   end
-  -- Bind a missing application to the current module environment. Captured
-  -- values are reconstructed by Lua; they are never serialized into the DB.
+  -- Compile only this callable against durable lexical SDK/literal bindings.
+  -- Unsupported closure environments use the explicit fresh-owner fallback.
   local target=fn
   if spec.restored then
-    N.require_rebind()
+    target=bind_callable(spec)
+    if not target then N.require_rebind() end
   end
-  local result=with_inputs(target,table.unpack(args,1,args.n))
+  local result
+  if spec.restored then result=with_inputs(function(...) return D.scope.with_bound(target,...) end,table.unpack(args,1,args.n))
+  else result=with_inputs(target,table.unpack(args,1,args.n)) end
   if not reusable then
     N.request{operation='storage',method='registry_forget',selector=registry_module}
     return result

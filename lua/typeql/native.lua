@@ -28,8 +28,8 @@ function M.observe(path,overlay)
   M.request{operation='storage',method='file',path=path,overlay=overlay}
   observed[path]=true
 end
-function M.scope_index(binary, path)
-  local output, failure = native.scope_index(binary, path)
+function M.scope_index(binary, path, bindings)
+  local output, failure = native.scope_index(binary, path, bindings)
   assert(output, failure)
   return json.decode(output)
 end

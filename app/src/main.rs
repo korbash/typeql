@@ -52,14 +52,6 @@ fn run_lua(arguments: &[String]) -> Result<i32, String> {
     command
         .current_dir(&cwd)
         .env("PWD", typeql_lsp::platform::normalized(&cwd));
-    command.env(
-        "TYPEQL_LSP_BIN",
-        workspace.library.join("bin").join(if cfg!(windows) {
-            "typeql.exe"
-        } else {
-            "typeql"
-        }),
-    );
     let status = command
         .arg(workspace.library.join("lua/typeql/runtime/run.lua"))
         .args(arguments)
@@ -282,7 +274,7 @@ fn main() {
     if !arguments.get(1).is_some_and(|a| {
         matches!(
             a.as_str(),
-            "--scope-index" | "--syntax" | "--help" | "--version"
+            "--scope-index" | "--binding-index" | "--syntax" | "--help" | "--version"
         )
     }) {
         if let Ok(w) = typeql_lsp::workspace::Workspace::discover() {
@@ -316,10 +308,12 @@ fn main() {
         println!("typeql sql|inspect|preview|schema|schema-check|benchmark|fixtures|test|doctor [ARGS]\ntypeql lock [--check]\ntypeql --run SCRIPT [ARGS] | --stdio | --web | --web-start");
         return;
     }
-    if !arguments
-        .get(1)
-        .is_some_and(|a| matches!(a.as_str(), "--syntax" | "--scope-index" | "lock"))
-    {
+    if !arguments.get(1).is_some_and(|a| {
+        matches!(
+            a.as_str(),
+            "--syntax" | "--scope-index" | "--binding-index" | "lock"
+        )
+    }) {
         if let Err(e) = typeql_lsp::workspace::Workspace::discover().and_then(|w| w.verify()) {
             eprintln!("{e}");
             std::process::exit(1);
@@ -353,13 +347,20 @@ fn main() {
                 println!("{}", serde_json::to_string(&explorer).unwrap());
                 0
             })
-    } else if arguments.get(1).map(String::as_str) == Some("--scope-index") {
+    } else if arguments
+        .get(1)
+        .is_some_and(|a| a == "--scope-index" || a == "--binding-index")
+    {
         (|| {
             let path = arguments
                 .get(2)
                 .ok_or("--scope-index requires a Lua file")?;
             let source = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-            let scopes = syntax::lexical_scopes(&source)?;
+            let scopes = if arguments[1] == "--binding-index" {
+                serde_json::json!({"scopes":syntax::lexical_scopes(&source)?,"offsets":syntax::probe_offsets(&source)?,"functions":syntax::callable_bindings(&source)?})
+            } else {
+                serde_json::to_value(syntax::lexical_scopes(&source)?).map_err(|e| e.to_string())?
+            };
             println!(
                 "{}",
                 serde_json::to_string(&scopes).map_err(|e| e.to_string())?

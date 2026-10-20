@@ -20,10 +20,11 @@ end
 local registry
 local tests={}
 local suite
+local session
 local function execute(r)
  local v=unpack_value(r.object)
  local args={};for i,a in ipairs(r.args or {}) do args[i]=unpack_value(a) end
- if r.op=='load' then registry=require('typeql.runtime.definitions').load(assert(os.getenv('TYPEQL_PROJECT_MODULE')));return pack(registry)
+ if r.op=='load' then session=session or require('typeql.lsp.session').new();registry=session.project();return pack(registry)
  elseif r.op=='module' then return pack(require(r.name))
  elseif r.op=='invoke' then
   local result=require('typeql.runtime.definitions').call(require(r.module)[r.name],table.unpack(args,1,#(r.args or {})))
@@ -64,7 +65,14 @@ local function execute(r)
  error('unknown bridge operation: '..tostring(r.op))
 end
 for line in io.lines() do
- local ok,result=xpcall(function() return require('typeql.native').command(execute,J.decode(line)) end,debug.traceback)
+ local request=J.decode(line)
+ local ok,result=xpcall(function() return require('typeql.native').command(function(r)
+   local result=execute(r)
+   if session then require('typeql.lsp.session').flush(session) end
+   return result
+ end,request) end,debug.traceback)
+ if os.getenv('TYPEQL_STORAGE_TRACE') then io.stderr:write('typeql-storage: op='..request.op..' model_built='..tostring(require('typeql.runtime.definitions').built==true)..'\n') end
  local rebind=not ok and type(result)=='table' and result.typeql_control=='rebind'
- output:write(J.encode(ok and {result=result} or {error=rebind and 'model binding required' or tostring(result),code=rebind and 'rebind' or nil}),'\n');output:flush()
+ local restart=not ok and tostring(result):find('semantic owner generation changed',1,true)
+ output:write(J.encode(ok and {result=result} or {error=rebind and 'model binding required' or tostring(result),code=rebind and 'rebind' or restart and 'restart' or nil}),'\n');output:flush()
 end

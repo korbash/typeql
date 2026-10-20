@@ -355,7 +355,13 @@ fn benchmark(b: &mut Bridge, r: &Value, args: &[String], load_ms: f64) -> Result
     )
 }
 pub fn run(command: &str, args: &[String]) -> Result<i32> {
-    match run_mode(command, args, false) {
+    let result = match run_mode(command, args, false) {
+        Err(error) if error == crate::tool_bridge::RESTART_REQUIRED => {
+            run_mode(command, args, false)
+        }
+        result => result,
+    };
+    match result {
         Err(error) if error == crate::tool_bridge::REBIND_REQUIRED => run_mode(command, args, true),
         result => result,
     }

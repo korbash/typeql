@@ -16,6 +16,8 @@ fn fingerprint(path: &Path) -> Option<u64> {
         hash.finish()
     })
 }
+#[cfg(unix)]
+type ArtifactStamp = Option<(u64, u64, u64, i64, i64, i64, i64)>;
 
 pub use crate::platform::file_uri;
 
@@ -38,6 +40,7 @@ struct Process {
     input: ChildStdin,
     output: std::sync::mpsc::Receiver<Result<Option<Value>, String>>,
     _inputs: Option<InputManifest>,
+    completed_requests: usize,
 }
 
 // Source buffers can exceed execve's per-environment-variable limit. Keep the
@@ -67,6 +70,42 @@ impl Drop for InputManifest {
     }
 }
 
+// Unsaved buffers never replace the shared saved model. Seed a private on-disk
+// owner from a committed, unlocked base; deleting it cannot affect other clients.
+struct OverlayStore(PathBuf);
+impl OverlayStore {
+    fn new(root: &Path, base: &Path) -> Result<Self, String> {
+        let directory = root.join(".typeql/overlays");
+        fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+        let store = Self(directory.join(format!("{}.redb", uuid::Uuid::new_v4())));
+        if let Some(parent) = base.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut name = base.as_os_str().to_owned();
+        name.push(".lock");
+        let lock = fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(PathBuf::from(name))
+            .map_err(|e| e.to_string())?;
+        lock.lock().map_err(|e| e.to_string())?;
+        if base.is_file() {
+            fs::copy(base, &store.0).map_err(|e| e.to_string())?;
+        }
+        Ok(store)
+    }
+}
+impl Drop for OverlayStore {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+        let mut lock = self.0.as_os_str().to_owned();
+        lock.push(".lock");
+        let _ = fs::remove_file(PathBuf::from(lock));
+    }
+}
+
 impl Drop for Process {
     fn drop(&mut self) {
         // The worker owns its process group, including scope-index helpers and
@@ -89,38 +128,21 @@ pub struct Worker {
     files: BTreeMap<PathBuf, Option<u64>>,
     dependencies: Vec<PathBuf>,
     overlays: Value,
-    saved_overlays: BTreeMap<String, Value>,
+    overlay_store: Option<OverlayStore>,
+    #[cfg(unix)]
+    artifact_fingerprints: BTreeMap<PathBuf, (ArtifactStamp, Option<u64>)>,
 }
 
 impl Worker {
     fn overlays(
         &mut self,
-        root: &Path,
-        files: &BTreeMap<PathBuf, Option<u64>>,
+        _root: &Path,
+        _files: &BTreeMap<PathBuf, Option<u64>>,
         open: Value,
     ) -> Result<Value, String> {
-        if self.files != *files {
-            self.saved_overlays.clear();
-            // Capture saved declaration scopes too. Opening another unchanged
-            // buffer can then use the existing graph instead of rebuilding it.
-            for path in files.keys().filter(|path| {
-                path.starts_with(root)
-                    && path.extension().is_some_and(|ext| ext == "lua")
-                    && !path.starts_with(root.join("lua/typeql"))
-            }) {
-                let source = fs::read_to_string(path).map_err(|error| error.to_string())?;
-                let uri = file_uri(path);
-                self.saved_overlays.insert(
-                    uri.clone(),
-                    json!({
-                        "uri": uri,
-                        "probe_offsets": crate::syntax::probe_offsets(&source)?,
-                        "source": source,
-                    }),
-                );
-            }
-        }
-        let mut overlays = self.saved_overlays.clone();
+        // Saved lexical scopes are in objects. Retain only open buffers here;
+        // the common loader instruments saved modules when actually loaded.
+        let mut overlays = BTreeMap::new();
         for overlay in open.as_array().into_iter().flatten() {
             if let Some(uri) = overlay["uri"].as_str() {
                 overlays.insert(uri.to_owned(), overlay.clone());
@@ -129,13 +151,50 @@ impl Worker {
         Ok(Value::Array(overlays.into_values().collect()))
     }
 
-    fn files(&self, root: &Path) -> BTreeMap<PathBuf, Option<u64>> {
+    fn artifact_fingerprint(&mut self, path: &Path) -> Option<u64> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let stamp = fs::metadata(path).ok().map(|m| {
+                (
+                    m.dev(),
+                    m.ino(),
+                    m.len(),
+                    m.mtime(),
+                    m.mtime_nsec(),
+                    m.ctime(),
+                    m.ctime_nsec(),
+                )
+            });
+            if let Some((old, value)) = self.artifact_fingerprints.get(path) {
+                if *old == stamp {
+                    return *value;
+                }
+            }
+            let value = fingerprint(path);
+            self.artifact_fingerprints
+                .insert(path.to_owned(), (stamp, value));
+            value
+        }
+        #[cfg(not(unix))]
+        {
+            fingerprint(path)
+        }
+    }
+    fn files(&mut self, root: &Path) -> BTreeMap<PathBuf, Option<u64>> {
         let mut files = BTreeMap::new();
         lua_files(&root.join("lua"), &mut files);
         for name in ["typeql.json", "typeql.local.json", "typeql.lock"] {
             files.insert(root.join(name), fingerprint(&root.join(name)));
         }
         if let Ok(workspace) = crate::workspace::Workspace::load(root) {
+            for path in [
+                workspace.syntax_helper_path(),
+                workspace.library.join(crate::platform::NATIVE_MODULE),
+                workspace.library.join("sdk.json"),
+            ] {
+                files.insert(path.clone(), self.artifact_fingerprint(&path));
+            }
             // A model namespace may live directly under the project root.
             // Find it using the same layouts as the Lua runtime; dependencies
             // discovered outside this namespace are tracked below as well.
@@ -157,7 +216,9 @@ impl Worker {
             lua_files(&workspace.library.join("lua/typeql"), &mut files);
         }
         for path in &self.dependencies {
-            files.insert(path.clone(), fingerprint(path));
+            if !files.contains_key(path) {
+                files.insert(path.clone(), fingerprint(path));
+            }
         }
         files
     }
@@ -180,6 +241,13 @@ impl Worker {
                 explorer,
                 rebind,
             );
+            if result
+                .as_ref()
+                .is_err_and(|error| error == crate::tool_bridge::RESTART_REQUIRED)
+            {
+                self.process = None;
+                continue;
+            }
             if result
                 .as_ref()
                 .is_err_and(|error| error == crate::tool_bridge::REBIND_REQUIRED)
@@ -208,9 +276,27 @@ impl Worker {
         rebind: bool,
     ) -> Result<Value, String> {
         let files = self.files(root);
+        // Direct SDK callers, as well as stdio, must register the active buffer.
+        // Otherwise a later command could mistake its unsaved text for a disk edit.
+        let mut open = overlays.as_array().cloned().unwrap_or_default();
+        if let (Some(uri), Some(source)) = (request["uri"].as_str(), request["source"].as_str()) {
+            if !open.iter().any(|input| input["uri"] == uri) {
+                let source = request["syntax"]["runtime_source"]
+                    .as_str()
+                    .unwrap_or(source);
+                let offsets = match request["syntax"].get("probe_offsets") {
+                    Some(offsets) => offsets.clone(),
+                    None => serde_json::to_value(crate::syntax::probe_offsets(source)?)
+                        .map_err(|e| e.to_string())?,
+                };
+                open.push(json!({"uri":uri,"source":source,"probe_offsets":offsets}));
+            }
+        }
+        let overlays = Value::Array(open);
         let overlays = self.overlays(root, &files, overlays)?;
         if self.files != files || self.overlays != overlays {
             self.process = None;
+            self.overlay_store = None;
             self.files = files;
             self.overlays = overlays;
         }
@@ -262,7 +348,23 @@ impl Worker {
                 .collect();
             command.env_remove("TYPEQL_STORE_INPUTS");
             command.env_remove("TYPEQL_STORE_INPUTS_FILE");
-            let inputs = if std::env::var_os("TYPEQL_STORE_FILE").is_some() {
+            let inputs = if workspace.store_path() != Path::new(":memory:") {
+                let unsaved = inputs.iter().any(|input| {
+                    let path = input["path"].as_str().unwrap();
+                    fs::read_to_string(path).ok().as_deref() != input["source"].as_str()
+                });
+                if unsaved && self.overlay_store.is_none() {
+                    // Publish the saved model independently first. A model built
+                    // while editing a new consumer buffer must still survive
+                    // shutting down this LSP and discarding its private overlay.
+                    let mut saved = crate::tool_bridge::Bridge::new(&workspace)?;
+                    saved.request(json!({"op":"load"}))?;
+                    drop(saved);
+                    self.overlay_store = Some(OverlayStore::new(root, &workspace.store_path())?);
+                }
+                if let Some(store) = &self.overlay_store {
+                    command.env("TYPEQL_STORE_FILE", &store.0);
+                }
                 let inputs = InputManifest::new(root, &json!(inputs))?;
                 command.env("TYPEQL_STORE_INPUTS_FILE", &inputs.0);
                 Some(inputs)
@@ -294,6 +396,7 @@ impl Worker {
                 input,
                 output,
                 _inputs: inputs,
+                completed_requests: 0,
             });
             message["overlays"] = self.overlays.clone();
         }
@@ -338,6 +441,9 @@ impl Worker {
             if response["code"] == "rebind" {
                 return Err(crate::tool_bridge::REBIND_REQUIRED.into());
             }
+            if response["code"] == "restart" {
+                return Err(crate::tool_bridge::RESTART_REQUIRED.into());
+            }
             return Err(response
                 .get("error")
                 .and_then(Value::as_str)
@@ -345,7 +451,15 @@ impl Worker {
                 .to_string());
         }
         let result = response.get("result").cloned().unwrap_or(Value::Null);
-        if rebind {
+        process.completed_requests += 1;
+        let recycle = process.completed_requests >= 32;
+        if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+            eprintln!(
+                "typeql-storage: operation={operation} model_built={} rebind={rebind}",
+                response["release_owner"] == true
+            );
+        }
+        if recycle || rebind || response["release_owner"] == true {
             self.process = None;
         }
         Ok(result)
@@ -533,7 +647,8 @@ end
             .as_str()
             .unwrap()
             .contains("String"));
-        assert_eq!(fixture.builds(), 3);
+        // The saved model was never overwritten by the private overlay.
+        assert_eq!(fixture.builds(), 2);
     }
 
     #[test]

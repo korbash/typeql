@@ -18,10 +18,18 @@ impl Default for CoreContext {
 }
 impl CoreContext {
     pub(crate) fn configured() -> Result<Self, String> {
-        let store = match std::env::var_os("TYPEQL_STORE_FILE") {
+        let path = std::env::var_os("TYPEQL_STORE_FILE").or_else(|| {
+            std::env::var_os("TYPEQL_ROOT").map(|root| {
+                std::path::PathBuf::from(root)
+                    .join(".typeql/model.redb")
+                    .into_os_string()
+            })
+        });
+        let store = match path {
+            Some(path) if path == ":memory:" => crate::storage::Store::memory()?,
             Some(path) => {
                 use sha2::{Digest, Sha256};
-                let store = crate::storage::Store::open(std::path::Path::new(&path))?;
+                let store = crate::storage::Store::shared(std::path::Path::new(&path))?;
                 let engine = std::env::var("TYPEQL_ENGINE_HASH")
                     .ok()
                     .or_else(|| {
@@ -49,7 +57,7 @@ impl CoreContext {
                     identity.update(std::fs::read(helper).unwrap_or_default());
                 }
                 let engine = format!("{:x}", identity.finalize());
-                store.prepare(&std::env::var("TYPEQL_ROOT").unwrap_or_default(), &engine)?;
+                store.configure(&std::env::var("TYPEQL_ROOT").unwrap_or_default(), &engine)?;
                 store
             }
             None => crate::storage::Store::memory()?,
@@ -94,6 +102,7 @@ impl CoreContext {
                 if self.command.get() {
                     return Err("nested semantic command".into());
                 }
+                self.store.start_command()?;
                 self.command.set(true);
                 Ok(())
             }
@@ -105,13 +114,13 @@ impl CoreContext {
                 self.store.commit()?;
                 self.clear_decoded();
                 self.command.set(false);
-                self.store.begin()
+                self.store.finish_command()
             }
             "abort" => {
                 self.clear_decoded();
                 self.command.set(false);
                 self.store.abort()?;
-                self.store.begin()
+                self.store.finish_command()
             }
             _ => Err(format!("unknown storage command {method}")),
         }

@@ -301,7 +301,14 @@ unsafe extern "C" fn scope_index(state: *mut LuaState) -> c_int {
         let binary = string(state, 1)?;
         let path = string(state, 2)?;
         let output = std::process::Command::new(binary)
-            .args(["--scope-index", &path])
+            .args([
+                if lua_toboolean(state, 3) != 0 {
+                    "--binding-index"
+                } else {
+                    "--scope-index"
+                },
+                &path,
+            ])
             .output()
             .map_err(|e| e.to_string())?;
         if !output.status.success() {

@@ -260,7 +260,11 @@ fn has_runtime(role: Role, value: &serde_json::Value) -> bool {
 }
 
 pub(crate) struct Store {
-    database: Database,
+    database: RefCell<Option<Database>>,
+    shared_path: Option<std::path::PathBuf>,
+    owner_lock: RefCell<Option<std::fs::File>>,
+    configuration: RefCell<Option<(String, String)>>,
+    generation: RefCell<Option<(String, u64)>>,
     transaction: RefCell<Option<WriteTransaction>>,
     project: RefCell<Option<Project>>,
     reads: std::cell::Cell<u64>,
@@ -268,6 +272,7 @@ pub(crate) struct Store {
     commits: std::cell::Cell<u64>,
     commit_ns: std::cell::Cell<u64>,
     input_conflict: std::cell::Cell<bool>,
+    conflict_reason: RefCell<Option<String>>,
     // Occurrence counters distinguish independent declarations with identical
     // constructor data. Only digests/counts survive between commands, not bodies.
     occurrences: RefCell<std::collections::HashMap<[u8; 32], u64>>,
@@ -275,6 +280,13 @@ pub(crate) struct Store {
     pub(crate) explorer_hint: RefCell<(String, Option<String>)>,
     changed: std::cell::Cell<bool>,
     row_writes: std::cell::Cell<u64>,
+}
+impl Drop for Store {
+    fn drop(&mut self) {
+        self.transaction.get_mut().take();
+        self.database.get_mut().take();
+        self.owner_lock.get_mut().take();
+    }
 }
 impl Store {
     pub(crate) fn memory() -> Result<Rc<Self>> {
@@ -284,6 +296,7 @@ impl Store {
             .map_err(|e| e.to_string())?;
         Self::new(db)
     }
+    #[cfg(test)]
     pub(crate) fn open(path: &Path) -> Result<Rc<Self>> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -296,8 +309,47 @@ impl Store {
         )
     }
     fn new(database: Database) -> Result<Rc<Self>> {
+        Self::new_owner(database, None, None)
+    }
+    pub(crate) fn shared(path: &Path) -> Result<Rc<Self>> {
+        let lock = Self::lock(path)?;
+        let database = Self::database(path)?;
+        Self::new_owner(database, Some(path.to_owned()), Some(lock))
+    }
+    fn lock(path: &Path) -> Result<std::fs::File> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut name = path.as_os_str().to_owned();
+        name.push(".lock");
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(std::path::PathBuf::from(name))
+            .map_err(|e| e.to_string())?;
+        file.lock()
+            .map_err(|e| format!("semantic database lock: {e}"))?;
+        Ok(file)
+    }
+    fn database(path: &Path) -> Result<Database> {
+        Database::builder()
+            .set_cache_size(32 * 1024 * 1024)
+            .create(path)
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+    fn new_owner(
+        database: Database,
+        shared_path: Option<std::path::PathBuf>,
+        lock: Option<std::fs::File>,
+    ) -> Result<Rc<Self>> {
         let store = Rc::new(Self {
-            database,
+            database: RefCell::new(Some(database)),
+            shared_path,
+            owner_lock: RefCell::new(lock),
+            configuration: RefCell::new(None),
+            generation: RefCell::new(None),
             transaction: RefCell::new(None),
             project: RefCell::new(None),
             reads: Default::default(),
@@ -305,6 +357,7 @@ impl Store {
             commits: Default::default(),
             commit_ns: Default::default(),
             input_conflict: Default::default(),
+            conflict_reason: Default::default(),
             occurrences: Default::default(),
             bound_scopes: Default::default(),
             explorer_hint: Default::default(),
@@ -360,14 +413,73 @@ impl Store {
         if self.transaction.borrow().is_some() {
             return Err("storage command already active".into());
         }
-        *self.transaction.borrow_mut() =
-            Some(self.database.begin_write().map_err(|e| e.to_string())?);
+        *self.transaction.borrow_mut() = Some(
+            self.database
+                .borrow()
+                .as_ref()
+                .ok_or("semantic database is closed")?
+                .begin_write()
+                .map_err(|e| e.to_string())?,
+        );
         Ok(())
+    }
+    pub(crate) fn configure(&self, root: &str, engine: &str) -> Result<()> {
+        self.prepare(root, engine)?;
+        *self.configuration.borrow_mut() = Some((root.into(), engine.into()));
+        Ok(())
+    }
+    pub(crate) fn start_command(&self) -> Result<()> {
+        let Some(path) = &self.shared_path else {
+            return Ok(());
+        };
+        if self.transaction.borrow().is_none() {
+            *self.owner_lock.borrow_mut() = Some(Self::lock(path)?);
+            *self.database.borrow_mut() = Some(Self::database(path)?);
+            self.begin()?;
+            if let Some((root, engine)) = self.configuration.borrow().as_ref() {
+                self.prepare(root, engine)?;
+            }
+        }
+        self.ensure_project()?;
+        let generation = {
+            let project = self.project.borrow();
+            let project = project.as_ref().unwrap();
+            (project.database_id.clone(), project.model_revision)
+        };
+        if self
+            .generation
+            .borrow()
+            .as_ref()
+            .is_some_and(|old| *old != generation)
+        {
+            self.abort()?;
+            self.finish_command()?;
+            return Err("semantic owner generation changed; restart its Lua owner".into());
+        }
+        *self.generation.borrow_mut() = Some(generation);
+        Ok(())
+    }
+    pub(crate) fn finish_command(&self) -> Result<()> {
+        if self.shared_path.is_some() {
+            // Drop redb before releasing the advisory lock. No idle worker
+            // retains a database lock, write transaction or decoded page cache.
+            self.database.borrow_mut().take();
+            self.owner_lock.borrow_mut().take();
+            Ok(())
+        } else {
+            self.begin()
+        }
     }
     pub(crate) fn commit(&self) -> Result<()> {
         self.validate_inputs()?;
         if self.input_conflict.get() {
-            return Err("source changed during a semantic command; restart its owner".into());
+            return Err(format!(
+                "source changed during a semantic command; restart its owner ({})",
+                self.conflict_reason
+                    .borrow()
+                    .as_deref()
+                    .unwrap_or("inputs changed")
+            ));
         }
         if !self.changed.get() {
             self.transaction
@@ -404,6 +516,7 @@ impl Store {
     }
     pub(crate) fn abort(&self) -> Result<()> {
         self.input_conflict.set(false);
+        self.conflict_reason.borrow_mut().take();
         self.changed.set(false);
         self.project.borrow_mut().take();
         self.transaction
@@ -1302,6 +1415,7 @@ impl Store {
                         .ok()
                         .map(|bytes| format!("{:x}", Sha256::digest(bytes)));
                     if hash != file.active_hash {
+                        *self.conflict_reason.borrow_mut() = Some(file.path.clone());
                         return Ok(true);
                     }
                 }
@@ -1317,6 +1431,12 @@ impl Store {
             .iter()
             .any(|(name, expected)| Self::environment_hash(name) != *expected);
         if tree_changed || file_changed || environment_changed {
+            if tree_changed {
+                *self.conflict_reason.borrow_mut() = Some("Lua file inventory changed".into());
+            }
+            if environment_changed {
+                *self.conflict_reason.borrow_mut() = Some("observed environment changed".into());
+            }
             self.input_conflict.set(true);
         }
         Ok(())
@@ -1349,12 +1469,13 @@ impl Store {
             source: Option<String>,
         }
         let input_manifest = match std::env::var_os("TYPEQL_STORE_INPUTS_FILE") {
-            Some(path) => std::fs::read_to_string(&path)
-                .map_err(|e| format!("storage input manifest {}: {e}", Path::new(&path).display()))?,
+            Some(path) => std::fs::read_to_string(&path).map_err(|e| {
+                format!("storage input manifest {}: {e}", Path::new(&path).display())
+            })?,
             None => std::env::var("TYPEQL_STORE_INPUTS").unwrap_or_else(|_| "[]".into()),
         };
         let inputs: Vec<Input> = serde_json::from_str(&input_manifest)
-        .map_err(|e| format!("storage input manifest: {e}"))?;
+            .map_err(|e| format!("storage input manifest: {e}"))?;
         let inputs: std::collections::HashMap<String, Option<String>> = inputs
             .into_iter()
             .map(|input| {
@@ -1400,9 +1521,9 @@ impl Store {
             file.overlay = overlay;
             current.push(file);
         }
-        changed |= inputs
-            .keys()
-            .any(|path| !current.iter().any(|file| &file.path == path));
+        // An unobserved editor buffer is not a dependency of the saved model.
+        // Existing dependencies above are checked against their active overlay;
+        // new files are recorded if the command actually reads them.
         if changed {
             self.occurrences.borrow_mut().clear();
             self.bound_scopes.borrow_mut().clear();
@@ -1515,7 +1636,10 @@ impl Store {
         self.ensure_project()?;
         if changed {
             self.input_conflict.set(true);
-            return Err("source changed during a semantic command; restart its owner".into());
+            *self.conflict_reason.borrow_mut() = Some(path.clone());
+            return Err(format!(
+                "source changed during a semantic command; restart its owner ({path})"
+            ));
         }
         let revision = self.project.borrow().as_ref().unwrap().model_revision;
         let file = FileRecord {
@@ -1606,7 +1730,8 @@ impl Store {
                     }
                 }
             }
-            "definition_put" | "definition_get" | "registry_put" | "registry_get"
+            "declarations_get" | "lexical_map_put" | "lexical_put" | "lexical_get"
+            | "definition_put" | "definition_get" | "registry_put" | "registry_get"
             | "registry_forget" | "application_get" | "application_put" => {
                 facade::evaluate(self, request)
             }

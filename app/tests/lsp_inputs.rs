@@ -8,7 +8,7 @@ use std::{
 use typeql_lsp::protocol::{read_message, write_message};
 
 #[test]
-fn large_saved_and_unsaved_models_support_lsp_with_memory_and_file_stores() {
+fn large_saved_and_unsaved_models_support_lsp_with_default_and_overridden_disk_stores() {
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     for durable in [false, true] {
         let root =
@@ -109,6 +109,7 @@ end
             "{completion}"
         );
         assert_eq!(root.join(".typeql/graph.redb").is_file(), durable);
+        assert_eq!(root.join(".typeql/model.redb").is_file(), !durable);
         if durable {
             assert!(!fs::read_dir(root.join(".typeql"))
                 .unwrap()

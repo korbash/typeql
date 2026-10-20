@@ -7,6 +7,7 @@ local objects=setmetatable({}, {__mode='v'})
 local originals=setmetatable({}, {__mode='k'})
 local runtime=setmetatable({}, {__mode='v'})
 local runtime_ids=setmetatable({}, {__mode='k'})
+local canonical_sources=setmetatable({}, {__mode='k'})
 local plans=setmetatable({}, {__mode='v'})
 local plan_types=setmetatable({}, {__mode='v'})
 local pins=setmetatable({}, {__mode='k'})
@@ -21,7 +22,10 @@ local function handle(value)
   if not id then id=native.request{operation='allocate'};runtime_ids[value]=id;runtime[id]=value end
   return {_runtime=id}
 end
-function M.source(value) return handle(value) end
+function M.source(value)
+  local id=canonical_sources[value]
+  return id and {source_id=id} or handle(value)
+end
 function M.bind_runtime(value,id) runtime_ids[value]=id;runtime[id]=value end
 function M.restore_target(value,plan,id)
   M.bind_runtime(value,id)
@@ -144,6 +148,7 @@ function M.source_batch()
 end
 function M.confirm_sources(entries)
   for _,entry in ipairs(entries) do
+    canonical_sources[entry.source]=nil
     sent_runtime[entry.source]=entry;sent_keys[source_key(entry.data)]=entry
   end
 end
@@ -246,7 +251,11 @@ local function decode_source(s)
   if s.dimension_filter and s.dimension_filter~=json.null then out.dimension_filter=M.ref(s.dimension_filter) end
   return out
 end
-M.decode_source=decode_source
+function M.decode_source(source,id)
+  local value=decode_source(source)
+  if id then canonical_sources[value]=id end
+  return value
+end
 decode=function(key,value,node)
   if value==json.null then return nil end
   if key=='plan' then return M.plan(value) end

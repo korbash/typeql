@@ -145,6 +145,15 @@ struct Reverse {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 enum Definition {
+    LexicalMap {
+        members: BTreeMap<String, ScopeValue>,
+    },
+    LexicalScope {
+        path: String,
+        offset: u64,
+        ordinal: u64,
+        bindings: BTreeMap<String, ScopeBinding>,
+    },
     Project {
         native_id: u64,
         name: String,
@@ -209,6 +218,10 @@ enum Definition {
         #[serde(default)]
         fallbacks: BTreeMap<String, bool>,
         documentation: Option<Documentation>,
+        #[serde(default)]
+        binding: Option<CallableBinding>,
+        #[serde(default)]
+        upvalues: Vec<String>,
     },
     Literal {
         value: serde_json::Value,
@@ -249,6 +262,36 @@ impl Argument {
         }
     }
 }
+#[derive(Clone, Serialize, Deserialize)]
+struct ScopeBinding {
+    value: ScopeValue,
+    local: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct CallableBinding {
+    start: usize,
+    end: usize,
+    offset: u64,
+    method: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value")]
+enum ScopeValue {
+    Object(u64),
+    Module(String),
+    Member { module: String, name: String },
+    Literal(serde_json::Value),
+    Map(u64),
+}
+impl ScopeValue {
+    fn references(&self, ids: &mut Vec<u64>) {
+        match self {
+            Self::Object(id) => ids.push(*id),
+            Self::Map(id) => ids.push(*id),
+            _ => (),
+        }
+    }
+}
 impl Codec for Definition {
     type Body = Self;
     fn stored(&self, _: &Store, _: Role, _: &[u8]) -> Result<Self> {
@@ -260,6 +303,17 @@ impl Codec for Definition {
     fn dependencies(&self, db: &Store, _: Role, _: &[u8]) -> Result<Vec<u64>> {
         let mut ids = Vec::new();
         match self {
+            Self::LexicalMap { members } => {
+                for value in members.values() {
+                    value.references(&mut ids);
+                }
+            }
+            Self::LexicalScope { path, bindings, .. } => {
+                ids.push(db.file(path, None)?);
+                for binding in bindings.values() {
+                    binding.value.references(&mut ids);
+                }
+            }
             Self::Project {
                 native_id,
                 namespaces,
@@ -372,6 +426,66 @@ impl Codec for Definition {
 pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_json::Value> {
     use serde_json::{json, Value};
     match request["method"].as_str().unwrap_or("") {
+        "declarations_get" => {
+            let path = request["path"].as_str().ok_or("missing declaration file")?;
+            let path = std::path::Path::new(path)
+                .canonicalize()
+                .unwrap_or_else(|_| path.into())
+                .to_string_lossy()
+                .into_owned();
+            let name = request["name"].as_str().ok_or("missing declaration name")?;
+            let selector = format!("declarations:{}:{path}:{name}", path.len());
+            let Some(id) = db.find_selected_id(Role::Definition, &selector)? else {
+                return Ok(json!([]));
+            };
+            let Some(Definition::Group { members }) = db.load(Role::Definition, &id)? else {
+                return Err("invalid declaration directory".into());
+            };
+            Ok(json!(members.values().collect::<Vec<_>>()))
+        }
+        "lexical_map_put" => {
+            let members: BTreeMap<String, ScopeValue> =
+                serde_json::from_value(request["members"].clone())
+                    .map_err(|e| format!("invalid lexical map: {e}"))?;
+            let id = db.identity("lexical-map", &members, false)?;
+            db.save(Role::Definition, &id, &Definition::LexicalMap { members })?;
+            Ok(json!(id))
+        }
+        "lexical_get" | "lexical_put" => {
+            let path = request["path"].as_str().ok_or("missing lexical path")?;
+            let offset = request["offset"].as_u64().ok_or("missing lexical offset")?;
+            let ordinal = request["ordinal"]
+                .as_u64()
+                .filter(|n| (1..=8).contains(n))
+                .ok_or("invalid lexical occurrence")?;
+            let selector = format!("lexical:{}:{path}:{offset}:{ordinal}", path.len());
+            if request["method"] == "lexical_get" {
+                let Some(id) = db.find_selected_id(Role::Definition, &selector)? else {
+                    return Ok(Value::Null);
+                };
+                let Some(Definition::LexicalScope { bindings, .. }) =
+                    db.load(Role::Definition, &id)?
+                else {
+                    return Err("invalid lexical scope row".into());
+                };
+                serde_json::to_value(bindings).map_err(|e| e.to_string())
+            } else {
+                let bindings = serde_json::from_value(request["bindings"].clone())
+                    .map_err(|e| format!("invalid lexical bindings: {e}"))?;
+                let id = db.selected_id(Role::Definition, &selector)?;
+                db.save(
+                    Role::Definition,
+                    &id,
+                    &Definition::LexicalScope {
+                        path: path.into(),
+                        offset,
+                        ordinal,
+                        bindings,
+                    },
+                )?;
+                Ok(json!(true))
+            }
+        }
         "registry_forget" => {
             let selector = request["selector"]
                 .as_str()
@@ -435,6 +549,26 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             let definition: Definition = serde_json::from_value(request["definition"].clone())
                 .map_err(|e| format!("invalid SDK definition: {e}"))?;
             db.save(Role::Definition, &id, &definition)?;
+            if let Definition::Expression { syntax } = &definition {
+                if syntax.declaration {
+                    if let (Some(location), Some(name)) = (&syntax.definition, &syntax.name) {
+                        let path = std::path::Path::new(&location.path)
+                            .canonicalize()
+                            .unwrap_or_else(|_| (&location.path).into())
+                            .to_string_lossy()
+                            .into_owned();
+                        let selector = format!("declarations:{}:{path}:{name}", path.len());
+                        let directory = db.selected_id(Role::Definition, &selector)?;
+                        let mut members = match db.load(Role::Definition, &directory)? {
+                            Some(Definition::Group { members }) => members,
+                            None => BTreeMap::new(),
+                            _ => return Err("invalid declaration directory".into()),
+                        };
+                        members.insert(id.to_string(), id);
+                        db.save(Role::Definition, &directory, &Definition::Group { members })?;
+                    }
+                }
+            }
             Ok(json!(id))
         }
         "definition_get" => {
