@@ -2,6 +2,17 @@ local expect = require('spec.native_support')
 local tq = require('typeql')
 
 describe('Automatic formula nullability', function()
+  it('preserves missing referenced identities without a primitive cast', function()
+    local p = tq.project()
+    local entity = p:dimension { name = 'OptionalIdentity', identity = tq.String }
+    local rows = p:dimension { name = 'OptionalIdentityRows', metrics = {
+      reference = tq.returns(entity | tq.Null),
+    } }
+    expect.equal(tq.type_of(rows.reference.id), tq.String | tq.Null)
+    local view = rows:assign { key = rows.reference.id }
+    expect.equal(tq.type_of(view.key), tq.String | tq.Null)
+  end)
+
   it('uses identity carrier types in aggregate lookups and record projections', function()
     local p = tq.project()
     local calendar = p:dimension { name = 'IdentityCalendar', identity = tq.Day }

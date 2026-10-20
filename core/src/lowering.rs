@@ -309,6 +309,15 @@ pub(crate) fn apply(request: &Value) -> Result<Value> {
         }
         action => return Err(format!("unknown application action {action}")),
     }
+    if semantics["identity"] == true && fact.nullable {
+        returns_override = Some(crate::sets::with_engine(|e| {
+            e.combine(
+                "union",
+                returns_override.as_deref().unwrap_or(&value.returns),
+                semantics["null"].as_str().ok_or("missing null dimension")?,
+            )
+        })?);
+    }
     if action != "null" {
         semantics["method"] = json!("application_result");
         semantics["inferred"] = json!(returns_override.as_deref().unwrap_or(&value.returns));
