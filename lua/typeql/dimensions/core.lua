@@ -389,11 +389,18 @@ function M.attach_declaration(p,domain,name,returns,raw,options)
 end
 function M.declare(p,domain,name,returns,options)
   assert(sets.is(domain),'metric domain must be a dimension')
-  assert(sets.is(returns),'metric result must be a dimension')
+  if type(returns)=='function' then
+    assert(options==nil,'inferred metric formula does not accept a fourth argument')
+    options={formula=returns};returns=nil
+  elseif type(returns)=='table' and not sets.is(returns) then
+    assert(options==nil,'inferred metric options do not accept a fourth argument')
+    options=returns;returns=nil
+  end
+  assert(returns==nil or sets.is(returns),'metric result must be a dimension')
   assert(type(name)=='string' and name:match('^[%a_][%w_]*$'),'invalid metric name')
   if type(options)=='function' then options={formula=options} end
   options=options or {}
-  if options.inverse and nullable(returns) then error('invertible metric cannot return null on its domain',2) end
+  if options.inverse and returns and nullable(returns) then error('invertible metric cannot return null on its domain',2) end
   local ps=M.project_state(p)
   local root=backing(domain,p)
   serial=serial+1
@@ -404,19 +411,26 @@ function M.declare(p,domain,name,returns,options)
   if options.formula then
     local compiled=options.formula(domain)
     assert(M.is_expr(compiled),'metric formula must return a symbolic metric')
-    assert(sets.subtype(M.type_of(compiled),returns),'metric formula has incompatible result type')
+    if returns then
+      assert(sets.subtype(M.type_of(compiled),returns),'metric formula has incompatible result type')
+    else
+      returns=M.type_of(compiled)
+    end
     value=M.unwrap(compiled)
   elseif name=='id' and options.inverse then
+    assert(sets.is(returns),'source metric requires a declared result dimension')
     local representation=returns
     types.configure(refs.type_of(root),representation)
     value=engine.dimension_cast(root.fields.__fact,representation)
     internal='__fact'
   else
+    assert(sets.is(returns),'source metric requires a declared result dimension')
     local rt=returns
     value=engine.declare_field(root,internal,rt,{unique=options.inverse,doc=options.doc})
     types.add_property(refs.type_of(root),internal,semantics.new(refs.type_of(root),internal,
       semantics.declare(rt,{unique=options.inverse,doc=options.doc})))
   end
+  if options.inverse and nullable(returns) then error('invertible metric cannot return null on its domain',2) end
   es[decl]={declaration=true,domain=domain,type=returns,source=domain,project=p,
     name=name,internal=internal,value=value,inverse=options.inverse==true,
     definition=definition,formula=options.formula,implementation=options.implementation,doc=options.doc}
@@ -701,7 +715,7 @@ apply=function(decl,receiver)
     graph={version=1,arena=true,plans=plans,source={tag='unit'}}}
   local value=engine.materialize(response,{project=s.project,source=engine.state(raw).source,parents={s.value,raw},_pins={root,domain,raw,s.value}},preferred)
   local public=sets.decode(response.public,preferred)
-  return wrap(value,sets.from_key(public.returns,public),source_of(receiver),{decl=decl})
+  return wrap(value,sets.from_key(public.returns,public),source_of(receiver),{decl=decl,identity_owner=s.identity and receiver or nil})
 end
 M.apply=apply
 local methods={}
@@ -833,7 +847,7 @@ function methods:interface(context,options)
         local owner=ds[self] or es[self]
         local raw=owner and owner.value
         local field=raw and ((engine.state(raw).field_map or {})[name] or (engine.state(raw).semantic_fields or {})[name])
-        value=wrap(field or s.value,result_type,self,{decl=candidate.value})
+        value=wrap(field or s.value,result_type,self,{decl=candidate.value,identity_owner=s.identity and self or nil})
         applied=true
       else applied,value=pcall(function() return apply(candidate.value,project_receiver(self,candidate.path)) end) end
       if not applied then
@@ -954,16 +968,34 @@ function methods:from(physical,builder)
       for name,raw in pairs(read) do input[name]=physical_view(physical[name],raw) end
     else input=physical_view(physical,read) end
     local values=builder(input)
-    if M.is(values) then return M.unwrap(values) end
+    if M.is(values) then
+      local raw=M.unwrap(values)
+      local candidate=resolve(self,'id',scope.capture())
+      local declaration=candidate and es[candidate.value]
+      local field=engine.state(raw).field_map.id
+      -- A reverse binding assigns a carrier key to this target entity, just
+      -- as the field-map form below does for its internal identity field.
+      if declaration and (declaration.identity or declaration.internal=='__fact') and field
+        and sets.subtype(engine.state(field).returns,declaration.type) then
+        raw=engine.invoke(raw,'assign',{id=engine.dimension_cast(field,refs.type_of(target))})
+      end
+      return raw
+    end
     local out={}
     for key,value in pairs(values) do
       local internal=type(key)=='table' and es[key] and es[key].internal or key
+      local is_identity=internal=='__fact'
+      local identity_type
       if type(internal)=='string' then
         local candidate=resolve(self,internal,scope.capture())
-        if candidate then internal=es[candidate.value].internal end
+        if candidate then
+          local declaration=es[candidate.value]
+          internal=declaration.internal;is_identity=declaration.identity or internal=='__fact'
+          identity_type=declaration.type
+        end
       end
       out[internal]=M.unwrap(value)
-      if internal=='__fact' then out[internal]=engine.dimension_cast(out[internal],refs.type_of(target)) end
+      if is_identity and (not identity_type or sets.subtype(M.type_of(value),identity_type)) then out[internal]=engine.dimension_cast(out[internal],refs.type_of(target)) end
     end
     return engine.model(p,{name='reverse_'..sets.name(self):gsub('[^%w_]','_'),metrics=out})
   end else read_builder=builder end
@@ -1209,9 +1241,11 @@ lookup=function(receiver,key,internal)
     preferred=setmetatable({}, {__index=function(_,key)return canonical[key] or resolved[key] end})
     local value=engine.materialize(response,{project=s.project,source=engine.state(raw).source,parents={s.value,raw},_pins={root,s.domain,raw,s.value}},preferred)
     local public=sets.decode(response.public,preferred)
-    return wrap(value,sets.from_key(public.returns,public),source_of(receiver),{decl=candidate.value})
+    return wrap(value,sets.from_key(public.returns,public),source_of(receiver),{decl=candidate.value,identity_owner=s.identity and receiver or nil})
   end
   if candidate then return apply(candidate.value,project_receiver(receiver,candidate.path)) end
+  local owner=es[receiver] and es[receiver].identity_owner
+  if owner and resolve(owner,key,namespace_context) then return lookup(owner,key,internal) end
   if key=='at' then return methods.at end
   if sets.is(receiver) and not ds[receiver] and not owned(receiver) then return nil end
   if dimension and dimension.row_fields then

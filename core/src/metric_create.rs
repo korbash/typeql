@@ -112,7 +112,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
         .map_err(|e| format!("invalid metric draft: {e}"))?;
     create(request, draft)
 }
-pub(crate) fn create(request: &Value, draft: Draft) -> Result<Value, String> {
+pub(crate) fn create(request: &Value, mut draft: Draft) -> Result<Value, String> {
     // Validate source handles before any formula/type allocation. Lua only
     // confirms updates after the complete metric response succeeds.
     let source_id = if let Some(id) = draft.source_id {
@@ -160,6 +160,27 @@ pub(crate) fn create(request: &Value, draft: Draft) -> Result<Value, String> {
         .as_u64()
         .map(|v| v as usize)
         .or(expression);
+    if request["builder"]["tag"] == "membership" {
+        let target = request["builder"]["semantics"]["left"]
+            .as_str()
+            .ok_or("missing membership type")?;
+        let key = crate::arena::keys(&[request["builder"]["formula"].clone()])?[0]
+            .as_str()
+            .ok_or("missing membership value key")?
+            .to_owned();
+        let inverse = crate::sets::with_engine(|e| e.negate(target))?;
+        draft.true_refinements.push(crate::catalog::Refinement {
+            target: key.clone(),
+            subtype: target.into(),
+            preserve_null: false,
+        });
+        draft.false_refinements.push(crate::catalog::Refinement {
+            target: key,
+            subtype: inverse,
+            preserve_null: true,
+        });
+        out["refinements"] = json!({"true":draft.true_refinements,"false":draft.false_refinements});
+    }
     let mut metric = Metric {
         id: 0,
         project_id: draft.project_id.or_else(|| {

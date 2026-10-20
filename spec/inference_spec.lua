@@ -2,6 +2,91 @@ local expect = require('spec.native_support')
 local tq = require('typeql')
 
 describe('Automatic formula nullability', function()
+  it('uses identity carrier types in aggregate lookups and record projections', function()
+    local p = tq.project()
+    local calendar = p:dimension { name = 'IdentityCalendar', identity = tq.Day }
+    local rows = p:catalog { name = 'IdentityDates', metrics = {
+      day = tq.returns(tq.Day), amount = tq.returns(tq.Number),
+    }, rows = { {day='2026-01-01',amount=4} } }
+    expect.equal(tq.type_of(calendar.id), tq.Day)
+    local total = rows.amount:sum { by = rows.day }
+    expect.equal(tq.type_of(total:at(calendar.id)), tq.Number)
+    local key = tq.product { source = tq.String, code = tq.String }
+    local event = p:dimension { name = 'IdentityEvent', identity = key }
+    expect.equal(tq.type_of(event.id.source), tq.String)
+    local read = p:derive { name = 'IdentityProjection', metrics = { code = event.id.code } }
+    expect.equal(tq.type_of(read.code), tq.String)
+  end)
+
+  it('keeps inferred literal types in derived fields and reverse bindings', function()
+    local p = tq.project()
+    local status = p:dimension { name = 'LiteralStatus', one_of = { 'open', 'closed' } }
+    local item = p:dimension { name = 'LiteralItem', identity = tq.String,
+      metrics = { status = tq.returns(status) } }
+    local raw = p:derive { name = 'LiteralStorage', metrics = {
+      id = item.id, payload = item.status,
+    } }:materialized_as { database = 'demo', table = 'items' }
+    local fixed = raw.id:literal('open')
+    expect.truthy(tq.is_subtype(tq.type_of(fixed), status))
+    expect.raises('incompatible type for id', function()
+      item:from(raw, function(input) return { id = input.id:literal(7), status = input.id:literal('open') } end)
+    end)
+    local rows = raw:assign { status = fixed }
+    expect.truthy(tq.is_subtype(tq.type_of(rows.status), status))
+    item:from(raw, function(input) return input:assign { status = input.id:literal('open') } end)
+    expect.contains(p:compile_sql(item), "'open'")
+    expect.equal(tq.type_of(raw.id:literal(nil)), tq.Null)
+  end)
+
+  it('infers declared formula metrics and retains explicit source contracts', function()
+    local p = tq.project()
+    local rows = p:dimension { name = 'FormulaSource', metrics = {
+      amount = tq.returns(tq.Number | tq.Null),
+    } }
+    local doubled = p:metric(rows, 'doubled', function(row) return row.amount * 2 end)
+    expect.equal(tq.type_of(doubled(rows)), tq.Number | tq.Null)
+    local present = p:metric(rows, 'present', { doc = 'Defined amount.',
+      formula = function(row) return row.amount:is_not_null():choose(row.amount, 0) end })
+    expect.equal(tq.type_of(present(rows)), tq.Number)
+    local entity = p:dimension { name = 'FormulaEntity', identity = tq.String }
+    local required = p:metric(entity, 'source_flag', tq.Bool)
+    expect.equal(tq.type_of(required(entity)), tq.Bool)
+    expect.raises('source metric requires', function() p:metric(rows, 'unknown', {}) end)
+    expect.raises('incompatible result type', function()
+      p:metric(rows, 'wrong', tq.String, function(row) return row.amount end)
+    end)
+  end)
+
+  it('infers nominal participants through membership guards without casts', function()
+    local p = tq.project()
+    local person = p:dimension { name = 'GuardPerson', identity = tq.String,
+      metrics = { label = tq.returns(tq.String) } }
+    local machine = p:dimension { name = 'GuardMachine', one_of = { 'machine' } }
+    local participant = p:dimension { name = 'GuardParticipant', one_of = { person, machine } }
+    local rows = p:dimension { name = 'ParticipantRows', metrics = {
+      actor = tq.returns(participant), flag = tq.returns(tq.Bool),
+    } }
+    expect.equal(tq.type_of(rows.flag:choose(rows.actor, rows.actor:literal('machine', machine))), participant)
+    local people = rows:filter(rows.actor:isin(person))
+    expect.truthy(tq.is_subtype(tq.type_of(people.actor), person))
+    expect.equal(tq.type_of(people.actor.label), tq.String)
+    expect.equal(tq.type_of(rows.actor:where(rows.actor:in_(machine), nil)), machine | tq.Null)
+    expect.equal(tq.type_of(rows:filter(rows.actor:in_(machine):coalesce(false):not_()).actor), person)
+    expect.equal(tq.type_of(rows:filter(rows.actor:in_(person)).actor.label), tq.String)
+  end)
+
+  it('narrows closed codes through equality filters combined with decoder hints', function()
+    local p = tq.project()
+    local codes = p:dimension { name = 'ClosedCodes', one_of = { 'open', 'closed' } }
+    local rows = p:dimension { name = 'CodedRows', metrics = {
+      status = tq.returns(codes), detail = tq.returns(tq.String | tq.Null),
+    } }
+    local selected = rows:filter(rows.status:eq('open')
+      :semantic_subtype(rows.detail, tq.String, {preserve_null=false}))
+    expect.equal(tq.type_of(selected.status), tq.type_of(rows.status:literal('open')))
+    expect.equal(tq.type_of(rows.status), codes)
+  end)
+
   it('narrows guarded values without changing the source contract', function()
     local p = tq.project()
     local rows = p:dimension { name = 'GuardedRows', metrics = {

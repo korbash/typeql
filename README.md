@@ -26,6 +26,21 @@ Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
 See [reverse bindings](docs/reverse-sources.md) for implementing one dimension
 from several explicitly selected physical sources, including archive fallback.
 
+### Inferred formula metrics
+
+Formula metrics infer their result type, including nullability:
+
+```lua
+core.doubled = project:metric(raw.Record, "doubled", {
+  formula = function(row) return row.amount * 2 end,
+})
+```
+
+The third argument may also be the formula function itself. The existing form
+with an explicit result dimension remains available and checks the formula
+against that contract. Source metrics without a formula require a result
+dimension because there is no expression from which to infer one.
+
 ### Project namespaces
 
 `project:namespace(name)` creates a namespace or returns the same handle in that

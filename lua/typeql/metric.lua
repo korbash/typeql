@@ -165,6 +165,14 @@ local function new_metric(state)
   state.native_id=response.id
   state.expression=response.expression and ast.ref(response.expression.id,response.expression.node,expression_pins)
   state.formula=response.formula and ast.ref(response.formula.id,response.formula.node,formula_pins)
+  if response.refinements then
+    for _,branch in ipairs{'true','false'} do
+      state[branch..'_refinements']={}
+      for i,r in ipairs(response.refinements[branch]) do
+        state[branch..'_refinements'][i]={target=r.target,subtype=sets.from_key(r.subtype),preserve_null=r.preserve_null}
+      end
+    end
+  end
   state._builder=nil;state._checks=nil
   local object = setmetatable({}, metric_metatable)
   put_state(object, state)
@@ -2123,7 +2131,7 @@ local function metric_literal(metric, value, value_type)
     value,
     state.project,
     state.source,
-    value_type or types.for_literal(value)
+    value_type or require('typeql.dimensions.set').literal(value, types.for_literal(value))
   )
 end
 

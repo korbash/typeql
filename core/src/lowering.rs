@@ -185,6 +185,14 @@ pub(crate) fn apply(request: &Value) -> Result<Value> {
     let action = plan["action"].as_str().unwrap_or("");
     let mut value = declaration.clone();
     let mut returns_override: Option<String> = None;
+    if semantics["identity"] == true {
+        returns_override = Some(
+            semantics["result"]
+                .as_str()
+                .ok_or("missing identity result")?
+                .into(),
+        );
+    }
     let mut clear_unused = false;
     let mut expression = json!(value.expression);
     let mut formula = json!(value.formula);
@@ -308,6 +316,9 @@ pub(crate) fn apply(request: &Value) -> Result<Value> {
         exposed = result["value"]["type"].clone();
         if (value.shape != MetricShape::Scalar
             || matches!(action, "local" | "local_formula" | "lifted"))
+            && returns_override
+                .as_ref()
+                .is_none_or(|returns| returns == &value.returns)
             && result["value"]["guard_domain"] != true
             && result["value"]["guard_null"] != true
         {
