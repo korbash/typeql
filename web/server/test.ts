@@ -3,6 +3,7 @@ import {spawnSync} from 'node:child_process';
 import {readdirSync,mkdirSync,readFileSync,writeFileSync,rmSync,mkdtempSync} from 'node:fs';
 import {resolve,join,dirname} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
+import './generate-contract.ts';
 const web=fileURLToPath(new URL('../',import.meta.url)),sdk=resolve(web,'..');
 const extension=process.platform==='win32'?'.exe':'';
 const env={...process.env,TYPEQL_LSP_BIN:join(sdk,'bin/typeql'+extension)};

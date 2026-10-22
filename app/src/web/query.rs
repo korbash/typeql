@@ -4,7 +4,27 @@ use std::collections::{HashMap, HashSet};
 fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
 }
-fn literal(parameter: &Value, value: &Value) -> ApiResult<String> {
+struct Parameter {
+    kind: &'static str,
+    value: String,
+    cast: Option<&'static str>,
+}
+impl Parameter {
+    fn sql_literal(&self) -> String {
+        let value = if self.kind == "TEXT" {
+            quote(&self.value)
+        } else {
+            if self.kind == "BOOLEAN" {
+                self.value.to_ascii_uppercase()
+            } else {
+                self.value.clone()
+            }
+        };
+        self.cast
+            .map_or(value.clone(), |cast| format!("CAST({value} AS {cast})"))
+    }
+}
+fn parameter(parameter: &Value, value: &Value) -> ApiResult<Parameter> {
     let name = parameter["name"].as_str().unwrap_or("");
     let error = |text: &str| ApiError::new(400, format!("{name}: {text}"));
     if value.is_null() || value.as_str() == Some("") {
@@ -37,7 +57,11 @@ fn literal(parameter: &Value, value: &Value) -> ApiResult<String> {
             })
             .collect::<Vec<_>>()
             .join(",");
-        return Ok(quote(&format!("[{encoded}]")));
+        return Ok(Parameter {
+            kind: "TEXT",
+            value: format!("[{encoded}]"),
+            cast: None,
+        });
     }
     match parameter["value_type"].as_str().unwrap_or("") {
         "Number" => {
@@ -55,13 +79,33 @@ fn literal(parameter: &Value, value: &Value) -> ApiResult<String> {
             if !n.is_finite() {
                 return Err(error("ожидается конечное число"));
             }
-            Ok(ryu_js::Buffer::new().format_finite(n).to_owned())
+            Ok(Parameter {
+                kind: "REAL",
+                value: ryu_js::Buffer::new().format_finite(n).to_owned(),
+                cast: None,
+            })
         }
         "Boolean" => match value {
-            Value::Bool(true) => Ok("TRUE".into()),
-            Value::Bool(false) => Ok("FALSE".into()),
-            Value::String(s) if s == "true" => Ok("TRUE".into()),
-            Value::String(s) if s == "false" => Ok("FALSE".into()),
+            Value::Bool(true) => Ok(Parameter {
+                kind: "BOOLEAN",
+                value: "true".into(),
+                cast: None,
+            }),
+            Value::Bool(false) => Ok(Parameter {
+                kind: "BOOLEAN",
+                value: "false".into(),
+                cast: None,
+            }),
+            Value::String(s) if s == "true" => Ok(Parameter {
+                kind: "BOOLEAN",
+                value: "true".into(),
+                cast: None,
+            }),
+            Value::String(s) if s == "false" => Ok(Parameter {
+                kind: "BOOLEAN",
+                value: "false".into(),
+                cast: None,
+            }),
             _ => Err(error("ожидается true или false")),
         },
         kind => {
@@ -74,17 +118,21 @@ fn literal(parameter: &Value, value: &Value) -> ApiResult<String> {
                 {
                     return Err(error("ожидается ISO-дата"));
                 }
-                Ok(format!(
-                    "CAST({} AS {})",
-                    quote(text),
-                    if kind == "Date" {
+                Ok(Parameter {
+                    kind: "TEXT",
+                    value: text.into(),
+                    cast: Some(if kind == "Date" {
                         "DATE"
                     } else {
                         "TIMESTAMP_TZ"
-                    }
-                ))
+                    }),
+                })
             } else {
-                Ok(quote(text))
+                Ok(Parameter {
+                    kind: "TEXT",
+                    value: text.into(),
+                    cast: None,
+                })
             }
         }
     }
@@ -97,7 +145,11 @@ fn valid_date(text: &str) -> bool {
         || chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f").is_ok()
         || chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M").is_ok()
 }
-pub fn bind_sql(preview: &Value, values: &Value) -> ApiResult<String> {
+fn rewrite_parameters(
+    preview: &Value,
+    values: &Value,
+    mut replace: impl FnMut(Parameter) -> String,
+) -> ApiResult<String> {
     let sql = preview["sql"].as_str().unwrap_or("");
     let bytes = sql.as_bytes();
     let parameters: HashMap<_, _> = preview["parameters"]
@@ -158,7 +210,7 @@ pub fn bind_sql(preview: &Value, values: &Value) -> ApiResult<String> {
             let parameter = parameters
                 .get(name)
                 .ok_or_else(|| ApiError::new(400, format!("Неизвестный параметр {name}")))?;
-            output.extend(literal(parameter, &values[name])?.bytes());
+            output.extend(replace(self::parameter(parameter, &values[name])?).bytes());
             used.insert(name);
             continue;
         } else {
@@ -176,10 +228,50 @@ pub fn bind_sql(preview: &Value, values: &Value) -> ApiResult<String> {
     }
     Ok(String::from_utf8(output).unwrap())
 }
+/// SQL text for explicit copy/export. Query execution uses separate bindings.
+pub fn bind_sql(preview: &Value, values: &Value) -> ApiResult<String> {
+    rewrite_parameters(preview, values, |parameter| parameter.sql_literal())
+}
+pub struct BoundQuery {
+    pub statement: String,
+    pub bindings: Value,
+}
+/// Snowflake SQL API positional bindings. Values never enter the SQL string.
+/// https://docs.snowflake.com/en/developer-guide/sql-api/submitting-requests
+pub fn bind_parameters(preview: &Value, values: &Value) -> ApiResult<BoundQuery> {
+    let mut bindings = serde_json::Map::new();
+    let statement = rewrite_parameters(preview, values, |parameter| {
+        bindings.insert(
+            (bindings.len() + 1).to_string(),
+            serde_json::json!({"type":parameter.kind,"value":parameter.value}),
+        );
+        parameter
+            .cast
+            .map_or_else(|| "?".into(), |cast| format!("CAST(? AS {cast})"))
+    })?;
+    Ok(BoundQuery {
+        statement,
+        bindings: Value::Object(bindings),
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn execution_keeps_strings_dates_and_repeated_parameters_in_bindings() {
+        let preview = json!({"sql":"SELECT :name, :date, :name, ':name' -- :date", "parameters":[{"name":"name","value_type":"String"},{"name":"date","value_type":"Date"}]});
+        let attack = "'); DROP TABLE x; --";
+        let bound = bind_parameters(&preview, &json!({"name":attack,"date":"2026-10-22"})).unwrap();
+        assert_eq!(
+            bound.statement,
+            "SELECT ?, CAST(? AS DATE), ?, ':name' -- :date"
+        );
+        assert_eq!(
+            bound.bindings,
+            json!({"1":{"type":"TEXT","value":attack},"2":{"type":"TEXT","value":"2026-10-22"},"3":{"type":"TEXT","value":attack}})
+        );
+    }
     #[test]
     fn placeholders_preserve_quotes_comments_and_casts() {
         let preview = json!({"sql":"SELECT :name, ':name', \"a:name\", $$:name$$, 1::NUMBER -- :name\n/* :name */", "parameters":[{"name":"name","value_type":"String"}]});

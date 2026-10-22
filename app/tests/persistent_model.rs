@@ -48,6 +48,7 @@ end
         command
             .current_dir(&self.0)
             .env("TYPEQL_SELECTED_LAUNCHER", "test")
+            .env("TYPEQL_LSP_TRUST_PROJECT", "1")
             .env("TYPEQL_EXPLORER_AUTOSTART", "0")
             .env("TYPEQL_EDITOR_BRIDGE", "0")
             .env_remove("TYPEQL_ROOT")

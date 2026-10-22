@@ -13,18 +13,22 @@ local loader, failure = package.loadlib(filename, 'luaopen_typeql_core')
 assert(loader, 'cannot load TypeQL Rust core; from the SDK run cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- native: ' .. tostring(failure))
 local native, storage_failure = loader()
 assert(native, storage_failure)
+assert(native.abi==1, "incompatible TypeQL native ABI; rebuild the SDK")
 local array_template, object_template = json.array(), json.object()
 local M = {library=filename}
-local failed_command=false
-local rebind_requested=false
+local function failure(message,code)
+  if not code then return message end
+  return setmetatable({message=message,code=code},{__tostring=function(self) return tostring(self.message) end})
+end
+function M.error_code(value) return type(value)=='table' and value.code or nil end
 function M.isolated_request(message,path,cpath)
-  local value,failure=native.isolated_request(json.encode(message),path,cpath)
-  if not value then return {ok=false,error=failure,code=tostring(failure):find('semantic owner generation changed',1,true) and 'restart' or nil} end
+  local value,message,code=native.isolated_request(json.encode(message),path,cpath)
+  if not value then return {ok=false,error=message,code=code} end
   return json.decode(value)
 end
 function M.require_rebind()
-  rebind_requested=true
-  error({typeql_control='rebind'},0)
+  M.request{operation='control',method='rebind'}
+  error(failure('model binding required','rebind'),0)
 end
 function M.observe(path,overlay)
   path=paths.normalize(path)
@@ -46,41 +50,32 @@ function M.scalar(value)
   return value
 end
 function M.request(request)
-  local response, failure = native.request_data(request,json.null,array_template,object_template)
+  local response, message, code = native.request_data(request,json.null,array_template,object_template)
   local sets=package.loaded['typeql.dimensions.set']
   if sets and sets.transport_result then sets.transport_result(request,response~=nil) end
-  if response==nil then error(failure, 2) end
+  if response==nil then error(failure(message,code), 2) end
   return response
 end
 function M.identity(kind,parts,distinct)
   return M.request{operation='storage',method='identity',kind=kind,parts=parts,distinct=distinct}
 end
 function M.command(fn,...)
-  assert(not failed_command,'semantic command was rolled back; restart its Lua owner')
-  M.request{operation='storage',method='begin'}
-  local result=table.pack(xpcall(function(...)
+  local args=table.pack(...)
+  local result=table.pack(native.command(function()
     for name in pairs(package.loaded) do
       local path=package.searchpath(name,package.path)
       if path then M.observe(path) end
     end
-    return fn(...)
-  end,debug.traceback,...))
-  if rebind_requested then result={n=2,false,{typeql_control='rebind'}} end
-  local ok,failure=pcall(function()
+    local values=table.pack(fn(table.unpack(args,1,args.n)))
     local definitions=package.loaded['typeql.runtime.definitions']
-    if result[1] and definitions then definitions.flush() end
-    M.request{operation='storage',method=result[1] and 'commit' or 'abort'}
-  end)
+    if definitions then definitions.flush() end
+    return table.unpack(values,1,values.n)
+  end))
   for _,name in ipairs{'typeql.dimensions.set','typeql.types','typeql.ast'} do
     local module=package.loaded[name]
     if module and module.end_command then module.end_command() end
   end
-  if not ok then
-    failed_command=true
-    pcall(M.request,{operation='storage',method='abort'})
-    error(failure,0)
-  end
-  if not result[1] then failed_command=true;error(result[2],0) end
+  if not result[1] then error(failure(result[2],result[3]),0) end
   return table.unpack(result,2,result.n)
 end
 local lua_searcher=package.searchers[2]

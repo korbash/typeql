@@ -1,0 +1,3279 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "typeql:explorer:v1",
+  "$defs": {
+    "Definition": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "path",
+        "line"
+      ],
+      "additionalProperties": true
+    },
+    "NamespaceExport": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "definition": {
+          "$ref": "#/$defs/Definition"
+        }
+      },
+      "required": [
+        "namespace",
+        "name"
+      ],
+      "additionalProperties": true
+    },
+    "NamespaceMetric": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "semanticId": {
+          "type": "string"
+        },
+        "definition": {
+          "$ref": "#/$defs/Definition"
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "semanticId"
+      ],
+      "additionalProperties": true
+    },
+    "NamespaceEntry": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "anyOf": [
+            {
+              "const": "function"
+            },
+            {
+              "const": "dimension"
+            },
+            {
+              "const": "metric"
+            }
+          ]
+        },
+        "semanticId": {
+          "type": "string"
+        },
+        "exportDefinition": {
+          "$ref": "#/$defs/Definition"
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceMetric"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "definition": {
+          "$ref": "#/$defs/Definition"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": true
+    },
+    "NamespaceCatalog": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "imports": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "layer": {
+          "type": "string"
+        },
+        "metricCount": {
+          "type": "number"
+        },
+        "functionCount": {
+          "type": "number"
+        },
+        "exports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceEntry"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "exports"
+      ],
+      "additionalProperties": true
+    },
+    "InspectionLink": {
+      "type": "object",
+      "properties": {
+        "namespace": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "exports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "nameAliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "semanticId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "named": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "literal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "literalBase": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "definition": {
+          "$ref": "#/$defs/Definition"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InspectionLink"
+          }
+        },
+        "fieldNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": true
+    },
+    "FunctionParameter": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "const": "dimension"
+            },
+            {
+              "const": "metric"
+            },
+            {
+              "const": "value"
+            },
+            {
+              "const": "predicate"
+            }
+          ]
+        },
+        "type": {
+          "$ref": "#/$defs/InspectionLink"
+        },
+        "description": {
+          "type": "string"
+        },
+        "default": {},
+        "optional": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "hasDefault": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InspectionLink"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "optional",
+        "choices"
+      ],
+      "additionalProperties": true
+    },
+    "Configuration": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": {}
+        },
+        "signature": {
+          "$ref": "#/$defs/Inspection"
+        },
+        "code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "arguments"
+      ],
+      "additionalProperties": true
+    },
+    "RelatedModel": {
+      "type": "object",
+      "properties": {
+        "access": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "projection": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "applicability": {
+                "anyOf": [
+                  {
+                    "const": "full"
+                  },
+                  {
+                    "const": "partial"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "projection",
+              "applicability"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "description": {
+          "type": "string"
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InspectionLink"
+          }
+        },
+        "nearest": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "exports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "nameAliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "semanticId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "named": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "literal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "literalBase": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "definition": {
+          "$ref": "#/$defs/Definition"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InspectionLink"
+          }
+        },
+        "fieldNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "metrics",
+        "name"
+      ],
+      "additionalProperties": true
+    },
+    "LiteralVariant": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "fields": {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "const": false
+              },
+              {
+                "const": true
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "value",
+        "fields"
+      ],
+      "additionalProperties": true
+    },
+    "SetStructure": {
+      "type": "object",
+      "properties": {
+        "dimension": {
+          "$ref": "#/$defs/InspectionLink"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "literal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SetStructure"
+          }
+        },
+        "truncated": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        }
+      },
+      "required": [
+        "dimension",
+        "operation",
+        "children"
+      ],
+      "additionalProperties": true
+    },
+    "Construction": {
+      "type": "object",
+      "properties": {
+        "operation": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "reference": {
+          "$ref": "#/$defs/InspectionLink"
+        },
+        "expression": {
+          "type": "string"
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Construction"
+          }
+        },
+        "truncated": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        }
+      },
+      "required": [
+        "operation",
+        "children"
+      ],
+      "additionalProperties": true
+    },
+    "ScopedMetric": {
+      "type": "object",
+      "properties": {
+        "domain": {
+          "$ref": "#/$defs/InspectionLink"
+        },
+        "result": {
+          "$ref": "#/$defs/InspectionLink"
+        },
+        "relation": {
+          "anyOf": [
+            {
+              "const": "partial"
+            },
+            {
+              "const": "direct"
+            },
+            {
+              "const": "inherited"
+            }
+          ]
+        },
+        "status": {
+          "anyOf": [
+            {
+              "const": "selected"
+            },
+            {
+              "const": "shadowed"
+            },
+            {
+              "const": "ambiguous"
+            },
+            {
+              "const": "available"
+            }
+          ]
+        },
+        "origin": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "number"
+        },
+        "distance": {
+          "type": "number"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "projection": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "type": "string"
+        },
+        "export": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "module": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": true
+        },
+        "scope": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "line": {
+              "type": "number"
+            },
+            "first": {
+              "type": "number"
+            },
+            "last": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "path",
+            "line"
+          ],
+          "additionalProperties": true
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "exports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "nameAliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "semanticId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "named": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "literal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "literalBase": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "definition": {
+          "$ref": "#/$defs/Definition"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InspectionLink"
+          }
+        },
+        "fieldNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "domain",
+        "result",
+        "relation",
+        "status",
+        "origin",
+        "priority",
+        "projection",
+        "name"
+      ],
+      "additionalProperties": true
+    },
+    "RelatedModels": {
+      "type": "object",
+      "properties": {
+        "same": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RelatedModel"
+          }
+        },
+        "broader": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RelatedModel"
+          }
+        },
+        "narrower": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RelatedModel"
+          }
+        },
+        "overlapping": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RelatedModel"
+          }
+        }
+      },
+      "required": [
+        "same",
+        "broader",
+        "narrower",
+        "overlapping"
+      ],
+      "additionalProperties": true
+    },
+    "Grouping": {
+      "type": "object",
+      "properties": {
+        "branches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "$ref": "#/$defs/InspectionLink"
+              },
+              "flags": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "number"
+                }
+              }
+            },
+            "required": [
+              "type",
+              "flags"
+            ],
+            "additionalProperties": true
+          }
+        }
+      },
+      "required": [
+        "branches"
+      ],
+      "additionalProperties": true
+    },
+    "Inspection": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "string"
+        },
+        "identityReference": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "exports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "nameAliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "semanticId": {
+          "type": "string"
+        },
+        "namespaces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceCatalog"
+          }
+        },
+        "literalVariants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LiteralVariant"
+          }
+        },
+        "grouping": {
+          "$ref": "#/$defs/Grouping"
+        },
+        "version": {
+          "const": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "const": "function"
+            },
+            {
+              "const": "dimension"
+            },
+            {
+              "const": "metric"
+            },
+            {
+              "const": "fact"
+            }
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "member": {
+          "type": "string"
+        },
+        "typeLabel": {
+          "type": "string"
+        },
+        "types": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InspectionLink"
+          }
+        },
+        "alternatives": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InspectionLink"
+          }
+        },
+        "related": {
+          "$ref": "#/$defs/RelatedModels"
+        },
+        "definition": {
+          "$ref": "#/$defs/Definition"
+        },
+        "source": {
+          "$ref": "#/$defs/InspectionLink"
+        },
+        "sourceFiles": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "usageCode": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "line": {
+              "type": "number"
+            },
+            "focusLine": {
+              "type": "number"
+            },
+            "code": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "line",
+            "focusLine",
+            "code"
+          ],
+          "additionalProperties": true
+        },
+        "sourceCode": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "line": {
+              "type": "number"
+            },
+            "focusLine": {
+              "type": "number"
+            },
+            "code": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "line",
+            "focusLine",
+            "code"
+          ],
+          "additionalProperties": true
+        },
+        "formula": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "language": {
+              "type": "string"
+            },
+            "dependencies": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/InspectionLink"
+              }
+            }
+          },
+          "required": [
+            "code",
+            "language",
+            "dependencies"
+          ],
+          "additionalProperties": true
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Inspection"
+          }
+        },
+        "functions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "capability": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "capability",
+              "kind"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "commonFunctions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "capability": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "capability",
+              "kind"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "unused": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FunctionParameter"
+          }
+        },
+        "argumentStyle": {
+          "const": "lua"
+        },
+        "nullable": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "groupKey": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "invertible": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "origin": {
+          "type": "string"
+        },
+        "applicability": {
+          "anyOf": [
+            {
+              "const": "full"
+            },
+            {
+              "const": "partial"
+            },
+            {
+              "const": "ambiguous"
+            }
+          ]
+        },
+        "error": {
+          "type": "string"
+        },
+        "projection": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "components": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/InspectionLink"
+          }
+        },
+        "callables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Inspection"
+          }
+        },
+        "structure": {
+          "$ref": "#/$defs/SetStructure"
+        },
+        "construction": {
+          "$ref": "#/$defs/Construction"
+        },
+        "scope": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "line": {
+              "type": "number"
+            },
+            "coverage": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "coverage"
+          ],
+          "additionalProperties": true
+        },
+        "scopeGroups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "metrics": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ScopedMetric"
+                }
+              }
+            },
+            "required": [
+              "key",
+              "title",
+              "metrics"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "interfaceError": {
+          "type": "string"
+        },
+        "references": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Inspection"
+          }
+        },
+        "referencesTruncated": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "name",
+        "kind",
+        "typeLabel",
+        "types",
+        "metrics",
+        "functions",
+        "commonFunctions"
+      ],
+      "additionalProperties": true
+    },
+    "TypeDeclaration": {
+      "type": "object",
+      "properties": {
+        "typeAlias": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "exports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "nameAliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "semanticId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "named": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "literal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "literalBase": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "definition": {
+          "$ref": "#/$defs/Definition"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InspectionLink"
+          }
+        },
+        "fieldNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": true
+    },
+    "RelationshipNode": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "declarations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TypeDeclaration"
+          }
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "exports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "nameAliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "semanticId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "named": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "literal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "literalBase": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "definition": {
+          "$ref": "#/$defs/Definition"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InspectionLink"
+          }
+        },
+        "fieldNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "additionalProperties": true
+    },
+    "RelationshipEdge": {
+      "type": "object",
+      "properties": {
+        "identityReference": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "invertible": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "applicability": {
+          "type": "string"
+        },
+        "projection": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "exports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "nameAliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "semanticId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "named": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "literal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "literalBase": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "definition": {
+          "$ref": "#/$defs/Definition"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InspectionLink"
+          }
+        },
+        "fieldNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "target",
+        "file",
+        "name"
+      ],
+      "additionalProperties": true
+    },
+    "RelationshipGraph": {
+      "type": "object",
+      "properties": {
+        "namespaces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceCatalog"
+          }
+        },
+        "typeEdges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RelationshipEdge"
+          }
+        },
+        "version": {
+          "const": 1
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RelationshipNode"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RelationshipEdge"
+          }
+        },
+        "coverage": {
+          "anyOf": [
+            {
+              "const": "project-declarations"
+            },
+            {
+              "const": "snapshot"
+            }
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "nodes",
+        "edges",
+        "coverage"
+      ],
+      "additionalProperties": true
+    },
+    "NamespaceCounts": {
+      "type": "object",
+      "properties": {
+        "graphMetricCount": {
+          "type": "number"
+        },
+        "metricCount": {
+          "type": "number"
+        },
+        "hiddenMetricCount": {
+          "type": "number"
+        },
+        "functionCount": {
+          "type": "number"
+        },
+        "hiddenFunctionCount": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "metricCount",
+        "hiddenMetricCount",
+        "functionCount",
+        "hiddenFunctionCount"
+      ],
+      "additionalProperties": true
+    },
+    "NamespaceTreeNode": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "const": "metric"
+            },
+            {
+              "const": "folder"
+            },
+            {
+              "const": "file"
+            },
+            {
+              "const": "export"
+            }
+          ]
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceTreeNode"
+          }
+        },
+        "entry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NamespaceMetric"
+            },
+            {
+              "$ref": "#/$defs/NamespaceEntry"
+            }
+          ]
+        },
+        "source": {
+          "type": "string"
+        },
+        "graphMetricCount": {
+          "type": "number"
+        },
+        "metricCount": {
+          "type": "number"
+        },
+        "hiddenMetricCount": {
+          "type": "number"
+        },
+        "functionCount": {
+          "type": "number"
+        },
+        "hiddenFunctionCount": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "key",
+        "name",
+        "kind",
+        "children",
+        "metricCount",
+        "hiddenMetricCount",
+        "functionCount",
+        "hiddenFunctionCount"
+      ],
+      "additionalProperties": true
+    },
+    "GraphNode": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "componentIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "typeConflict": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "declarationCount": {
+          "type": "number"
+        },
+        "id": {
+          "type": "string"
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "declarations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TypeDeclaration"
+          }
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "exports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "nameAliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "semanticId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "named": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "literal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "literalBase": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "definition": {
+          "$ref": "#/$defs/Definition"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InspectionLink"
+          }
+        },
+        "fieldNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "additionalProperties": true
+    },
+    "GraphEdge": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "identityReference": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "invertible": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "applicability": {
+          "type": "string"
+        },
+        "projection": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "exports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "nameAliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "semanticId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "named": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "literal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "literalBase": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "definition": {
+          "$ref": "#/$defs/Definition"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InspectionLink"
+          }
+        },
+        "fieldNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "target",
+        "file",
+        "name"
+      ],
+      "additionalProperties": true
+    },
+    "GraphData": {
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GraphNode"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GraphEdge"
+          }
+        },
+        "root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodes",
+        "edges",
+        "root"
+      ],
+      "additionalProperties": true
+    },
+    "GraphEdgeGroup": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GraphEdge"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "target",
+        "metrics"
+      ],
+      "additionalProperties": true
+    },
+    "FileConnections": {
+      "type": "object",
+      "properties": {
+        "incoming": {
+          "type": "number"
+        },
+        "outgoing": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "incoming",
+        "outgoing"
+      ],
+      "additionalProperties": true
+    },
+    "TypeCandidate": {
+      "type": "object",
+      "properties": {
+        "typeId": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "exports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "nameAliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "semanticId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "named": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "literal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "literalBase": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "definition": {
+          "$ref": "#/$defs/Definition"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InspectionLink"
+          }
+        },
+        "fieldNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "typeId",
+        "name"
+      ],
+      "additionalProperties": true
+    },
+    "Resolution": {
+      "type": "object",
+      "properties": {
+        "known": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "conflict": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TypeCandidate"
+          }
+        }
+      },
+      "required": [
+        "known",
+        "conflict",
+        "candidates"
+      ],
+      "additionalProperties": true
+    },
+    "Navigation": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "counts": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/NamespaceCounts"
+          }
+        },
+        "trees": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/NamespaceTreeNode"
+            }
+          }
+        }
+      },
+      "required": [
+        "counts",
+        "trees"
+      ],
+      "additionalProperties": true
+    },
+    "ExplorerScope": {
+      "type": "object",
+      "properties": {
+        "navigation": {
+          "$ref": "#/$defs/Navigation"
+        },
+        "id": {
+          "type": "string"
+        },
+        "document": {
+          "$ref": "#/$defs/Inspection"
+        },
+        "resolutions": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Resolution"
+          }
+        },
+        "declarations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/TypeCandidate"
+            }
+          }
+        },
+        "identities": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "document",
+        "resolutions",
+        "declarations",
+        "identities"
+      ],
+      "additionalProperties": true
+    },
+    "ExplorerSession": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "session",
+        "root"
+      ],
+      "additionalProperties": true
+    },
+    "ExplorerResource": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "namespaces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceCatalog"
+          }
+        },
+        "navigationId": {
+          "type": "string"
+        },
+        "navigation": {
+          "$ref": "#/$defs/Navigation"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "additionalProperties": true
+    },
+    "ExplorerView": {
+      "type": "object",
+      "properties": {
+        "reset": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "version": {
+          "type": "string"
+        },
+        "scopeId": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/ExplorerScope"
+        },
+        "root": {
+          "type": "string"
+        },
+        "focus": {
+          "type": "string"
+        },
+        "context": {
+          "type": "string"
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GraphNode"
+          }
+        },
+        "layoutIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GraphEdgeGroup"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GraphEdge"
+          }
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GraphNode"
+          }
+        },
+        "maxNodes": {
+          "type": "number"
+        },
+        "omitted": {
+          "type": "number"
+        },
+        "incoming": {
+          "type": "number"
+        },
+        "outgoing": {
+          "type": "number"
+        },
+        "connections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GraphEdge"
+          }
+        },
+        "counts": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/FileConnections"
+          }
+        },
+        "containers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GraphNode"
+          }
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "graphFiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "blockedFiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "blockedMetrics": {
+          "type": "number"
+        },
+        "namespaceTreeCounts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "namespaceMetrics": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "visible": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/GraphEdge"
+                }
+              },
+              "additions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/GraphEdge"
+                }
+              }
+            },
+            "required": [
+              "visible",
+              "additions"
+            ],
+            "additionalProperties": true
+          }
+        }
+      },
+      "required": [
+        "version",
+        "scopeId",
+        "root",
+        "focus",
+        "context",
+        "nodes",
+        "layoutIds",
+        "groups",
+        "edges",
+        "choices",
+        "maxNodes",
+        "omitted",
+        "incoming",
+        "outgoing",
+        "connections",
+        "counts",
+        "containers",
+        "files",
+        "graphFiles",
+        "blockedFiles",
+        "blockedMetrics",
+        "namespaceTreeCounts",
+        "namespaceMetrics"
+      ],
+      "additionalProperties": true
+    },
+    "ViewOptions": {
+      "type": "object",
+      "properties": {
+        "focus": {
+          "type": "string"
+        },
+        "context": {
+          "type": "string"
+        },
+        "focusLink": {
+          "$ref": "#/$defs/InspectionLink"
+        },
+        "contextLink": {
+          "$ref": "#/$defs/InspectionLink"
+        },
+        "depth": {
+          "type": "number"
+        },
+        "direction": {
+          "anyOf": [
+            {
+              "const": "in"
+            },
+            {
+              "const": "out"
+            },
+            {
+              "const": "both"
+            }
+          ]
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "const": "graph"
+            },
+            {
+              "const": "types"
+            }
+          ]
+        },
+        "query": {
+          "type": "string"
+        },
+        "technical": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        }
+      },
+      "required": [
+        "depth",
+        "direction",
+        "kind",
+        "query"
+      ],
+      "additionalProperties": true
+    },
+    "ExplorerDictionary": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "number"
+        },
+        "size": {
+          "type": "number"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GraphNode"
+              },
+              {
+                "$ref": "#/$defs/GraphEdge"
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "id",
+        "offset",
+        "size",
+        "rows"
+      ],
+      "additionalProperties": true
+    },
+    "ExplorerWireView": {
+      "type": "object",
+      "properties": {
+        "dictionary": {
+          "$ref": "#/$defs/ExplorerDictionary"
+        },
+        "navigationId": {
+          "type": "string"
+        },
+        "navigation": {
+          "$ref": "#/$defs/Navigation"
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "connections": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "containers": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              },
+              "target": {
+                "type": "string"
+              },
+              "metrics": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              }
+            },
+            "required": [
+              "id",
+              "source",
+              "target",
+              "metrics"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "namespaceMetrics": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "visible": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "additions": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              }
+            },
+            "required": [
+              "visible",
+              "additions"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "reset": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "version": {
+          "type": "string"
+        },
+        "scopeId": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/ExplorerScope"
+        },
+        "root": {
+          "type": "string"
+        },
+        "focus": {
+          "type": "string"
+        },
+        "context": {
+          "type": "string"
+        },
+        "layoutIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "maxNodes": {
+          "type": "number"
+        },
+        "omitted": {
+          "type": "number"
+        },
+        "incoming": {
+          "type": "number"
+        },
+        "outgoing": {
+          "type": "number"
+        },
+        "counts": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/FileConnections"
+          }
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "graphFiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "blockedFiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "blockedMetrics": {
+          "type": "number"
+        },
+        "namespaceTreeCounts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        }
+      },
+      "required": [
+        "dictionary",
+        "navigationId",
+        "nodes",
+        "edges",
+        "choices",
+        "connections",
+        "containers",
+        "groups",
+        "namespaceMetrics",
+        "version",
+        "scopeId",
+        "root",
+        "focus",
+        "context",
+        "layoutIds",
+        "maxNodes",
+        "omitted",
+        "incoming",
+        "outgoing",
+        "counts",
+        "files",
+        "graphFiles",
+        "blockedFiles",
+        "blockedMetrics",
+        "namespaceTreeCounts"
+      ],
+      "additionalProperties": true
+    },
+    "ExplorerOpened": {
+      "type": "object",
+      "properties": {
+        "document": {
+          "$ref": "#/$defs/Inspection"
+        },
+        "resource": {
+          "$ref": "#/$defs/ExplorerResource"
+        },
+        "view": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExplorerWireView"
+            },
+            {
+              "$ref": "#/$defs/ExplorerView"
+            }
+          ]
+        },
+        "version": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "document",
+        "resource",
+        "version",
+        "session",
+        "root"
+      ],
+      "additionalProperties": true
+    },
+    "Locator": {
+      "type": "object",
+      "properties": {
+        "uri": {
+          "type": "string"
+        },
+        "position": {
+          "type": "object",
+          "properties": {
+            "line": {
+              "type": "number"
+            },
+            "character": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "line",
+            "character"
+          ],
+          "additionalProperties": true
+        },
+        "anchor": {
+          "type": "string"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "uri",
+        "position",
+        "anchor"
+      ],
+      "additionalProperties": true
+    },
+    "Selector": {
+      "type": "object",
+      "properties": {
+        "arguments": {
+          "type": "object",
+          "additionalProperties": {}
+        },
+        "generation": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "locator": {
+          "$ref": "#/$defs/Locator"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "member": {
+          "type": "string"
+        },
+        "dimension": {
+          "type": "string"
+        },
+        "component": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "ExplorerViewResult": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExplorerWireView"
+        },
+        {
+          "$ref": "#/$defs/ExplorerView"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reset": {
+              "const": true
+            }
+          },
+          "required": [
+            "reset"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ExplorerCompactOpened": {
+      "type": "object",
+      "properties": {
+        "document": {
+          "$ref": "#/$defs/Inspection"
+        },
+        "resource": {
+          "$ref": "#/$defs/ExplorerResource"
+        },
+        "view": {
+          "$ref": "#/$defs/ExplorerWireView"
+        },
+        "version": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "document",
+        "resource",
+        "version",
+        "session",
+        "root"
+      ],
+      "additionalProperties": true
+    },
+    "ExplorerCompactViewResult": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExplorerWireView"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reset": {
+              "const": true
+            }
+          },
+          "required": [
+            "reset"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Parameter": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value_type": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "encoding": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value_type",
+        "role"
+      ],
+      "additionalProperties": true
+    },
+    "Preview": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "string"
+        },
+        "selector": {
+          "$ref": "#/$defs/Selector"
+        },
+        "title": {
+          "type": "string"
+        },
+        "dialect": {
+          "type": "string"
+        },
+        "sql": {
+          "type": "string"
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Parameter"
+          }
+        },
+        "inspection": {
+          "$ref": "#/$defs/Inspection"
+        },
+        "grouping": {
+          "$ref": "#/$defs/Grouping"
+        },
+        "configuration": {
+          "$ref": "#/$defs/Configuration"
+        },
+        "documentationOnly": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        }
+      },
+      "required": [
+        "generation",
+        "selector",
+        "title",
+        "dialect",
+        "sql",
+        "parameters"
+      ],
+      "additionalProperties": true
+    },
+    "Database": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "engine": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "engine"
+      ],
+      "additionalProperties": true
+    },
+    "CatalogItem": {
+      "type": "object",
+      "properties": {
+        "exports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamespaceExport"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "group": {
+          "type": "string"
+        },
+        "sourcePath": {
+          "type": "string"
+        },
+        "callable": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "title",
+        "group"
+      ],
+      "additionalProperties": true
+    },
+    "Column": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "displayName",
+        "type"
+      ],
+      "additionalProperties": true
+    },
+    "Result": {
+      "type": "object",
+      "properties": {
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Column"
+          }
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "rowCount": {
+          "type": "number"
+        },
+        "truncated": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
+            }
+          ]
+        },
+        "elapsedMs": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "database": {
+          "type": "string"
+        },
+        "executedSql": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "columns",
+        "rows",
+        "rowCount",
+        "truncated",
+        "elapsedMs",
+        "database",
+        "executedSql"
+      ],
+      "additionalProperties": true
+    },
+    "Catalog": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CatalogItem"
+      }
+    },
+    "Databases": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Database"
+      }
+    },
+    "ApiSession": {
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string"
+        },
+        "defaultDatabaseId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "token",
+        "defaultDatabaseId"
+      ],
+      "additionalProperties": true
+    }
+  }
+}

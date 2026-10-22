@@ -148,18 +148,18 @@ impl Arena {
         self.nodes.clear_decoded();
         self.keys.clear();
     }
-    fn next_id(&self) -> usize {
-        self.store.next_id().expect("next object ID") as usize
+    fn next_id(&self) -> Result<usize, String> {
+        Ok(self.store.next_id()? as usize)
     }
     pub(crate) fn get(&self, n: usize) -> Result<crate::formula::Expression, String> {
         self.nodes
-            .get(&n)
+            .get(&n)?
             .ok_or_else(|| format!("unknown formula handle {n}"))
     }
-    fn add(&mut self, node: crate::formula::Expression) -> usize {
-        let id = crate::allocate() as usize;
-        self.nodes.insert(id, node);
-        id
+    fn add(&mut self, node: crate::formula::Expression) -> Result<usize, String> {
+        let id = crate::allocate()? as usize;
+        self.nodes.insert(id, node)?;
+        Ok(id)
     }
     fn intern(&mut self, mut node: Value) -> Result<usize, String> {
         if let Some(n) = node.as_u64() {
@@ -211,6 +211,7 @@ impl Arena {
         &mut self,
         mut node: crate::formula::Expression,
     ) -> Result<usize, String> {
+        node.validate()?;
         node.map_links(true, &mut |n, _| {
             self.get(n)?;
             Ok(n)
@@ -226,7 +227,7 @@ impl Arena {
             self.get(id as usize)?;
             return Ok(id as usize);
         }
-        let id = self.add(node);
+        let id = self.add(node)?;
         self.store.bind_formula(&key, id as u64)?;
         Ok(id)
     }
@@ -245,10 +246,10 @@ impl Arena {
         Ok(seen)
     }
 }
-pub(crate) fn stats() -> Value {
+pub(crate) fn stats() -> Result<Value, String> {
     crate::context::with(|c| {
         let a = c.arena.borrow();
-        json!({"nodes":a.nodes.len(),"keys":a.keys.len()})
+        Ok(json!({"nodes":a.nodes.len()?,"keys":a.keys.len()}))
     })
 }
 pub(crate) fn keys(roots: &[Value]) -> Result<Vec<Value>, String> {
@@ -261,6 +262,9 @@ pub(crate) fn keys(roots: &[Value]) -> Result<Vec<Value>, String> {
 
 pub(crate) fn node(id: usize) -> Result<Value, String> {
     crate::context::with(|c| transport(&c.arena.borrow().get(id)?, &c.catalog.borrow()))
+}
+pub(crate) fn typed(id: usize) -> Result<crate::formula::Expression, String> {
+    crate::context::with(|c| c.arena.borrow().get(id))
 }
 pub(crate) fn put(node: Value) -> Result<usize, String> {
     crate::context::with(|c| c.arena.borrow_mut().intern(node))
@@ -495,7 +499,7 @@ pub fn capture(graph: &Value) -> Result<Value, String> {
                     serde_json::to_value(
                         catalog
                             .plans
-                            .get(&id)
+                            .get(&id)?
                             .ok_or_else(|| format!("unknown registered plan {id}"))?,
                     )
                     .map_err(|e| e.to_string())?
@@ -519,7 +523,7 @@ pub fn capture(graph: &Value) -> Result<Value, String> {
         }
         graph["plans"] = json!(plans.into_values().collect::<Vec<_>>());
         graph["expressions"] =
-            json!({"nodes":expressions,"next":arena.next_id(),"global_ids":true});
+            json!({"nodes":expressions,"next":arena.next_id()?,"global_ids":true});
         Ok(graph)
     })
 }
@@ -537,10 +541,10 @@ pub fn finish(mut result: Value) -> Result<Value, String> {
         ordered.sort_by_key(|(id, _)| *id);
         let mut remapped = HashMap::new();
         for (id, node) in &ordered {
-            if arena.nodes.contains_key(id) {
+            if arena.nodes.contains_key(id)? {
                 continue;
             }
-            if *id == 0 || *id >= arena.next_id() {
+            if *id == 0 || *id >= arena.next_id()? {
                 return Err("formula ID was not reserved by this command".into());
             }
             // Transforms return a complete typed node. An origin is provenance,
@@ -559,7 +563,7 @@ pub fn finish(mut result: Value) -> Result<Value, String> {
                 remapped.insert(*id, existing as usize);
             } else {
                 arena.store.bind_formula(&key, *id as u64)?;
-                arena.nodes.insert(*id, typed);
+                arena.nodes.insert(*id, typed)?;
             }
         }
         result.as_object_mut().unwrap().remove("expressions");

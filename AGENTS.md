@@ -90,7 +90,7 @@ this root. It has no required parent repository or consumer checkout.
 - lua/typeql/runtime: SDK runtime bridges only; general algorithms and command policy live in Rust.
 - web: Angular and its build/browser test tooling. Node is never a backend runtime.
 - bin: generated launchers; sdk.json: compatibility and distribution contract.
-- spec/examples: independent SDK models and tests.
+- spec: SDK tests; examples: independent SDK models.
 
 Do not add private consumer models, credentials, reports or tests to this public
 repository. Do not add Python. Database introspection/code generation is outside

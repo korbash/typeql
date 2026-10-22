@@ -11,8 +11,8 @@ pub(super) struct Dictionary {
     pub(super) views: HashMap<String, Value>,
 }
 impl Dictionary {
-    fn row(&mut self, value: Value) -> Value {
-        let key = crate::storage::canonical_key(&value).expect("dictionary row key");
+    fn row(&mut self, value: Value) -> Result<Value, String> {
+        let key = crate::storage::canonical_key(&value)?;
         let id = if let Some(id) = self.index.get(&key) {
             *id
         } else {
@@ -21,36 +21,37 @@ impl Dictionary {
             self.index.insert(key, id);
             id
         };
-        json!(id)
+        Ok(json!(id))
     }
-    fn list(&mut self, value: &mut Value) {
+    fn list(&mut self, value: &mut Value) -> Result<(), String> {
         if let Some(rows) = value.as_array_mut() {
             for row in rows {
-                *row = self.row(row.take());
+                *row = self.row(row.take())?;
             }
         }
+        Ok(())
     }
-    pub fn view(&mut self, key: &str, full: &Value, request: &Value) -> Value {
+    pub fn view(&mut self, key: &str, full: &Value, request: &Value) -> Result<Value, String> {
         if self.id.is_empty() {
-            self.id = format!("rows:{}", crate::allocate());
+            self.id = format!("rows:{}", crate::allocate()?);
         }
         let mut view = if let Some(view) = self.views.get(key) {
             view.clone()
         } else {
             let mut view = full.clone();
             for field in ["nodes", "edges", "choices", "connections", "containers"] {
-                self.list(&mut view[field]);
+                self.list(&mut view[field])?;
             }
             for group in view["groups"].as_array_mut().into_iter().flatten() {
-                self.list(&mut group["metrics"]);
+                self.list(&mut group["metrics"])?;
             }
             for preview in view["namespaceMetrics"]
                 .as_object_mut()
                 .into_iter()
                 .flat_map(|m| m.values_mut())
             {
-                self.list(&mut preview["visible"]);
-                self.list(&mut preview["additions"]);
+                self.list(&mut preview["visible"])?;
+                self.list(&mut preview["additions"])?;
             }
             if self.views.len() >= 64 {
                 self.views.clear();
@@ -68,7 +69,7 @@ impl Dictionary {
         };
         view["dictionary"] =
             json!({"id":self.id,"offset":offset,"rows":self.rows[offset..],"size":self.rows.len()});
-        view
+        Ok(view)
     }
 }
 
@@ -81,25 +82,29 @@ mod tests {
         let node = json!({"id":"a","name":"A"});
         let full = json!({"nodes":[node],"edges":[edge],"choices":[node],"connections":[edge],"containers":[],"groups":[{"id":"ab","metrics":[edge]}],"namespaceMetrics":{"core":{"visible":[edge],"additions":[edge]}}});
         let mut dictionary = Dictionary::default();
-        let first = dictionary.view("one", &full, &json!({}));
+        let first = dictionary.view("one", &full, &json!({})).unwrap();
         assert_eq!(first["dictionary"]["rows"].as_array().unwrap().len(), 2);
         assert_eq!(first["edges"][0], first["connections"][0]);
         assert_eq!(first["edges"][0], first["groups"][0]["metrics"][0]);
         let known = json!({"dictionaryId":first["dictionary"]["id"],"knownRows":2});
-        assert!(dictionary.view("one", &full, &known)["dictionary"]["rows"]
-            .as_array()
-            .unwrap()
-            .is_empty());
+        assert!(
+            dictionary.view("one", &full, &known).unwrap()["dictionary"]["rows"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
         let mut changed = full.clone();
         changed["edges"][0]["description"] = json!("changed");
-        let delta = dictionary.view("two", &changed, &known);
+        let delta = dictionary.view("two", &changed, &known).unwrap();
         assert_eq!(delta["dictionary"]["offset"], 2);
         assert_eq!(delta["dictionary"]["size"], 3);
-        let recovered = dictionary.view(
-            "two",
-            &changed,
-            &json!({"dictionaryId":"lost","knownRows":2}),
-        );
+        let recovered = dictionary
+            .view(
+                "two",
+                &changed,
+                &json!({"dictionaryId":"lost","knownRows":2}),
+            )
+            .unwrap();
         assert_eq!(recovered["dictionary"]["offset"], 0);
         assert_eq!(recovered["dictionary"]["size"], 3);
     }

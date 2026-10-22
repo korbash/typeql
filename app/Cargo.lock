@@ -1470,7 +1470,17 @@ dependencies = [
  "tokio-util",
  "tree-sitter",
  "tree-sitter-lua",
+ "typeql-protocol",
  "uuid",
+]
+
+[[package]]
+name = "typeql-protocol"
+version = "0.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

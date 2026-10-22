@@ -13,7 +13,7 @@ fn equal(a: Value, b: Value) -> Value {
 pub(crate) fn membership(request: &Value, raw: Value) -> Result<Value> {
     let mut semantics = request.clone();
     semantics["method"] = json!("membership");
-    let plan = crate::sets::evaluate(&semantics)?;
+    let plan = crate::set_requests::evaluate(&semantics)?;
     let plan = plan.get("value").unwrap_or(&plan);
     fn build(node: &Value, request: &Value, raw: &Value) -> Result<Value> {
         Ok(match node["action"].as_str().unwrap_or("") {
@@ -73,7 +73,7 @@ pub(crate) fn membership(request: &Value, raw: Value) -> Result<Value> {
                     .ok_or("missing membership project")?;
                 let target = node["target"].as_str().ok_or("missing membership target")?;
                 let source = crate::catalog::source(project, target)?;
-                let kind = crate::sets::evaluate(
+                let kind = crate::set_requests::evaluate(
                     &json!({"method":"storage","left":target,"null":request["null"]}),
                 )?["value"]["kind"]
                     .clone();
@@ -180,7 +180,7 @@ pub(crate) fn apply(request: &Value) -> Result<Value> {
     let public = request["name"].as_str().ok_or("missing declaration name")?;
     semantics["internal_field"] = json!(receiver.fields.contains_key(internal));
     semantics["public_field"] = json!(receiver.fields.contains_key(public));
-    let plan = crate::sets::evaluate(&semantics)?;
+    let plan = crate::set_requests::evaluate(&semantics)?;
     let plan = &plan["value"];
     let action = plan["action"].as_str().unwrap_or("");
     let mut value = declaration.clone();
@@ -202,10 +202,10 @@ pub(crate) fn apply(request: &Value) -> Result<Value> {
         "null" => {
             expression = json!({"tag":"null"});
             formula = expression.clone();
-            let scalar = crate::sets::evaluate(
+            let scalar = crate::set_requests::evaluate(
                 &json!({"method":"scalar_result","left":semantics["result"],"null":semantics["null"]}),
             )?;
-            returns_override = Some(crate::sets::with_engine(|e| {
+            returns_override = Some(crate::context::with_sets(|e| {
                 e.combine(
                     "union",
                     scalar["value"]["type"].as_str().unwrap(),
@@ -295,7 +295,7 @@ pub(crate) fn apply(request: &Value) -> Result<Value> {
                 expression = json!(fact.expression);
                 formula = json!(fact.formula);
             }
-            returns_override = Some(crate::sets::with_engine(|e| {
+            returns_override = Some(crate::context::with_sets(|e| {
                 if fact.nullable {
                     e.combine(
                         "union",
@@ -310,7 +310,7 @@ pub(crate) fn apply(request: &Value) -> Result<Value> {
         action => return Err(format!("unknown application action {action}")),
     }
     if semantics["identity"] == true && fact.nullable {
-        returns_override = Some(crate::sets::with_engine(|e| {
+        returns_override = Some(crate::context::with_sets(|e| {
             e.combine(
                 "union",
                 returns_override.as_deref().unwrap_or(&value.returns),
@@ -321,7 +321,7 @@ pub(crate) fn apply(request: &Value) -> Result<Value> {
     if action != "null" {
         semantics["method"] = json!("application_result");
         semantics["inferred"] = json!(returns_override.as_deref().unwrap_or(&value.returns));
-        let result = crate::sets::evaluate(&semantics)?;
+        let result = crate::set_requests::evaluate(&semantics)?;
         exposed = result["value"]["type"].clone();
         if (value.shape != MetricShape::Scalar
             || matches!(action, "local" | "local_formula" | "lifted"))
@@ -334,10 +334,12 @@ pub(crate) fn apply(request: &Value) -> Result<Value> {
             let mut public = semantics.clone();
             public["method"] = json!("scalar_result");
             public["left"] = exposed;
-            return Ok(json!({"existing":value.id,"public":crate::sets::evaluate(&public)?}));
+            return Ok(
+                json!({"existing":value.id,"public":crate::set_requests::evaluate(&public)?}),
+            );
         }
         if result["value"]["guard_domain"] == true || result["value"]["guard_null"] == true {
-            returns_override = Some(crate::sets::with_engine(|e| {
+            returns_override = Some(crate::context::with_sets(|e| {
                 e.combine(
                     "union",
                     returns_override.as_deref().unwrap_or(&value.returns),
@@ -386,13 +388,13 @@ pub(crate) fn apply(request: &Value) -> Result<Value> {
     let mut public = semantics;
     public["method"] = json!("scalar_result");
     public["left"] = exposed;
-    result["public"] = crate::sets::evaluate(&public)?;
+    result["public"] = crate::set_requests::evaluate(&public)?;
     Ok(result)
 }
 fn storage(dtype: &Value, null_key: &Value) -> Result<Value> {
     Ok(
-        crate::sets::evaluate(&json!({"method":"storage","left":dtype,"null":null_key}))?["value"]
-            ["kind"]
+        crate::set_requests::evaluate(&json!({"method":"storage","left":dtype,"null":null_key}))?
+            ["value"]["kind"]
             .clone(),
     )
 }
@@ -413,7 +415,7 @@ pub(crate) fn binary(request: &Value) -> Result<Value> {
     let mut semantics = request["semantics"].clone();
     semantics["method"] = json!("temporal_binary");
     // Register syntax before inspecting handles or literal carriers.
-    crate::sets::evaluate(&semantics)?;
+    crate::set_requests::evaluate(&semantics)?;
     let literal = |arg: &Value,
                    expected: &Value,
                    receiver: &crate::metric_operation::Operand|
@@ -479,7 +481,7 @@ pub(crate) fn binary(request: &Value) -> Result<Value> {
     };
     for (key, arg) in [("left", &request["left"]), ("right", &request["right"])] {
         if arg["kind"] == "number" && arg["literal"]["nonfinite"] != true {
-            let node = crate::sets::with_engine(|e| {
+            let node = crate::context::with_sets(|e| {
                 crate::membership::literal(
                     e,
                     &arg["literal"],
@@ -491,7 +493,7 @@ pub(crate) fn binary(request: &Value) -> Result<Value> {
             semantics[key] = json!(node);
         }
     }
-    let temporal = crate::sets::evaluate(&semantics)?;
+    let temporal = crate::set_requests::evaluate(&semantics)?;
     let temporal = &temporal["value"];
     let op = request["operator"]
         .as_str()
@@ -543,7 +545,7 @@ pub(crate) fn binary(request: &Value) -> Result<Value> {
         inference["left"] = request["semantics"]["left"].clone();
         inference["right"] = request["semantics"]["right"].clone();
         inference["nullable"] = json!(nullable);
-        let inferred = crate::sets::evaluate(&inference)?;
+        let inferred = crate::set_requests::evaluate(&inference)?;
         if !inferred["value"].is_null() {
             returns = inferred["value"].clone();
         }

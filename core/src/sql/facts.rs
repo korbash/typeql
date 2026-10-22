@@ -74,20 +74,21 @@ impl Compiler {
                 .collect::<Result<Vec<_>>>()?;
             let domain =
                 self.fact_domain_label(p.fact_domain.clone().unwrap_or_else(|| "group".into()));
-            let mut arguments = vec![self.graph.expressions.add(Expression::from_value(json!({
-                "tag":"literal","value":domain
-            }))?)];
+            let mut arguments =
+                vec![self.graph.expressions.add(Expression::from_value(json!({
+                    "tag":"literal","value":domain
+                }))?)?];
             for dimension in &source.dimensions {
                 arguments.push(*dimension);
                 if self.expr(*dimension)?.tag() == "cube" {
                     arguments.push(self.graph.expressions.add(Expression::from_value(json!({
-                        "tag":"grouping_flag","value":self.expr(*dimension)?.id("value")
-                    }))?));
+                        "tag":"grouping_flag","value":self.expr(*dimension)?.id(crate::formula::Field::Value)?
+                    }))?)?);
                 }
             }
             let fact = self.graph.expressions.add(Expression::from_value(json!({
                 "tag":"call","name":"tuple","arguments":arguments
-            }))?);
+            }))?)?;
             entries.push(Entry {
                 name: FACT.into(),
                 expression: fact,

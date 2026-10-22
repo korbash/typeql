@@ -39,13 +39,12 @@ local function evaluate_prefix(request, expressions)
     return nil
   end
   local executable = request.source:sub(1, line_start - 1) .. probes
-  local environment = setmetatable({
-    require = session.for_request(request).require,
+  local environment = session.for_request(request).environment({
     __typeql_lsp_probe = function(value)
       request._dimension_context = dimension_scope.capture()
       return value
     end,
-  }, { __index = _G })
+  })
   local chunk = load(
     executable,
     "@" .. tostring(request.uri or "typeql-lsp-buffer.lua"),
@@ -87,13 +86,14 @@ local function evaluate_isolated(request, expressions)
 
   local resolve_local
   local function evaluate_expression(expression, cutoff)
+    local base_environment=session.for_request(request).environment()
     local environment = setmetatable({}, {
       __index = function(_, name)
         if local_binding(bindings, name, cutoff) ~= nil then
           return resolve_local(name, cutoff)
         end
         if name == "require" then return session.for_request(request).require end
-        return rawget(_G, name)
+        return base_environment[name]
       end,
     })
     local chunk = load(

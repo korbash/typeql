@@ -7,9 +7,10 @@ require('typeql.native').binary_stdio()
 local output=io.stdout
 _G.print=function(...) local a={...};for i,v in ipairs(a) do a[i]=tostring(v) end;io.stderr:write(table.concat(a,'\t'),'\n') end
 local objects={}
+local handles=setmetatable({}, {__mode="k"})
 local function pack(v)
  if v==nil then return J.null end
- if type(v)=='table' or type(v)=='function' or type(v)=='userdata' then objects[#objects+1]=v;return {ref=#objects} end
+ if type(v)=='table' or type(v)=='function' or type(v)=='userdata' then local id=handles[v];if not id then objects[#objects+1]=v;id=#objects;handles[v]=id end;return {ref=id} end
  return v
 end
 local function unpack_value(v)
@@ -72,7 +73,6 @@ for line in io.lines() do
    return result
  end,request) end,debug.traceback)
  if os.getenv('TYPEQL_STORAGE_TRACE') then io.stderr:write('typeql-storage: op='..request.op..' model_built='..tostring(require('typeql.runtime.definitions').built==true)..'\n') end
- local rebind=not ok and type(result)=='table' and result.typeql_control=='rebind'
- local restart=not ok and tostring(result):find('semantic owner generation changed',1,true)
- output:write(J.encode(ok and {result=result} or {error=rebind and 'model binding required' or tostring(result),code=rebind and 'rebind' or restart and 'restart' or nil}),'\n');output:flush()
+ local rebind=not ok and require('typeql.native').error_code(result)=='rebind'
+ output:write(J.encode(ok and {result=result} or {error=rebind and 'model binding required' or tostring(result),code=not ok and require('typeql.native').error_code(result) or nil}),'\n');output:flush()
 end

@@ -5,7 +5,6 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -57,13 +56,8 @@ pub fn frontend_revision(root: &Path) -> Result<String, String> {
             "web/package.json",
             "web/package-lock.json",
             "web/vendor",
+            "protocol/explorer.schema.json",
         ],
-    )
-}
-fn dependency_revision(root: &Path) -> Result<String, String> {
-    fingerprint(
-        root,
-        &["web/package.json", "web/package-lock.json", "web/vendor"],
     )
 }
 fn stamp(root: &Path) -> Value {
@@ -108,38 +102,7 @@ pub fn ensure_frontend(settings: &Settings) -> Result<(), String> {
     {
         return Ok(());
     }
-    let run = |args: &[&str]| -> Result<(), String> {
-        let output = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
-            .args(args)
-            .current_dir(settings.library.join("web"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .output()
-            .map_err(|e| format!("Не удалось собрать frontend: {e}"))?;
-        eprint!("{}", String::from_utf8_lossy(&output.stdout));
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(format!("npm завершился с кодом {}", output.status))
-        }
-    };
-    if saved["dependencies"].as_str() != Some(dependency_revision(&settings.library)?.as_str())
-        || !settings
-            .library
-            .join("web/node_modules/@angular/cli/bin/ng.js")
-            .is_file()
-    {
-        run(&["ci", "--prefer-offline", "--no-audit", "--no-fund"])?;
-    }
-    run(&["run", "build"])?;
-    if stamp(&settings.library)["revision"].as_str()
-        != Some(frontend_revision(&settings.library)?.as_str())
-        || !assets_ready(settings)
-    {
-        return Err("Веб-интерфейс изменился во время сборки. Повторите запуск LSP.".into());
-    }
-    Ok(())
+    Err("Интерфейс отсутствует или устарел. В SDK выполните make web-build.".into())
 }
 pub fn service_revision(settings: &Settings) -> Result<String, String> {
     let mut hash = Sha256::new();
@@ -237,12 +200,20 @@ mod tests {
         )
         .unwrap();
         fs::write(settings.static_dir.join("main.js"), "ready").unwrap();
-        fs::write(root.join("web/dist/explorer/.typeql-build.json"), json!({"revision":frontend_revision(&root).unwrap(),"dependencies":dependency_revision(&root).unwrap()}).to_string()).unwrap();
+        fs::write(
+            root.join("web/dist/explorer/.typeql-build.json"),
+            json!({"revision":frontend_revision(&root).unwrap()}).to_string(),
+        )
+        .unwrap();
         ensure_frontend(&settings).unwrap();
         assert!(assets_ready(&settings));
         let revision = frontend_revision(&root).unwrap();
         fs::write(root.join("web/package.json"), "{\"changed\":true}").unwrap();
         assert_ne!(frontend_revision(&root).unwrap(), revision);
+        assert!(ensure_frontend(&settings)
+            .unwrap_err()
+            .contains("make web-build"));
+        assert!(!root.join("web/node_modules").exists());
         fs::remove_file(settings.static_dir.join("main.js")).unwrap();
         assert!(!assets_ready(&settings));
         fs::remove_dir_all(root).unwrap();

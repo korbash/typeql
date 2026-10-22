@@ -40,7 +40,7 @@ impl Traversal<'_> {
         let metric = self
             .catalog
             .metrics
-            .get(&id)
+            .get(&id)?
             .ok_or("unknown dependency metric")?;
         if metric.unused {
             if let Some(origins) = &metric.unused_origins {
@@ -97,9 +97,13 @@ mod tests {
                         (2, "hidden", vec![1], unit),
                     ] {
                         let metric = serde_json::from_value(json!({"id":id,"shape":"scalar","type":"0","returns":"0", "source":{"tag":"unit"},"source_id":source,"name":name,"parents":parents})).unwrap();
-                        catalog.metrics.insert(id, std::rc::Rc::new(metric));
+                        catalog
+                            .metrics
+                            .insert(id, std::rc::Rc::new(metric))
+                            .unwrap();
                     }
-                    let hidden = std::rc::Rc::make_mut(catalog.metrics.get_mut(&2).unwrap());
+                    let hidden =
+                        std::rc::Rc::make_mut(catalog.metrics.get_mut(&2).unwrap().unwrap());
                     hidden.unused = true;
                     hidden.unused_origins = Some(vec!["missing".into()]);
                 });
@@ -108,8 +112,10 @@ mod tests {
                     json!(["missing"])
                 );
                 crate::context::with(|c| {
-                    std::rc::Rc::make_mut(c.catalog.borrow_mut().metrics.get_mut(&2).unwrap())
-                        .unused = false
+                    std::rc::Rc::make_mut(
+                        c.catalog.borrow_mut().metrics.get_mut(&2).unwrap().unwrap(),
+                    )
+                    .unused = false
                 });
                 assert_eq!(
                     evaluate(&json!({"method":"origins","id":1})).unwrap(),

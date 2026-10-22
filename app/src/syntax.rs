@@ -125,9 +125,10 @@ pub struct CallableBinding {
     end: usize,
     offset: usize,
     method: bool,
+    expression: String,
 }
 pub fn callable_bindings(source: &str) -> Result<Vec<CallableBinding>, String> {
-    fn visit(node: Node<'_>, bindings: &mut Vec<CallableBinding>) {
+    fn visit(source: &str, node: Node<'_>, bindings: &mut Vec<CallableBinding>) {
         if matches!(node.kind(), "function_definition" | "function_declaration") {
             if let (Some(parameters), Some(statement)) =
                 (node.child_by_field_name("parameters"), statement(node))
@@ -139,6 +140,24 @@ pub fn callable_bindings(source: &str) -> Result<Vec<CallableBinding>, String> {
                         | "function_call"
                         | "function_declaration"
                 );
+                let method = node
+                    .child_by_field_name("name")
+                    .is_some_and(|name| name.kind() == "method_index_expression");
+                let expression = if method {
+                    let has_arguments = named_children(parameters)
+                        .into_iter()
+                        .any(|p| matches!(p.kind(), "identifier" | "vararg_expression"));
+                    format!(
+                        "function(self{}{}",
+                        if has_arguments { "," } else { "" },
+                        &source[parameters.start_byte() + 1..node.end_byte()]
+                    )
+                } else {
+                    format!(
+                        "function{}",
+                        &source[parameters.start_byte()..node.end_byte()]
+                    )
+                };
                 bindings.push(CallableBinding {
                     first: node.start_position().row + 1,
                     last: node.end_position().row + 1,
@@ -149,19 +168,18 @@ pub fn callable_bindings(source: &str) -> Result<Vec<CallableBinding>, String> {
                     } else {
                         statement.start_byte()
                     },
-                    method: node
-                        .child_by_field_name("name")
-                        .is_some_and(|name| name.kind() == "method_index_expression"),
+                    method,
+                    expression,
                 });
             }
         }
         for child in named_children(node) {
-            visit(child, bindings)
+            visit(source, child, bindings)
         }
     }
     let tree = parse(source)?;
     let mut bindings = Vec::new();
-    visit(tree.root_node(), &mut bindings);
+    visit(source, tree.root_node(), &mut bindings);
     Ok(bindings)
 }
 
@@ -793,6 +811,21 @@ pub fn completion(source: &str, position: Position) -> Result<Option<CompletionS
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn callable_source_uses_parsed_method_parameters_and_preserves_comments() {
+        for source in [
+            "function t:run(a, ...) return a end",
+            "function t:run(-- note\n) return self end",
+        ] {
+            let bindings = callable_bindings(source).unwrap();
+            assert_eq!(bindings.len(), 1);
+            assert!(bindings[0].expression.starts_with("function(self"));
+            assert!(!parse(&format!("return {}", bindings[0].expression))
+                .unwrap()
+                .root_node()
+                .has_error());
+        }
+    }
 
     fn at(source: &str, needle: &str, inside: usize) -> Position {
         let offset = source.find(needle).unwrap() + inside;

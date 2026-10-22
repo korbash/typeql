@@ -3,7 +3,7 @@
 //! declaration identities are supplied on every lookup.
 use serde_json::{json, Value};
 pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
-    let mut result = crate::sets::evaluate(request)?;
+    let mut result = crate::set_requests::evaluate(request)?;
     let value = &result["value"];
     if value["full"] != true {
         return Ok(result);
@@ -31,7 +31,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                 &descriptor["declaration"]
                     .as_u64()
                     .ok_or("missing declaration handle")?,
-            )
+            )?
             .ok_or("unknown resolved declaration".to_owned())
     })?;
     let application = &declaration["application"];

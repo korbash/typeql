@@ -17,13 +17,15 @@ pub type Documents = Arc<RwLock<HashMap<String, Document>>>;
 pub struct Bridge {
     pub endpoint: String,
     stop: Arc<AtomicBool>,
+    address: std::net::SocketAddr,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
-            thread.thread().unpark();
+            // Wake blocking accept so an idle bridge consumes no polling CPU.
+            let _ = std::net::TcpStream::connect(self.address);
             let _ = thread.join();
         }
     }
@@ -31,7 +33,7 @@ impl Drop for Bridge {
 
 pub fn serve(root: &Path, documents: Documents) -> Result<Bridge, String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let address = listener.local_addr().map_err(|e| e.to_string())?;
     let mut random = [0u8; 32];
     openssl::rand::rand_bytes(&mut random).map_err(|e| e.to_string())?;
     let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
@@ -50,10 +52,7 @@ pub fn serve(root: &Path, documents: Documents) -> Result<Bridge, String> {
         while !halt.load(Ordering::Acquire) {
             let (mut socket, _) = match listener.accept() {
                 Ok(value) => value,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::park_timeout(Duration::from_millis(10));
-                    continue;
-                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             };
             let _ = socket.set_nonblocking(false);
@@ -110,6 +109,7 @@ pub fn serve(root: &Path, documents: Documents) -> Result<Bridge, String> {
     Ok(Bridge {
         endpoint,
         stop,
+        address,
         thread: Some(thread),
     })
 }

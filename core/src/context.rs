@@ -10,6 +10,8 @@ pub(crate) struct CoreContext {
     pub catalog: RefCell<crate::catalog::Catalog>,
     pub explorer: crate::storage::LazyRecord<crate::explorer::Store>,
     command: std::cell::Cell<bool>,
+    failure: RefCell<Option<crate::error::CoreError>>,
+    poisoned: std::cell::Cell<bool>,
 }
 impl Default for CoreContext {
     fn default() -> Self {
@@ -109,6 +111,8 @@ impl CoreContext {
                 crate::storage::Role::Explorer,
             ),
             command: std::cell::Cell::new(false),
+            failure: RefCell::new(None),
+            poisoned: std::cell::Cell::new(false),
             store,
         }
     }
@@ -129,6 +133,9 @@ impl CoreContext {
     pub(crate) fn command(&self, method: &str) -> Result<(), String> {
         match method {
             "begin" => {
+                if self.poisoned.get() {
+                    return Err("semantic command was rolled back; restart its Lua owner".into());
+                }
                 if self.command.get() {
                     return Err("nested semantic command".into());
                 }
@@ -137,6 +144,9 @@ impl CoreContext {
                 Ok(())
             }
             "commit" => {
+                if let Some(error) = self.failure.borrow().as_ref() {
+                    return Err(error.to_string());
+                }
                 if !self.command.get() {
                     return Err("no active semantic command".into());
                 }
@@ -147,6 +157,7 @@ impl CoreContext {
                 self.store.finish_command()
             }
             "abort" => {
+                self.poisoned.set(true);
                 self.clear_decoded();
                 self.command.set(false);
                 self.store.abort()?;
@@ -155,8 +166,28 @@ impl CoreContext {
             _ => Err(format!("unknown storage command {method}")),
         }
     }
+    pub(crate) fn fail(&self, error: crate::error::CoreError) {
+        if error.invalidates_command() && self.failure.borrow().is_none() {
+            *self.failure.borrow_mut() = Some(error);
+        }
+    }
+    pub(crate) fn failure(&self) -> Option<crate::error::CoreError> {
+        self.failure.borrow().clone()
+    }
 }
-thread_local! {static CURRENT: RefCell<Rc<CoreContext>> = RefCell::new(Rc::new(CoreContext::default()));}
+fn initial_context() -> Option<Rc<CoreContext>> {
+    // Unit tests exercise internal algorithms directly; production entry points
+    // must enter an explicitly owned context and never create a hidden database.
+    #[cfg(test)]
+    {
+        Some(Rc::new(CoreContext::default()))
+    }
+    #[cfg(not(test))]
+    {
+        None
+    }
+}
+thread_local! {static CURRENT: RefCell<Option<Rc<CoreContext>>> = RefCell::new(initial_context());}
 thread_local! {static REQUEST_STORE: RefCell<Option<Rc<crate::storage::Store>>> = const {RefCell::new(None)};}
 pub(crate) fn isolated<T>(store: Rc<crate::storage::Store>, f: impl FnOnce() -> T) -> T {
     struct Restore(Option<Rc<crate::storage::Store>>);
@@ -169,17 +200,22 @@ pub(crate) fn isolated<T>(store: Rc<crate::storage::Store>, f: impl FnOnce() -> 
     f()
 }
 pub(crate) fn with<T>(f: impl FnOnce(&CoreContext) -> T) -> T {
-    let context = CURRENT.with(|c| Rc::clone(&c.borrow()));
+    let context = CURRENT
+        .with(|c| c.borrow().clone())
+        .expect("TypeQL requires an explicit Engine context");
     f(&context)
 }
+pub(crate) fn is_entered() -> bool {
+    CURRENT.with(|c| c.borrow().is_some())
+}
 pub(crate) fn enter<T>(context: Rc<CoreContext>, f: impl FnOnce() -> T) -> T {
-    struct Restore(Rc<CoreContext>);
+    struct Restore(Option<Rc<CoreContext>>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            CURRENT.with(|c| *c.borrow_mut() = Rc::clone(&self.0));
+            CURRENT.with(|c| *c.borrow_mut() = self.0.take());
         }
     }
-    let _restore = Restore(CURRENT.with(|c| c.replace(context)));
+    let _restore = Restore(CURRENT.with(|c| c.replace(Some(context))));
     f()
 }
 #[cfg(test)]
@@ -258,4 +294,10 @@ mod tests {
         drop(first);
         assert!(weak.upgrade().is_none());
     }
+}
+
+pub(crate) fn with_sets<T>(
+    f: impl FnOnce(&mut crate::sets::Engine) -> Result<T, String>,
+) -> Result<T, String> {
+    crate::context::with(|context| f(&mut context.sets.borrow_mut()))
 }

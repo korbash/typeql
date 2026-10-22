@@ -1,5 +1,6 @@
 //! Interpret formulas over declared source alternatives and branch conditions.
 //! Unknown facts retain their declared types; only reachable values contribute.
+use crate::formula::{Expression as E, Operator as O};
 use crate::{
     catalog::{Metric, Plan},
     sets::Engine,
@@ -18,15 +19,15 @@ fn worlds(
     plans: &crate::storage::ObjectMap<u64, Plan>,
     world: World,
     depth: usize,
-) -> Vec<World> {
+) -> Result<Vec<World>> {
     if depth > 64 {
-        return vec![world];
+        return Ok(vec![world]);
     }
-    let Some(p) = plans.get(&(plan as u64)) else {
-        return vec![world];
+    let Some(p) = plans.get(&(plan as u64))? else {
+        return Ok(vec![world]);
     };
     if !p.variants.is_empty() {
-        return p
+        return Ok(p
             .variants
             .iter()
             .map(|variant| {
@@ -36,19 +37,16 @@ fn worlds(
                 }
                 w
             })
-            .collect();
+            .collect());
     }
     if p.tag == "union" {
-        return p
-            .branches
-            .iter()
-            .enumerate()
-            .flat_map(|(i, branch)| {
-                let mut w = world.clone();
-                w.choices.insert(plan, i);
-                worlds(*branch, plans, w, depth + 1)
-            })
-            .collect();
+        let mut result = Vec::new();
+        for (i, branch) in p.branches.iter().enumerate() {
+            let mut w = world.clone();
+            w.choices.insert(plan, i);
+            result.extend(worlds(*branch, plans, w, depth + 1)?);
+        }
+        return Ok(result);
     }
     // Grouped values describe whole groups, not individual input alternatives.
     if matches!(p.tag.as_str(), "project" | "filter") {
@@ -56,7 +54,7 @@ fn worlds(
             return worlds(input, plans, world, depth + 1);
         }
     }
-    vec![world]
+    Ok(vec![world])
 }
 struct Analysis<'a> {
     e: &'a mut Engine,
@@ -69,13 +67,7 @@ struct Analysis<'a> {
 }
 impl Analysis<'_> {
     fn clean(&mut self, t: &str) -> Result<String> {
-        Ok(crate::dimensions::evaluate(
-            self.e,
-            &json!({"method":"nonnull","left":t,"null":self.null}),
-        )?["value"]["type"]
-            .as_str()
-            .ok_or("missing nonnull type")?
-            .into())
+        crate::set_ops::nonnull(self.e, t, self.null)
     }
     fn union(&mut self, a: &str, b: &str) -> Result<String> {
         self.e.combine("union", a, b)
@@ -105,13 +97,7 @@ impl Analysis<'_> {
         self.e.combine("intersection", value, declared)
     }
     fn product(&mut self, left: &str, right: &str) -> Result<String> {
-        Ok(crate::dimensions::evaluate(
-            self.e,
-            &json!({"method":"product", "left":left, "right":right, "null":self.null}),
-        )?["value"]["type"]
-            .as_str()
-            .ok_or("missing product type")?
-            .into())
+        crate::set_ops::product(self.e, left, right)
     }
     // Comparisons operate on stored values. Different nominal dimensions can
     // use the same string IDs, so their set disjointness cannot prove that a
@@ -197,7 +183,7 @@ impl Analysis<'_> {
         if let Some(t) = w.fields.get(&(plan, name.into())) {
             return Ok(t.clone());
         }
-        let Some(p) = self.plans.get(&(plan as u64)) else {
+        let Some(p) = self.plans.get(&(plan as u64))? else {
             return Ok("1".into());
         };
         if p.tag == "union" {
@@ -217,8 +203,8 @@ impl Analysis<'_> {
             return Ok(self.null.into());
         };
         if let Some(id) = c.formula.or(c.expression) {
-            let n = crate::arena::node(id)?;
-            if !(n["tag"] == "field" && n["plan"] == plan && n["name"] == name) {
+            let n = crate::arena::typed(id)?;
+            if !matches!(&n, E::Field { plan: p, name: n, .. } if *p == plan && n == name) {
                 return self.eval(id, w, depth + 1);
             }
         }
@@ -239,40 +225,51 @@ impl Analysis<'_> {
                 w.facts.insert(*value, narrowed);
             }
         }
-        let n = crate::arena::node(id)?;
-        let child = |key: &str| n[key].as_u64().unwrap_or(0) as usize;
-        match n["tag"].as_str().unwrap_or("") {
-            "null_check" => {
-                let id = child("value");
+        let n = crate::arena::typed(id)?;
+        match &n {
+            E::NullCheck { value, meta, .. } => {
+                let id = *value;
                 let t = self.eval(id, w, depth + 1)?;
-                let t = if truth == (n["negated"] == true) {
+                let t = if truth == (meta.negated.unwrap_or(false)) {
                     self.clean(&t)?
                 } else {
                     self.null.into()
                 };
                 w.facts.insert(id, t);
             }
-            "boolean" if n["operator"] == "AND" && truth || n["operator"] == "OR" && !truth => {
-                self.assume(child("left"), truth, w, depth + 1)?;
-                self.assume(child("right"), truth, w, depth + 1)?;
+            E::Boolean {
+                left,
+                right,
+                operator,
+                ..
+            } if (*operator == O::And && truth) || (*operator == O::Or && !truth) => {
+                self.assume(*left, truth, w, depth + 1)?;
+                self.assume(*right, truth, w, depth + 1)?;
             }
-            "unary" if n["operator"] == "NOT" => {
-                self.assume(child("operand"), !truth, w, depth + 1)?
-            }
-            "compare" => {
-                let left = child("left");
-                let right = child("right");
+            E::Unary {
+                operand,
+                operator: O::Not,
+                ..
+            } => self.assume(*operand, !truth, w, depth + 1)?,
+            E::Compare {
+                left,
+                right,
+                operator,
+                ..
+            } => {
+                let left = *left;
+                let right = *right;
                 let a = self.eval(left, w, depth + 1)?;
                 let b = self.eval(right, w, depth + 1)?;
                 if truth {
                     w.facts.insert(left, self.clean(&a)?);
                     w.facts.insert(right, self.clean(&b)?);
-                    if n["operator"] == "=" && !self.e.disjoint(&a, &b)? {
+                    if *operator == O::Equal && !self.e.disjoint(&a, &b)? {
                         let t = self.e.combine("intersection", &a, &b)?;
                         w.facts.insert(left, t);
                     }
                 }
-                if n["operator"] == "=" && !truth && self.e.node(&b)?.tag == "literal" {
+                if *operator == O::Equal && !truth && self.e.node(&b)?.tag == "literal" {
                     let not_b = self.e.negate(&b)?;
                     w.facts
                         .insert(left, self.e.combine("intersection", &a, &not_b)?);
@@ -303,38 +300,35 @@ impl Analysis<'_> {
         if depth > 100 {
             return Ok(fallback);
         }
-        let n = crate::arena::node(id)?;
-        let child = |key: &str| n[key].as_u64().unwrap_or(0) as usize;
-        match n["tag"].as_str().unwrap_or("") {
-            "literal" => {
+        let n = crate::arena::typed(id)?;
+        match &n {
+            E::Literal { value, .. } => {
                 let declared = self.clean(&fallback)?;
                 let node = self.e.node(&declared)?;
                 if node.tag == "atom" {
-                    if !node.singleton.is_null() && node.singleton == n["value"] {
+                    if !node.singleton.is_null() && node.singleton == *value {
                         return Ok(declared);
                     }
-                    return crate::membership::literal(self.e, &n["value"], &declared);
+                    return crate::membership::literal(self.e, value, &declared);
                 }
-                self.literal(&n["value"])
+                self.literal(value)
             }
-            "null" => Ok(self.null.into()),
-            "field" => {
-                let t = self.field(
-                    child("plan"),
-                    n["name"].as_str().unwrap_or(""),
-                    w,
-                    depth + 1,
-                )?;
+            E::Null { .. } => Ok(self.null.into()),
+            E::Field { plan, name, .. } => {
+                let t = self.field(*plan, name.as_str(), w, depth + 1)?;
                 // A filtered view can narrow a field while retaining its formula.
                 self.narrow(&t, &fallback)
             }
-            "null_check" => {
-                let t = self.eval(child("value"), w, depth + 1)?;
+            E::NullCheck { value, meta, .. } => {
+                let t = self.eval(*value, w, depth + 1)?;
                 let yes = !self.e.disjoint(&t, self.null)?;
                 let nonnull = self.clean(&t)?;
                 let no = !self.e.is_empty(&nonnull)?;
                 let mut out = "0".to_owned();
-                for (possible, value) in [(yes, n["negated"] != true), (no, n["negated"] == true)] {
+                for (possible, value) in [
+                    (yes, !meta.negated.unwrap_or(false)),
+                    (no, meta.negated.unwrap_or(false)),
+                ] {
                     if possible {
                         let v = self.literal(&json!(value))?;
                         out = self.union(&out, &v)?;
@@ -342,9 +336,14 @@ impl Analysis<'_> {
                 }
                 Ok(out)
             }
-            "compare" => {
-                let a = self.eval(child("left"), w, depth + 1)?;
-                let b = self.eval(child("right"), w, depth + 1)?;
+            E::Compare {
+                left,
+                right,
+                operator,
+                ..
+            } => {
+                let a = self.eval(*left, w, depth + 1)?;
+                let b = self.eval(*right, w, depth + 1)?;
                 let ac = self.clean(&a)?;
                 let bc = self.clean(&b)?;
                 let mut out = "0".to_owned();
@@ -356,9 +355,12 @@ impl Analysis<'_> {
                         && self.e.subtype(&pb, &pa)?
                         && (self.e.node(&pa)?.tag == "literal"
                             || self.e.node(&pb)?.tag == "literal");
-                    out = if (n["operator"] == "=" && disjoint) || (n["operator"] == "<>" && same) {
+                    out = if (*operator == O::Equal && disjoint)
+                        || (*operator == O::NotEqual && same)
+                    {
                         self.literal(&json!(false))?
-                    } else if (n["operator"] == "=" && same) || (n["operator"] == "<>" && disjoint)
+                    } else if (*operator == O::Equal && same)
+                        || (*operator == O::NotEqual && disjoint)
                     {
                         self.literal(&json!(true))?
                     } else {
@@ -370,9 +372,14 @@ impl Analysis<'_> {
                 }
                 Ok(out)
             }
-            "boolean" => {
-                let a = self.eval(child("left"), w, depth + 1)?;
-                let b = self.eval(child("right"), w, depth + 1)?;
+            E::Boolean {
+                left,
+                right,
+                operator,
+                ..
+            } => {
+                let a = self.eval(*left, w, depth + 1)?;
+                let b = self.eval(*right, w, depth + 1)?;
                 let mut out = "0".to_owned();
                 for av in [Some(false), Some(true), None] {
                     for bv in [Some(false), Some(true), None] {
@@ -381,7 +388,7 @@ impl Analysis<'_> {
                         if self.e.disjoint(&a, &at)? || self.e.disjoint(&b, &bt)? {
                             continue;
                         }
-                        let v = if n["operator"] == "AND" {
+                        let v = if *operator == O::And {
                             match (av, bv) {
                                 (Some(false), _) | (_, Some(false)) => Some(false),
                                 (Some(true), Some(true)) => Some(true),
@@ -400,8 +407,12 @@ impl Analysis<'_> {
                 }
                 Ok(out)
             }
-            "unary" if n["operator"] == "NOT" => {
-                let input = self.eval(child("operand"), w, depth + 1)?;
+            E::Unary {
+                operand,
+                operator: O::Not,
+                ..
+            } => {
+                let input = self.eval(*operand, w, depth + 1)?;
                 let mut out = "0".to_owned();
                 for v in [false, true] {
                     if self.truth(&input, v)? {
@@ -414,21 +425,21 @@ impl Analysis<'_> {
                 }
                 Ok(out)
             }
-            "case" => {
+            E::Case {
+                branches,
+                default: default_value,
+                ..
+            } => {
                 let mut remaining = w.clone();
                 let mut out = "0".to_owned();
                 let mut default = true;
-                for branch in n["branches"].as_array().into_iter().flatten() {
-                    let condition = branch["when"].as_u64().unwrap() as usize;
+                for branch in branches {
+                    let condition = branch.when;
                     let t = self.eval(condition, &remaining, depth + 1)?;
                     if self.truth(&t, true)? {
                         let mut yes = remaining.clone();
                         self.assume(condition, true, &mut yes, depth + 1)?;
-                        let v = self.eval(
-                            branch["then_value"].as_u64().unwrap() as usize,
-                            &yes,
-                            depth + 1,
-                        )?;
+                        let v = self.eval(branch.then_value, &yes, depth + 1)?;
                         out = self.union(&out, &v)?;
                     }
                     if !self.truth(&t, false)? && self.e.disjoint(&t, self.null)? {
@@ -442,19 +453,19 @@ impl Analysis<'_> {
                     }
                 }
                 if default {
-                    let v = self.eval(child("default"), &remaining, depth + 1)?;
+                    let v = self.eval(*default_value, &remaining, depth + 1)?;
                     out = self.union(&out, &v)?;
                 }
                 Ok(out)
             }
-            "coalesce" => {
+            E::Coalesce { arguments, .. } => {
                 let mut out = "0".to_owned();
                 let mut missing = true;
-                for arg in n["arguments"].as_array().into_iter().flatten() {
+                for arg in arguments {
                     if !missing {
                         break;
                     }
-                    let t = self.eval(arg.as_u64().unwrap() as usize, w, depth + 1)?;
+                    let t = self.eval(*arg, w, depth + 1)?;
                     let clean = self.clean(&t)?;
                     out = self.union(&out, &clean)?;
                     missing = !self.e.disjoint(&t, self.null)?;
@@ -464,17 +475,21 @@ impl Analysis<'_> {
                 }
                 Ok(out)
             }
-            "call" => {
-                let name = n["name"].as_str().unwrap_or("");
-                let args: Vec<_> = n["arguments"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_u64)
-                    .map(|i| i as usize)
-                    .collect();
+            E::Call {
+                name,
+                arguments: args,
+                meta,
+                ..
+            } => {
+                let name = name.as_str();
                 if name.starts_with("tuple_left_") || name.starts_with("tuple_right_") {
-                    let t = self.eval(args[0], w, depth + 1)?;
+                    let t = self.eval(
+                        *args
+                            .first()
+                            .ok_or("tuple projection requires an argument")?,
+                        w,
+                        depth + 1,
+                    )?;
                     let side = if name.starts_with("tuple_left_") {
                         "left"
                     } else {
@@ -488,17 +503,16 @@ impl Analysis<'_> {
                 }
                 if name == "tuple" {
                     let mut product = "1".to_owned();
-                    if let Some(fields) = n["named_fields"].as_array() {
+                    if let Some(fields) = &meta.named_fields {
                         let mut inferred = Vec::new();
                         for field in fields {
-                            let dtype =
-                                self.eval(field["value"].as_u64().unwrap() as usize, w, depth + 1)?;
+                            let dtype = self.eval(field.value, w, depth + 1)?;
                             product = if inferred.is_empty() {
                                 dtype.clone()
                             } else {
                                 self.product(&product, &dtype)?
                             };
-                            inferred.push(json!({"name":field["name"], "type":dtype}));
+                            inferred.push(json!({"name":field.name, "type":dtype}));
                         }
                         return Ok(crate::semantics::evaluate(self.e, &json!({"method":"named_product", "left":product, "fields":inferred, "null":self.null}))?["type"].as_str().unwrap_or(&fallback).into());
                     }
@@ -514,7 +528,7 @@ impl Analysis<'_> {
                 }
                 let mut nullable = false;
                 for arg in args {
-                    let t = self.eval(arg, w, depth + 1)?;
+                    let t = self.eval(*arg, w, depth + 1)?;
                     nullable |= !self.e.disjoint(&t, self.null)?;
                 }
                 let mut t = self.clean(&fallback)?;
@@ -523,9 +537,9 @@ impl Analysis<'_> {
                 }
                 Ok(t)
             }
-            "binary" => {
-                let a = self.eval(child("left"), w, depth + 1)?;
-                let b = self.eval(child("right"), w, depth + 1)?;
+            E::Binary { left, right, .. } => {
+                let a = self.eval(*left, w, depth + 1)?;
+                let b = self.eval(*right, w, depth + 1)?;
                 let mut t = self.clean(&fallback)?;
                 if !self.e.disjoint(&a, self.null)? || !self.e.disjoint(&b, self.null)? {
                     t = self.union(&t, self.null)?;
@@ -623,8 +637,9 @@ pub(crate) fn result(
         };
         let scenarios = plan
             .map(|p| worlds(p as usize, &catalog.plans, World::default(), 0))
+            .transpose()?
             .unwrap_or_else(|| vec![World::default()]);
-        crate::sets::with_engine(|e| {
+        crate::context::with_sets(|e| {
             let mut a = Analysis {
                 e,
                 null: semantics["null"].as_str().ok_or("missing Null")?,

@@ -22,6 +22,19 @@ IDs and expanded only for the existing transport/compiler API. File positions
 and Lua callable descriptions belong to declarations and bindings. `_runtime`
 handles are rejected when writing canonical objects.
 
+## Schema initialization
+
+A writer commits the complete table skeleton before the first model command.
+Aborting that command leaves a usable empty database. A shared open that finds an
+existing file without project metadata releases its read lock and reopens under
+the writer lock to initialize the schema; other metadata errors are reported.
+
+`SCHEMA_VERSION` is the single format version. Project metadata also records a
+codec-source digest, so embedders invalidate incompatible cached rows even without
+`TYPEQL_ENGINE_HASH`. Persisted role/index discriminants have explicit values.
+Invalidation replaces the MessagePack state field while preserving body bytes,
+including nonfinite floats. Audits use a read transaction.
+
 ## Commands and lifetime
 
 CLI, LSP and script adapters start commands with a read transaction. A command
@@ -114,8 +127,9 @@ selected, its startup input manifest is passed through a private temporary file
 in the consumer's `.typeql/` directory (`TYPEQL_STORE_INPUTS_FILE`), removed when
 the worker stops. Source text is never placed in the process environment by the
 LSP; large models must not depend on the operating system's argument limits.
-Each semantic request allows up to 600 seconds because a fresh request VM may
-need to build a missing result or an invalidated registry.
+Each semantic request has a 60-second default deadline. A fresh request VM may
+need to build a missing result or an invalidated registry; an explicit
+`TYPEQL_WORKER_TIMEOUT_SECONDS` can raise the deadline up to 600 seconds.
 
 Opening a durable file validates schema, project identity, engine hash and input
 hashes before reading a ready graph. A content change marks the changed file's
@@ -233,8 +247,9 @@ The inventory includes names, so adding/removing a Lua module still invalidates
 the model. The digest format is versioned; upgrading from the old format
 invalidates the old saved model, as an SDK change normally does.
 
-On LSP `initialize`, input scanning starts in the background while the Lua owner
-starts and loads its SDK. This does not run the model factory. A private,
+LSP `initialize` only reports capabilities. Explorer startup begins in a background
+thread after `initialized`. The first semantic request starts its Lua owner and
+input scanner on a stable worker thread. A private,
 atomically published `.typeql/input-snapshot-*.json` transfers only hashes and
 file metadata to the native owner. The native owner must await a successful
 scan and check its root, inventory and file identities before using saved rows.
@@ -245,12 +260,20 @@ The handoff file and its scanner are removed/joined when the owner stops.
 Stopping an owner cancels its background scan between read blocks before
 joining it; shutdown does not wait for the remaining artifact hashes.
 
-The protocol does not await preparation during `initialize`. It awaits the
-normal command barrier when a semantic request arrives. The preparation command
-closes its transaction before the worker becomes idle; its read-only redb handle
-can remain available until a writer needs it. Shutting down the LSP also kills
-a child waiting for a database lock. The stable protocol thread
-creates the child, preserving Linux parent-death signal semantics.
+Editor and Explorer requests have separate bounded queues. The protocol keeps
+reading buffer changes, cancellation and shutdown while a worker evaluates.
+Cancellation drops that worker and kills its process group; queued cancellations
+produce LSP error -32800. The worker deadline defaults to 60 seconds and is
+configurable with `TYPEQL_WORKER_TIMEOUT_SECONDS` (1–600). A stable worker thread
+creates each child, preserving Linux parent-death signal semantics.
+
+Editor project code in stdio LSP and HTTP code hints uses a restricted environment
+with read access and a default
+20-million-instruction budget (`TYPEQL_LSP_INSTRUCTION_LIMIT`). Whole-registry
+callback capture requires `TYPEQL_LSP_CAPTURE_REGISTRY=1`.
+`TYPEQL_LSP_TRUST_PROJECT=1` explicitly permits the full project environment.
+The process deadline and cancellation still apply. This capability boundary is
+not an OS sandbox for hostile Lua native extensions.
 
 Parent generation checks inspect metadata rather than hashing the same source
 contents again. Native command boundaries remain authoritative: they perform

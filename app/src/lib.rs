@@ -1,11 +1,10 @@
 pub mod cli;
-#[path = "../../core/src/inputs.rs"]
-pub mod inputs;
+pub use typeql_protocol::inputs;
 pub mod live;
-#[path = "../../core/src/owner_lock.rs"]
-pub(crate) mod owner_lock;
+pub mod lsp;
+pub(crate) use typeql_protocol::owner_lock;
 pub mod platform;
-pub mod protocol;
+pub use typeql_protocol::protocol;
 pub mod requests;
 pub mod syntax;
 pub mod tool_bridge;

@@ -16,7 +16,7 @@ pub(crate) struct Dimension<T = String> {
 type Nodes = crate::storage::ObjectMap<usize, Dimension>;
 fn get(nodes: &Nodes, id: usize) -> Result<Dimension, String> {
     nodes
-        .get(&id)
+        .get(&id)?
         .ok_or_else(|| format!("unknown dimension metadata {id}"))
 }
 fn chain(nodes: &Nodes, id: usize) -> Result<Vec<usize>, String> {
@@ -35,7 +35,7 @@ fn chain(nodes: &Nodes, id: usize) -> Result<Vec<usize>, String> {
 fn related(nodes: &Nodes, a: usize, b: usize) -> Result<bool, String> {
     let a = get(nodes, a)?;
     let b = get(nodes, b)?;
-    crate::sets::with_engine(|engine| {
+    crate::context::with_sets(|engine| {
         Ok(engine.subtype(&a.key, &b.key)? || engine.subtype(&b.key, &a.key)?)
     })
 }
@@ -46,7 +46,7 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
         for node in request["nodes"].as_array().into_iter().flatten() {
             let node: Dimension = serde_json::from_value(node.clone())
                 .map_err(|e| format!("invalid dimension metadata: {e}"))?;
-            nodes.insert(node.id, node);
+            nodes.insert(node.id, node)?;
         }
         let id = |name: &str| {
             request[name]
@@ -59,7 +59,7 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
             "is_a" | "subtype" => {
                 let a = get(&nodes, id("left")?)?;
                 let b = get(&nodes, id("right")?)?;
-                crate::sets::with_engine(|engine| Ok(json!(engine.subtype(&a.key, &b.key)?)))
+                crate::context::with_sets(|engine| Ok(json!(engine.subtype(&a.key, &b.key)?)))
             }
             "cast" => {
                 let a = get(&nodes, id("left")?)?;
@@ -113,7 +113,7 @@ mod tests {
     use super::*;
     #[test]
     fn storage_representation_does_not_create_semantic_inheritance() {
-        crate::sets::evaluate(&json!({"method":"storage","left":"domain", "nodes":[
+        crate::set_requests::evaluate(&json!({"method":"storage","left":"domain", "nodes":[
             {"key":"domain","tag":"atom","name":"Account","storage":"number"},
             {"key":"numeric","tag":"atom","name":"Number","primitive":"number"}
         ]}))

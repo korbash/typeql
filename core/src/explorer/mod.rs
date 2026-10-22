@@ -4,7 +4,6 @@ mod graph;
 mod model;
 mod navigation;
 mod normalized;
-mod provenance;
 mod transport;
 mod views;
 mod visibility;
@@ -76,16 +75,16 @@ fn key(v: &Value) -> String {
     v.to_string().hash(&mut hash);
     format!("{:016x}", hash.finish())
 }
-fn generation() -> String {
-    format!(
+fn generation() -> Result<String, String> {
+    Ok(format!(
         "{}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_nanos(),
-        crate::allocate()
-    )
+        crate::allocate()?
+    ))
 }
 pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
     if let Some(result) = normalized::fast(request)? {
@@ -95,19 +94,19 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
         .as_array()
         .filter(|_| matches!(request["method"].as_str(), Some("prepare" | "provenance")))
     {
-        crate::sets::with_engine(|e| {
+        crate::context::with_sets(|e| {
             for n in nodes {
                 let n = parse::<crate::sets::Node>(n)?;
-                e.insert(n);
+                e.insert(n)?;
             }
             Ok(())
         })?;
     }
     match request["method"].as_str().unwrap_or("") {
-        "formula" | "provenance" => provenance::evaluate(request),
+        "formula" | "provenance" => crate::presentation::evaluate(request),
         "namespace_visibility" | "namespace_tree" => navigation::evaluate(request),
         "navigation" => crate::context::with(|c| {
-            let mut s = c.explorer.borrow_mut();
+            let mut s = c.explorer.borrow_mut()?;
             let order: Vec<String> = parse(&request["order"])?;
             let (id, navigation) = s.navigation(&order);
             let mut result = navigation.payload();
@@ -117,7 +116,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
         }),
         "prepare" => {
             let mut data: Registration = parse(&request["registration"])?;
-            crate::sets::with_engine(|engine| {
+            crate::context::with_sets(|engine| {
                 for d in &mut data.declarations {
                     if let Some(mut inputs) = d.link.extra.remove("identityRequest") {
                         inputs["method"] = json!("identity_reference");
@@ -135,14 +134,14 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
             data.declarations
                 .sort_by(|a, b| a.link.path.cmp(&b.link.path));
             let signature = key(&json!(data));
-            crate::context::with(|c| {
-                let store = c.explorer.borrow();
+            crate::context::with(|c| -> Result<Option<Value>, String> {
+                let store = c.explorer.borrow()?;
                 if store.signature == signature && store.pending.is_none() {
-                    Some(json!({"ready":true,"version":store.version}))
+                    Ok(Some(json!({"ready":true,"version":store.version})))
                 } else {
-                    None
+                    Ok(None)
                 }
-            })
+            })?
             .map(Ok)
             .unwrap_or_else(|| {
                 let mut roots = Vec::new();
@@ -156,7 +155,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                 for d in &data.declarations {
                     roots.extend([json!(d.domain), json!(d.result)]);
                 }
-                let topology = crate::sets::with_engine(|engine| {
+                let topology = crate::context::with_sets(|engine| {
                     engine.with_scratch(|engine| {
                         crate::inspection::evaluate(
                             engine,
@@ -165,10 +164,11 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                     })
                 })?;
                 crate::context::with(|c| {
-                    let mut s = c.explorer.borrow_mut();
+                    let mut s = c.explorer.borrow_mut()?;
                     s.pending = Some((signature, data));
                     c.explorer.changed();
-                });
+                    Ok::<_, String>(())
+                })?;
                 Ok(topology)
             })
         }
@@ -176,7 +176,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
             let mut nodes: Vec<Node> = parse(&request["nodes"])?;
             let mapping: HashMap<String, String> = parse(&request["mapping"])?;
             let (signature, data) =
-                crate::context::with(|c| c.explorer.borrow_mut().pending.take())
+                crate::context::with(|c| Ok::<_, String>(c.explorer.borrow_mut()?.pending.take()))?
                     .ok_or("missing Explorer registration")?;
             let by_id: HashMap<_, _> = nodes
                 .iter()
@@ -266,7 +266,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                 });
             }
             let dimensions = request["dimensions"].clone();
-            let lattice = crate::sets::with_engine(|e| {
+            let lattice = crate::context::with_sets(|e| {
                 crate::inspection::evaluate(e, &json!({"method":"lattice","dimensions":dimensions}))
             })?;
             let mut type_edges = Vec::new();
@@ -295,9 +295,9 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                 });
             }
             crate::context::with(|c| {
-                let mut s = c.explorer.borrow_mut();
+                let mut s = c.explorer.borrow_mut()?;
                 s.signature = signature;
-                s.version = generation();
+                s.version = generation()?;
                 s.sessions.clear();
                 s.graph = Graph {
                     nodes,
@@ -315,7 +315,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
             })
         }
         "resource" => crate::context::with(|c| {
-            let mut s = c.explorer.borrow_mut();
+            let mut s = c.explorer.borrow_mut()?;
             let order: Vec<String> = if request["order"].is_null() {
                 s.graph
                     .namespaces
@@ -335,7 +335,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
             }
             Ok(result)
         }),
-        "graph" => crate::context::with(|c| Ok(json!(c.explorer.borrow().graph))),
+        "graph" => crate::context::with(|c| Ok(json!(c.explorer.borrow()?.graph))),
         "open" => {
             let mut doc: Document = parse(&request["document"])?;
             doc.strip_catalog();
@@ -350,7 +350,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
             let url = request["documentUrl"].as_str().map(str::to_owned);
             let session = key(&json!([doc, url, snapshot, reference]));
             let mut opened = crate::context::with(|c| -> Result<Value, String> {
-                let mut s = c.explorer.borrow_mut();
+                let mut s = c.explorer.borrow_mut()?;
                 if !s.sessions.contains_key(&session) {
                     let graph = if request.get("graphDocument").is_some() {
                         graph::merge_current(&doc, snapshot, &s.graph, reference, url)
@@ -386,15 +386,15 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                 view_request["version"] = opened["version"].clone();
                 if view_request["options"]["order"].is_null() {
                     view_request["options"]["order"] = crate::context::with(|c| {
-                        json!(c
+                        Ok::<_, String>(json!(c
                             .explorer
-                            .borrow()
+                            .borrow()?
                             .graph
                             .namespaces
                             .iter()
                             .filter_map(|ns| ns["name"].as_str())
-                            .collect::<Vec<_>>())
-                    });
+                            .collect::<Vec<_>>()))
+                    })?;
                 }
                 opened["view"] = evaluate(&view_request)?;
             }
@@ -409,7 +409,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
             let scope_key = key(&json!([options.order, options.disabled]));
             let view_key = key(&request["options"]);
             crate::context::with(|c| {
-                let mut s = c.explorer.borrow_mut();
+                let mut s = c.explorer.borrow_mut()?;
                 if request["version"] != s.version || !s.sessions.contains_key(session) {
                     return Ok(json!({"reset":true}));
                 }
@@ -469,7 +469,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                     let dictionary = session.dictionaries.entry(scope_key.clone()).or_default();
                     // Scope is a separate response resource, never part of a cached view.
                     let scope = view.as_object_mut().unwrap().remove("scope");
-                    view = dictionary.view(&view_key, &view, request);
+                    view = dictionary.view(&view_key, &view, request)?;
                     if let Some(scope) = scope {
                         view["scope"] = scope;
                     }
@@ -523,9 +523,9 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
             }
             if request["compact"] == true {
                 let mut dictionary = transport::Dictionary::default();
-                dictionary.id = generation();
+                dictionary.id = generation()?;
                 let scope = view.as_object_mut().unwrap().remove("scope");
-                view = dictionary.view("fixture", &view, &json!({}));
+                view = dictionary.view("fixture", &view, &json!({}))?;
                 if let Some(mut scope) = scope {
                     view["navigation"] =
                         scope.as_object_mut().unwrap().remove("navigation").unwrap();

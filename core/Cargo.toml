@@ -1,6 +1,6 @@
 [package]
 name = "typeql-core"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 publish = false
 
@@ -9,8 +9,12 @@ name = "typeql_core"
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+typeql-protocol = { path = "../protocol" }
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 redb = "4.4"
 rmp-serde = "1.3"
 sha2 = "0.10"
+
+[build-dependencies]
+cc = "1"

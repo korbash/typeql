@@ -2,6 +2,13 @@
 //! sources are ID links, expanded only when emitting a closed graph or response.
 use crate::catalog::Source;
 use serde_json::{json, Value};
+pub(crate) fn filtered_key(base: &str, predicate: usize) -> Result<String> {
+    let keys = crate::arena::keys(&[json!(predicate)])?;
+    Ok(format!(
+        "{base}:defined:{}",
+        keys[0].as_str().ok_or("invalid filter key")?
+    ))
+}
 use std::collections::{HashMap, HashSet};
 pub(crate) type Id = u64;
 type Result<T> = std::result::Result<T, String>;
@@ -78,14 +85,14 @@ impl Registry {
             alternatives,
             branches,
         };
-        if let Some(id) = self.keys.get(&Self::semantic_key(&record.data)) {
-            if self.records.get(&id).as_ref() == Some(&record) {
+        if let Some(id) = self.keys.get(&Self::semantic_key(&record.data))? {
+            if self.records.get(&id)?.as_ref() == Some(&record) {
                 return Ok(id);
             }
         }
         self.records.intern(&record)
     }
-    pub(crate) fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> Result<usize> {
         self.records.len()
     }
     fn semantic_key(source: &Source) -> String {
@@ -113,7 +120,7 @@ impl Registry {
             .into_iter()
             .map(|s| self.intern(s))
             .collect::<Result<_>>()?;
-        let id = self.keys.get_or_allocate(key);
+        let id = self.keys.get_or_allocate(key)?;
         let record = Record {
             data: source,
             input,
@@ -122,8 +129,8 @@ impl Registry {
         };
         self.registrations += 1;
         self.revisions.remove(&id);
-        if self.records.get(&id).as_ref() != Some(&record) {
-            self.records.insert(id, record);
+        if self.records.get(&id)?.as_ref() != Some(&record) {
+            self.records.insert(id, record)?;
         }
         Ok(id)
     }
@@ -150,7 +157,7 @@ impl Registry {
                 }
             }
             let key = Self::semantic_key(&data);
-            let id = self.keys.get_or_allocate(key);
+            let id = self.keys.get_or_allocate(key)?;
             let mut expected = Vec::new();
             if let Some(input) = input {
                 expected.push((
@@ -182,22 +189,22 @@ impl Registry {
                     alternatives: std::mem::take(&mut children[0]),
                     branches: std::mem::take(&mut children[1]),
                 },
-            );
+            )?;
             self.runtimes.insert(runtime, id);
             self.revisions.insert(id, revision);
             self.registrations += 1;
         }
         Ok(())
     }
-    pub(crate) fn insert_record(&mut self, record: Record) -> Id {
+    pub(crate) fn insert_record(&mut self, record: Record) -> Result<Id> {
         let key = Self::semantic_key(&record.data);
-        let id = self.keys.get_or_allocate(key);
+        let id = self.keys.get_or_allocate(key)?;
         // A native change must be acknowledged by a Lua declaration before its
         // versioned runtime handle can be used again.
         self.revisions.remove(&id);
-        self.records.insert(id, record);
+        self.records.insert(id, record)?;
         self.registrations += 1;
-        id
+        Ok(id)
     }
     fn current(&self, id: Id, revision: u64, seen: &mut HashSet<Id>) -> bool {
         if self.revisions.get(&id) != Some(&revision) {
@@ -229,7 +236,7 @@ impl Registry {
             let source: Source = serde_json::from_value(handle.clone())
                 .map_err(|e| format!("invalid source handle: {e}"))?;
             let key = Self::semantic_key(&source);
-            match self.keys.get(&key) {
+            match self.keys.get(&key)? {
                 Some(id) => id,
                 None => self.intern(source)?,
             }
@@ -256,7 +263,7 @@ impl Registry {
     }
     pub(crate) fn get(&self, id: Id) -> Result<Record> {
         self.records
-            .get(&id)
+            .get(&id)?
             .ok_or("unknown canonical source".into())
     }
     pub(crate) fn key(&self, id: Id) -> Result<String> {
@@ -354,7 +361,7 @@ mod tests {
             .bind(&json!({"_runtime":101}), Some(&data))
             .unwrap();
         assert_eq!(first, second);
-        assert_eq!(registry.records.len(), 2);
+        assert_eq!(registry.records.len().unwrap(), 2);
         assert!(registry.get(first).unwrap().data.input.is_none());
         assert_eq!(
             registry.runtime(100).unwrap(),
@@ -377,7 +384,7 @@ mod tests {
             registry.runtime(100).unwrap()["input"]["conditions"],
             json!([12])
         );
-        assert_eq!(registry.records.len(), 2);
+        assert_eq!(registry.records.len().unwrap(), 2);
         assert!(registry.runtime(999).is_err());
     }
     #[test]

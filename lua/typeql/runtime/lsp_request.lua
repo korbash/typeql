@@ -5,7 +5,7 @@ function M.evaluate(message)
   local session
   local model_inputs
   local ok,result=xpcall(function()
-    return N.command(function()
+    return require("typeql.lsp.sandbox").run(function() return N.command(function()
       local S=require('typeql.lsp.session')
       session=S.new(message.overlays)
       local request=message.request;request._session=session
@@ -19,13 +19,12 @@ function M.evaluate(message)
         model_inputs=N.request{operation='storage',method='registry_inputs',selector=os.getenv('TYPEQL_PROJECT_MODULE') or 'project'}
       end
       return result
-    end)
+    end) end)
   end,debug.traceback)
-  local rebind=not ok and type(result)=='table' and result.typeql_control=='rebind'
-  local restart=not ok and tostring(result):find('semantic owner generation changed',1,true)
+  local rebind=not ok and require('typeql.native').error_code(result)=='rebind'
   local response=ok and {ok=true,result=result,model_built=require('typeql.runtime.definitions').built==true,
     storage=N.request{operation='storage',method='stats'}}
-    or {ok=false,error=rebind and 'model binding required' or tostring(result),code=rebind and 'rebind' or restart and 'restart' or nil}
+    or {ok=false,error=rebind and 'model binding required' or tostring(result),code=not ok and require('typeql.native').error_code(result) or nil}
   response.dependencies=require('typeql.json').array()
   response.model_inputs=model_inputs
   local dependencies=session and session.dependencies or {}

@@ -12,7 +12,7 @@ fn directory(path: &Path) -> PathBuf {
     name.into()
 }
 #[allow(dead_code)] // The application only acquires locks; native owners also yield.
-pub(crate) fn waiting(path: &Path) -> bool {
+pub fn waiting(path: &Path) -> bool {
     match fs::read_dir(directory(path)) {
         Ok(entries) => entries
             .filter_map(Result::ok)
@@ -39,11 +39,11 @@ pub(crate) fn waiting(path: &Path) -> bool {
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
 }
-pub(crate) fn acquire(path: &Path) -> Result<fs::File, String> {
+pub fn acquire(path: &Path) -> Result<fs::File, String> {
     acquire_mode(path, false)
 }
 #[allow(dead_code)]
-pub(crate) fn acquire_read(path: &Path) -> Result<fs::File, String> {
+pub fn acquire_read(path: &Path) -> Result<fs::File, String> {
     acquire_mode(path, true)
 }
 fn acquire_mode(path: &Path, read: bool) -> Result<fs::File, String> {

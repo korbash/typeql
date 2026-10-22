@@ -8,10 +8,15 @@ use std::collections::{BTreeMap, BTreeSet};
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub semantic_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub definition: Option<Definition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub export_definition: Option<Definition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub metrics: Vec<Entry>,

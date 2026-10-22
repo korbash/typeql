@@ -75,4 +75,4 @@ function M.parameters(value)
   local p, raw = owner(value)
   return p:parameters(raw)
 end
-return M
+return require('typeql.util').freeze(M,'TypeQL API',true)

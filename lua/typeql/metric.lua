@@ -805,12 +805,12 @@ local function compare(metric,other,operator_name)
   return native_operation(metric,'compare',util.pack(other),{operator=operator_name})
 end
 
-local function unary(metric,operator_name,result_type)
-  return native_operation(metric,'unary',{}, {operator=operator_name,returns=result_type})
+local function unary(metric,operator_name)
+  return native_operation(metric,'unary',{}, {operator=operator_name})
 end
 
-local function call(metric,name,result_type,arguments)
-  return native_operation(metric,'call',arguments or {},{call=name,returns=result_type})
+local function call(metric,name,arguments)
+  return native_operation(metric,'call',arguments or {},{call=name})
 end
 
 local function arithmetic(left, right, operator_name)
@@ -835,7 +835,7 @@ metric_metatable.__div = function(left, right)
   return arithmetic(left, right, "/")
 end
 metric_metatable.__unm = function(value)
-  return unary(value, "-", types.number)
+  return unary(value,"-")
 end
 metric_metatable.__concat = function(left, right)
   if not M.is_metric(left) then
@@ -1013,12 +1013,12 @@ function M.cross_rows(project, left, right)
     local found=st.field_map[st.plan.identity or "__fact"] or st.field_map.value
     if found then return found end
     if st.field_map.left and st.field_map.right then
-      return call(st.field_map.left,"tuple",types.any,{st.field_map.right})
+      return M.scalar_call(st.field_map.left,"tuple",types.any,{st.field_map.right})
     end
     local args={}
     for i=2,#st.fields_ordered do args[#args+1]=st.fields_ordered[i] end
     assert(st.fields_ordered[1],"product component needs at least one metric")
-    return call(st.fields_ordered[1],"tuple",types.any,args)
+    return M.scalar_call(st.fields_ordered[1],"tuple",types.any,args)
   end
   if rawequal(get_state(left).plan,get_state(right).plan) then
     local entries={}
@@ -1049,7 +1049,7 @@ function M.anchor(value, receiver)
 end
 
 function M.scalar_call(value, name, returns, arguments)
-  return call(value,name,returns,arguments)
+  return native_operation(value,'call',arguments or {},{call=name,returns=returns})
 end
 function M.with_formula(value, formula)
   return clone(value, {formula=formula})
@@ -1597,9 +1597,6 @@ local function normalize_field(record_state, entry, existing)
       unused_origins = declaration.unused
           and { (record_state.name or "<model>") .. "." .. entry.name }
         or nil,
-      unused_origins = declaration.unused
-          and { (record_state.name or "<model>") .. "." .. entry.name }
-        or nil,
       nullable = result_type.is_nullable(declaration.returns),
       unique = declaration.unique,
     }
@@ -1932,8 +1929,8 @@ local function flatten_dimensions(value)
 end
 
 
-local function aggregate(metric,function_name,by,output_type,nullable)
-  return native_operation(metric,'aggregate',flatten_dimensions(by),{aggregate=function_name,returns=output_type,nullable=nullable})
+local function aggregate(metric,function_name,by)
+  return native_operation(metric,'aggregate',flatten_dimensions(by),{aggregate=function_name})
 end
 
 function M.with_dimension_filter(value, condition)
@@ -1943,7 +1940,7 @@ function M.with_dimension_filter(value, condition)
   local expression = util.copy_map(state.expression)
   expression.dimension_filter = predicate
   local source = util.copy_map(state.source)
-  source.key = source.key .. ":defined:" .. expression_key(predicate)
+  source.key = require('typeql.native').request{operation='operations',method='filtered_source_key',base=source.key,predicate=require('typeql.ast').id(predicate)}
   source.dimension_filter = predicate
   local formula = util.copy_map(state.formula or state.expression)
   formula.dimension_filter = get_state(condition).formula or predicate
@@ -2508,7 +2505,7 @@ local function diff(metric, start, options)
     { datetime = true, date = true, time = true, month = true, year = true },
     "diff start"
   )
-  return call(metric, "datediff_" .. unit, types.number, { start_metric })
+  return call(metric, "datediff_" .. unit, { start_metric })
 end
 
 
@@ -2643,10 +2640,10 @@ bindings = (function()
           return compare(metric, other, ">=")
         end,
         min = function(metric, options)
-          return aggregate(metric, "min", options and options.by, get_state(metric).type)
+          return aggregate(metric, "min", options and options.by)
         end,
         max = function(metric, options)
-          return aggregate(metric, "max", options and options.by, get_state(metric).type)
+          return aggregate(metric, "max", options and options.by)
         end,
       },
     },
@@ -2669,14 +2666,14 @@ bindings = (function()
           return boolean_binary(metric, other, "OR")
         end,
         not_ = function(metric)
-          return unary(metric, "NOT", types.boolean)
+          return unary(metric,"NOT")
         end,
         choose = choose,
         to_string = function(metric)
-          return call(metric, "cast_string", types.string)
+          return call(metric, "cast_string")
         end,
         to_number = function(metric)
-          return call(metric, "cast_number", types.number)
+          return call(metric, "cast_number")
         end,
       },
     },
@@ -2685,9 +2682,9 @@ bindings = (function()
       methods = {
         to_string = function(metric, format)
           if format ~= nil then
-            return call(metric, "to_varchar", types.string, { format })
+            return call(metric, "to_varchar", { format })
           end
-          return call(metric, "cast_string", types.string)
+          return call(metric, "cast_string")
         end,
         to_datetime = function(metric, options)
           local unit = type(options) == "table" and options.unit or options
@@ -2702,19 +2699,19 @@ bindings = (function()
           else
             error("to_datetime unit must be 'second' or 'millisecond'", 2)
           end
-          return call(seconds, "to_timestamp_tz", types.datetime)
+          return call(seconds, "to_timestamp_tz")
         end,
         round = function(metric, precision)
-          return call(metric, "round", types.number, { precision or 0 })
+          return call(metric, "round", { precision or 0 })
         end,
         floor = function(metric)
-          return call(metric, "floor", types.number)
+          return call(metric, "floor")
         end,
         ceil = function(metric)
-          return call(metric, "ceil", types.number)
+          return call(metric, "ceil")
         end,
         abs = function(metric)
-          return call(metric, "abs", types.number)
+          return call(metric, "abs")
         end,
       },
     },
@@ -2722,48 +2719,48 @@ bindings = (function()
       name = "typeql.string",
       methods = {
         lower = function(metric)
-          return call(metric, "lower", types.string)
+          return call(metric, "lower")
         end,
         upper = function(metric)
-          return call(metric, "upper", types.string)
+          return call(metric, "upper")
         end,
         strip = function(metric)
-          return call(metric, "trim", types.string)
+          return call(metric, "trim")
         end,
         substring = function(metric, start, length)
           local args = { start }
           if length ~= nil then
             args[2] = length
           end
-          return call(metric, "substring", types.string, args)
+          return call(metric, "substring", args)
         end,
         regexp_like = function(metric, pattern)
-          return call(metric, "regexp_like", types.boolean, { pattern })
+          return call(metric, "regexp_like", { pattern })
         end,
         contains = function(metric, candidate)
-          return call(metric, "contains", types.boolean, { candidate })
+          return call(metric, "contains", { candidate })
         end,
         split_part = function(metric, delimiter, part)
-          return call(metric, "split_part", types.string, { delimiter, part })
+          return call(metric, "split_part", { delimiter, part })
         end,
         to_number = function(metric, format)
           local arguments = format ~= nil and { format } or nil
-          return call(metric, "to_number", types.number, arguments)
+          return call(metric, "to_number", arguments)
         end,
         to_boolean = function(metric)
-          return call(metric, "cast_boolean", types.boolean)
+          return call(metric, "cast_boolean")
         end,
         to_date = function(metric, options)
           local args = options and options.format and { options.format } or {}
-          return call(metric, "to_date", types.date, args)
+          return call(metric, "to_date", args)
         end,
         to_datetime = function(metric, options)
           local args = options and options.format and { options.format } or {}
-          return call(metric, "to_timestamp", types.datetime, args)
+          return call(metric, "to_timestamp", args)
         end,
         to_time = function(metric, options)
           local args = options and options.format and { options.format } or {}
-          return call(metric, "to_time", types.time, args)
+          return call(metric, "to_time", args)
         end,
       },
     },
@@ -2772,45 +2769,45 @@ bindings = (function()
       methods = {
         to_string = function(metric, format)
           if format ~= nil then
-            return call(metric, "to_varchar", types.string, { format })
+            return call(metric, "to_varchar", { format })
           end
-          return call(metric, "cast_string", types.string)
+          return call(metric, "cast_string")
         end,
         to_timezone = function(metric, timezone)
           if type(timezone) ~= "string" or timezone == "" then
             error("to_timezone expects a non-empty timezone name", 2)
           end
-          return call(metric, "convert_timezone", types.datetime, { timezone })
+          return call(metric, "convert_timezone", { timezone })
         end,
         to_second = function(metric)
-          return call(metric, "period_second", types.second)
+          return call(metric, "period_second")
         end,
         to_minute = function(metric)
-          return call(metric, "period_minute", types.minute)
+          return call(metric, "period_minute")
         end,
         to_hour = function(metric)
-          return call(metric, "period_hour", types.hour)
+          return call(metric, "period_hour")
         end,
         to_day = function(metric)
-          return call(metric, "period_day", types.day)
+          return call(metric, "period_day")
         end,
         to_week = function(metric)
-          return call(metric, "period_week", types.week)
+          return call(metric, "period_week")
         end,
         to_date = function(metric)
-          return call(metric, "cast_date", types.date)
+          return call(metric, "cast_date")
         end,
         to_time = function(metric)
-          return call(metric, "cast_time", types.time)
+          return call(metric, "cast_time")
         end,
         to_month = function(metric)
-          return call(metric, "period_month", types.month)
+          return call(metric, "period_month")
         end,
         to_quarter = function(metric)
-          return call(metric, "period_quarter", types.quarter)
+          return call(metric, "period_quarter")
         end,
         to_year = function(metric)
-          return call(metric, "period_year", types.year)
+          return call(metric, "period_year")
         end,
         diff = diff,
         contains = temporal_contains,
@@ -2822,27 +2819,27 @@ bindings = (function()
       methods = {
         to_string = function(metric, format)
           if format ~= nil then
-            return call(metric, "to_varchar", types.string, { format })
+            return call(metric, "to_varchar", { format })
           end
-          return call(metric, "cast_string", types.string)
+          return call(metric, "cast_string")
         end,
         to_day = function(metric)
-          return call(metric, "period_day", types.day)
+          return call(metric, "period_day")
         end,
         to_week = function(metric)
-          return call(metric, "period_week", types.week)
+          return call(metric, "period_week")
         end,
         to_month = function(metric)
-          return call(metric, "period_month", types.month)
+          return call(metric, "period_month")
         end,
         to_quarter = function(metric)
-          return call(metric, "period_quarter", types.quarter)
+          return call(metric, "period_quarter")
         end,
         to_year = function(metric)
-          return call(metric, "period_year", types.year)
+          return call(metric, "period_year")
         end,
         to_datetime = function(metric)
-          return call(metric, "cast_timestamp", types.datetime)
+          return call(metric, "cast_timestamp")
         end,
         diff = diff,
         contains = temporal_contains,
@@ -2854,12 +2851,12 @@ bindings = (function()
       methods = {
         to_string = function(metric, format)
           if format ~= nil then
-            return call(metric, "to_varchar", types.string, { format })
+            return call(metric, "to_varchar", { format })
           end
-          return call(metric, "cast_string", types.string)
+          return call(metric, "cast_string")
         end,
         to_hour = function(metric)
-          return call(metric, "hour", types.number)
+          return call(metric, "hour")
         end,
       },
     },
@@ -2867,7 +2864,7 @@ bindings = (function()
       name = "typeql.year",
       methods = {
         to_number = function(metric)
-          return call(metric, "year", types.number)
+          return call(metric, "year")
         end,
       },
     },
@@ -2875,10 +2872,10 @@ bindings = (function()
       name = "typeql.aggregate_any",
       methods = {
         count = function(metric, options)
-          return aggregate(metric, "count", options and options.by, types.number, false)
+          return aggregate(metric, "count", options and options.by)
         end,
         uniq = function(metric, options)
-          return aggregate(metric, "uniq", options and options.by, types.number, false)
+          return aggregate(metric, "uniq", options and options.by)
         end,
       },
     },
@@ -2886,10 +2883,10 @@ bindings = (function()
       name = "typeql.aggregate_number",
       methods = {
         sum = function(metric, options)
-          return aggregate(metric, "sum", options and options.by, types.number)
+          return aggregate(metric, "sum", options and options.by)
         end,
         avg = function(metric, options)
-          return aggregate(metric, "avg", options and options.by, types.number)
+          return aggregate(metric, "avg", options and options.by)
         end,
       },
     },
@@ -2897,7 +2894,7 @@ bindings = (function()
       name = "typeql.aggregate_boolean",
       methods = {
         sum = function(metric, options)
-          return aggregate(metric, "sum", options and options.by, types.number)
+          return aggregate(metric, "sum", options and options.by)
         end,
       },
     },
@@ -2921,7 +2918,7 @@ bindings = (function()
         count = function(record, options)
           local state = get_state(record)
           local one = ensure_metric(1, state.project, state.source, types.number)
-          return aggregate(one, "count", options and options.by, types.number)
+          return aggregate(one, "count", options and options.by)
         end,
         alias = row_alias,
         nest = row_nest,

@@ -122,7 +122,7 @@ fn automatic(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value,
             }
             let mut found = None;
             for inverse in request["inverses"].as_array().into_iter().flatten() {
-                if inverse["name"] != node.text("name") {
+                if inverse["name"] != node.text(crate::formula::Field::Name)? {
                     continue;
                 }
                 let key_root = roots
@@ -141,16 +141,16 @@ fn automatic(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value,
                 }
                 let key = key_root.fields[0].expression;
                 let value = value_root.fields[0].expression;
-                let aggregate=f.add("aggregate",json!({"name":"min","metric":value,"dimensions":[key],"metric_source":value_root.source,"metric_type":value_root.fields[0].kind}));
+                let aggregate=f.add("aggregate",json!({"name":"min","metric":value,"dimensions":[key],"metric_source":value_root.source,"metric_type":value_root.fields[0].kind}))?;
                 let group = json!({"tag":"group","input":value_root.source,"dimensions":[key],"key":format!("inverse-group:{}",f.key(key)?)});
-                found=Some(f.add("metric_relation",json!({"name":"inverse","parent":input,"key":key,"value":aggregate,"value_source":group,"inverse":true})));
+                found=Some(f.add("metric_relation",json!({"name":"inverse","parent":input,"key":key,"value":aggregate,"value_source":group,"inverse":true}))?);
                 break;
             }
             let Some(next) = found else {
                 break;
             };
             input = next;
-            formula = node.id("parent");
+            formula = node.id(crate::formula::Field::Parent)?;
             stored.entry(f.key(formula)?).or_insert(input);
         }
         let mut formula = f.normalize(field.formula)?;
@@ -159,9 +159,15 @@ fn automatic(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value,
             if node.tag() != "call" {
                 break;
             }
-            let side = if node.text("name").starts_with("tuple_left_") {
+            let side = if node
+                .text(crate::formula::Field::Name)?
+                .starts_with("tuple_left_")
+            {
                 Some("left")
-            } else if node.text("name").starts_with("tuple_right_") {
+            } else if node
+                .text(crate::formula::Field::Name)?
+                .starts_with("tuple_right_")
+            {
                 Some("right")
             } else {
                 None
@@ -170,7 +176,7 @@ fn automatic(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value,
                 break;
             };
             let parent = node
-                .ids("arguments")
+                .ids(crate::formula::Field::Arguments)
                 .first()
                 .copied()
                 .ok_or("tuple projection has no argument")?;
@@ -191,7 +197,7 @@ fn automatic(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value,
                 parts.get("left").and_then(|v| stored.get(v)),
                 parts.get("right").and_then(|v| stored.get(v)),
             ) {
-                let expression = f.add("call", json!({"name":"tuple","arguments":[left,right]}));
+                let expression = f.add("call", json!({"name":"tuple","arguments":[left,right]}))?;
                 stored.insert(key.clone(), expression);
                 changed = true;
             }
@@ -295,10 +301,11 @@ impl Reader<'_> {
             ));
         }
         if e.tag() == "field" {
-            let plan = e.id("plan");
+            let plan = e.id(crate::formula::Field::Plan)?;
+            let field_name = e.text(crate::formula::Field::Name)?;
             self.plan(plan, depth)?;
             let p = self.f.plans.get(&plan).ok_or("unknown field plan")?.clone();
-            if let Some(c) = p.schema.iter().find(|c| c.name == e.text("name")) {
+            if let Some(c) = p.schema.iter().find(|c| c.name == field_name) {
                 if c.unused {
                     return Err(format!(
                         "{}: reverse formula depends on unused data: {}",
@@ -314,7 +321,7 @@ impl Reader<'_> {
                     .f
                     .plans
                     .get(&branch)
-                    .and_then(|p| p.schema.iter().find(|c| c.name == e.text("name")))
+                    .and_then(|p| p.schema.iter().find(|c| c.name == field_name))
                     .cloned()
                 {
                     if let Some(expression) = c.expression {
@@ -324,13 +331,14 @@ impl Reader<'_> {
             }
             return Ok(());
         }
-        if e.tag() == "metric_relation" && e.flag("inverse") {
-            self.expression(e.id("parent"), depth)?;
-            for name in ["key", "value"] {
-                self.expression(e.id(name), depth + 1)?;
+        if e.tag() == "metric_relation" && e.flag(crate::formula::Field::Inverse) {
+            self.expression(e.id(crate::formula::Field::Parent)?, depth)?;
+            for name in [crate::formula::Field::Key, crate::formula::Field::Value] {
+                self.expression(e.id(name)?, depth + 1)?;
             }
-            let source: Source = serde_json::from_value(e.value("value_source").clone())
-                .map_err(|e| e.to_string())?;
+            let source: Source =
+                serde_json::from_value(e.value(crate::formula::Field::ValueSource).clone())
+                    .map_err(|e| e.to_string())?;
             self.source(&source, depth + 1)?;
             return Ok(());
         }
@@ -338,10 +346,10 @@ impl Reader<'_> {
             self.expression(child, depth)?;
         }
         for name in [
-            "candidate_source",
-            "value_source",
-            "metric_source",
-            "input_source",
+            crate::formula::Field::CandidateSource,
+            crate::formula::Field::ValueSource,
+            crate::formula::Field::MetricSource,
+            crate::formula::Field::InputSource,
         ] {
             if !e.value(name).is_null() {
                 let source: Source =

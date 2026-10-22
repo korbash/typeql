@@ -8,13 +8,15 @@ Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
 
 ## Structure
 
-- `core/`: Rust semantics and SQL compilation.
+- `core/`: Rust semantics and Snowflake SQL compilation.
+- `protocol/`: shared worker framing, input snapshots, file ownership and the
+  Explorer wire schema.
 - `lua/typeql/`: public Lua API and adapters ([boundary](docs/lua-rust-boundary.md)).
 - `app/`: Rust CLI, language server and HTTP server. Its descriptor parser is
   also compiled into the WASM Zed extension. `src/bin/typeql-dev.rs` owns SDK
   build, check and packaging commands.
 - `web/`: Angular Explorer and frontend tooling.
-  `src/` is the application, `shared/` holds TypeScript transport contracts and
+  `src/` is the application, `shared/` holds generated TypeScript transport types and
   UI helpers, `server/` contains Node build/test tooling (not a backend),
   `e2e/` contains browser tests, and `vendor/` pins the graph layout dependency.
 - `lua/typeql/runtime/`: Lua entry points and workers launched by the Rust app.
@@ -22,6 +24,13 @@ Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
   ([built-in types](docs/builtin_dimensions.md)).
 - `editors/zed/`: Zed extension; `sdk.json`: SDK compatibility metadata.
 - `docs/`: SDK reference; `.tangled/`: CI; `.agents/`: contributor workflows.
+
+Snowflake is the only production SQL dialect and warehouse backend. SQLite
+translation in the development checks is a test oracle, not an SDK backend.
+Installed SDKs serve prebuilt Angular assets; startup reports missing or stale
+assets and requires an explicit `make web-build` in the source SDK.
+Use a Snowflake role with read access to the selected analytical data for Explorer
+queries. Execution sends parameter values through SQL API bindings separately from SQL.
 
 See [reverse bindings](docs/reverse-sources.md) for implementing one dimension
 from several explicitly selected physical sources, including archive fallback.

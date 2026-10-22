@@ -976,6 +976,9 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             Ok(json!(true))
         }
         "application_get" | "application_put" => {
+            if db.volatile_input.get() {
+                return Ok(Value::Null);
+            }
             let function_id = request["function_id"]
                 .as_u64()
                 .ok_or("missing function ID")?;
@@ -1088,6 +1091,12 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             .map_err(|e| e.to_string())
         }
         "registry_put" => {
+            if db.volatile_input.get() {
+                return evaluate(
+                    db,
+                    &json!({"method":"registry_forget","selector":request["selector"]}),
+                );
+            }
             let selector = request["selector"]
                 .as_str()
                 .ok_or("missing registry selector")?;

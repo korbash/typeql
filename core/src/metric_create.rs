@@ -137,7 +137,7 @@ pub(crate) fn create(request: &Value, mut draft: Draft) -> Result<Value, String>
     let metadata = draft.infer(&parents);
     let mut scalar_request = request["scalar"].clone();
     scalar_request["add_null"] = json!(metadata.nullable);
-    let scalar = crate::sets::evaluate(&scalar_request)?;
+    let scalar = crate::set_requests::evaluate(&scalar_request)?;
     let mut out = json!({"metadata":metadata,"scalar":scalar});
     for key in ["expression", "formula"] {
         let mut node = request[key].clone();
@@ -168,7 +168,7 @@ pub(crate) fn create(request: &Value, mut draft: Draft) -> Result<Value, String>
             .as_str()
             .ok_or("missing membership value key")?
             .to_owned();
-        let inverse = crate::sets::with_engine(|e| e.negate(target))?;
+        let inverse = crate::context::with_sets(|e| e.negate(target))?;
         draft.true_refinements.push(crate::catalog::Refinement {
             target: key.clone(),
             subtype: target.into(),
@@ -181,19 +181,20 @@ pub(crate) fn create(request: &Value, mut draft: Draft) -> Result<Value, String>
         });
         out["refinements"] = json!({"true":draft.true_refinements,"false":draft.false_refinements});
     }
+    let mut project_id = draft.project_id;
+    if project_id.is_none() {
+        for id in &draft.parents {
+            if let Some(metric) = crate::context::with(|c| c.catalog.borrow().metrics.get(id))? {
+                project_id = metric.project_id;
+                if project_id.is_some() {
+                    break;
+                }
+            }
+        }
+    }
     let mut metric = Metric {
         id: 0,
-        project_id: draft.project_id.or_else(|| {
-            draft.parents.iter().find_map(|id| {
-                crate::context::with(|c| {
-                    c.catalog
-                        .borrow()
-                        .metrics
-                        .get(id)
-                        .and_then(|m| m.project_id)
-                })
-            })
-        }),
+        project_id,
         annotations: draft.annotations,
         shape: draft.shape,
         dtype: out["scalar"]["value"]["type"]
@@ -228,7 +229,7 @@ pub(crate) fn create(request: &Value, mut draft: Draft) -> Result<Value, String>
             .borrow_mut()
             .metrics
             .insert(metric.id, std::rc::Rc::new(metric))
-    });
+    })?;
     Ok(out)
 }
 
@@ -267,7 +268,8 @@ mod tests {
                 ));
                 crate::context::with(|c| {
                     let mut catalog = c.catalog.borrow_mut();
-                    let metric = std::rc::Rc::make_mut(catalog.metrics.get_mut(&parent).unwrap());
+                    let metric =
+                        std::rc::Rc::make_mut(catalog.metrics.get_mut(&parent).unwrap().unwrap());
                     metric.nullable = false;
                     metric.unused = false;
                     metric.unused_origins = None;

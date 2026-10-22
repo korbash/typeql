@@ -24,6 +24,7 @@ export const dependencyRevision = (root: string) => fingerprint(root, ['web/pack
 export const frontendRevision = (root: string) => fingerprint(root, [
   'web/src', 'web/shared', 'web/angular.json', 'web/tsconfig.json',
   'web/package.json', 'web/package-lock.json', 'web/vendor',
+  'protocol/explorer.schema.json',
 ]);
 
 export function run(command: string, args: string[], cwd: string): Promise<void> {

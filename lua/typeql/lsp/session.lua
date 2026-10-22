@@ -2,6 +2,7 @@
 -- in a private require graph, so unsaved modules never replace package.loaded.
 local M = {}
 local paths = require('typeql.paths')
+local sandbox = require('typeql.lsp.sandbox')
 
 local function file_path(uri)
   return paths.from_uri(tostring(uri or ''))
@@ -108,6 +109,7 @@ function M.new(overlays)
     local overlay = self.overlays[name]
     local path = overlay and overlay.path or package.searchpath(name, package.path)
     if path then path=paths.normalize(path) end
+    sandbox.allow_module(name,path)
     if name=="typeql" or name:match("^typeql%.") or not path then
       if path then self.dependencies[path] = true end
       return require(name)
@@ -123,7 +125,7 @@ function M.new(overlays)
       local input = assert(io.open(path, "rb"))
       source = input:read("*a"); input:close()
     end
-    local environment = setmetatable({ require = self.require }, { __index = _G })
+    local environment = self.environment()
     local offsets=overlay and overlay.offsets
     if not offsets then
       local index=require('typeql.dimensions.scope').binding_index(path)
@@ -191,6 +193,8 @@ function M.new(overlays)
     return load_module(name)
   end
 
+  function self.environment(values) return sandbox.environment(self.require,values) end
+  require('typeql.runtime.definitions').set_environment(self.environment(),self.require)
   self.evaluated_functions={}
   function self.capture_functions(path,line)
     local registry=self.value
@@ -214,7 +218,7 @@ function M.new(overlays)
       end
     end
     -- Metric helpers acquire their arguments through actual query calls.
-    if metric_helper then
+    if metric_helper and (not sandbox.enabled() or os.getenv("TYPEQL_LSP_CAPTURE_REGISTRY")=="1") then
       for _,name in ipairs(registry.queries and registry.queries.names or {}) do run(registry.queries[name]) end
     end
   end

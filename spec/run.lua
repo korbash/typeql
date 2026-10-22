@@ -44,6 +44,7 @@ require("spec.compiler_spec")
 
 require("spec.packaging_spec")
 require("spec.paths_spec")
+require("spec.lsp_sandbox_spec")
 
 require("spec.conformance_spec")
 

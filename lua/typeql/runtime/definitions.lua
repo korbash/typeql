@@ -9,6 +9,9 @@ local T=require('typeql.types')
 local P=require('typeql.project')
 local NS=require('typeql.namespaces')
 local M={}
+local runtime_environment=_G
+local runtime_require=require
+function M.set_environment(environment,loader) runtime_environment=environment;runtime_require=loader end
 local decode_scope
 local scope_maps=setmetatable({}, {__mode='k'})
 local scope_aliases=setmetatable({}, {__mode='k'})
@@ -20,7 +23,6 @@ local registry_module
 local registry_loader=require
 local current_registry
 local ready_registries=setmetatable({}, {__mode='k'})
-local reusable=true
 local model_dirty=false
 local publishing=false
 local observing=false
@@ -41,13 +43,13 @@ local function with_inputs(fn,...)
     if type(path)=='string' and (mode==nil or mode:sub(1,1)=='r') then N.observe(require('typeql.paths').absolute(path)) end
     return open(path,mode,...)
   end
-  io.lines=function(path,...) if path then N.observe(require('typeql.paths').absolute(path)) else reusable=false end;return lines(path,...) end
+  io.lines=function(path,...) if path then N.observe(require('typeql.paths').absolute(path)) end;N.request{operation='storage',method='observe_effect',event='io.lines',path=path};return lines(path,...) end
   os.getenv=function(name) N.request{operation='storage',method='environment',name=name};return getenv(name) end
   loadfile=function(path,...) if path then N.observe(require('typeql.paths').absolute(path)) end;return load(path,...) end
-  dofile=function(path) if path then N.observe(require('typeql.paths').absolute(path)) else reusable=false end;return dofile_original(path) end
-  os.execute=function(...) reusable=false;return execute(...) end
-  io.popen=function(...) reusable=false;return popen(...) end
-  N.run_process=function(...) reusable=false;return run_process(...) end
+  dofile=function(path) if path then N.observe(require('typeql.paths').absolute(path)) end;N.request{operation='storage',method='observe_effect',event='dofile',path=path};return dofile_original(path) end
+  os.execute=function(...) N.request{operation="storage",method="observe_effect",event="os.execute"};return execute(...) end
+  io.popen=function(...) N.request{operation="storage",method="observe_effect",event="io.popen"};return popen(...) end
+  N.run_process=function(...) N.request{operation="storage",method="observe_effect",event="native.run_process"};return run_process(...) end
   local result=table.pack(pcall(fn,...))
   io.open,io.lines,os.getenv,loadfile,os.execute,io.popen=open,lines,getenv,load,execute,popen
   dofile,N.run_process=dofile_original,run_process
@@ -524,8 +526,8 @@ function M.save_scope(path,offset,ordinal,snapshot)
 end
 decode_scope=function(value)
     if value.kind=='Object' then return M.get(value.value)
-    elseif value.kind=='Module' then return require(value.value)
-    elseif value.kind=='Member' then return require(value.value.module)[value.value.name]
+    elseif value.kind=='Module' then return runtime_require(value.value)
+    elseif value.kind=='Member' then return runtime_require(value.value.module)[value.value.name]
     elseif value.kind=='Literal' then return clean(value.value)
     elseif value.kind=='Map' then return M.get(value.value)
     end
@@ -539,7 +541,7 @@ function M.load_scope(path,offset)
     local values,locals={},{}
     for name,binding in pairs(bindings) do values[name]=decode_scope(binding.value);if binding['local'] then locals[name]=true end end
     values.__typeql_locals=locals
-    result[#result+1]=setmetatable(values,{__index=function(_,name) if not locals[name] then return _G[name] end end})
+    result[#result+1]=setmetatable(values,{__index=function(_,name) if not locals[name] then return runtime_environment[name] end end})
   end
   return result
 end
@@ -552,11 +554,10 @@ function M.load(module,loader)
     N.request{operation='catalog',method='restore'}
     current_registry=M.get(id);ready_registries[current_registry]=true;return current_registry
   end
-  reusable=true
   M.built=true
   current_registry=with_inputs(function() return registry_loader(module)() end)
   registry_inputs=last_inputs
-  if not reusable then return current_registry end
+  if not N.request{operation='storage',method='reuse_allowed'} then return current_registry end
   local id=M.publish(current_registry,'')
   N.request{operation='storage',method='registry_put',selector=module,id=id,inputs=registry_inputs}
   return current_registry
@@ -583,10 +584,13 @@ local function bind_callable(spec)
     return registry_loader(name)
   end
   D.scope.bind_environment(environment)
-  local file=assert(io.open(spec.path,'rb'));local source=file:read('*a');file:close()
-  local body=source:sub(binding.start+1,binding['end'])
-  if binding.method then body=body:gsub('^%(',function() return body:match('^%(%s*%)') and '(self' or '(self,' end,1) end
-  local chunk=load(string.rep('\n',spec.line-1)..'return function'..body,'@'..spec.path,'t',environment)
+  N.observe(spec.path)
+  local expression
+  for _,candidate in ipairs(D.scope.binding_index(spec.path).functions or {}) do
+    if candidate.start==binding.start and candidate['end']==binding['end'] and candidate.method==binding.method then expression=candidate.expression;break end
+  end
+  if not expression then return nil end
+  local chunk=load(string.rep('\n',spec.line-1)..'return '..expression,'@'..spec.path,'t',environment)
   if not chunk then return nil end
   local ok,fn=pcall(chunk)
   if not ok or type(fn)~='function' then return nil end
@@ -639,7 +643,7 @@ function M.invoke(fn,...)
   local result
   if spec.restored then result=with_inputs(function(...) return D.scope.with_bound(target,...) end,table.unpack(args,1,args.n))
   else result=with_inputs(target,table.unpack(args,1,args.n)) end
-  if not reusable then
+  if not N.request{operation='storage',method='reuse_allowed'} then
     N.request{operation='storage',method='registry_forget',selector=registry_module}
     return result
   end

@@ -1,7 +1,7 @@
 //! Transactional object tables. Decoded records belong to one command only.
 use redb::{
-    Database, MultimapTableDefinition, ReadTransaction, ReadableMultimapTable, ReadableTable,
-    TableDefinition, WriteTransaction,
+    Database, MultimapTableDefinition, ReadTransaction, ReadableDatabase, ReadableMultimapTable,
+    ReadableTable, TableDefinition, WriteTransaction,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -29,6 +29,8 @@ macro_rules! read {
     }};
 }
 pub(super) use read;
+/// Bump when a persisted row codec or index meaning changes.
+const SCHEMA_VERSION: u32 = 4;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const OBJECTS: TableDefinition<u64, &[u8]> = TableDefinition::new("objects");
 const FILES: TableDefinition<u64, &[u8]> = TableDefinition::new("files");
@@ -50,22 +52,22 @@ const DEPENDENTS: MultimapTableDefinition<u64, u64> =
 #[repr(u8)]
 pub(crate) enum Role {
     Expression = 1,
-    Metric,
-    Plan,
-    Declaration,
-    Source,
-    Set,
-    Dimension,
-    EmptyFact,
-    SubtypeFact,
-    DisjointFact,
-    Scope,
-    Binding,
-    Function,
-    Explorer,
-    DimensionSource,
-    ExplorerPart,
-    Definition,
+    Metric = 2,
+    Plan = 3,
+    Declaration = 4,
+    Source = 5,
+    Set = 6,
+    Dimension = 7,
+    EmptyFact = 8,
+    SubtypeFact = 9,
+    DisjointFact = 10,
+    Scope = 11,
+    Binding = 12,
+    Function = 13,
+    Explorer = 14,
+    DimensionSource = 15,
+    ExplorerPart = 16,
+    Definition = 17,
     SourceKey = 32,
 }
 
@@ -84,21 +86,32 @@ impl<T: Default + Clone + Codec> LazyRecord<T> {
             dirty: std::cell::Cell::new(false),
         }
     }
-    fn ensure(&self) {
+    fn ensure(&self) -> Result<()> {
         if self.value.borrow().is_none() {
-            *self.value.borrow_mut() =
-                Some(required(self.store.load_direct(self.role, "current")).unwrap_or_default());
+            *self.value.borrow_mut() = Some(
+                self.store
+                    .load_direct(self.role, "current")
+                    .map_err(failure)?
+                    .unwrap_or_default(),
+            );
         }
+        Ok(())
     }
-    pub(crate) fn borrow(&self) -> T {
+    pub(crate) fn borrow(&self) -> Result<T> {
         if let Some(value) = self.value.borrow().as_ref() {
-            return value.clone();
+            return Ok(value.clone());
         }
-        required(self.store.load_direct(self.role, "current")).unwrap_or_default()
+        Ok(self
+            .store
+            .load_direct(self.role, "current")
+            .map_err(failure)?
+            .unwrap_or_default())
     }
-    pub(crate) fn borrow_mut(&self) -> std::cell::RefMut<'_, T> {
-        self.ensure();
-        std::cell::RefMut::map(self.value.borrow_mut(), |v| v.as_mut().unwrap())
+    pub(crate) fn borrow_mut(&self) -> Result<std::cell::RefMut<'_, T>> {
+        self.ensure()?;
+        Ok(std::cell::RefMut::map(self.value.borrow_mut(), |v| {
+            v.as_mut().unwrap()
+        }))
     }
     pub(crate) fn changed(&self) {
         self.dirty.set(true);
@@ -109,7 +122,9 @@ impl<T: Default + Clone + Codec> LazyRecord<T> {
     pub(crate) fn flush(&self) -> Result<()> {
         if self.dirty.get() {
             if let Some(value) = self.value.borrow().as_ref() {
-                self.store.save(self.role, &"current", value)?;
+                self.store
+                    .save(self.role, &"current", value)
+                    .map_err(failure)?;
             }
         }
         self.dirty.set(false);
@@ -183,6 +198,8 @@ struct Record<T> {
 #[derive(Serialize, Deserialize)]
 struct Project {
     schema_version: u32,
+    #[serde(default)]
+    codec_hash: String,
     next_id: u64,
     model_revision: u64,
     #[serde(default)]
@@ -247,14 +264,101 @@ fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
 fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     rmp_serde::from_slice(bytes).map_err(|e| format!("storage decode: {e}"))
 }
+/// Preserve control errors and identify ordinary IO/codec failures at the
+/// compatibility boundary while internal request adapters still return strings.
+pub(crate) fn failure(message: String) -> String {
+    match crate::CoreError::storage(message) {
+        crate::CoreError::Storage(message) if !message.starts_with("storage ") => {
+            format!("storage {message}")
+        }
+        error => error.to_string(),
+    }
+}
+fn codec_hash() -> String {
+    // Embedders need the same codec invalidation as SDK launchers even when
+    // TYPEQL_ENGINE_HASH is absent. include_str also makes Cargo track changes.
+    static HASH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let mut hash = Sha256::new();
+        for source in [
+            include_str!("storage.rs"),
+            include_str!("storage/codec.rs"),
+            include_str!("storage/facade.rs"),
+            include_str!("formula.rs"),
+            include_str!("catalog.rs"),
+            include_str!("model.rs"),
+            include_str!("sets.rs"),
+            include_str!("types.rs"),
+            include_str!("sources.rs"),
+            include_str!("explorer/mod.rs"),
+        ] {
+            hash.update(source.as_bytes());
+            hash.update([0]);
+        }
+        format!("{:x}", hash.finalize())
+    });
+    HASH.clone()
+}
+/// Replace only the state field. Bodies contain arbitrary MessagePack values
+/// (including nonfinite floats); invalidation must never round-trip them via JSON.
+fn dirty_record(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    use serde::de::{IgnoredAny, MapAccess, Visitor};
+    use std::cell::Cell;
+    struct Reader<'a> {
+        bytes: &'a [u8],
+        position: &'a Cell<usize>,
+    }
+    impl std::io::Read for Reader<'_> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let count = std::io::Read::read(&mut self.bytes, out)?;
+            self.position.set(self.position.get() + count);
+            Ok(count)
+        }
+    }
+    struct Header<'a>(&'a Cell<usize>);
+    impl<'de> Visitor<'de> for Header<'_> {
+        type Value = (State, usize, usize);
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("object record")
+        }
+        fn visit_map<M: MapAccess<'de>>(
+            self,
+            mut map: M,
+        ) -> std::result::Result<Self::Value, M::Error> {
+            let mut header = None;
+            while let Some(key) = map.next_key::<String>()? {
+                if key == "state" {
+                    let begin = self.0.get();
+                    let state = map.next_value::<State>()?;
+                    let end = self.0.get();
+                    // The replacement preserves the rest of the record verbatim.
+                    header = Some((state, begin, end));
+                    continue;
+                }
+                map.next_value::<IgnoredAny>()?;
+            }
+            header.ok_or_else(|| serde::de::Error::missing_field("state"))
+        }
+    }
+    let position = Cell::new(0);
+    let mut decoder = rmp_serde::Deserializer::new(Reader {
+        bytes,
+        position: &position,
+    });
+    let (state, begin, end) = serde::Deserializer::deserialize_map(&mut decoder, Header(&position))
+        .map_err(|e| format!("storage record header: {e}"))?;
+    if state != State::Ready {
+        return Ok(None);
+    }
+    let mut result = bytes.to_vec();
+    result.splice(begin..end, encode(&State::Dirty)?);
+    Ok(Some(result))
+}
 /// Canonical inputs use typed fields, ordered tuples and BTreeMap collections.
 /// Literal/transport JSON maps are ordered by the core's serde_json contract.
 pub(crate) fn canonical_key<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
     encode(value)
 }
-fn required<T>(result: Result<T>) -> T {
-    result.unwrap_or_else(|error| panic!("{error}"))
-}
+
 fn has_runtime(role: Role, value: &serde_json::Value) -> bool {
     fn source(value: &serde_json::Value) -> bool {
         value.get("_runtime").is_some()
@@ -310,6 +414,7 @@ pub(crate) struct Store {
     scratch_next: std::cell::Cell<u64>,
     input_group: RefCell<Vec<HashSet<u64>>>,
     write_transactions: std::cell::Cell<u64>,
+    volatile_input: std::cell::Cell<bool>,
 }
 impl Drop for Store {
     fn drop(&mut self) {
@@ -330,6 +435,7 @@ impl Store {
         self.commits.set(0);
         self.commit_ns.set(0);
         self.write_transactions.set(0);
+        self.volatile_input.set(false);
     }
     pub(crate) fn memory() -> Result<Rc<Self>> {
         let db = Database::builder()
@@ -364,7 +470,16 @@ impl Store {
                 .set_cache_size(32 * 1024 * 1024)
                 .open_read_only(path)
             {
-                return Ok((idle::Handle::Reader(db), lock));
+                // Recover files left by an owner that never committed a schema.
+                // Other read errors must not be mistaken for an empty database.
+                let ready = match db.begin_read().map_err(|e| e.to_string())?.open_table(META) {
+                    Ok(table) => table.get("project").map_err(|e| e.to_string())?.is_some(),
+                    Err(redb::TableError::TableDoesNotExist(_)) => false,
+                    Err(error) => return Err(error.to_string()),
+                };
+                if ready {
+                    return Ok((idle::Handle::Reader(db), lock));
+                }
             }
             drop(lock);
         }
@@ -414,6 +529,7 @@ impl Store {
             scratch_next: std::cell::Cell::new(usize::MAX as u64),
             input_group: RefCell::new(Vec::new()),
             write_transactions: Default::default(),
+            volatile_input: Default::default(),
         });
         store.begin()?;
         if store
@@ -438,7 +554,8 @@ impl Store {
                     ))
                 );
                 let bytes = encode(&Project {
-                    schema_version: 3,
+                    schema_version: SCHEMA_VERSION,
+                    codec_hash: codec_hash(),
                     next_id: 1,
                     model_revision: 0,
                     storage_revision: 0,
@@ -467,6 +584,20 @@ impl Store {
                 .map_err(|e| e.to_string())?;
             Ok(())
         })?;
+        // Schema creation must survive aborting the first model command. No
+        // model input has been observed yet, so commit independently of command
+        // validation and command write statistics.
+        store.read_transaction.borrow_mut().take();
+        store
+            .transaction
+            .borrow_mut()
+            .take()
+            .ok_or("missing schema transaction")?
+            .commit()
+            .map_err(|e| e.to_string())?;
+        store.changed.set(false);
+        store.reset_request();
+        store.begin()?;
         Ok(store)
     }
     pub(crate) fn begin(&self) -> Result<()> {
@@ -777,11 +908,9 @@ impl Store {
                 let Some(bytes) = bytes else {
                     continue;
                 };
-                let mut row: Record<serde_json::Value> = decode(&bytes)?;
-                if row.state == State::Ready {
-                    row.state = State::Dirty;
+                if let Some(bytes) = dirty_record(&bytes)? {
                     objects
-                        .insert(id, encode(&row)?.as_slice())
+                        .insert(id, bytes.as_slice())
                         .map_err(|e| e.to_string())?;
                     count += 1;
                 }
@@ -1587,42 +1716,75 @@ impl Store {
     }
     fn audit(&self) -> Result<serde_json::Value> {
         use serde_json::json;
-        self.write(|tx|{
-            let objects=tx.open_table(OBJECTS).map_err(|e|e.to_string())?;
-            let files=tx.open_table(FILES).map_err(|e|e.to_string())?;
-            let mut ids=HashSet::new();let mut errors=Vec::new();
-            for entry in objects.iter().map_err(|e|e.to_string())? {
-                let (id,data)=entry.map_err(|e|e.to_string())?;ids.insert(id.value());
-                let row:Record<serde_json::Value>=decode(data.value())?;
-                if row.id!=id.value() || row.role.kind()!=row.kind {errors.push(format!("object {} identity/codec mismatch",id.value()));}
-                if has_runtime(row.role,&row.body) {errors.push(format!("object {} contains a runtime handle",id.value()));}
+        read!(self, tx, {
+            let objects = tx.open_table(OBJECTS).map_err(|e| e.to_string())?;
+            let files = tx.open_table(FILES).map_err(|e| e.to_string())?;
+            let mut ids = HashSet::new();
+            let mut errors = Vec::new();
+            for entry in objects.iter().map_err(|e| e.to_string())? {
+                let (id, data) = entry.map_err(|e| e.to_string())?;
+                ids.insert(id.value());
+                let row: Record<serde_json::Value> = decode(data.value())?;
+                if row.id != id.value() || row.role.kind() != row.kind {
+                    errors.push(format!("object {} identity/codec mismatch", id.value()));
+                }
+                if has_runtime(row.role, &row.body) {
+                    errors.push(format!("object {} contains a runtime handle", id.value()));
+                }
             }
-            let file_ids:HashSet<u64>=files.iter().map_err(|e|e.to_string())?.map(|entry|entry.map(|(id,_)|id.value()).map_err(|e|e.to_string())).collect::<Result<_>>()?;
-            let forward=tx.open_multimap_table(DEPENDENCIES).map_err(|e|e.to_string())?;
-            let reverse=tx.open_multimap_table(DEPENDENTS).map_err(|e|e.to_string())?;
-            let mut edges=HashSet::new();
-            for entry in forward.iter().map_err(|e|e.to_string())? {
-                let (dependent,dependencies)=entry.map_err(|e|e.to_string())?;
-                for dependency in dependencies {let dependency=dependency.map_err(|e|e.to_string())?.value();edges.insert((dependent.value(),dependency));}
+            let file_ids: HashSet<u64> = files
+                .iter()
+                .map_err(|e| e.to_string())?
+                .map(|entry| entry.map(|(id, _)| id.value()).map_err(|e| e.to_string()))
+                .collect::<Result<_>>()?;
+            let forward = tx
+                .open_multimap_table(DEPENDENCIES)
+                .map_err(|e| e.to_string())?;
+            let reverse = tx
+                .open_multimap_table(DEPENDENTS)
+                .map_err(|e| e.to_string())?;
+            let mut edges = HashSet::new();
+            for entry in forward.iter().map_err(|e| e.to_string())? {
+                let (dependent, dependencies) = entry.map_err(|e| e.to_string())?;
+                for dependency in dependencies {
+                    let dependency = dependency.map_err(|e| e.to_string())?.value();
+                    edges.insert((dependent.value(), dependency));
+                }
             }
-            for (dependent,dependency) in &edges {
-                if !ids.contains(dependent) {errors.push(format!("missing dependent {dependent}"));}
-                if !ids.contains(dependency) && !file_ids.contains(dependency) {errors.push(format!("missing dependency {dependency} of {dependent}"));}
+            for (dependent, dependency) in &edges {
+                if !ids.contains(dependent) {
+                    errors.push(format!("missing dependent {dependent}"));
+                }
+                if !ids.contains(dependency) && !file_ids.contains(dependency) {
+                    errors.push(format!("missing dependency {dependency} of {dependent}"));
+                }
             }
-            let mut reversed=HashSet::new();
-            for entry in reverse.iter().map_err(|e|e.to_string())? {
-                let (dependency,dependents)=entry.map_err(|e|e.to_string())?;
-                for dependent in dependents {reversed.insert((dependent.map_err(|e|e.to_string())?.value(),dependency.value()));}
+            let mut reversed = HashSet::new();
+            for entry in reverse.iter().map_err(|e| e.to_string())? {
+                let (dependency, dependents) = entry.map_err(|e| e.to_string())?;
+                for dependent in dependents {
+                    reversed.insert((
+                        dependent.map_err(|e| e.to_string())?.value(),
+                        dependency.value(),
+                    ));
+                }
             }
-            if edges!=reversed {errors.push("dependency indexes disagree".into());}
-            let formulas=tx.open_table(FORMULAS).map_err(|e|e.to_string())?;
-            for entry in formulas.iter().map_err(|e|e.to_string())? {
-                let (_,id)=entry.map_err(|e|e.to_string())?;
-                if !ids.contains(&id.value()) {errors.push(format!("formula index points to missing object {}",id.value()));}
+            if edges != reversed {
+                errors.push("dependency indexes disagree".into());
             }
-            let stats=tx.stats().map_err(|e|e.to_string())?;
-            Ok(json!({"valid":errors.is_empty(),"errors":errors,"objects":ids.len(),"files":file_ids.len(),"dependencies":edges.len(),
-                "database":{"page_size":stats.page_size(),"allocated_pages":stats.allocated_pages(),"stored_bytes":stats.stored_bytes(),"metadata_bytes":stats.metadata_bytes(),"fragmented_bytes":stats.fragmented_bytes()}}))
+            let formulas = tx.open_table(FORMULAS).map_err(|e| e.to_string())?;
+            for entry in formulas.iter().map_err(|e| e.to_string())? {
+                let (_, id) = entry.map_err(|e| e.to_string())?;
+                if !ids.contains(&id.value()) {
+                    errors.push(format!(
+                        "formula index points to missing object {}",
+                        id.value()
+                    ));
+                }
+            }
+            Ok(
+                json!({"valid":errors.is_empty(),"errors":errors,"objects":ids.len(),"files":file_ids.len(),"dependencies":edges.len()}),
+            )
         })
     }
     pub(crate) fn is_scope(&self, id: u64) -> Result<bool> {
@@ -1773,13 +1935,14 @@ impl Store {
         let incompatible = {
             let project = self.project.borrow();
             let project = project.as_ref().unwrap();
-            if project.schema_version > 3 {
+            if project.schema_version > SCHEMA_VERSION {
                 return Err("semantic database has a newer schema".into());
             }
             if !root.is_empty() && !project.root.is_empty() && project.root != root {
                 return Err("semantic database belongs to another project".into());
             }
-            project.schema_version < 3
+            project.schema_version < SCHEMA_VERSION
+                || project.codec_hash != codec_hash()
                 || project
                     .environment
                     .iter()
@@ -1789,6 +1952,20 @@ impl Store {
                     && !project.engine_hash.is_empty()
                     && project.engine_hash != engine_hash
         };
+        if incompatible && std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+            let project = self.project.borrow();
+            let project = project.as_ref().unwrap();
+            let environment: Vec<_> = project
+                .environment
+                .iter()
+                .filter(|(name, expected)| Self::environment_hash(name) != **expected)
+                .map(|(name, _)| name.as_str())
+                .collect();
+            eprintln!("typeql-storage: reset schema={} codec={} layout={} engine={} environment={environment:?}",
+                project.schema_version != SCHEMA_VERSION, project.codec_hash != codec_hash(),
+                project.input_tree_hash != input_tree_hash,
+                !engine_hash.is_empty() && !project.engine_hash.is_empty() && project.engine_hash != engine_hash);
+        }
         #[derive(Deserialize)]
         struct Input {
             path: String,
@@ -1921,14 +2098,16 @@ impl Store {
             let mut project = self.project.borrow_mut();
             let project = project.as_mut().unwrap();
             if changed
-                || project.schema_version != 3
+                || project.schema_version != SCHEMA_VERSION
+                || project.codec_hash != codec_hash()
                 || project.input_tree_hash != input_tree_hash
                 || !root.is_empty() && project.root != root
                 || !engine_hash.is_empty() && project.engine_hash != engine_hash
             {
                 self.changed.set(true);
             }
-            project.schema_version = 3;
+            project.schema_version = SCHEMA_VERSION;
+            project.codec_hash = codec_hash();
             project.input_tree_hash = input_tree_hash;
             if !root.is_empty() {
                 project.root = root.into();
@@ -2076,6 +2255,22 @@ impl Store {
                 .ok_or_else(|| format!("missing storage {name}"))
         };
         match request["method"].as_str().unwrap_or("") {
+            "observe_effect" => {
+                let event = request["event"].as_str().ok_or("missing IO observation")?;
+                let volatile = match event {
+                    "io.lines" | "dofile" => !request["path"].is_string(),
+                    "os.execute" | "io.popen" | "native.run_process" => true,
+                    _ => return Err(format!("unknown IO observation {event}")),
+                };
+                if volatile {
+                    if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+                        eprintln!("typeql-storage: volatile input {event}");
+                    }
+                    self.volatile_input.set(true);
+                }
+                Ok(json!(true))
+            }
+            "reuse_allowed" => Ok(json!(!self.volatile_input.get())),
             "input_group_begin" => {
                 self.input_group.borrow_mut().push(HashSet::new());
                 Ok(json!(true))
@@ -2312,6 +2507,9 @@ impl Store {
         })?;
         ids.into_iter()
             .map(|id| {
+                if self.invalidated(id)? {
+                    return Err(crate::error::CoreError::Rebind.to_string());
+                }
                 Ok((
                     id,
                     self.load(Role::Binding, &id)?
@@ -2346,20 +2544,20 @@ impl<K: Eq + Hash + Clone + Serialize + DeserializeOwned> IdIndex<K> {
             marker: std::marker::PhantomData,
         }
     }
-    pub(crate) fn get<Q>(&self, key: &Q) -> Option<u64>
+    pub(crate) fn get<Q>(&self, key: &Q) -> Result<Option<u64>>
     where
         K: Borrow<Q>,
         Q: Eq + Hash + Serialize + ?Sized,
     {
-        required(self.store.lookup(self.role, key))
+        self.store.lookup(self.role, key).map_err(failure)
     }
-    pub(crate) fn get_or_allocate(&mut self, key: K) -> u64 {
-        if let Some(id) = self.get(&key) {
-            return id;
+    pub(crate) fn get_or_allocate(&mut self, key: K) -> Result<u64> {
+        if let Some(id) = self.get(&key)? {
+            return Ok(id);
         }
-        let id = required(self.store.allocate());
-        required(self.store.bind(self.role, &key, id));
-        id
+        let id = self.store.allocate().map_err(failure)?;
+        self.store.bind(self.role, &key, id).map_err(failure)?;
+        Ok(id)
     }
     pub(crate) fn clear_decoded(&mut self) {}
 }
@@ -2378,45 +2576,51 @@ where
             transient_ids: Default::default(),
         }
     }
-    pub(crate) fn get<Q>(&self, key: &Q) -> Option<V>
+    pub(crate) fn get<Q>(&self, key: &Q) -> Result<Option<V>>
     where
         K: Borrow<Q>,
         Q: Eq + Hash + Serialize + ?Sized,
     {
         if let Some(value) = self.pending.get(key) {
-            return Some(value.clone());
+            return Ok(Some(value.clone()));
         }
-        required(self.store.load(self.role, key))
+        self.store.load(self.role, key).map_err(failure)
     }
-    pub(crate) fn contains_key<Q>(&self, key: &Q) -> bool
+    pub(crate) fn contains_key<Q>(&self, key: &Q) -> Result<bool>
     where
         K: Borrow<Q>,
         Q: Eq + Hash + Serialize + ?Sized,
     {
-        self.pending.contains_key(key)
-            || required(self.store.lookup(self.role, key))
-                .is_some_and(|id| !required(self.store.invalidated(id)))
+        if self.pending.contains_key(key) {
+            return Ok(true);
+        }
+        match self.store.lookup(self.role, key).map_err(failure)? {
+            Some(id) => Ok(!self.store.invalidated(id).map_err(failure)?),
+            None => Ok(false),
+        }
     }
-    pub(crate) fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
+    pub(crate) fn get_mut<Q>(&mut self, key: &Q) -> Result<Option<&mut V>>
     where
         K: Borrow<Q>,
         Q: Eq + Hash + Serialize + ?Sized,
     {
         if !self.pending.contains_key(key) {
-            let value = required(self.store.load(self.role, key))?;
-            self.pending
-                .insert(required(decode(&required(encode(key)))), value);
+            let Some(value) = self.store.load(self.role, key).map_err(failure)? else {
+                return Ok(None);
+            };
+            self.pending.insert(decode(&encode(key)?)?, value);
         }
-        self.dirty.insert(required(decode(&required(encode(key)))));
-        self.pending.get_mut(key)
+        self.dirty.insert(decode(&encode(key)?)?);
+        Ok(self.pending.get_mut(key))
     }
-    pub(crate) fn insert(&mut self, key: K, value: V) {
+    pub(crate) fn insert(&mut self, key: K, value: V) -> Result<()> {
         if self.role.owns_id() || self.role == Role::Set {
-            let id = required(self.store.reserve(self.role, &key));
+            let id = self.store.reserve(self.role, &key).map_err(failure)?;
             self.transient_ids.insert(key.clone(), id);
         }
         self.dirty.insert(key.clone());
         self.pending.insert(key, value);
+        Ok(())
     }
     pub(crate) fn insert_ephemeral(&mut self, key: K, value: V) {
         if self.role == Role::Set && self.transient_ids.get(&key).is_none() {
@@ -2429,16 +2633,16 @@ where
     pub(crate) fn has_ephemeral(&self) -> bool {
         !self.ephemeral.is_empty()
     }
-    pub(crate) fn promote(&mut self, key: &K) -> bool {
+    pub(crate) fn promote(&mut self, key: &K) -> Result<bool> {
         if !self.ephemeral.remove(key) {
-            return false;
+            return Ok(false);
         }
         if self.transient_ids.contains_key(key) {
-            let id = required(self.store.reserve(self.role, key));
+            let id = self.store.reserve(self.role, key).map_err(failure)?;
             self.transient_ids.insert(key.clone(), id);
         }
         self.dirty.insert(key.clone());
-        true
+        Ok(true)
     }
     pub(crate) fn cached<Q>(&self, key: &Q) -> Option<&V>
     where
@@ -2447,40 +2651,45 @@ where
     {
         self.pending.get(key)
     }
-    pub(crate) fn object_id<Q: Eq + Hash + Serialize + ?Sized>(&self, key: &Q) -> Option<u64>
+    pub(crate) fn object_id<Q: Eq + Hash + Serialize + ?Sized>(
+        &self,
+        key: &Q,
+    ) -> Result<Option<u64>>
     where
         K: Borrow<Q>,
     {
         if let Some(id) = self.transient_ids.get(key) {
-            return Some(*id);
+            return Ok(Some(*id));
         }
-        required(self.store.lookup(self.role, key))
+        self.store.lookup(self.role, key).map_err(failure)
     }
     pub(crate) fn intern(&self, value: &V) -> Result<u64> {
-        self.store.intern(self.role, value)
+        self.store.intern(self.role, value).map_err(failure)
     }
-    pub(crate) fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> Result<usize> {
         if self.dirty.is_empty() {
-            required(self.store.count(self.role))
+            self.store.count(self.role).map_err(failure)
         } else {
-            self.all_keys().len()
+            Ok(self.all_keys()?.len())
         }
     }
-    fn all_keys(&self) -> HashSet<K> {
-        let mut keys: HashSet<K> = required(self.store.keys::<K>(self.role))
-            .into_iter()
-            .collect();
+    fn all_keys(&self) -> Result<HashSet<K>> {
+        let mut keys: HashSet<K> = self.store.keys::<K>(self.role)?.into_iter().collect();
         keys.extend(self.dirty.iter().cloned());
         keys.extend(self.ephemeral.iter().cloned());
-        keys
+        Ok(keys)
     }
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (K, V)> + '_ {
-        self.all_keys()
-            .into_iter()
-            .filter_map(|key| self.get(&key).map(|value| (key, value)))
+    pub(crate) fn iter(&self) -> Result<std::vec::IntoIter<(K, V)>> {
+        let mut values = Vec::new();
+        for key in self.all_keys()? {
+            if let Some(value) = self.get(&key)? {
+                values.push((key, value));
+            }
+        }
+        Ok(values.into_iter())
     }
-    pub(crate) fn values(&self) -> impl Iterator<Item = V> + '_ {
-        self.iter().map(|(_, value)| value)
+    pub(crate) fn values(&self) -> Result<impl Iterator<Item = V>> {
+        Ok(self.iter()?.map(|(_, value)| value))
     }
     pub(crate) fn flush(&mut self) -> Result<()> {
         self.flush_with(|value| Ok(value.clone()))
@@ -2498,7 +2707,9 @@ where
             })
             .collect::<Result<Vec<_>>>()?;
         let borrowed: Vec<_> = rows.iter().map(|(key, value)| (*key, value)).collect();
-        self.store.save_batch(self.role, &borrowed)?;
+        self.store
+            .save_batch(self.role, &borrowed)
+            .map_err(failure)?;
         self.dirty.clear();
         self.pending.retain(|key, _| self.ephemeral.contains(key));
         self.transient_ids
@@ -2517,6 +2728,87 @@ where
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn typed_map_reports_corrupt_records_without_unwinding() {
+        let store = Store::memory().unwrap();
+        store
+            .save(Role::Expression, &1usize, &"invalid expression".to_owned())
+            .unwrap();
+        let rows = ObjectMap::<usize, crate::formula::Expression>::new(store, Role::Expression);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rows.get(&1)));
+        let error = result
+            .expect("storage decode must return an error")
+            .unwrap_err();
+        assert_eq!(crate::CoreError::from(error).code(), "storage");
+    }
+    #[test]
+    fn invalidation_preserves_nonfinite_and_binary_bodies_verbatim() {
+        let row = Record {
+            id: 1,
+            kind: ObjectKind::Expression,
+            role: Role::Expression,
+            state: State::Ready,
+            built_revision: 1,
+            semantic_hash: None,
+            semantic_key: None,
+            body: (f64::NAN, f64::INFINITY, vec![0u8, 255]),
+        };
+        let before = encode(&row).unwrap();
+        let after = dirty_record(&before).unwrap().unwrap();
+        let restored: Record<(f64, f64, Vec<u8>)> = decode(&after).unwrap();
+        assert_eq!(restored.state, State::Dirty);
+        assert!(restored.body.0.is_nan());
+        assert_eq!(restored.body.1, f64::INFINITY);
+        assert_eq!(restored.body.2, vec![0, 255]);
+        assert!(dirty_record(&after).unwrap().is_none());
+        let mut expected = row;
+        expected.state = State::Dirty;
+        assert_eq!(after, encode(&expected).unwrap());
+    }
+    #[test]
+    fn audit_does_not_promote_a_read_only_owner() {
+        let store = Store::memory().unwrap();
+        assert_eq!(store.audit().unwrap()["valid"], true);
+        assert_eq!(store.stats()["write_transactions"], 0);
+    }
+    #[test]
+    fn fresh_shared_store_survives_first_command_abort() {
+        let root = std::env::temp_dir().join(format!(
+            "typeql-first-abort-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("model.redb");
+        {
+            let store = Store::shared(&path).unwrap();
+            assert_eq!(store.allocate().unwrap(), 1);
+            store.abort().unwrap();
+        }
+        {
+            let store = Store::shared(&path).unwrap();
+            assert_eq!(store.next_id().unwrap(), 1);
+            store.abort().unwrap();
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn abandoned_empty_database_is_repaired_on_shared_open() {
+        let root = std::env::temp_dir().join(format!(
+            "typeql-empty-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("model.redb");
+        drop(Database::create(&path).unwrap());
+        {
+            let store = Store::shared(&path).unwrap();
+            assert_eq!(store.next_id().unwrap(), 1);
+            store.abort().unwrap();
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn nested_input_groups_keep_transitive_dependencies_of_loaded_modules() {
         let store = Store::memory().unwrap();
@@ -2712,7 +3004,7 @@ mod tests {
         assert_eq!(store.next_id().unwrap(), before);
         assert!(!store.changed.get());
         assert!(store.transaction.borrow().is_none());
-        assert!(rows.promote(&"temporary".to_owned()));
+        assert!(rows.promote(&"temporary".to_owned()).unwrap());
         assert!(store.changed.get());
     }
     #[test]
@@ -2766,7 +3058,9 @@ mod tests {
                     .as_deref(),
                 Some("ready")
             );
-            other.save(Role::Metric, &id, &"changed".to_owned()).unwrap();
+            other
+                .save(Role::Metric, &id, &"changed".to_owned())
+                .unwrap();
             other.commit().unwrap();
             other.finish_command().unwrap();
         })
@@ -2973,10 +3267,10 @@ mod tests {
         let atom = crate::sets::Node::syntax("atom".into(), "atom");
         let mut negated = crate::sets::Node::syntax("not(atom)".into(), "not");
         negated.parent = "atom".into();
-        rows.insert(atom.key.clone(), Rc::new(atom));
-        rows.insert(negated.key.clone(), Rc::new(negated));
+        rows.insert(atom.key.clone(), Rc::new(atom)).unwrap();
+        rows.insert(negated.key.clone(), Rc::new(negated)).unwrap();
         rows.flush().unwrap();
-        let id = rows.object_id("not(atom)").unwrap();
+        let id = rows.object_id("not(atom)").unwrap().unwrap();
         store
             .write(|tx| {
                 let table = tx.open_table(OBJECTS).unwrap();
@@ -2990,7 +3284,7 @@ mod tests {
         store.commit().unwrap();
         rows.clear_decoded();
         store.begin().unwrap();
-        let restored = rows.get("not(atom)").unwrap();
+        let restored = rows.get("not(atom)").unwrap().unwrap();
         assert_eq!(restored.key, "not(atom)");
         assert_eq!(restored.parent, "atom");
     }
@@ -3077,14 +3371,15 @@ mod tests {
         rows.insert(
             id,
             crate::formula::Expression::from_value(json!({"tag":"literal","value":false})).unwrap(),
-        );
+        )
+        .unwrap();
         rows.flush().unwrap();
         store.bind_formula(b"literal:bool:false", id).unwrap();
         store.commit().unwrap();
         rows.clear_decoded();
         assert_eq!(rows.pending.len(), 0);
         store.begin().unwrap();
-        assert_eq!(rows.get(&id).unwrap().to_value()["value"], false);
+        assert_eq!(rows.get(&id).unwrap().unwrap().to_value()["value"], false);
         assert!(rows.pending.is_empty());
         assert!(rows.transient_ids.is_empty());
         assert_eq!(store.find_formula(b"literal:bool:false").unwrap(), Some(id));
@@ -3095,9 +3390,9 @@ mod tests {
         let rows = ObjectMap::<u64, String>::new(Rc::clone(&store), Role::Metric);
         let id = store.allocate().unwrap();
         store.save(Role::Metric, &id, &"first".to_owned()).unwrap();
-        assert_eq!(rows.get(&id).unwrap(), "first");
+        assert_eq!(rows.get(&id).unwrap().unwrap(), "first");
         store.save(Role::Metric, &id, &"second".to_owned()).unwrap();
-        assert_eq!(rows.get(&id).unwrap(), "second");
+        assert_eq!(rows.get(&id).unwrap().unwrap(), "second");
         assert!(rows.pending.is_empty());
         assert!(rows.transient_ids.is_empty());
         assert!(rows.dirty.is_empty());
@@ -3109,14 +3404,14 @@ mod tests {
         store.begin().unwrap();
         let mut rows = ObjectMap::<u64, String>::new(Rc::clone(&store), Role::Metric);
         let id = store.allocate().unwrap();
-        rows.insert(id, "incomplete".into());
+        rows.insert(id, "incomplete".into()).unwrap();
         rows.flush().unwrap();
         store.bind_formula(b"incomplete", id).unwrap();
         store.replace_dependencies(id, [7, 8, 7]).unwrap();
         store.abort().unwrap();
         rows.clear_decoded();
         store.begin().unwrap();
-        assert!(rows.get(&id).is_none());
+        assert!(rows.get(&id).unwrap().is_none());
         assert_eq!(store.find_formula(b"incomplete").unwrap(), None);
         store
             .write(|tx| {
@@ -3162,7 +3457,8 @@ mod tests {
                 id,
                 crate::formula::Expression::from_value(json!({"tag":"literal","value":null}))
                     .unwrap(),
-            );
+            )
+            .unwrap();
             rows.flush().unwrap();
             store.commit().unwrap();
         }
@@ -3172,7 +3468,10 @@ mod tests {
                 Rc::clone(&store),
                 Role::Expression,
             );
-            assert_eq!(rows.get(&id).unwrap().to_value()["value"], json!(null));
+            assert_eq!(
+                rows.get(&id).unwrap().unwrap().to_value()["value"],
+                json!(null)
+            );
             assert!(store.allocate().unwrap() > id);
             store.abort().unwrap();
         }

@@ -8,15 +8,22 @@ use std::rc::Rc;
 
 type LuaState = c_void;
 type Owner = Option<Rc<crate::context::CoreContext>>;
+const LUA_REGISTRYINDEX: c_int = -1_001_000;
+const fn upvalue(index: c_int) -> c_int {
+    LUA_REGISTRYINDEX - index
+}
 unsafe fn owner(state: *mut LuaState) -> Result<Rc<crate::context::CoreContext>, String> {
-    (&*lua_touserdata(state, -1001001).cast::<Owner>())
+    let slot = lua_touserdata(state, upvalue(1)).cast::<*mut Owner>();
+    if slot.is_null() || (*slot).is_null() {
+        return Err("TypeQL core context has been released".into());
+    }
+    (&**slot)
         .as_ref()
         .cloned()
         .ok_or("TypeQL core context has been released".into())
 }
 extern "C" {
     fn luaL_newstate() -> *mut LuaState;
-    fn luaL_openlibs(state: *mut LuaState);
     fn lua_close(state: *mut LuaState);
     fn luaL_loadbufferx(
         state: *mut LuaState,
@@ -33,18 +40,9 @@ extern "C" {
         context: isize,
         continuation: *const c_void,
     ) -> c_int;
-    fn lua_newuserdatauv(state: *mut LuaState, size: usize, values: c_int) -> *mut c_void;
     fn lua_touserdata(state: *mut LuaState, index: c_int) -> *mut c_void;
     fn lua_tolstring(state: *mut LuaState, index: c_int, len: *mut usize) -> *const c_char;
-    fn lua_pushlstring(state: *mut LuaState, text: *const c_char, len: usize) -> *const c_char;
     fn lua_pushnil(state: *mut LuaState);
-    fn lua_createtable(state: *mut LuaState, array: c_int, records: c_int);
-    fn lua_pushcclosure(
-        state: *mut LuaState,
-        function: unsafe extern "C" fn(*mut LuaState) -> c_int,
-        upvalues: c_int,
-    );
-    fn lua_setfield(state: *mut LuaState, index: c_int, name: *const c_char);
     fn lua_rawget(state: *mut LuaState, index: c_int) -> c_int;
     fn lua_type(state: *mut LuaState, index: c_int) -> c_int;
     fn lua_gettop(state: *mut LuaState) -> c_int;
@@ -56,23 +54,28 @@ extern "C" {
     fn lua_tointegerx(state: *mut LuaState, index: c_int, valid: *mut c_int) -> i64;
     fn lua_tonumberx(state: *mut LuaState, index: c_int, valid: *mut c_int) -> f64;
     fn lua_getmetatable(state: *mut LuaState, index: c_int) -> c_int;
-    fn lua_setmetatable(state: *mut LuaState, index: c_int) -> c_int;
     fn lua_next(state: *mut LuaState, index: c_int) -> c_int;
     fn lua_rawlen(state: *mut LuaState, index: c_int) -> usize;
     fn lua_rawgeti(state: *mut LuaState, index: c_int, key: i64) -> c_int;
-    fn lua_rawseti(state: *mut LuaState, index: c_int, key: i64);
-    fn lua_settable(state: *mut LuaState, index: c_int);
+    fn lua_copy(state: *mut LuaState, from: c_int, to: c_int);
     fn lua_pushvalue(state: *mut LuaState, index: c_int);
     fn lua_pushboolean(state: *mut LuaState, value: c_int);
-    fn lua_pushinteger(state: *mut LuaState, value: i64);
-    fn lua_pushnumber(state: *mut LuaState, value: f64);
 }
 
 unsafe fn push(state: *mut LuaState, text: &str) {
-    lua_pushlstring(state, text.as_ptr().cast(), text.len());
+    let op = OutputOp {
+        kind: 5,
+        text: text.as_ptr().cast(),
+        length: text.len(),
+        ..Default::default()
+    };
+    typeql_output(state, &op, 1, 0, 0, 0);
 }
 
 unsafe fn string(state: *mut LuaState, index: c_int) -> Result<String, String> {
+    if lua_type(state, index) != 4 {
+        return Err("data field must be a string".into());
+    }
     let mut len = 0;
     let pointer = lua_tolstring(state, index, &mut len);
     if pointer.is_null() {
@@ -87,6 +90,9 @@ unsafe fn read(
     null: *const c_void,
     seen: &mut HashSet<*const c_void>,
 ) -> Result<Value, String> {
+    if seen.len() > 128 {
+        return Err("TypeQL input nesting exceeds 128 levels".into());
+    }
     if lua_checkstack(state, 8) == 0 {
         return Err("TypeQL input exceeds the Lua stack limit".into());
     }
@@ -185,44 +191,107 @@ unsafe fn read(
 fn json_number(value: i64) -> Value {
     Value::Number(value.into())
 }
+#[derive(Default)]
+#[repr(C)]
+struct OutputOp {
+    kind: c_int,
+    integer: i64,
+    number: f64,
+    text: *const c_char,
+    length: usize,
+}
+#[repr(C)]
+struct Module {
+    owner: *mut c_void,
+    transferred: c_int,
+    release_context: unsafe extern "C" fn(*mut LuaState) -> c_int,
+    request_data: unsafe extern "C" fn(*mut LuaState) -> c_int,
+    command: unsafe extern "C" fn(*mut LuaState) -> c_int,
+    isolated_request: unsafe extern "C" fn(*mut LuaState) -> c_int,
+    run_process: unsafe extern "C" fn(*mut LuaState) -> c_int,
+    scope_index: unsafe extern "C" fn(*mut LuaState) -> c_int,
+    binary_stdio: unsafe extern "C" fn(*mut LuaState) -> c_int,
+}
+extern "C" {
+    fn typeql_output(
+        state: *mut LuaState,
+        ops: *const OutputOp,
+        length: usize,
+        null_index: c_int,
+        array_index: c_int,
+        object_index: c_int,
+    ) -> c_int;
+    fn typeql_module(state: *mut LuaState, module: *mut Module) -> c_int;
+    fn typeql_openlibs(state: *mut LuaState) -> c_int;
+    fn lua_rotate(state: *mut LuaState, index: c_int, count: c_int);
+}
 unsafe fn output(state: *mut LuaState, value: &Value) -> Result<(), String> {
-    if lua_checkstack(state, 8) == 0 {
-        return Err("TypeQL output exceeds the Lua stack limit".into());
+    fn encode(value: &Value, ops: &mut Vec<OutputOp>, depth: usize) -> Result<(), String> {
+        if depth > 128 {
+            return Err("TypeQL output nesting exceeds 128 levels".into());
+        }
+        let mut op = OutputOp::default();
+        match value {
+            Value::Null => op.kind = 1,
+            Value::Bool(value) => {
+                op.kind = 2;
+                op.integer = *value as i64;
+            }
+            Value::Number(value) => {
+                if let Some(value) = value.as_i64() {
+                    op.kind = 3;
+                    op.integer = value;
+                } else if let Some(value) = value.as_f64() {
+                    op.kind = 4;
+                    op.number = value;
+                }
+            }
+            Value::String(value) => {
+                op.kind = 5;
+                op.text = value.as_ptr().cast();
+                op.length = value.len();
+            }
+            Value::Array(values) => {
+                op.kind = 6;
+                op.integer = values.len() as i64;
+                ops.push(op);
+                for (index, value) in values.iter().enumerate() {
+                    encode(value, ops, depth + 1)?;
+                    ops.push(OutputOp {
+                        kind: 8,
+                        integer: index as i64 + 1,
+                        ..Default::default()
+                    });
+                }
+                return Ok(());
+            }
+            Value::Object(values) => {
+                op.kind = 7;
+                op.integer = values.len() as i64;
+                ops.push(op);
+                for (key, value) in values {
+                    ops.push(OutputOp {
+                        kind: 5,
+                        text: key.as_ptr().cast(),
+                        length: key.len(),
+                        ..Default::default()
+                    });
+                    encode(value, ops, depth + 1)?;
+                    ops.push(OutputOp {
+                        kind: 9,
+                        ..Default::default()
+                    });
+                }
+                return Ok(());
+            }
+        }
+        ops.push(op);
+        Ok(())
     }
-    match value {
-        Value::Null => lua_pushvalue(state, 2),
-        Value::Bool(value) => lua_pushboolean(state, *value as c_int),
-        Value::Number(value) => {
-            if let Some(value) = value.as_i64() {
-                lua_pushinteger(state, value);
-            } else if let Some(value) = value.as_f64() {
-                lua_pushnumber(state, value);
-            } else {
-                lua_pushnil(state);
-            }
-        }
-        Value::String(value) => push(state, value),
-        Value::Array(values) => {
-            lua_createtable(state, values.len() as c_int, 0);
-            if lua_getmetatable(state, 3) != 0 {
-                lua_setmetatable(state, -2);
-            }
-            for (index, value) in values.iter().enumerate() {
-                output(state, value)?;
-                lua_rawseti(state, -2, index as i64 + 1);
-            }
-        }
-        Value::Object(values) => {
-            lua_createtable(state, 0, values.len() as c_int);
-            if lua_getmetatable(state, 4) != 0 {
-                lua_setmetatable(state, -2);
-            }
-            for (key, value) in values {
-                push(state, key);
-                output(state, value)?;
-                lua_settable(state, -3);
-            }
-        }
+    let mut ops = Vec::new();
+    encode(value, &mut ops, 0)?;
+    if typeql_output(state, ops.as_ptr(), ops.len(), 2, 3, 4) != 0 {
+        return Err(string(state, -1).unwrap_or_else(|_| "Lua output allocation failed".into()));
     }
     Ok(())
 }
@@ -267,14 +336,9 @@ unsafe extern "C" fn request_data(state: *mut LuaState) -> c_int {
                 crate::diagnostics::cpu_ns() - ready,
             )
         }
-        result
+        result.map_err(crate::error::CoreError::from)
     }))
-    .unwrap_or_else(|failure| {
-        Err(failure
-            .downcast_ref::<String>()
-            .cloned()
-            .unwrap_or_else(|| "TypeQL core encountered an internal error".into()))
-    });
+    .unwrap_or_else(|failure| Err(crate::error::CoreError::from_panic(failure)));
     let begin = if timed {
         crate::diagnostics::cpu_ns()
     } else {
@@ -286,17 +350,21 @@ unsafe extern "C" fn request_data(state: *mut LuaState) -> c_int {
             match output(state, &value) {
                 Ok(()) => 1,
                 Err(error) => {
+                    context.fail(crate::CoreError::Internal(error.clone()));
                     lua_settop(state, top);
                     lua_pushnil(state);
                     push(state, &error);
-                    2
+                    push(state, "internal");
+                    3
                 }
             }
         }
         Err(error) => {
+            context.fail(error.clone());
             lua_pushnil(state);
-            push(state, &error);
-            2
+            push(state, &error.to_string());
+            push(state, error.code());
+            3
         }
     };
     if timed {
@@ -309,8 +377,60 @@ unsafe extern "C" fn request_data(state: *mut LuaState) -> c_int {
 }
 
 unsafe extern "C" fn release_context(state: *mut LuaState) -> c_int {
-    (&mut *lua_touserdata(state, 1).cast::<Owner>()).take();
+    let slot = lua_touserdata(state, 1).cast::<*mut Owner>();
+    let owner = std::mem::replace(&mut *slot, std::ptr::null_mut());
+    if !owner.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(Box::from_raw(owner))));
+    }
     0
+}
+/// Rust owns commit/rollback; Lua supplies one protected callback and arbitrary
+/// Lua results stay on its stack. A caught rebind/storage error still poisons
+/// this command, so user pcall cannot accidentally publish incomplete state.
+unsafe extern "C" fn command(state: *mut LuaState) -> c_int {
+    let context = match owner(state) {
+        Ok(context) => context,
+        Err(error) => {
+            lua_pushboolean(state, 0);
+            push(state, &error);
+            return 2;
+        }
+    };
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        crate::context::enter(
+            Rc::clone(&context),
+            || -> Result<bool, crate::error::CoreError> {
+                context.command("begin")?;
+                lua_pushvalue(state, 1);
+                let status = lua_pcallk(state, 0, -1, 0, 0, std::ptr::null());
+                if status != 0 {
+                    context.command("abort")?;
+                    return Ok(false);
+                }
+                context.command("commit")?;
+                Ok(true)
+            },
+        )
+    }))
+    .unwrap_or_else(|failure| Err(crate::error::CoreError::from_panic(failure)));
+    match result {
+        Ok(ok) => {
+            lua_pushboolean(state, ok as c_int);
+            lua_copy(state, -1, 1);
+            lua_settop(state, -2);
+            lua_gettop(state)
+        }
+        Err(error) => {
+            let error = context.failure().unwrap_or(error);
+            context.fail(error.clone());
+            let _ = catch_unwind(AssertUnwindSafe(|| context.command("abort")));
+            lua_settop(state, 0);
+            lua_pushboolean(state, 0);
+            push(state, &error.to_string());
+            push(state, error.code());
+            3
+        }
+    }
 }
 // Argument vectors preserve spaces, quotes and non-ASCII filenames on every
 // platform. This is transport IO, separate from semantic request dispatch.
@@ -435,7 +555,9 @@ unsafe extern "C" fn isolated_request(state: *mut LuaState) -> c_int {
                 }
             }
             let _vm = Vm(child);
-            luaL_openlibs(child);
+            if typeql_openlibs(child) != 0 {
+                return Err(string(child, -1)?);
+            }
             let source=b"local message,path,cpath=...;package.path=path;package.cpath=cpath;io.stdout=io.stderr;io.output(io.stderr);print=function(...) local out={};for i=1,select('#',...) do out[i]=tostring(select(i,...)) end;io.stderr:write(table.concat(out,'\\t'),'\\n') end;local J=require('typeql.json');return J.encode(require('typeql.runtime.lsp_request').evaluate(J.decode(message)))";
             if luaL_loadbufferx(
                 child,
@@ -462,9 +584,11 @@ unsafe extern "C" fn isolated_request(state: *mut LuaState) -> c_int {
             1
         }
         Ok(Err(error)) => {
+            let error = crate::error::CoreError::from(error);
             lua_pushnil(state);
-            push(state, &error);
-            2
+            push(state, &error.to_string());
+            push(state, error.code());
+            3
         }
         Err(_) => {
             lua_pushnil(state);
@@ -475,31 +599,38 @@ unsafe extern "C" fn isolated_request(state: *mut LuaState) -> c_int {
 }
 #[no_mangle]
 pub unsafe extern "C" fn luaopen_typeql_core(state: *mut LuaState) -> c_int {
-    let context = match crate::context::CoreContext::configured() {
-        Ok(context) => context,
-        Err(failure) => {
+    let context = match catch_unwind(AssertUnwindSafe(crate::context::CoreContext::configured)) {
+        Ok(Ok(context)) => context,
+        result => {
+            let error = match result {
+                Ok(Err(error)) => error,
+                Err(failure) => crate::error::CoreError::from_panic(failure).to_string(),
+                _ => unreachable!(),
+            };
             lua_pushnil(state);
-            push(state, &failure);
+            push(state, &error);
             return 2;
         }
     };
-    lua_createtable(state, 0, 4);
-    lua_pushcclosure(state, run_process, 0);
-    lua_setfield(state, -2, b"run_process\0".as_ptr().cast());
-    lua_pushcclosure(state, scope_index, 0);
-    lua_setfield(state, -2, b"scope_index\0".as_ptr().cast());
-    lua_pushcclosure(state, binary_stdio, 0);
-    lua_setfield(state, -2, b"binary_stdio\0".as_ptr().cast());
-    let owner = lua_newuserdatauv(state, std::mem::size_of::<Owner>(), 0);
-    owner.cast::<Owner>().write(Some(Rc::new(context)));
-    lua_createtable(state, 0, 1);
-    lua_pushcclosure(state, release_context, 0);
-    lua_setfield(state, -2, b"__gc\0".as_ptr().cast());
-    lua_setmetatable(state, -2);
-    lua_pushvalue(state, -1);
-    lua_pushcclosure(state, isolated_request, 1);
-    lua_setfield(state, -3, b"isolated_request\0".as_ptr().cast());
-    lua_pushcclosure(state, request_data, 1);
-    lua_setfield(state, -2, b"request_data\0".as_ptr().cast());
+    let owner = Box::into_raw(Box::new(Some(Rc::new(context))));
+    let mut module = Module {
+        owner: owner.cast(),
+        transferred: 0,
+        release_context,
+        request_data,
+        command,
+        isolated_request,
+        run_process,
+        scope_index,
+        binary_stdio,
+    };
+    if typeql_module(state, &mut module) != 0 {
+        if module.transferred == 0 {
+            drop(Box::from_raw(owner));
+        }
+        lua_pushnil(state);
+        lua_rotate(state, -2, 1);
+        return 2;
+    }
     1
 }

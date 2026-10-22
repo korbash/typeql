@@ -105,5 +105,6 @@ local literals={['nil']=M.null,boolean=M.boolean,number=M.number,string=M.string
 function M.for_literal(value)
   return assert(literals[type(value)],'unsupported TypeQL literal type '..type(value))
 end
+function M.end_command() transmitted={} end
 
 return M

@@ -172,6 +172,17 @@ fn applicable(request: &Value) -> Result<Vec<&str>, String> {
     Ok(result)
 }
 pub fn evaluate(request: &Value) -> Result<Value, String> {
+    if request["method"] == "filtered_source_key" {
+        return Ok(json!(crate::sources::filtered_key(
+            request["base"].as_str().ok_or("missing source key")?,
+            request["predicate"]
+                .as_u64()
+                .ok_or("missing filter predicate")? as usize,
+        )?));
+    }
+    if request["method"] == "scope_candidates" {
+        return crate::scope::candidates(request);
+    }
     let groups = applicable(request)?;
     if request["method"] != "interface" {
         return Ok(json!(groups));
@@ -264,4 +275,54 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
         }
     }
     Ok(json!({"functions":functions,"common_functions":common}))
+}
+
+/// Canonical result carrier and arity for the SQL scalar calls exposed by Lua.
+/// Tuple construction/projection has a semantic result supplied by inference.
+pub(crate) fn call_signature(name: &str) -> Result<(Option<&'static str>, usize, usize), String> {
+    let signature = match name {
+        "cast_string" | "lower" | "upper" | "trim" => (Some("String"), 1, 1),
+        "cast_number" | "floor" | "ceil" | "abs" | "hour" | "year" => (Some("Number"), 1, 1),
+        "cast_boolean" => (Some("Bool"), 1, 1),
+        "cast_date" => (Some("Date"), 1, 1),
+        "cast_time" => (Some("TimeOfDay"), 1, 1),
+        "cast_timestamp" | "utc_date" | "utc_week" => (Some("Time"), 1, 1),
+        "to_number" => (Some("Number"), 1, 2),
+        "to_varchar" => (Some("String"), 1, 2),
+        "to_timestamp" | "to_timestamp_tz" => (Some("Time"), 1, 2),
+        "to_date" => (Some("Date"), 1, 2),
+        "to_time" => (Some("TimeOfDay"), 1, 2),
+        "round" => (Some("Number"), 1, 2),
+        "substring" => (Some("String"), 2, 3),
+        "regexp_like" => (Some("Bool"), 2, 3),
+        "contains" => (Some("Bool"), 2, 2),
+        "split_part" => (Some("String"), 3, 3),
+        "convert_timezone" | "add_elapsed_seconds" | "add_calendar_months" => (Some("Time"), 2, 2),
+        "elapsed_seconds" => (Some("Number"), 2, 2),
+        "tuple" => (None, 1, usize::MAX),
+        _ if name.starts_with("tuple_left_") || name.starts_with("tuple_right_") => (None, 1, 1),
+        _ => {
+            let (prefix, unit) = ["datediff_", "utc_period_", "period_"]
+                .iter()
+                .find_map(|p| name.strip_prefix(p).map(|unit| (*p, unit)))
+                .ok_or_else(|| format!("unknown scalar call {name}"))?;
+            let period = match unit {
+                "second" => "Second",
+                "minute" => "Minute",
+                "hour" => "Hour",
+                "day" => "Day",
+                "week" => "Week",
+                "month" => "Month",
+                "quarter" => "Quarter",
+                "year" => "Year",
+                _ => return Err(format!("invalid temporal unit {unit}")),
+            };
+            match prefix {
+                "datediff_" => (Some("Number"), 2, 2),
+                "utc_period_" => (Some("Time"), 1, 1),
+                _ => (Some(period), 1, 1),
+            }
+        }
+    };
+    Ok(signature)
 }

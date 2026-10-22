@@ -20,7 +20,7 @@ pub(crate) enum Transform {
 pub(crate) trait Store {
     fn expression(&self, id: Id) -> Result<Expression>;
     fn insert(&mut self, expression: Expression) -> Result<Id>;
-    fn identity(&self, plan: Id) -> Option<String>;
+    fn identity(&self, plan: Id) -> Result<Option<String>>;
     fn source(&self, source: &FormulaSource) -> Result<crate::catalog::Source>;
 }
 
@@ -57,7 +57,7 @@ pub(crate) fn transform<S: Store>(
                 if let Some(value) = projection.get(name) {
                     store.expression(*value)?;
                     *value
-                } else if store.identity(*from).as_deref() == Some(name.as_str()) {
+                } else if store.identity(*from)?.as_deref() == Some(name.as_str()) {
                     store.expression(*parent)?;
                     *parent
                 } else {
@@ -178,7 +178,7 @@ impl Registered<'_> {
         ) -> Result<()> {
             if source.tag == "plan" {
                 if let Some(id) = source.id {
-                    if !catalog.plans.contains_key(&(id as u64)) {
+                    if !catalog.plans.contains_key(&(id as u64))? {
                         return Err(format!("unknown registered plan {id}"));
                     }
                 }
@@ -222,7 +222,7 @@ impl Store for Registered<'_> {
         let meta = expression.meta_mut();
         if let Some(FormulaSource::Runtime { _runtime }) = &meta.source_type {
             if let Some(plan) = self.catalog.runtime_targets.get(_runtime) {
-                if !self.catalog.plans.contains_key(plan) {
+                if !self.catalog.plans.contains_key(plan)? {
                     return Err(format!("unknown registered target plan {plan}"));
                 }
                 meta.target_plan = Some(*plan as Id);
@@ -233,11 +233,12 @@ impl Store for Registered<'_> {
         meta.origin = None;
         self.arena.intern_typed(expression)
     }
-    fn identity(&self, plan: Id) -> Option<String> {
-        self.catalog
+    fn identity(&self, plan: Id) -> Result<Option<String>> {
+        Ok(self
+            .catalog
             .plans
-            .get(&(plan as u64))
-            .and_then(|plan| plan.identity)
+            .get(&(plan as u64))?
+            .and_then(|plan| plan.identity))
     }
     fn source(&self, source: &FormulaSource) -> Result<crate::catalog::Source> {
         Ok(match source {
@@ -274,7 +275,7 @@ pub(crate) fn registered(roots: &[Id], operation: &Transform) -> Result<Vec<Id>>
             Transform::Rebase { from, to, .. } => [*from, *to],
         };
         for plan in plans.into_iter().filter(|plan| *plan != 0) {
-            if !catalog.plans.contains_key(&(plan as u64)) {
+            if !catalog.plans.contains_key(&(plan as u64))? {
                 return Err(format!("unknown registered plan {plan}"));
             }
         }

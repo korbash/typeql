@@ -51,8 +51,15 @@ impl std::fmt::Display for ApiError {
         write!(f, "{}", self.message)
     }
 }
-pub(crate) fn matches(pattern: &str, value: &str) -> bool {
-    regex::Regex::new(pattern).unwrap().is_match(value)
+pub(crate) fn matches(pattern: &'static str, value: &str) -> bool {
+    static PATTERNS: OnceLock<
+        std::sync::Mutex<std::collections::HashMap<&'static str, regex::Regex>>,
+    > = OnceLock::new();
+    let mut patterns = PATTERNS.get_or_init(Default::default).lock().unwrap();
+    patterns
+        .entry(pattern)
+        .or_insert_with(|| regex::Regex::new(pattern).expect("valid application regex"))
+        .is_match(value)
 }
 pub(crate) fn decode(value: &str) -> ApiResult<String> {
     let bytes = value.as_bytes();
@@ -64,7 +71,7 @@ pub(crate) fn decode(value: &str) -> ApiResult<String> {
                 .get(i + 1..i + 3)
                 .and_then(|b| std::str::from_utf8(b).ok())
                 .and_then(|s| u8::from_str_radix(s, 16).ok())
-                .ok_or_else(|| ApiError::new(500, "Не удалось обработать запрос"))?;
+                .ok_or_else(|| ApiError::new(400, "Некорректная кодировка URL"))?;
             output.push(part);
             i += 3;
         } else {
@@ -72,7 +79,7 @@ pub(crate) fn decode(value: &str) -> ApiResult<String> {
             i += 1;
         }
     }
-    String::from_utf8(output).map_err(ApiError::internal)
+    String::from_utf8(output).map_err(|_| ApiError::new(400, "Некорректная кодировка URL"))
 }
 struct App {
     settings: Settings,
@@ -567,6 +574,17 @@ async fn route(
             return Ok(response(200, &format!("{mime}; charset=utf-8"), bytes));
         }
     };
+    let contract = match path {
+        "/api/catalog" => Some("Catalog"),
+        "/api/databases" => Some("Databases"),
+        "/api/compile" => Some("Preview"),
+        "/api/execute" => Some("Result"),
+        "/api/session" => Some("ApiSession"),
+        _ => None,
+    };
+    if let Some(contract) = contract {
+        typeql_protocol::contract::validate(contract, &result).map_err(ApiError::internal)?;
+    }
     Ok(json_response(200, result))
 }
 /// Used by the production binary and by the development-only browser fixture.

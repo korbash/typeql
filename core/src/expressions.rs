@@ -8,10 +8,10 @@ impl crate::arena_transform::Store for Formulas {
         self.expr(id)
     }
     fn insert(&mut self, expression: Expression) -> Result<usize> {
-        Ok(self.graph.expressions.add(expression))
+        self.graph.expressions.add(expression)
     }
-    fn identity(&self, plan: usize) -> Option<String> {
-        self.plans.get(&plan).and_then(|plan| plan.identity.clone())
+    fn identity(&self, plan: usize) -> Result<Option<String>> {
+        Ok(self.plans.get(&plan).and_then(|plan| plan.identity.clone()))
     }
     fn source(&self, source: &crate::formula::FormulaSource) -> Result<crate::catalog::Source> {
         match source {
@@ -54,12 +54,15 @@ impl Formulas {
             .cloned()
             .ok_or_else(|| format!("unknown expression {id}"))
     }
-    pub fn add(&mut self, tag: &str, data: Value) -> usize {
-        let id = self.graph.expressions.add(Expression::new(
-            tag,
-            serde_json::from_value(data).unwrap_or_default(),
-        ));
-        id
+    pub fn add(&mut self, tag: &str, data: Value) -> Result<usize> {
+        let mut data = data
+            .as_object()
+            .cloned()
+            .ok_or("formula fields must be an object")?;
+        data.insert("tag".into(), json!(tag));
+        self.graph
+            .expressions
+            .add(Expression::from_value(json!(data))?)
     }
     pub fn key(&mut self, id: usize) -> Result<String> {
         self.key_inner(id, &mut HashSet::new())
@@ -75,7 +78,10 @@ impl Formulas {
             return Err("cyclic expression graph".into());
         }
         let e = self.expr(id)?;
-        let list = |this: &mut Self, name: &str, seen: &mut HashSet<usize>| -> Result<String> {
+        let list = |this: &mut Self,
+                    name: crate::formula::Field,
+                    seen: &mut HashSet<usize>|
+         -> Result<String> {
             e.ids(name)
                 .into_iter()
                 .map(|id| this.key_inner(id, seen))
@@ -83,31 +89,43 @@ impl Formulas {
                 .map(|v| v.join(","))
         };
         let key = match e.tag() {
-            "field" => format!("field({},{})", e.id("plan"), e.text("name")),
-            "literal" => format!("literal({})", e.value("value")),
+            "field" => format!(
+                "field({},{})",
+                e.id(crate::formula::Field::Plan)?,
+                e.text(crate::formula::Field::Name)?
+            ),
+            "literal" => format!("literal({})", e.value(crate::formula::Field::Value)),
             "null" => "null".into(),
-            "parameter" => format!("parameter({})", e.text("name")),
+            "parameter" => format!("parameter({})", e.text(crate::formula::Field::Name)?),
             "binary" | "compare" | "boolean" => format!(
                 "{}({},{},{})",
                 e.tag(),
-                e.text("operator"),
-                self.key_inner(e.id("left"), seen)?,
-                self.key_inner(e.id("right"), seen)?
+                e.text(crate::formula::Field::Operator)?,
+                self.key_inner(e.id(crate::formula::Field::Left)?, seen)?,
+                self.key_inner(e.id(crate::formula::Field::Right)?, seen)?
             ),
             "unary" => format!(
                 "unary({},{})",
-                e.text("operator"),
-                self.key_inner(e.id("operand"), seen)?
+                e.text(crate::formula::Field::Operator)?,
+                self.key_inner(e.id(crate::formula::Field::Operand)?, seen)?
             ),
             "call" => format!(
                 "call({},{})",
-                e.text("name"),
-                list(self, "arguments", seen)?
+                e.text(crate::formula::Field::Name)?,
+                list(self, crate::formula::Field::Arguments, seen)?
             ),
-            "coalesce" => format!("coalesce({})", list(self, "arguments", seen)?),
+            "coalesce" => format!(
+                "coalesce({})",
+                list(self, crate::formula::Field::Arguments, seen)?
+            ),
             "case" => {
                 let mut parts = Vec::new();
-                for branch in e.value("branches").as_array().into_iter().flatten() {
+                for branch in e
+                    .value(crate::formula::Field::Branches)
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                {
                     parts.push(format!(
                         "{}->{}",
                         self.key_inner(branch["when"].as_u64().unwrap_or(0) as usize, seen)?,
@@ -117,50 +135,47 @@ impl Formulas {
                 format!(
                     "case({},else={})",
                     parts.join(","),
-                    self.key_inner(e.id("default"), seen)?
+                    self.key_inner(e.id(crate::formula::Field::Default)?, seen)?
                 )
             }
             "in" => format!(
                 "in({},{})",
-                self.key_inner(e.id("value"), seen)?,
-                list(self, "candidates", seen)?
+                self.key_inner(e.id(crate::formula::Field::Value)?, seen)?,
+                list(self, crate::formula::Field::Candidates, seen)?
             ),
             "in_query" => format!(
                 "in_query({},{})",
-                self.key_inner(e.id("value"), seen)?,
-                self.key_inner(e.id("candidate"), seen)?
+                self.key_inner(e.id(crate::formula::Field::Value)?, seen)?,
+                self.key_inner(e.id(crate::formula::Field::Candidate)?, seen)?
             ),
             "null_check" => format!(
                 "null_check({},{})",
-                e.flag("negated"),
-                self.key_inner(e.id("value"), seen)?
+                e.flag(crate::formula::Field::Negated),
+                self.key_inner(e.id(crate::formula::Field::Value)?, seen)?
             ),
             "range_contains" => format!(
                 "range_contains({},{})",
-                self.key_inner(e.id("parameter"), seen)?,
-                self.key_inner(e.id("value"), seen)?
+                self.key_inner(e.id(crate::formula::Field::Parameter)?, seen)?,
+                self.key_inner(e.id(crate::formula::Field::Value)?, seen)?
             ),
             "aggregate" => format!(
                 "aggregate({},{},{}{})",
-                e.text("name"),
-                self.key_inner(e.id("metric"), seen)?,
-                list(self, "dimensions", seen)?,
-                if e.id("dimension_filter") > 0 {
-                    format!(
-                        ",defined:{}",
-                        self.key_inner(e.id("dimension_filter"), seen)?
-                    )
+                e.text(crate::formula::Field::Name)?,
+                self.key_inner(e.id(crate::formula::Field::Metric)?, seen)?,
+                list(self, crate::formula::Field::Dimensions, seen)?,
+                if let Some(filter) = e.meta().dimension_filter {
+                    format!(",defined:{}", self.key_inner(filter, seen)?)
                 } else {
                     String::new()
                 }
             ),
             "window" => format!(
                 "window({},{},args={},partition={},order={})",
-                e.text("name"),
-                self.key_inner(e.id("metric"), seen)?,
-                list(self, "arguments", seen)?,
-                list(self, "partition_by", seen)?,
-                list(self, "order_by", seen)?
+                e.text(crate::formula::Field::Name)?,
+                self.key_inner(e.id(crate::formula::Field::Metric)?, seen)?,
+                list(self, crate::formula::Field::Arguments, seen)?,
+                list(self, crate::formula::Field::PartitionBy, seen)?,
+                list(self, crate::formula::Field::OrderBy, seen)?
             ),
             "cube" | "grouping_flag" => format!(
                 "{}({})",
@@ -169,25 +184,32 @@ impl Formulas {
                 } else {
                     "grouping"
                 },
-                self.key_inner(e.id("value"), seen)?
+                self.key_inner(e.id(crate::formula::Field::Value)?, seen)?
             ),
             "top" => format!(
                 "top({},{},{},{})",
-                e.value("limit"),
-                self.key_inner(e.id("value"), seen)?,
-                self.key_inner(e.id("by"), seen)?,
-                self.key_inner(e.id("other"), seen)?
+                e.value(crate::formula::Field::Limit),
+                self.key_inner(e.id(crate::formula::Field::Value)?, seen)?,
+                self.key_inner(e.id(crate::formula::Field::By)?, seen)?,
+                self.key_inner(e.id(crate::formula::Field::Other)?, seen)?
             ),
-            "pair" => format!("pair({})", list(self, "values", seen)?),
-            "value_union" => format!("value_union({})", list(self, "alternatives", seen)?),
+            "pair" => format!("pair({})", list(self, crate::formula::Field::Values, seen)?),
+            "value_union" => format!(
+                "value_union({})",
+                list(self, crate::formula::Field::Alternatives, seen)?
+            ),
             "relation" => format!(
                 "relation({},{}.{})",
-                self.key_inner(e.id("parent"), seen)?,
-                e.value("target")["table"].as_str().unwrap_or(""),
-                e.value("target")["column"].as_str().unwrap_or("")
+                self.key_inner(e.id(crate::formula::Field::Parent)?, seen)?,
+                e.value(crate::formula::Field::Target)["table"]
+                    .as_str()
+                    .unwrap_or(""),
+                e.value(crate::formula::Field::Target)["column"]
+                    .as_str()
+                    .unwrap_or("")
             ),
             "metric_relation" => {
-                let s = e.value("value_source");
+                let s = e.value(crate::formula::Field::ValueSource);
                 let source = if s["tag"] == "unit" {
                     "unit".into()
                 } else if let Some(key) = s["key"].as_str() {
@@ -197,25 +219,25 @@ impl Formulas {
                 };
                 format!(
                     "metric_relation({},{},{},source:{}{})",
-                    self.key_inner(e.id("parent"), seen)?,
-                    self.key_inner(e.id("key"), seen)?,
-                    self.key_inner(e.id("value"), seen)?,
+                    self.key_inner(e.id(crate::formula::Field::Parent)?, seen)?,
+                    self.key_inner(e.id(crate::formula::Field::Key)?, seen)?,
+                    self.key_inner(e.id(crate::formula::Field::Value)?, seen)?,
                     source,
-                    if !e.value("asof").is_null() {
-                        format!(",asof:{}", e.text("asof"))
+                    if !e.value(crate::formula::Field::Asof).is_null() {
+                        format!(",asof:{}", e.text(crate::formula::Field::Asof)?)
                     } else {
                         String::new()
                     }
                 )
             }
-            "record" => format!("record({})", e.id("plan")),
+            "record" => format!("record({})", e.id(crate::formula::Field::Plan)?),
             "property" => format!(
                 "property({},{})",
-                self.key_inner(e.id("parent"), seen)?,
-                e.text("name")
+                self.key_inner(e.id(crate::formula::Field::Parent)?, seen)?,
+                e.text(crate::formula::Field::Name)?
             ),
-            "result" => format!("result({})", e.value("description")),
-            "struct" | "unused" => format!("{}({})", e.tag(), e.text("name")),
+            "result" => format!("result({})", e.value(crate::formula::Field::Description)),
+            "struct" | "unused" => format!("{}({})", e.tag(), e.text(crate::formula::Field::Name)?),
             tag => return Err(format!("unknown formula node {tag}")),
         };
         seen.remove(&id);
@@ -251,7 +273,7 @@ impl Formulas {
             return Ok(id);
         }
         e.mark_origin(id);
-        Ok(self.graph.expressions.add(e))
+        self.graph.expressions.add(e)
     }
     pub fn normalize(&mut self, id: usize) -> Result<usize> {
         self.normalize_inner(id, &mut HashSet::new())
@@ -266,10 +288,11 @@ impl Formulas {
             if !seen.insert(key.clone()) {
                 return Err(format!("cyclic formula in auto_reverse_from: {key}"));
             }
+            let field_name = e.text(crate::formula::Field::Name)?;
             let formula = self
                 .plans
-                .get(&e.id("plan"))
-                .and_then(|p| p.schema.iter().find(|c| c.name == e.text("name")))
+                .get(&e.id(crate::formula::Field::Plan)?)
+                .and_then(|p| p.schema.iter().find(|c| c.name == field_name))
                 .and_then(|c| c.formula.or(c.expression));
             let result = if let Some(formula) = formula {
                 if self.key(formula)? != key {
@@ -283,16 +306,23 @@ impl Formulas {
             seen.remove(&key);
             result
         } else if e.tag() == "property" {
-            let parent = self.normalize_inner(e.id("parent"), seen)?;
+            let parent = self.normalize_inner(e.id(crate::formula::Field::Parent)?, seen)?;
             let p = self.expr(parent)?;
-            let name = e.text("name");
+            let name = e.text(crate::formula::Field::Name)?;
+            let parent_name = p.text(crate::formula::Field::Name)?;
             if p.tag() == "field"
-                && self.plans.get(&p.id("plan")).is_some_and(|plan| {
-                    plan.identity.as_deref() == Some(p.text("name"))
-                        && plan.schema.iter().any(|c| c.name == name)
-                })
+                && self
+                    .plans
+                    .get(&p.id(crate::formula::Field::Plan)?)
+                    .is_some_and(|plan| {
+                        plan.identity.as_deref() == Some(parent_name)
+                            && plan.schema.iter().any(|c| c.name == name)
+                    })
             {
-                let field = self.add("field", json!({"plan":p.id("plan"),"name":name}));
+                let field = self.add(
+                    "field",
+                    json!({"plan":p.id(crate::formula::Field::Plan)?,"name":name}),
+                )?;
                 self.normalize_inner(field, seen)?
             } else {
                 self.map_children(id, |this, child, _| this.normalize_inner(child, seen))?
@@ -312,8 +342,8 @@ impl Formulas {
         projection: &Value,
     ) -> Result<usize> {
         let expression = self.expr(id)?;
-        if expression.tag() == "field" && expression.id("plan") == from {
-            let name = expression.text("name");
+        if expression.tag() == "field" && expression.id(crate::formula::Field::Plan)? == from {
+            let name = expression.text(crate::formula::Field::Name)?;
             if let Some(value) = projection[name].as_u64() {
                 return Ok(value as usize);
             }
@@ -323,7 +353,7 @@ impl Formulas {
             return Ok(self.add(
                 "property",
                 json!({"parent":parent,"name":name,"target_plan":from,"origin":id}),
-            ));
+            )?);
         }
         self.map_children(id, |this, child, _| {
             this.legacy_pullback(child, from, parent, projection)
@@ -333,11 +363,11 @@ impl Formulas {
     pub(crate) fn legacy_rebase(&mut self, id: usize, from: usize, to: usize) -> Result<usize> {
         let e = self.expr(id)?;
         if e.tag() == "field" {
-            if e.id("plan") == from {
+            if e.id(crate::formula::Field::Plan)? == from {
                 return Ok(self.add(
                     "field",
-                    json!({"plan":to,"name":self.rebased_names.get(e.text("name")).map(String::as_str).unwrap_or(e.text("name")),"origin":id}),
-                ));
+                    json!({"plan":to,"name":self.rebased_names.get(e.text(crate::formula::Field::Name)?).map(String::as_str).unwrap_or(e.text(crate::formula::Field::Name)?),"origin":id}),
+                )?);
             }
             return Ok(id);
         }
@@ -362,15 +392,10 @@ impl Formulas {
             }
         }
         if changed {
-            node.as_object_mut().unwrap().insert(
-                "origin".into(),
-                json!(if e.id("origin") > 0 {
-                    e.id("origin")
-                } else {
-                    id
-                }),
-            );
-            let id = self.graph.expressions.add(Expression::from_value(node)?);
+            node.as_object_mut()
+                .unwrap()
+                .insert("origin".into(), json!(e.meta().origin.unwrap_or(id)));
+            let id = self.graph.expressions.add(Expression::from_value(node)?)?;
             Ok(id)
         } else {
             Ok(next)

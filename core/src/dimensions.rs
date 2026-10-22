@@ -1,4 +1,5 @@
 //! Applicability, product projections, narrowing and declaration precedence.
+use crate::set_ops::{nonnull, product};
 use crate::sets::{Component, Engine, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -10,25 +11,6 @@ pub(crate) struct Access {
     pub(crate) dtype: String,
     pub(crate) projection: Vec<String>,
     pub(crate) complete: bool,
-}
-fn nonnull(engine: &mut Engine, t: &str, null: &str) -> Result<String, String> {
-    if engine.disjoint(t, null)? {
-        return Ok(t.into());
-    }
-    if engine.subtype(t, null)? {
-        return Ok("0".into());
-    }
-    let n = engine.node(t)?;
-    if n.tag == "union" {
-        let mut result = "0".to_owned();
-        for part in &n.parts {
-            let part = nonnull(engine, &part, null)?;
-            result = engine.combine("union", &result, &part)?;
-        }
-        return Ok(result);
-    }
-    let not = engine.negate(null)?;
-    engine.combine("intersection", t, &not)
 }
 pub(crate) fn accessible(engine: &mut Engine, t: &str, null: &str) -> Result<Vec<Access>, String> {
     let node = engine.node(t)?;
@@ -354,7 +336,7 @@ fn exported(
         seen: &mut HashSet<String>,
         result: &mut Vec<std::rc::Rc<Node>>,
     ) -> Result<(), String> {
-        if !engine.nodes.contains_key(key) || !seen.insert(key.into()) {
+        if !engine.nodes.contains_key(key)? || !seen.insert(key.into()) {
             return Ok(());
         }
         let n = engine.node(key)?;
@@ -490,7 +472,7 @@ fn group_branches(engine: &mut Engine, request: &Value) -> Result<Value, String>
                     n.right = part.clone();
                     n.base_union =
                         engine.node(&n.left)?.base_union && engine.node(&n.right)?.base_union;
-                    engine.insert(n)
+                    engine.insert(n)?
                 }
             } else {
                 part.clone()
@@ -516,17 +498,7 @@ pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, St
                 "negate" => engine.negate(a)?,
                 "carrier" => engine.carrier(a)?,
                 "nonnull" => nonnull(engine, a, null)?,
-                "product" => {
-                    if a == "0" || b == "0" {
-                        "0".into()
-                    } else {
-                        let mut n = Node::syntax(format!("p({a},{b})"), "product");
-                        n.left = a.into();
-                        n.right = b.into();
-                        n.base_union = engine.node(a)?.base_union && engine.node(b)?.base_union;
-                        engine.insert(n)
-                    }
-                }
+                "product" => product(engine, a, b)?,
                 _ => unreachable!(),
             };
             json!({"type":key,"reference":if key==a{"left"}else if request["right"].is_string()&&key==b{"right"}else{"new"}})

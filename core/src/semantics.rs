@@ -5,11 +5,7 @@ fn eq(e: &mut Engine, a: &str, b: &str) -> Result<bool, String> {
     Ok(e.subtype(a, b)? && e.subtype(b, a)?)
 }
 fn clean(e: &mut Engine, t: &str, null: &str) -> Result<String, String> {
-    let request = json!({"method":"nonnull","left":t,"null":(null)});
-    Ok(crate::dimensions::evaluate(e, &request)?["value"]["type"]
-        .as_str()
-        .unwrap()
-        .into())
+    crate::set_ops::nonnull(e, t, null)
 }
 fn finite(e: &mut Engine, t: &str, null: &str) -> Result<bool, String> {
     let n = e.node(t)?;
@@ -316,8 +312,8 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, String> {
         }
         "configure_storage" => {
             let kind = r["kind"].as_str().ok_or("missing storage kind")?;
-            std::rc::Rc::make_mut(e.nodes.get_mut(t).ok_or("unknown storage dimension")?).storage =
-                kind.into();
+            std::rc::Rc::make_mut(e.nodes.get_mut(t)?.ok_or("unknown storage dimension")?)
+                .storage = kind.into();
             Ok(json!(true))
         }
         "row_union_schema" => {
@@ -559,7 +555,7 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, String> {
             n.base_union = binary.base_union;
             n.fields = components;
             n.schema = names.join(",");
-            Ok(json!({"type":e.insert(n),"reference":"new"}))
+            Ok(json!({"type":e.insert(n)?,"reference":"new"}))
         }
         "operation_type" => {
             let key = r["name"].as_str().unwrap_or("");
@@ -794,7 +790,7 @@ mod storage_tests {
         ] {
             let mut node = Node::syntax(key.into(), tag);
             node.primitive = primitive.into();
-            e.insert(node);
+            e.insert(node).unwrap();
         }
         e
     }

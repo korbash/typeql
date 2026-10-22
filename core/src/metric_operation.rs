@@ -68,7 +68,7 @@ fn builtin(s: &Value, name: &str) -> Result<Value> {
         .ok_or_else(|| format!("missing builtin {name}"))
 }
 fn kind(t: &Value, _s: &Value) -> Result<Value> {
-    crate::sets::with_engine(|e| {
+    crate::context::with_sets(|e| {
         Ok(json!(crate::semantics::storage_kind(
             e,
             t.as_str().ok_or("missing metric type")?
@@ -164,7 +164,7 @@ fn argument(
     })
 }
 fn combine(a: &Value, b: &Value, mode: &str, s: &Value) -> Result<Value> {
-    Ok(crate::sets::evaluate(
+    Ok(crate::set_requests::evaluate(
         &json!({"method":"merge_metric","left":a,"right":b,"mode":mode,"null":s["null"]}),
     )?["value"]["type"]
         .clone())
@@ -227,7 +227,7 @@ fn group_dimension(m: &Operand, r: &Operand) -> Result<bool> {
 }
 pub(crate) fn evaluate(r: &Value) -> Result<Value> {
     let s = &r["semantics"];
-    crate::sets::evaluate(s)?;
+    crate::set_requests::evaluate(s)?;
     let receiver = Operand::metric(&r["receiver"])?;
     let name = r["name"].as_str().ok_or("missing builtin operation")?;
     let options = &r["options"];
@@ -304,11 +304,11 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
                         "Number"
                     },
                 )?;
-                let exact = crate::sets::evaluate(
+                let exact = crate::set_requests::evaluate(
                     &json!({"method":"literal","left":primitive,"value":literal}),
                 )?["value"]["type"]
                     .clone();
-                if !crate::sets::with_engine(|e| {
+                if !crate::context::with_sets(|e| {
                     e.disjoint(
                         &receiver.dtype,
                         exact.as_str().ok_or("missing literal type")?,
@@ -327,6 +327,12 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
         Operation::Unary => {
             if options["operator"] == "-" {
                 check_kind(&receiver, "number", "unary -", s)?;
+                returns = builtin(s, "Number")?;
+            } else if options["operator"] == "NOT" {
+                check_kind(&receiver, "boolean", "not", s)?;
+                returns = builtin(s, "Bool")?;
+            } else {
+                return Err("invalid unary operator".into());
             }
             refinements = refs(
                 options["operator"].as_str().unwrap_or("NOT"),
@@ -370,6 +376,17 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
             )?;
         }
         Operation::Call => {
+            let call = options["call"].as_str().ok_or("missing scalar call")?;
+            let (result, min, max) = crate::operations::call_signature(call)?;
+            if !(min..=max).contains(&(args.len() + 1)) {
+                return Err(format!(
+                    "invalid argument count for {call}: got {}, expected {min}..={max}",
+                    args.len() + 1
+                ));
+            }
+            if let Some(result) = result {
+                returns = builtin(s, result)?;
+            }
             for a in args {
                 parents.push(argument(a, None, &receiver, s, true)?);
             }
@@ -468,6 +485,24 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
             mapped_keys = candidates;
         }
         Operation::Aggregate => {
+            let aggregate = options["aggregate"].as_str().ok_or("missing aggregate")?;
+            match aggregate {
+                "count" | "uniq" => nullable_value = json!(false),
+                "sum" | "avg" => {
+                    let input_kind = kind(&json!(receiver.dtype), s)?;
+                    if input_kind != "number" && !(aggregate == "sum" && input_kind == "boolean") {
+                        return Err(format!("{aggregate} requires a numeric metric"));
+                    }
+                    nullable_value = json!(receiver.nullable);
+                }
+                "min" | "max" => nullable_value = json!(receiver.nullable),
+                _ => return Err(format!("unknown aggregate {aggregate}")),
+            }
+            returns = if matches!(aggregate, "min" | "max") {
+                json!(receiver.dtype)
+            } else {
+                builtin(s, "Number")?
+            };
             let mut dimensions = Vec::new();
             for a in args {
                 let d = argument(a, None, &receiver, s, false)?;
@@ -492,7 +527,6 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
                     .collect::<Vec<_>>()
                     .join(",")
             );
-            nullable_value = json!(options["nullable"].as_bool().unwrap_or(receiver.nullable));
             let mut filter = Value::Null;
             for d in &dimensions {
                 if d.source_id != receiver.source_id && !is_group {
@@ -512,10 +546,7 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
             if !filter.is_null() {
                 let id = crate::arena::put(filter)?;
                 dimension_filter = Some(id);
-                source_key = format!(
-                    "{source_key}:defined:{}",
-                    crate::arena::keys(&[json!(id)])?[0].as_str().unwrap()
-                );
+                source_key = crate::sources::filtered_key(&source_key, id)?;
             }
             let data = crate::catalog::Source {
                 tag: "group".into(),
@@ -535,8 +566,8 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
                         alternatives: Vec::new(),
                         branches: Vec::new(),
                     })
-            });
-            source_handle = json!({"_runtime":crate::allocate()});
+            })?;
+            source_handle = json!({"_runtime":crate::allocate()?});
             crate::context::with(|c| {
                 c.catalog
                     .borrow_mut()
@@ -667,10 +698,10 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
             | Operation::Coalesce
     ) {
         let formula = crate::arena::put(nodes["formula"].clone())?;
-        let initial=crate::sets::evaluate(&json!({"method":"scalar_result","left":scalar_request["left"],"null":s["null"],"add_null":nullable_value}))?["value"]["returns"].as_str().ok_or("missing result type")?.to_owned();
+        let initial=crate::set_requests::evaluate(&json!({"method":"scalar_result","left":scalar_request["left"],"null":s["null"],"add_null":nullable_value}))?["value"]["returns"].as_str().ok_or("missing result type")?.to_owned();
         let inferred = crate::inference::result(formula, &initial, &parents, source_id, s)?;
         scalar_request["left"] = json!(inferred);
-        nullable_value = crate::sets::with_engine(|e| {
+        nullable_value = crate::context::with_sets(|e| {
             Ok(json!(!e.disjoint(
                 &inferred,
                 s["null"].as_str().ok_or("missing Null")?
@@ -714,7 +745,7 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
 
 /// Shared public result inference for every scalar operation, including builders.
 pub(crate) fn public_type(r: &Value) -> Result<Value> {
-    crate::sets::evaluate(&r["semantics"])?;
+    crate::set_requests::evaluate(&r["semantics"])?;
     public_result(
         r,
         crate::catalog::metric_data(r["metric"].as_u64().ok_or("missing public metric")?)?.as_ref(),
@@ -752,7 +783,7 @@ fn public_result(r: &Value, metric: &crate::catalog::Metric) -> Result<Value> {
     public["name"] = json!(operation.name);
     public["method"] = json!("temporal_operation");
     public["raw_type"] = json!(metric.returns);
-    let temporal = crate::sets::evaluate(&public)?["value"].clone();
+    let temporal = crate::set_requests::evaluate(&public)?["value"].clone();
     let mut arguments = Vec::new();
     for argument in operation.arguments {
         arguments.push(match argument {
@@ -760,7 +791,7 @@ fn public_result(r: &Value, metric: &crate::catalog::Metric) -> Result<Value> {
             PublicArgument::Literal { kind, value } => {
                 let carrier=match kind.as_str() { "nil"=>"Null", "boolean"=>"Bool", "number"=>"Number", "string"=>"String", v=>return Err(format!("invalid public literal kind {v}")) };
                 if carrier=="Null" { builtin(s,carrier)? } else {
-                    crate::sets::evaluate(&json!({"method":"literal","left":builtin(s,carrier)?,"value":value,"null":s["null"]}))?["value"]["type"].clone()
+                    crate::set_requests::evaluate(&json!({"method":"literal","left":builtin(s,carrier)?,"value":value,"null":s["null"]}))?["value"]["type"].clone()
                 }
             }
         });
@@ -779,7 +810,7 @@ fn public_result(r: &Value, metric: &crate::catalog::Metric) -> Result<Value> {
     ) {
         json!(metric.returns)
     } else {
-        crate::sets::evaluate(&public)?["value"].clone()
+        crate::set_requests::evaluate(&public)?["value"].clone()
     };
     public["method"] = json!("scalar_result");
     public["left"] = if inferred.is_null() {
@@ -787,5 +818,5 @@ fn public_result(r: &Value, metric: &crate::catalog::Metric) -> Result<Value> {
     } else {
         inferred
     };
-    crate::sets::evaluate(&public)
+    crate::set_requests::evaluate(&public)
 }

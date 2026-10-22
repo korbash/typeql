@@ -10,5 +10,6 @@ test('independent SDK exposes its own model and Angular application',async({page
  await expect(page).toHaveURL(/\/m\/queries\.items\?defaults=1/);
  await expect(page.locator('.result-card')).toBeVisible();
  const files=await (await request.get('/api/code/files')).json();
- expect(files).toContain('examples/project.lua');
+ // typeql.json selects examples as the independent project root.
+ expect(files).toContain('project.lua');
 });

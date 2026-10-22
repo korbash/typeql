@@ -156,6 +156,7 @@ fn test(sdk: &Path) -> Result<()> {
             .args(["-e", "assert(loadfile(arg[0])); os.exit(0)", "--"])
             .arg(file))?;
     }
+    cargo(sdk, "protocol", "test", &[])?;
     cargo(sdk, "core", "test", &[])?;
     cargo(sdk, "app", "test", &[])?;
     cargo(sdk, "app", "test", &["--example", "sql_check"])?;

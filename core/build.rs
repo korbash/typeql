@@ -1,6 +1,11 @@
 use std::{env, process::Command};
 
 fn main() {
+    println!("cargo:rerun-if-changed=src/lua_bridge.c");
+    cc::Build::new()
+        .file("src/lua_bridge.c")
+        .warnings(true)
+        .compile("typeql_lua_bridge");
     for name in [
         "TYPEQL_LUA_LIB_DIR",
         "TYPEQL_LUA_LIB_NAME",

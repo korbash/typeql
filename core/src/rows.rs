@@ -31,7 +31,7 @@ pub(crate) fn refine(request: &Value) -> Result<Value> {
     let mut semantics = request["semantics"].clone();
     semantics["metrics"]=json!(records.iter().map(|m|json!({"id":m["id"],"shape":m["shape"],"type":m["type"],"nullable":m["nullable"],"key":if m["shape"]=="scalar"{keys.next().unwrap()}else{Value::Null}})).collect::<Vec<_>>());
     semantics["refinements"] = request["refinements"].clone();
-    let updates = crate::sets::evaluate(&semantics)?;
+    let updates = crate::set_requests::evaluate(&semantics)?;
     let updates = &updates["value"];
     let mut replacements = HashMap::<u64, Value>::new();
     let mut changed = Vec::new();
@@ -67,7 +67,7 @@ pub(crate) fn refine(request: &Value) -> Result<Value> {
         if !dirty {
             continue;
         }
-        let normalized = crate::sets::evaluate(&scalar)?;
+        let normalized = crate::set_requests::evaluate(&scalar)?;
         scalar["left"] = normalized["value"]["returns"].clone();
         let parent_ids = metric["parents"].as_array().cloned().unwrap_or_default();
         metric["explicit_returns"] = json!(true);
@@ -114,7 +114,7 @@ pub(crate) fn union_schema(request: &Value) -> Result<Value> {
     }
     let mut semantics = request["semantics"].clone();
     semantics["branches"] = json!(branches);
-    let mut response = crate::sets::evaluate(&semantics)?;
+    let mut response = crate::set_requests::evaluate(&semantics)?;
     response["value"] = json!({"fields":response["value"],"inputs":inputs});
     Ok(response)
 }
@@ -224,7 +224,7 @@ pub(crate) fn view(request: &Value) -> Result<Value> {
     let mut dtype = r.receiver_type;
     let mut filtered = false;
     if r.name == "filter" {
-        crate::sets::with_engine(|e| {
+        crate::context::with_sets(|e| {
             for c in &r.conditions {
                 if c.same_receiver {
                     if let Some(t) = &c.member_of {
@@ -237,7 +237,7 @@ pub(crate) fn view(request: &Value) -> Result<Value> {
             Ok(())
         })?;
     }
-    let types = crate::sets::evaluate(&json!({"method":"union","left":dtype,"right":"0"}))?;
+    let types = crate::set_requests::evaluate(&json!({"method":"union","left":dtype,"right":"0"}))?;
     Ok(
         json!({"types":types,"action":action,"hints":hints,"masked":masked,"imported":imported,"type":dtype,"filtered":filtered}),
     )
@@ -258,7 +258,7 @@ fn grouping_request(source: &Value, semantics: &Value) -> Result<Value> {
             if !plans.insert(id) {
                 return Err("cyclic grouping source".into());
             }
-            source = crate::context::with(|c| c.catalog.borrow().plans.get(&id))
+            source = crate::context::with(|c| c.catalog.borrow().plans.get(&id))?
                 .ok_or_else(|| "unknown grouping plan".to_owned())
                 .and_then(|p| serde_json::to_value(p).map_err(|e| e.to_string()))?;
             if let Some(input) = source["input"].as_u64() {
@@ -299,13 +299,13 @@ fn grouping_request(source: &Value, semantics: &Value) -> Result<Value> {
     Ok(request)
 }
 pub(crate) fn grouping(request: &Value) -> Result<Value> {
-    crate::sets::evaluate(&request["semantics"])?;
-    let branches = crate::sets::evaluate(&grouping_request(
+    crate::set_requests::evaluate(&request["semantics"])?;
+    let branches = crate::set_requests::evaluate(&grouping_request(
         &request["source"],
         &request["semantics"],
     )?)?;
     let mut domain = "0".to_owned();
-    crate::sets::with_engine(|e| {
+    crate::context::with_sets(|e| {
         for b in branches["value"].as_array().into_iter().flatten() {
             domain = e.combine(
                 "union",
@@ -315,7 +315,8 @@ pub(crate) fn grouping(request: &Value) -> Result<Value> {
         }
         Ok(())
     })?;
-    let domain = crate::sets::evaluate(&json!({"method":"union","left":domain,"right":"0"}))?;
+    let domain =
+        crate::set_requests::evaluate(&json!({"method":"union","left":domain,"right":"0"}))?;
     Ok(json!({"branches":branches,"domain":domain}))
 }
 #[derive(serde::Deserialize)]
@@ -329,11 +330,11 @@ pub(crate) fn project_group(request: &Value) -> Result<Value> {
         .map_err(|e| format!("invalid group projection: {e}"))?;
     let receiver = crate::catalog::metric(&json!(r.receiver))?;
     let source = &receiver["source_data"];
-    crate::sets::evaluate(&r.semantics)?;
+    crate::set_requests::evaluate(&r.semantics)?;
     if source["tag"] != "group" || r.path.is_empty() {
         return Ok(Value::Null);
     }
-    let grouped = crate::sets::evaluate(&grouping_request(source, &r.semantics)?)?;
+    let grouped = crate::set_requests::evaluate(&grouping_request(source, &r.semantics)?)?;
     let branches: Vec<GroupBranch> =
         serde_json::from_value(grouped["value"].clone()).map_err(|e| e.to_string())?;
     let dimensions: Vec<u64> =
@@ -392,7 +393,7 @@ pub(crate) fn project_group(request: &Value) -> Result<Value> {
                 });
             }
         }
-        crate::sets::with_engine(|e| {
+        crate::context::with_sets(|e| {
             let negated = e.negate(null)?;
             let nonnull = e.combine("intersection", &metric.returns, &negated)?;
             target = e.combine("union", &target, &nonnull)?;
@@ -412,7 +413,7 @@ pub(crate) fn project_group(request: &Value) -> Result<Value> {
     let expression = if let Some(value) = direct {
         value
     } else {
-        target = crate::sets::with_engine(|e| e.combine("union", &target, null))?;
+        target = crate::context::with_sets(|e| e.combine("union", &target, null))?;
         let fallback = crate::arena::put(json!({"tag":"null"}))?;
         crate::arena::put(json!({"tag":"case","branches":cases,"default":fallback}))?
     };

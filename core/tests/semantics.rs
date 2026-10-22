@@ -1,5 +1,10 @@
 use serde_json::{json, Value};
-use typeql_core::dispatch;
+thread_local! { static ENGINE: typeql_core::Engine = typeql_core::Engine::memory().unwrap(); }
+fn dispatch(value: Value) -> Result<Value, String> {
+    ENGINE
+        .with(|engine| engine.request(value))
+        .map_err(|error| error.to_string())
+}
 fn request(value: Value) -> Value {
     dispatch(value).unwrap()
 }

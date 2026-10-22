@@ -23,7 +23,11 @@ impl Renderer<'_> {
             .seen
             .insert(path.clone().unwrap_or_else(|| name.clone()))
         {
-            self.dependencies.push(json!({"name":name,"path":path}));
+            let mut dependency = json!({"name":name});
+            if let Some(path) = path {
+                dependency["path"] = json!(path);
+            }
+            self.dependencies.push(dependency);
         }
         name
     }
@@ -58,7 +62,7 @@ impl Renderer<'_> {
                     None
                 };
                 let plan_data =
-                    crate::context::with(|c| c.catalog.borrow().plans.get(&(*plan as u64)));
+                    crate::context::with(|c| c.catalog.borrow().plans.get(&(*plan as u64)))?;
                 let name = format!(
                     "{}{}",
                     plan_data
@@ -354,7 +358,7 @@ fn lineage(
     remaining: &mut usize,
     level: usize,
 ) -> Result<Value, String> {
-    let p = crate::context::with(|c| c.catalog.borrow().plans.get(&(id as u64)))
+    let p = crate::context::with(|c| c.catalog.borrow().plans.get(&(id as u64)))?
         .ok_or("unknown construction plan")?;
     let mut out = json!({"operation":p.tag,"name":p.name,"children":[]});
     if let Some(path) = labels.plans.get(&id) {
@@ -476,7 +480,7 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
     let dtype = request["type"]
         .as_str()
         .ok_or("missing construction type")?;
-    let structure = crate::sets::with_engine(|e| structure(e, dtype, 0, &mut 96))?;
+    let structure = crate::context::with_sets(|e| structure(e, dtype, 0, &mut 96))?;
     let plan = request["plan"].as_u64().map(|p| p as usize);
     let construction = if let Some(metric) = request["metric"].as_u64() {
         let metric = crate::catalog::metric_data(metric)?;

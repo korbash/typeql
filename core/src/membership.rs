@@ -36,7 +36,7 @@ pub(crate) fn literal(
     node.value = value.clone();
     node.primitive = primitive.into();
     node.base_union = true;
-    Ok(engine.insert(node))
+    engine.insert(node)
 }
 fn canonical_literal(value: &Value) -> String {
     if value.as_i64().is_some() || value.as_u64().is_some() {

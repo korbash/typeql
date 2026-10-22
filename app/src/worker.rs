@@ -10,6 +10,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 
 pub use crate::platform::file_uri;
+pub const REQUEST_CANCELLED: &str = "TypeQL request cancelled";
+
+fn request_timeout() -> std::time::Duration {
+    std::time::Duration::from_secs(
+        std::env::var("TYPEQL_WORKER_TIMEOUT_SECONDS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|seconds| (1..=600).contains(seconds))
+            .unwrap_or(60),
+    )
+}
 
 struct Process {
     child: Child,
@@ -206,6 +217,8 @@ impl Drop for Process {
 // changes also clears Lua's package.loaded, failed builds and captured scopes.
 #[derive(Default)]
 pub struct Worker {
+    restricted: bool,
+    cancellation: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     preparing: bool,
     process: Option<Process>,
     files: BTreeMap<PathBuf, Option<Stamp>>,
@@ -216,6 +229,17 @@ pub struct Worker {
 }
 
 impl Worker {
+    pub fn restrict_user_code(&mut self) {
+        self.restricted = std::env::var("TYPEQL_LSP_TRUST_PROJECT").as_deref() != Ok("1");
+    }
+    pub fn set_cancellation(&mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.cancellation = Some(flag);
+    }
+    fn cancelled(&self) -> bool {
+        self.cancellation
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+    }
     /// Start after project initialization, without blocking the protocol loop.
     /// This only prepares SDK modules/validation, never the model factory.
     pub fn prepare(&mut self, root: &Path, explorer: Option<&Explorer>) {
@@ -245,9 +269,7 @@ impl Worker {
         if self.preparing {
             self.preparing = false;
             let wait = std::time::Instant::now();
-            if let Err(error) =
-                self.receive_response(root, "prepare", false, std::time::Duration::from_secs(600))
-            {
+            if let Err(error) = self.receive_response(root, "prepare", false, request_timeout()) {
                 self.process = None;
                 eprintln!("typeql-lsp: preparation failed; retrying on request: {error}");
             }
@@ -323,6 +345,10 @@ impl Worker {
         self.finish_prepare(root);
         let mut rebind = false;
         for _ in 0..3 {
+            if self.cancelled() {
+                self.process = None;
+                return Err(REQUEST_CANCELLED.into());
+            }
             let result = self.evaluate_generation(
                 root,
                 operation,
@@ -369,7 +395,7 @@ impl Worker {
         let process = self.process.as_mut().unwrap();
         // Every command owns a fresh Lua VM and can rebuild an invalidated
         // registry or a missing callable result, even on a retained transport.
-        let timeout = std::time::Duration::from_secs(600);
+        let timeout = request_timeout();
         if let Err(error) = write_message(
             &mut process.input,
             &json!({"operation":operation,"request":request,"overlays":self.overlays,"report_model_inputs":self.model_inputs.is_empty()}),
@@ -377,7 +403,11 @@ impl Worker {
             self.process = None;
             return Err(error);
         }
-        self.receive_response(root, operation, rebind, timeout)
+        let value = self.receive_response(root, operation, rebind, timeout)?;
+        if operation == "explorer" {
+            typeql_protocol::contract::explorer_response(&request, &value)?;
+        }
+        Ok(value)
     }
 
     fn start_generation(
@@ -513,6 +543,10 @@ impl Worker {
             let workspace = crate::workspace::Workspace::load(root)?;
             workspace.verify()?;
             workspace.configure(&mut command);
+            command.env(
+                "TYPEQL_LSP_RESTRICT",
+                if self.restricted { "1" } else { "0" },
+            );
             let snapshot = if workspace.store_path() != Path::new(":memory:") {
                 let job = SnapshotJob::start(&workspace, &self.files)?;
                 command.env("TYPEQL_INPUT_SNAPSHOT_FILE", &job.path);
@@ -602,18 +636,30 @@ impl Worker {
         rebind: bool,
         timeout: std::time::Duration,
     ) -> Result<Value, String> {
-        let process = self.process.as_mut().unwrap();
-        let response = process
-            .output
-            .recv_timeout(timeout)
-            .map_err(|failure| match failure {
-                std::sync::mpsc::RecvTimeoutError::Timeout => "Lua worker timed out".to_string(),
-                _ => "Lua worker exited without a response".to_string(),
-            })
-            .and_then(|response| response)
-            .and_then(|response| {
-                response.ok_or_else(|| "Lua worker exited without a response".to_string())
-            });
+        let deadline = std::time::Instant::now() + timeout;
+        let response = loop {
+            if self.cancelled() {
+                break Err(REQUEST_CANCELLED.to_string());
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break Err("Lua worker timed out".to_string());
+            }
+            match self
+                .process
+                .as_ref()
+                .unwrap()
+                .output
+                .recv_timeout(remaining.min(std::time::Duration::from_millis(20)))
+            {
+                Ok(response) => break response,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => break Err("Lua worker exited without a response".to_string()),
+            }
+        }
+        .and_then(|response| {
+            response.ok_or_else(|| "Lua worker exited without a response".to_string())
+        });
         let response = match response {
             Ok(response) => response,
             Err(failure) => {
@@ -621,6 +667,7 @@ impl Worker {
                 return Err(failure);
             }
         };
+        let process = self.process.as_mut().unwrap();
         if let Some(dependencies) = response.get("dependencies").and_then(Value::as_array) {
             for dependency in dependencies.iter().filter_map(Value::as_str) {
                 let path = root.join(dependency);

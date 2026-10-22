@@ -1,4 +1,4 @@
-use super::{auth::Auth, query::bind_sql, settings::SnowflakeConfig, ApiError, ApiResult};
+use super::{auth::Auth, query::bind_parameters, settings::SnowflakeConfig, ApiError, ApiResult};
 use serde_json::{json, Value};
 use std::{
     future::Future,
@@ -317,9 +317,10 @@ impl Snowflake {
         {
             return Err(ApiError::new(400, "Ожидается скомпилированный SELECT"));
         }
+        let bound = bind_parameters(&preview, &parameters)?;
         let query = format!(
             "SELECT * FROM (\n{}\n) AS \"__typeql_preview\" LIMIT {}",
-            bind_sql(&preview, &parameters)?,
+            bound.statement,
             limit + 1
         );
         let operation = Operation {
@@ -332,6 +333,7 @@ impl Snowflake {
         let result = async {
             let mut body = json!({
                 "statement": query,
+                "bindings": bound.bindings,
                 "timeout": 120,
                 "database": database,
                 "parameters": {
@@ -586,7 +588,11 @@ mod tests {
         );
         assert_eq!(
             calls[0].body["statement"],
-            "SELECT * FROM (\nSELECT 1.25\n) AS \"__typeql_preview\" LIMIT 3"
+            "SELECT * FROM (\nSELECT ?\n) AS \"__typeql_preview\" LIMIT 3"
+        );
+        assert_eq!(
+            calls[0].body["bindings"],
+            json!({"1":{"type":"REAL","value":"1.25"}})
         );
         assert_eq!(calls[0].body["parameters"]["multi_statement_count"], "1");
     }

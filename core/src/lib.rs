@@ -1,5 +1,7 @@
 //! TypeQL semantics. All inputs and outputs are data; this crate never executes
 //! user formulas or asks Lua to resolve a type or render SQL.
+pub use error::CoreError;
+pub use formula::{Expression, Field, Operator};
 use serde_json::Value;
 mod allocations;
 mod arena;
@@ -7,6 +9,7 @@ mod arena_transform;
 mod catalog;
 mod context;
 mod diagnostics;
+mod error;
 mod explorer;
 mod formula;
 mod inference;
@@ -15,24 +18,56 @@ mod lookup;
 mod lowering;
 mod metric_create;
 mod metric_operation;
-mod owner_lock;
+use typeql_protocol::owner_lock;
 mod rows;
 mod type_presentation;
+
+/// An explicitly owned semantic session for Rust embedders. Handles belong to
+/// this engine and its store; independent engines never share hidden state.
+pub struct Engine(std::rc::Rc<context::CoreContext>);
+impl Engine {
+    pub fn memory() -> Result<Self, String> {
+        Ok(Self(std::rc::Rc::new(context::CoreContext::new(
+            storage::Store::memory()?,
+        ))))
+    }
+    pub fn configured() -> Result<Self, String> {
+        Ok(Self(std::rc::Rc::new(context::CoreContext::configured()?)))
+    }
+    pub fn request(&self, request: Value) -> Result<Value, CoreError> {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.with(|| dispatch(request).map_err(CoreError::from))
+        }))
+        .unwrap_or_else(|failure| Err(CoreError::from_panic(failure)));
+        if let Err(error) = &result {
+            self.0.fail(error.clone());
+        }
+        result
+    }
+    pub fn with<T>(&self, f: impl FnOnce() -> T) -> T {
+        context::enter(std::rc::Rc::clone(&self.0), f)
+    }
+}
 
 pub mod conformance;
 pub mod dependencies;
 mod dimensions;
 pub mod expressions;
 pub mod finite;
-mod inputs;
+use typeql_protocol::inputs;
 mod inspection;
 mod lua;
 mod membership;
 pub mod metrics;
+mod model;
 pub mod namespaces;
 mod operations;
+mod presentation;
 pub mod reverse;
+mod scope;
 mod semantics;
+mod set_ops;
+mod set_requests;
 pub mod sets;
 mod sources;
 pub mod sql;
@@ -41,6 +76,9 @@ pub mod temporal;
 pub mod types;
 
 pub fn dispatch(mut request: Value) -> Result<Value, String> {
+    if !context::is_entered() {
+        return Err("TypeQL requires an explicit Engine context".into());
+    }
     if request["graph"]["arena"] == true {
         if request["operation"] == "expressions" && request["method"] == "pullback" {
             let mut handles = vec![request["parent"].clone()];
@@ -68,6 +106,10 @@ pub fn dispatch(mut request: Value) -> Result<Value, String> {
 }
 fn dispatch_data(request: &Value) -> Result<Value, String> {
     match request["operation"].as_str().unwrap_or("") {
+        "control" if request["method"] == "rebind" => context::with(|c| {
+            c.fail(crate::error::CoreError::Rebind);
+            Ok(serde_json::json!(true))
+        }),
         "storage" => context::with(|c| match request["method"].as_str().unwrap_or("") {
             method @ ("begin" | "commit" | "abort") => {
                 c.command(method)?;
@@ -76,7 +118,7 @@ fn dispatch_data(request: &Value) -> Result<Value, String> {
             _ => c.store.evaluate(&request),
         }),
         "diagnostics" => diagnostics::evaluate(&request),
-        "allocate" => Ok(serde_json::json!(allocate())),
+        "allocate" => Ok(serde_json::json!(allocate()?)),
         "compile" => match request["method"].as_str() {
             Some("quote") => Ok(Value::String(sql::quote(
                 request["value"]
@@ -90,7 +132,7 @@ fn dispatch_data(request: &Value) -> Result<Value, String> {
             ))),
             _ => sql::compile(request["graph"].clone()),
         },
-        "sets" => sets::evaluate(&request),
+        "sets" => set_requests::evaluate(&request),
         "types" => types::evaluate(&request),
         "temporal" => temporal::evaluate(&request),
         "expressions" => expressions::evaluate(&request),
@@ -122,11 +164,6 @@ fn dispatch_data(request: &Value) -> Result<Value, String> {
     }
 }
 
-pub(crate) fn allocate() -> u64 {
-    context::with(|context| {
-        context
-            .store
-            .allocate()
-            .unwrap_or_else(|error| panic!("{error}"))
-    })
+pub(crate) fn allocate() -> Result<u64, String> {
+    context::with(|context| context.store.allocate().map_err(storage::failure))
 }

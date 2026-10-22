@@ -95,6 +95,7 @@ fn compare(roots: &[usize], operation: &Transform) -> Vec<usize> {
             .borrow()
             .nodes
             .iter()
+            .unwrap()
             .map(|(id, node)| (id, node.to_value()))
             .collect::<Vec<_>>()
     });
@@ -388,12 +389,14 @@ fn malformed_handles_cycles_and_runtime_sources_return_errors_without_borrow_pan
             .contains("unknown formula"));
         let cyclic = crate::context::with(|c| {
             let mut arena = c.arena.borrow_mut();
-            let id = arena.next_id();
-            arena.add(Expression::Unary {
-                meta: Metadata::default(),
-                operator: "NOT".into(),
-                operand: id,
-            })
+            let id = arena.next_id().unwrap();
+            arena
+                .add(Expression::Unary {
+                    meta: Metadata::default(),
+                    operator: crate::formula::Operator::Not,
+                    operand: id,
+                })
+                .unwrap()
         });
         let operation = Transform::Rebase {
             from: 11,
@@ -430,9 +433,9 @@ fn malformed_handles_cycles_and_runtime_sources_return_errors_without_borrow_pan
                 alternatives: vec![],
                 branches: vec![],
             };
-            let id = catalog.sources.insert_record(record.clone());
+            let id = catalog.sources.insert_record(record.clone()).unwrap();
             record.input = Some(id);
-            catalog.sources.insert_record(record);
+            catalog.sources.insert_record(record).unwrap();
             catalog
                 .sources
                 .bind_id(&json!({"_runtime":701}), id)

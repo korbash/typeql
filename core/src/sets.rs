@@ -120,22 +120,22 @@ impl Engine {
     }
     pub(crate) fn node(&self, key: &str) -> Result<Rc<Node>, String> {
         self.nodes
-            .get(key)
+            .get(key)?
             .ok_or_else(|| format!("unknown set node {key}"))
     }
-    pub(crate) fn insert(&mut self, node: Node) -> String {
+    pub(crate) fn insert(&mut self, node: Node) -> Result<String, String> {
         let key = node.key.clone();
-        if !self.nodes.contains_key(&key) {
+        if !self.nodes.contains_key(&key)? {
             if self.scratch {
                 self.nodes.insert_ephemeral(key.clone(), Rc::new(node));
             } else {
-                self.nodes.insert(key.clone(), Rc::new(node));
+                self.nodes.insert(key.clone(), Rc::new(node))?;
             }
         }
         if !self.scratch {
-            self.nodes.promote(&key);
+            self.nodes.promote(&key)?;
         }
-        key
+        Ok(key)
     }
     /// Lattice proofs are command-local scratch, not a precomputed persistent
     /// relation matrix. Only types that escape in a semantic result are promoted.
@@ -175,7 +175,7 @@ impl Engine {
             let Some(node) = self.nodes.cached(key.as_str()).cloned() else {
                 continue;
             };
-            if !self.nodes.promote(&key) {
+            if !self.nodes.promote(&key)? {
                 continue;
             }
             roots.extend(
@@ -195,12 +195,14 @@ impl Engine {
     }
     fn type_id(&self, key: &str) -> Result<TypeId, String> {
         self.nodes
-            .object_id(key)
+            .object_id(key)?
             .map(|id| id as usize)
             .ok_or_else(|| format!("unknown set node {key}"))
     }
-    pub(crate) fn stats(&self) -> Value {
-        json!({"nodes":self.nodes.len(),"empty_cache":self.empty.len(),"subtype_cache":self.subtypes.len(),"disjoint_cache":self.disjoint.len(),"relation_key_bytes":2*std::mem::size_of::<TypeId>(),"relation_hits":self.relation_hits.get(),"relation_misses":self.relation_misses.get(),"dnf_terms":self.dnf_terms.get()})
+    pub(crate) fn stats(&self) -> Result<Value, String> {
+        Ok(
+            json!({"nodes":self.nodes.len()?,"empty_cache":self.empty.len()?,"subtype_cache":self.subtypes.len()?,"disjoint_cache":self.disjoint.len()?,"relation_key_bytes":2*std::mem::size_of::<TypeId>(),"relation_hits":self.relation_hits.get(),"relation_misses":self.relation_misses.get(),"dnf_terms":self.dnf_terms.get()}),
+        )
     }
     pub(crate) fn combine(&mut self, tag: &str, a: &str, b: &str) -> Result<String, String> {
         if a == b {
@@ -240,12 +242,15 @@ impl Engine {
         parts.dedup();
         let key = format!("{tag}({})", parts.join(","));
         let mut n = Node::syntax(key, tag);
-        n.base_union = tag == "union"
-            && parts
-                .iter()
-                .all(|p| self.nodes.get(p).is_some_and(|n| n.base_union));
+        n.base_union = tag == "union";
+        for part in &parts {
+            if !self.node(part)?.base_union {
+                n.base_union = false;
+                break;
+            }
+        }
         n.parts = parts;
-        Ok(self.insert(n))
+        self.insert(n)
     }
     pub(crate) fn negate(&mut self, key: &str) -> Result<String, String> {
         let n = self.node(key)?;
@@ -260,7 +265,7 @@ impl Engine {
         }
         let mut n = Node::syntax(format!("!{key}"), "not");
         n.parent = key.into();
-        Ok(self.insert(n))
+        self.insert(n)
     }
     pub(crate) fn carrier(&self, key: &str) -> Result<String, String> {
         let mut key = key.to_string();
@@ -338,7 +343,7 @@ impl Engine {
     }
     pub(crate) fn is_empty(&mut self, key: &str) -> Result<bool, String> {
         let id = self.type_id(key)?;
-        if let Some(v) = self.empty.get(&id) {
+        if let Some(v) = self.empty.get(&id)? {
             return Ok(v);
         }
         let mut answer = true;
@@ -351,7 +356,7 @@ impl Engine {
         if self.scratch {
             self.empty.insert_ephemeral(id, answer);
         } else {
-            self.empty.insert(id, answer);
+            self.empty.insert(id, answer)?;
         }
         Ok(answer)
     }
@@ -543,7 +548,7 @@ impl Engine {
     }
     pub(crate) fn subtype(&mut self, a: &str, b: &str) -> Result<bool, String> {
         let key = (self.type_id(a)?, self.type_id(b)?);
-        if let Some(v) = self.subtypes.get(&key) {
+        if let Some(v) = self.subtypes.get(&key)? {
             self.relation_hits.set(self.relation_hits.get() + 1);
             return Ok(v);
         }
@@ -594,13 +599,13 @@ impl Engine {
         if self.scratch {
             self.subtypes.insert_ephemeral(key, result);
         } else {
-            self.subtypes.insert(key, result);
+            self.subtypes.insert(key, result)?;
         }
         Ok(result)
     }
     pub(crate) fn disjoint(&mut self, a: &str, b: &str) -> Result<bool, String> {
         let key = (self.type_id(a)?, self.type_id(b)?);
-        if let Some(v) = self.disjoint.get(&key) {
+        if let Some(v) = self.disjoint.get(&key)? {
             self.relation_hits.set(self.relation_hits.get() + 1);
             return Ok(v);
         }
@@ -639,7 +644,7 @@ impl Engine {
         if self.scratch {
             self.disjoint.insert_ephemeral(key, result);
         } else {
-            self.disjoint.insert(key, result);
+            self.disjoint.insert(key, result)?;
         }
         Ok(result)
     }
@@ -727,35 +732,6 @@ pub(crate) fn timestamp_parts(value: &str) -> Option<Timestamp> {
         fraction,
     })
 }
-pub(crate) fn with_engine<T>(
-    f: impl FnOnce(&mut Engine) -> Result<T, String>,
-) -> Result<T, String> {
-    crate::context::with(|context| f(&mut context.sets.borrow_mut()))
-}
-pub fn evaluate(request: &Value) -> Result<Value, String> {
-    let mut resolved = request.clone();
-    crate::catalog::resolve(&mut resolved)?;
-    let request = &resolved;
-    crate::context::with(|context| {
-        let cell = &context.sets;
-        let mut engine = cell.borrow_mut();
-        for value in request["nodes"].as_array().into_iter().flatten() {
-            let node: Node = serde_json::from_value(value.clone())
-                .map_err(|v| format!("invalid set node: {v}"))?;
-            engine.insert(node);
-        }
-        let a = request["left"].as_str().unwrap_or("");
-        let b = request["right"].as_str().unwrap_or("");
-        Ok(match request["method"].as_str().unwrap_or("") {
-            "empty" => json!(engine.is_empty(a)?),
-            "subtype" => json!(engine.subtype(a, b)?),
-            "disjoint" => json!(engine.disjoint(a, b)?),
-            "equal" => json!(a == b || engine.subtype(a, b)? && engine.subtype(b, a)?),
-            "accepts" => json!(engine.accepts(engine.node(a)?.as_ref(), &request["value"])?),
-            _ => return crate::dimensions::evaluate(&mut engine, request),
-        })
-    })
-}
 
 #[cfg(test)]
 mod compact_relation_tests {
@@ -765,7 +741,7 @@ mod compact_relation_tests {
         let store = crate::storage::Store::memory().unwrap();
         let mut engine = Engine::new(Rc::clone(&store));
         for (key, tag) in [("0", "empty"), ("1", "any"), ("a", "atom"), ("b", "atom")] {
-            engine.insert(Node::syntax(key.into(), tag));
+            engine.insert(Node::syntax(key.into(), tag)).unwrap();
         }
         engine.flush().unwrap();
         store.commit().unwrap();
@@ -787,14 +763,14 @@ mod compact_relation_tests {
         store.begin().unwrap();
         assert_eq!(engine.node(&output).unwrap().tag, "product");
         assert!(engine.node(&discarded).is_err());
-        assert_eq!(engine.subtypes.len(), 0);
-        assert_eq!(engine.nodes.len(), 6);
+        assert_eq!(engine.subtypes.len().unwrap(), 0);
+        assert_eq!(engine.nodes.len().unwrap(), 6);
     }
     #[test]
     fn compact_keys_and_product_shortcuts_match_the_general_evaluator() {
         let mut e = Engine::default();
         for (key, tag) in [("0", "empty"), ("1", "any"), ("a", "atom"), ("b", "atom")] {
-            e.insert(Node::syntax(key.into(), tag));
+            e.insert(Node::syntax(key.into(), tag)).unwrap();
         }
         let union = e.combine("union", "a", "b").unwrap();
         let mut roots = vec![
@@ -815,12 +791,12 @@ mod compact_relation_tests {
             node.left = left.into();
             node.right = right.into();
             node.schema = schema.into();
-            e.insert(node);
+            e.insert(node).unwrap();
             roots.push(key.into());
         }
         let mut refinement = Node::syntax("refined".into(), "refinement");
         refinement.parent = "a".into();
-        e.insert(refinement);
+        e.insert(refinement).unwrap();
         roots.push("refined".into());
         for a in &roots {
             for b in &roots {

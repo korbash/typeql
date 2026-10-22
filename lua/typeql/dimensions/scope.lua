@@ -174,47 +174,40 @@ function M.candidates(context,wanted)
   context=context or M.capture()
   local definitions=package.loaded['typeql.runtime.definitions']
   if context.path and wanted and definitions and definitions.restore_names then definitions.restore_names(context.path,wanted) end
-  local out,seen,visited,indexed={},{},{},{}
-  local function add(value,origin,rank)
+  local out,visited,indexed={},{},{}
+  local function add(value,origin)
     local entry=declarations[value]
     if not entry or (wanted and entry.name~=wanted) then return end
-    if context.path and entry.definition.path~=context.path then origin,rank='import',10 end
-    if origin~='import' and entry.definition.scope then
-      local current=entry.definition.scope
-      while current and type(current.parent)=='number' do
-        rank=rank+0.01
-        current=index(entry.definition.path)[current.parent+1]
-      end
+    local depth=0
+    local current=entry.definition.scope
+    while current and type(current.parent)=='number' do
+      depth=depth+1
+      local scopes=index(entry.definition.path)
+      current=scopes and scopes[current.parent+1]
     end
-    if not seen[value] or rank>seen[value].rank then
-      local candidate={value=value,entry=entry,origin=origin,rank=rank}
-      if seen[value] then
-        for i,v in ipairs(out) do if v.value==value then out[i]=candidate; break end end
-      else out[#out+1]=candidate end
-      seen[value]=candidate
-    end
+    out[#out+1]={value=value,entry=entry,origin=origin,scope_depth=depth}
   end
-  local function walk(value,origin,rank,depth)
+  local function walk(value,origin,depth)
     if exports[value] then
       local catalog=stored_exports[value] and stored_exports[value](wanted)
         or (wanted and (exported_names[value][wanted] or {}) or exports[value])
-      for _,decl in ipairs(catalog) do add(decl,'import',10) end
+      for _,decl in ipairs(catalog) do add(decl,'import') end
       return
     end
-    if declarations[value] then add(value,origin,rank); return end
+    if declarations[value] then add(value,origin); return end
     if not require('typeql.util').is_plain(value) or visited[value] or depth>3 then return end
     local rows=definitions and definitions.visible(value,wanted)
     if rows then
       indexed[value]=true
-      for _,row in ipairs(rows) do add(definitions.get(row.id),'import',10) end
+      for _,row in ipairs(rows) do add(definitions.get(row.id),'import') end
       return
     end
     visited[value]=true
-    for _,child in pairs(value) do walk(child,origin,rank,depth+1) end
+    for _,child in pairs(value) do walk(child,origin,depth+1) end
   end
   for name,value in pairs(context.values or {}) do
     walk(value,context.locals and context.locals[name] and 'local' or 'outer',
-      context.locals and context.locals[name] and 100 or 50,0)
+      0)
   end
   -- Find imported modules by declaration identity, without scanning every
   -- declaration once for every member of every visible registry.
@@ -237,7 +230,7 @@ function M.candidates(context,wanted)
   for path in pairs(imported_paths) do
     for declared,entry in pairs(declarations_for(path)) do
       if entry.definition.main and (not entry.definition.scope or entry.definition.scope.id==0) then
-        add(declared,'import',10)
+        add(declared,'import')
       end
     end
   end
@@ -249,31 +242,38 @@ function M.candidates(context,wanted)
     if d.fn~=context.fn and not same_frame and d.line<=(context.line or 0)
       and (d.main==true or (type(d.first)=='number' and type(d.last)=='number' and d.first<=(context.first or 0) and d.last>=(context.last or 0)))
       and ancestor(context.path,d.scope,context.scope) then
-      add(value,'outer',50)
+      add(value,'outer')
     end
   end
   local N=require('typeql.namespaces')
   local index=N.import_index(context,wanted)
   if index then
-    local imported,imported_values={},{}
+    local imported={}
     for _,item in ipairs(wanted and index.by_name[wanted] or (not wanted and index.entries) or {}) do
       local entry=declarations[item.value]
       if entry then
         if item.declaration_entry~=entry then
           local copy={};for k,v in pairs(entry) do copy[k]=v end
           copy.name=item.name;item.declaration_entry=entry
-          item.candidate={value=item.value,entry=copy,origin='import',rank=10,
+          item.candidate={value=item.value,entry=copy,origin='import',selected_import=true,
             namespace=item.namespace,namespace_rank=item.priority,export_path=item.path}
         end
         imported[#imported+1]=item.candidate
-        imported_values[item.value]=true
       end
     end
-    local filtered={}
-    for _,item in ipairs(out) do if item.origin~='import' and not imported_values[item.value] then filtered[#filtered+1]=item end end
-    for _,item in ipairs(imported) do filtered[#filtered+1]=item end
-    out=filtered
+    for _,item in ipairs(imported) do out[#out+1]=item end
   end
+  local rows=require('typeql.json').array()
+  local identities,next_identity={},0
+  for id,candidate in ipairs(out) do
+    if not identities[candidate.value] then next_identity=next_identity+1;identities[candidate.value]=next_identity end
+    rows[id]={id=id,identity=identities[candidate.value],origin=candidate.origin,scope_depth=candidate.scope_depth or 0,
+      declaration_path=candidate.entry.definition.path,selected_import=candidate.selected_import==true}
+  end
+  local ranked=require('typeql.native').request{operation='operations',method='scope_candidates',path=context.path,candidates=rows,selected_namespaces=index~=nil}
+  local selected={}
+  for _,row in ipairs(ranked) do local candidate=out[row.id];candidate.rank=row.rank;candidate.origin=row.origin;selected[#selected+1]=candidate end
+  out=selected
   return out
 end
 return M

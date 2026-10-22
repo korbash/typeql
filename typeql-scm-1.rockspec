@@ -72,6 +72,7 @@ build = {
     ["typeql.lsp.completion"] = "lua/typeql/lsp/completion.lua",
     ["typeql.lsp.evaluator"] = "lua/typeql/lsp/evaluator.lua",
     ["typeql.lsp.hover"] = "lua/typeql/lsp/hover.lua",
+    ["typeql.lsp.sandbox"] = "lua/typeql/lsp/sandbox.lua",
     ["typeql.lsp.session"] = "lua/typeql/lsp/session.lua",
     ["typeql.lsp.protocol"] = "lua/typeql/lsp/protocol.lua",
     ["typeql.metric"] = "lua/typeql/metric.lua",

@@ -5,19 +5,35 @@ engine: microvm
 image: nixos
 dependencies:
   - gcc
-  - cargo
-  - rustc
+  - rustup
   - pkg-config
   - openssl
   - lua54
   - nodejs_22
+  - chromium
 steps:
-  - name: Rust and Lua
+  - name: Rust toolchain
+    command: |
+      rustup toolchain install 1.94.1 --profile minimal --component rustfmt --component clippy --target wasm32-wasip2
+      rustup default 1.94.1
+  - name: Rust formatting and lint
+    command: |
+      cargo fmt --manifest-path protocol/Cargo.toml --all -- --check
+      cargo fmt --manifest-path core/Cargo.toml --all -- --check
+      cargo fmt --manifest-path app/Cargo.toml --all -- --check
+      cargo clippy --manifest-path protocol/Cargo.toml --all-targets
+      cargo clippy --manifest-path core/Cargo.toml --all-targets
+      cargo clippy --manifest-path app/Cargo.toml --all-targets --all-features
+  - name: Rust, Lua and SQL
     command: cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- check
-  - name: Angular build and unit tests
+  - name: SDK and Zed artifacts
+    command: make zed-check
+  - name: Wire contract, Angular and browser tests
     command: |
       npm --prefix web ci
+      node web/server/generate-contract.ts
       npm --prefix web run build
       npm --prefix web test
+      CHROMIUM_PATH="$(command -v chromium)" npm --prefix web run test:e2e
   - name: Independent consumer
     command: cargo test --manifest-path app/Cargo.toml --test project_layout -- --ignored --nocapture

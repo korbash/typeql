@@ -49,6 +49,9 @@ if(process.argv[2]==='ci') {
     for (const pid of pids) { try { process.kill(pid, 'SIGTERM'); } catch { /* Already replaced. */ } }
     await rm(root, { recursive: true, force: true });
   });
+  await mkdir(join(root,'.typeql'),{recursive:true});
+  const build = async () => execute(join(bin,'npm'), ['run','build'], {env,cwd:web});
+  await build();
   const start = async () => {
     const { stdout } = await execute(binary, ['--web-start'], { env, cwd: root, timeout: 15000 });
     const address = JSON.parse(stdout);
@@ -56,10 +59,10 @@ if(process.argv[2]==='ci') {
     pids.add(health.pid);
     return { ...address, health };
   };
-  return { root, web, bin, port, env, pids, start };
+  return { root, web, bin, port, env, pids, start, build };
 }
 
-test('Rust launcher serializes builds, reuses without Node and refreshes only the owned service', { timeout: 60000 }, async t => {
+test('Rust launcher serializes startup, reuses without Node and refreshes only the owned service', { timeout: 60000 }, async t => {
   const f = await fixture(t);
   const [first, concurrent] = await Promise.all([f.start(), f.start()]);
   assert.equal(first.health.runtime, 'rust');
@@ -67,7 +70,7 @@ test('Rust launcher serializes builds, reuses without Node and refreshes only th
   assert.equal(concurrent.health.pid, first.health.pid);
   assert.equal(first.url, `http://localhost:${f.port}`);
   assert.equal(await readFile(join(f.root, '.typeql/builds'), 'utf8'), 'x');
-  // PATH contains only the npm build shim, and its removal leaves no Node/npm.
+  // The explicit build above supplied assets; startup never invokes npm.
   await rm(join(f.bin, 'npm'));
   assert.equal((await f.start()).health.pid, first.health.pid);
   await writeFile(join(f.web, '.env.local'), 'SNOWFLAKE_DATABASE=updated\n');
@@ -82,22 +85,26 @@ test('Rust launcher serializes builds, reuses without Node and refreshes only th
   assert.equal((await (await fetch(configured.url + '/api/health')).json() as any).pid, configured.health.pid);
 });
 
-test('Rust launcher rebuilds changed frontend and missing assets, reinstalling only changed dependencies', { timeout: 60000 }, async t => {
+test('Rust launcher reports stale or missing assets without invoking npm', { timeout: 60000 }, async t => {
   const f = await fixture(t);
   const first = await f.start();
+  const rejectsStale=async()=>{
+    await assert.rejects(f.start,(error:any)=>/make web-build/.test(error.stderr));
+    await assert.rejects(readFile(join(f.root,'.typeql/installs')), {code:'ENOENT'});
+  };
   await writeFile(join(f.web, 'src/main.ts'), 'updated');
-  const updated = await f.start();
-  assert.equal(updated.url, first.url);
-  assert.notEqual(updated.health.pid, first.health.pid);
-  assert.equal(await readFile(join(f.root, '.typeql/builds'), 'utf8'), 'xx');
-  assert.equal(await readFile(join(f.root, '.typeql/installs'), 'utf8'), 'x');
+  await rejectsStale();
+  assert.equal(await readFile(join(f.root,'.typeql/builds'),'utf8'),'x');
+  await f.build();
+  const updated=await f.start();
+  assert.equal(updated.url,first.url);assert.notEqual(updated.health.pid,first.health.pid);
   await rm(join(f.web, 'dist/explorer/browser/main.js'));
-  await f.start();
-  assert.equal(await readFile(join(f.root, '.typeql/builds'), 'utf8'), 'xxx');
+  await rejectsStale();
+  await f.build();await f.start();
   await writeFile(join(f.web, 'package-lock.json'), '{"lockfileVersion":3}');
-  await f.start();
-  assert.equal(await readFile(join(f.root, '.typeql/builds'), 'utf8'), 'xxxx');
-  assert.equal(await readFile(join(f.root, '.typeql/installs'), 'utf8'), 'xx');
+  await rejectsStale();
+  await f.build();await f.start();
+  assert.equal(await readFile(join(f.root,'.typeql/builds'),'utf8'),'xxxx');
 });
 
 test('Rust launcher retains another workspace on the requested port', { timeout: 30000 }, async t => {

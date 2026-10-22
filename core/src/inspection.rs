@@ -277,7 +277,7 @@ fn graph_nodes(engine: &mut Engine, request: &Value) -> Result<Value, String> {
         if node.tag == "atom" {
             atoms.push(key);
         }
-        if engine.nodes.contains_key(&node.primitive) {
+        if engine.nodes.contains_key(&node.primitive)? {
             pending.push(node.primitive.clone());
         }
         pending.extend(
@@ -460,7 +460,7 @@ fn description(engine: &mut Engine, request: &Value) -> Result<Value, String> {
         let id = expression
             .as_u64()
             .ok_or("invalid description expression")?;
-        if let Ok(formula) = crate::explorer::evaluate(
+        if let Ok(formula) = crate::presentation::evaluate(
             &json!({"method":"formula","expression":id,"labels":request["labels"]}),
         ) {
             formulas.insert(id.to_string(), formula);
@@ -477,11 +477,13 @@ mod warmup_tests {
         let mut engine = Engine::default();
         let mut atom = crate::sets::Node::syntax("a".into(), "atom");
         atom.primitive = "number".into();
-        engine.insert(atom);
+        engine.insert(atom).unwrap();
         let request = json!({"roots":["a"],"paths":{"a":"base.A"}});
         let expected = graph_nodes(&mut engine, &request).unwrap();
         for i in 0..100 {
-            engine.insert(crate::sets::Node::syntax(format!("other{i}"), "atom"));
+            engine
+                .insert(crate::sets::Node::syntax(format!("other{i}"), "atom"))
+                .unwrap();
         }
         assert_eq!(graph_nodes(&mut engine, &request).unwrap(), expected);
         assert_eq!(expected["nodes"].as_array().unwrap().len(), 1);
@@ -491,9 +493,13 @@ mod warmup_tests {
         let mut engine = Engine::default();
         let mut dimensions = Vec::new();
         let mut previous = "0".to_owned();
-        engine.insert(crate::sets::Node::syntax(previous.clone(), "empty"));
+        engine
+            .insert(crate::sets::Node::syntax(previous.clone(), "empty"))
+            .unwrap();
         for i in 0..70 {
-            let atom = engine.insert(crate::sets::Node::syntax(format!("a{i}"), "atom"));
+            let atom = engine
+                .insert(crate::sets::Node::syntax(format!("a{i}"), "atom"))
+                .unwrap();
             previous = engine.combine("union", &previous, &atom).unwrap();
             dimensions.push(json!({"id":i,"type":previous}));
         }

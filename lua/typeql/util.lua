@@ -1,6 +1,7 @@
 local M = {}
+local traversable_frozen=setmetatable({}, {__mode='k'})
 function M.is_plain(value)
-  return type(value)=='table' and (getmetatable(value)==nil or getmetatable(value)=='TypeQL registry')
+  return type(value)=='table' and (traversable_frozen[value] or getmetatable(value)==nil or getmetatable(value)=='TypeQL registry')
 end
 
 
@@ -89,7 +90,7 @@ function M.new_state_store(label)
 end
 
 
-function M.freeze(values, label)
+function M.freeze(values, label, traversable)
   local data = M.copy_map(values)
   local proxy = {}
   local metatable = {
@@ -105,6 +106,7 @@ function M.freeze(values, label)
     end,
     __metatable = false,
   }
+  if traversable then traversable_frozen[proxy]=true end
   return setmetatable(proxy, metatable)
 end
 

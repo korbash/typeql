@@ -1,5 +1,5 @@
-export interface Locator { uri:string; position:{line:number;character:number}; anchor:string; provider?:string|null }
-export interface Selector { arguments?:Record<string,unknown>; generation?:string; provider?:string; path?:string; locator?:Locator; reference?:string; member?:string; dimension?:string; component?:string }
+import type { Locator, Selector } from './wire.generated.ts';
+export type { Locator, Selector } from './wire.generated.ts';
 export function selectorFromUrl(url:string):Selector {
   const address=new URL(url,'http://localhost'),params=address.searchParams;
   let locator:Locator|undefined;

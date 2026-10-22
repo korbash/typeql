@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildStampPath, dependencyRevision, frontendRevision, run } from './build-support.ts';
+import './generate-contract.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const revision = frontendRevision(root);

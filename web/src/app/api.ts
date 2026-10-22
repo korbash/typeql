@@ -1,12 +1,6 @@
-import type { Inspection, Configuration, Grouping, NamespaceExport } from '../../shared/inspection';
 import { Injectable } from '@angular/core';
 
-export interface Parameter { name: string; value_type: string; role: string; description?: string; encoding?: string }
-export interface Preview { generation: string; selector:import('../../shared/address').Selector; title: string; dialect: string; sql: string; parameters: Parameter[]; inspection?: Inspection; grouping?: Grouping; configuration?: Configuration; documentationOnly?: boolean }
-export interface Database { id: string; name: string; engine: string }
-export interface CatalogItem { exports?: NamespaceExport[]; name: string; title: string; group: string; sourcePath: string; callable?: boolean }
-export interface Column { name: string; displayName: string; type: string }
-export interface Result { columns: Column[]; rows: unknown[][]; rowCount: number; truncated: boolean; elapsedMs: number | null; database: string; executedSql: string }
+export type {Parameter, Preview, Database, CatalogItem, Column, Result} from '../../shared/wire.generated';
 
 @Injectable({ providedIn: 'root' })
 export class Api {

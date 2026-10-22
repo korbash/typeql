@@ -24,11 +24,13 @@ pub struct Contexts {
 }
 impl Contexts {
     pub fn new(settings: Settings, explorer: Explorer) -> Self {
+        let mut editor = Worker::default();
+        editor.restrict_user_code();
         Self {
             settings,
             explorer,
             workspace: Worker::default(),
-            editor: Worker::default(),
+            editor,
             documents: Default::default(),
             bridge: None,
             locator: None,

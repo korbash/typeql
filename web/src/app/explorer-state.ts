@@ -2,7 +2,7 @@ import { selectorFromUrl } from '../../shared/address';
 import { Injectable, computed, inject, signal, effect, untracked } from '@angular/core';
 import { Api, type CatalogItem } from './api';
 import type { Inspection, InspectionLink, RelatedModel, NamespaceCatalog, NamespaceExport } from '../../shared/inspection';
-import type { GraphData, GraphNode, GraphEdge, ExplorerView, ExplorerScope, ExplorerSession, ExplorerResource, Resolution, ViewOptions, Navigation, ExplorerWireView, ExplorerOpened } from '../../shared/explorer';
+import type { GraphData, GraphNode, GraphEdge, ExplorerView, ExplorerScope, ExplorerSession, ExplorerResource, Resolution, ViewOptions, Navigation, ExplorerWireView, ExplorerCompactViewResult, ExplorerCompactOpened } from '../../shared/explorer';
 
 export const sourcePath = (path = '') => path.replace(/^.*?(?=lua\/)/, '').replace(/^\.\//, '');
 
@@ -179,7 +179,7 @@ export class ExplorerState {
     return Promise.reject(new Error('Сначала откройте объект Explorer'));
   }
   private async openSession(signal:AbortSignal,options?:ViewOptions) {
-    const opened=await this.api.request<ExplorerOpened>('/explorer/open',{...this.sessionAddress!,compact:true,knownVersion:this.resourceVersion,knownNavigation:this.navigationId,
+    const opened=await this.api.request<ExplorerCompactOpened>('/explorer/open',{...this.sessionAddress!,compact:true,knownVersion:this.resourceVersion,knownNavigation:this.navigationId,
       options:options && {...options,order:this.savedNamespaceOrder() ?? (this.namespaces().length?this.namespaceOrder():undefined),disabled:[...this.disabled()]}},signal);
     signal.throwIfAborted();
     if(opened.version!==this.resourceVersion)await this.loadResource();
@@ -221,10 +221,10 @@ export class ExplorerState {
     let requested={...options,focusLink:options.focusLink || (!rootFocus?anchor(node(options.focus)):undefined),
       contextLink:options.contextLink || (!rootContext?anchor(node(options.context)):undefined)};
     for(let attempt=0;attempt<2;attempt++) {
-      const view=await this.api.request<ExplorerWireView>('/explorer/view',{...this.session,compact:true,knownScope:this.scope()?.id,dictionaryId:this.dictionaryId,knownRows:this.rows.length,knownNavigation:this.navigationId,
+      const view=await this.api.request<ExplorerCompactViewResult>('/explorer/view',{...this.session,compact:true,knownScope:this.scope()?.id,dictionaryId:this.dictionaryId,knownRows:this.rows.length,knownNavigation:this.navigationId,
         options:{...requested,order:this.namespaces().length?this.namespaceOrder():undefined,disabled:[...this.disabled()]}},request.signal);
       if(generation!==this.viewGeneration)throw new Error('Запрос отменён');
-      if(view.reset){
+      if(!('dictionary' in view)){
         await this.openSession(request.signal);
         if(rootFocus)requested={...requested,focus:this.session!.root,focusLink:undefined};
         if(rootContext)requested={...requested,context:this.session!.root,contextLink:undefined};

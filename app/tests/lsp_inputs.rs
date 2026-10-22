@@ -1,7 +1,7 @@
 use serde_json::json;
 use std::{
     fs,
-    io::Write,
+    io::BufReader,
     path::Path,
     process::{Command, Stdio},
 };
@@ -35,7 +35,7 @@ end
         let source = "local s = require('demo.model')()\nlocal value = s.Model.field\n";
         let uri = typeql_lsp::platform::file_uri(&root.join("view.lua"));
         let mut input = Vec::new();
-        let mut send = |message| write_message(&mut input, &message).unwrap();
+        let mut send = |message| input.push(message);
         send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
         send(
             json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"lua","version":1,"text":source}}}),
@@ -77,18 +77,24 @@ end
             command.env_remove("TYPEQL_STORE_FILE");
         }
         let mut child = command.spawn().unwrap();
-        child.stdin.take().unwrap().write_all(&input).unwrap();
+        let mut writer = child.stdin.take().unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let mut replies = Vec::new();
+        for message in input {
+            write_message(&mut writer, &message).unwrap();
+            if message.get("id").is_some() {
+                let reply = read_message(&mut reader).unwrap().expect("LSP exited");
+                assert_eq!(reply["id"], message["id"]);
+                replies.push(reply);
+            }
+        }
+        drop(writer);
         let output = child.wait_with_output().unwrap();
         assert!(
             output.status.success(),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let mut reader = std::io::Cursor::new(output.stdout);
-        let mut replies = Vec::new();
-        while let Some(message) = read_message(&mut reader).unwrap() {
-            replies.push(message);
-        }
         for (id, expected) in [(2, "String"), (3, "Number")] {
             let reply = replies.iter().find(|r| r["id"] == id).unwrap();
             assert!(

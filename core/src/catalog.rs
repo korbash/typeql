@@ -1,195 +1,11 @@
 //! Persistent project declarations and plan metadata.
-use serde::{Deserialize, Serialize};
+pub(crate) use crate::model::{
+    Annotations, DimensionSource, Metric, MetricPhysical, MetricShape, Refinement,
+};
+pub use crate::model::{Column, Physical, Plan, Source};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
-type Id = usize;
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
-pub struct Source {
-    #[serde(default)]
-    pub tag: String,
-    pub id: Option<Id>,
-    pub input: Option<Box<Source>>,
-    #[serde(default)]
-    pub dimensions: Vec<Id>,
-    #[serde(default)]
-    pub dimension_metrics: Vec<u64>,
-    pub dimension_filter: Option<Id>,
-    pub key: Option<String>,
-    pub dependency_tag: Option<String>,
-    #[serde(default)]
-    pub conditions: Vec<u64>,
-    #[serde(default)]
-    pub alternatives: Vec<Source>,
-    #[serde(default)]
-    pub branches: Vec<Source>,
-    /// Preserve transport metadata without keeping a second raw source record.
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
-}
-impl Source {
-    pub(crate) fn plan(&self) -> Option<Id> {
-        self.id
-            .or_else(|| self.input.as_ref().and_then(|v| v.plan()))
-    }
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Column<T = String> {
-    pub name: String,
-    pub kind: String,
-    #[serde(default)]
-    pub nullable: bool,
-    #[serde(default)]
-    pub unique: bool,
-    pub physical: Option<Physical>,
-    pub expression: Option<Id>,
-    pub formula: Option<Id>,
-    #[serde(default)]
-    pub unused: bool,
-    pub value_type: Option<String>,
-    pub type_key: Option<T>,
-    pub description: Option<String>,
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Physical {
-    pub table: String,
-    pub column: String,
-    pub source_name: Option<String>,
-    pub unique: Option<bool>,
-    pub nullable: Option<bool>,
-    pub grain: Option<Value>,
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Plan<T = String, S = Source> {
-    pub id: Id,
-    pub tag: String,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub schema: Vec<Column<T>>,
-    pub identity: Option<String>,
-    /// A newly declared dimension has its own fact identity, even when its
-    /// fields are projected from another dimension. Views leave this unset.
-    #[serde(default)]
-    pub fact_domain: Option<String>,
-    pub table: Option<String>,
-    pub reverse: Option<Id>,
-    pub input: Option<Id>,
-    pub left: Option<Id>,
-    pub right: Option<Id>,
-    #[serde(default)]
-    pub branches: Vec<Id>,
-    #[serde(default)]
-    pub conditions: Vec<Id>,
-    #[serde(default)]
-    pub rows: Vec<BTreeMap<String, Value>>,
-    pub result_source: Option<S>,
-    #[serde(default)]
-    pub variants: Vec<BTreeMap<String, String>>,
-    #[serde(default)]
-    pub projections: BTreeMap<String, BTreeMap<String, String>>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum MetricShape {
-    Scalar,
-    Row,
-    Struct,
-    Pair,
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct Refinement<T = String> {
-    pub target: T,
-    pub subtype: T,
-    #[serde(default)]
-    pub preserve_null: bool,
-}
-/// Canonical metric metadata. Lua owns callable declarations and source locations.
-/// Production reads share Rc snapshots; full copies are only available in tests
-/// that exercise copy-on-write mutation.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct Location {
-    pub path: String,
-    pub line: i64,
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct Materialization {
-    pub database: String,
-    pub table: String,
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct MetricPhysical<T = String> {
-    pub table: String,
-    pub column: String,
-    pub source_name: Option<String>,
-    pub unique: Option<bool>,
-    pub nullable: Option<bool>,
-    pub grain: Option<Value>,
-    pub r#type: Option<T>,
-    pub semantic_type: Option<T>,
-}
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub(crate) struct Annotations<T = String> {
-    pub definition: Option<Location>,
-    pub source_definition: Option<Location>,
-    pub materialization_definition: Option<Location>,
-    pub physical: Option<MetricPhysical<T>>,
-    pub materialization: Option<Materialization>,
-    pub materialization_origin: Option<u64>,
-    #[serde(default)]
-    pub is_result: bool,
-    #[serde(default)]
-    pub components: Vec<u64>,
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct Metric<T = String> {
-    pub id: u64,
-    pub project_id: Option<u64>,
-    #[serde(default)]
-    pub annotations: Annotations<T>,
-    pub shape: MetricShape,
-    #[serde(rename = "type")]
-    pub dtype: T,
-    pub returns: T,
-    pub source_id: crate::sources::Id,
-    pub expression: Option<usize>,
-    pub formula: Option<usize>,
-    pub plan: Option<u64>,
-    pub name: Option<String>,
-    pub doc: Option<String>,
-    #[serde(default)]
-    pub nullable: bool,
-    #[serde(default)]
-    pub unique: bool,
-    #[serde(default)]
-    pub unused: bool,
-    pub unused_origins: Option<Vec<String>>,
-    #[serde(default)]
-    pub fields: BTreeMap<String, u64>,
-    #[serde(default)]
-    pub semantic_fields: BTreeMap<String, u64>,
-    #[serde(default)]
-    pub ordered_fields: Vec<u64>,
-    #[serde(default)]
-    pub parents: Vec<u64>,
-    #[serde(default)]
-    pub true_refinements: Vec<Refinement<T>>,
-    #[serde(default)]
-    pub false_refinements: Vec<Refinement<T>>,
-}
-impl Metric {
-    pub(crate) fn source(&self) -> Value {
-        json!({"source_id":self.source_id})
-    }
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct DimensionSource {
-    pub(crate) plan: Option<u64>,
-    pub(crate) identity: Option<String>,
-    pub(crate) expression: Option<usize>,
-    pub(crate) source_id: Option<u64>,
-}
 pub(crate) struct Catalog {
     pub plans: crate::storage::ObjectMap<u64, Plan>,
     pub declarations: crate::storage::ObjectMap<u64, Value>,
@@ -255,11 +71,11 @@ impl Catalog {
 }
 pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
     if request["nodes"].is_array() {
-        crate::sets::with_engine(|engine| {
+        crate::context::with_sets(|engine| {
             for node in request["nodes"].as_array().unwrap() {
                 let node: crate::sets::Node =
                     serde_json::from_value(node.clone()).map_err(|e| e.to_string())?;
-                engine.insert(node);
+                engine.insert(node)?;
             }
             Ok(())
         })?;
@@ -274,14 +90,14 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
             "metric_get" => serde_json::to_value(
                 catalog
                     .metrics
-                    .get(&request["id"].as_u64().ok_or("missing metric ID")?)
+                    .get(&request["id"].as_u64().ok_or("missing metric ID")?)?
                     .ok_or("unknown metric")?,
             )
             .map_err(|e| e.to_string()),
             "plan_get" => serde_json::to_value(
                 catalog
                     .plans
-                    .get(&request["id"].as_u64().ok_or("missing plan ID")?)
+                    .get(&request["id"].as_u64().ok_or("missing plan ID")?)?
                     .ok_or("unknown plan")?,
             )
             .map_err(|e| e.to_string()),
@@ -327,7 +143,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                             .into(),
                     ),
                     source,
-                );
+                )?;
                 Ok(json!(true))
             }
             "variants" => {
@@ -336,7 +152,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                     .map_err(|e| format!("invalid row variants: {e}"))?;
                 catalog
                     .plans
-                    .get_mut(&plan)
+                    .get_mut(&plan)?
                     .ok_or("unknown variant source")?
                     .variants = variants;
                 Ok(json!(true))
@@ -354,7 +170,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                 let plan = request["plan"].as_u64().ok_or("missing reverse plan")?;
                 catalog
                     .plans
-                    .get_mut(&plan)
+                    .get_mut(&plan)?
                     .ok_or("unknown reverse plan")?
                     .reverse = Some(
                     request["reverse"]
@@ -369,16 +185,19 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                         .map_err(|e| format!("invalid plan declaration: {e}"))?;
                     let already_bound = !catalog.active_plans.insert(plan.id as u64);
                     if already_bound && plan.reverse.is_none() {
-                        plan.reverse = catalog.plans.get(&(plan.id as u64)).and_then(|p| p.reverse);
+                        plan.reverse = catalog
+                            .plans
+                            .get(&(plan.id as u64))?
+                            .and_then(|p| p.reverse);
                     }
                     if already_bound && plan.variants.is_empty() {
                         plan.variants = catalog
                             .plans
-                            .get(&(plan.id as u64))
+                            .get(&(plan.id as u64))?
                             .map(|p| p.variants.clone())
                             .unwrap_or_default();
                     }
-                    catalog.plans.insert(plan.id as u64, plan);
+                    catalog.plans.insert(plan.id as u64, plan)?;
                 }
                 for declaration in request["declarations"].as_array().into_iter().flatten() {
                     catalog
@@ -387,7 +206,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                     catalog.declarations.insert(
                         declaration["id"].as_u64().ok_or("missing declaration ID")?,
                         declaration.clone(),
-                    );
+                    )?;
                     if let (Some(project), Some(name)) = (
                         declaration["project"].as_u64(),
                         declaration["name"].as_str(),
@@ -410,12 +229,12 @@ pub(crate) fn resolve(request: &mut Value) -> Result<(), String> {
         let catalog = context.catalog.borrow();
         if request["method"] == "interface" {
             let mut fields = serde_json::Map::new();
-            if let Some(receiver) = request["receiver_metric"]
-                .as_u64()
-                .and_then(|id| catalog.metrics.get(&id))
-            {
+            if let Some(receiver) = match request["receiver_metric"].as_u64() {
+                Some(id) => catalog.metrics.get(&id)?,
+                None => None,
+            } {
                 for (name, id) in receiver.fields.iter().chain(&receiver.semantic_fields) {
-                    if let Some(metric) = catalog.metrics.get(id) {
+                    if let Some(metric) = catalog.metrics.get(id)? {
                         fields
                             .entry(name.clone())
                             .or_insert(serde_json::to_value(metric).map_err(|e| e.to_string())?);
@@ -427,7 +246,7 @@ pub(crate) fn resolve(request: &mut Value) -> Result<(), String> {
         if request["method"] == "matrix" && request["project"].is_u64() {
             let mut declarations: Vec<_> = catalog
                 .declarations
-                .values()
+                .values()?
                 .filter(|d| {
                     d["project"] == request["project"]
                         && d["id"].as_u64().is_some_and(|id| {
@@ -445,7 +264,7 @@ pub(crate) fn resolve(request: &mut Value) -> Result<(), String> {
                 if let Some(id) = descriptor["declaration"].as_u64() {
                     let original = catalog
                         .declarations
-                        .get(&id)
+                        .get(&id)?
                         .ok_or("unknown registered declaration")?;
                     for key in ["domain", "result", "name", "identity"] {
                         if descriptor[key].is_null() {
@@ -465,7 +284,7 @@ pub(crate) fn metric(id: &Value) -> Result<Value, String> {
         let catalog = context.catalog.borrow();
         let metric = catalog
             .metrics
-            .get(&id.as_u64().ok_or("missing metric handle")?)
+            .get(&id.as_u64().ok_or("missing metric handle")?)?
             .ok_or("unknown metric handle")?;
         let mut metric = serde_json::to_value(metric).map_err(|e| e.to_string())?;
         let id = metric["source_id"]
@@ -483,7 +302,7 @@ pub(crate) fn source(project: u64, dtype: &str) -> Result<Value, String> {
             .catalog
             .borrow()
             .dimension_sources
-            .get(&(project, dtype.into()))
+            .get(&(project, dtype.into()))?
             .ok_or_else(|| format!("dimension has no registered source: {dtype}"))?;
         Ok(
             json!({"plan":source.plan,"identity":source.identity,"expression":source.expression,"source":source.source_id.map(|id|json!({"source_id":id}))}),
@@ -497,7 +316,7 @@ pub(crate) fn metric_data(id: u64) -> Result<Rc<Metric>, String> {
         c.catalog
             .borrow()
             .metrics
-            .get(&id)
+            .get(&id)?
             .ok_or("unknown metric handle".into())
     })
 }
@@ -518,13 +337,15 @@ mod storage_tests {
                     .unwrap()
                     .as_u64()
                     .unwrap();
-                crate::sets::with_engine(|engine| {
-                    engine.insert(crate::sets::Node::syntax("0".into(), "empty"));
+                crate::context::with_sets(|engine| {
+                    engine
+                        .insert(crate::sets::Node::syntax("0".into(), "empty"))
+                        .unwrap();
                     Ok(())
                 })
                 .unwrap();
                 let expression = crate::arena::put(json!({"tag":"literal","value":1})).unwrap();
-                let runtime = crate::allocate();
+                let runtime = crate::allocate().unwrap();
                 let source_id = crate::context::with(|c| {
                     let mut catalog = c.catalog.borrow_mut();
                     let id = catalog.sources.register(&json!({"tag":"unit"})).unwrap();
