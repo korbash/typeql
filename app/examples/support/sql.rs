@@ -282,7 +282,7 @@ impl VisitorMut for Translate {
                 op: BinaryOperator::Divide,
                 ..
             } => {
-                *left = Box::new(expr(&format!("(1.0 * {left})")));
+                **left = expr(&format!("(1.0 * {left})"));
             }
             Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("COUNT_IF") => {
                 let a = args(f);

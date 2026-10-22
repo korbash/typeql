@@ -368,6 +368,7 @@ fn malformed_handles_cycles_and_runtime_sources_return_errors_without_borrow_pan
         };
         assert!(typed::registered(&[a], &operation)
             .unwrap_err()
+            .to_string()
             .contains("unknown formula"));
         assert!(typed::registered_keys(&[999999]).is_err());
         assert!(typed::registered_keys(&[0]).is_err());
@@ -378,6 +379,7 @@ fn malformed_handles_cycles_and_runtime_sources_return_errors_without_borrow_pan
         };
         assert!(typed::registered(&[a], &invalid_plan)
             .unwrap_err()
+            .to_string()
             .contains("unknown registered plan"));
         let invalid_parent = Transform::Pullback {
             from: 11,
@@ -386,6 +388,7 @@ fn malformed_handles_cycles_and_runtime_sources_return_errors_without_borrow_pan
         };
         assert!(typed::registered(&[a], &invalid_parent)
             .unwrap_err()
+            .to_string()
             .contains("unknown formula"));
         let cyclic = crate::context::with(|c| {
             let mut arena = c.arena.borrow_mut();
@@ -406,10 +409,12 @@ fn malformed_handles_cycles_and_runtime_sources_return_errors_without_borrow_pan
         assert!(
             typed::metric_transform(|| typed::registered(&[cyclic], &operation))
                 .unwrap_err()
+                .to_string()
                 .contains("cyclic")
         );
         assert!(typed::registered_keys(&[cyclic])
             .unwrap_err()
+            .to_string()
             .contains("cyclic"));
         let missing = put(
             json!({"tag":"aggregate","name":"sum","metric":a,"dimensions":[],"metric_source":{"_runtime":999999}}),
@@ -420,6 +425,7 @@ fn malformed_handles_cycles_and_runtime_sources_return_errors_without_borrow_pan
             put(json!({"tag":"unary","operator":"-","operand":a,"source_type":{"_runtime":700}}));
         assert!(typed::registered(&[missing_target], &operation)
             .unwrap_err()
+            .to_string()
             .contains("unknown registered target plan"));
         let cyclic_source = crate::context::with(|c| {
             let mut catalog = c.catalog.borrow_mut();
@@ -446,6 +452,7 @@ fn malformed_handles_cycles_and_runtime_sources_return_errors_without_borrow_pan
         });
         assert!(typed::registered(&[cyclic_source], &operation)
             .unwrap_err()
+            .to_string()
             .contains("cyclic source"));
         let depth = crate::context::with(|c| c.stats.transform_depth.get());
         assert_eq!(depth, 0);

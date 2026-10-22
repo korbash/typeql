@@ -1,6 +1,6 @@
 //! Set request decoding belongs above the pure set algorithms.
 use serde_json::{json, Value};
-pub fn evaluate(request: &Value) -> Result<Value, String> {
+pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     let mut resolved = request.clone();
     crate::catalog::resolve(&mut resolved)?;
     let request = &resolved;
@@ -9,7 +9,7 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
         let mut engine = cell.borrow_mut();
         for value in request["nodes"].as_array().into_iter().flatten() {
             let node: crate::sets::Node = serde_json::from_value(value.clone())
-                .map_err(|v| format!("invalid set node: {v}"))?;
+                .map_err(|v| crate::CoreError::Invalid(format!("invalid set node: {v}")))?;
             engine.insert(node)?;
         }
         let a = request["left"].as_str().unwrap_or("");

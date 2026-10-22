@@ -3,9 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 pub type Id = usize;
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Field {
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Field {
     Plan,
     Name,
     Value,
@@ -36,21 +35,11 @@ pub enum Field {
     Target,
     Key,
     ValueSource,
-    FieldName,
-    NamedFields,
-    Origin,
-    FieldParent,
-    DimensionFilter,
     Description,
     ValueType,
-    ValueKind,
-    MetricType,
-    Kind,
     Inverse,
     Negated,
-    Nonfinite,
     Asof,
-    SourceType,
     TargetPlan,
 }
 /// Closed SQL operators: transport data can never inject arbitrary SQL tokens.
@@ -108,12 +97,6 @@ impl Operator {
         }
     }
 }
-impl std::ops::Deref for Operator {
-    type Target = str;
-    fn deref(&self) -> &str {
-        self.as_str()
-    }
-}
 impl std::fmt::Display for Operator {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
@@ -124,17 +107,17 @@ impl std::fmt::Display for Operator {
 pub enum FormulaSource {
     Runtime { _runtime: u64 },
     Stored { source_id: u64 },
-    Data(crate::model::Source),
+    Data(Box<crate::model::Source>),
 }
 impl FormulaSource {
     fn map_links(
         &mut self,
-        f: &mut impl FnMut(Id, &str) -> Result<Id, String>,
-    ) -> Result<(), String> {
+        f: &mut impl FnMut(Id, &str) -> Result<Id, crate::CoreError>,
+    ) -> Result<(), crate::CoreError> {
         fn source(
             s: &mut crate::model::Source,
-            f: &mut impl FnMut(Id, &str) -> Result<Id, String>,
-        ) -> Result<(), String> {
+            f: &mut impl FnMut(Id, &str) -> Result<Id, crate::CoreError>,
+        ) -> Result<(), crate::CoreError> {
             for id in &mut s.dimensions {
                 *id = f(*id, "dimensions")?;
             }
@@ -505,7 +488,7 @@ impl Expression {
     pub fn to_value(&self) -> Value {
         serde_json::to_value(self).expect("typed expression serializes")
     }
-    pub fn from_value(value: Value) -> Result<Self, String> {
+    pub fn from_value(value: Value) -> Result<Self, crate::CoreError> {
         let fields = value.as_object().ok_or("formula must be an object")?;
         let tag = fields
             .get("tag")
@@ -542,7 +525,7 @@ impl Expression {
             "struct" => &["name", "named_fields"],
             "unused" => &["name"],
             "group" => &["dimensions"],
-            _ => return Err(format!("unknown formula variant {tag}")),
+            _ => return Err(format!("unknown formula variant {tag}").into()),
         };
         const META: &[&str] = &[
             "plan",
@@ -566,15 +549,15 @@ impl Expression {
         ];
         for key in fields.keys() {
             if key != "tag" && !allowed.contains(&key.as_str()) && !META.contains(&key.as_str()) {
-                return Err(format!("unknown {tag} formula field {key}"));
+                return Err(format!("unknown {tag} formula field {key}").into());
             }
         }
-        let node: Self =
-            serde_json::from_value(value).map_err(|e| format!("invalid formula: {e}"))?;
+        let node: Self = serde_json::from_value(value)
+            .map_err(|e| crate::CoreError::Invalid(format!("invalid formula: {e}")))?;
         node.validate()?;
         Ok(node)
     }
-    pub(crate) fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), crate::CoreError> {
         use Operator as O;
         let valid_operator = match self {
             Self::Binary { operator, .. } => matches!(
@@ -590,7 +573,7 @@ impl Expression {
             _ => true,
         };
         if !valid_operator {
-            return Err(format!("invalid {} formula operator", self.tag()));
+            return Err(format!("invalid {} formula operator", self.tag()).into());
         }
         if let Self::Call { name, .. }
         | Self::Aggregate { name, .. }
@@ -603,7 +586,7 @@ impl Expression {
                 .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
                 || !bytes.all(|c| c.is_ascii_alphanumeric() || c == b'_')
             {
-                return Err(format!("invalid {} SQL name", self.tag()));
+                return Err(format!("invalid {} SQL name", self.tag()).into());
             }
         }
         Ok(())
@@ -621,7 +604,7 @@ impl Expression {
         data.remove("tag");
         data
     }
-    pub fn value(&self, key: Field) -> Value {
+    pub(crate) fn value(&self, key: Field) -> Value {
         match (self, key) {
             (Self::Field { plan, .. }, Field::Plan) => json!(plan),
             (Self::Field { name, .. }, Field::Name) => json!(name),
@@ -690,36 +673,25 @@ impl Expression {
             (Self::Group { dimensions, .. }, Field::Dimensions) => json!(dimensions),
             _ => match key {
                 Field::Plan => json!(self.meta().plan),
-                Field::FieldName => json!(self.meta().field_name),
-                Field::NamedFields => json!(self.meta().named_fields),
                 Field::Name => json!(self.meta().name),
-                Field::Origin => json!(self.meta().origin),
-                Field::FieldParent => json!(self.meta().field_parent),
-                Field::DimensionFilter => json!(self.meta().dimension_filter),
                 Field::Description => json!(self.meta().description),
                 Field::ValueType => json!(self.meta().value_type),
-                Field::ValueKind => json!(self.meta().value_kind),
-                Field::MetricType => json!(self.meta().metric_type),
-                Field::Kind => json!(self.meta().kind),
                 Field::Inverse => json!(self.meta().inverse),
                 Field::Negated => json!(self.meta().negated),
-                Field::Nonfinite => json!(self.meta().nonfinite),
                 Field::Asof => json!(self.meta().asof),
-                Field::SourceType => json!(self.meta().source_type),
                 Field::TargetPlan => json!(self.meta().target_plan),
                 _ => Value::Null,
             },
         }
     }
-    pub fn flag(&self, key: Field) -> bool {
+    pub(crate) fn flag(&self, key: Field) -> bool {
         match key {
             Field::Inverse => self.meta().inverse.unwrap_or(false),
             Field::Negated => self.meta().negated.unwrap_or(false),
-            Field::Nonfinite => self.meta().nonfinite.unwrap_or(false),
             _ => false,
         }
     }
-    pub fn id(&self, key: Field) -> Result<Id, String> {
+    pub(crate) fn id(&self, key: Field) -> Result<Id, crate::CoreError> {
         match (self, key) {
             (Self::Field { plan, .. }, Field::Plan) => Some(*plan),
             (Self::Binary { left, .. }, Field::Left) => Some(*left),
@@ -751,16 +723,15 @@ impl Expression {
             (Self::Property { parent, .. }, Field::Parent) => Some(*parent),
             _ => match key {
                 Field::Plan => self.meta().plan,
-                Field::Origin => self.meta().origin,
-                Field::FieldParent => self.meta().field_parent,
-                Field::DimensionFilter => self.meta().dimension_filter,
                 Field::TargetPlan => self.meta().target_plan,
                 _ => None,
             },
         }
-        .ok_or_else(|| format!("{} formula has no {key:?} reference", self.tag()))
+        .ok_or_else(|| {
+            crate::CoreError::Invalid(format!("{} formula has no {key:?} reference", self.tag()))
+        })
     }
-    pub fn ids(&self, key: Field) -> Vec<Id> {
+    pub(crate) fn ids(&self, key: Field) -> Vec<Id> {
         match (self, key) {
             (Self::Call { arguments, .. }, Field::Arguments) => arguments.clone(),
             (Self::Coalesce { arguments, .. }, Field::Arguments) => arguments.clone(),
@@ -775,7 +746,7 @@ impl Expression {
             _ => Vec::new(),
         }
     }
-    pub fn text(&self, key: Field) -> Result<&str, String> {
+    pub(crate) fn text(&self, key: Field) -> Result<&str, crate::CoreError> {
         match (self, key) {
             (Self::Field { name, .. }, Field::Name) => Some(name.as_str()),
             (Self::Parameter { name, .. }, Field::Name) => Some(name.as_str()),
@@ -792,16 +763,14 @@ impl Expression {
             _ => match key {
                 Field::Description => Some(self.meta().description.as_deref().unwrap_or("")),
                 Field::ValueType => Some(self.meta().value_type.as_deref().unwrap_or("")),
-                Field::ValueKind => Some(self.meta().value_kind.as_deref().unwrap_or("")),
-                Field::MetricType => Some(self.meta().metric_type.as_deref().unwrap_or("")),
-                Field::Kind => Some(self.meta().kind.as_deref().unwrap_or("")),
                 Field::Asof => Some(self.meta().asof.as_deref().unwrap_or("")),
-                Field::FieldName => Some(self.meta().field_name.as_deref().unwrap_or("")),
                 Field::Name => Some(self.meta().name.as_deref().unwrap_or("")),
                 _ => None,
             },
         }
-        .ok_or_else(|| format!("{} formula has no {key:?} text", self.tag()))
+        .ok_or_else(|| {
+            crate::CoreError::Invalid(format!("{} formula has no {key:?} text", self.tag()))
+        })
     }
     pub(crate) fn meta_mut(&mut self) -> &mut Metadata {
         match self {
@@ -877,8 +846,8 @@ impl Expression {
     pub fn map_links(
         &mut self,
         sources: bool,
-        f: &mut impl FnMut(Id, &str) -> Result<Id, String>,
-    ) -> Result<(), String> {
+        f: &mut impl FnMut(Id, &str) -> Result<Id, crate::CoreError>,
+    ) -> Result<(), crate::CoreError> {
         match self {
             Self::Field { .. } => {}
             Self::Literal { .. } => {}
@@ -1098,7 +1067,7 @@ impl Expressions {
     pub fn get(&self, id: usize) -> Option<&Expression> {
         self.nodes.get(&id)
     }
-    pub fn add(&mut self, node: Expression) -> Result<usize, String> {
+    pub fn add(&mut self, node: Expression) -> Result<usize, crate::CoreError> {
         node.validate()?;
         let id = if self.global_ids {
             crate::allocate()? as usize

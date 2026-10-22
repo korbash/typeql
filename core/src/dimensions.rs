@@ -12,7 +12,11 @@ pub(crate) struct Access {
     pub(crate) projection: Vec<String>,
     pub(crate) complete: bool,
 }
-pub(crate) fn accessible(engine: &mut Engine, t: &str, null: &str) -> Result<Vec<Access>, String> {
+pub(crate) fn accessible(
+    engine: &mut Engine,
+    t: &str,
+    null: &str,
+) -> Result<Vec<Access>, crate::CoreError> {
     let node = engine.node(t)?;
     let mut result = vec![Access {
         dtype: nonnull(engine, t, null)?,
@@ -78,7 +82,7 @@ pub(crate) fn relation(
     engine: &mut Engine,
     a: &str,
     b: &str,
-) -> Result<Option<&'static str>, String> {
+) -> Result<Option<&'static str>, crate::CoreError> {
     Ok(if engine.subtype(a, b)? {
         Some(if engine.subtype(b, a)? {
             "same"
@@ -131,7 +135,7 @@ fn selected_candidates(
     declarations: &[Declaration],
     parts: &[Access],
     wanted: Option<&str>,
-) -> Result<(Vec<Candidate>, bool), String> {
+) -> Result<(Vec<Candidate>, bool), crate::CoreError> {
     let qualified = wanted.and_then(|v| v.split_once('.'));
     let export = qualified
         .filter(|(_, member)| member.contains('.'))
@@ -178,7 +182,7 @@ fn winners(
     values: &[Candidate],
     declarations: &HashMap<usize, &Declaration>,
     selected: bool,
-) -> Result<Vec<Candidate>, String> {
+) -> Result<Vec<Candidate>, crate::CoreError> {
     let mut best = Vec::new();
     for (index, a) in values.iter().enumerate() {
         let ad = declarations[&a.id];
@@ -221,10 +225,10 @@ fn winners(
     }
     Ok(best)
 }
-fn resolve(engine: &mut Engine, request: &Value) -> Result<Value, String> {
+fn resolve(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
     let mut declarations: Vec<Declaration> =
         serde_json::from_value(request["declarations"].clone())
-            .map_err(|e| format!("invalid declaration catalog: {e}"))?;
+            .map_err(|e| crate::CoreError::Invalid(format!("invalid declaration catalog: {e}")))?;
     for declaration in &mut declarations {
         if let Some(visibility) = &declaration.visibility {
             declaration.eligible &= crate::metrics::visible(visibility);
@@ -329,13 +333,13 @@ fn exported(
     engine: &Engine,
     value: &Value,
     known: &Value,
-) -> Result<Vec<std::rc::Rc<Node>>, String> {
+) -> Result<Vec<std::rc::Rc<Node>>, crate::CoreError> {
     fn node(
         engine: &Engine,
         key: &str,
         seen: &mut HashSet<String>,
         result: &mut Vec<std::rc::Rc<Node>>,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::CoreError> {
         if !engine.nodes.contains_key(key)? || !seen.insert(key.into()) {
             return Ok(());
         }
@@ -355,7 +359,7 @@ fn exported(
         value: &Value,
         seen: &mut HashSet<String>,
         result: &mut Vec<std::rc::Rc<Node>>,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::CoreError> {
         match value {
             Value::String(key) => node(engine, key, seen, result)?,
             Value::Array(values) => {
@@ -383,12 +387,12 @@ fn exported(
     visit(engine, value, &mut seen, &mut result)?;
     Ok(result)
 }
-fn without_null(engine: &mut Engine, t: &str, null: &str) -> Result<String, String> {
+fn without_null(engine: &mut Engine, t: &str, null: &str) -> Result<String, crate::CoreError> {
     let node = engine.node(t)?;
     if node.tag == "union" {
         let mut result = "0".to_owned();
         for child in &node.parts {
-            let part = without_null(engine, &child, null)?;
+            let part = without_null(engine, child, null)?;
             result = engine.combine("union", &result, &part)?;
         }
         Ok(result)
@@ -398,7 +402,7 @@ fn without_null(engine: &mut Engine, t: &str, null: &str) -> Result<String, Stri
         nonnull(engine, t, null)
     }
 }
-fn group_branches(engine: &mut Engine, request: &Value) -> Result<Value, String> {
+fn group_branches(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
     let sources = request["sources"]
         .as_array()
         .ok_or("missing grouping sources")?;
@@ -482,7 +486,7 @@ fn group_branches(engine: &mut Engine, request: &Value) -> Result<Value, String>
     }
     Ok(json!(result))
 }
-pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, String> {
+pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
     let a = request["left"].as_str().unwrap_or("0");
     let b = request["right"].as_str().unwrap_or("0");
     let null = request["null"].as_str().unwrap_or("");
@@ -556,7 +560,7 @@ pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, St
         "contains_literal" | "accepts_literal" | "membership" => {
             crate::membership::analyze(engine, request)?
         }
-        method => return Err(format!("unknown set operation {method}")),
+        method => return Err(format!("unknown set operation {method}").into()),
     };
     Ok(json!({"nodes":exported(engine,&value,&request["known"])?,"value":value}))
 }

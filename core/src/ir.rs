@@ -1,7 +1,7 @@
 //! Inspection IR over the same closed graph used by SQL and transformations.
 use serde_json::{json, Value};
 use std::collections::HashMap;
-type Result<T> = std::result::Result<T, String>;
+type Result<T> = std::result::Result<T, crate::CoreError>;
 struct Reader<'a> {
     graph: &'a Value,
     plans: HashMap<u64, &'a Value>,
@@ -125,7 +125,7 @@ impl<'a> Reader<'a> {
                 copy(&mut out, node, &["name"]);
                 children.push("parent");
             }
-            _ => return Err(format!("unsupported IR expression {tag}")),
+            _ => return Err(format!("unsupported IR expression {tag}").into()),
         }
         for key in children {
             if let Some(id) = node[key].as_u64() {
@@ -153,7 +153,7 @@ impl<'a> Reader<'a> {
                 }
                 Ok(json!({"kind":"one_of_sources","alternatives":alternatives}))
             }
-            tag => Err(format!("unsupported IR source {tag}")),
+            tag => Err(format!("unsupported IR source {tag}").into()),
         }
     }
     fn plan(&self, id: u64, depth: usize) -> Result<Value> {
@@ -204,7 +204,7 @@ impl<'a> Reader<'a> {
                 out["left"] = self.plan(number(node, "left")?, depth + 1)?;
                 out["right"] = self.plan(number(node, "right")?, depth + 1)?;
             }
-            _ => return Err(format!("unsupported IR plan {tag}")),
+            _ => return Err(format!("unsupported IR plan {tag}").into()),
         }
         Ok(out)
     }
@@ -230,7 +230,7 @@ fn copy(out: &mut Value, node: &Value, keys: &[&str]) {
 fn number(node: &Value, key: &str) -> Result<u64> {
     node[key]
         .as_u64()
-        .ok_or_else(|| format!("missing IR {key}"))
+        .ok_or_else(|| crate::CoreError::Invalid(format!("missing IR {key}")))
 }
 pub fn evaluate(request: &Value) -> Result<Value> {
     let reader = Reader::new(&request["graph"]);
@@ -277,6 +277,6 @@ pub fn evaluate(request: &Value) -> Result<Value> {
             }
             Ok(out)
         }
-        method => Err(format!("unknown IR operation {method}")),
+        method => Err(format!("unknown IR operation {method}").into()),
     }
 }

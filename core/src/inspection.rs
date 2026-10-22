@@ -5,10 +5,10 @@ use crate::{dimensions::accessible, sets::Engine};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, String> {
+pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
     engine.with_scratch(|engine| evaluate_inner(engine, request))
 }
-fn evaluate_inner(engine: &mut Engine, request: &Value) -> Result<Value, String> {
+fn evaluate_inner(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
     let dtype = request["left"].as_str().unwrap_or("0");
     let null = request["null"].as_str().unwrap_or("");
     let method = request["method"].as_str().unwrap_or("");
@@ -235,7 +235,7 @@ fn evaluate_inner(engine: &mut Engine, request: &Value) -> Result<Value, String>
     }
     Ok(json!(answer))
 }
-fn key(value: &Value) -> Result<&str, String> {
+fn key(value: &Value) -> Result<&str, crate::CoreError> {
     value["type"]
         .as_str()
         .ok_or_else(|| "missing dimension type".into())
@@ -250,12 +250,12 @@ fn strings(value: &Value) -> Vec<String> {
         .collect()
 }
 
-fn equal(engine: &mut Engine, a: &str, b: &str) -> Result<bool, String> {
+fn equal(engine: &mut Engine, a: &str, b: &str) -> Result<bool, crate::CoreError> {
     Ok(engine.subtype(a, b)? && engine.subtype(b, a)?)
 }
 
 // Canonicalize equal aliases and close set structure before drawing graph cards.
-fn graph_nodes(engine: &mut Engine, request: &Value) -> Result<Value, String> {
+fn graph_nodes(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
     let roots = request["roots"].as_array().ok_or("missing graph roots")?;
     let paths = &request["paths"];
     let mut nodes = Vec::<Value>::new();
@@ -298,7 +298,7 @@ fn graph_nodes(engine: &mut Engine, request: &Value) -> Result<Value, String> {
         mapping: &mut serde_json::Map<String, Value>,
         atoms: &[String],
         buckets: &mut HashMap<Option<String>, Vec<usize>>,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::CoreError> {
         if mapping.contains_key(original) {
             return Ok(());
         }
@@ -391,7 +391,7 @@ fn graph_nodes(engine: &mut Engine, request: &Value) -> Result<Value, String> {
 
 // One semantic pass over an inspection: aliases, nullability, formulas and all
 // candidate relationships. Lua supplies handles and lexical/source metadata.
-fn description(engine: &mut Engine, request: &Value) -> Result<Value, String> {
+fn description(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
     let root = request["left"].as_str().ok_or("missing description root")?;
     let null = request["null"].as_str().ok_or("missing null type")?;
     let parts = accessible(engine, root, null)?;

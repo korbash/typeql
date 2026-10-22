@@ -5,13 +5,14 @@ function M.evaluate(message)
   local session
   local model_inputs
   local ok,result=xpcall(function()
-    return require("typeql.lsp.sandbox").run(function() return N.command(function()
+    return N.command(function()
       local S=require('typeql.lsp.session')
       session=S.new(message.overlays)
       local request=message.request;request._session=session
       local operation=message.operation
       local result
       if operation=='prepare' then result=true
+      elseif operation=='model' then session.project();result=true
       elseif operation=='explorer' then result=require('typeql.explorer').run(session.project(),request.args or {},request)
       else result=require('typeql.lsp.'..operation).evaluate(request) end
       S.flush(session)
@@ -19,7 +20,7 @@ function M.evaluate(message)
         model_inputs=N.request{operation='storage',method='registry_inputs',selector=os.getenv('TYPEQL_PROJECT_MODULE') or 'project'}
       end
       return result
-    end) end)
+    end)
   end,debug.traceback)
   local rebind=not ok and require('typeql.native').error_code(result)=='rebind'
   local response=ok and {ok=true,result=result,model_built=require('typeql.runtime.definitions').built==true,

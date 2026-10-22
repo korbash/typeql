@@ -2,7 +2,7 @@
 use crate::sql::{Expression, Graph, Plan};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-type Result<T> = std::result::Result<T, String>;
+type Result<T> = std::result::Result<T, crate::CoreError>;
 impl crate::arena_transform::Store for Formulas {
     fn expression(&self, id: usize) -> Result<Expression> {
         self.expr(id)
@@ -17,9 +17,9 @@ impl crate::arena_transform::Store for Formulas {
         match source {
             crate::formula::FormulaSource::Stored { source_id } => crate::context::with(|c| {
                 serde_json::from_value(c.catalog.borrow().sources.expand(*source_id)?)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| crate::CoreError::Invalid(e.to_string()))
             }),
-            crate::formula::FormulaSource::Data(source) => Ok(source.clone()),
+            crate::formula::FormulaSource::Data(source) => Ok(source.as_ref().clone()),
             crate::formula::FormulaSource::Runtime { _runtime } => {
                 crate::context::with(|c| c.catalog.borrow().sources.runtime_typed(*_runtime))
             }
@@ -52,7 +52,7 @@ impl Formulas {
             .expressions
             .get(id)
             .cloned()
-            .ok_or_else(|| format!("unknown expression {id}"))
+            .ok_or_else(|| crate::CoreError::Invalid(format!("unknown expression {id}")))
     }
     pub fn add(&mut self, tag: &str, data: Value) -> Result<usize> {
         let mut data = data
@@ -238,7 +238,7 @@ impl Formulas {
             ),
             "result" => format!("result({})", e.value(crate::formula::Field::Description)),
             "struct" | "unused" => format!("{}({})", e.tag(), e.text(crate::formula::Field::Name)?),
-            tag => return Err(format!("unknown formula node {tag}")),
+            tag => return Err(format!("unknown formula node {tag}").into()),
         };
         seen.remove(&id);
         self.keys.insert(id, key.clone());
@@ -286,7 +286,7 @@ impl Formulas {
         let result = if e.tag() == "field" {
             let key = self.key(id)?;
             if !seen.insert(key.clone()) {
-                return Err(format!("cyclic formula in auto_reverse_from: {key}"));
+                return Err(format!("cyclic formula in auto_reverse_from: {key}").into());
             }
             let field_name = e.text(crate::formula::Field::Name)?;
             let formula = self
@@ -350,10 +350,10 @@ impl Formulas {
             if self.plans.get(&from).and_then(|v| v.identity.as_deref()) == Some(name) {
                 return Ok(parent);
             }
-            return Ok(self.add(
+            return self.add(
                 "property",
                 json!({"parent":parent,"name":name,"target_plan":from,"origin":id}),
-            )?);
+            );
         }
         self.map_children(id, |this, child, _| {
             this.legacy_pullback(child, from, parent, projection)
@@ -364,10 +364,10 @@ impl Formulas {
         let e = self.expr(id)?;
         if e.tag() == "field" {
             if e.id(crate::formula::Field::Plan)? == from {
-                return Ok(self.add(
+                return self.add(
                     "field",
                     json!({"plan":to,"name":self.rebased_names.get(e.text(crate::formula::Field::Name)?).map(String::as_str).unwrap_or(e.text(crate::formula::Field::Name)?),"origin":id}),
-                )?);
+                );
             }
             return Ok(id);
         }
@@ -481,14 +481,14 @@ impl Formulas {
                 | "in"
                 | "null_check"
         ) {
-            return Err(format!("no stored formula for {key}"));
+            return Err(format!("no stored formula for {key}").into());
         }
         self.map_children(id, |this, child, _| this.replace(child, stored))
     }
 }
 pub fn evaluate(request: &Value) -> Result<Value> {
     let graph: Graph = serde_json::from_value(request["graph"].clone())
-        .map_err(|e| format!("invalid expression graph: {e}"))?;
+        .map_err(|e| crate::CoreError::Invalid(format!("invalid expression graph: {e}")))?;
     let mut formulas = Formulas::new(graph)?;
     let roots = request["graph"]["expression_roots"]
         .as_array()
@@ -522,7 +522,7 @@ pub fn evaluate(request: &Value) -> Result<Value> {
             .map(|root| {
                 root.as_u64()
                     .map(|id| id as usize)
-                    .ok_or("invalid expression root".to_owned())
+                    .ok_or(crate::CoreError::Invalid("invalid expression root".into()))
             })
             .collect::<Result<Vec<_>>>()?;
         let operation = if request["method"] == "pullback" {
@@ -590,7 +590,7 @@ pub fn evaluate(request: &Value) -> Result<Value> {
                 ))
             }
             "normalize" => json!(formulas.normalize(id)?),
-            method => return Err(format!("unknown formula operation {method}")),
+            method => return Err(format!("unknown formula operation {method}").into()),
         });
     }
     Ok(json!({"values":values,"expressions":formulas.graph.expressions}))

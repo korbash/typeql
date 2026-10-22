@@ -29,7 +29,7 @@ query dependencies; the semantic decisions and records belong to Rust.
 | `compiler`, `conformance`, `ir`, `reverse` | Wrap native results in the public Lua API and translate IDs to handles. Reverse recovery may invoke an explicitly supplied Lua builder. | Compilation, storage comparisons, IR structure and inverse analysis are native. |
 | `inspection`, `inspection_expression`, `inspection_graph`, `inspection_registry`, `relationship_graph`, `presentation` | Describe original Lua declarations, format their symbolic source notation, attach links/comments and map exported paths to UI cards. Bounded structure/lineage walks describe existing objects for display; they do not drive compilation or query dependency resolution. | Compact type presentation, equivalent graph nodes, set closure, lattice reduction, applicability and nearest types are calculated in Rust. |
 | `interaction`, `explorer`, `query_document` | Invoke ordinary Lua functions, normalize interactive arguments, generate Lua examples and write/share preview artifacts. | SQL and semantic inspection are obtained from the native engine; Lua does not evaluate the query. |
-| `lsp/session`, `lsp/evaluator`, `lsp/sandbox` | Load drafts in a private require graph, instrument lexical probes and invoke Lua chunks/closures at the actual source location. Restricted editor environments expose read access and an instruction budget. | Rust owns parsing, worker generation invalidation and semantic queries. |
+| `lsp/session`, `lsp/evaluator`, `lsp/sandbox` | Load drafts in a private require graph, instrument lexical probes and invoke Lua chunks/closures at the actual source location. Local projects use normal Lua; the optional restricted policy exposes read access with a Lua heap limit. | Rust owns parsing, worker generation invalidation, process deadlines and semantic queries. |
 | `lsp/completion`, `lsp/hover`, `lsp/definition` | Map runtime Lua handles, lexical names and declaration locations into editor responses. | Applicability and inferred types come from the same native APIs used by model code and the web. |
 | `paths` | Normalize paths, file URIs and Lua source locations. | Filesystem paths are adapter data, not type rules. |
 | `runtime/run`, `runtime/cli_worker`, `runtime/lsp_worker`, `runtime/lsp_request` | Execute scripts/callbacks, marshal object handles and frame process messages. | Rust owns command commit/rollback, cancellation of worker processes and command failure codes. |
@@ -75,10 +75,13 @@ must stay on the adapter side of this boundary.
 ## Native failures and Lua memory errors
 
 Native failures return a message and a stable code: `restart`, `rebind`,
-`input-conflict`, `storage`, `invalid-request` or `internal`. Lua preserves
+`input-conflict`, `storage`, `invalid-request`, `resource-limit` or `internal`. Lua preserves
 these as error objects and never classifies worker control by message substring.
+Core functions carry `CoreError` through the call graph; ordinary string errors
+become invalid requests, never restart/rebind/input-conflict based on their text.
 Rust retains command-invalidating failures even when a user callback catches the
-Lua error. A rolled-back owner cannot start another command.
+Lua error. Failures are recorded only within the current command and cleared on
+begin. A rolled-back owner cannot start another command.
 
 All allocating result emission and module construction run in the C bridge below
 `lua_pcall`. Result tables use raw setters, so their metatables cannot run user
@@ -86,6 +89,10 @@ code while being filled. Rust owns the result buffers outside that protected cal
 `catch_unwind` separately contains unexpected Rust panics. ObjectMap, lazy records,
 source indexes and persistent ID allocation return errors. Corrupt records cannot
 unwind through their callers; storage failures poison the command and roll it back.
+The C bridge uses installed Lua 5.4 headers and rejects unsupported numeric ABIs.
+If a stack reservation fails before a protected call, there is no Lua error value
+to inspect: the Rust caller reports its own failure or returns no module/results
+when even error-result emission cannot reserve space.
 
 ## Wire contract and remaining internal adapters
 

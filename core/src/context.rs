@@ -19,7 +19,7 @@ impl Default for CoreContext {
     }
 }
 impl CoreContext {
-    pub(crate) fn configured() -> Result<Self, String> {
+    pub(crate) fn configured() -> Result<Self, crate::CoreError> {
         if let Some(store) = REQUEST_STORE.with(|slot| slot.borrow().clone()) {
             store.start_command()?;
             return Ok(Self::new(store));
@@ -79,8 +79,7 @@ impl CoreContext {
                     match store.configure_snapshot(&root, &engine, snapshot.clone()) {
                         Ok(()) => return Ok(Self::new(store)),
                         Err(error)
-                            if attempt < 2
-                                && error.contains("semantic owner generation changed") =>
+                            if attempt < 2 && matches!(error, crate::CoreError::Restart(_)) =>
                         {
                             let _ = store.abort();
                             let _ = store.finish_command();
@@ -116,7 +115,7 @@ impl CoreContext {
             store,
         }
     }
-    pub(crate) fn flush(&self) -> Result<(), String> {
+    pub(crate) fn flush(&self) -> Result<(), crate::CoreError> {
         self.arena.borrow_mut().flush()?;
         self.sets.borrow_mut().flush()?;
         self.types.borrow_mut().flush()?;
@@ -130,22 +129,25 @@ impl CoreContext {
         self.catalog.borrow_mut().clear_decoded();
         self.explorer.clear_decoded();
     }
-    pub(crate) fn command(&self, method: &str) -> Result<(), String> {
+    pub(crate) fn command(&self, method: &str) -> Result<(), crate::CoreError> {
         match method {
             "begin" => {
                 if self.poisoned.get() {
-                    return Err("semantic command was rolled back; restart its Lua owner".into());
+                    return Err(crate::CoreError::Restart(
+                        "semantic command was rolled back; restart its Lua owner".into(),
+                    ));
                 }
                 if self.command.get() {
                     return Err("nested semantic command".into());
                 }
+                self.failure.borrow_mut().take();
                 self.store.start_command()?;
                 self.command.set(true);
                 Ok(())
             }
             "commit" => {
                 if let Some(error) = self.failure.borrow().as_ref() {
-                    return Err(error.to_string());
+                    return Err(error.clone());
                 }
                 if !self.command.get() {
                     return Err("no active semantic command".into());
@@ -163,11 +165,11 @@ impl CoreContext {
                 self.store.abort()?;
                 self.store.finish_command()
             }
-            _ => Err(format!("unknown storage command {method}")),
+            _ => Err(format!("unknown storage command {method}").into()),
         }
     }
     pub(crate) fn fail(&self, error: crate::error::CoreError) {
-        if error.invalidates_command() && self.failure.borrow().is_none() {
+        if self.command.get() && error.invalidates_command() && self.failure.borrow().is_none() {
             *self.failure.borrow_mut() = Some(error);
         }
     }
@@ -218,10 +220,33 @@ pub(crate) fn enter<T>(context: Rc<CoreContext>, f: impl FnOnce() -> T) -> T {
     let _restore = Restore(CURRENT.with(|c| c.replace(Some(context))));
     f()
 }
+
+pub(crate) fn with_sets<T>(
+    f: impl FnOnce(&mut crate::sets::Engine) -> Result<T, crate::CoreError>,
+) -> Result<T, crate::CoreError> {
+    crate::context::with(|context| f(&mut context.sets.borrow_mut()))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn failures_are_scoped_to_the_active_command_and_keep_their_code() {
+        let context = CoreContext::default();
+        context.fail(crate::CoreError::Rebind);
+        assert!(context.failure().is_none());
+        context.command("begin").unwrap();
+        context.command("commit").unwrap();
+        context.fail(crate::CoreError::Internal("outside command".into()));
+        context.command("begin").unwrap();
+        context.fail(crate::CoreError::Rebind);
+        context.fail(crate::CoreError::Internal("later failure".into()));
+        assert_eq!(
+            context.command("commit").unwrap_err(),
+            crate::CoreError::Rebind
+        );
+        context.command("abort").unwrap();
+    }
     #[test]
     fn persisted_formula_dag_reopens_in_a_fresh_owner_and_keeps_shared_arguments() {
         let path = std::env::temp_dir().join(format!(
@@ -294,10 +319,4 @@ mod tests {
         drop(first);
         assert!(weak.upgrade().is_none());
     }
-}
-
-pub(crate) fn with_sets<T>(
-    f: impl FnOnce(&mut crate::sets::Engine) -> Result<T, String>,
-) -> Result<T, String> {
-    crate::context::with(|context| f(&mut context.sets.borrow_mut()))
 }

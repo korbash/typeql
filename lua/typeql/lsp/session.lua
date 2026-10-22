@@ -110,6 +110,8 @@ function M.new(overlays)
     local path = overlay and overlay.path or package.searchpath(name, package.path)
     if path then path=paths.normalize(path) end
     sandbox.allow_module(name,path)
+    local standard=sandbox.standard_module(name)
+    if standard then return standard end
     if name=="typeql" or name:match("^typeql%.") or not path then
       if path then self.dependencies[path] = true end
       return require(name)

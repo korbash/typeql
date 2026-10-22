@@ -1,13 +1,13 @@
 //! Formula result typing and projection rules for the dimension front end.
 use crate::sets::{Component, Engine, Node};
 use serde_json::{json, Value};
-fn eq(e: &mut Engine, a: &str, b: &str) -> Result<bool, String> {
+fn eq(e: &mut Engine, a: &str, b: &str) -> Result<bool, crate::CoreError> {
     Ok(e.subtype(a, b)? && e.subtype(b, a)?)
 }
-fn clean(e: &mut Engine, t: &str, null: &str) -> Result<String, String> {
+fn clean(e: &mut Engine, t: &str, null: &str) -> Result<String, crate::CoreError> {
     crate::set_ops::nonnull(e, t, null)
 }
-fn finite(e: &mut Engine, t: &str, null: &str) -> Result<bool, String> {
+fn finite(e: &mut Engine, t: &str, null: &str) -> Result<bool, crate::CoreError> {
     let n = e.node(t)?;
     if n.tag == "literal" || eq(e, t, null)? {
         return Ok(true);
@@ -16,7 +16,7 @@ fn finite(e: &mut Engine, t: &str, null: &str) -> Result<bool, String> {
         return Ok(false);
     }
     for p in &n.parts {
-        if !finite(e, &p, null)? {
+        if !finite(e, p, null)? {
             return Ok(false);
         }
     }
@@ -27,7 +27,7 @@ fn named_path(
     t: &str,
     name: &str,
     null: &str,
-) -> Result<Option<Vec<String>>, String> {
+) -> Result<Option<Vec<String>>, crate::CoreError> {
     let n = e.node(t)?;
     if !n.fields.is_empty() {
         return Ok(n
@@ -42,10 +42,10 @@ fn named_path(
     }
     let mut path = None;
     for part in &n.parts {
-        if e.subtype(&part, null)? {
+        if e.subtype(part, null)? {
             continue;
         }
-        let value = named_path(e, &part, name, null)?;
+        let value = named_path(e, part, name, null)?;
         if value.is_none() || path.is_some() && path != value {
             return Ok(None);
         }
@@ -59,7 +59,7 @@ fn component(
     side: &str,
     internal: bool,
     null: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, crate::CoreError> {
     let n = e.node(t)?;
     if n.tag == "product" && (internal || n.fields.is_empty()) {
         return Ok(Some(if side == "left" {
@@ -76,14 +76,14 @@ fn component(
     }
     let mut result = String::from("0");
     for part in &n.parts {
-        let Some(value) = component(e, &part, side, internal, null)? else {
+        let Some(value) = component(e, part, side, internal, null)? else {
             return Ok(None);
         };
         result = e.combine("union", &result, &value)?;
     }
     Ok(Some(result))
 }
-pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, String> {
+pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreError> {
     let t = r["left"].as_str().unwrap_or("0");
     let null = r["null"].as_str().unwrap_or("");
     let method = r["method"].as_str().unwrap_or("");
@@ -113,7 +113,8 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, String> {
                             return Err(format!(
                                 "catalog value does not belong to {}: {name}={value}",
                                 e.node(dtype)?.name
-                            ));
+                            )
+                            .into());
                         }
                     }
                 }
@@ -180,7 +181,7 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, String> {
                 let mut seen = std::collections::HashSet::new();
                 loop {
                     if !seen.insert(id) {
-                        return Err("cyclic identity source".to_owned());
+                        return Err(crate::CoreError::Invalid("cyclic identity source".into()));
                     }
                     let record = catalog.sources.get(id)?;
                     if record.data.tag == "project"
@@ -494,7 +495,8 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, String> {
                     return Err(format!(
                         "as_type cannot prove {}; use a conversion or rounding operation",
                         r["target_name"].as_str().unwrap_or("type")
-                    ));
+                    )
+                    .into());
                 }
             }
             Ok(json!(if e.disjoint(t, null)? {
@@ -531,7 +533,7 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, String> {
                     return Err("product field name must be an identifier".into());
                 }
                 if names.last().is_some_and(|v| v == name) {
-                    return Err(format!("duplicate product field {name}"));
+                    return Err(format!("duplicate product field {name}").into());
                 }
                 names.push(name.to_owned());
                 let mut path = vec!["left".into(); fields.len() - (i + 1).max(2)];
@@ -638,7 +640,7 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, String> {
             let other = r["right"].as_str().unwrap_or("0");
             let a = clean(e, t, null)?;
             let b = clean(e, other, null)?;
-            let integral = |e: &mut Engine, t: &str, v: &Value| -> Result<bool, String> {
+            let integral = |e: &mut Engine, t: &str, v: &Value| -> Result<bool, crate::CoreError> {
                 Ok(if v.is_null() {
                     e.subtype(t, integer)?
                 } else {
@@ -658,7 +660,7 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, String> {
                 Ok(Value::Null)
             }
         }
-        _ => Err(format!("unknown dimension semantic operation {method}")),
+        _ => Err(format!("unknown dimension semantic operation {method}").into()),
     }
 }
 fn identifier(value: &str) -> bool {
@@ -674,7 +676,7 @@ fn collect_literals(
     t: &str,
     values: &mut std::collections::BTreeMap<String, Value>,
     kind: &mut Option<String>,
-) -> Result<bool, String> {
+) -> Result<bool, crate::CoreError> {
     let n = e.node(t)?;
     if n.tag == "empty" {
         return Ok(true);
@@ -692,7 +694,7 @@ fn collect_literals(
     }
     if n.tag == "union" {
         for part in &n.parts {
-            if !collect_literals(e, &part, values, kind)? {
+            if !collect_literals(e, part, values, kind)? {
                 return Ok(false);
             }
         }
@@ -702,7 +704,7 @@ fn collect_literals(
 }
 
 // SQL storage is metadata of the same dimension, never another nominal type.
-pub(crate) fn storage_kind(e: &mut Engine, t: &str) -> Result<String, String> {
+pub(crate) fn storage_kind(e: &mut Engine, t: &str) -> Result<String, crate::CoreError> {
     let n = e.node(t)?;
     if !n.storage.is_empty() {
         return Ok(n.storage.clone());
@@ -714,7 +716,7 @@ pub(crate) fn storage_kind(e: &mut Engine, t: &str) -> Result<String, String> {
         "union" | "intersection" => {
             let mut kinds = std::collections::BTreeSet::new();
             for part in &n.parts {
-                let kind = storage_kind(e, &part)?;
+                let kind = storage_kind(e, part)?;
                 if kind != "null" && kind != "any" {
                     kinds.insert(kind);
                 }
@@ -733,7 +735,11 @@ pub(crate) fn storage_kind(e: &mut Engine, t: &str) -> Result<String, String> {
         .into(),
     })
 }
-fn storage_capabilities(e: &mut Engine, t: &str, kind: &str) -> Result<Vec<String>, String> {
+fn storage_capabilities(
+    e: &mut Engine,
+    t: &str,
+    kind: &str,
+) -> Result<Vec<String>, crate::CoreError> {
     let mut result = vec![
         "symbol",
         "comparable",

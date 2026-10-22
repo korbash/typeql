@@ -32,16 +32,16 @@ impl Index {
         &mut self,
         name: &str,
         spaces: &HashMap<&str, &Space>,
-    ) -> Result<BTreeMap<String, Vec<Entry>>, String> {
+    ) -> Result<BTreeMap<String, Vec<Entry>>, crate::CoreError> {
         if let Some(result) = self.resolved.get(name) {
             return Ok(result.clone());
         }
         if !self.active.insert(name.into()) {
-            return Err(format!("cyclic namespace import {name}"));
+            return Err(format!("cyclic namespace import {name}").into());
         }
         let space = spaces
             .get(name)
-            .ok_or_else(|| format!("unknown namespace {name}"))?;
+            .ok_or_else(|| crate::CoreError::Invalid(format!("unknown namespace {name}")))?;
         let mut inherited = BTreeMap::new();
         for dependency in &space.imports {
             for (id, entries) in self.resolve(dependency, spaces)? {
@@ -74,11 +74,13 @@ impl Index {
         Ok(all)
     }
 }
-pub fn evaluate(request: &Value) -> Result<Value, String> {
+pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     match request["method"].as_str().unwrap_or("") {
         "index" | "imports" => {
-            let spaces: Vec<Space> = serde_json::from_value(request["spaces"].clone())
-                .map_err(|e| format!("invalid namespace catalog: {e}"))?;
+            let spaces: Vec<Space> =
+                serde_json::from_value(request["spaces"].clone()).map_err(|e| {
+                    crate::CoreError::Invalid(format!("invalid namespace catalog: {e}"))
+                })?;
             let by_name: HashMap<_, _> = spaces.iter().map(|s| (s.name.as_str(), s)).collect();
             let mut index = Index::default();
             for space in &spaces {
@@ -157,6 +159,6 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
             result.sort_by_key(|v| v["priority"].as_u64().unwrap_or(u64::MAX));
             Ok(json!(result))
         }
-        method => Err(format!("unknown namespace operation {method}")),
+        method => Err(format!("unknown namespace operation {method}").into()),
     }
 }

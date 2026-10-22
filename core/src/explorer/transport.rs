@@ -11,7 +11,7 @@ pub(super) struct Dictionary {
     pub(super) views: HashMap<String, Value>,
 }
 impl Dictionary {
-    fn row(&mut self, value: Value) -> Result<Value, String> {
+    fn row(&mut self, value: Value) -> Result<Value, crate::CoreError> {
         let key = crate::storage::canonical_key(&value)?;
         let id = if let Some(id) = self.index.get(&key) {
             *id
@@ -23,7 +23,7 @@ impl Dictionary {
         };
         Ok(json!(id))
     }
-    fn list(&mut self, value: &mut Value) -> Result<(), String> {
+    fn list(&mut self, value: &mut Value) -> Result<(), crate::CoreError> {
         if let Some(rows) = value.as_array_mut() {
             for row in rows {
                 *row = self.row(row.take())?;
@@ -31,7 +31,12 @@ impl Dictionary {
         }
         Ok(())
     }
-    pub fn view(&mut self, key: &str, full: &Value, request: &Value) -> Result<Value, String> {
+    pub fn view(
+        &mut self,
+        key: &str,
+        full: &Value,
+        request: &Value,
+    ) -> Result<Value, crate::CoreError> {
         if self.id.is_empty() {
             self.id = format!("rows:{}", crate::allocate()?);
         }

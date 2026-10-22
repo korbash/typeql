@@ -1,7 +1,6 @@
-//! Stable native failure codes. Legacy internal string errors are classified at
-//! this boundary while typed storage failures retain their original category.
+//! Stable native failure codes, assigned at the source of a failure.
 use std::{any::Any, fmt};
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CoreError {
     Restart(String),
     Rebind,
@@ -9,6 +8,7 @@ pub enum CoreError {
     Storage(String),
     Invalid(String),
     Internal(String),
+    Limit(String),
 }
 impl CoreError {
     pub fn code(&self) -> &'static str {
@@ -19,12 +19,7 @@ impl CoreError {
             Self::Storage(_) => "storage",
             Self::Invalid(_) => "invalid-request",
             Self::Internal(_) => "internal",
-        }
-    }
-    pub(crate) fn storage(message: String) -> Self {
-        match Self::from(message) {
-            Self::Invalid(message) => Self::Storage(message),
-            other => other,
+            Self::Limit(_) => "resource-limit",
         }
     }
     pub(crate) fn from_panic(failure: Box<dyn Any + Send>) -> Self {
@@ -44,20 +39,12 @@ impl CoreError {
 }
 impl From<String> for CoreError {
     fn from(message: String) -> Self {
-        if message == "model binding required" {
-            Self::Rebind
-        } else if message.contains("semantic owner generation changed")
-            || message.starts_with("SDK changed during owner startup")
-            || message.starts_with("semantic command was rolled back")
-        {
-            Self::Restart(message)
-        } else if message.contains("changed during") || message.starts_with("environment changed") {
-            Self::InputConflict(message)
-        } else if message.starts_with("storage ") {
-            Self::Storage(message)
-        } else {
-            Self::Invalid(message)
-        }
+        Self::Invalid(message)
+    }
+}
+impl From<&str> for CoreError {
+    fn from(message: &str) -> Self {
+        Self::Invalid(message.into())
     }
 }
 impl fmt::Display for CoreError {
@@ -68,8 +55,26 @@ impl fmt::Display for CoreError {
             | Self::InputConflict(s)
             | Self::Storage(s)
             | Self::Invalid(s)
-            | Self::Internal(s) => f.write_str(s),
+            | Self::Internal(s)
+            | Self::Limit(s) => f.write_str(s),
         }
     }
 }
 impl std::error::Error for CoreError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn messages_cannot_impersonate_control_errors() {
+        for message in [
+            "model binding required",
+            "source changed during a semantic command",
+            "storage failure",
+            "restart its Lua owner",
+        ] {
+            assert_eq!(CoreError::from(message).code(), "invalid-request");
+        }
+        assert_eq!(CoreError::Rebind.code(), "rebind");
+    }
+}

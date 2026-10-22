@@ -16,10 +16,10 @@ pub fn parse(source: &str) -> Result<serde_json::Value, String> {
                 }
             }
             for field in ["source", "revision", "version"] {
-                if !sdk
+                if sdk
                     .get(field)
                     .and_then(|v| v.as_str())
-                    .is_some_and(|s| !s.trim().is_empty())
+                    .is_none_or(|s| s.trim().is_empty())
                 {
                     return Err(format!("sdk {field} must be a nonempty string"));
                 }

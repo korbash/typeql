@@ -25,7 +25,7 @@ pub struct Contexts {
 impl Contexts {
     pub fn new(settings: Settings, explorer: Explorer) -> Self {
         let mut editor = Worker::default();
-        editor.restrict_user_code();
+        editor.configure_editor_policy();
         Self {
             settings,
             explorer,

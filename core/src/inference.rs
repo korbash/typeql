@@ -7,7 +7,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
-type Result<T> = std::result::Result<T, String>;
+type Result<T> = std::result::Result<T, crate::CoreError>;
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 struct World {
     choices: BTreeMap<usize, usize>,
@@ -56,13 +56,14 @@ fn worlds(
     }
     Ok(vec![world])
 }
+type GuardBranches = [Vec<(usize, String, bool)>; 2];
 struct Analysis<'a> {
     e: &'a mut Engine,
     null: &'a str,
     builtins: &'a Value,
     plans: &'a crate::storage::ObjectMap<u64, Plan>,
     types: HashMap<usize, String>,
-    guards: HashMap<usize, [Vec<(usize, String, bool)>; 2]>,
+    guards: HashMap<usize, GuardBranches>,
     cache: HashMap<(usize, World), String>,
 }
 impl Analysis<'_> {
@@ -109,7 +110,7 @@ impl Analysis<'_> {
             "union" | "intersection" => {
                 let mut out = if n.tag == "union" { "0" } else { "1" }.to_owned();
                 for part in &n.parts {
-                    let t = self.physical(&part)?;
+                    let t = self.physical(part)?;
                     out = self.e.combine(&n.tag, &out, &t)?;
                 }
                 Ok(out)
@@ -624,7 +625,7 @@ pub(crate) fn result(
         let mut seen = HashSet::new();
         let plan = loop {
             if !seen.insert(source_id) {
-                return Err("cyclic inference source".to_owned());
+                return Err(crate::CoreError::Invalid("cyclic inference source".into()));
             }
             let record = catalog.sources.get(source_id)?;
             if record.data.tag != "group" {
@@ -636,7 +637,7 @@ pub(crate) fn result(
             break record.data.id;
         };
         let scenarios = plan
-            .map(|p| worlds(p as usize, &catalog.plans, World::default(), 0))
+            .map(|p| worlds(p, &catalog.plans, World::default(), 0))
             .transpose()?
             .unwrap_or_else(|| vec![World::default()]);
         crate::context::with_sets(|e| {

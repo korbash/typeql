@@ -216,7 +216,7 @@ enum Definition {
         #[serde(default)]
         filtered: bool,
         literal_variants: Option<Vec<LiteralVariant>>,
-        owner: Option<DimensionView>,
+        owner: Option<Box<DimensionView>>,
         metadata: Option<TypeMetadata>,
         shape: Option<TypeView>,
         canonical: Option<u64>,
@@ -468,19 +468,22 @@ impl Codec for Definition {
 fn directory(db: &Store, scope: u64, name: &str) -> Result<Vec<u64>> {
     read!(db, tx, {
         tx.open_multimap_table(NAMES)
-            .map_err(|e| e.to_string())?
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
             .get((scope, name))
-            .map_err(|e| e.to_string())?
-            .map(|id| id.map(|id| id.value()).map_err(|e| e.to_string()))
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            .map(|id| {
+                id.map(|id| id.value())
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))
+            })
             .collect()
     })
 }
 fn directory_insert(db: &Store, scope: u64, name: &str, id: u64) -> Result<()> {
     db.write(|tx| {
         tx.open_multimap_table(NAMES)
-            .map_err(|e| e.to_string())?
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
             .insert((scope, name), id)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         Ok(())
     })
 }
@@ -499,24 +502,30 @@ fn index_registry(db: &Store, root: u64) -> Result<()> {
                 return Ok(());
             }
             self.db.write(|tx| {
-                let mut names = tx.open_multimap_table(NAMES).map_err(|e| e.to_string())?;
+                let mut names = tx
+                    .open_multimap_table(NAMES)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 let keys = names
                     .range((scope, "\0")..(scope, "\u{1}"))
-                    .map_err(|e| e.to_string())?
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .map(|row| {
                         row.map(|(key, _)| key.value().1.to_owned())
-                            .map_err(|e| e.to_string())
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))
                     })
                     .collect::<Result<Vec<_>>>()?;
                 for key in keys {
                     names
                         .remove_all((scope, key.as_str()))
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 }
                 Ok(())
             })?;
             directory_insert(self.db, scope, "\0directory", scope)
         }
+        #[expect(
+            clippy::too_many_arguments,
+            reason = "index traversal carries the target identity and its scope coordinates together"
+        )]
         fn leaf(
             &mut self,
             target: u64,
@@ -644,75 +653,6 @@ fn index_registry(db: &Store, root: u64) -> Result<()> {
     writer.walk(root, "", "", &mut Vec::new(), 0)?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    #[test]
-    fn presentation_reads_select_only_matching_bindings_and_track_renamed_members() {
-        let db = Store::memory().unwrap();
-        let root = db.allocate().unwrap();
-        let group = db.allocate().unwrap();
-        let target = db.allocate().unwrap();
-        let other = db.allocate().unwrap();
-        for (id, key, name) in [(target, "0", "Chosen"), (other, "1", "Unrelated")] {
-            evaluate(
-                &db,
-                &json!({"method":"definition_put","id":id,"definition":{
-                    "kind":"Dimension","key":key,"name":name,"named":true,"alias":false
-                }}),
-            )
-            .unwrap();
-        }
-        evaluate(&db,&json!({"method":"definition_put","id":group,"definition":{"kind":"Group","members":{"s:Chosen":target,"s:Unrelated":other}}})).unwrap();
-        evaluate(&db,&json!({"method":"definition_put","id":root,"definition":{"kind":"Group","members":{"s:base":group}}})).unwrap();
-        evaluate(
-            &db,
-            &json!({"method":"registry_put","selector":"fixture","id":root}),
-        )
-        .unwrap();
-        let before = db.reads.get();
-        let rows = evaluate(
-            &db,
-            &json!({"method":"definition_visible","scope":group,"types":["0"]}),
-        )
-        .unwrap();
-        assert_eq!(rows[0]["id"], target);
-        assert_eq!(rows.as_array().unwrap().len(), 1);
-        assert!(db.reads.get() - before <= 2);
-        assert_eq!(
-            evaluate(
-                &db,
-                &json!({"method":"definition_addresses","root":root,"target":target})
-            )
-            .unwrap(),
-            json!(["base.Chosen"])
-        );
-        evaluate(&db,&json!({"method":"definition_put","id":group,"definition":{"kind":"Group","members":{"s:Renamed":target}}})).unwrap();
-        evaluate(
-            &db,
-            &json!({"method":"registry_put","selector":"fixture","id":root}),
-        )
-        .unwrap();
-        assert_eq!(
-            evaluate(
-                &db,
-                &json!({"method":"definition_addresses","root":root,"target":target})
-            )
-            .unwrap(),
-            json!(["base.Renamed"])
-        );
-        assert_eq!(
-            evaluate(
-                &db,
-                &json!({"method":"definition_visible","scope":group,"types":["1"]})
-            )
-            .unwrap(),
-            json!([])
-        );
-    }
-}
 pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_json::Value> {
     use serde_json::{json, Value};
     match request["method"].as_str().unwrap_or("") {
@@ -737,19 +677,21 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 .ok_or("missing namespace index scope")?;
             let prefix = "\0ns:";
             db.write(|tx| {
-                let mut names = tx.open_multimap_table(NAMES).map_err(|e| e.to_string())?;
+                let mut names = tx
+                    .open_multimap_table(NAMES)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 let keys = names
                     .range((scope, prefix)..(scope, "\0ns;"))
-                    .map_err(|e| e.to_string())?
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .map(|row| {
                         row.map(|(key, _)| key.value().1.to_owned())
-                            .map_err(|e| e.to_string())
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))
                     })
                     .collect::<Result<Vec<_>>>()?;
                 for key in keys {
                     names
                         .remove_all((scope, key.as_str()))
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 }
                 Ok(())
             })?;
@@ -776,7 +718,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                         path: path.into(),
                         semantic_id: row["semantic_id"].as_str().map(str::to_owned),
                         definition: serde_json::from_value(row["definition"].clone())
-                            .map_err(|e| e.to_string())?,
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
                     },
                 )?;
                 directory_insert(db, scope, &format!("\0ns:{relation}"), id)?;
@@ -917,7 +859,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
         "lexical_map_put" => {
             let members: BTreeMap<String, ScopeValue> =
                 serde_json::from_value(request["members"].clone())
-                    .map_err(|e| format!("invalid lexical map: {e}"))?;
+                    .map_err(|e| crate::CoreError::Storage(format!("invalid lexical map: {e}")))?;
             let id = db.identity("lexical-map", &members, false)?;
             db.save(Role::Definition, &id, &Definition::LexicalMap { members })?;
             Ok(json!(id))
@@ -939,10 +881,12 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                     None => return Ok(Value::Null),
                     _ => return Err("invalid lexical scope row".into()),
                 };
-                serde_json::to_value(bindings).map_err(|e| e.to_string())
+                serde_json::to_value(bindings).map_err(|e| crate::CoreError::Storage(e.to_string()))
             } else {
-                let bindings = serde_json::from_value(request["bindings"].clone())
-                    .map_err(|e| format!("invalid lexical bindings: {e}"))?;
+                let bindings =
+                    serde_json::from_value(request["bindings"].clone()).map_err(|e| {
+                        crate::CoreError::Storage(format!("invalid lexical bindings: {e}"))
+                    })?;
                 let id = db.selected_id(Role::Definition, &selector)?;
                 db.save(
                     Role::Definition,
@@ -964,9 +908,9 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             db.write(|tx| {
                 if tx
                     .open_table(SELECTORS)
-                    .map_err(|e| e.to_string())?
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .remove((Role::Definition as u8, selector))
-                    .map_err(|e| e.to_string())?
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .is_some()
                 {
                     db.changed.set(true);
@@ -982,8 +926,8 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             let function_id = request["function_id"]
                 .as_u64()
                 .ok_or("missing function ID")?;
-            let arguments: Vec<Argument> =
-                serde_json::from_value(request["arguments"].clone()).map_err(|e| e.to_string())?;
+            let arguments: Vec<Argument> = serde_json::from_value(request["arguments"].clone())
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             let bytes = canonical_key(&(function_id, &arguments))?;
             let selector = format!("application:{:x}", Sha256::digest(&bytes));
             if request["method"] == "application_get" {
@@ -1026,26 +970,28 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
         "definition_put" => {
             let id = request["id"].as_u64().ok_or("missing definition ID")?;
             let definition: Definition = serde_json::from_value(request["definition"].clone())
-                .map_err(|e| format!("invalid SDK definition: {e}"))?;
+                .map_err(|e| crate::CoreError::Storage(format!("invalid SDK definition: {e}")))?;
             db.save(Role::Definition, &id, &definition)?;
             if let Definition::Dimension {
                 owner: Some(owner), ..
             } = &definition
             {
                 db.write(|tx| {
-                    let mut names = tx.open_multimap_table(NAMES).map_err(|e| e.to_string())?;
+                    let mut names = tx
+                        .open_multimap_table(NAMES)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     let keys = names
                         .range((id, "\0catalog")..(id, "\0cataloh"))
-                        .map_err(|e| e.to_string())?
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                         .map(|row| {
                             row.map(|(key, _)| key.value().1.to_owned())
-                                .map_err(|e| e.to_string())
+                                .map_err(|e| crate::CoreError::Storage(e.to_string()))
                         })
                         .collect::<Result<Vec<_>>>()?;
                     for key in keys {
                         names
                             .remove_all((id, key.as_str()))
-                            .map_err(|e| e.to_string())?;
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     }
                     Ok(())
                 })?;
@@ -1088,7 +1034,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 db.load::<_, Definition>(Role::Definition, &id)?
                     .ok_or("missing SDK definition")?,
             )
-            .map_err(|e| e.to_string())
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))
         }
         "registry_put" => {
             if db.volatile_input.get() {
@@ -1105,7 +1051,10 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             let inputs = match request["inputs"].as_array() {
                 Some(values) => values
                     .iter()
-                    .map(|v| v.as_u64().ok_or("invalid registry input".into()))
+                    .map(|v| {
+                        v.as_u64()
+                            .ok_or(crate::CoreError::Storage("invalid registry input".into()))
+                    })
                     .collect::<Result<Vec<_>>>()?,
                 None => match db.load(Role::Definition, &id)? {
                     Some(Definition::Registry { value, .. }) => db
@@ -1134,10 +1083,15 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             };
             let ids = db.dependencies_of(id)?;
             read!(db, tx, {
-                let files = tx.open_table(super::FILES).map_err(|e| e.to_string())?;
+                let files = tx
+                    .open_table(super::FILES)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 let mut paths = Vec::new();
                 for id in ids {
-                    if let Some(file) = files.get(id).map_err(|e| e.to_string())? {
+                    if let Some(file) = files
+                        .get(id)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    {
                         paths.push(decode::<super::FileRecord>(file.value())?.path);
                     }
                 }
@@ -1158,5 +1112,74 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             Ok(json!(value))
         }
         _ => Err("unknown SDK definition operation".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn presentation_reads_select_only_matching_bindings_and_track_renamed_members() {
+        let db = Store::memory().unwrap();
+        let root = db.allocate().unwrap();
+        let group = db.allocate().unwrap();
+        let target = db.allocate().unwrap();
+        let other = db.allocate().unwrap();
+        for (id, key, name) in [(target, "0", "Chosen"), (other, "1", "Unrelated")] {
+            evaluate(
+                &db,
+                &json!({"method":"definition_put","id":id,"definition":{
+                    "kind":"Dimension","key":key,"name":name,"named":true,"alias":false
+                }}),
+            )
+            .unwrap();
+        }
+        evaluate(&db,&json!({"method":"definition_put","id":group,"definition":{"kind":"Group","members":{"s:Chosen":target,"s:Unrelated":other}}})).unwrap();
+        evaluate(&db,&json!({"method":"definition_put","id":root,"definition":{"kind":"Group","members":{"s:base":group}}})).unwrap();
+        evaluate(
+            &db,
+            &json!({"method":"registry_put","selector":"fixture","id":root}),
+        )
+        .unwrap();
+        let before = db.reads.get();
+        let rows = evaluate(
+            &db,
+            &json!({"method":"definition_visible","scope":group,"types":["0"]}),
+        )
+        .unwrap();
+        assert_eq!(rows[0]["id"], target);
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert!(db.reads.get() - before <= 2);
+        assert_eq!(
+            evaluate(
+                &db,
+                &json!({"method":"definition_addresses","root":root,"target":target})
+            )
+            .unwrap(),
+            json!(["base.Chosen"])
+        );
+        evaluate(&db,&json!({"method":"definition_put","id":group,"definition":{"kind":"Group","members":{"s:Renamed":target}}})).unwrap();
+        evaluate(
+            &db,
+            &json!({"method":"registry_put","selector":"fixture","id":root}),
+        )
+        .unwrap();
+        assert_eq!(
+            evaluate(
+                &db,
+                &json!({"method":"definition_addresses","root":root,"target":target})
+            )
+            .unwrap(),
+            json!(["base.Renamed"])
+        );
+        assert_eq!(
+            evaluate(
+                &db,
+                &json!({"method":"definition_visible","scope":group,"types":["1"]})
+            )
+            .unwrap(),
+            json!([])
+        );
     }
 }

@@ -148,7 +148,7 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
     ),
     ("typeql.pair", false, &[]),
 ];
-fn applicable(request: &Value) -> Result<Vec<&str>, String> {
+fn applicable(request: &Value) -> Result<Vec<&str>, crate::CoreError> {
     let shape = request["shape"].as_str().ok_or("missing metric shape")?;
     let mut result = Vec::new();
     for group in request["groups"]
@@ -157,7 +157,7 @@ fn applicable(request: &Value) -> Result<Vec<&str>, String> {
     {
         let name = group.as_str().ok_or("invalid operation group")?;
         if !GROUPS.iter().any(|g| g.0 == name) {
-            return Err(format!("unknown builtin group {name}"));
+            return Err(format!("unknown builtin group {name}").into());
         }
         let target = match name {
             "typeql.symbol" => "any",
@@ -171,7 +171,7 @@ fn applicable(request: &Value) -> Result<Vec<&str>, String> {
     }
     Ok(result)
 }
-pub fn evaluate(request: &Value) -> Result<Value, String> {
+pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     if request["method"] == "filtered_source_key" {
         return Ok(json!(crate::sources::filtered_key(
             request["base"].as_str().ok_or("missing source key")?,
@@ -279,7 +279,9 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
 
 /// Canonical result carrier and arity for the SQL scalar calls exposed by Lua.
 /// Tuple construction/projection has a semantic result supplied by inference.
-pub(crate) fn call_signature(name: &str) -> Result<(Option<&'static str>, usize, usize), String> {
+pub(crate) fn call_signature(
+    name: &str,
+) -> Result<(Option<&'static str>, usize, usize), crate::CoreError> {
     let signature = match name {
         "cast_string" | "lower" | "upper" | "trim" => (Some("String"), 1, 1),
         "cast_number" | "floor" | "ceil" | "abs" | "hour" | "year" => (Some("Number"), 1, 1),
@@ -305,7 +307,7 @@ pub(crate) fn call_signature(name: &str) -> Result<(Option<&'static str>, usize,
             let (prefix, unit) = ["datediff_", "utc_period_", "period_"]
                 .iter()
                 .find_map(|p| name.strip_prefix(p).map(|unit| (*p, unit)))
-                .ok_or_else(|| format!("unknown scalar call {name}"))?;
+                .ok_or_else(|| crate::CoreError::Invalid(format!("unknown scalar call {name}")))?;
             let period = match unit {
                 "second" => "Second",
                 "minute" => "Minute",
@@ -315,7 +317,7 @@ pub(crate) fn call_signature(name: &str) -> Result<(Option<&'static str>, usize,
                 "month" => "Month",
                 "quarter" => "Quarter",
                 "year" => "Year",
-                _ => return Err(format!("invalid temporal unit {unit}")),
+                _ => return Err(format!("invalid temporal unit {unit}").into()),
             };
             match prefix {
                 "datediff_" => (Some("Number"), 2, 2),

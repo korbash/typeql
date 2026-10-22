@@ -2,7 +2,7 @@
 //! The resolution itself is never cached by type/name: aliases, ranks and local
 //! declaration identities are supplied on every lookup.
 use serde_json::{json, Value};
-pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
+pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     let mut result = crate::set_requests::evaluate(request)?;
     let value = &result["value"];
     if value["full"] != true {
@@ -32,7 +32,9 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                     .as_u64()
                     .ok_or("missing declaration handle")?,
             )?
-            .ok_or("unknown resolved declaration".to_owned())
+            .ok_or(crate::CoreError::Invalid(
+                "unknown resolved declaration".into(),
+            ))
     })?;
     let application = &declaration["application"];
     if !application.is_object() {

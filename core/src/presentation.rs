@@ -31,13 +31,13 @@ impl Renderer<'_> {
         }
         name
     }
-    fn list(&mut self, ids: &[Id]) -> Result<String, String> {
+    fn list(&mut self, ids: &[Id]) -> Result<String, crate::CoreError> {
         ids.iter()
             .map(|id| self.render(*id))
             .collect::<Result<Vec<_>, _>>()
             .map(|v| v.join(", "))
     }
-    fn render(&mut self, id: Id) -> Result<String, String> {
+    fn render(&mut self, id: Id) -> Result<String, crate::CoreError> {
         if self.remaining == 0 {
             return Ok("…".into());
         }
@@ -124,7 +124,11 @@ impl Renderer<'_> {
             }
             E::Unary {
                 operator, operand, ..
-            } => format!("({} {})", operator.to_lowercase(), self.render(*operand)?),
+            } => format!(
+                "({} {})",
+                operator.as_str().to_lowercase(),
+                self.render(*operand)?
+            ),
             E::Property { parent, name, .. } => {
                 let parent = self.render(*parent)?;
                 let path = match &m.source_type {
@@ -293,7 +297,7 @@ impl Renderer<'_> {
         })
     }
 }
-fn formula(id: usize, labels: &Labels) -> Result<Value, String> {
+fn formula(id: usize, labels: &Labels) -> Result<Value, crate::CoreError> {
     let mut r = Renderer {
         labels,
         remaining: 512,
@@ -308,7 +312,7 @@ fn structure(
     dtype: &str,
     level: usize,
     budget: &mut usize,
-) -> Result<Value, String> {
+) -> Result<Value, crate::CoreError> {
     let n = engine.node(dtype)?;
     let mut out = json!({"type":dtype,"operation":n.tag,"children":[]});
     *budget = budget.saturating_sub(1);
@@ -357,7 +361,7 @@ fn lineage(
     visited: &mut HashSet<usize>,
     remaining: &mut usize,
     level: usize,
-) -> Result<Value, String> {
+) -> Result<Value, crate::CoreError> {
     let p = crate::context::with(|c| c.catalog.borrow().plans.get(&(id as u64)))?
         .ok_or("unknown construction plan")?;
     let mut out = json!({"operation":p.tag,"name":p.name,"children":[]});
@@ -408,7 +412,7 @@ fn source_lineage(
     visited: &mut HashSet<crate::sources::Id>,
     remaining: &mut usize,
     level: usize,
-) -> Result<Value, String> {
+) -> Result<Value, crate::CoreError> {
     let record = crate::context::with(|c| c.catalog.borrow().sources.get(id))?;
     if record.data.tag == "plan" {
         if let Some(plan) = record.data.id {
@@ -465,10 +469,10 @@ fn source_lineage(
     out["children"] = json!(children);
     Ok(out)
 }
-pub fn evaluate(request: &Value) -> Result<Value, String> {
+pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     let labels: Labels =
         serde_json::from_value(request.get("labels").cloned().unwrap_or(json!({})))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
     if request["method"] == "formula" {
         return formula(
             request["expression"]

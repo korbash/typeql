@@ -76,7 +76,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let (_, initialize_ms) = request(1, "initialize", json!({}))?;
     // didOpen and the first hover share one measured interval.
-    drop(request);
     let open_started = Instant::now();
     write_message(
         &mut input,

@@ -1,6 +1,6 @@
 //! Builtin operations validate, infer and construct formulas in one native call.
 use serde_json::{json, Value};
-type Result<T> = std::result::Result<T, String>;
+type Result<T> = std::result::Result<T, crate::CoreError>;
 #[derive(serde::Deserialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 enum Operation {
@@ -65,7 +65,7 @@ fn builtin(s: &Value, name: &str) -> Result<Value> {
     s["builtins"][name]
         .as_str()
         .map(|v| json!(v))
-        .ok_or_else(|| format!("missing builtin {name}"))
+        .ok_or_else(|| crate::CoreError::Invalid(format!("missing builtin {name}")))
 }
 fn kind(t: &Value, _s: &Value) -> Result<Value> {
     crate::context::with_sets(|e| {
@@ -132,7 +132,7 @@ fn argument(
         "boolean" => "Bool",
         "number" => "Number",
         "string" => "String",
-        v => return Err(format!("unsupported TypeQL literal type {v}")),
+        v => return Err(format!("unsupported TypeQL literal type {v}").into()),
     };
     let carrier = builtin(s, name)?;
     let dtype = expected.unwrap_or(&carrier);
@@ -205,7 +205,7 @@ fn group_dimension(m: &Operand, r: &Operand) -> Result<bool> {
     let dimensions = crate::context::with(|c| {
         let catalog = c.catalog.borrow();
         let record = catalog.sources.get(r.source_id)?;
-        Ok::<_, String>(if record.data.tag == "group" {
+        Ok::<_, crate::CoreError>(if record.data.tag == "group" {
             record.data.dimensions.clone()
         } else {
             Vec::new()
@@ -251,7 +251,7 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
     let mut partition = Vec::new();
     let mut ordering = Vec::new();
     let operation: Operation = serde_json::from_value(r["name"].clone())
-        .map_err(|e| format!("invalid builtin operation: {e}"))?;
+        .map_err(|e| crate::CoreError::Invalid(format!("invalid builtin operation: {e}")))?;
     match operation {
         Operation::Compare => {
             let b = argument(
@@ -382,7 +382,8 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
                 return Err(format!(
                     "invalid argument count for {call}: got {}, expected {min}..={max}",
                     args.len() + 1
-                ));
+                )
+                .into());
             }
             if let Some(result) = result {
                 returns = builtin(s, result)?;
@@ -491,12 +492,12 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
                 "sum" | "avg" => {
                     let input_kind = kind(&json!(receiver.dtype), s)?;
                     if input_kind != "number" && !(aggregate == "sum" && input_kind == "boolean") {
-                        return Err(format!("{aggregate} requires a numeric metric"));
+                        return Err(format!("{aggregate} requires a numeric metric").into());
                     }
                     nullable_value = json!(receiver.nullable);
                 }
                 "min" | "max" => nullable_value = json!(receiver.nullable),
-                _ => return Err(format!("unknown aggregate {aggregate}")),
+                _ => return Err(format!("unknown aggregate {aggregate}").into()),
             }
             returns = if matches!(aggregate, "min" | "max") {
                 json!(receiver.dtype)
@@ -592,7 +593,8 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
                 return Err(format!(
                     "{} requires order_by",
                     options["window"].as_str().unwrap_or("operation")
-                ));
+                )
+                .into());
             }
             if options["window"] == "row_number" && !options["offset"].is_null() {
                 return Err("row_number does not accept offset".into());
@@ -611,7 +613,8 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
                         return Err(format!(
                             "{} {kind} must have the metric source",
                             options["window"].as_str().unwrap_or("operation")
-                        ));
+                        )
+                        .into());
                     }
                 }
             }
@@ -714,9 +717,9 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
         nullable: nullable_value.as_bool(),
         parents: parent_ids.clone(),
         true_refinements: serde_json::from_value(refinements["true"].clone())
-            .map_err(|e| e.to_string())?,
+            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?,
         false_refinements: serde_json::from_value(refinements["false"].clone())
-            .map_err(|e| e.to_string())?,
+            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?,
         ..Default::default()
     };
     let mut result = crate::metric_create::create(
@@ -776,7 +779,7 @@ struct PublicOperation {
 }
 fn public_result(r: &Value, metric: &crate::catalog::Metric) -> Result<Value> {
     let operation: PublicOperation = serde_json::from_value(r["public"].clone())
-        .map_err(|e| format!("invalid public operation: {e}"))?;
+        .map_err(|e| crate::CoreError::Invalid(format!("invalid public operation: {e}")))?;
     let s = &r["semantics"];
     let mut public = s.clone();
     public["left"] = json!(operation.receiver);
@@ -789,7 +792,7 @@ fn public_result(r: &Value, metric: &crate::catalog::Metric) -> Result<Value> {
         arguments.push(match argument {
             PublicArgument::Typed { dtype } => json!(dtype),
             PublicArgument::Literal { kind, value } => {
-                let carrier=match kind.as_str() { "nil"=>"Null", "boolean"=>"Bool", "number"=>"Number", "string"=>"String", v=>return Err(format!("invalid public literal kind {v}")) };
+                let carrier=match kind.as_str() { "nil"=>"Null", "boolean"=>"Bool", "number"=>"Number", "string"=>"String", v=>return Err(format!("invalid public literal kind {v}").into()) };
                 if carrier=="Null" { builtin(s,carrier)? } else {
                     crate::set_requests::evaluate(&json!({"method":"literal","left":builtin(s,carrier)?,"value":value,"null":s["null"]}))?["value"]["type"].clone()
                 }

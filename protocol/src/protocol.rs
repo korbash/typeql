@@ -59,6 +59,16 @@ pub fn read_message(input: &mut impl BufRead) -> Result<Option<Value>, String> {
         .map_err(|failure| failure.to_string())
 }
 
+pub fn write_message(output: &mut impl Write, message: &Value) -> Result<(), String> {
+    let body = serde_json::to_vec(message).map_err(|failure| failure.to_string())?;
+    write!(output, "Content-Length: {}\r\n\r\n", body.len())
+        .map_err(|failure| failure.to_string())?;
+    output
+        .write_all(&body)
+        .map_err(|failure| failure.to_string())?;
+    output.flush().map_err(|failure| failure.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,14 +89,4 @@ mod tests {
             Some(serde_json::json!({}))
         );
     }
-}
-
-pub fn write_message(output: &mut impl Write, message: &Value) -> Result<(), String> {
-    let body = serde_json::to_vec(message).map_err(|failure| failure.to_string())?;
-    write!(output, "Content-Length: {}\r\n\r\n", body.len())
-        .map_err(|failure| failure.to_string())?;
-    output
-        .write_all(&body)
-        .map_err(|failure| failure.to_string())?;
-    output.flush().map_err(|failure| failure.to_string())
 }

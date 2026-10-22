@@ -3,16 +3,19 @@
 local M={}
 local base=_G
 local getenv=os.getenv
-local unpack=table.unpack
+local prefix=string.sub
 function M.enabled() return getenv('TYPEQL_LSP_RESTRICT')=='1' end
 local function copy(value) local result={};for k,v in pairs(value) do result[k]=v end;return result end
+function M.standard_module(name)
+  if M.enabled() and ({math=true,string=true,table=true,utf8=true})[name] then return copy(base[name]) end
+end
 function M.environment(require_module,values)
   if not M.enabled() then
     values=values or {};values.require=require_module
     return setmetatable(values,{__index=base})
   end
   local env=values or {}
-  for _,name in ipairs{'assert','error','ipairs','pairs','next','pcall','xpcall','select','tonumber','tostring','type','rawequal','rawget','rawset','rawlen','setmetatable','getmetatable','print','_VERSION'} do
+  for _,name in ipairs{'assert','error','pcall','xpcall','ipairs','pairs','next','select','tonumber','tostring','type','rawequal','rawget','rawset','rawlen','setmetatable','print','_VERSION'} do
     if env[name]==nil then env[name]=base[name] end
   end
   for _,name in ipairs{'math','string','table','utf8'} do env[name]=copy(base[name]) end
@@ -38,23 +41,9 @@ function M.environment(require_module,values)
 end
 function M.allow_module(name,path)
   if not M.enabled() then return end
-  if name:match('^typeql%.') or (not path and not ({math=true,string=true,table=true,utf8=true})[name]) then
+  assert(type(name)=='string','module name must be a string')
+  if prefix(name,1,7)=='typeql.' or (not path and not ({math=true,string=true,table=true,utf8=true})[name]) then
     error('module is unavailable during restricted LSP evaluation: '..tostring(name),2)
   end
-end
-function M.run(fn,...)
-  if not M.enabled() then return fn(...) end
-  local limit=tonumber(getenv('TYPEQL_LSP_INSTRUCTION_LIMIT')) or 20000000
-  assert(limit>0 and limit<math.huge,'invalid TYPEQL_LSP_INSTRUCTION_LIMIT')
-  local spent=0
-  local old,mask,count=debug.gethook()
-  debug.sethook(function()
-    spent=spent+10000
-    if spent>limit then error('LSP evaluation instruction limit exceeded',0) end
-  end,'',10000)
-  local result=table.pack(xpcall(fn,debug.traceback,...))
-  debug.sethook(old,mask,count)
-  if not result[1] then error(result[2],0) end
-  return unpack(result,2,result.n)
 end
 return M

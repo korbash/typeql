@@ -2,16 +2,16 @@
 use crate::sets::{Engine, Node};
 use serde_json::{json, Value};
 
-fn builtin<'a>(request: &'a Value, name: &str) -> Result<&'a str, String> {
+fn builtin<'a>(request: &'a Value, name: &str) -> Result<&'a str, crate::CoreError> {
     request["builtins"][name]
         .as_str()
-        .ok_or_else(|| format!("missing membership carrier {name}"))
+        .ok_or_else(|| crate::CoreError::Invalid(format!("missing membership carrier {name}")))
 }
 pub(crate) fn literal(
     engine: &mut Engine,
     value: &Value,
     primitive: &str,
-) -> Result<String, String> {
+) -> Result<String, crate::CoreError> {
     if value["nonfinite"] == true {
         return Err("literal values must be finite".into());
     }
@@ -57,7 +57,7 @@ fn contains(
     target: &str,
     value: &Value,
     request: &Value,
-) -> Result<bool, String> {
+) -> Result<bool, crate::CoreError> {
     if value.is_null() {
         return engine
             .disjoint(target, builtin(request, "Null")?)
@@ -97,7 +97,7 @@ fn contains(
         }
         "union" => {
             for part in &node.parts {
-                if contains(engine, &part, value, request)? {
+                if contains(engine, part, value, request)? {
                     return Ok(true);
                 }
             }
@@ -105,7 +105,7 @@ fn contains(
         }
         "intersection" => {
             for part in &node.parts {
-                if !contains(engine, &part, value, request)? {
+                if !contains(engine, part, value, request)? {
                     return Ok(false);
                 }
             }
@@ -129,11 +129,11 @@ fn accepts(
     target: &str,
     value: &Value,
     request: &Value,
-) -> Result<bool, String> {
+) -> Result<bool, crate::CoreError> {
     let node = engine.node(target)?;
     if node.tag == "union" {
         for part in &node.parts {
-            if accepts(engine, &part, value, request)? {
+            if accepts(engine, part, value, request)? {
                 return Ok(true);
             }
         }
@@ -141,7 +141,7 @@ fn accepts(
     }
     if node.tag == "intersection" {
         for part in &node.parts {
-            if !accepts(engine, &part, value, request)? {
+            if !accepts(engine, part, value, request)? {
                 return Ok(false);
             }
         }
@@ -166,7 +166,7 @@ fn symbolic(
     target: &str,
     request: &Value,
     view: bool,
-) -> Result<Value, String> {
+) -> Result<Value, crate::CoreError> {
     let view = view
         || request["view_keys"]
             .as_array()
@@ -197,7 +197,7 @@ fn symbolic(
         if node.tag == "union" || node.tag == "intersection" {
             let mut parts = Vec::new();
             for part in &node.parts {
-                parts.push(symbolic(engine, dtype, &part, request, false)?);
+                parts.push(symbolic(engine, dtype, part, request, false)?);
             }
             return Ok(json!({"action":node.tag,"parts":parts}));
         }
@@ -234,7 +234,7 @@ fn symbolic(
     }
     Ok(json!({"action":"lookup","target":target}))
 }
-pub(crate) fn analyze(engine: &mut Engine, request: &Value) -> Result<Value, String> {
+pub(crate) fn analyze(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
     let target = request["left"].as_str().unwrap_or("0");
     let value = &request["value"];
     match request["method"].as_str().unwrap_or("") {
@@ -247,6 +247,6 @@ pub(crate) fn analyze(engine: &mut Engine, request: &Value) -> Result<Value, Str
             request,
             request["view"] == true,
         ),
-        method => Err(format!("unknown membership operation {method}")),
+        method => Err(format!("unknown membership operation {method}").into()),
     }
 }

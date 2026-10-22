@@ -73,6 +73,23 @@ fn parameter(parameter: &Value, value: &Value) -> ApiResult<Parameter> {
             if !matches(r"(?i)^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$", &text) {
                 return Err(error("ожидается конечное число"));
             }
+            if matches(r"^[+-]?\d+$", &text) {
+                if text
+                    .trim_start_matches(['+', '-'])
+                    .trim_start_matches('0')
+                    .len()
+                    > 38
+                {
+                    return Err(error("целое число превышает точность Snowflake NUMBER(38)"));
+                }
+                // Keep exact integers, including values above 2^53, and let
+                // Snowflake use integer-only positions such as LIMIT/OFFSET.
+                return Ok(Parameter {
+                    kind: "FIXED",
+                    value: if text == "-0" { "0".into() } else { text },
+                    cast: None,
+                });
+            }
             let n = text
                 .parse::<f64>()
                 .map_err(|_| error("ожидается конечное число"))?;
@@ -254,10 +271,35 @@ pub fn bind_parameters(preview: &Value, values: &Value) -> ApiResult<BoundQuery>
         bindings: Value::Object(bindings),
     })
 }
+
+pub fn select(sql: &str) -> bool {
+    super::matches(r"(?i)^(?:SELECT|WITH)\b", sql.trim())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn integer_bindings_keep_precision_and_work_in_integer_positions() {
+        let preview = json!({"sql":"SELECT :n LIMIT :limit OFFSET :offset", "parameters":[{"name":"n","value_type":"Number"},{"name":"limit","value_type":"Number"},{"name":"offset","value_type":"Number"}]});
+        let bound = bind_parameters(
+            &preview,
+            &json!({"n":9223372036854775807_i64,"limit":"20","offset":0}),
+        )
+        .unwrap();
+        assert_eq!(bound.statement, "SELECT ? LIMIT ? OFFSET ?");
+        assert_eq!(
+            bound.bindings,
+            json!({"1":{"type":"FIXED","value":"9223372036854775807"},"2":{"type":"FIXED","value":"20"},"3":{"type":"FIXED","value":"0"}})
+        );
+        assert_eq!(
+            parameter(&json!({"value_type":"Number"}), &json!(1.25))
+                .unwrap()
+                .kind,
+            "REAL"
+        );
+        assert!(parameter(&json!({"value_type":"Number"}), &json!("9".repeat(39))).is_err());
+    }
     #[test]
     fn execution_keeps_strings_dates_and_repeated_parameters_in_bindings() {
         let preview = json!({"sql":"SELECT :name, :date, :name, ':name' -- :date", "parameters":[{"name":"name","value_type":"String"},{"name":"date","value_type":"Date"}]});
@@ -285,7 +327,7 @@ mod tests {
             ("1e-7", "1e-7"),
             ("1e-6", "0.000001"),
             ("-0", "0"),
-            ("9007199254740993", "9007199254740992"),
+            ("9007199254740993", "9007199254740993"),
         ] {
             let sql = bind_sql(
                 &preview,
@@ -317,8 +359,4 @@ mod tests {
             assert!(bind_sql(&p, &v).is_err());
         }
     }
-}
-
-pub fn select(sql: &str) -> bool {
-    super::matches(r"(?i)^(?:SELECT|WITH)\b", sql.trim())
 }

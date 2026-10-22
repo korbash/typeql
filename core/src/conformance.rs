@@ -54,7 +54,7 @@ fn issue(
     issues.push(item);
 }
 
-pub fn evaluate(request: &Value) -> Result<Value, String> {
+pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     if request["method"] == "primitive_type" {
         return Ok(json!(primitive_type(
             request["value"].as_str().unwrap_or("STRING")
@@ -63,10 +63,7 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
     let mut tables = BTreeMap::new();
     for (index, model) in array(&request["observed"]).enumerate() {
         if !model.is_object() {
-            return Err(format!(
-                "observed catalog model #{} must be a table",
-                index + 1
-            ));
+            return Err(format!("observed catalog model #{} must be a table", index + 1).into());
         }
         let mut name = model["table"]
             .as_str()
@@ -74,10 +71,7 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
             .unwrap_or("")
             .to_owned();
         if name.is_empty() {
-            return Err(format!(
-                "observed catalog model #{} has no table name",
-                index + 1
-            ));
+            return Err(format!("observed catalog model #{} has no table name", index + 1).into());
         }
         if !name.contains('.') {
             name = format!(
@@ -87,7 +81,7 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
         }
         name = name.to_uppercase();
         if tables.contains_key(&name) {
-            return Err(format!("duplicate observed table {name}"));
+            return Err(format!("duplicate observed table {name}").into());
         }
         let grain: HashSet<_> = array(&model["grain"])
             .map(|v| text(v).to_uppercase())
@@ -104,13 +98,12 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
                 .unwrap_or("")
                 .to_uppercase();
             if physical.is_empty() {
-                return Err(format!(
-                    "observed table {name} column #{} has no name",
-                    index + 1
-                ));
+                return Err(
+                    format!("observed table {name} column #{} has no name", index + 1).into(),
+                );
             }
             if columns.contains_key(&physical) {
-                return Err(format!("duplicate observed column {name}.{physical}"));
+                return Err(format!("duplicate observed column {name}.{physical}").into());
             }
             columns.insert(physical.clone(),json!({"type":primitive_type(column["type"].as_str().or_else(||column["data_type"].as_str()).unwrap_or("STRING")),"nullable":column["nullable"]!=false,"unique":column["unique"]==true || grain.len()==1 && grain.contains(&physical)}));
         }
@@ -119,10 +112,7 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
     let mut issues = Vec::new();
     for (index, source) in array(&request["expected"]).enumerate() {
         let Some(name) = source["table"].as_str() else {
-            return Err(format!(
-                "expected physical source #{} has no table",
-                index + 1
-            ));
+            return Err(format!("expected physical source #{} has no table", index + 1).into());
         };
         let name = name.to_uppercase();
         let Some(columns) = tables.get(&name) else {
@@ -132,10 +122,9 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
         for (index, field) in array(&source["fields"]).enumerate() {
             let column = field["column"].as_str().unwrap_or("").to_uppercase();
             if column.is_empty() {
-                return Err(format!(
-                    "expected source {name} field #{} has no column",
-                    index + 1
-                ));
+                return Err(
+                    format!("expected source {name} field #{} has no column", index + 1).into(),
+                );
             }
             let path = format!("{name}.{column}");
             let Some(actual) = columns.get(&column) else {

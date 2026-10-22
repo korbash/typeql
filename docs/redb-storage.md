@@ -262,18 +262,32 @@ joining it; shutdown does not wait for the remaining artifact hashes.
 
 Editor and Explorer requests have separate bounded queues. The protocol keeps
 reading buffer changes, cancellation and shutdown while a worker evaluates.
-Cancellation drops that worker and kills its process group; queued cancellations
-produce LSP error -32800. The worker deadline defaults to 60 seconds and is
-configurable with `TYPEQL_WORKER_TIMEOUT_SECONDS` (1–600). A stable worker thread
-creates each child, preserving Linux parent-death signal semantics.
+Cancellation replies immediately. An active worker has two seconds to finish
+and commit its valid cache before its process group is killed; queued cancellations
+produce LSP error -32800. Document changes invalidate old snapshots with -32801;
+their later worker results are discarded. Editor evaluation failures return
+null for hover/definition and an empty completion list. Explicit Explorer errors
+remain visible. Editor deadlines default to 60 seconds
+(`TYPEQL_WORKER_TIMEOUT_SECONDS`), Explorer deadlines to 600 seconds
+(`TYPEQL_EXPLORER_TIMEOUT_SECONDS`); both accept 1–600. Initialization schedules
+background preparation on the stable worker threads that create each child,
+preserving Linux parent-death signal semantics.
 
-Editor project code in stdio LSP and HTTP code hints uses a restricted environment
-with read access and a default
-20-million-instruction budget (`TYPEQL_LSP_INSTRUCTION_LIMIT`). Whole-registry
+Local editor projects in stdio LSP and HTTP code hints use their normal Lua
+environment by default. `TYPEQL_LSP_RESTRICT=1` opts into a limited environment
+with file/environment read access, a default 256 MiB Lua heap limit
+(`TYPEQL_LSP_MEMORY_LIMIT_BYTES`, minimum 1 MiB), and a five-second process deadline
+(`TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS`, 1–60). The parent enforces this deadline;
+Lua protected calls cannot intercept it. Caught allocation failures still reject
+the command. Standard libraries are private copies and host metatables are not
+exposed in this optional mode. The heap limit covers Lua allocations, not total
+worker RSS or Rust storage allocations. Whole-registry
 callback capture requires `TYPEQL_LSP_CAPTURE_REGISTRY=1`.
-`TYPEQL_LSP_TRUST_PROJECT=1` explicitly permits the full project environment.
-The process deadline and cancellation still apply. This capability boundary is
-not an OS sandbox for hostile Lua native extensions.
+`TYPEQL_LSP_TRUST_PROJECT=1` overrides the optional restricted policy.
+Explicit Explorer requests over LSP and HTTP use the normal project runtime;
+they share the same execution policy. The process deadline and cancellation
+still apply. Restricted editor evaluation permits reading arbitrary files and
+environment variables; it is a capability boundary, not OS isolation.
 
 Parent generation checks inspect metadata rather than hashing the same source
 contents again. Native command boundaries remain authoritative: they perform

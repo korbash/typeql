@@ -19,16 +19,16 @@ struct Info {
     #[serde(skip_serializing_if = "Option::is_none")]
     step: Option<f64>,
 }
-fn builtin<'a>(request: &'a Value, name: &str) -> Result<&'a str, String> {
+fn builtin<'a>(request: &'a Value, name: &str) -> Result<&'a str, crate::CoreError> {
     request["builtins"][name]
         .as_str()
-        .ok_or_else(|| format!("missing built-in dimension {name}"))
+        .ok_or_else(|| crate::CoreError::Invalid(format!("missing built-in dimension {name}")))
 }
-fn clean(engine: &mut Engine, t: &str, request: &Value) -> Result<String, String> {
+fn clean(engine: &mut Engine, t: &str, request: &Value) -> Result<String, crate::CoreError> {
     let not = engine.negate(builtin(request, "Null")?)?;
     engine.combine("intersection", t, &not)
 }
-fn info(engine: &mut Engine, t: &str, request: &Value) -> Result<Option<Info>, String> {
+fn info(engine: &mut Engine, t: &str, request: &Value) -> Result<Option<Info>, crate::CoreError> {
     let t = clean(engine, t, request)?;
     if engine.is_empty(&t)? {
         return Ok(None);
@@ -63,7 +63,7 @@ fn common(
     b: &str,
     names: &[&str],
     request: &Value,
-) -> Result<String, String> {
+) -> Result<String, crate::CoreError> {
     for name in names {
         let key = builtin(request, name)?;
         if engine.subtype(a, key)? && engine.subtype(b, key)? {
@@ -78,7 +78,7 @@ fn nullable(
     a: &str,
     b: Option<&str>,
     request: &Value,
-) -> Result<String, String> {
+) -> Result<String, crate::CoreError> {
     let null = builtin(request, "Null")?;
     if !engine.disjoint(a, null)? || b.is_some_and(|b| engine.disjoint(b, null).is_ok_and(|v| !v)) {
         engine.combine("union", t, null)
@@ -93,12 +93,12 @@ fn plan(
     a: &str,
     b: Option<&str>,
     request: &Value,
-) -> Result<Value, String> {
+) -> Result<Value, crate::CoreError> {
     value["type"] = json!(nullable(engine, t, a, b, request)?);
     Ok(value)
 }
 
-pub(crate) fn analyze(engine: &mut Engine, request: &Value) -> Result<Value, String> {
+pub(crate) fn analyze(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
     let a = request["left"].as_str().unwrap_or("0");
     let b = request["right"].as_str().unwrap_or("0");
     match request["method"].as_str().unwrap_or("") {
@@ -321,12 +321,12 @@ pub(crate) fn analyze(engine: &mut Engine, request: &Value) -> Result<Value, Str
                     return finish(engine, json!({"action":"binary"}), t);
                 }
             }
-            Err(format!("incompatible temporal operands for {op}"))
+            Err(format!("incompatible temporal operands for {op}").into())
         }
-        method => Err(format!("unknown temporal operation {method}")),
+        method => Err(format!("unknown temporal operation {method}").into()),
     }
 }
-pub fn evaluate(request: &Value) -> Result<Value, String> {
+pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     let value = request["value"].as_str().unwrap_or("");
     let parts = timestamp_parts(value);
     match request["method"].as_str().unwrap_or("") {

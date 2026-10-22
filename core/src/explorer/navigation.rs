@@ -285,31 +285,32 @@ impl Navigation {
         out
     }
 }
-pub fn evaluate(request: &Value) -> Result<Value, String> {
+pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     match request["method"].as_str().unwrap_or("") {
         "namespace_visibility" => {
             let ns = request["namespaces"]
                 .as_array()
                 .ok_or("missing namespaces")?;
-            let order: Vec<String> =
-                serde_json::from_value(request["enabled"].clone()).map_err(|e| e.to_string())?;
+            let order: Vec<String> = serde_json::from_value(request["enabled"].clone())
+                .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
             let navigation = Navigation::new(ns, &order);
             Ok(json!({"visible":navigation.visible,"counts":navigation.counts}))
         }
         "namespace_tree" => {
-            let space: Space =
-                serde_json::from_value(request["namespace"].clone()).map_err(|e| e.to_string())?;
+            let space: Space = serde_json::from_value(request["namespace"].clone())
+                .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
             let visible: Members = serde_json::from_value(
                 request
                     .get("visible")
                     .cloned()
                     .unwrap_or(json!({"metrics":[],"functions":[]})),
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
             let graph = request
                 .get("graphMetrics")
                 .map(|v| {
-                    serde_json::from_value::<BTreeSet<String>>(v.clone()).map_err(|e| e.to_string())
+                    serde_json::from_value::<BTreeSet<String>>(v.clone())
+                        .map_err(|e| crate::CoreError::Invalid(e.to_string()))
                 })
                 .transpose()?;
             let tree = tree(&space, &visible, graph.as_ref());

@@ -870,7 +870,7 @@ pub fn select(
     member: Option<&str>,
     dimension: Option<&str>,
     component: Option<&str>,
-) -> Result<Document, String> {
+) -> Result<Document, crate::CoreError> {
     let mut target = reference
         .map(|r| {
             doc.references

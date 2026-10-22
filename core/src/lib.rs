@@ -1,7 +1,7 @@
 //! TypeQL semantics. All inputs and outputs are data; this crate never executes
 //! user formulas or asks Lua to resolve a type or render SQL.
 pub use error::CoreError;
-pub use formula::{Expression, Field, Operator};
+pub use formula::{Expression, Operator};
 use serde_json::Value;
 mod allocations;
 mod arena;
@@ -26,17 +26,17 @@ mod type_presentation;
 /// this engine and its store; independent engines never share hidden state.
 pub struct Engine(std::rc::Rc<context::CoreContext>);
 impl Engine {
-    pub fn memory() -> Result<Self, String> {
+    pub fn memory() -> Result<Self, crate::CoreError> {
         Ok(Self(std::rc::Rc::new(context::CoreContext::new(
             storage::Store::memory()?,
         ))))
     }
-    pub fn configured() -> Result<Self, String> {
+    pub fn configured() -> Result<Self, crate::CoreError> {
         Ok(Self(std::rc::Rc::new(context::CoreContext::configured()?)))
     }
     pub fn request(&self, request: Value) -> Result<Value, CoreError> {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.with(|| dispatch(request).map_err(CoreError::from))
+            self.with(|| dispatch(request))
         }))
         .unwrap_or_else(|failure| Err(CoreError::from_panic(failure)));
         if let Err(error) = &result {
@@ -75,7 +75,7 @@ mod storage;
 pub mod temporal;
 pub mod types;
 
-pub fn dispatch(mut request: Value) -> Result<Value, String> {
+pub fn dispatch(mut request: Value) -> Result<Value, crate::CoreError> {
     if !context::is_entered() {
         return Err("TypeQL requires an explicit Engine context".into());
     }
@@ -104,7 +104,7 @@ pub fn dispatch(mut request: Value) -> Result<Value, String> {
     })?;
     Ok(result)
 }
-fn dispatch_data(request: &Value) -> Result<Value, String> {
+fn dispatch_data(request: &Value) -> Result<Value, crate::CoreError> {
     match request["operation"].as_str().unwrap_or("") {
         "control" if request["method"] == "rebind" => context::with(|c| {
             c.fail(crate::error::CoreError::Rebind);
@@ -115,9 +115,9 @@ fn dispatch_data(request: &Value) -> Result<Value, String> {
                 c.command(method)?;
                 Ok(serde_json::json!(true))
             }
-            _ => c.store.evaluate(&request),
+            _ => c.store.evaluate(request),
         }),
-        "diagnostics" => diagnostics::evaluate(&request),
+        "diagnostics" => diagnostics::evaluate(request),
         "allocate" => Ok(serde_json::json!(allocate()?)),
         "compile" => match request["method"].as_str() {
             Some("quote") => Ok(Value::String(sql::quote(
@@ -132,38 +132,38 @@ fn dispatch_data(request: &Value) -> Result<Value, String> {
             ))),
             _ => sql::compile(request["graph"].clone()),
         },
-        "sets" => set_requests::evaluate(&request),
-        "types" => types::evaluate(&request),
-        "temporal" => temporal::evaluate(&request),
-        "expressions" => expressions::evaluate(&request),
-        "reverse" => reverse::evaluate(&request),
-        "conformance" => conformance::evaluate(&request),
-        "finite" => finite::evaluate(&request),
-        "metrics" => metrics::evaluate(&request),
-        "operations" => operations::evaluate(&request),
-        "arena" => arena::evaluate(&request),
-        "catalog" => catalog::evaluate(&request),
-        "metric_create" => metric_create::evaluate(&request),
-        "metric_operation" => metric_operation::evaluate(&request),
-        "metric_public" => metric_operation::public_type(&request),
-        "grouping" => rows::grouping(&request),
-        "group_projection" => rows::project_group(&request),
-        "row_members" => rows::members(&request),
-        "row_fields" => rows::select_fields(&request),
-        "row_view" => rows::view(&request),
-        "metric_refine" => rows::refine(&request),
-        "row_union_schema" => rows::union_schema(&request),
-        "metric_lookup" => lookup::evaluate(&request),
-        "metric_apply" => lowering::apply(&request),
-        "metric_binary" => lowering::binary(&request),
-        "ir" => ir::evaluate(&request),
-        "dependencies" => dependencies::evaluate(&request),
-        "namespaces" => namespaces::evaluate(&request),
-        "explorer" => explorer::evaluate(&request),
-        operation => Err(format!("unknown TypeQL core operation {operation}")),
+        "sets" => set_requests::evaluate(request),
+        "types" => types::evaluate(request),
+        "temporal" => temporal::evaluate(request),
+        "expressions" => expressions::evaluate(request),
+        "reverse" => reverse::evaluate(request),
+        "conformance" => conformance::evaluate(request),
+        "finite" => finite::evaluate(request),
+        "metrics" => metrics::evaluate(request),
+        "operations" => operations::evaluate(request),
+        "arena" => arena::evaluate(request),
+        "catalog" => catalog::evaluate(request),
+        "metric_create" => metric_create::evaluate(request),
+        "metric_operation" => metric_operation::evaluate(request),
+        "metric_public" => metric_operation::public_type(request),
+        "grouping" => rows::grouping(request),
+        "group_projection" => rows::project_group(request),
+        "row_members" => rows::members(request),
+        "row_fields" => rows::select_fields(request),
+        "row_view" => rows::view(request),
+        "metric_refine" => rows::refine(request),
+        "row_union_schema" => rows::union_schema(request),
+        "metric_lookup" => lookup::evaluate(request),
+        "metric_apply" => lowering::apply(request),
+        "metric_binary" => lowering::binary(request),
+        "ir" => ir::evaluate(request),
+        "dependencies" => dependencies::evaluate(request),
+        "namespaces" => namespaces::evaluate(request),
+        "explorer" => explorer::evaluate(request),
+        operation => Err(format!("unknown TypeQL core operation {operation}").into()),
     }
 }
 
-pub(crate) fn allocate() -> Result<u64, String> {
-    context::with(|context| context.store.allocate().map_err(storage::failure))
+pub(crate) fn allocate() -> Result<u64, crate::CoreError> {
+    context::with(|context| context.store.allocate())
 }

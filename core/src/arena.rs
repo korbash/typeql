@@ -9,16 +9,16 @@ pub(crate) struct Arena {
     nodes: crate::storage::ObjectMap<usize, crate::formula::Expression>,
     keys: HashMap<usize, String>,
 }
-fn id(v: &Value) -> Result<usize, String> {
+fn id(v: &Value) -> Result<usize, crate::CoreError> {
     v.as_u64()
         .map(|v| v as usize)
-        .ok_or("invalid formula handle".into())
+        .ok_or(crate::CoreError::Invalid("invalid formula handle".into()))
 }
 
 fn source_refs(
     source: &mut Value,
-    f: &mut impl FnMut(usize) -> Result<usize, String>,
-) -> Result<(), String> {
+    f: &mut impl FnMut(usize) -> Result<usize, crate::CoreError>,
+) -> Result<(), crate::CoreError> {
     if let Some(values) = source.get_mut("dimensions").and_then(Value::as_array_mut) {
         for v in values {
             *v = json!(f(id(v)?)?);
@@ -60,17 +60,17 @@ fn source_handles(source: &Value, plans: &mut BTreeSet<u64>, runtime: &mut BTree
 fn persistent(
     node: &crate::formula::Expression,
     catalog: &crate::catalog::Catalog,
-) -> Result<crate::formula::Expression, String> {
+) -> Result<crate::formula::Expression, crate::CoreError> {
     persisted(node, catalog, true)
 }
 fn persisted(
     node: &crate::formula::Expression,
     catalog: &crate::catalog::Catalog,
     strict: bool,
-) -> Result<crate::formula::Expression, String> {
+) -> Result<crate::formula::Expression, crate::CoreError> {
     use crate::formula::{Expression as E, FormulaSource as S};
     let mut node = node.clone();
-    let close = |source: &mut S| -> Result<(), String> {
+    let close = |source: &mut S| -> Result<(), crate::CoreError> {
         let id = match source {
             S::Runtime { _runtime } => match catalog.sources.runtime_id(*_runtime) {
                 Ok(id) => id,
@@ -112,7 +112,7 @@ fn persisted(
 fn transport(
     node: &crate::formula::Expression,
     catalog: &crate::catalog::Catalog,
-) -> Result<Value, String> {
+) -> Result<Value, crate::CoreError> {
     let mut value = node.to_value();
     for key in SOURCES {
         if let Some(id) = value[*key]["source_id"].as_u64() {
@@ -132,7 +132,7 @@ impl Arena {
             keys: HashMap::new(),
         }
     }
-    pub(crate) fn flush(&mut self) -> Result<(), String> {
+    pub(crate) fn flush(&mut self) -> Result<(), crate::CoreError> {
         crate::context::with(|c| {
             let catalog = c.catalog.borrow();
             self.nodes.flush_with_key(|id, node| {
@@ -148,20 +148,20 @@ impl Arena {
         self.nodes.clear_decoded();
         self.keys.clear();
     }
-    fn next_id(&self) -> Result<usize, String> {
+    fn next_id(&self) -> Result<usize, crate::CoreError> {
         Ok(self.store.next_id()? as usize)
     }
-    pub(crate) fn get(&self, n: usize) -> Result<crate::formula::Expression, String> {
+    pub(crate) fn get(&self, n: usize) -> Result<crate::formula::Expression, crate::CoreError> {
         self.nodes
             .get(&n)?
-            .ok_or_else(|| format!("unknown formula handle {n}"))
+            .ok_or_else(|| crate::CoreError::Invalid(format!("unknown formula handle {n}")))
     }
-    fn add(&mut self, node: crate::formula::Expression) -> Result<usize, String> {
+    fn add(&mut self, node: crate::formula::Expression) -> Result<usize, crate::CoreError> {
         let id = crate::allocate()? as usize;
         self.nodes.insert(id, node)?;
         Ok(id)
     }
-    fn intern(&mut self, mut node: Value) -> Result<usize, String> {
+    fn intern(&mut self, mut node: Value) -> Result<usize, crate::CoreError> {
         if let Some(n) = node.as_u64() {
             self.get(n as usize)?;
             return Ok(n as usize);
@@ -210,7 +210,7 @@ impl Arena {
     pub(crate) fn intern_typed(
         &mut self,
         mut node: crate::formula::Expression,
-    ) -> Result<usize, String> {
+    ) -> Result<usize, crate::CoreError> {
         node.validate()?;
         node.map_links(true, &mut |n, _| {
             self.get(n)?;
@@ -231,7 +231,7 @@ impl Arena {
         self.store.bind_formula(&key, id as u64)?;
         Ok(id)
     }
-    fn reachable(&self, roots: &[usize]) -> Result<BTreeSet<usize>, String> {
+    fn reachable(&self, roots: &[usize]) -> Result<BTreeSet<usize>, crate::CoreError> {
         let mut seen = BTreeSet::new();
         let mut todo = roots.to_vec();
         while let Some(n) = todo.pop() {
@@ -246,13 +246,13 @@ impl Arena {
         Ok(seen)
     }
 }
-pub(crate) fn stats() -> Result<Value, String> {
+pub(crate) fn stats() -> Result<Value, crate::CoreError> {
     crate::context::with(|c| {
         let a = c.arena.borrow();
         Ok(json!({"nodes":a.nodes.len()?,"keys":a.keys.len()}))
     })
 }
-pub(crate) fn keys(roots: &[Value]) -> Result<Vec<Value>, String> {
+pub(crate) fn keys(roots: &[Value]) -> Result<Vec<Value>, crate::CoreError> {
     let ids = roots.iter().map(id).collect::<Result<Vec<_>, _>>()?;
     Ok(crate::arena_transform::registered_keys(&ids)?
         .into_iter()
@@ -260,20 +260,20 @@ pub(crate) fn keys(roots: &[Value]) -> Result<Vec<Value>, String> {
         .collect())
 }
 
-pub(crate) fn node(id: usize) -> Result<Value, String> {
+pub(crate) fn node(id: usize) -> Result<Value, crate::CoreError> {
     crate::context::with(|c| transport(&c.arena.borrow().get(id)?, &c.catalog.borrow()))
 }
-pub(crate) fn typed(id: usize) -> Result<crate::formula::Expression, String> {
+pub(crate) fn typed(id: usize) -> Result<crate::formula::Expression, crate::CoreError> {
     crate::context::with(|c| c.arena.borrow().get(id))
 }
-pub(crate) fn put(node: Value) -> Result<usize, String> {
+pub(crate) fn put(node: Value) -> Result<usize, crate::CoreError> {
     crate::context::with(|c| c.arena.borrow_mut().intern(node))
 }
-pub(crate) fn put_described(node: Value) -> Result<Value, String> {
+pub(crate) fn put_described(node: Value) -> Result<Value, crate::CoreError> {
     let id = put(node)?;
     Ok(json!({"id":id,"node":self::node(id)?}))
 }
-pub fn evaluate(request: &Value) -> Result<Value, String> {
+pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     crate::context::with(|context| {
         if request["source_updates"].is_array() {
             context
@@ -311,8 +311,10 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
                 }
             }
             "references" => {
-                let roots: Vec<usize> = serde_json::from_value(request["roots"].clone())
-                    .map_err(|e| format!("invalid formula roots: {e}"))?;
+                let roots: Vec<usize> =
+                    serde_json::from_value(request["roots"].clone()).map_err(|e| {
+                        crate::CoreError::Invalid(format!("invalid formula roots: {e}"))
+                    })?;
                 let mut plans = BTreeSet::new();
                 let mut runtime = BTreeSet::new();
                 for n in arena.reachable(&roots)? {
@@ -328,14 +330,14 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
                 }
                 Ok(json!({"plans":plans,"runtime":runtime}))
             }
-            method => Err(format!("unknown formula arena operation {method}")),
+            method => Err(format!("unknown formula arena operation {method}").into()),
         }
     })
 }
 fn graph_refs(
     graph: &mut Value,
-    f: &mut impl FnMut(usize) -> Result<usize, String>,
-) -> Result<(), String> {
+    f: &mut impl FnMut(usize) -> Result<usize, crate::CoreError>,
+) -> Result<(), crate::CoreError> {
     for key in ["expression_roots", "expression_handles"] {
         if let Some(roots) = graph.get_mut(key).and_then(Value::as_array_mut) {
             for root in roots {
@@ -386,7 +388,7 @@ fn graph_refs(
     source_refs(&mut graph["source"], f)
 }
 /// Close registered plans, formulas and runtime declarations without adapter callbacks.
-pub fn capture(graph: &Value) -> Result<Value, String> {
+pub fn capture(graph: &Value) -> Result<Value, crate::CoreError> {
     crate::context::with(|context| {
         crate::diagnostics::add(&context.stats.arena_captures, 1);
         if context.stats.transform_depth.get() > 0 {
@@ -458,7 +460,10 @@ pub fn capture(graph: &Value) -> Result<Value, String> {
                                 catalog
                                         .sources
                                         .runtime(id)
-                                        .map_err(|_| format!("missing formula source declaration: formula {n}, slot {key}, runtime {id}"))?
+                                        .map_err(|error| match error {
+                                            crate::CoreError::Invalid(_) => crate::CoreError::Invalid(format!("missing formula source declaration: formula {n}, slot {key}, runtime {id}")),
+                                            control => control,
+                                        })?
                             };
                             source_refs(&mut source, &mut |id| {
                                 pending.push(id);
@@ -496,13 +501,10 @@ pub fn capture(graph: &Value) -> Result<Value, String> {
                 let plan = if let Some(plan) = plans.get(&id) {
                     plan.clone()
                 } else {
-                    serde_json::to_value(
-                        catalog
-                            .plans
-                            .get(&id)?
-                            .ok_or_else(|| format!("unknown registered plan {id}"))?,
-                    )
-                    .map_err(|e| e.to_string())?
+                    serde_json::to_value(catalog.plans.get(&id)?.ok_or_else(|| {
+                        crate::CoreError::Invalid(format!("unknown registered plan {id}"))
+                    })?)
+                    .map_err(|e| crate::CoreError::Invalid(e.to_string()))?
                 };
                 for key in ["input", "left", "right", "reverse"] {
                     if let Some(id) = plan[key].as_u64() {
@@ -527,7 +529,7 @@ pub fn capture(graph: &Value) -> Result<Value, String> {
         Ok(graph)
     })
 }
-pub fn finish(mut result: Value) -> Result<Value, String> {
+pub fn finish(mut result: Value) -> Result<Value, crate::CoreError> {
     if !result["expressions"]["nodes"].is_object() {
         return Ok(result);
     }
@@ -536,8 +538,14 @@ pub fn finish(mut result: Value) -> Result<Value, String> {
         let nodes = result["expressions"]["nodes"].as_object().unwrap();
         let mut ordered: Vec<_> = nodes
             .iter()
-            .map(|(id, node)| Ok((id.parse::<usize>().map_err(|e| e.to_string())?, node)))
-            .collect::<Result<_, String>>()?;
+            .map(|(id, node)| {
+                Ok((
+                    id.parse::<usize>()
+                        .map_err(|e| crate::CoreError::Invalid(e.to_string()))?,
+                    node,
+                ))
+            })
+            .collect::<Result<_, crate::CoreError>>()?;
         ordered.sort_by_key(|(id, _)| *id);
         let mut remapped = HashMap::new();
         for (id, node) in &ordered {
@@ -718,6 +726,7 @@ mod tests {
         missing.as_object_mut().unwrap().remove("runtime_sources");
         assert!(capture(&missing)
             .unwrap_err()
+            .to_string()
             .contains("missing formula source"));
     }
 }

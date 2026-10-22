@@ -2,29 +2,36 @@
  * longjmp must never cross a Rust frame that owns a Vec, String or Rc. */
 #include <stdint.h>
 #include <stddef.h>
-typedef struct lua_State lua_State;
-typedef int (*Callback)(lua_State *);
-extern int lua_checkstack(lua_State *, int);
-extern void lua_pushcclosure(lua_State *, Callback, int);
-extern void lua_pushlightuserdata(lua_State *, void *);
-extern void lua_pushvalue(lua_State *, int);
-extern void lua_pushnil(lua_State *);
-extern void lua_pushboolean(lua_State *, int);
-extern void lua_pushinteger(lua_State *, int64_t);
-extern void lua_pushnumber(lua_State *, double);
-extern const char *lua_pushlstring(lua_State *, const char *, size_t);
-extern void lua_createtable(lua_State *, int, int);
-extern int lua_getmetatable(lua_State *, int);
-extern int lua_setmetatable(lua_State *, int);
-extern void lua_rawset(lua_State *, int);
-extern void lua_rawseti(lua_State *, int, int64_t);
-extern void lua_setfield(lua_State *, int, const char *);
-extern void *lua_touserdata(lua_State *, int);
-extern void *lua_newuserdatauv(lua_State *, size_t, int);
-extern int lua_pcallk(lua_State *, int, int, int, intptr_t, void *);
-extern int luaL_error(lua_State *, const char *, ...);
-extern void luaL_openlibs(lua_State *);
-
+#include <stdlib.h>
+#include <lua.h>
+#include <lauxlib.h>
+#include <lualib.h>
+_Static_assert(sizeof(lua_Integer) == sizeof(int64_t), "TypeQL requires the standard 64-bit Lua integer ABI");
+_Static_assert(sizeof(lua_Number) == sizeof(double), "TypeQL requires the standard double Lua number ABI");
+#if LUA_VERSION_NUM != 504 || LUA_FLOAT_TYPE != LUA_FLOAT_DOUBLE
+#error TypeQL requires the standard Lua 5.4 ABI
+#endif
+typedef lua_CFunction Callback;
+typedef struct { size_t used, limit; int exhausted; } Memory;
+static void *allocate(void *data, void *pointer, size_t old_size, size_t size) {
+    Memory *memory = data;
+    if (!pointer) old_size = 0;
+    if (!size) { free(pointer); memory->used -= old_size; return NULL; }
+    if (size > old_size && memory->limit && size - old_size > memory->limit - memory->used) {
+        memory->exhausted = 1; return NULL;
+    }
+    void *result = realloc(pointer, size);
+    if (result) memory->used = memory->used - old_size + size;
+    else memory->exhausted = 1;
+    return result;
+}
+lua_State *typeql_newstate(Memory *memory) { return lua_newstate(allocate, memory); }
+int typeql_memory_exhausted(lua_State *state) {
+    void *data;
+    lua_Alloc allocator = lua_getallocf(state, &data);
+    return allocator == allocate && ((Memory *)data)->exhausted;
+}
+void *typeql_owner(lua_State *state) { return lua_touserdata(state, lua_upvalueindex(1)); }
 typedef struct {
     int kind;
     int64_t integer;
@@ -60,7 +67,7 @@ static int emit(lua_State *state) {
 int typeql_output(lua_State *state, const OutputOp *ops, size_t length,
                   int null_index, int array_index, int object_index) {
     Output out = {ops, length};
-    if (!lua_checkstack(state, 5)) return 1;
+    if (!lua_checkstack(state, 5)) return LUA_ERRMEM;
     lua_pushcclosure(state, emit, 0);
     lua_pushlightuserdata(state, &out);
     if (null_index) lua_pushvalue(state, null_index); else lua_pushnil(state);
@@ -98,7 +105,7 @@ static int module(lua_State *state) {
     return 1;
 }
 int typeql_module(lua_State *state, Module *m) {
-    if (!lua_checkstack(state, 8)) return 1;
+    if (!lua_checkstack(state, 8)) return LUA_ERRMEM;
     lua_pushcclosure(state, module, 0);
     lua_pushlightuserdata(state, m);
     return lua_pcallk(state, 1, 1, 0, 0, NULL);

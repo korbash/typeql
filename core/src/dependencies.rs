@@ -9,7 +9,7 @@ struct Traversal<'a> {
     origins: BTreeSet<String>,
 }
 impl Traversal<'_> {
-    fn source(&mut self, id: crate::sources::Id) -> Result<(), String> {
+    fn source(&mut self, id: crate::sources::Id) -> Result<(), crate::CoreError> {
         if !self.sources.insert(id) {
             return Ok(());
         }
@@ -33,7 +33,7 @@ impl Traversal<'_> {
         }
         Ok(())
     }
-    fn metric(&mut self, id: u64) -> Result<(), String> {
+    fn metric(&mut self, id: u64) -> Result<(), crate::CoreError> {
         if !self.metrics.insert(id) {
             return Ok(());
         }
@@ -63,7 +63,7 @@ impl Traversal<'_> {
         self.source(source)
     }
 }
-pub fn evaluate(request: &Value) -> Result<Value, String> {
+pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     match request["method"].as_str().unwrap_or("") {
         "origins" => crate::context::with(|context| {
             let catalog = context.catalog.borrow();
@@ -76,7 +76,7 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
             traversal.metric(request["id"].as_u64().ok_or("missing dependency root")?)?;
             Ok(json!(traversal.origins))
         }),
-        method => Err(format!("unknown dependency operation {method}")),
+        method => Err(format!("unknown dependency operation {method}").into()),
     }
 }
 

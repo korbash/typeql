@@ -43,7 +43,7 @@ impl Idle {
     pub(super) fn state_is_parked(&self) -> bool {
         self.state.0.lock().unwrap().value.is_some()
     }
-    pub(super) fn new(path: PathBuf) -> Result<Self, String> {
+    pub(super) fn new(path: PathBuf) -> Result<Self, crate::CoreError> {
         let state = Arc::new((
             Mutex::new(State {
                 value: None,
@@ -77,7 +77,7 @@ impl Idle {
                         .0;
                 }
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         Ok(Self {
             state,
             thread: Some(thread),

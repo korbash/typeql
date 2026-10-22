@@ -12,13 +12,17 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 pub use crate::platform::file_uri;
 pub const REQUEST_CANCELLED: &str = "TypeQL request cancelled";
 
-fn request_timeout() -> std::time::Duration {
+fn request_timeout(operation: &str) -> std::time::Duration {
     std::time::Duration::from_secs(
-        std::env::var("TYPEQL_WORKER_TIMEOUT_SECONDS")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .filter(|seconds| (1..=600).contains(seconds))
-            .unwrap_or(60),
+        std::env::var(if operation == "explorer" {
+            "TYPEQL_EXPLORER_TIMEOUT_SECONDS"
+        } else {
+            "TYPEQL_WORKER_TIMEOUT_SECONDS"
+        })
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|seconds| (1..=600).contains(seconds))
+        .unwrap_or(if operation == "explorer" { 600 } else { 60 }),
     )
 }
 
@@ -229,8 +233,9 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn restrict_user_code(&mut self) {
-        self.restricted = std::env::var("TYPEQL_LSP_TRUST_PROJECT").as_deref() != Ok("1");
+    pub fn configure_editor_policy(&mut self) {
+        self.restricted = std::env::var("TYPEQL_LSP_RESTRICT").as_deref() == Ok("1")
+            && std::env::var("TYPEQL_LSP_TRUST_PROJECT").as_deref() != Ok("1");
     }
     pub fn set_cancellation(&mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
         self.cancellation = Some(flag);
@@ -269,7 +274,9 @@ impl Worker {
         if self.preparing {
             self.preparing = false;
             let wait = std::time::Instant::now();
-            if let Err(error) = self.receive_response(root, "prepare", false, request_timeout()) {
+            if let Err(error) =
+                self.receive_response(root, "prepare", false, request_timeout("prepare"))
+            {
                 self.process = None;
                 eprintln!("typeql-lsp: preparation failed; retrying on request: {error}");
             }
@@ -346,7 +353,6 @@ impl Worker {
         let mut rebind = false;
         for _ in 0..3 {
             if self.cancelled() {
-                self.process = None;
                 return Err(REQUEST_CANCELLED.into());
             }
             let result = self.evaluate_generation(
@@ -395,7 +401,19 @@ impl Worker {
         let process = self.process.as_mut().unwrap();
         // Every command owns a fresh Lua VM and can rebuild an invalidated
         // registry or a missing callable result, even on a retained transport.
-        let timeout = request_timeout();
+        let timeout = request_timeout(operation);
+        // The optional restricted policy uses a parent-owned wall-clock budget.
+        // Lua protected calls cannot catch a timeout and keep the worker alive.
+        let timeout = if self.restricted {
+            let seconds = std::env::var("TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|seconds| (1..=60).contains(seconds))
+                .unwrap_or(5);
+            timeout.min(std::time::Duration::from_secs(seconds))
+        } else {
+            timeout
+        };
         if let Err(error) = write_message(
             &mut process.input,
             &json!({"operation":operation,"request":request,"overlays":self.overlays,"report_model_inputs":self.model_inputs.is_empty()}),
@@ -580,12 +598,21 @@ impl Worker {
                     // Publish the saved model independently first. A model built
                     // while editing a new consumer buffer must still survive
                     // shutting down this LSP and discarding its private overlay.
-                    let mut saved = crate::tool_bridge::Bridge::new(&workspace)?;
+                    let mut saved = Self {
+                        restricted: self.restricted,
+                        ..Default::default()
+                    };
+                    if let Some(flag) = &self.cancellation {
+                        saved.set_cancellation(flag.clone());
+                    }
                     // A saved source can be broken while an unsaved overlay fixes
                     // it. Preparation is best effort; the actual request validates
                     // its private snapshot and handles model errors normally.
-                    let _ = saved.request(json!({"op":"load"}));
+                    let _ = saved.evaluate(root, "model", json!({}), json!([]), explorer);
                     drop(saved);
+                    if self.cancelled() {
+                        return Err(REQUEST_CANCELLED.into());
+                    }
                     self.overlay_store = Some(OverlayStore::new(root, &workspace.store_path())?);
                 }
                 if let Some(store) = &self.overlay_store {
@@ -637,9 +664,13 @@ impl Worker {
         timeout: std::time::Duration,
     ) -> Result<Value, String> {
         let deadline = std::time::Instant::now() + timeout;
+        let mut cancelled_at = None;
         let response = loop {
             if self.cancelled() {
-                break Err(REQUEST_CANCELLED.to_string());
+                let since = cancelled_at.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() >= std::time::Duration::from_secs(2) {
+                    break Err(REQUEST_CANCELLED.to_string());
+                }
             }
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {
@@ -819,6 +850,32 @@ end
     }
 
     const SOURCE: &str = "local p = require('sample.project')()\nlocal value = p.base.Model.field\nlocal result = value\n";
+
+    #[test]
+    fn short_cancelled_evaluations_keep_the_worker_and_saved_model() {
+        let fixture = Fixture::new();
+        let mut worker = Worker::default();
+        let source = format!(
+            "local until_time=os.clock()+0.4; while os.clock()<until_time do end\n{SOURCE}"
+        );
+        fixture.hover(&mut worker, &source, json!([]));
+        let pid = worker.process.as_ref().unwrap().child.id();
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        worker.set_cancellation(flag.clone());
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        });
+        fixture.hover(&mut worker, &source, json!([]));
+        canceller.join().unwrap();
+        assert_eq!(worker.process.as_ref().unwrap().child.id(), pid);
+        worker.set_cancellation(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            false,
+        )));
+        fixture.hover(&mut worker, &source, json!([]));
+        assert_eq!(worker.process.as_ref().unwrap().child.id(), pid);
+        assert_eq!(fixture.builds(), 1);
+    }
 
     #[test]
     fn reuses_transport_owner_with_fresh_request_vms_without_rebuilding_model() {

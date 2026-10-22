@@ -11,7 +11,7 @@ pub(crate) fn filtered_key(base: &str, predicate: usize) -> Result<String> {
 }
 use std::collections::{HashMap, HashSet};
 pub(crate) type Id = u64;
-type Result<T> = std::result::Result<T, String>;
+type Result<T> = std::result::Result<T, crate::CoreError>;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Record {
@@ -61,7 +61,9 @@ impl Registry {
         self.runtimes
             .get(&runtime)
             .copied()
-            .ok_or("unknown source runtime handle".into())
+            .ok_or(crate::CoreError::Invalid(
+                "unknown source runtime handle".into(),
+            ))
     }
     pub(crate) fn handle(&self, id: Id) -> Value {
         // Runtime aliases can outlive weak Lua objects. A canonical source ID
@@ -106,7 +108,7 @@ impl Registry {
     }
     pub(crate) fn register(&mut self, value: &Value) -> Result<Id> {
         let source = serde_json::from_value(value.clone())
-            .map_err(|e| format!("invalid source declaration: {e}"))?;
+            .map_err(|e| crate::CoreError::Invalid(format!("invalid source declaration: {e}")))?;
         self.intern(source)
     }
     fn intern(&mut self, mut source: Source) -> Result<Id> {
@@ -144,7 +146,7 @@ impl Registry {
                 .as_u64()
                 .ok_or("missing source revision")?;
             let data: Source = serde_json::from_value(update["data"].clone())
-                .map_err(|e| format!("invalid source update: {e}"))?;
+                .map_err(|e| crate::CoreError::Invalid(format!("invalid source update: {e}")))?;
             let input = if update["input"].is_object() {
                 Some(self.bind(&update["input"], None)?)
             } else {
@@ -234,7 +236,7 @@ impl Registry {
                 .ok_or("missing metric source declaration")?
         } else {
             let source: Source = serde_json::from_value(handle.clone())
-                .map_err(|e| format!("invalid source handle: {e}"))?;
+                .map_err(|e| crate::CoreError::Invalid(format!("invalid source handle: {e}")))?;
             let key = Self::semantic_key(&source);
             match self.keys.get(&key)? {
                 Some(id) => id,
@@ -264,7 +266,7 @@ impl Registry {
     pub(crate) fn get(&self, id: Id) -> Result<Record> {
         self.records
             .get(&id)?
-            .ok_or("unknown canonical source".into())
+            .ok_or(crate::CoreError::Invalid("unknown canonical source".into()))
     }
     pub(crate) fn key(&self, id: Id) -> Result<String> {
         Ok(Self::semantic_key(&self.get(id)?.data))
@@ -326,7 +328,8 @@ impl Registry {
                 return Err("cyclic source declaration".into());
             }
             let record = registry.get(id)?;
-            let mut value = serde_json::to_value(&record.data).map_err(|e| e.to_string())?;
+            let mut value = serde_json::to_value(&record.data)
+                .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
             if let Some(input) = record.input {
                 value["input"] = visit(registry, input, active)?;
             }
@@ -393,7 +396,11 @@ mod tests {
         let id = registry
             .register(&json!({"tag":"group","key":"cycle","input":{"tag":"group","key":"cycle"}}))
             .unwrap();
-        assert!(registry.expand(id).unwrap_err().contains("cyclic"));
+        assert!(registry
+            .expand(id)
+            .unwrap_err()
+            .to_string()
+            .contains("cyclic"));
     }
 }
 
@@ -418,7 +425,11 @@ mod revision_tests {
         );
         let alias = json!({"_runtime":103,"_revision":3});
         registry.update(&json!([{"handle":alias,"data":{"tag":"group","key":"parent","dimensions":[9]},"input":child}])).unwrap();
-        assert!(registry.bind(&first, None).unwrap_err().contains("stale"));
+        assert!(registry
+            .bind(&first, None)
+            .unwrap_err()
+            .to_string()
+            .contains("stale"));
         assert_eq!(registry.bind(&alias, None).unwrap(), id);
         assert!(Registry::default().bind(&alias, None).is_err());
         let updated = json!({"_runtime":102,"_revision":4});
@@ -431,6 +442,10 @@ mod revision_tests {
             registry.expand(id).unwrap()["input"]["conditions"],
             json!([8])
         );
-        assert!(registry.bind(&child, None).unwrap_err().contains("stale"));
+        assert!(registry
+            .bind(&child, None)
+            .unwrap_err()
+            .to_string()
+            .contains("stale"));
     }
 }

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 type Id = u64;
-type Result<T> = std::result::Result<T, String>;
+type Result<T> = std::result::Result<T, crate::CoreError>;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Root {
@@ -127,16 +127,16 @@ enum Part {
     Collection(List),
     Member(Member),
     Graph(SavedGraph),
-    Document(SavedDocument),
+    Document(Box<SavedDocument>),
     Related(SavedRelated),
     ScopeGroup(SavedScopeGroup),
     Session(SavedSession),
-    Node(Node),
+    Node(Box<Node>),
     Edge(Edge),
     Link(Link),
     Namespace(Value),
     Scope(SavedScope),
-    View(SavedView),
+    View(Box<SavedView>),
     Group(SavedGroup),
     Dictionary(SavedDictionary),
     Navigation(navigation::Navigation),
@@ -152,11 +152,10 @@ impl<'a> Repository<'a> {
         Self { db }
     }
     fn row(&self, id: Id) -> Result<Rc<Part>> {
-        let row: Rc<Part> = Rc::new(
-            self.db
-                .load(Role::ExplorerPart, &id)?
-                .ok_or_else(|| format!("missing explorer object {id}"))?,
-        );
+        let row: Rc<Part> =
+            Rc::new(self.db.load(Role::ExplorerPart, &id)?.ok_or_else(|| {
+                crate::CoreError::Invalid(format!("missing explorer object {id}"))
+            })?);
         Ok(row)
     }
     fn put(&self, row: Part) -> Result<Id> {
@@ -229,7 +228,7 @@ impl<'a> Repository<'a> {
                 .iter()
                 .map(|v| {
                     Ok((
-                        self.put(Part::Node(v.clone()))?,
+                        self.put(Part::Node(Box::new(v.clone())))?,
                         Self::dictionary_number(d, &json!(v)),
                     ))
                 })
@@ -268,7 +267,7 @@ impl<'a> Repository<'a> {
         self.members(id)?
             .into_iter()
             .map(|m| match self.row(m.target)?.as_ref() {
-                Part::Node(v) => Ok(v.clone()),
+                Part::Node(v) => Ok(v.as_ref().clone()),
                 _ => Err("expected graph node".into()),
             })
             .collect()
@@ -397,7 +396,7 @@ impl<'a> Repository<'a> {
                 )
             })
             .transpose()?;
-        self.put(Part::Document(SavedDocument {
+        self.put(Part::Document(Box::new(SavedDocument {
             metadata,
             types: self.links(&document.types)?,
             metrics: docs(&document.metrics)?,
@@ -410,7 +409,7 @@ impl<'a> Repository<'a> {
             references,
             related,
             scope_groups,
-        }))
+        })))
     }
     fn read_document(&self, id: Id) -> Result<Document> {
         let row = self.row(id)?;
@@ -571,7 +570,7 @@ impl<'a> Repository<'a> {
                     let part = if v.get("source").is_some() && v.get("target").is_some() {
                         Part::Edge(parse(v)?)
                     } else {
-                        Part::Node(parse(v)?)
+                        Part::Node(Box::new(parse(v)?))
                     };
                     Ok((self.put(part)?, None))
                 })
@@ -688,7 +687,7 @@ impl<'a> Repository<'a> {
         let Part::Scope(saved_scope) = scope_row.as_ref() else {
             return Err("expected view scope".into());
         };
-        self.put(Part::View(SavedView {
+        self.put(Part::View(Box::new(SavedView {
             metadata,
             options: options.clone(),
             scope,
@@ -702,7 +701,7 @@ impl<'a> Repository<'a> {
             connections: self.edges(&view.connections, d)?,
             containers: self.nodes(&view.containers, d)?,
             namespace_metrics,
-        }))
+        })))
     }
     fn render(&self, id: Id, compact: bool) -> Result<Value> {
         Ok(match self.row(id)?.as_ref() {
@@ -722,7 +721,9 @@ impl<'a> Repository<'a> {
                 if compact {
                     m.dictionary
                         .map(|n| json!(n))
-                        .ok_or("view needs a transport dictionary".into())
+                        .ok_or(crate::CoreError::Invalid(
+                            "view needs a transport dictionary".into(),
+                        ))
                 } else {
                     self.render(m.target, false)
                 }
@@ -915,7 +916,8 @@ impl Codec for Part {
         let mut ids = Vec::new();
         match self {
             Self::Collection(list) => {
-                let owner: Id = rmp_serde::from_slice(key).map_err(|e| e.to_string())?;
+                let owner: Id = rmp_serde::from_slice(key)
+                    .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
                 for i in 0..list.count {
                     ids.extend(
                         db.find_selected_id(Role::ExplorerPart, &Repository::member_key(owner, i))?,

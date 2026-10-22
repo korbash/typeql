@@ -14,12 +14,12 @@ pub(crate) struct Dimension<T = String> {
     pub(crate) properties: Vec<String>,
 }
 type Nodes = crate::storage::ObjectMap<usize, Dimension>;
-fn get(nodes: &Nodes, id: usize) -> Result<Dimension, String> {
+fn get(nodes: &Nodes, id: usize) -> Result<Dimension, crate::CoreError> {
     nodes
         .get(&id)?
-        .ok_or_else(|| format!("unknown dimension metadata {id}"))
+        .ok_or_else(|| crate::CoreError::Invalid(format!("unknown dimension metadata {id}")))
 }
-fn chain(nodes: &Nodes, id: usize) -> Result<Vec<usize>, String> {
+fn chain(nodes: &Nodes, id: usize) -> Result<Vec<usize>, crate::CoreError> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut at = Some(id);
@@ -32,27 +32,28 @@ fn chain(nodes: &Nodes, id: usize) -> Result<Vec<usize>, String> {
     }
     Ok(out)
 }
-fn related(nodes: &Nodes, a: usize, b: usize) -> Result<bool, String> {
+fn related(nodes: &Nodes, a: usize, b: usize) -> Result<bool, crate::CoreError> {
     let a = get(nodes, a)?;
     let b = get(nodes, b)?;
     crate::context::with_sets(|engine| {
         Ok(engine.subtype(&a.key, &b.key)? || engine.subtype(&b.key, &a.key)?)
     })
 }
-pub fn evaluate(request: &Value) -> Result<Value, String> {
+pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     crate::context::with(|context| {
         let cell = &context.types;
         let mut nodes = cell.borrow_mut();
         for node in request["nodes"].as_array().into_iter().flatten() {
-            let node: Dimension = serde_json::from_value(node.clone())
-                .map_err(|e| format!("invalid dimension metadata: {e}"))?;
+            let node: Dimension = serde_json::from_value(node.clone()).map_err(|e| {
+                crate::CoreError::Invalid(format!("invalid dimension metadata: {e}"))
+            })?;
             nodes.insert(node.id, node)?;
         }
         let id = |name: &str| {
             request[name]
                 .as_u64()
                 .map(|v| v as usize)
-                .ok_or_else(|| format!("missing dimension {name}"))
+                .ok_or_else(|| crate::CoreError::Invalid(format!("missing dimension {name}")))
         };
         match request["method"].as_str().unwrap_or("") {
             "sync" => Ok(json!(true)),
@@ -65,7 +66,7 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
                 let a = get(&nodes, id("left")?)?;
                 let b = get(&nodes, id("right")?)?;
                 if a.kind != "null" && a.kind != "any" && b.kind != "any" && a.kind != b.kind {
-                    return Err(format!("cannot refine {} to {}", a.name, b.name));
+                    return Err(format!("cannot refine {} to {}", a.name, b.name).into());
                 }
                 Ok(json!(true))
             }
@@ -81,7 +82,8 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
                         "computed relation key {} is incompatible with dimension {}",
                         get(&nodes, b)?.name,
                         get(&nodes, a)?.name
-                    ));
+                    )
+                    .into());
                 }
                 Ok(json!(true))
             }
@@ -103,7 +105,7 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
                 }
                 Ok(json!(names))
             }
-            method => Err(format!("unknown dimension metadata operation {method}")),
+            method => Err(format!("unknown dimension metadata operation {method}").into()),
         }
     })
 }

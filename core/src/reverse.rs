@@ -26,7 +26,7 @@ struct Root {
     fields: Vec<Field>,
     unused: bool,
 }
-fn row_domain(f: &Formulas, mut id: usize) -> Result<usize, String> {
+fn row_domain(f: &Formulas, mut id: usize) -> Result<usize, crate::CoreError> {
     let mut seen = HashSet::new();
     while seen.insert(id) {
         let p = f.plans.get(&id).ok_or("unknown reverse plan")?;
@@ -37,7 +37,7 @@ fn row_domain(f: &Formulas, mut id: usize) -> Result<usize, String> {
     }
     Err("cyclic row plan".into())
 }
-fn finite(f: &Formulas, id: usize, seen: &mut HashSet<usize>) -> Result<bool, String> {
+fn finite(f: &Formulas, id: usize, seen: &mut HashSet<usize>) -> Result<bool, crate::CoreError> {
     if !seen.insert(id) {
         return Err("cyclic finite source".into());
     }
@@ -60,7 +60,7 @@ fn finite(f: &Formulas, id: usize, seen: &mut HashSet<usize>) -> Result<bool, St
     seen.remove(&id);
     Ok(result)
 }
-fn prepare(f: &Formulas, roots: &[Root], request: &Value) -> Result<Value, String> {
+fn prepare(f: &Formulas, roots: &[Root], request: &Value) -> Result<Value, crate::CoreError> {
     let target = &roots[0];
     if target.shape != "row" || target.plan.is_none() || target.materialization {
         return Err("reverse_from expects a virtual row model".into());
@@ -91,13 +91,13 @@ fn prepare(f: &Formulas, roots: &[Root], request: &Value) -> Result<Value, Strin
     }
     Ok(json!({"sources":sources}))
 }
-fn automatic(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value, String> {
+fn automatic(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value, crate::CoreError> {
     let (target, physical, read) = (&roots[0], &roots[1], &roots[2]);
     let label = request["label"].as_str().unwrap_or("auto_reverse_from");
     if row_domain(f, target.plan.ok_or("missing target plan")?)?
         != row_domain(f, physical.plan.ok_or("missing physical plan")?)?
     {
-        return Err(format!("{label}: row coverage cannot be proved across different sources, filters or unions; use reverse_from"));
+        return Err(format!("{label}: row coverage cannot be proved across different sources, filters or unions; use reverse_from").into());
     }
     let read_fields: HashMap<_, _> = read
         .fields
@@ -131,11 +131,11 @@ fn automatic(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value,
                 let value_root = roots
                     .get(inverse["value"].as_u64().unwrap_or(0) as usize - 1)
                     .ok_or("missing inverse identity")?;
-                if !value_root
+                if value_root
                     .source
                     .id
                     .or(value_root.plan)
-                    .is_some_and(|id| f.plans.get(&id).is_some_and(|p| p.reverse.is_some()))
+                    .is_none_or(|id| f.plans.get(&id).is_none_or(|p| p.reverse.is_none()))
                 {
                     continue;
                 }
@@ -219,7 +219,8 @@ fn automatic(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value,
         return Err(format!(
             "{label}: cannot recover {}; use reverse_from or preserve the missing formulas",
             missing.join("; ")
-        ));
+        )
+        .into());
     }
     Ok(json!({"fields":fields,"expressions":f.graph.expressions}))
 }
@@ -231,7 +232,7 @@ struct Reader<'a> {
     plans: HashSet<(usize, usize)>,
 }
 impl Reader<'_> {
-    fn source(&mut self, s: &Source, depth: usize) -> Result<(), String> {
+    fn source(&mut self, s: &Source, depth: usize) -> Result<(), crate::CoreError> {
         if let Some(id) = s.id {
             self.plan(id, depth)?;
         }
@@ -246,7 +247,7 @@ impl Reader<'_> {
         }
         Ok(())
     }
-    fn plan(&mut self, id: usize, depth: usize) -> Result<(), String> {
+    fn plan(&mut self, id: usize, depth: usize) -> Result<(), crate::CoreError> {
         if !self.plans.insert((id, depth.min(1))) {
             return Ok(());
         }
@@ -257,7 +258,8 @@ impl Reader<'_> {
                     return Err(format!(
                         "{}: reverse formula reads a different physical table",
                         self.label
-                    ));
+                    )
+                    .into());
                 }
                 return Ok(());
             }
@@ -267,10 +269,9 @@ impl Reader<'_> {
                         return self.plan(reverse, depth);
                     }
                 }
-                return Err(format!(
-                    "{}: reverse formula depends on a virtual model",
-                    self.label
-                ));
+                return Err(
+                    format!("{}: reverse formula depends on a virtual model", self.label).into(),
+                );
             }
             _ => {}
         }
@@ -289,16 +290,13 @@ impl Reader<'_> {
         }
         Ok(())
     }
-    fn expression(&mut self, id: usize, depth: usize) -> Result<(), String> {
+    fn expression(&mut self, id: usize, depth: usize) -> Result<(), crate::CoreError> {
         if !self.expressions.insert((id, depth.min(1))) {
             return Ok(());
         }
         let e = self.f.expr(id)?;
         if e.tag() == "unused" {
-            return Err(format!(
-                "{}: reverse formula depends on unused data",
-                self.label
-            ));
+            return Err(format!("{}: reverse formula depends on unused data", self.label).into());
         }
         if e.tag() == "field" {
             let plan = e.id(crate::formula::Field::Plan)?;
@@ -310,7 +308,8 @@ impl Reader<'_> {
                     return Err(format!(
                         "{}: reverse formula depends on unused data: {}",
                         self.label, c.name
-                    ));
+                    )
+                    .into());
                 }
                 if let Some(expression) = c.expression {
                     self.expression(expression, depth)?;
@@ -338,7 +337,7 @@ impl Reader<'_> {
             }
             let source: Source =
                 serde_json::from_value(e.value(crate::formula::Field::ValueSource).clone())
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
             self.source(&source, depth + 1)?;
             return Ok(());
         }
@@ -352,24 +351,22 @@ impl Reader<'_> {
             crate::formula::Field::InputSource,
         ] {
             if !e.value(name).is_null() {
-                let source: Source =
-                    serde_json::from_value(e.value(name).clone()).map_err(|e| e.to_string())?;
+                let source: Source = serde_json::from_value(e.value(name).clone())
+                    .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
                 self.source(&source, depth)?;
             }
         }
         Ok(())
     }
 }
-fn validate(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value, String> {
+fn validate(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value, crate::CoreError> {
     let (target, actual) = (&roots[0], &roots[1]);
     let label = request["label"].as_str().unwrap_or("reverse_from");
     if actual.shape != "row" || actual.plan.is_none() {
-        return Err(format!("{label}: reverse formula must return a row model"));
+        return Err(format!("{label}: reverse formula must return a row model").into());
     }
     if actual.project != target.project {
-        return Err(format!(
-            "{label}: reverse formula belongs to another project"
-        ));
+        return Err(format!("{label}: reverse formula belongs to another project").into());
     }
     let mut fields = Vec::new();
     for expected in &target.fields {
@@ -380,12 +377,11 @@ fn validate(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value, 
             .fields
             .iter()
             .find(|v| v.name == expected.name)
-            .ok_or_else(|| format!("{label}: missing field {}", expected.name))?;
+            .ok_or_else(|| {
+                crate::CoreError::Invalid(format!("{label}: missing field {}", expected.name))
+            })?;
         if value.unused {
-            return Err(format!(
-                "{label}: field {} depends on unused data",
-                expected.name
-            ));
+            return Err(format!("{label}: field {} depends on unused data", expected.name).into());
         }
         let accepts_null = value.kind == "null" && expected.nullable;
         let is_a = crate::types::evaluate(
@@ -397,7 +393,8 @@ fn validate(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value, 
             return Err(format!(
                 "{label}: incompatible type for {}: {}, expected {}",
                 expected.name, value.returns_name, expected.returns_name
-            ));
+            )
+            .into());
         }
         fields.push(expected.name.clone());
     }
@@ -412,7 +409,7 @@ fn validate(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value, 
         plans: HashSet::new(),
     };
     if actual.unused {
-        return Err(format!("{label}: reverse formula depends on unused data"));
+        return Err(format!("{label}: reverse formula depends on unused data").into());
     }
     reader.source(&actual.source, 0)?;
     for field in &actual.fields {
@@ -422,11 +419,11 @@ fn validate(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value, 
     }
     Ok(json!({"fields":fields}))
 }
-pub fn evaluate(request: &Value) -> Result<Value, String> {
+pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     let graph: Graph = serde_json::from_value(request["graph"].clone())
-        .map_err(|e| format!("invalid reverse graph: {e}"))?;
+        .map_err(|e| crate::CoreError::Invalid(format!("invalid reverse graph: {e}")))?;
     let roots: Vec<Root> = serde_json::from_value(request["graph"]["roots"].clone())
-        .map_err(|e| format!("invalid reverse roots: {e}"))?;
+        .map_err(|e| crate::CoreError::Invalid(format!("invalid reverse roots: {e}")))?;
     let mut f = Formulas::new(graph)?;
     if roots.is_empty() {
         return Err("reverse_from expects a virtual row model".into());
@@ -435,6 +432,6 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
         "prepare" => prepare(&f, &roots, request),
         "automatic" => automatic(&mut f, &roots, request),
         "validate" => validate(&mut f, &roots, request),
-        method => Err(format!("unknown reverse operation {method}")),
+        method => Err(format!("unknown reverse operation {method}").into()),
     }
 }

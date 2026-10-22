@@ -42,7 +42,7 @@ pub(crate) fn cpu_ns() -> u64 {
 pub(crate) fn cpu_ns() -> u64 {
     0
 }
-pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
+pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     crate::context::with(|c| {
         if let Some(enabled) = request["enabled"].as_bool() {
             c.stats.enabled.set(enabled)

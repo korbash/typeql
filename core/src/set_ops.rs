@@ -1,6 +1,10 @@
 //! Pure set operations shared by inference and declaration adapters.
 use crate::sets::{Engine, Node};
-pub(crate) fn nonnull(engine: &mut Engine, t: &str, null: &str) -> Result<String, String> {
+pub(crate) fn nonnull(
+    engine: &mut Engine,
+    t: &str,
+    null: &str,
+) -> Result<String, crate::CoreError> {
     if engine.disjoint(t, null)? {
         return Ok(t.into());
     }
@@ -11,7 +15,7 @@ pub(crate) fn nonnull(engine: &mut Engine, t: &str, null: &str) -> Result<String
     if n.tag == "union" {
         let mut result = "0".to_owned();
         for part in &n.parts {
-            let part = nonnull(engine, &part, null)?;
+            let part = nonnull(engine, part, null)?;
             result = engine.combine("union", &result, &part)?;
         }
         return Ok(result);
@@ -19,7 +23,7 @@ pub(crate) fn nonnull(engine: &mut Engine, t: &str, null: &str) -> Result<String
     let not = engine.negate(null)?;
     engine.combine("intersection", t, &not)
 }
-pub(crate) fn product(engine: &mut Engine, a: &str, b: &str) -> Result<String, String> {
+pub(crate) fn product(engine: &mut Engine, a: &str, b: &str) -> Result<String, crate::CoreError> {
     if a == "0" || b == "0" {
         return Ok("0".into());
     }

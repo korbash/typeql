@@ -107,12 +107,12 @@ impl Draft {
         }
     }
 }
-pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
+pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     let draft: Draft = serde_json::from_value(request["metric"].clone())
-        .map_err(|e| format!("invalid metric draft: {e}"))?;
+        .map_err(|e| crate::CoreError::Invalid(format!("invalid metric draft: {e}")))?;
     create(request, draft)
 }
-pub(crate) fn create(request: &Value, mut draft: Draft) -> Result<Value, String> {
+pub(crate) fn create(request: &Value, mut draft: Draft) -> Result<Value, crate::CoreError> {
     // Validate source handles before any formula/type allocation. Lua only
     // confirms updates after the complete metric response succeeds.
     let source_id = if let Some(id) = draft.source_id {
@@ -236,7 +236,7 @@ pub(crate) fn create(request: &Value, mut draft: Draft) -> Result<Value, String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn create(metric: Value) -> Result<Value, String> {
+    fn create(metric: Value) -> Result<Value, crate::CoreError> {
         evaluate(
             &json!({"metric":metric,"scalar":{"method":"scalar_result","left":"number","null":"null","nodes":[
             {"key":"0","tag":"empty"},{"key":"1","tag":"any"},

@@ -59,7 +59,7 @@ impl Compiler {
             return Ok(sql.clone());
         }
         if !self.compiling.insert(cache.clone()) {
-            return Err(format!("cyclic fact identity in {}", p.name));
+            return Err(format!("cyclic fact identity in {}", p.name).into());
         }
         let sql = if p.tag == "result" {
             let source = p.result_source.clone().ok_or("result plan has no source")?;
@@ -242,7 +242,7 @@ impl Compiler {
                 quote(&r)
             )
         } else {
-            return Err(format!("cannot recover fact identity for {}", p.tag));
+            return Err(format!("cannot recover fact identity for {}", p.tag).into());
         };
         self.compiling.remove(&cache);
         self.plan_sql.insert(cache, sql.clone());

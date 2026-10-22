@@ -105,7 +105,7 @@ impl Engine {
             scratch: false,
         }
     }
-    pub(crate) fn flush(&mut self) -> Result<(), String> {
+    pub(crate) fn flush(&mut self) -> Result<(), crate::CoreError> {
         self.nodes.flush()?;
         self.empty.flush()?;
         self.subtypes.flush()?;
@@ -118,12 +118,12 @@ impl Engine {
         self.subtypes.clear_decoded();
         self.disjoint.clear_decoded();
     }
-    pub(crate) fn node(&self, key: &str) -> Result<Rc<Node>, String> {
+    pub(crate) fn node(&self, key: &str) -> Result<Rc<Node>, crate::CoreError> {
         self.nodes
             .get(key)?
-            .ok_or_else(|| format!("unknown set node {key}"))
+            .ok_or_else(|| crate::CoreError::Invalid(format!("unknown set node {key}")))
     }
-    pub(crate) fn insert(&mut self, node: Node) -> Result<String, String> {
+    pub(crate) fn insert(&mut self, node: Node) -> Result<String, crate::CoreError> {
         let key = node.key.clone();
         if !self.nodes.contains_key(&key)? {
             if self.scratch {
@@ -141,14 +141,14 @@ impl Engine {
     /// relation matrix. Only types that escape in a semantic result are promoted.
     pub(crate) fn with_scratch<T>(
         &mut self,
-        f: impl FnOnce(&mut Self) -> Result<T, String>,
-    ) -> Result<T, String> {
+        f: impl FnOnce(&mut Self) -> Result<T, crate::CoreError>,
+    ) -> Result<T, crate::CoreError> {
         let previous = std::mem::replace(&mut self.scratch, true);
         let result = f(self);
         self.scratch = previous;
         result
     }
-    pub(crate) fn promote_value(&mut self, value: &Value) -> Result<(), String> {
+    pub(crate) fn promote_value(&mut self, value: &Value) -> Result<(), crate::CoreError> {
         if !self.nodes.has_ephemeral() {
             return Ok(());
         }
@@ -193,18 +193,23 @@ impl Engine {
         }
         Ok(())
     }
-    fn type_id(&self, key: &str) -> Result<TypeId, String> {
+    fn type_id(&self, key: &str) -> Result<TypeId, crate::CoreError> {
         self.nodes
             .object_id(key)?
             .map(|id| id as usize)
-            .ok_or_else(|| format!("unknown set node {key}"))
+            .ok_or_else(|| crate::CoreError::Invalid(format!("unknown set node {key}")))
     }
-    pub(crate) fn stats(&self) -> Result<Value, String> {
+    pub(crate) fn stats(&self) -> Result<Value, crate::CoreError> {
         Ok(
             json!({"nodes":self.nodes.len()?,"empty_cache":self.empty.len()?,"subtype_cache":self.subtypes.len()?,"disjoint_cache":self.disjoint.len()?,"relation_key_bytes":2*std::mem::size_of::<TypeId>(),"relation_hits":self.relation_hits.get(),"relation_misses":self.relation_misses.get(),"dnf_terms":self.dnf_terms.get()}),
         )
     }
-    pub(crate) fn combine(&mut self, tag: &str, a: &str, b: &str) -> Result<String, String> {
+    pub(crate) fn combine(
+        &mut self,
+        tag: &str,
+        a: &str,
+        b: &str,
+    ) -> Result<String, crate::CoreError> {
         if a == b {
             return Ok(a.into());
         }
@@ -252,7 +257,7 @@ impl Engine {
         n.parts = parts;
         self.insert(n)
     }
-    pub(crate) fn negate(&mut self, key: &str) -> Result<String, String> {
+    pub(crate) fn negate(&mut self, key: &str) -> Result<String, crate::CoreError> {
         let n = self.node(key)?;
         if key == "0" {
             return Ok("1".into());
@@ -267,7 +272,7 @@ impl Engine {
         n.parent = key.into();
         self.insert(n)
     }
-    pub(crate) fn carrier(&self, key: &str) -> Result<String, String> {
+    pub(crate) fn carrier(&self, key: &str) -> Result<String, crate::CoreError> {
         let mut key = key.to_string();
         let mut seen = HashSet::new();
         while seen.insert(key.clone()) {
@@ -279,7 +284,7 @@ impl Engine {
         }
         Err("cyclic refinement parent".into())
     }
-    pub(crate) fn ancestor(&self, a: &str, b: &str) -> Result<bool, String> {
+    pub(crate) fn ancestor(&self, a: &str, b: &str) -> Result<bool, crate::CoreError> {
         let mut key = a.to_string();
         let mut seen = HashSet::new();
         while seen.insert(key.clone()) {
@@ -294,13 +299,13 @@ impl Engine {
         }
         Err("cyclic refinement parent".into())
     }
-    fn dnf(&self, key: &str, neg: bool) -> Result<Vec<Term>, String> {
+    fn dnf(&self, key: &str, neg: bool) -> Result<Vec<Term>, crate::CoreError> {
         let terms = self.dnf_inner(key, neg)?;
         self.dnf_terms
             .set(self.dnf_terms.get() + terms.len() as u64);
         Ok(terms)
     }
-    fn dnf_inner(&self, key: &str, neg: bool) -> Result<Vec<Term>, String> {
+    fn dnf_inner(&self, key: &str, neg: bool) -> Result<Vec<Term>, crate::CoreError> {
         let n = self.node(key)?;
         match n.tag.as_str() {
             "not" => self.dnf(&n.parent, !neg),
@@ -321,7 +326,7 @@ impl Engine {
                 let union = (n.tag == "union") != neg;
                 let mut out = if union { Vec::new() } else { vec![Vec::new()] };
                 for part in &n.parts {
-                    let terms = self.dnf(&part, neg)?;
+                    let terms = self.dnf(part, neg)?;
                     if union {
                         out.extend(terms);
                     } else {
@@ -341,7 +346,7 @@ impl Engine {
             _ => Ok(vec![vec![(key.into(), neg)]]),
         }
     }
-    pub(crate) fn is_empty(&mut self, key: &str) -> Result<bool, String> {
+    pub(crate) fn is_empty(&mut self, key: &str) -> Result<bool, crate::CoreError> {
         let id = self.type_id(key)?;
         if let Some(v) = self.empty.get(&id)? {
             return Ok(v);
@@ -360,7 +365,7 @@ impl Engine {
         }
         Ok(answer)
     }
-    fn nonempty(&mut self, term: Term) -> Result<bool, String> {
+    fn nonempty(&mut self, term: Term) -> Result<bool, crate::CoreError> {
         let (mut pos, mut neg) = (BTreeMap::new(), BTreeMap::new());
         for (key, is_neg) in term {
             let (own, other) = if is_neg {
@@ -485,7 +490,7 @@ impl Engine {
     fn has_predicate(&self, n: &Node) -> bool {
         !n.predicate.is_empty() || !n.temporal.is_empty()
     }
-    pub(crate) fn accepts(&self, n: &Node, value: &Value) -> Result<bool, String> {
+    pub(crate) fn accepts(&self, n: &Node, value: &Value) -> Result<bool, crate::CoreError> {
         if n.predicate == "integer" {
             return Ok(value
                 .as_f64()
@@ -546,7 +551,7 @@ impl Engine {
         }
         Ok(true)
     }
-    pub(crate) fn subtype(&mut self, a: &str, b: &str) -> Result<bool, String> {
+    pub(crate) fn subtype(&mut self, a: &str, b: &str) -> Result<bool, crate::CoreError> {
         let key = (self.type_id(a)?, self.type_id(b)?);
         if let Some(v) = self.subtypes.get(&key)? {
             self.relation_hits.set(self.relation_hits.get() + 1);
@@ -564,7 +569,7 @@ impl Engine {
         } else if sa.tag == "union" {
             let mut result = true;
             for part in &sa.parts {
-                if !self.subtype(&part, b)? {
+                if !self.subtype(part, b)? {
                     result = false;
                     break;
                 }
@@ -573,7 +578,7 @@ impl Engine {
         } else if sb.tag == "intersection" {
             let mut result = true;
             for part in &sb.parts {
-                if !self.subtype(a, &part)? {
+                if !self.subtype(a, part)? {
                     result = false;
                     break;
                 }
@@ -603,7 +608,7 @@ impl Engine {
         }
         Ok(result)
     }
-    pub(crate) fn disjoint(&mut self, a: &str, b: &str) -> Result<bool, String> {
+    pub(crate) fn disjoint(&mut self, a: &str, b: &str) -> Result<bool, crate::CoreError> {
         let key = (self.type_id(a)?, self.type_id(b)?);
         if let Some(v) = self.disjoint.get(&key)? {
             self.relation_hits.set(self.relation_hits.get() + 1);
@@ -618,7 +623,7 @@ impl Engine {
         } else if sa.tag == "union" {
             let mut result = true;
             for part in &sa.parts {
-                if !self.disjoint(&part, b)? {
+                if !self.disjoint(part, b)? {
                     result = false;
                     break;
                 }

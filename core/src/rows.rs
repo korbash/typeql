@@ -1,7 +1,7 @@
 //! Whole-record transformations over registered metric handles.
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-type Result<T> = std::result::Result<T, String>;
+type Result<T> = std::result::Result<T, crate::CoreError>;
 fn collect(id: &Value, seen: &mut HashSet<u64>, out: &mut Vec<Value>) -> Result<()> {
     if !seen.insert(id.as_u64().ok_or("invalid row metric")?) {
         return Ok(());
@@ -149,8 +149,8 @@ struct RowCondition {
 }
 /// Derive the result interface independently of Lua's lexical visibility.
 pub(crate) fn view(request: &Value) -> Result<Value> {
-    let r: RowView =
-        serde_json::from_value(request.clone()).map_err(|e| format!("invalid row view: {e}"))?;
+    let r: RowView = serde_json::from_value(request.clone())
+        .map_err(|e| crate::CoreError::Invalid(format!("invalid row view: {e}")))?;
     let previous = crate::catalog::metric(&json!(r.receiver))?;
     let result = crate::catalog::metric(&json!(r.result))?;
     let fields: std::collections::BTreeSet<_> = result["fields"]
@@ -260,7 +260,10 @@ fn grouping_request(source: &Value, semantics: &Value) -> Result<Value> {
             }
             source = crate::context::with(|c| c.catalog.borrow().plans.get(&id))?
                 .ok_or_else(|| "unknown grouping plan".to_owned())
-                .and_then(|p| serde_json::to_value(p).map_err(|e| e.to_string()))?;
+                .map_err(crate::CoreError::Invalid)
+                .and_then(|p| {
+                    serde_json::to_value(p).map_err(|e| crate::CoreError::Invalid(e.to_string()))
+                })?;
             if let Some(input) = source["input"].as_u64() {
                 source["input"] = json!({"tag":"plan","id":input});
             }
@@ -284,7 +287,7 @@ fn grouping_request(source: &Value, semantics: &Value) -> Result<Value> {
             let n = crate::arena::node(
                 expression.as_u64().ok_or("invalid grouping expression")? as usize
             )?;
-            dimensions.push(json!({"id":crate::arena::keys(&[expression.clone()])?[0],"type":m.returns,"tag":n["tag"]}));
+            dimensions.push(json!({"id":crate::arena::keys(std::slice::from_ref(expression))?[0],"type":m.returns,"tag":n["tag"]}));
         }
         sources[id - 1]["dimensions"] = json!(dimensions);
         Ok(id)
@@ -327,7 +330,7 @@ struct GroupProjection {
 }
 pub(crate) fn project_group(request: &Value) -> Result<Value> {
     let r: GroupProjection = serde_json::from_value(request.clone())
-        .map_err(|e| format!("invalid group projection: {e}"))?;
+        .map_err(|e| crate::CoreError::Invalid(format!("invalid group projection: {e}")))?;
     let receiver = crate::catalog::metric(&json!(r.receiver))?;
     let source = &receiver["source_data"];
     crate::set_requests::evaluate(&r.semantics)?;
@@ -335,10 +338,10 @@ pub(crate) fn project_group(request: &Value) -> Result<Value> {
         return Ok(Value::Null);
     }
     let grouped = crate::set_requests::evaluate(&grouping_request(source, &r.semantics)?)?;
-    let branches: Vec<GroupBranch> =
-        serde_json::from_value(grouped["value"].clone()).map_err(|e| e.to_string())?;
-    let dimensions: Vec<u64> =
-        serde_json::from_value(source["dimension_metrics"].clone()).map_err(|e| e.to_string())?;
+    let branches: Vec<GroupBranch> = serde_json::from_value(grouped["value"].clone())
+        .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
+    let dimensions: Vec<u64> = serde_json::from_value(source["dimension_metrics"].clone())
+        .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
     let mut target = "0".to_owned();
     let mut cases = Vec::new();
     let mut parents = vec![r.receiver];
@@ -446,16 +449,15 @@ struct FieldSelection {
 }
 pub(crate) fn select_fields(request: &Value) -> Result<Value> {
     let r: FieldSelection = serde_json::from_value(request.clone())
-        .map_err(|e| format!("invalid field selection: {e}"))?;
+        .map_err(|e| crate::CoreError::Invalid(format!("invalid field selection: {e}")))?;
     let receiver = crate::catalog::metric_data(r.receiver)?;
     let mut out = Vec::new();
     match r.name {
         FieldOperation::Select => {
             for name in r.names {
-                let id = receiver
-                    .fields
-                    .get(&name)
-                    .ok_or_else(|| format!("select references absent field {name}"))?;
+                let id = receiver.fields.get(&name).ok_or_else(|| {
+                    crate::CoreError::Invalid(format!("select references absent field {name}"))
+                })?;
                 let field = crate::catalog::metric_data(*id)?;
                 out.push(json!({"name":name,"handle":id,"doc":field.doc}));
             }
@@ -475,7 +477,7 @@ pub(crate) fn select_fields(request: &Value) -> Result<Value> {
                     old
                 };
                 if !seen.insert(name.clone()) {
-                    return Err(format!("rename creates duplicate field {name}"));
+                    return Err(format!("rename creates duplicate field {name}").into());
                 }
                 out.push(json!({"name":name,"handle":id,"doc":field.doc}));
             }

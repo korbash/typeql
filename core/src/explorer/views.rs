@@ -34,7 +34,7 @@ fn out() -> String {
     "out".into()
 }
 impl Options {
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), crate::CoreError> {
         if self.depth > 5
             || !["in", "out", "both"].contains(&self.direction.as_str())
             || self.query.len() > 1000
@@ -110,8 +110,8 @@ pub fn drawing(
     let ids: HashSet<_> = queue.iter().take(max_nodes).map(|(id, _)| *id).collect();
     let mut groups: Vec<_> = grouped
         .iter()
+        .filter(|&e| ids.contains(e.source.as_str()) && ids.contains(e.target.as_str()))
         .cloned()
-        .filter(|e| ids.contains(e.source.as_str()) && ids.contains(e.target.as_str()))
         .collect();
     groups.sort_by(|a, b| {
         (!(a.source == focus || a.target == focus))

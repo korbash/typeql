@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 mod facts;
 
 type Id = usize;
-type Result<T> = std::result::Result<T, String>;
+type Result<T> = std::result::Result<T, crate::CoreError>;
 
 pub use crate::catalog::{Column, Physical, Plan, Source};
 pub use crate::formula::Expression;
@@ -71,7 +71,7 @@ fn sql_type(kind: &str) -> Result<&'static str> {
         "datetime" => Ok("TIMESTAMP_TZ"),
         "time" => Ok("TIME"),
         "any" => Ok("VARIANT"),
-        _ => Err(format!("no SQL type for {kind}")),
+        _ => Err(format!("no SQL type for {kind}").into()),
     }
 }
 fn indent(sql: &str) -> String {
@@ -128,13 +128,10 @@ struct Compiler {
 impl Compiler {
     fn new(graph: Graph) -> Result<Self> {
         if graph.version != 1 {
-            return Err(format!(
-                "unsupported TypeQL graph version {}",
-                graph.version
-            ));
+            return Err(format!("unsupported TypeQL graph version {}", graph.version).into());
         }
-        if graph.dialect.to_ascii_lowercase() != "snowflake" {
-            return Err(format!("unsupported SQL dialect {}", graph.dialect));
+        if !graph.dialect.eq_ignore_ascii_case("snowflake") {
+            return Err(format!("unsupported SQL dialect {}", graph.dialect).into());
         }
         let plans = graph.plans.iter().map(|p| (p.id, p.clone())).collect();
         Ok(Self {
@@ -158,13 +155,13 @@ impl Compiler {
             .expressions
             .get(id)
             .cloned()
-            .ok_or_else(|| format!("unknown expression {id}"))
+            .ok_or_else(|| crate::CoreError::Invalid(format!("unknown expression {id}")))
     }
     fn plan(&self, id: Id) -> Result<Plan> {
         self.plans
             .get(&id)
             .cloned()
-            .ok_or_else(|| format!("unknown plan {id}"))
+            .ok_or_else(|| crate::CoreError::Invalid(format!("unknown plan {id}")))
     }
     fn key(&mut self, id: Id) -> Result<String> {
         if let Some(v) = self.keys.get(&id) {
@@ -231,7 +228,7 @@ impl Compiler {
         let key = format!(
             "{}:{}",
             e.tag(),
-            serde_json::to_string(&data).map_err(|v| v.to_string())?
+            serde_json::to_string(&data).map_err(|e| crate::CoreError::Invalid(e.to_string()))?
         );
         self.key_visiting.remove(&id);
         self.keys.insert(id, key.clone());
@@ -510,7 +507,7 @@ impl Compiler {
         let e = self.expr(id)?;
         Ok(match &e {
             Expression::Field { plan, name, .. } => {
-                let alias = r.context.get(&*plan).ok_or_else(|| {
+                let alias = r.context.get(plan).ok_or_else(|| {
                     format!(
                         "SQL renderer has no scope for field {} from plan {}",
                         name.as_str(),
@@ -608,9 +605,10 @@ impl Compiler {
                 ..
             } => {
                 let source: Source = serde_json::from_value(
-                    serde_json::to_value(candidate_source).map_err(|v| v.to_string())?,
+                    serde_json::to_value(candidate_source)
+                        .map_err(|e| crate::CoreError::Invalid(e.to_string()))?,
                 )
-                .map_err(|v| v.to_string())?;
+                .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
                 let plan = source.plan().ok_or("IN query candidate has no row plan")?;
                 let wanted = self.required(&[*candidate], plan)?;
                 let input = self.compile_plan(plan, Some(wanted))?;
@@ -732,7 +730,7 @@ impl Compiler {
             | Expression::Struct { .. }
             | Expression::Unused { .. }
             | Expression::Group { .. } => {
-                return Err(format!("unsupported SQL expression tag {}", e.tag()))
+                return Err(format!("unsupported SQL expression tag {}", e.tag()).into())
             }
         })
     }
@@ -842,7 +840,8 @@ impl Compiler {
             return Err(format!(
                 "semantic property {} has no declared base model",
                 e.text(crate::formula::Field::Name)?
-            ));
+            )
+            .into());
         }
         let plan = self.plan(e.id(crate::formula::Field::TargetPlan)?)?;
         let identity = plan.identity.clone().ok_or_else(|| {
@@ -860,14 +859,16 @@ impl Compiler {
                 "semantic property {}.{} requires a unique non-null identity",
                 plan.name,
                 e.text(crate::formula::Field::Name)?
-            ));
+            )
+            .into());
         }
         if !plan.schema.iter().any(|c| c.name == field_name) {
             return Err(format!(
                 "semantic property {}.{} has no row realization",
                 plan.name,
                 e.text(crate::formula::Field::Name)?
-            ));
+            )
+            .into());
         }
         let rendered = self.render(e.id(crate::formula::Field::Parent)?, r)?;
         let key = format!("{rendered}->semantic:{}", plan.id);
@@ -901,10 +902,10 @@ impl Compiler {
         let parent = self.expr(e.id(crate::formula::Field::Parent)?)?;
         let identity: Physical =
             serde_json::from_value(e.value(crate::formula::Field::Identity).clone())
-                .map_err(|v| v.to_string())?;
+                .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
         let target: Physical =
             serde_json::from_value(e.value(crate::formula::Field::Target).clone())
-                .map_err(|v| v.to_string())?;
+                .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
         if parent.tag() == "field" {
             if let Some(alias) = r.context.get(&parent.id(crate::formula::Field::Plan)?) {
                 let p = self.plan(parent.id(crate::formula::Field::Plan)?)?;
@@ -972,7 +973,7 @@ impl Compiler {
             r.join_by_key.insert(key, alias.clone());
             let source: Source =
                 serde_json::from_value(e.value(crate::formula::Field::ValueSource).clone())
-                    .map_err(|v| v.to_string())?;
+                    .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
             let entries = vec![
                 Entry {
                     name: "__key".into(),
@@ -1017,7 +1018,7 @@ impl Compiler {
     fn top(&mut self, e: &Expression, r: &mut Renderer) -> Result<String> {
         let source: Source =
             serde_json::from_value(e.value(crate::formula::Field::InputSource).clone())
-                .map_err(|v| v.to_string())?;
+                .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
         let plan = source.plan().ok_or("top dimension has no row plan")?;
         let wanted = self.required(
             &[
@@ -1065,8 +1066,8 @@ impl Compiler {
 }
 
 pub fn compile(value: Value) -> Result<Value> {
-    let graph: Graph =
-        serde_json::from_value(value).map_err(|e| format!("invalid TypeQL graph: {e}"))?;
+    let graph: Graph = serde_json::from_value(value)
+        .map_err(|e| crate::CoreError::Invalid(format!("invalid TypeQL graph: {e}")))?;
     let mut compiler = Compiler::new(graph)?;
     let sql = if let Some(plan) = compiler.graph.row_plan {
         compiler.compile_plan(plan, None)?
@@ -1100,7 +1101,8 @@ impl Compiler {
             return Err(format!(
                 "cyclic SQL realization of {}",
                 if p.name.is_empty() { &p.tag } else { &p.name }
-            ));
+            )
+            .into());
         }
         let sql = if let Some(reverse) = p.reverse {
             self.compile_plan(reverse, Some(names.iter().cloned().collect()))?
@@ -1201,7 +1203,8 @@ impl Compiler {
                     return Err(format!(
                     "virtual model {} has no reverse_from; explicitly select a materialized model",
                     p.name
-                ))
+                )
+                    .into())
                 }
                 "table" => {
                     let alias = label(&p.name);
@@ -1290,7 +1293,7 @@ impl Compiler {
                     self.select(columns, sql, &alias, &renderer, Vec::new())?
                 }
                 "union" => self.compile_fact_union(&p, &selected, false)?,
-                tag => return Err(format!("unsupported row plan {tag}")),
+                tag => return Err(format!("unsupported row plan {tag}").into()),
             }
         };
         self.compiling.remove(&cache);
@@ -1446,7 +1449,7 @@ impl Compiler {
                 if self.expr(*id)?.tag() == "cube" {
                     let name = format!("__typeql_grouping_{}", index + 1);
                     if entries.iter().any(|e| e.name == name) {
-                        return Err(format!("reserved grouping column {name}"));
+                        return Err(format!("reserved grouping column {name}").into());
                     }
                     columns.push(format!(
                         "{} AS {}",
@@ -1537,7 +1540,7 @@ impl Compiler {
             if export && e.tag() == "cube" {
                 let name = format!("__typeql_grouping_{}", index + 1);
                 if entries.iter().any(|e| e.name == name) {
-                    return Err(format!("reserved grouping column {name}"));
+                    return Err(format!("reserved grouping column {name}").into());
                 }
                 let reference = if let Some(flag) = r.partition_grouping.get(&key) {
                     flag.clone()
@@ -1636,7 +1639,7 @@ impl Compiler {
                     let s: Source = serde_json::from_value(
                         e.value(crate::formula::Field::CandidateSource).clone(),
                     )
-                    .map_err(|v| v.to_string())?;
+                    .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
                     if let Some(plan) = s.plan() {
                         let wanted =
                             self.required(&[e.id(crate::formula::Field::Candidate)?], plan)?;
@@ -1648,7 +1651,7 @@ impl Compiler {
                     self.parameter_expression(e.id(crate::formula::Field::Value)?, c)?;
                     let s: Source =
                         serde_json::from_value(e.value(crate::formula::Field::ValueSource).clone())
-                            .map_err(|v| v.to_string())?;
+                            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
                     if let Some(plan) = s.plan() {
                         let wanted = self.required(
                             &[
@@ -1663,7 +1666,7 @@ impl Compiler {
                 "top" => {
                     let s: Source =
                         serde_json::from_value(e.value(crate::formula::Field::InputSource).clone())
-                            .map_err(|v| v.to_string())?;
+                            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
                     if let Some(plan) = s.plan() {
                         let wanted = self.required(
                             &[
@@ -1777,7 +1780,7 @@ impl Parameters {
                 || previous["description"] != item["description"]
                 || previous["role"] != item["role"]
             {
-                return Err(format!("parameter {name} has conflicting declarations"));
+                return Err(format!("parameter {name} has conflicting declarations").into());
             }
             return Ok(());
         }

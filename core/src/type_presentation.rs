@@ -61,7 +61,7 @@ impl Form {
         form
     }
 }
-fn equal(engine: &mut Engine, a: &str, b: &str) -> Result<bool, String> {
+fn equal(engine: &mut Engine, a: &str, b: &str) -> Result<bool, crate::CoreError> {
     Ok(a == b || engine.subtype(a, b)? && engine.subtype(b, a)?)
 }
 fn cover(
@@ -106,7 +106,7 @@ fn render(
     boolean: &str,
     names: &Value,
     memo: &mut HashMap<String, Rc<Form>>,
-) -> Result<Rc<Form>, String> {
+) -> Result<Rc<Form>, crate::CoreError> {
     if let Some(form) = memo.get(dtype) {
         return Ok(form.clone());
     }
@@ -123,7 +123,7 @@ fn render_uncached(
     boolean: &str,
     names: &Value,
     memo: &mut HashMap<String, Rc<Form>>,
-) -> Result<Form, String> {
+) -> Result<Form, crate::CoreError> {
     for alias in aliases {
         if equal(engine, dtype, &alias.dtype)? {
             return Ok(Form::alias(alias));
@@ -235,12 +235,12 @@ fn render_uncached(
         )),
     }
 }
-pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, String> {
+pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
     engine.with_scratch(|engine| evaluate_inner(engine, request))
 }
-fn evaluate_inner(engine: &mut Engine, request: &Value) -> Result<Value, String> {
-    let mut aliases: Vec<Alias> =
-        serde_json::from_value(request["aliases"].clone()).map_err(|e| e.to_string())?;
+fn evaluate_inner(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
+    let mut aliases: Vec<Alias> = serde_json::from_value(request["aliases"].clone())
+        .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
     for (i, a) in aliases.iter_mut().enumerate() {
         a.index = i + 1;
     }
@@ -265,7 +265,7 @@ fn evaluate_inner(engine: &mut Engine, request: &Value) -> Result<Value, String>
                     &request["names"],
                     &mut memo,
                 )?)
-                .map_err(|e| e.to_string())?,
+                .map_err(|e| crate::CoreError::Invalid(e.to_string()))?,
             );
         }
         return Ok(Value::Object(forms));
@@ -278,5 +278,5 @@ fn evaluate_inner(engine: &mut Engine, request: &Value) -> Result<Value, String>
         &request["names"],
         &mut memo,
     )?)
-    .map_err(|e| e.to_string())
+    .map_err(|e| crate::CoreError::Invalid(e.to_string()))
 }

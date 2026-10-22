@@ -41,11 +41,15 @@ impl Store {
         match reference {
             TypeRef::Primitive(key) => Ok(key),
             TypeRef::Id(id) => read!(self, tx, {
-                let keys = tx.open_table(TYPE_KEYS).map_err(|e| e.to_string())?;
+                let keys = tx
+                    .open_table(TYPE_KEYS)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 let key = keys
                     .get(id)
-                    .map_err(|e| e.to_string())?
-                    .ok_or_else(|| format!("missing dimension key {id}"))?;
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .ok_or_else(|| {
+                        crate::CoreError::Storage(format!("missing dimension key {id}"))
+                    })?;
                 Ok(key.value().to_owned())
             }),
         }

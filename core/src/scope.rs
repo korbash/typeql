@@ -35,9 +35,9 @@ impl Candidate {
         (origin, rank)
     }
 }
-pub(crate) fn candidates(request: &Value) -> Result<Value, String> {
-    let candidates: Vec<Candidate> =
-        serde_json::from_value(request["candidates"].clone()).map_err(|e| e.to_string())?;
+pub(crate) fn candidates(request: &Value) -> Result<Value, crate::CoreError> {
+    let candidates: Vec<Candidate> = serde_json::from_value(request["candidates"].clone())
+        .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
     let path = request["path"].as_str();
     let selected = request["selected_namespaces"] == true;
     let imported: HashSet<_> = candidates

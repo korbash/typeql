@@ -1,6 +1,6 @@
 //! Formula lowering over registered metric handles. No Lua action interpreter.
 use serde_json::{json, Value};
-type Result<T> = std::result::Result<T, String>;
+type Result<T> = std::result::Result<T, crate::CoreError>;
 fn call(name: &str, args: Vec<Value>) -> Value {
     json!({"tag":"call","name":name,"arguments":args})
 }
@@ -81,7 +81,7 @@ pub(crate) fn membership(request: &Value, raw: Value) -> Result<Value> {
                     json!({"tag":"in_query","value":raw,"candidate":if source["expression"].is_null(){json!({"tag":"field","plan":source["plan"],"name":source["identity"]})}else{source["expression"].clone()},"candidate_source":if source["source"].is_null(){json!({"tag":"plan","id":source["plan"]})}else{source["source"].clone()},"value_kind":kind}),
                 )
             }
-            action => return Err(format!("unknown membership action {action}")),
+            action => return Err(format!("unknown membership action {action}").into()),
         })
     }
     build(plan, request, &raw)
@@ -307,7 +307,7 @@ pub(crate) fn apply(request: &Value) -> Result<Value> {
                 }
             })?);
         }
-        action => return Err(format!("unknown application action {action}")),
+        action => return Err(format!("unknown application action {action}").into()),
     }
     if semantics["identity"] == true && fact.nullable {
         returns_override = Some(crate::context::with_sets(|e| {
@@ -426,7 +426,7 @@ pub(crate) fn binary(request: &Value) -> Result<Value> {
             "boolean" => "Bool",
             "number" => "Number",
             "string" => "String",
-            _ => return Err(format!("unsupported TypeQL literal type {kind}")),
+            _ => return Err(format!("unsupported TypeQL literal type {kind}").into()),
         };
         let dtype = if kind == "nil" {
             expected.clone()

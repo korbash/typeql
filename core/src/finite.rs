@@ -23,7 +23,7 @@ fn stable(v: &Value) -> String {
         _ => v.to_string(),
     }
 }
-pub fn evaluate(r: &Value) -> Result<Value, String> {
+pub fn evaluate(r: &Value) -> Result<Value, crate::CoreError> {
     if let Some(method) = r["method"]
         .as_str()
         .and_then(|m| m.strip_prefix("catalog_"))
@@ -46,7 +46,7 @@ pub fn evaluate(r: &Value) -> Result<Value, String> {
                 })
             })
         {
-            return Err(format!("unknown catalogue value {}", text(&r["value"])));
+            return Err(format!("unknown catalogue value {}", text(&r["value"])).into());
         }
         return evaluate(&request);
     }
@@ -71,7 +71,7 @@ pub fn evaluate(r: &Value) -> Result<Value, String> {
     if method == "validate" {
         for key in &keys {
             if !names.contains(key) {
-                return Err(format!("finite relation key references absent field {key}"));
+                return Err(format!("finite relation key references absent field {key}").into());
             }
         }
         let mut unique: HashMap<_, HashSet<String>> = fields
@@ -82,15 +82,14 @@ pub fn evaluate(r: &Value) -> Result<Value, String> {
         let mut seen_keys = HashSet::new();
         let mut validated = Vec::new();
         for (i, row) in rows.iter().enumerate() {
-            let row = row
-                .as_object()
-                .ok_or_else(|| format!("finite relation row #{} must be a table", i + 1))?;
+            let row = row.as_object().ok_or_else(|| {
+                crate::CoreError::Invalid(format!("finite relation row #{} must be a table", i + 1))
+            })?;
             for key in row.keys() {
                 if !names.contains(key.as_str()) {
-                    return Err(format!(
-                        "finite relation row #{} has unknown field {key}",
-                        i + 1
-                    ));
+                    return Err(
+                        format!("finite relation row #{} has unknown field {key}", i + 1).into(),
+                    );
                 }
             }
             for field in fields {
@@ -100,7 +99,8 @@ pub fn evaluate(r: &Value) -> Result<Value, String> {
                     return Err(format!(
                         "finite relation row #{} omits total relation {field_name}",
                         i + 1
-                    ));
+                    )
+                    .into());
                 }
                 if !value.is_null() {
                     let kind = match value {
@@ -114,11 +114,12 @@ pub fn evaluate(r: &Value) -> Result<Value, String> {
                             "finite relation row #{}.{field_name} has Lua type {kind}, expected {}",
                             i + 1,
                             field["type_name"].as_str().unwrap_or("type")
-                        ));
+                        )
+                        .into());
                     }
                     if let Some(seen) = unique.get_mut(field_name) {
                         if !seen.insert(stable(value)) {
-                            return Err(format!("finite relation {name} has duplicate unique value for {field_name}"));
+                            return Err(format!("finite relation {name} has duplicate unique value for {field_name}").into());
                         }
                     }
                 }
@@ -130,7 +131,7 @@ pub fn evaluate(r: &Value) -> Result<Value, String> {
                         .collect(),
                 );
                 if !seen_keys.insert(stable(&key)) {
-                    return Err(format!("finite relation {name} has duplicate key"));
+                    return Err(format!("finite relation {name} has duplicate key").into());
                 }
             }
             validated.push(row.clone());
@@ -139,7 +140,7 @@ pub fn evaluate(r: &Value) -> Result<Value, String> {
     }
     let field = r["field"].as_str().unwrap_or("nil");
     if matches!(method, "values" | "value") && !names.contains(field) {
-        return Err(format!("unknown finite relation field {field}"));
+        return Err(format!("unknown finite relation field {field}").into());
     }
     if method == "values" {
         return Ok(json!(rows
@@ -151,23 +152,20 @@ pub fn evaluate(r: &Value) -> Result<Value, String> {
         let from = r["from"].as_str().unwrap_or("nil");
         let to = r["to"].as_str().unwrap_or("nil");
         if !names.contains(from) {
-            return Err(format!("unknown finite relation key field {from}"));
+            return Err(format!("unknown finite relation key field {from}").into());
         }
         if !names.contains(to) {
-            return Err(format!("unknown finite relation value field {to}"));
+            return Err(format!("unknown finite relation value field {to}").into());
         }
         let mut seen = HashSet::new();
         let mut result = Vec::new();
         for row in rows {
             let key = &row[from];
             if key.is_null() {
-                return Err(format!("finite relation map key {from} is NULL"));
+                return Err(format!("finite relation map key {from} is NULL").into());
             }
             if !row[to].is_null() && !seen.insert(stable(key)) {
-                return Err(format!(
-                    "finite relation map key {} is not unique",
-                    text(key)
-                ));
+                return Err(format!("finite relation map key {} is not unique", text(key)).into());
             }
             result.push(json!({"key":key,"value":row[to]}));
         }
@@ -190,10 +188,10 @@ pub fn evaluate(r: &Value) -> Result<Value, String> {
             })
             .unwrap_or(Value::Null));
     }
-    Err(format!("unknown finite relation operation {method}"))
+    Err(format!("unknown finite relation operation {method}").into())
 }
 
-fn enumeration(r: &Value) -> Result<Value, String> {
+fn enumeration(r: &Value) -> Result<Value, crate::CoreError> {
     let entries = r["entries"]
         .as_array()
         .ok_or("literal one_of expects a list")?;
@@ -209,7 +207,7 @@ fn enumeration(r: &Value) -> Result<Value, String> {
             }
         }
     }
-    let scalar = |value: &Value| -> Result<&'static str, String> {
+    let scalar = |value: &Value| -> Result<&'static str, crate::CoreError> {
         match value {
             Value::String(_) => Ok("string"),
             Value::Number(_) => Ok("number"),
@@ -283,9 +281,9 @@ fn enumeration(r: &Value) -> Result<Value, String> {
                     HashSet::new(),
                 ));
                 if state.0 != field_kind {
-                    return Err(format!(
-                        "literal metric values must have one scalar kind: {name}"
-                    ));
+                    return Err(
+                        format!("literal metric values must have one scalar kind: {name}").into(),
+                    );
                 }
                 state.1.push(json!({"input":value,"value":attribute}));
                 state.2.insert(key.clone());

@@ -7,23 +7,27 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 
 type LuaState = c_void;
-type Owner = Option<Rc<crate::context::CoreContext>>;
-const LUA_REGISTRYINDEX: c_int = -1_001_000;
-const fn upvalue(index: c_int) -> c_int {
-    LUA_REGISTRYINDEX - index
+#[repr(C)]
+#[derive(Default)]
+struct Memory {
+    used: usize,
+    limit: usize,
+    exhausted: c_int,
 }
-unsafe fn owner(state: *mut LuaState) -> Result<Rc<crate::context::CoreContext>, String> {
-    let slot = lua_touserdata(state, upvalue(1)).cast::<*mut Owner>();
+type Owner = Option<Rc<crate::context::CoreContext>>;
+unsafe fn owner(state: *mut LuaState) -> Result<Rc<crate::context::CoreContext>, crate::CoreError> {
+    let slot = typeql_owner(state).cast::<*mut Owner>();
     if slot.is_null() || (*slot).is_null() {
         return Err("TypeQL core context has been released".into());
     }
-    (&**slot)
-        .as_ref()
-        .cloned()
-        .ok_or("TypeQL core context has been released".into())
+    (&**slot).as_ref().cloned().ok_or(crate::CoreError::Invalid(
+        "TypeQL core context has been released".into(),
+    ))
 }
 extern "C" {
-    fn luaL_newstate() -> *mut LuaState;
+    fn typeql_owner(state: *mut LuaState) -> *mut c_void;
+    fn typeql_newstate(memory: *mut Memory) -> *mut LuaState;
+    fn typeql_memory_exhausted(state: *mut LuaState) -> c_int;
     fn lua_close(state: *mut LuaState);
     fn luaL_loadbufferx(
         state: *mut LuaState,
@@ -38,7 +42,7 @@ extern "C" {
         results: c_int,
         error: c_int,
         context: isize,
-        continuation: *const c_void,
+        continuation: Option<unsafe extern "C" fn(*mut LuaState, c_int, isize) -> c_int>,
     ) -> c_int;
     fn lua_touserdata(state: *mut LuaState, index: c_int) -> *mut c_void;
     fn lua_tolstring(state: *mut LuaState, index: c_int, len: *mut usize) -> *const c_char;
@@ -62,17 +66,23 @@ extern "C" {
     fn lua_pushboolean(state: *mut LuaState, value: c_int);
 }
 
-unsafe fn push(state: *mut LuaState, text: &str) {
+unsafe fn push(state: *mut LuaState, text: &str) -> bool {
+    let top = lua_gettop(state);
     let op = OutputOp {
         kind: 5,
         text: text.as_ptr().cast(),
         length: text.len(),
         ..Default::default()
     };
-    typeql_output(state, &op, 1, 0, 0, 0);
+    if typeql_output(state, &op, 1, 0, 0, 0) == 0 {
+        true
+    } else {
+        lua_settop(state, top);
+        false
+    }
 }
 
-unsafe fn string(state: *mut LuaState, index: c_int) -> Result<String, String> {
+unsafe fn string(state: *mut LuaState, index: c_int) -> Result<String, crate::CoreError> {
     if lua_type(state, index) != 4 {
         return Err("data field must be a string".into());
     }
@@ -89,7 +99,7 @@ unsafe fn read(
     index: c_int,
     null: *const c_void,
     seen: &mut HashSet<*const c_void>,
-) -> Result<Value, String> {
+) -> Result<Value, crate::CoreError> {
     if seen.len() > 128 {
         return Err("TypeQL input nesting exceeds 128 levels".into());
     }
@@ -131,7 +141,11 @@ unsafe fn read(
             let top = lua_gettop(state);
             let mut kind = String::new();
             if lua_getmetatable(state, index) != 0 {
-                push(state, "__typeql_json_kind");
+                if !push(state, "__typeql_json_kind") {
+                    return Err(crate::CoreError::Limit(
+                        "Lua input allocation failed".into(),
+                    ));
+                }
                 lua_rawget(state, -2);
                 if lua_type(state, -1) == 4 {
                     kind = string(state, -1)?;
@@ -225,8 +239,12 @@ extern "C" {
     fn typeql_openlibs(state: *mut LuaState) -> c_int;
     fn lua_rotate(state: *mut LuaState, index: c_int, count: c_int);
 }
-unsafe fn output(state: *mut LuaState, value: &Value) -> Result<(), String> {
-    fn encode(value: &Value, ops: &mut Vec<OutputOp>, depth: usize) -> Result<(), String> {
+unsafe fn output(state: *mut LuaState, value: &Value) -> Result<(), crate::CoreError> {
+    fn encode(
+        value: &Value,
+        ops: &mut Vec<OutputOp>,
+        depth: usize,
+    ) -> Result<(), crate::CoreError> {
         if depth > 128 {
             return Err("TypeQL output nesting exceeds 128 levels".into());
         }
@@ -290,8 +308,15 @@ unsafe fn output(state: *mut LuaState, value: &Value) -> Result<(), String> {
     }
     let mut ops = Vec::new();
     encode(value, &mut ops, 0)?;
+    let top = lua_gettop(state);
     if typeql_output(state, ops.as_ptr(), ops.len(), 2, 3, 4) != 0 {
-        return Err(string(state, -1).unwrap_or_else(|_| "Lua output allocation failed".into()));
+        return Err(if lua_gettop(state) > top {
+            crate::CoreError::Internal(
+                string(state, -1).unwrap_or_else(|_| "Lua output allocation failed".into()),
+            )
+        } else {
+            crate::CoreError::Internal("Lua output stack allocation failed".into())
+        });
     }
     Ok(())
 }
@@ -300,7 +325,9 @@ unsafe extern "C" fn request_data(state: *mut LuaState) -> c_int {
         Ok(c) => c,
         Err(e) => {
             lua_pushnil(state);
-            push(state, &e);
+            if !push(state, &e.to_string()) {
+                return 0;
+            }
             return 2;
         }
     };
@@ -336,7 +363,7 @@ unsafe extern "C" fn request_data(state: *mut LuaState) -> c_int {
                 crate::diagnostics::cpu_ns() - ready,
             )
         }
-        result.map_err(crate::error::CoreError::from)
+        result
     }))
     .unwrap_or_else(|failure| Err(crate::error::CoreError::from_panic(failure)));
     let begin = if timed {
@@ -350,11 +377,15 @@ unsafe extern "C" fn request_data(state: *mut LuaState) -> c_int {
             match output(state, &value) {
                 Ok(()) => 1,
                 Err(error) => {
-                    context.fail(crate::CoreError::Internal(error.clone()));
+                    context.fail(error.clone());
                     lua_settop(state, top);
                     lua_pushnil(state);
-                    push(state, &error);
-                    push(state, "internal");
+                    if !push(state, &error.to_string()) {
+                        return 0;
+                    }
+                    if !push(state, error.code()) {
+                        return 0;
+                    }
                     3
                 }
             }
@@ -362,8 +393,12 @@ unsafe extern "C" fn request_data(state: *mut LuaState) -> c_int {
         Err(error) => {
             context.fail(error.clone());
             lua_pushnil(state);
-            push(state, &error.to_string());
-            push(state, error.code());
+            if !push(state, &error.to_string()) {
+                return 0;
+            }
+            if !push(state, error.code()) {
+                return 0;
+            }
             3
         }
     };
@@ -392,7 +427,9 @@ unsafe extern "C" fn command(state: *mut LuaState) -> c_int {
         Ok(context) => context,
         Err(error) => {
             lua_pushboolean(state, 0);
-            push(state, &error);
+            if !push(state, &error.to_string()) {
+                return 0;
+            }
             return 2;
         }
     };
@@ -402,10 +439,13 @@ unsafe extern "C" fn command(state: *mut LuaState) -> c_int {
             || -> Result<bool, crate::error::CoreError> {
                 context.command("begin")?;
                 lua_pushvalue(state, 1);
-                let status = lua_pcallk(state, 0, -1, 0, 0, std::ptr::null());
+                let status = lua_pcallk(state, 0, -1, 0, 0, None);
                 if status != 0 {
                     context.command("abort")?;
                     return Ok(false);
+                }
+                if typeql_memory_exhausted(state) != 0 {
+                    context.fail(crate::CoreError::Limit("Lua heap limit exceeded".into()));
                 }
                 context.command("commit")?;
                 Ok(true)
@@ -426,8 +466,12 @@ unsafe extern "C" fn command(state: *mut LuaState) -> c_int {
             let _ = catch_unwind(AssertUnwindSafe(|| context.command("abort")));
             lua_settop(state, 0);
             lua_pushboolean(state, 0);
-            push(state, &error.to_string());
-            push(state, error.code());
+            if !push(state, &error.to_string()) {
+                return 0;
+            }
+            if !push(state, error.code()) {
+                return 0;
+            }
             3
         }
     }
@@ -435,7 +479,7 @@ unsafe extern "C" fn command(state: *mut LuaState) -> c_int {
 // Argument vectors preserve spaces, quotes and non-ASCII filenames on every
 // platform. This is transport IO, separate from semantic request dispatch.
 unsafe extern "C" fn scope_index(state: *mut LuaState) -> c_int {
-    let result = catch_unwind(AssertUnwindSafe(|| -> Result<String, String> {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<String, crate::CoreError> {
         let binary = string(state, 1)?;
         let path = string(state, 2)?;
         let output = std::process::Command::new(binary)
@@ -448,38 +492,43 @@ unsafe extern "C" fn scope_index(state: *mut LuaState) -> c_int {
                 &path,
             ])
             .output()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
         if !output.status.success() {
             return Err(format!(
                 "syntax helper failed ({}): {}",
                 output.status,
                 String::from_utf8_lossy(&output.stderr)
-            ));
+            )
+            .into());
         }
-        String::from_utf8(output.stdout).map_err(|e| e.to_string())
+        String::from_utf8(output.stdout).map_err(|e| crate::CoreError::Invalid(e.to_string()))
     }))
     .unwrap_or_else(|_| Err("syntax helper transport failed".into()));
     match result {
         Ok(value) => {
-            push(state, &value);
+            if !push(state, &value) {
+                return 0;
+            }
             1
         }
         Err(error) => {
             lua_pushnil(state);
-            push(state, &error);
+            if !push(state, &error.to_string()) {
+                return 0;
+            }
             2
         }
     }
 }
 unsafe extern "C" fn run_process(state: *mut LuaState) -> c_int {
-    let result = catch_unwind(AssertUnwindSafe(|| -> Result<String, String> {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<String, crate::CoreError> {
         use std::{
             io::Write,
             process::{Command, Stdio},
         };
         let binary = string(state, 1)?;
-        let args: Vec<String> =
-            serde_json::from_str(&string(state, 2)?).map_err(|e| e.to_string())?;
+        let args: Vec<String> = serde_json::from_str(&string(state, 2)?)
+            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
         let input = string(state, 3)?;
         let mut child = Command::new(binary)
             .args(args)
@@ -487,32 +536,39 @@ unsafe extern "C" fn run_process(state: *mut LuaState) -> c_int {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
         let mut stdin = child.stdin.take().unwrap();
         let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
-        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        let output = child
+            .wait_with_output()
+            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
         writer
             .join()
             .map_err(|_| "process input writer panicked")?
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
         if !output.status.success() {
             return Err(format!(
                 "helper failed ({}): {}",
                 output.status,
                 String::from_utf8_lossy(&output.stderr)
-            ));
+            )
+            .into());
         }
-        String::from_utf8(output.stdout).map_err(|e| e.to_string())
+        String::from_utf8(output.stdout).map_err(|e| crate::CoreError::Invalid(e.to_string()))
     }))
     .unwrap_or_else(|_| Err("process transport failed".into()));
     match result {
         Ok(value) => {
-            push(state, &value);
+            if !push(state, &value) {
+                return 0;
+            }
             1
         }
         Err(error) => {
             lua_pushnil(state);
-            push(state, &error);
+            if !push(state, &error.to_string()) {
+                return 0;
+            }
             2
         }
     }
@@ -527,7 +583,9 @@ unsafe extern "C" fn binary_stdio(state: *mut LuaState) -> c_int {
         }
         if _setmode(0, 0x8000) == -1 || _setmode(1, 0x8000) == -1 {
             lua_pushnil(state);
-            push(state, "cannot switch worker stdio to binary mode");
+            if !push(state, "cannot switch worker stdio to binary mode") {
+                return 0;
+            }
             return 2;
         }
     }
@@ -537,14 +595,22 @@ unsafe extern "C" fn binary_stdio(state: *mut LuaState) -> c_int {
 // One fresh Lua VM per request, sharing only the disk store with the stable
 // transport owner. Closing the VM releases every facade, closure and scope.
 unsafe extern "C" fn isolated_request(state: *mut LuaState) -> c_int {
-    let result = catch_unwind(AssertUnwindSafe(|| -> Result<String, String> {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<String, crate::CoreError> {
         let context = owner(state)?;
         let message = string(state, 1)?;
         let path = string(state, 2)?;
         let cpath = string(state, 3)?;
         context.store.reset_request();
         crate::context::isolated(Rc::clone(&context.store), || {
-            let child = luaL_newstate();
+            let mut memory = Memory::default();
+            if std::env::var("TYPEQL_LSP_RESTRICT").as_deref() == Ok("1") {
+                memory.limit = std::env::var("TYPEQL_LSP_MEMORY_LIMIT_BYTES")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .filter(|n| *n >= 1024 * 1024)
+                    .unwrap_or(256 * 1024 * 1024);
+            }
+            let child = typeql_newstate(&mut memory);
             if child.is_null() {
                 return Err("cannot create request Lua VM".into());
             }
@@ -556,43 +622,65 @@ unsafe extern "C" fn isolated_request(state: *mut LuaState) -> c_int {
             }
             let _vm = Vm(child);
             if typeql_openlibs(child) != 0 {
-                return Err(string(child, -1)?);
+                return Err(crate::CoreError::Internal(string(child, -1)?));
             }
             let source=b"local message,path,cpath=...;package.path=path;package.cpath=cpath;io.stdout=io.stderr;io.output(io.stderr);print=function(...) local out={};for i=1,select('#',...) do out[i]=tostring(select(i,...)) end;io.stderr:write(table.concat(out,'\\t'),'\\n') end;local J=require('typeql.json');return J.encode(require('typeql.runtime.lsp_request').evaluate(J.decode(message)))";
             if luaL_loadbufferx(
                 child,
                 source.as_ptr().cast(),
                 source.len(),
-                b"@typeql-request\0".as_ptr().cast(),
-                b"t\0".as_ptr().cast(),
+                c"@typeql-request".as_ptr(),
+                c"t".as_ptr(),
             ) != 0
             {
-                return Err(string(child, -1)?);
+                return Err(crate::CoreError::Internal(string(child, -1)?));
             }
-            push(child, &message);
-            push(child, &path);
-            push(child, &cpath);
-            if lua_pcallk(child, 3, 1, 0, 0, std::ptr::null()) != 0 {
-                return Err(string(child, -1)?);
+            if !push(child, &message) {
+                return Err(crate::CoreError::Limit(
+                    "Lua request allocation failed".into(),
+                ));
+            }
+            if !push(child, &path) {
+                return Err(crate::CoreError::Limit(
+                    "Lua request allocation failed".into(),
+                ));
+            }
+            if !push(child, &cpath) {
+                return Err(crate::CoreError::Limit(
+                    "Lua request allocation failed".into(),
+                ));
+            }
+            if lua_pcallk(child, 3, 1, 0, 0, None) != 0 {
+                return Err(crate::CoreError::Internal(string(child, -1)?));
+            }
+            if memory.exhausted != 0 {
+                return Err(crate::CoreError::Limit("Lua heap limit exceeded".into()));
             }
             string(child, -1)
         })
     }));
     match result {
         Ok(Ok(value)) => {
-            push(state, &value);
+            if !push(state, &value) {
+                return 0;
+            }
             1
         }
         Ok(Err(error)) => {
-            let error = crate::error::CoreError::from(error);
             lua_pushnil(state);
-            push(state, &error.to_string());
-            push(state, error.code());
+            if !push(state, &error.to_string()) {
+                return 0;
+            }
+            if !push(state, error.code()) {
+                return 0;
+            }
             3
         }
         Err(_) => {
             lua_pushnil(state);
-            push(state, "request VM panicked");
+            if !push(state, "request VM panicked") {
+                return 0;
+            }
             2
         }
     }
@@ -604,11 +692,13 @@ pub unsafe extern "C" fn luaopen_typeql_core(state: *mut LuaState) -> c_int {
         result => {
             let error = match result {
                 Ok(Err(error)) => error,
-                Err(failure) => crate::error::CoreError::from_panic(failure).to_string(),
+                Err(failure) => crate::error::CoreError::from_panic(failure),
                 _ => unreachable!(),
             };
             lua_pushnil(state);
-            push(state, &error);
+            if !push(state, &error.to_string()) {
+                return 0;
+            }
             return 2;
         }
     };
@@ -624,9 +714,15 @@ pub unsafe extern "C" fn luaopen_typeql_core(state: *mut LuaState) -> c_int {
         scope_index,
         binary_stdio,
     };
+    let top = lua_gettop(state);
     if typeql_module(state, &mut module) != 0 {
         if module.transferred == 0 {
             drop(Box::from_raw(owner));
+        }
+        // checkstack failed before the protected call; there is no error value.
+        // Returning no results is safe even when there is no room for nil/error.
+        if lua_gettop(state) == top {
+            return 0;
         }
         lua_pushnil(state);
         lua_rotate(state, -2, 1);

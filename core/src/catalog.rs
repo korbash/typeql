@@ -32,7 +32,7 @@ impl Catalog {
             restored: false,
         }
     }
-    pub(crate) fn flush(&mut self) -> Result<(), String> {
+    pub(crate) fn flush(&mut self) -> Result<(), crate::CoreError> {
         let sources = &self.sources;
         self.plans.flush_with(|plan| {
             let mut plan = plan.clone();
@@ -69,12 +69,12 @@ impl Catalog {
         self.dimension_sources.clear_decoded();
     }
 }
-pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
+pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     if request["nodes"].is_array() {
         crate::context::with_sets(|engine| {
             for node in request["nodes"].as_array().unwrap() {
-                let node: crate::sets::Node =
-                    serde_json::from_value(node.clone()).map_err(|e| e.to_string())?;
+                let node: crate::sets::Node = serde_json::from_value(node.clone())
+                    .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
                 engine.insert(node)?;
             }
             Ok(())
@@ -93,14 +93,14 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                     .get(&request["id"].as_u64().ok_or("missing metric ID")?)?
                     .ok_or("unknown metric")?,
             )
-            .map_err(|e| e.to_string()),
+            .map_err(|e| crate::CoreError::Invalid(e.to_string())),
             "plan_get" => serde_json::to_value(
                 catalog
                     .plans
                     .get(&request["id"].as_u64().ok_or("missing plan ID")?)?
                     .ok_or("unknown plan")?,
             )
-            .map_err(|e| e.to_string()),
+            .map_err(|e| crate::CoreError::Invalid(e.to_string())),
             "source_id" => {
                 let source = &request["source"];
                 let id = if let Some(runtime) = source["_runtime"].as_u64() {
@@ -118,7 +118,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                     .sources
                     .get(request["id"].as_u64().ok_or("missing source ID")?)?,
             )
-            .map_err(|e| e.to_string()),
+            .map_err(|e| crate::CoreError::Invalid(e.to_string())),
             "source" => {
                 let input = &request["source"];
                 let source_id = if input["source"].is_object() {
@@ -149,7 +149,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
             "variants" => {
                 let plan = request["plan"].as_u64().ok_or("missing variant source")?;
                 let variants = serde_json::from_value(request["variants"].clone())
-                    .map_err(|e| format!("invalid row variants: {e}"))?;
+                    .map_err(|e| crate::CoreError::Invalid(format!("invalid row variants: {e}")))?;
                 catalog
                     .plans
                     .get_mut(&plan)?
@@ -181,8 +181,9 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
             }
             "register" => {
                 for plan in request["plans"].as_array().into_iter().flatten() {
-                    let mut plan: Plan = serde_json::from_value(plan.clone())
-                        .map_err(|e| format!("invalid plan declaration: {e}"))?;
+                    let mut plan: Plan = serde_json::from_value(plan.clone()).map_err(|e| {
+                        crate::CoreError::Invalid(format!("invalid plan declaration: {e}"))
+                    })?;
                     let already_bound = !catalog.active_plans.insert(plan.id as u64);
                     if already_bound && plan.reverse.is_none() {
                         plan.reverse = catalog
@@ -219,12 +220,12 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                 }
                 Ok(json!(true))
             }
-            method => Err(format!("unknown catalog operation {method}")),
+            method => Err(format!("unknown catalog operation {method}").into()),
         }
     })
 }
 
-pub(crate) fn resolve(request: &mut Value) -> Result<(), String> {
+pub(crate) fn resolve(request: &mut Value) -> Result<(), crate::CoreError> {
     crate::context::with(|context| {
         let catalog = context.catalog.borrow();
         if request["method"] == "interface" {
@@ -235,9 +236,10 @@ pub(crate) fn resolve(request: &mut Value) -> Result<(), String> {
             } {
                 for (name, id) in receiver.fields.iter().chain(&receiver.semantic_fields) {
                     if let Some(metric) = catalog.metrics.get(id)? {
-                        fields
-                            .entry(name.clone())
-                            .or_insert(serde_json::to_value(metric).map_err(|e| e.to_string())?);
+                        fields.entry(name.clone()).or_insert(
+                            serde_json::to_value(metric)
+                                .map_err(|e| crate::CoreError::Invalid(e.to_string()))?,
+                        );
                     }
                 }
             }
@@ -278,7 +280,7 @@ pub(crate) fn resolve(request: &mut Value) -> Result<(), String> {
     })
 }
 
-pub(crate) fn metric(id: &Value) -> Result<Value, String> {
+pub(crate) fn metric(id: &Value) -> Result<Value, crate::CoreError> {
     crate::context::with(|context| {
         crate::diagnostics::add(&context.stats.metric_serializations, 1);
         let catalog = context.catalog.borrow();
@@ -286,7 +288,8 @@ pub(crate) fn metric(id: &Value) -> Result<Value, String> {
             .metrics
             .get(&id.as_u64().ok_or("missing metric handle")?)?
             .ok_or("unknown metric handle")?;
-        let mut metric = serde_json::to_value(metric).map_err(|e| e.to_string())?;
+        let mut metric =
+            serde_json::to_value(metric).map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
         let id = metric["source_id"]
             .as_u64()
             .ok_or("missing canonical metric source")?;
@@ -296,28 +299,30 @@ pub(crate) fn metric(id: &Value) -> Result<Value, String> {
         Ok(metric)
     })
 }
-pub(crate) fn source(project: u64, dtype: &str) -> Result<Value, String> {
+pub(crate) fn source(project: u64, dtype: &str) -> Result<Value, crate::CoreError> {
     crate::context::with(|context| {
         let source = context
             .catalog
             .borrow()
             .dimension_sources
             .get(&(project, dtype.into()))?
-            .ok_or_else(|| format!("dimension has no registered source: {dtype}"))?;
+            .ok_or_else(|| {
+                crate::CoreError::Invalid(format!("dimension has no registered source: {dtype}"))
+            })?;
         Ok(
             json!({"plan":source.plan,"identity":source.identity,"expression":source.expression,"source":source.source_id.map(|id|json!({"source_id":id}))}),
         )
     })
 }
 
-pub(crate) fn metric_data(id: u64) -> Result<Rc<Metric>, String> {
+pub(crate) fn metric_data(id: u64) -> Result<Rc<Metric>, crate::CoreError> {
     crate::context::with(|c| {
         crate::diagnostics::add(&c.stats.metric_reads, 1);
         c.catalog
             .borrow()
             .metrics
             .get(&id)?
-            .ok_or("unknown metric handle".into())
+            .ok_or(crate::CoreError::Invalid("unknown metric handle".into()))
     })
 }
 

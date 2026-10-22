@@ -2,7 +2,7 @@
 //! adapter. Walk state belongs to one operation, never to a catalogue revision.
 use crate::formula::{Expression, FormulaSource, Id, Metadata};
 use std::collections::{HashMap, HashSet};
-type Result<T> = std::result::Result<T, String>;
+type Result<T> = std::result::Result<T, crate::CoreError>;
 
 pub(crate) enum Transform {
     Pullback {
@@ -114,11 +114,11 @@ pub(crate) fn transform<S: Store>(
                     };
                     if let Some(source) = slot {
                         if store.source(source)?.id == Some(*from) {
-                            *source = FormulaSource::Data(crate::catalog::Source {
+                            *source = FormulaSource::Data(Box::new(crate::catalog::Source {
                                 tag: "plan".into(),
                                 id: Some(*to),
                                 ..crate::catalog::Source::default()
-                            });
+                            }));
                             changed = true;
                         }
                     }
@@ -170,7 +170,7 @@ struct Registered<'a> {
 impl Registered<'_> {
     fn close_source(&self, source: &mut FormulaSource) -> Result<()> {
         if let FormulaSource::Runtime { _runtime } = source {
-            *source = FormulaSource::Data(self.catalog.sources.runtime_typed(*_runtime)?);
+            *source = FormulaSource::Data(Box::new(self.catalog.sources.runtime_typed(*_runtime)?));
         }
         fn validate(
             source: &crate::catalog::Source,
@@ -179,7 +179,7 @@ impl Registered<'_> {
             if source.tag == "plan" {
                 if let Some(id) = source.id {
                     if !catalog.plans.contains_key(&(id as u64))? {
-                        return Err(format!("unknown registered plan {id}"));
+                        return Err(format!("unknown registered plan {id}").into());
                     }
                 }
             }
@@ -223,7 +223,7 @@ impl Store for Registered<'_> {
         if let Some(FormulaSource::Runtime { _runtime }) = &meta.source_type {
             if let Some(plan) = self.catalog.runtime_targets.get(_runtime) {
                 if !self.catalog.plans.contains_key(plan)? {
-                    return Err(format!("unknown registered target plan {plan}"));
+                    return Err(format!("unknown registered target plan {plan}").into());
                 }
                 meta.target_plan = Some(*plan as Id);
             }
@@ -244,9 +244,9 @@ impl Store for Registered<'_> {
         Ok(match source {
             FormulaSource::Stored { source_id } => {
                 serde_json::from_value(self.catalog.sources.expand(*source_id)?)
-                    .map_err(|e| e.to_string())?
+                    .map_err(|e| crate::CoreError::Invalid(e.to_string()))?
             }
-            FormulaSource::Data(source) => source.clone(),
+            FormulaSource::Data(source) => source.as_ref().clone(),
             FormulaSource::Runtime { _runtime } => {
                 self.catalog.sources.runtime_record(*_runtime)?.data.clone()
             }
@@ -276,7 +276,7 @@ pub(crate) fn registered(roots: &[Id], operation: &Transform) -> Result<Vec<Id>>
         };
         for plan in plans.into_iter().filter(|plan| *plan != 0) {
             if !catalog.plans.contains_key(&(plan as u64))? {
-                return Err(format!("unknown registered plan {plan}"));
+                return Err(format!("unknown registered plan {plan}").into());
             }
         }
         let (result, visits) = transform(
@@ -506,7 +506,8 @@ impl<S: Store> Keys<'_, S> {
             }
             Expression::Result { meta } => format!(
                 "result({})",
-                serde_json::to_string(&meta.description).map_err(|e| e.to_string())?
+                serde_json::to_string(&meta.description)
+                    .map_err(|e| crate::CoreError::Invalid(e.to_string()))?
             ),
             Expression::Struct { name, .. } | Expression::Unused { name, .. } => {
                 format!("{}({name})", e.tag())

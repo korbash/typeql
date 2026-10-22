@@ -9,19 +9,19 @@ fn source(value: &Value) -> String {
         value["key"].as_str().unwrap_or("unknown").into()
     }
 }
-fn scalar(value: &Value, name: &str) -> Result<(), String> {
+fn scalar(value: &Value, name: &str) -> Result<(), crate::CoreError> {
     let shape = serde_json::from_value(value["shape"].clone())
-        .map_err(|e| format!("invalid metric shape: {e}"))?;
+        .map_err(|e| crate::CoreError::Invalid(format!("invalid metric shape: {e}")))?;
     require_scalar(shape, name)
 }
-pub fn evaluate(request: &Value) -> Result<Value, String> {
+pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     let name = request["name"].as_str().unwrap_or("operation");
     let left = &request["left"];
     let right = &request["right"];
     match request["method"].as_str().unwrap_or("") {
         "unique_identity" => {
             if request["shape"] != "row" {
-                return Err(format!("{name} expects a row model"));
+                return Err(format!("{name} expects a row model").into());
             }
             let mut selected = None;
             let mut key = Value::Null;
@@ -35,17 +35,17 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
                     continue;
                 }
                 if selected.is_some() && key != field["key"] {
-                    return Err(format!(
-                        "{name} model has more than one unique identity field"
-                    ));
+                    return Err(
+                        format!("{name} model has more than one unique identity field").into(),
+                    );
                 }
                 if selected.is_none() {
                     selected = Some(index + 1);
                     key = field["key"].clone();
                 }
             }
-            Ok(json!(selected.ok_or_else(|| format!(
-                "{name} model needs one unique identity field"
+            Ok(json!(selected.ok_or_else(|| crate::CoreError::Invalid(
+                format!("{name} model needs one unique identity field")
             ))?))
         }
         "relation" => {
@@ -73,7 +73,8 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
                     "isin candidate type {} is incompatible with {}",
                     right["type_name"].as_str().unwrap_or("type"),
                     left["type_name"].as_str().unwrap_or("type")
-                ));
+                )
+                .into());
             }
             Ok(json!(
                 if source(&left["source"]) != source(&right["source"])
@@ -107,12 +108,13 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
                     return Err(format!(
                         "model metric {name}.{} belongs to another project",
                         field["name"].as_str().unwrap_or("")
-                    ));
+                    )
+                    .into());
                 }
                 if field["source"]["tag"] != "unit" {
                     let key = source(&field["source"]);
                     if selected.is_some() && selected_source != key {
-                        return Err(format!("model {name} combines incompatible metric sources: {selected_source} and {key}"));
+                        return Err(format!("model {name} combines incompatible metric sources: {selected_source} and {key}").into());
                     }
                     if selected.is_none() {
                         selected = Some(i + 1);
@@ -211,18 +213,18 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
                     .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
                 {
                     if position.parse::<u64>().ok() != Some(index) {
-                        return Err(format!("reserved positional group key {name}"));
+                        return Err(format!("reserved positional group key {name}").into());
                     }
                 }
                 if let Some(field) = request["fields"].get(name).filter(|v| !v.is_null()) {
-                    if crate::arena::keys(&[field.clone()])?[0]
+                    if crate::arena::keys(std::slice::from_ref(field))?[0]
                         != dimension_keys[index as usize - 1]
                     {
-                        return Err(format!("group key conflicts with result field {name}"));
+                        return Err(format!("group key conflicts with result field {name}").into());
                     }
                 }
                 if names.get(name).is_some_and(|v| v != &json!(index)) {
-                    return Err(format!("group key name already bound: {name}"));
+                    return Err(format!("group key name already bound: {name}").into());
                 }
                 names.insert(name.into(), json!(index));
             }
@@ -251,7 +253,8 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
                     "result metric source mismatch: {} vs {}",
                     source(left),
                     source(right)
-                ));
+                )
+                .into());
             }
             Ok(json!("children"))
         }
@@ -260,7 +263,7 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
                 .as_array()
                 .ok_or("missing window ordering")?;
             if ordering.is_empty() {
-                return Err(format!("{name} requires order_by"));
+                return Err(format!("{name} requires order_by").into());
             }
             if name == "row_number" && !request["offset"].is_null() {
                 return Err("row_number does not accept offset".into());
@@ -280,7 +283,7 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
                 for value in values.as_array().into_iter().flatten() {
                     if source(&value["source"]) != source(left) && value["group_dimension"] != true
                     {
-                        return Err(format!("{name} {kind} must have the metric source"));
+                        return Err(format!("{name} {kind} must have the metric source").into());
                     }
                 }
             }
@@ -383,7 +386,7 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
                 if left["tag"] == "unit" || request["expression_tag"] == "parameter" {
                     return Ok(json!(true));
                 }
-                return Err(format!("metric source mismatch: {from} vs {to}"));
+                return Err(format!("metric source mismatch: {from} vs {to}").into());
             }
             Ok(json!(false))
         }
@@ -392,7 +395,7 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
             "boolean" => "boolean",
             "number" => "number",
             "string" => "string",
-            kind => return Err(format!("unsupported TypeQL literal type {kind}")),
+            kind => return Err(format!("unsupported TypeQL literal type {kind}").into()),
         })),
         "ensure_literal" => {
             if request["is_null"] != true
@@ -404,7 +407,8 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
                     "literal type {} is incompatible with expected {}",
                     left["name"].as_str().unwrap_or(""),
                     right["name"].as_str().unwrap_or("")
-                ));
+                )
+                .into());
             }
             Ok(Value::Null)
         }
@@ -434,7 +438,8 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
                 return Err(format!(
                     "{name} received incompatible type {}",
                     right["type_name"].as_str().unwrap_or("")
-                ));
+                )
+                .into());
             }
             Ok(Value::Null)
         }
@@ -448,15 +453,18 @@ pub fn evaluate(request: &Value) -> Result<Value, String> {
             )?;
             Ok(Value::Null)
         }
-        method => Err(format!("unknown metric operation {method}")),
+        method => Err(format!("unknown metric operation {method}").into()),
     }
 }
 
-pub(crate) fn require_scalar(shape: crate::catalog::MetricShape, name: &str) -> Result<(), String> {
+pub(crate) fn require_scalar(
+    shape: crate::catalog::MetricShape,
+    name: &str,
+) -> Result<(), crate::CoreError> {
     if shape == crate::catalog::MetricShape::Scalar {
         Ok(())
     } else {
-        Err(format!("{name} expects a scalar metric"))
+        Err(format!("{name} expects a scalar metric").into())
     }
 }
 pub(crate) fn require_kind(
@@ -464,11 +472,11 @@ pub(crate) fn require_kind(
     accepted: &[&str],
     dtype: &str,
     name: &str,
-) -> Result<(), String> {
+) -> Result<(), crate::CoreError> {
     if accepted.contains(&kind) {
         Ok(())
     } else {
-        Err(format!("{name} is not available for metric type {dtype}"))
+        Err(format!("{name} is not available for metric type {dtype}").into())
     }
 }
 pub(crate) fn require_compatible(
@@ -477,11 +485,9 @@ pub(crate) fn require_compatible(
     left: &str,
     right: &str,
     name: &str,
-) -> Result<(), String> {
+) -> Result<(), crate::CoreError> {
     if !matches!(a, "any" | "null") && !matches!(b, "any" | "null") && a != b {
-        Err(format!(
-            "{name} received incompatible metric types {left} and {right}"
-        ))
+        Err(format!("{name} received incompatible metric types {left} and {right}").into())
     } else {
         Ok(())
     }

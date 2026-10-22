@@ -12,12 +12,51 @@ use std::{
     io::{BufRead, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
         mpsc, Arc, Mutex, RwLock,
     },
 };
 
-type Pending = Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>;
+struct Control {
+    id: Value,
+    cancel: Arc<AtomicBool>,
+    reason: AtomicI64,
+    replied: AtomicBool,
+}
+type Pending = Arc<Mutex<HashMap<String, Arc<Control>>>>;
+fn cancel_requests<W: Write>(
+    pending: &Pending,
+    output: &Arc<Mutex<W>>,
+    matches: impl Fn(&Control) -> bool,
+    code: i64,
+) -> Result<(), String> {
+    let mut active = pending.lock().unwrap();
+    let keys: Vec<_> = active
+        .iter()
+        .filter(|(_, v)| matches(v))
+        .map(|(k, _)| k.clone())
+        .collect();
+    for key in keys {
+        let control = active.remove(&key).unwrap();
+        control.reason.store(code, Ordering::Release);
+        control.cancel.store(true, Ordering::Release);
+        if !control.replied.swap(true, Ordering::AcqRel) {
+            protocol::write_message(
+                &mut *output.lock().unwrap(),
+                &error(
+                    control.id.clone(),
+                    code,
+                    if code == -32801 {
+                        "Document changed"
+                    } else {
+                        "Request cancelled"
+                    },
+                ),
+            )?;
+        }
+    }
+    Ok(())
+}
 fn response(id: Value, result: Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"result":result})
 }
@@ -29,10 +68,14 @@ struct Job {
     method: String,
     params: Value,
     documents: HashMap<String, Document>,
-    cancel: Arc<AtomicBool>,
+    control: Arc<Control>,
+}
+enum Work {
+    Prepare,
+    Request(Box<Job>),
 }
 struct Queue {
-    sender: Option<mpsc::SyncSender<Job>>,
+    sender: Option<mpsc::SyncSender<Work>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Queue {
@@ -41,16 +84,26 @@ impl Queue {
         output: Arc<Mutex<W>>,
         pending: Pending,
         explorer: Arc<RwLock<Option<Explorer>>>,
+        restricted: bool,
     ) -> Self {
         // Bound outstanding work even if a client sends requests faster than Lua.
-        let (sender, receiver) = mpsc::sync_channel::<Job>(64);
+        let (sender, receiver) = mpsc::sync_channel::<Work>(64);
         let thread = std::thread::spawn(move || {
             // This stable thread also spawns the process (Linux PDEATHSIG owner).
             let mut worker = Worker::default();
-            worker.restrict_user_code();
-            for job in receiver {
-                worker.set_cancellation(job.cancel.clone());
-                let result = if job.cancel.load(Ordering::Acquire) {
+            if restricted {
+                worker.configure_editor_policy();
+            }
+            for work in receiver {
+                let job = match work {
+                    Work::Prepare => {
+                        worker.prepare(&root, explorer.read().unwrap().as_ref());
+                        continue;
+                    }
+                    Work::Request(job) => job,
+                };
+                worker.set_cancellation(job.control.cancel.clone());
+                let result = if job.control.cancel.load(Ordering::Acquire) {
                     Err(REQUEST_CANCELLED.into())
                 } else {
                     let explorer = explorer.read().unwrap().clone();
@@ -80,18 +133,41 @@ impl Queue {
                 // request always receives the LSP cancellation error, even if its
                 // evaluation happened to finish at the same time.
                 let mut active = pending.lock().unwrap();
-                let message = if job.cancel.load(Ordering::Acquire) {
-                    error(job.id.clone(), -32800, "Request cancelled")
-                } else {
-                    match result {
-                        Ok(value) => response(job.id.clone(), value),
-                        Err(failure) => error(job.id.clone(), -32603, failure),
+                if !job.control.replied.swap(true, Ordering::AcqRel) {
+                    let reason = job.control.reason.load(Ordering::Acquire);
+                    let message = if reason != 0 {
+                        error(job.id.clone(), reason, "Request cancelled")
+                    } else {
+                        match result {
+                            Ok(value) => response(job.id.clone(), value),
+                            Err(failure) if job.method == "typeql/explorer" => {
+                                error(job.id.clone(), -32603, failure)
+                            }
+                            Err(failure) => {
+                                if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+                                    eprintln!("typeql-lsp: {} failed: {failure}", job.method);
+                                }
+                                response(
+                                    job.id.clone(),
+                                    if job.method == "textDocument/completion" {
+                                        json!([])
+                                    } else {
+                                        Value::Null
+                                    },
+                                )
+                            }
+                        }
+                    };
+                    if protocol::write_message(&mut *output.lock().unwrap(), &message).is_err() {
+                        break;
                     }
-                };
-                let sent = protocol::write_message(&mut *output.lock().unwrap(), &message);
-                active.remove(&job.id.to_string());
-                if sent.is_err() {
-                    break;
+                }
+                let key = job.id.to_string();
+                if active
+                    .get(&key)
+                    .is_some_and(|c| Arc::ptr_eq(c, &job.control))
+                {
+                    active.remove(&key);
                 }
             }
         });
@@ -100,13 +176,18 @@ impl Queue {
             thread: Some(thread),
         }
     }
+    fn prepare(&self) {
+        let _ = self.sender.as_ref().unwrap().try_send(Work::Prepare);
+    }
     fn submit(&self, job: Job) -> Result<(), Value> {
         self.sender
             .as_ref()
             .unwrap()
-            .try_send(job)
+            .try_send(Work::Request(Box::new(job)))
             .map_err(|e| match e {
-                mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job) => job.id,
+                mpsc::TrySendError::Full(Work::Request(job))
+                | mpsc::TrySendError::Disconnected(Work::Request(job)) => job.id,
+                _ => unreachable!(),
             })
     }
 }
@@ -122,7 +203,7 @@ struct CancelAll(Pending);
 impl Drop for CancelAll {
     fn drop(&mut self) {
         for cancel in self.0.lock().unwrap().values() {
-            cancel.store(true, Ordering::Release);
+            cancel.cancel.store(true, Ordering::Release);
         }
     }
 }
@@ -165,12 +246,14 @@ pub fn serve<W: Write + Send + 'static>(
         output.clone(),
         pending.clone(),
         explorer.clone(),
+        true,
     );
     let explorer_queue = Queue::start(
         root.clone(),
         output.clone(),
         pending.clone(),
         explorer.clone(),
+        false,
     );
     // Drop before queues on every exit path, including malformed input/EOF.
     let _cancellation = CancelAll(pending.clone());
@@ -212,6 +295,8 @@ pub fn serve<W: Write + Send + 'static>(
             }
             "initialized" if !shutdown && !explorer_started => {
                 explorer_started = true;
+                editor_queue.prepare();
+                explorer_queue.prepare();
                 let root = root.clone();
                 let target = explorer.clone();
                 std::thread::spawn(move || {
@@ -220,15 +305,13 @@ pub fn serve<W: Write + Send + 'static>(
             }
             "$/cancelRequest" => {
                 if let Some(id) = params.get("id") {
-                    if let Some(flag) = pending.lock().unwrap().get(&id.to_string()) {
-                        flag.store(true, Ordering::Release);
-                    }
+                    cancel_requests(&pending, &output, |c| c.id == *id, -32800)?;
                 }
             }
             "shutdown" => {
                 shutdown = true;
                 for flag in pending.lock().unwrap().values() {
-                    flag.store(true, Ordering::Release);
+                    flag.cancel.store(true, Ordering::Release);
                 }
                 if let Some(id) = id {
                     reply = Some(response(id, Value::Null));
@@ -245,6 +328,7 @@ pub fn serve<W: Write + Send + 'static>(
                     params.pointer("/textDocument/uri").and_then(Value::as_str),
                     params.pointer("/textDocument/text").and_then(Value::as_str),
                 ) {
+                    cancel_requests(&pending, &output, |_| true, -32801)?;
                     documents.write().unwrap().insert(
                         uri.into(),
                         Document {
@@ -264,6 +348,7 @@ pub fn serve<W: Write + Send + 'static>(
                         .pointer("/contentChanges/0/text")
                         .and_then(Value::as_str),
                 ) {
+                    cancel_requests(&pending, &output, |_| true, -32801)?;
                     if let Some(doc) = documents.write().unwrap().get_mut(uri) {
                         doc.text = text.into();
                         doc.version = params
@@ -275,6 +360,7 @@ pub fn serve<W: Write + Send + 'static>(
             }
             "textDocument/didClose" => {
                 if let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) {
+                    cancel_requests(&pending, &output, |_| true, -32801)?;
                     documents.write().unwrap().remove(uri);
                 }
             }
@@ -289,7 +375,14 @@ pub fn serve<W: Write + Send + 'static>(
                         reply = Some(error(id, -32600, "Duplicate outstanding request id"));
                     } else {
                         let cancel = Arc::new(AtomicBool::new(false));
-                        active.insert(key.clone(), cancel.clone());
+                        let snapshot = documents.read().unwrap().clone();
+                        let control = Arc::new(Control {
+                            id: id.clone(),
+                            cancel,
+                            reason: AtomicI64::new(0),
+                            replied: AtomicBool::new(false),
+                        });
+                        active.insert(key.clone(), control.clone());
                         let queue = if method == "typeql/explorer" {
                             &explorer_queue
                         } else {
@@ -299,8 +392,8 @@ pub fn serve<W: Write + Send + 'static>(
                             id,
                             method: method.into(),
                             params,
-                            documents: documents.read().unwrap().clone(),
-                            cancel,
+                            documents: snapshot,
+                            control,
                         }) {
                             active.remove(&key);
                             reply = Some(error(id, -32000, "Too many pending requests"));

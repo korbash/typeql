@@ -67,15 +67,16 @@ impl Store {
         (id, navigation)
     }
 }
-fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, String> {
-    serde_json::from_value(v.clone()).map_err(|e| format!("invalid Explorer data: {e}"))
+fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, crate::CoreError> {
+    serde_json::from_value(v.clone())
+        .map_err(|e| crate::CoreError::Invalid(format!("invalid Explorer data: {e}")))
 }
 fn key(v: &Value) -> String {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     v.to_string().hash(&mut hash);
     format!("{:016x}", hash.finish())
 }
-fn generation() -> Result<String, String> {
+fn generation() -> Result<String, crate::CoreError> {
     Ok(format!(
         "{}-{}-{}",
         std::process::id(),
@@ -86,7 +87,7 @@ fn generation() -> Result<String, String> {
         crate::allocate()?
     ))
 }
-pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
+pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     if let Some(result) = normalized::fast(request)? {
         return Ok(result);
     }
@@ -134,7 +135,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
             data.declarations
                 .sort_by(|a, b| a.link.path.cmp(&b.link.path));
             let signature = key(&json!(data));
-            crate::context::with(|c| -> Result<Option<Value>, String> {
+            crate::context::with(|c| -> Result<Option<Value>, crate::CoreError> {
                 let store = c.explorer.borrow()?;
                 if store.signature == signature && store.pending.is_none() {
                     Ok(Some(json!({"ready":true,"version":store.version})))
@@ -167,7 +168,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                     let mut s = c.explorer.borrow_mut()?;
                     s.pending = Some((signature, data));
                     c.explorer.changed();
-                    Ok::<_, String>(())
+                    Ok::<_, crate::CoreError>(())
                 })?;
                 Ok(topology)
             })
@@ -175,9 +176,10 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
         "publish" => {
             let mut nodes: Vec<Node> = parse(&request["nodes"])?;
             let mapping: HashMap<String, String> = parse(&request["mapping"])?;
-            let (signature, data) =
-                crate::context::with(|c| Ok::<_, String>(c.explorer.borrow_mut()?.pending.take()))?
-                    .ok_or("missing Explorer registration")?;
+            let (signature, data) = crate::context::with(|c| {
+                Ok::<_, crate::CoreError>(c.explorer.borrow_mut()?.pending.take())
+            })?
+            .ok_or("missing Explorer registration")?;
             let by_id: HashMap<_, _> = nodes
                 .iter()
                 .enumerate()
@@ -349,7 +351,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
             let reference = request["reference"].as_str();
             let url = request["documentUrl"].as_str().map(str::to_owned);
             let session = key(&json!([doc, url, snapshot, reference]));
-            let mut opened = crate::context::with(|c| -> Result<Value, String> {
+            let mut opened = crate::context::with(|c| -> Result<Value, crate::CoreError> {
                 let mut s = c.explorer.borrow_mut()?;
                 if !s.sessions.contains_key(&session) {
                     let graph = if request.get("graphDocument").is_some() {
@@ -386,7 +388,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                 view_request["version"] = opened["version"].clone();
                 if view_request["options"]["order"].is_null() {
                     view_request["options"]["order"] = crate::context::with(|c| {
-                        Ok::<_, String>(json!(c
+                        Ok::<_, crate::CoreError>(json!(c
                             .explorer
                             .borrow()?
                             .graph
@@ -522,8 +524,10 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                 view["scope"] = scope.payload();
             }
             if request["compact"] == true {
-                let mut dictionary = transport::Dictionary::default();
-                dictionary.id = generation()?;
+                let mut dictionary = transport::Dictionary {
+                    id: generation()?,
+                    ..Default::default()
+                };
                 let scope = view.as_object_mut().unwrap().remove("scope");
                 view = dictionary.view("fixture", &view, &json!({}))?;
                 if let Some(mut scope) = scope {
@@ -652,7 +656,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, String> {
                 views::view(&graph, &scope, &options).namespace_metrics
             ))
         }
-        method => Err(format!("unknown Explorer operation {method}")),
+        method => Err(format!("unknown Explorer operation {method}").into()),
     }
 }
 
