@@ -2,6 +2,7 @@
 use std::{any::Any, fmt};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CoreError {
+    Busy,
     Restart(String),
     Rebind,
     InputConflict(String),
@@ -14,6 +15,7 @@ pub enum CoreError {
 impl CoreError {
     pub fn code(&self) -> &'static str {
         match self {
+            Self::Busy => "database-busy",
             Self::Restart(_) => "restart",
             Self::Rebind => "rebind",
             Self::InputConflict(_) => "input-conflict",
@@ -53,6 +55,7 @@ impl From<&str> for CoreError {
 impl fmt::Display for CoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Busy => f.write_str("semantic database is busy"),
             Self::Rebind => f.write_str("model binding required"),
             Self::Restart(s)
             | Self::InputConflict(s)
@@ -69,6 +72,15 @@ impl fmt::Display for CoreError {
     }
 }
 impl std::error::Error for CoreError {}
+
+impl From<typeql_protocol::owner_lock::LockError> for CoreError {
+    fn from(error: typeql_protocol::owner_lock::LockError) -> Self {
+        match error {
+            typeql_protocol::owner_lock::LockError::Busy => Self::Busy,
+            typeql_protocol::owner_lock::LockError::Io(e) => Self::Storage(e),
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

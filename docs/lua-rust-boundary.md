@@ -76,14 +76,25 @@ must stay on the adapter side of this boundary.
 
 LSP and HTTP queues own a long-lived Rust `EngineHost` on one dedicated thread
 (`app/src/engine_host.rs`). Its saved Engine retains the redb handle and cache;
-private overlay Engines are copied from committed saved state and retired when
-the buffer generation changes. Commands belong to authenticated private-channel
-sessions. EOF aborts the client's command and unblocks waiting sessions.
+query Engines use private snapshots copied from committed saved state. Each active
+request has its own Engine, so an Explorer command never reserves the saved writer
+or another query's snapshot. Each request queue retains its own derived Explorer state. Idle snapshots are
+reused within that queue, and unsaved file changes
+are applied by the storage invalidation machinery. Probe offsets are excluded
+from snapshot identity. Publishing a saved build or closing buffers retires the
+snapshots. A liveness lock protects each file; startup removes abandoned copies.
+Copying snapshots and scanning refresh inputs run outside the host thread.
+Database lock acquisition on the actor has a short deadline and retries, while
+connection waits observe request cancellation. Commands belong to private-channel
+sessions. EOF aborts the client's command. An aborted session rejects subsequent
+calls until an explicit begin.
 
 `ModelBuilder` builds the saved model in a separate disposable Lua process on
-initialization and saved-input changes. Editor cancellations and unsaved edits
+initialization and saved-input changes. Native filesystem notifications watch
+input parent directories, including atomic-save renames; periodic verification
+is only a fallback. Editor cancellations and unsaved edits
 only kill request processes. Requests wait cancellably for the builder, then use
-a saved or overlay Engine. Each queue keeps a replacement process with compiled
+a private query Engine. Each queue keeps a replacement process with compiled
 SDK modules ready. Cancellation immediately kills the active process group.
 
 The SDK uses one backend: native.lua requires typeql._host, registered by Rust
@@ -99,9 +110,16 @@ begin/commit/abort to the host. CLI --run uses this same process/host path.
 The Rust worker reads and writes framed messages using binary Rust stdio. Every
 editor request gets a fresh VM, with SDK chunks compiled while waiting for work.
 User print/io.stdout output goes to stderr during protocol requests. CLI scripts
-retain stdout, stdin, arguments and exit codes. The CLI object adapter holds one
+retain stdout, stdin, arguments and exit codes. Interactive workers share the
+foreground terminal process group; the parent forwards received termination
+signals. The CLI object adapter holds one
 VM for one complete CLI command; its intermediate object handles never escape
 that worker. Its process loop and framing are also Rust.
+
+Rust validates Lua transport tables before conversion: arrays must be dense,
+objects must have string keys, mixed keys and raw nonfinite numbers are rejected,
+and cycles or nesting beyond 128 levels return errors. JSON null remains the
+SDK's empty table sentinel in both directions.
 
 mlua handles protected calls and memory limits. A caught heap exhaustion prevents
 semantic commit; cancellation and deadlines kill the process. Pure Lua modules
@@ -129,16 +147,16 @@ packets containing new declarations always reach the host.
 The same command/Engine boundaries and memory bound apply to both caches.
 Set `TYPEQL_ENGINE_ENCODING=json` to compare wire serialization. Both encodings
 keep the same bounded Content-Length framing and ordered packet shape.
-The host consumes restart/rebind failures, notifies the independent builder and
-returns an internal `model-pending` / `binding-pending` retry signal. Callable rebindings execute in
-a private overlay and cannot overwrite the saved model.
+The host consumes restart/rebind failures and returns an internal `model-pending` /
+`binding-pending` retry signal. Restart requests notify the independent builder;
+rebind retries use a private overlay without rebuilding or overwriting the saved model.
 
 The application and worker transport use the same sorted JSON object contract.
 Enabling `serde_json/preserve_order` only in the embedding application would
 change canonical identity keys when Lua tables enumerate keys differently.
 
 Native failures return a message and a stable code: `restart`, `rebind`,
-`input-conflict`, `storage`, `invalid-request`, `resource-limit` or `internal`. Lua preserves
+`input-conflict`, `database-busy`, `storage`, `invalid-request`, `resource-limit` or `internal`. Lua preserves
 these as error objects and never classifies worker control by message substring.
 Core functions carry `CoreError` through the call graph; ordinary string errors
 become invalid requests, never restart/rebind/input-conflict based on their text.
@@ -146,8 +164,8 @@ Rust retains command-invalidating failures even when a user callback catches the
 Lua error. Failures are recorded only within the current command and cleared on
 begin. Aborted request VMs are discarded before a replacement process serves more work.
 
-Lua/Rust conversion uses mlua serde, preserving the SDK array marker, empty
-objects, false and null. Recursive or unsupported values are rejected. No custom
+Lua/Rust conversion uses a strict traversal over mlua values, preserving the SDK
+array marker, empty objects, false and null. Recursive or unsupported values are rejected. No custom
 Lua FFI bridge or allocator exists. The optional Rust allocation tracker is
 installed by the application executable; the core library declares no global
 allocator. Rust panic containment remains at the semantic Engine entry point.
@@ -166,3 +184,52 @@ Explorer view/session implementation still lives under `core/src/explorer`;
 presentation is independent of Explorer, and inspection no longer calls the UI.
 Rust embedders create an explicit `Engine`; a production call outside an entered
 engine returns an error instead of silently creating an in-memory database.
+
+## EngineHost performance check
+
+Measured on 2026-10-24 with runtime source snapshot
+`db6a301800182a7c8e96180814cc519c32884b71`, Linux x86_64, Intel Core i5-8250U
+with four visible CPUs. The explicitly selected external model contained 67 Lua
+files; its sources and names are not part of the SDK.
+
+The baseline is SDK `56e06d642e5e79adc0d33c60c117f54f30a52d2a` with its compiled
+in-process engine and system Lua 5.4.9. The new path uses the release EngineHost
+and embedded Lua 5.4.8. Each of five paired repetitions copies the model and SDK
+into fresh temporary directories and starts with empty databases. The order of
+cold builds alternates. OS filesystem caches are not flushed. Compilers and
+other test suites are stopped during measurement.
+
+After three warmups that compare normalized hover contents, each repetition
+measures 40 paired hover requests. Every sample appends a unique comment to the
+unsaved buffer before querying the same source position. This measures
+incremental updates to changed buffers. Requests are sequential; cancellation
+and overlapping Explorer/editor commands have separate integration tests.
+The table gives the nearest-rank p95 of those 40 samples.
+
+| Run | Baseline build, s | Host build, s | Build change | Baseline hover p95, ms | Host hover p95, ms | Hover change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 137.03 | 147.79 | +7.8% | 2848.0 | 3452.0 | +21.2% |
+| 2 | 101.40 | 107.50 | +6.0% | 2029.5 | 2397.0 | +18.1% |
+| 3 | 99.77 | 104.96 | +5.2% | 2112.1 | 2649.6 | +25.4% |
+| 4 | 100.49 | 106.32 | +5.8% | 2033.1 | 2422.7 | +19.2% |
+| 5 | 99.87 | 104.29 | +4.4% | 2026.3 | 2364.6 | +16.7% |
+| Median | 100.49 | 106.32 | +5.8% | 2033.1 | 2422.7 | +19.2% |
+
+The five-run gate compares the median build times and the medians of per-run
+hover p95 values, with a maximum increase of 20% for each. Both aggregate checks
+pass. Individual hover runs 1 and 3 exceed 20%; the table retains them. These
+measurements describe this model and machine, not a universal latency guarantee.
+Every repetition reports one saved-database open, 44 commits and zero aborts.
+
+Reproduce with a separately prepared baseline SDK and a selected external model:
+
+```sh
+make zed-check
+cargo build --manifest-path app/Cargo.toml --release --features sql-check --example engine_host_benchmark
+TYPEQL_LSP_RESTRICT=0 TYPEQL_LSP_TRUST_PROJECT=1 \
+  app/target/release/examples/engine_host_benchmark \
+  MODEL_ROOT EXPORTED_PATH BASELINE_SDK /path/to/lua5.4 40
+```
+
+Leave `TYPEQL_BENCHMARK_SINGLE`, `TYPEQL_BENCHMARK_REMOTE_ONLY`, tracing and engine
+encoding/batching/memo overrides unset for the five-run default comparison.

@@ -78,10 +78,6 @@ fn main() {
             }
         }
     }
-    if arguments.get(1).map(String::as_str) == Some("--engine-hash") {
-        println!("{}", typeql_core::ENGINE_HASH);
-        return;
-    }
     // Delegate to the SDK explicitly selected by this project.
     if !arguments.get(1).is_some_and(|a| {
         matches!(
@@ -111,6 +107,10 @@ fn main() {
                 }
             }
         }
+    }
+    if arguments.get(1).map(String::as_str) == Some("--engine-hash") {
+        println!("{}", typeql_core::ENGINE_HASH);
+        return;
     }
     if arguments.get(1).is_some_and(|a| a == "--version") {
         println!("typeql {}", env!("CARGO_PKG_VERSION"));

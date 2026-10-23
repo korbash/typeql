@@ -25,8 +25,9 @@ struct Status {
 struct Shared {
     status: Mutex<Status>,
     inputs: Mutex<BTreeMap<PathBuf, Option<Stamp>>>,
-    wake: Condvar,
+    wake: Arc<Condvar>,
     stop: AtomicBool,
+    events: std::sync::atomic::AtomicU64,
 }
 pub struct ModelBuilder {
     pub host: Host,
@@ -47,9 +48,16 @@ impl ModelBuilder {
         let shared = Arc::new(Shared {
             status: Mutex::new(Status::default()),
             inputs: Mutex::new(BTreeMap::new()),
-            wake: Condvar::new(),
+            wake: Arc::new(Condvar::new()),
             stop: AtomicBool::new(false),
+            events: std::sync::atomic::AtomicU64::new(0),
         });
+        let weak = Arc::downgrade(&shared);
+        *host.input_listener.lock().unwrap() = Some(Arc::new(move || {
+            if let Some(shared) = weak.upgrade() {
+                wake(&shared);
+            }
+        }));
         let run = shared.clone();
         let worker_host = host.clone();
         let project = workspace.clone();
@@ -67,14 +75,17 @@ impl ModelBuilder {
         Ok(model)
     }
     pub fn subscribe(&self, listener: Listener) {
-        let mut status = self.shared.status.lock().unwrap();
+        let building = {
+            let mut status = self.shared.status.lock().unwrap();
+            status.listeners.push(listener.clone());
+            status.building
+        };
         listener(
             json!({"jsonrpc":"2.0","method":"window/workDoneProgress/create","id":"typeql-model-progress","params":{"token":"typeql-model"}}),
         );
-        if status.building {
+        if building {
             listener(progress("begin", None));
         }
-        status.listeners.push(listener);
     }
     pub fn wait(&self, cancel: impl Fn() -> bool) -> Result<(), String> {
         let mut status = self.shared.status.lock().unwrap();
@@ -102,7 +113,7 @@ impl ModelBuilder {
             status = self
                 .shared
                 .wake
-                .wait_timeout(status, Duration::from_millis(5))
+                .wait_timeout(status, Duration::from_millis(20))
                 .unwrap()
                 .0;
         }
@@ -110,11 +121,14 @@ impl ModelBuilder {
     pub fn did_save(&self, _path: &Path) {
         // The watcher compares content versions. A didSave for the version it
         // already saw must not restart the same build a second time.
-        self.shared.wake.notify_all();
+        wake(&self.shared);
     }
     pub fn shutdown(&self) {
-        self.shared.stop.store(true, Ordering::Release);
-        self.shared.wake.notify_all();
+        {
+            let _status = self.shared.status.lock().unwrap();
+            self.shared.stop.store(true, Ordering::Release);
+            self.shared.wake.notify_all();
+        }
         if let Some(thread) = self.thread.lock().unwrap().take() {
             let _ = thread.join();
         }
@@ -128,6 +142,11 @@ impl Drop for ModelBuilder {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+fn wake(shared: &Shared) {
+    let _status = shared.status.lock().unwrap();
+    shared.events.fetch_add(1, Ordering::Release);
+    shared.wake.notify_all();
 }
 fn progress(kind: &str, message: Option<&str>) -> Value {
     let mut value = json!({"jsonrpc":"2.0","method":"$/progress","params":{"token":"typeql-model","value":{"kind":kind,"title":"TypeQL: build saved model","cancellable":false}}});
@@ -158,6 +177,70 @@ fn changed(files: &mut BTreeMap<PathBuf, Option<Stamp>>) -> bool {
     }
     changed
 }
+/// Watch parent directories so atomic-save renames retain coverage. Only model
+/// input directories are registered; target/ and node_modules are never walked.
+struct InputWatch {
+    watcher: Option<notify::RecommendedWatcher>,
+    directories: std::collections::HashSet<PathBuf>,
+}
+impl InputWatch {
+    fn new(shared: Arc<Shared>) -> Self {
+        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            let relevant = event.as_ref().map_or(true, |event| {
+                if matches!(event.kind, notify::EventKind::Access(_)) {
+                    return false;
+                }
+                event.paths.iter().any(|p| {
+                    p.extension().is_some_and(|e| e == "lua" || e == "json")
+                        || p.is_dir()
+                        || p.file_name().is_some_and(|name| {
+                            name == "typeql.lock"
+                                || name == "typeql"
+                                || name == "typeql-lsp"
+                                || name == "typeql.exe"
+                                || name == "typeql-lsp.exe"
+                        })
+                })
+            });
+            if relevant {
+                wake(&shared);
+            }
+        })
+        .ok();
+        Self {
+            watcher,
+            directories: Default::default(),
+        }
+    }
+    fn sync(&mut self, files: &BTreeMap<PathBuf, Option<Stamp>>) {
+        use notify::Watcher;
+        let Some(watcher) = self.watcher.as_mut() else {
+            return;
+        };
+        for path in files.keys() {
+            let mut parent = path.parent();
+            while parent.is_some_and(|p| !p.is_dir()) {
+                parent = parent.and_then(Path::parent);
+            }
+            if let Some(parent) = parent {
+                if !self.directories.contains(parent)
+                    && watcher
+                        .watch(parent, notify::RecursiveMode::NonRecursive)
+                        .is_ok()
+                {
+                    self.directories.insert(parent.to_owned());
+                }
+            }
+        }
+    }
+    fn fallback(&self) -> Duration {
+        if self.watcher.is_some() {
+            Duration::from_secs(30)
+        } else {
+            Duration::from_millis(250)
+        }
+    }
+}
 fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
     let mut files = BTreeMap::new();
     let module = workspace.entrypoint.replace('.', "/");
@@ -174,19 +257,25 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
     ] {
         files.insert(path.clone(), Stamp::at(&path));
     }
+    let input_watch = Arc::new(Mutex::new(InputWatch::new(shared.clone())));
     let mut generation = host.rebuild.load(Ordering::Acquire);
     let mut needs_build = true;
     while !shared.stop.load(Ordering::Acquire) {
+        let events = shared.events.load(Ordering::Acquire);
         merge_observed(&host, &mut files);
+        input_watch.lock().unwrap().sync(&files);
         let observed = host.rebuild.load(Ordering::Acquire);
         needs_build |= changed(&mut files) || observed != generation;
         generation = observed;
         if !needs_build {
+            let delay = input_watch.lock().unwrap().fallback();
             let status = shared.status.lock().unwrap();
-            let _ = shared
-                .wake
-                .wait_timeout(status, Duration::from_millis(50))
-                .unwrap();
+            if shared.stop.load(Ordering::Acquire)
+                || shared.events.load(Ordering::Acquire) != events
+            {
+                continue;
+            }
+            let _ = shared.wake.wait_timeout(status, delay).unwrap();
             continue;
         }
         needs_build = false;
@@ -209,14 +298,33 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
         let cancelled = cancel.clone();
         let done = finished.clone();
         let mut watched = files.clone();
+        if let Ok(inventory) = crate::inputs::stamps(&workspace.root, None, &[]) {
+            watched.extend(inventory);
+        }
+        let started_inputs = watched.clone();
+        let registrations = input_watch.clone();
         let watcher = std::thread::spawn(move || {
             while !done.load(Ordering::Acquire) {
+                let events = watcher_shared.events.load(Ordering::Acquire);
                 merge_observed(&watcher_host, &mut watched);
+                registrations.lock().unwrap().sync(&watched);
                 if watcher_shared.stop.load(Ordering::Acquire) || changed(&mut watched) {
                     cancelled.store(true, Ordering::Release);
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                let delay = registrations.lock().unwrap().fallback();
+                let status = watcher_shared.status.lock().unwrap();
+                if watcher_shared.stop.load(Ordering::Acquire) {
+                    cancelled.store(true, Ordering::Release);
+                    break;
+                }
+                if done.load(Ordering::Acquire) {
+                    break;
+                }
+                if watcher_shared.events.load(Ordering::Acquire) != events {
+                    continue;
+                }
+                let _ = watcher_shared.wake.wait_timeout(status, delay).unwrap();
             }
         });
         let mut worker = Worker::builder(host.clone());
@@ -251,7 +359,11 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
             worker.build_model(&current, generation > 0)
         })();
         drop(worker);
-        finished.store(true, Ordering::Release);
+        {
+            let _status = shared.status.lock().unwrap();
+            finished.store(true, Ordering::Release);
+            shared.wake.notify_all();
+        }
         let _ = watcher.join();
         if shared.stop.load(Ordering::Acquire) {
             shared.status.lock().unwrap().building = false;
@@ -260,7 +372,9 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
             break;
         }
         merge_observed(&host, &mut files);
-        let disk_changed = changed(&mut files);
+        let mut before = started_inputs;
+        merge_observed(&host, &mut before);
+        let disk_changed = changed(&mut before) || changed(&mut files);
         let retry = result.as_ref().is_ok_and(|response| {
             matches!(
                 response["code"].as_str(),
@@ -293,7 +407,11 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
                 .filter_map(Value::as_str)
             {
                 let path = PathBuf::from(path);
-                files.insert(path.clone(), Stamp::at(&path));
+                let stamp = before
+                    .get(&path)
+                    .cloned()
+                    .unwrap_or_else(|| Stamp::at(&path));
+                files.insert(path, stamp);
             }
         }
         *shared.inputs.lock().unwrap() = files.clone();

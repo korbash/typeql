@@ -24,6 +24,12 @@ struct Lsp {
 }
 impl Lsp {
     fn new(delay: f64) -> Self {
+        Self::policy(delay, false)
+    }
+    fn policy(delay: f64, restricted: bool) -> Self {
+        Self::configured(delay, restricted, false)
+    }
+    fn configured(delay: f64, restricted: bool, dependency: bool) -> Self {
         let root = std::env::temp_dir().join(format!("typeql-host-lsp-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("demo")).unwrap();
         let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -34,14 +40,37 @@ impl Lsp {
             json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
         )
         .unwrap();
-        fs::write(root.join("demo/model.lua"), model(delay, "String")).unwrap();
+        let source = model(delay, "String");
+        let source = if dependency {
+            fs::write(
+                root.join("demo/types.lua"),
+                "return require('typeql').String",
+            )
+            .unwrap();
+            format!(
+                "local field_type=require('demo.types');{}",
+                source.replace("tq.returns(tq.String)", "tq.returns(field_type)")
+            )
+        } else {
+            source
+        };
+        let source = if restricted {
+            source.replace(
+                "local f=assert(io.open('builds','a'));f:write('x');f:close();",
+                "",
+            )
+        } else {
+            source
+        };
+        fs::write(root.join("demo/model.lua"), source).unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
             .arg("--stdio")
             .current_dir(&root)
             .env("TYPEQL_SELECTED_LAUNCHER", "test")
             .env("TYPEQL_EXPLORER_AUTOSTART", "0")
             .env("TYPEQL_EDITOR_BRIDGE", "0")
-            .env("TYPEQL_LSP_RESTRICT", "0")
+            .env("TYPEQL_LSP_RESTRICT", if restricted { "1" } else { "0" })
+            .env("TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS", "1")
             .env_remove("TYPEQL_ROOT")
             .env_remove("TYPEQL_STORE_FILE")
             .stdin(Stdio::piped())
@@ -241,4 +270,93 @@ fn cancellation_reaps_the_query_process_within_100ms_and_sigkill_keeps_saved_mod
     string_hover(&lsp.response(5));
     assert_eq!(lsp.builds(), 1);
     lsp.stop();
+}
+
+#[test]
+fn restricted_query_deadline_does_not_limit_the_saved_builder() {
+    let started = Instant::now();
+    let mut lsp = Lsp::policy(1.5, true);
+    lsp.open(SOURCE);
+    lsp.hover(2, 2);
+    string_hover(&lsp.response(2));
+    assert!(started.elapsed() >= Duration::from_millis(1400));
+    lsp.stop();
+}
+#[test]
+fn shutdown_during_a_saved_build_aborts_and_releases_the_database() {
+    let mut lsp = Lsp::new(30.0);
+    lsp.wait_file("builds");
+    let start = Instant::now();
+    lsp.stop();
+    assert!(start.elapsed() < Duration::from_secs(2));
+    let mut engine = typeql_core::Engine::open(lsp.root.join(".typeql/model.redb")).unwrap();
+    engine.command("begin").unwrap();
+    assert!(engine.request(json!({"operation":"allocate"})).is_ok());
+    engine.command("abort").unwrap();
+    let overlays = lsp.root.join(".typeql/overlays");
+    assert!(!overlays.exists() || fs::read_dir(overlays).unwrap().next().is_none());
+}
+
+#[test]
+fn a_dependency_discovered_during_build_keeps_its_prebuild_input_version() {
+    let mut lsp = Lsp::configured(1.0, false, true);
+    lsp.wait_file("builds");
+    let path = lsp.root.join("demo/types.lua");
+    fs::write(&path, "return require('typeql').Bool").unwrap();
+    lsp.open(SOURCE);
+    lsp.hover(2, 2);
+    let reply = lsp.response(2);
+    assert!(
+        reply["result"]["contents"]["value"]
+            .as_str()
+            .is_some_and(|s| s.contains("true")),
+        "{reply}"
+    );
+    assert_eq!(lsp.builds(), 2);
+    lsp.stop();
+}
+
+#[test]
+fn closing_a_buffer_removes_its_snapshot_and_preserves_the_saved_model() {
+    let mut lsp = Lsp::new(0.0);
+    lsp.open(SOURCE);
+    lsp.hover(2, 2);
+    string_hover(&lsp.response(2));
+    let draft = SOURCE.replace("p.Model.field", "p.Model.field:eq('x')");
+    lsp.change(2, &draft);
+    lsp.hover(3, 2);
+    let reply = lsp.response(3);
+    assert!(
+        reply["result"]["contents"]["value"]
+            .as_str()
+            .is_some_and(|s| s.contains("true")),
+        "{reply}"
+    );
+    let directory = lsp.root.join(".typeql/overlays");
+    assert!(fs::read_dir(&directory).unwrap().next().is_some());
+    lsp.send(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":lsp.uri()}}}));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while fs::read_dir(&directory).unwrap().next().is_some() {
+        assert!(Instant::now() < deadline, "closed overlay retained");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    lsp.open(SOURCE);
+    lsp.hover(4, 2);
+    string_hover(&lsp.response(4));
+    assert_eq!(lsp.builds(), 1);
+    lsp.stop();
+}
+
+#[test]
+fn shutdown_of_an_idle_builder_cannot_lose_an_input_notification() {
+    for _ in 0..5 {
+        let mut lsp = Lsp::new(0.0);
+        lsp.open(SOURCE);
+        lsp.hover(2, 2);
+        string_hover(&lsp.response(2));
+        lsp.send(json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":file_uri(&lsp.root.join("demo/model.lua"))}}}));
+        let started = Instant::now();
+        lsp.stop();
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
 }

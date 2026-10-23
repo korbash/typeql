@@ -84,6 +84,7 @@ struct HostControl {
     model: Arc<Mutex<Option<Arc<ModelBuilder>>>>,
     progress_allowed: Arc<AtomicBool>,
     stopping: Arc<AtomicBool>,
+    progress_state: Arc<Mutex<(Option<bool>, Vec<Value>)>>,
 }
 impl Queue {
     fn start<W: Write + Send + 'static>(
@@ -98,6 +99,7 @@ impl Queue {
             model,
             progress_allowed,
             stopping,
+            progress_state,
         } = host_control;
         // Bound outstanding work even if a client sends requests faster than Lua.
         let (sender, receiver) = mpsc::sync_channel::<Work>(64);
@@ -119,6 +121,7 @@ impl Queue {
                                 ModelBuilder::shared(crate::workspace::Workspace::load(&root)?)?;
                             let target = output.clone();
                             let progress_allowed = progress_allowed.clone();
+                            let progress_state = progress_state.clone();
                             runtime.subscribe(Arc::new(move |message| {
                                 if matches!(
                                     message["method"].as_str(),
@@ -126,6 +129,17 @@ impl Queue {
                                 ) && !progress_allowed.load(Ordering::Acquire)
                                 {
                                     return;
+                                }
+                                if message["method"] == "$/progress" {
+                                    let mut state = progress_state.lock().unwrap();
+                                    match state.0 {
+                                        None => {
+                                            state.1.push(message);
+                                            return;
+                                        }
+                                        Some(false) => return,
+                                        Some(true) => {}
+                                    }
                                 }
                                 let _ =
                                     protocol::write_message(&mut *target.lock().unwrap(), &message);
@@ -148,6 +162,7 @@ impl Queue {
                 }
                 let job = match work {
                     Work::Prepare => {
+                        worker.set_cancellation(stopping.clone());
                         worker.prepare(&root, explorer.read().unwrap().as_ref());
                         continue;
                     }
@@ -290,10 +305,12 @@ pub fn serve<W: Write + Send + 'static>(
     let model: Arc<Mutex<Option<Arc<ModelBuilder>>>> = Default::default();
     let progress_allowed = Arc::new(AtomicBool::new(false));
     let stopping = Arc::new(AtomicBool::new(false));
+    let progress_state: Arc<Mutex<(Option<bool>, Vec<Value>)>> = Default::default();
     let host_control = HostControl {
         model: model.clone(),
         progress_allowed: progress_allowed.clone(),
         stopping: stopping.clone(),
+        progress_state: progress_state.clone(),
     };
     let bridge = if std::env::var("TYPEQL_EDITOR_BRIDGE").as_deref() != Ok("0") {
         Some(live::serve(&root, documents.clone())?)
@@ -322,6 +339,15 @@ pub fn serve<W: Write + Send + 'static>(
     let mut explorer_started = false;
     while let Some(message) = protocol::read_message(input)? {
         if message.get("method").is_none() {
+            if message["id"] == "typeql-model-progress" {
+                let mut state = progress_state.lock().unwrap();
+                state.0 = Some(message.get("error").is_none());
+                for progress in state.1.drain(..) {
+                    if message.get("error").is_none() {
+                        protocol::write_message(&mut *output.lock().unwrap(), &progress)?;
+                    }
+                }
+            }
             continue;
         }
         let method = message["method"].as_str().unwrap_or("");
@@ -402,9 +428,6 @@ pub fn serve<W: Write + Send + 'static>(
                     params.pointer("/textDocument/text").and_then(Value::as_str),
                 ) {
                     cancel_requests(&pending, &output, |_| true, -32801)?;
-                    if let Some(runtime) = model.try_lock().ok().and_then(|slot| slot.clone()) {
-                        runtime.host.invalidate_overlays();
-                    }
                     documents.write().unwrap().insert(
                         uri.into(),
                         Document {
@@ -425,9 +448,6 @@ pub fn serve<W: Write + Send + 'static>(
                         .and_then(Value::as_str),
                 ) {
                     cancel_requests(&pending, &output, |_| true, -32801)?;
-                    if let Some(runtime) = model.try_lock().ok().and_then(|slot| slot.clone()) {
-                        runtime.host.invalidate_overlays();
-                    }
                     if let Some(doc) = documents.write().unwrap().get_mut(uri) {
                         doc.text = text.into();
                         doc.version = params

@@ -16,6 +16,8 @@ use typeql_lsp::{
     worker::Worker,
     workspace::Workspace,
 };
+#[global_allocator]
+static ALLOCATOR: typeql_core::Allocator = typeql_core::Allocator;
 struct Temporary(PathBuf);
 impl Drop for Temporary {
     fn drop(&mut self) {
@@ -76,7 +78,7 @@ impl InProcess {
     fn request(&mut self, operation: &str, request: &Value) -> Result<Value, String> {
         write_message(
             &mut self.input,
-            &json!({"operation":operation,"request":request,"overlays":[],"report_model_inputs":true}),
+            &json!({"operation":operation,"request":request,"overlays":if request["source"].is_string(){json!([{"uri":request["uri"],"source":request["source"]}])}else{json!([])},"report_model_inputs":true}),
         )?;
         let response = read_message(&mut self.output)?.ok_or("native worker exited")?;
         if response["ok"] != true {
@@ -101,6 +103,59 @@ fn contents(value: &Value, root: &Path) -> String {
 }
 fn main() -> Result<(), String> {
     let arguments: Vec<_> = std::env::args().collect();
+    if std::env::var_os("TYPEQL_BENCHMARK_SINGLE").is_none()
+        && std::env::var_os("TYPEQL_BENCHMARK_REMOTE_ONLY").is_none()
+    {
+        let mut runs = Vec::new();
+        for round in 0..5 {
+            eprintln!("paired cold run {}/5", round + 1);
+            let output = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+                .args(&arguments[1..])
+                .env("TYPEQL_BENCHMARK_SINGLE", "1")
+                .env(
+                    "TYPEQL_BENCHMARK_ORDER",
+                    if round % 2 == 0 {
+                        "native-first"
+                    } else {
+                        "remote-first"
+                    },
+                )
+                .stderr(Stdio::inherit())
+                .output()
+                .map_err(|e| e.to_string())?;
+            eprint!("{}", String::from_utf8_lossy(&output.stderr));
+            let result = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+                .find(|v| v.get("remote_hover_p95_ms").is_some())
+                .ok_or_else(|| {
+                    format!(
+                        "benchmark failed: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    )
+                })?;
+            eprintln!("{result}");
+            runs.push(result);
+        }
+        let median = |key: &str| {
+            let mut values = runs
+                .iter()
+                .map(|r| r[key].as_f64().unwrap())
+                .collect::<Vec<_>>();
+            values.sort_by(f64::total_cmp);
+            values[2]
+        };
+        let model_ratio = median("remote_model_seconds") / median("native_model_seconds");
+        let hover_ratio = median("remote_hover_p95_ms") / median("native_hover_p95_ms");
+        println!(
+            "{}",
+            json!({"runs":runs,"median_model_ratio":model_ratio,"median_typing_hover_p95_ratio":hover_ratio})
+        );
+        if model_ratio > 1.2 || hover_ratio > 1.2 {
+            return Err("EngineHost median performance budget exceeded".into());
+        }
+        return Ok(());
+    }
     let root = arguments
         .get(1)
         .ok_or("usage: engine_host_benchmark MODEL_ROOT EXPORTED.PATH BASELINE_SDK BASELINE_INTERPRETER [SAMPLES]")?;
@@ -190,15 +245,32 @@ fn main() -> Result<(), String> {
         return Ok(());
     }
     let (native_workspace, native_request) = &projects[0];
-    let started = Instant::now();
-    let mut native = InProcess::start(native_workspace, interpreter)?;
-    native.request("model", &json!({}))?;
-    let native_model = started.elapsed().as_secs_f64();
     let (remote_workspace, remote_request) = &projects[1];
-    let started = Instant::now();
-    let model = ModelBuilder::shared(remote_workspace.clone())?;
-    model.wait(|| false)?;
-    let remote_model = started.elapsed().as_secs_f64();
+    let mut native = None;
+    let mut model = None;
+    let mut native_model = 0.0;
+    let mut remote_model = 0.0;
+    let order = if std::env::var("TYPEQL_BENCHMARK_ORDER").as_deref() == Ok("remote-first") {
+        [true, false]
+    } else {
+        [false, true]
+    };
+    for remote_first in order {
+        let started = Instant::now();
+        if remote_first {
+            let runtime = ModelBuilder::shared(remote_workspace.clone())?;
+            runtime.wait(|| false)?;
+            remote_model = started.elapsed().as_secs_f64();
+            model = Some(runtime);
+        } else {
+            let mut runtime = InProcess::start(native_workspace, interpreter)?;
+            runtime.request("model", &json!({}))?;
+            native_model = started.elapsed().as_secs_f64();
+            native = Some(runtime);
+        }
+    }
+    let mut native = native.unwrap();
+    let model = model.unwrap();
     eprintln!(
         "{}",
         json!({"native_model_seconds":native_model,"remote_model_seconds":remote_model,"model_ratio":remote_model/native_model})
@@ -225,9 +297,18 @@ fn main() -> Result<(), String> {
     }
     let mut native_samples = Vec::new();
     let mut remote_samples = Vec::new();
-    for _ in 0..samples {
+    for sample in 0..samples {
+        let edit = format!("{source}-- typing sample {sample}\n");
+        let mut native_request = native_request.clone();
+        native_request["source"] = json!(edit);
+        let mut remote_request = remote_request.clone();
+        remote_request["source"] = json!(edit);
+        native_request["syntax"] =
+            serde_json::to_value(syntax::hover(&edit, position)?.ok_or("missing edited hover")?)
+                .map_err(|e| e.to_string())?;
+        remote_request["syntax"] = native_request["syntax"].clone();
         let start = Instant::now();
-        native.request("hover", native_request)?;
+        native.request("hover", &native_request)?;
         native_samples.push(start.elapsed().as_secs_f64() * 1000.);
         let start = Instant::now();
         remote.evaluate(
@@ -238,6 +319,9 @@ fn main() -> Result<(), String> {
             None,
         )?;
         remote_samples.push(start.elapsed().as_secs_f64() * 1000.);
+        if (sample + 1) % 10 == 0 {
+            eprintln!("typing hover {}/{}", sample + 1, samples);
+        }
     }
     let native_p95 = p95(native_samples);
     let remote_p95 = p95(remote_samples);

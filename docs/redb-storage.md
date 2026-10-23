@@ -63,10 +63,12 @@ a JSON object tree before storage. JSON fields remain only where they are actual
 literals or transport/presentation data. Type references in stored engine rows
 are object IDs; compatibility string keys are reconstructed at the API boundary.
 CLI function resolution, invocation and JSON result transport share one command.
-The engine identity is a build constant containing the core source fingerprint,
-SDK version and explicit source revision when supplied. Startup does not hash
-executables. Rebuilding changed core sources invalidates the saved model; repeated
-starts of the same build retain it. Lua source inputs are validated separately.
+The engine identity is a build constant covering Rust tokens in core/src and
+protocol/src, Cargo manifests and lockfiles, and the SDK version. Source commit
+IDs are package metadata and do not invalidate semantic data. Startup does not
+hash executables. Changes to engine code or dependency versions invalidate the
+saved model; repeated starts of the same build retain it. Lua source inputs are
+validated separately.
 
 ## Explorer rows in objects
 

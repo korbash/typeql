@@ -38,3 +38,7 @@ steps:
       CHROMIUM_PATH="$(command -v chromium)" npm --prefix web run test:e2e
   - name: Independent consumer
     command: cargo test --manifest-path app/Cargo.toml --test project_layout -- --ignored --nocapture
+  - name: Verify generated SDK package
+    command: |
+      cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- package
+      TYPEQL_TEST_PACKAGE="$PWD/dist/typeql-linux-$(uname -m)" cargo test --manifest-path app/Cargo.toml --test packaging --test project_layout -- --ignored --nocapture

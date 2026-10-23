@@ -70,9 +70,12 @@ impl Process {
         restricted: bool,
         explorer: Option<&Explorer>,
         rebind: bool,
+        cancellation: Option<&Arc<AtomicBool>>,
     ) -> Result<Self, String> {
         let resources = resources(workspace)?;
-        let endpoint = host.connect()?;
+        let endpoint = host.connect_cancellable(|| {
+            cancellation.is_some_and(|flag| flag.load(Ordering::Acquire))
+        })?;
         let mut command = Command::new(crate::platform::worker_binary()?);
         workspace.configure(&mut command);
         command
@@ -128,11 +131,16 @@ fn resources(
     )
 }
 pub(crate) fn inherit(command: &mut Command, endpoint: &Endpoint) -> Result<(), String> {
+    inherit_mode(command, endpoint, true)
+}
+fn inherit_mode(command: &mut Command, endpoint: &Endpoint, isolated: bool) -> Result<(), String> {
     #[cfg(unix)]
     {
         let fd = endpoint.stream.as_raw_fd();
         command.env("TYPEQL_ENGINE_FD", fd.to_string());
-        command.process_group(0);
+        if isolated {
+            command.process_group(0);
+        }
         let parent = std::process::id() as libc::pid_t;
         unsafe {
             command.pre_exec(move || {
@@ -159,7 +167,7 @@ pub(crate) fn inherit(command: &mut Command, endpoint: &Endpoint) -> Result<(), 
     Ok(())
 }
 /// Exercise exactly the same Lua API through IPC, including the SDK specs.
-/// The ordinary --run path remains in-process unless explicitly selected.
+/// The CLI worker shares its caller’s foreground terminal process group.
 pub fn run_remote(
     workspace: &Workspace,
     command: &mut Command,
@@ -173,10 +181,33 @@ pub fn run_remote(
     command
         .env("TYPEQL_ENGINE_SESSION", endpoint.session.to_string())
         .env("TYPEQL_ENGINE_ID", engine.to_string());
-    inherit(command, &endpoint)?;
+    inherit_mode(command, &endpoint, false)?;
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     let session = endpoint.session;
     drop(endpoint);
+    #[cfg(unix)]
+    let result = (|| -> Result<std::process::ExitStatus, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        runtime.block_on(async {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut interrupt = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
+            let mut terminate = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
+            loop {
+                if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                    return Ok(status);
+                }
+                tokio::select! {
+                    _=interrupt.recv()=>{unsafe{libc::kill(child.id() as i32,libc::SIGINT);}},
+                    _=terminate.recv()=>{unsafe{libc::kill(child.id() as i32,libc::SIGTERM);}},
+                    _=tokio::time::sleep(Duration::from_millis(5))=>{},
+                }
+            }
+        })
+    })();
+    #[cfg(not(unix))]
     let result = child.wait().map_err(|e| e.to_string());
     host.disconnect(session);
     let _ = host.stats();
@@ -189,6 +220,7 @@ pub struct Worker {
     process: Option<Process>,
     runtime: Option<Arc<ModelBuilder>>,
     builder_host: Option<Host>,
+    pool: Option<u64>,
 }
 impl Worker {
     pub(crate) fn runtime_missing(&self) -> bool {
@@ -255,6 +287,7 @@ impl Worker {
                 self.restricted,
                 explorer,
                 rebind,
+                self.cancellation.as_ref(),
             )?);
         }
         Ok(())
@@ -397,7 +430,11 @@ impl Worker {
         if !builder {
             self.warm(workspace, host, explorer, false)?;
         }
-        let binding = host.bind(session, overlays.clone(), builder, rebind && !builder);
+        static NEXT_POOL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let pool = *self
+            .pool
+            .get_or_insert_with(|| NEXT_POOL.fetch_add(1, Ordering::Relaxed));
+        let binding = host.bind_query(session, overlays.clone(), builder, rebind && !builder, pool);
         let result = (|| {
             let engine = loop {
                 if self.cancelled() {
@@ -414,7 +451,7 @@ impl Worker {
                 &json!({"engine":engine,"operation":operation,"request":request,"overlays":overlays,"report_model_inputs":true}),
             )?;
             let deadline = Instant::now()
-                + if self.restricted {
+                + if self.restricted && !builder {
                     timeout(operation).min(Duration::from_secs(
                         std::env::var("TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS")
                             .ok()

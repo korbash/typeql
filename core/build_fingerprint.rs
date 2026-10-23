@@ -42,10 +42,14 @@ pub fn fingerprint<'a>(sources: impl IntoIterator<Item = (&'a str, &'a str)>) ->
     for (path, source) in sources {
         hash.update(path.as_bytes());
         hash.update([0]);
-        let tokens = source
-            .parse::<TokenStream>()
-            .unwrap_or_else(|e| panic!("{path}: {e}"));
-        hash.update(semantic_tokens(tokens).to_string().as_bytes());
+        if path.ends_with(".rs") {
+            let tokens = source
+                .parse::<TokenStream>()
+                .unwrap_or_else(|e| panic!("{path}: {e}"));
+            hash.update(semantic_tokens(tokens).to_string().as_bytes());
+        } else {
+            hash.update(source.as_bytes());
+        }
         hash.update([0]);
     }
     format!("{:x}", hash.finalize())

@@ -2,13 +2,7 @@
 //! user formulas or asks Lua to resolve a type or render SQL.
 pub use allocations::Allocator;
 pub use error::CoreError;
-pub const ENGINE_HASH: &str = concat!(
-    env!("TYPEQL_SEMANTIC_HASH"),
-    ":",
-    env!("CARGO_PKG_VERSION"),
-    ":",
-    env!("TYPEQL_BUILD_REVISION")
-);
+pub const ENGINE_HASH: &str = concat!(env!("TYPEQL_SEMANTIC_HASH"), ":", env!("CARGO_PKG_VERSION"));
 pub use formula::{Expression, Operator};
 use serde_json::Value;
 /// Inputs owned by an embedding process. No process-global environment changes
@@ -75,22 +69,35 @@ impl Engine {
         let hash = inputs.engine_hash.clone();
         self.0.store.reset_request();
         *self.0.store.explicit_inputs.borrow_mut() = Some(inputs);
-        self.0.store.start_command()?;
-        if let Some(snapshot) = snapshot {
-            self.0.store.configure_snapshot(&root, &hash, snapshot)?;
-        } else {
-            self.0.store.configure(&root, &hash)?;
+        let result = (|| {
+            self.0.store.start_command()?;
+            if let Some(snapshot) = snapshot {
+                self.0.store.configure_snapshot(&root, &hash, snapshot)?;
+            } else {
+                self.0.store.configure(&root, &hash)?;
+            }
+            self.0.store.commit()?;
+            self.0.store.finish_command()
+        })();
+        if result.is_err() {
+            let _ = self.0.store.abort();
+            let _ = self.0.store.finish_command();
+            self.reset_session();
         }
-        self.0.store.commit()?;
-        self.0.store.finish_command()?;
-        Ok(())
+        result
     }
+
     /// Session coordinators serialize these boundaries with request().
     pub fn command(&mut self, method: &str) -> Result<(), CoreError> {
         if method == "begin" {
             self.0.store.reset_request();
         }
         let result = self.with(|| self.0.command(method));
+        if method == "begin" && matches!(result, Err(CoreError::Busy)) {
+            let _ = self.0.store.abort();
+            let _ = self.0.store.finish_command();
+            self.reset_session();
+        }
         if method == "abort" {
             self.0 = std::rc::Rc::new(context::CoreContext::new(self.0.store.clone()));
         }

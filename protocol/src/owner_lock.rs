@@ -5,6 +5,46 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
+#[derive(Debug)]
+pub enum LockError {
+    Busy,
+    Io(String),
+}
+impl std::fmt::Display for LockError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Busy => f.write_str("semantic database is busy"),
+            Self::Io(e) => f.write_str(e),
+        }
+    }
+}
+impl From<String> for LockError {
+    fn from(e: String) -> Self {
+        Self::Io(e)
+    }
+}
+thread_local! { static DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const {std::cell::Cell::new(None)}; }
+/// Bound cooperative lock waits on actor threads. Ordinary CLI owners still wait.
+pub fn bounded<T>(duration: std::time::Duration, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<std::time::Instant>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DEADLINE.with(|v| v.set(self.0));
+        }
+    }
+    let _reset = Reset(DEADLINE.with(|v| v.replace(Some(std::time::Instant::now() + duration))));
+    f()
+}
+fn pause() -> Result<(), LockError> {
+    if DEADLINE.with(|v| {
+        v.get()
+            .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+    }) {
+        return Err(LockError::Busy);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    Ok(())
+}
 static NEXT: AtomicU64 = AtomicU64::new(0);
 fn directory(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
@@ -45,14 +85,14 @@ fn waiting_mode(path: &Path, readers: bool) -> bool {
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
 }
-pub fn acquire(path: &Path) -> Result<fs::File, String> {
+pub fn acquire(path: &Path) -> Result<fs::File, LockError> {
     acquire_mode(path, false)
 }
 #[allow(dead_code)]
-pub fn acquire_read(path: &Path) -> Result<fs::File, String> {
+pub fn acquire_read(path: &Path) -> Result<fs::File, LockError> {
     acquire_mode(path, true)
 }
-fn acquire_mode(path: &Path, read: bool) -> Result<fs::File, String> {
+fn acquire_mode(path: &Path, read: bool) -> Result<fs::File, LockError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -64,7 +104,7 @@ fn acquire_mode(path: &Path, read: bool) -> Result<fs::File, String> {
         .as_nanos();
     if read {
         while waiting(path) {
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            pause()?;
         }
     }
     let request = directory.join(format!(
@@ -110,11 +150,19 @@ fn acquire_mode(path: &Path, read: bool) -> Result<fs::File, String> {
         .truncate(false)
         .open(PathBuf::from(name))
         .map_err(|e| e.to_string())?;
-    if read {
-        file.lock_shared()
-    } else {
-        file.lock()
+    loop {
+        let result = if read {
+            file.try_lock_shared()
+        } else {
+            file.try_lock()
+        };
+        match result {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) => pause()?,
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(LockError::Io(format!("semantic database lock: {error}")))
+            }
+        }
     }
-    .map_err(|e| format!("semantic database lock: {e}"))?;
     Ok(file)
 }

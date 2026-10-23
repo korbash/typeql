@@ -184,6 +184,7 @@ assert(not pcall(require,'debug'))
 fn caught_errors_cannot_bypass_the_process_deadline_or_heap_limit() {
     let mut lsp = Lsp::new(false);
     lsp.open();
+    assert!(lsp.hover(2)["result"].is_object());
     for (index, attack) in [
         "while true do pcall(function() while true do end end) end",
         "while true do xpcall(function() while true do end end,function() return true end) end",
@@ -192,18 +193,16 @@ fn caught_errors_cannot_bypass_the_process_deadline_or_heap_limit() {
     .iter()
     .enumerate()
     {
-        fs::write(
-            lsp.root.join("demo/model.lua"),
-            format!("{attack}\n{MODEL}"),
-        )
-        .unwrap();
-        let reply = lsp.hover(10 + index as i64 * 2);
+        lsp.send(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":lsp.uri(),"version":index*2+2},"contentChanges":[{"text":format!("{attack}\n{SOURCE}")}]}}));
+        let id = 10 + index as i64 * 2;
+        lsp.send(json!({"id":id,"method":"textDocument/hover","params":{"textDocument":{"uri":lsp.uri()},"position":{"line":2,"character":22}}}));
+        let reply = lsp.reply();
         assert_eq!(reply["result"], Value::Null, "{reply}");
         assert!(
             reply.get("error").is_none(),
             "editor failures use empty results: {reply}"
         );
-        fs::write(lsp.root.join("demo/model.lua"), MODEL).unwrap();
+        lsp.send(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":lsp.uri(),"version":index*2+3},"contentChanges":[{"text":SOURCE}]}}));
         let recovered = lsp.hover(11 + index as i64 * 2);
         assert!(
             recovered["result"]["contents"]["value"]

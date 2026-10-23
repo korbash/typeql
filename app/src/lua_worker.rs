@@ -45,15 +45,93 @@ fn failure(lua: &Lua, error: CoreError) -> mlua::Result<MultiValue> {
         lua.to_value(error.code())?,
     ]))
 }
-fn from_lua(lua: &Lua, value: LuaValue) -> mlua::Result<Value> {
-    lua.from_value_with(value, mlua::DeserializeOptions::new())
-        .map_err(|e| {
-            if e.to_string().contains("recursive table") {
-                external("cyclic Lua transport value")
-            } else {
-                e
+// Match the SDK JSON contract before any data crosses the process boundary.
+fn from_lua(_lua: &Lua, value: LuaValue) -> mlua::Result<Value> {
+    fn visit(
+        value: LuaValue,
+        depth: usize,
+        active: &mut std::collections::HashSet<usize>,
+    ) -> mlua::Result<Value> {
+        if depth > 128 {
+            return Err(external("Lua transport value exceeds 128 levels"));
+        }
+        Ok(match value {
+            LuaValue::Nil => Value::Null,
+            LuaValue::Boolean(v) => Value::Bool(v),
+            LuaValue::Integer(v) => v.into(),
+            LuaValue::Number(v) => serde_json::Number::from_f64(v)
+                .map(Value::Number)
+                .ok_or_else(|| external("nonfinite numbers must be represented explicitly"))?,
+            LuaValue::String(v) => Value::String(v.to_str()?.to_string()),
+            LuaValue::Table(table) => {
+                let kind = table
+                    .metatable()
+                    .map(|mt| mt.raw_get::<Option<String>>("__typeql_json_kind"))
+                    .transpose()?
+                    .flatten();
+                if kind.as_deref() == Some("null") {
+                    return Ok(Value::Null);
+                }
+                let pointer = table.to_pointer() as usize;
+                if !active.insert(pointer) {
+                    return Err(external("cyclic Lua transport value"));
+                }
+                let pairs = table
+                    .pairs::<LuaValue, LuaValue>()
+                    .collect::<mlua::Result<Vec<_>>>()?;
+                let array = kind.as_deref() == Some("array")
+                    || kind.is_none()
+                        && pairs.iter().any(|(k, _)| matches!(k, LuaValue::Integer(_)));
+                let result = if array {
+                    let mut values = vec![Value::Null; pairs.len()];
+                    for (key, value) in pairs {
+                        let LuaValue::Integer(index) = key else {
+                            return Err(external("mixed Lua table keys"));
+                        };
+                        if index < 1 || index as usize > values.len() {
+                            return Err(external("sparse Lua array"));
+                        }
+                        values[index as usize - 1] = visit(value, depth + 1, active)?;
+                    }
+                    Value::Array(values)
+                } else {
+                    let mut object = serde_json::Map::new();
+                    for (key, value) in pairs {
+                        let LuaValue::String(key) = key else {
+                            return Err(external("JSON object keys must be strings"));
+                        };
+                        object.insert(key.to_str()?.to_string(), visit(value, depth + 1, active)?);
+                    }
+                    Value::Object(object)
+                };
+                active.remove(&pointer);
+                result
             }
+            _ => return Err(external("unsupported Lua transport value")),
         })
+    }
+    visit(value, 0, &mut Default::default())
+}
+fn to_lua(lua: &Lua, value: &Value) -> mlua::Result<LuaValue> {
+    Ok(match value {
+        Value::Null => LuaValue::Table(lua.named_registry_value("typeql.null")?),
+        Value::Array(values) => {
+            let table = lua.create_table_with_capacity(values.len(), 0)?;
+            table.set_metatable(Some(lua.array_metatable()))?;
+            for (i, value) in values.iter().enumerate() {
+                table.raw_set(i + 1, to_lua(lua, value)?)?;
+            }
+            LuaValue::Table(table)
+        }
+        Value::Object(values) => {
+            let table = lua.create_table_with_capacity(0, values.len())?;
+            for (key, value) in values {
+                table.raw_set(key.as_str(), to_lua(lua, value)?)?;
+            }
+            LuaValue::Table(table)
+        }
+        _ => lua.to_value(value)?,
+    })
 }
 pub struct Vm {
     lua: Lua,
@@ -74,24 +152,17 @@ impl Vm {
             lua.set_memory_limit(limit)?;
             // A Lua pcall may catch the VM's allocation failure. Keep that
             // failure sticky so the surrounding semantic command cannot commit.
-            let pcall: Function = lua.globals().get("pcall")?;
             let caught = exhausted.clone();
-            lua.globals().set(
-                "pcall",
-                lua.create_function(move |_, args: MultiValue| {
-                    let result = pcall.call::<MultiValue>(args);
-                    if result.as_ref().is_err_and(memory_error)
-                        || result.as_ref().is_ok_and(|values| {
-                            values.front() == Some(&LuaValue::Boolean(false))
-                                && values.get(1).is_some_and(memory_value)
-                        })
-                    {
-                        caught.set(true);
-                    }
-                    result
-                })?,
-            )?;
-            lua.load("local p=pcall;xpcall=function(fn,handler,...) local r=table.pack(p(fn,...));if r[1] then return table.unpack(r,1,r.n) end;local e=table.pack(p(handler,r[2]));return false,e[2] end").exec()?;
+            let mark = lua.create_function(move |_, value: LuaValue| {
+                if memory_value(&value) {
+                    caught.set(true);
+                }
+                Ok(())
+            })?;
+            // Keep native xpcall's error-handler stack and Lua's yieldable calls.
+            lua.load(r#"local mark=...;local p,x=pcall,xpcall
+pcall=function(...) local r=table.pack(p(...));if not r[1] then mark(r[2]) end;return table.unpack(r,1,r.n) end
+xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handler(err) end,...) end"#).call::<()>(mark)?;
         }
         let module = lua.create_table()?;
         module.set("abi", ABI)?;
@@ -99,7 +170,12 @@ impl Vm {
         array.raw_set("__metatable", LuaValue::Nil)?;
         array.raw_set("__typeql_json_kind", "array")?;
         module.set("array_metatable", array)?;
-        module.set("null", lua.null())?;
+        let null = lua.create_table()?;
+        let null_mt = lua.create_table()?;
+        null_mt.raw_set("__typeql_json_kind", "null")?;
+        null.set_metatable(Some(null_mt))?;
+        lua.set_named_registry_value("typeql.null", null.clone())?;
+        module.set("null", null)?;
         let channel = transport.clone();
         let heap = exhausted.clone();
         module.set(
@@ -118,7 +194,7 @@ impl Vm {
                     return failure(lua, CoreError::Limit("Lua heap limit exceeded".into()));
                 }
                 match channel.borrow_mut().request(request) {
-                    Ok(value) => Ok(MultiValue::from_vec(vec![lua.to_value(&value)?])),
+                    Ok(value) => Ok(MultiValue::from_vec(vec![to_lua(lua, &value)?])),
                     Err(error) => failure(lua, error),
                 }
             })?,
@@ -186,7 +262,7 @@ impl Vm {
         module.set("scope_index",lua.create_function(|lua,(path,bindings):(String,bool)| {
             let source=std::fs::read_to_string(path).map_err(external)?;
             let value=if bindings {json!({"scopes":crate::syntax::lexical_scopes(&source).map_err(external)?,"offsets":crate::syntax::probe_offsets(&source).map_err(external)?,"functions":crate::syntax::callable_bindings(&source).map_err(external)?})}else{serde_json::to_value(crate::syntax::lexical_scopes(&source).map_err(external)?).map_err(external)?};
-            lua.to_value(&value)
+            to_lua(lua,&value)
         })?)?;
         module.set(
             "run_process",
@@ -243,7 +319,7 @@ impl Vm {
                 package.raw_set(key, LuaValue::Nil)?;
             }
         }
-        lua.load("package.searchers[3]=function(name) return '\\n\\tTypeQL: C modules are not supported: '..name end;package.searchers[4]=nil").exec()?;
+        lua.load("package.searchers[3]=function(name) for _,ext in ipairs{'.so','.dll','.dylib'} do local file=package.searchpath(name,(package.path:gsub('%.lua',ext)));if file then error('TypeQL: C modules are not supported: '..name,0) end end;return '' end;package.searchers[4]=nil").exec()?;
         let library = std::env::var("TYPEQL_LIBRARY_ROOT")
             .map_err(external)?
             .replace('\\', "/");
@@ -259,9 +335,6 @@ impl Vm {
             format!("{root}/?/init.lua"),
             format!("{library}/?.lua"),
         ];
-        if let Ok(path) = std::env::var("LUA_PATH") {
-            paths.push(path);
-        }
         paths.push(package.get::<String>("path")?);
         package.set("path", paths.join(";"))?;
         if redirect {
@@ -298,7 +371,7 @@ impl Vm {
                 .lua
                 .load("return require('typeql.runtime.lsp_request').evaluate")
                 .eval()?;
-            let value: LuaValue = evaluate.call(self.lua.to_value(&message)?)?;
+            let value: LuaValue = evaluate.call(to_lua(&self.lua, &message)?)?;
             if self.exhausted.get() {
                 return Err(external("Lua heap limit exceeded"));
             }
@@ -363,7 +436,7 @@ pub fn run(arguments: &[String]) -> Result<i32, String> {
             .map_err(|e| e.to_string())?;
         while let Some(message) = protocol::read_message(&mut input)? {
             let response = evaluate
-                .call::<LuaValue>(vm.lua.to_value(&message).map_err(|e| e.to_string())?)
+                .call::<LuaValue>(to_lua(&vm.lua, &message).map_err(|e| e.to_string())?)
                 .and_then(|v| from_lua(&vm.lua, v));
             protocol::write_message(
                 &mut output,

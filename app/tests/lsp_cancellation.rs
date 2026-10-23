@@ -19,7 +19,7 @@ fn cancellation_and_shutdown_interrupt_busy_workers_and_queued_requests() {
         json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
     )
     .unwrap();
-    fs::write(root.join("demo/model.lua"), "return function() local f=assert(io.open('running','w')); f:write('x'); f:close(); while true do end end").unwrap();
+    fs::write(root.join("demo/model.lua"), "return function() local f=assert(io.open('running','w')); f:write('x'); f:close(); local last=os.clock();while true do if os.clock()-last>0.05 then local tick=assert(io.open('heartbeat','w'));tick:write(os.clock());tick:close();last=os.clock() end end end").unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
         .arg("--stdio")
         .current_dir(&root)
@@ -101,7 +101,16 @@ fn cancellation_and_shutdown_interrupt_busy_workers_and_queued_requests() {
             &json!({"id":4,"method":"typeql/explorer","params":params}),
         )
         .unwrap();
-        assert!(root.join("running").exists());
+        let heartbeat = root.join("heartbeat");
+        let before = fs::read(&heartbeat).unwrap_or_default();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while fs::read(&heartbeat).unwrap_or_default() == before {
+            assert!(
+                Instant::now() < deadline,
+                "saved builder stopped after request cancellation"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         write_message(
             &mut input,
             &json!({"id":5,"method":"shutdown","params":null}),

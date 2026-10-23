@@ -111,4 +111,4 @@ Documentation-only changes need no rebuild. Do not copy binaries into a parent.
 For installed SDKs, do not silently rebuild Angular or mutate the installation.
 Consumer credentials, logs and previews belong to each consumer. A local library
 in typeql.local.json explicitly overrides the consumer's pinned typeql.lock.
-Keep executable/Lua/native/Angular compatibility metadata coherent.
+Keep executable/Lua/Angular compatibility metadata coherent.

@@ -23,6 +23,18 @@ fn semantic_fingerprint() {
     println!("cargo:rerun-if-changed=build_fingerprint.rs");
     let mut sources = Vec::new();
     collect(std::path::Path::new("src"), &mut sources);
+    println!("cargo:rerun-if-changed=../protocol/src");
+    collect(std::path::Path::new("../protocol/src"), &mut sources);
+    for path in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "../protocol/Cargo.toml",
+        "../protocol/Cargo.lock",
+        "../app/Cargo.lock",
+    ] {
+        println!("cargo:rerun-if-changed={path}");
+        sources.push((path.into(), std::fs::read_to_string(path).unwrap()));
+    }
     let hash = fingerprint::fingerprint(
         sources
             .iter()
@@ -33,11 +45,4 @@ fn semantic_fingerprint() {
 
 fn main() {
     semantic_fingerprint();
-    for name in ["TYPEQL_SOURCE_REVISION", "TANGLED_COMMIT_SHA"] {
-        println!("cargo:rerun-if-env-changed={name}");
-    }
-    let revision = std::env::var("TYPEQL_SOURCE_REVISION")
-        .or_else(|_| std::env::var("TANGLED_COMMIT_SHA"))
-        .unwrap_or_else(|_| "unversioned".into());
-    println!("cargo:rustc-env=TYPEQL_BUILD_REVISION={revision}");
 }

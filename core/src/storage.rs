@@ -466,7 +466,7 @@ impl Store {
         Ok((idle::Handle::Writer(Self::database(path)?), lock))
     }
     fn lock(path: &Path) -> Result<std::fs::File> {
-        crate::owner_lock::acquire(path).map_err(crate::CoreError::Storage)
+        crate::owner_lock::acquire(path).map_err(Into::into)
     }
     fn database(path: &Path) -> Result<Database> {
         Database::builder()
@@ -743,8 +743,14 @@ impl Store {
         if self.transaction.borrow().is_none() && self.read_transaction.borrow().is_none() {
             let parked = self.idle.as_ref().and_then(|idle| idle.take());
             // A retained handle may refer to an unlinked database. Never reuse
-            // its rows after the pathname has been removed.
-            let parked = if path.exists() {
+            // its rows after the pathname has been removed. Retained readers
+            // must also upgrade here: acquiring a writer halfway through a
+            // command cannot be retried safely after semantic side effects.
+            let parked = if path.exists()
+                && !parked
+                    .as_ref()
+                    .is_some_and(|(db, _)| self.retain_writer.get() && db.read_only())
+            {
                 parked
             } else {
                 drop(parked);
@@ -754,7 +760,12 @@ impl Store {
                 Some(value) => value,
                 None => {
                     self.database_opens.set(self.database_opens.get() + 1);
-                    Self::open_handle(path)?
+                    if self.retain_writer.get() {
+                        let lock = Self::lock(path)?;
+                        (idle::Handle::Writer(Self::database(path)?), lock)
+                    } else {
+                        Self::open_handle(path)?
+                    }
                 }
             };
             *self.owner_lock.borrow_mut() = Some(lock);

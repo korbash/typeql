@@ -1,6 +1,8 @@
 //! Optional development runner, distributed separately from the runtime executable.
 #[path = "../../examples/support/sql.rs"]
 mod sql;
+#[global_allocator]
+static ALLOCATOR: typeql_core::Allocator = typeql_core::Allocator;
 fn main() {
     let result = std::panic::catch_unwind(|| -> Result<(), String> {
         let args: Vec<_> = std::env::args().skip(1).collect();
@@ -65,5 +67,23 @@ fn main() {
             std::process::exit(1)
         }
         Err(_) => std::process::exit(1),
+    }
+}
+
+#[cfg(test)]
+mod allocator_tests {
+    #[test]
+    fn binary_allocator_records_semantic_requests() {
+        let engine = typeql_core::Engine::memory().unwrap();
+        engine
+            .request(serde_json::json!({"operation":"diagnostics","enabled":true}))
+            .unwrap();
+        engine
+            .request(serde_json::json!({"operation":"allocate"}))
+            .unwrap();
+        let stats = engine
+            .request(serde_json::json!({"operation":"diagnostics"}))
+            .unwrap();
+        assert!(stats["rust_allocations"].as_u64().unwrap() > 0, "{stats}");
     }
 }

@@ -381,7 +381,7 @@ fn killing_an_owner_mid_transaction_preserves_the_last_completed_model() {
 }
 
 #[test]
-fn saved_source_and_engine_changes_invalidate_the_persisted_model() {
+fn saved_source_changes_invalidate_the_persisted_model() {
     let fixture = Fixture::new();
     fixture.run(&["sql", "rows"]);
     let model = fixture.0.join("lua/demo/model.lua");
@@ -403,18 +403,6 @@ fn saved_source_and_engine_changes_invalidate_the_persisted_model() {
     assert_eq!(fixture.runs(), (2, 2));
     fixture.run(&["sql", "rows"]);
     assert_eq!(fixture.runs(), (2, 2));
-    let output = fixture
-        .command()
-        .env("TYPEQL_ENGINE_HASH", "different-sdk-artifact")
-        .args(["sql", "rows"])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(fixture.runs(), (3, 3));
 }
 
 #[test]
@@ -476,4 +464,59 @@ fn first_unsaved_consumer_buffer_still_publishes_a_model_for_the_next_lsp_proces
     }
     fixture.run(&["sql", "rows"]);
     assert_eq!(fixture.runs(), (1, 1));
+}
+
+#[test]
+#[ignore = "requires TYPEQL_PREVIOUS_RUNTIME built before the core change"]
+fn compiled_engine_change_invalidates_model_at_the_same_sdk_path() {
+    fn copy_tree(source: &Path, target: &Path) {
+        fs::create_dir_all(target).unwrap();
+        for entry in fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            let to = target.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &to);
+            } else {
+                fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+    let previous = std::env::var_os("TYPEQL_PREVIOUS_RUNTIME").expect("TYPEQL_PREVIOUS_RUNTIME");
+    let fixture = Fixture::new();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let sdk = fixture.0.join("sdk");
+    copy_tree(&source.join("lua"), &sdk.join("lua"));
+    fs::create_dir_all(sdk.join("bin")).unwrap();
+    fs::copy(source.join("sdk.json"), sdk.join("sdk.json")).unwrap();
+    let binary = sdk.join(format!("bin/typeql{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(previous, &binary).unwrap();
+    fs::write(
+        fixture.0.join("typeql.json"),
+        json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(&binary)
+            .args(args)
+            .current_dir(&fixture.0)
+            .env("TYPEQL_SELECTED_LAUNCHER", "test")
+            .env("TYPEQL_LSP_TRUST_PROJECT", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
+    let old_hash = run(&["--engine-hash"]).stdout;
+    run(&["sql", "rows"]);
+    assert_eq!(fixture.runs(), (1, 1));
+    fs::copy(env!("CARGO_BIN_EXE_typeql-lsp"), &binary).unwrap();
+    assert_ne!(old_hash, run(&["--engine-hash"]).stdout);
+    run(&["sql", "rows"]);
+    assert_eq!(fixture.runs(), (2, 2));
+    run(&["sql", "rows"]);
+    assert_eq!(fixture.runs(), (2, 2));
 }
