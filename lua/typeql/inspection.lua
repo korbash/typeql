@@ -253,7 +253,7 @@ function M.describe(value,options)
     context.scope._display_forms[key]=D.decode_display(form,aliases,semantics)
     context.scope._display_names[key]=form.name
   end
-  context._native_inspection_formulas=semantics.formulas
+  context._engine_inspection_formulas=semantics.formulas
   local function describe(v,name,path,depth)
     local st=state(v)
     local decl=st.decl and state(st.decl) or st

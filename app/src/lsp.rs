@@ -1,6 +1,7 @@
 //! Protocol handling stays responsive while the two semantic workers evaluate.
 use crate::{
     live,
+    model_builder::ModelBuilder,
     protocol::{self, Explorer},
     requests::{self, Document},
     syntax,
@@ -78,6 +79,12 @@ struct Queue {
     sender: Option<mpsc::SyncSender<Work>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
+#[derive(Clone, Default)]
+struct HostControl {
+    model: Arc<Mutex<Option<Arc<ModelBuilder>>>>,
+    progress_allowed: Arc<AtomicBool>,
+    stopping: Arc<AtomicBool>,
+}
 impl Queue {
     fn start<W: Write + Send + 'static>(
         root: PathBuf,
@@ -85,7 +92,13 @@ impl Queue {
         pending: Pending,
         explorer: Arc<RwLock<Option<Explorer>>>,
         restricted: bool,
+        host_control: HostControl,
     ) -> Self {
+        let HostControl {
+            model,
+            progress_allowed,
+            stopping,
+        } = host_control;
         // Bound outstanding work even if a client sends requests faster than Lua.
         let (sender, receiver) = mpsc::sync_channel::<Work>(64);
         let thread = std::thread::spawn(move || {
@@ -95,6 +108,44 @@ impl Queue {
                 worker.configure_editor_policy();
             }
             for work in receiver {
+                if stopping.load(Ordering::Acquire) {
+                    continue;
+                }
+                if worker.runtime_missing() {
+                    let result = (|| {
+                        let mut slot = model.lock().unwrap();
+                        if slot.is_none() {
+                            let runtime =
+                                ModelBuilder::shared(crate::workspace::Workspace::load(&root)?)?;
+                            let target = output.clone();
+                            let progress_allowed = progress_allowed.clone();
+                            runtime.subscribe(Arc::new(move |message| {
+                                if matches!(
+                                    message["method"].as_str(),
+                                    Some("$/progress" | "window/workDoneProgress/create")
+                                ) && !progress_allowed.load(Ordering::Acquire)
+                                {
+                                    return;
+                                }
+                                let _ =
+                                    protocol::write_message(&mut *target.lock().unwrap(), &message);
+                            }));
+                            *slot = Some(runtime);
+                        }
+                        worker.attach(slot.as_ref().unwrap().clone());
+                        if stopping.load(Ordering::Acquire) {
+                            slot.as_ref().unwrap().shutdown();
+                        }
+                        Ok::<_, String>(())
+                    })();
+                    if let Err(error) = result {
+                        eprintln!("typeql-lsp: cannot start engine host: {error}");
+                        let _ = protocol::write_message(
+                            &mut *output.lock().unwrap(),
+                            &json!({"jsonrpc":"2.0","method":"window/logMessage","params":{"type":1,"message":format!("TypeQL engine host failed: {error}")}}),
+                        );
+                    }
+                }
                 let job = match work {
                     Work::Prepare => {
                         worker.prepare(&root, explorer.read().unwrap().as_ref());
@@ -236,6 +287,14 @@ pub fn serve<W: Write + Send + 'static>(
     let pending: Pending = Default::default();
     let explorer = Arc::new(RwLock::new(None));
     let documents: live::Documents = Default::default();
+    let model: Arc<Mutex<Option<Arc<ModelBuilder>>>> = Default::default();
+    let progress_allowed = Arc::new(AtomicBool::new(false));
+    let stopping = Arc::new(AtomicBool::new(false));
+    let host_control = HostControl {
+        model: model.clone(),
+        progress_allowed: progress_allowed.clone(),
+        stopping: stopping.clone(),
+    };
     let bridge = if std::env::var("TYPEQL_EDITOR_BRIDGE").as_deref() != Ok("0") {
         Some(live::serve(&root, documents.clone())?)
     } else {
@@ -247,6 +306,7 @@ pub fn serve<W: Write + Send + 'static>(
         pending.clone(),
         explorer.clone(),
         true,
+        host_control.clone(),
     );
     let explorer_queue = Queue::start(
         root.clone(),
@@ -254,12 +314,16 @@ pub fn serve<W: Write + Send + 'static>(
         pending.clone(),
         explorer.clone(),
         false,
+        host_control,
     );
     // Drop before queues on every exit path, including malformed input/EOF.
     let _cancellation = CancelAll(pending.clone());
     let mut shutdown = false;
     let mut explorer_started = false;
     while let Some(message) = protocol::read_message(input)? {
+        if message.get("method").is_none() {
+            continue;
+        }
         let method = message["method"].as_str().unwrap_or("");
         let id = message.get("id").cloned();
         let mut params = message.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -283,11 +347,16 @@ pub fn serve<W: Write + Send + 'static>(
         let mut reply = None;
         match method {
             "initialize" => {
+                progress_allowed.store(
+                    params.pointer("/capabilities/window/workDoneProgress")
+                        == Some(&Value::Bool(true)),
+                    Ordering::Release,
+                );
                 if let Some(id) = id {
                     reply = Some(response(
                         id,
                         json!({
-                            "capabilities":{"completionProvider":{"triggerCharacters":[".",":"]},"hoverProvider":true,"definitionProvider":true,"textDocumentSync":1},
+                            "capabilities":{"completionProvider":{"triggerCharacters":[".",":"]},"hoverProvider":true,"definitionProvider":true,"textDocumentSync":{"openClose":true,"change":1,"save":true}},
                             "serverInfo":{"name":"typeql-lsp","version":env!("CARGO_PKG_VERSION")}
                         }),
                     ));
@@ -310,8 +379,12 @@ pub fn serve<W: Write + Send + 'static>(
             }
             "shutdown" => {
                 shutdown = true;
+                stopping.store(true, Ordering::Release);
                 for flag in pending.lock().unwrap().values() {
                     flag.cancel.store(true, Ordering::Release);
+                }
+                if let Some(runtime) = model.try_lock().ok().and_then(|slot| slot.clone()) {
+                    runtime.shutdown();
                 }
                 if let Some(id) = id {
                     reply = Some(response(id, Value::Null));
@@ -329,6 +402,9 @@ pub fn serve<W: Write + Send + 'static>(
                     params.pointer("/textDocument/text").and_then(Value::as_str),
                 ) {
                     cancel_requests(&pending, &output, |_| true, -32801)?;
+                    if let Some(runtime) = model.try_lock().ok().and_then(|slot| slot.clone()) {
+                        runtime.host.invalidate_overlays();
+                    }
                     documents.write().unwrap().insert(
                         uri.into(),
                         Document {
@@ -349,6 +425,9 @@ pub fn serve<W: Write + Send + 'static>(
                         .and_then(Value::as_str),
                 ) {
                     cancel_requests(&pending, &output, |_| true, -32801)?;
+                    if let Some(runtime) = model.try_lock().ok().and_then(|slot| slot.clone()) {
+                        runtime.host.invalidate_overlays();
+                    }
                     if let Some(doc) = documents.write().unwrap().get_mut(uri) {
                         doc.text = text.into();
                         doc.version = params
@@ -361,7 +440,21 @@ pub fn serve<W: Write + Send + 'static>(
             "textDocument/didClose" => {
                 if let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) {
                     cancel_requests(&pending, &output, |_| true, -32801)?;
+                    if let Some(runtime) = model.try_lock().ok().and_then(|slot| slot.clone()) {
+                        runtime.host.invalidate_overlays();
+                    }
                     documents.write().unwrap().remove(uri);
+                }
+            }
+            "textDocument/didSave" => {
+                if let Some(path) = params
+                    .pointer("/textDocument/uri")
+                    .and_then(Value::as_str)
+                    .and_then(|uri| crate::platform::uri_path(uri).ok())
+                {
+                    if let Some(runtime) = model.try_lock().ok().and_then(|slot| slot.clone()) {
+                        runtime.did_save(&path);
+                    }
                 }
             }
             "typeql/explorer"

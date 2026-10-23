@@ -115,6 +115,11 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             result["version"] = json!(s.version);
             Ok(result)
         }),
+        "invalidate" => crate::context::with(|c| {
+            *c.explorer.borrow_mut()? = Store::default();
+            c.explorer.changed();
+            Ok(json!(true))
+        }),
         "prepare" => {
             let mut data: Registration = parse(&request["registration"])?;
             crate::context::with_sets(|engine| {

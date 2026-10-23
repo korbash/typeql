@@ -28,6 +28,7 @@ pub(crate) struct Registry {
     revisions: HashMap<Id, u64>,
     revision_inputs: HashMap<Id, Vec<(Id, u64)>>,
     pub registrations: u64,
+    pub semantic_epoch: u64,
     pub expansions: std::cell::Cell<u64>,
 }
 impl Default for Registry {
@@ -47,7 +48,28 @@ impl Registry {
             revisions: HashMap::new(),
             revision_inputs: HashMap::new(),
             registrations: 0,
+            semantic_epoch: 0,
             expansions: std::cell::Cell::new(0),
+        }
+    }
+    fn put_record(&mut self, id: Id, record: Record) -> Result<()> {
+        if self
+            .records
+            .get(&id)?
+            .as_ref()
+            .is_some_and(|old| old != &record)
+        {
+            self.semantic_epoch = self.semantic_epoch.wrapping_add(1);
+        }
+        self.records.insert(id, record)
+    }
+    fn set_runtime(&mut self, runtime: u64, id: Id) {
+        if self
+            .runtimes
+            .insert(runtime, id)
+            .is_some_and(|old| old != id)
+        {
+            self.semantic_epoch = self.semantic_epoch.wrapping_add(1);
         }
     }
     pub(crate) fn flush(&mut self) -> Result<()> {
@@ -132,7 +154,7 @@ impl Registry {
         self.registrations += 1;
         self.revisions.remove(&id);
         if self.records.get(&id)?.as_ref() != Some(&record) {
-            self.records.insert(id, record)?;
+            self.put_record(id, record)?;
         }
         Ok(id)
     }
@@ -183,7 +205,7 @@ impl Registry {
                 }
             }
             self.revision_inputs.insert(id, expected);
-            self.records.insert(
+            self.put_record(
                 id,
                 Record {
                     data,
@@ -192,7 +214,7 @@ impl Registry {
                     branches: std::mem::take(&mut children[1]),
                 },
             )?;
-            self.runtimes.insert(runtime, id);
+            self.set_runtime(runtime, id);
             self.revisions.insert(id, revision);
             self.registrations += 1;
         }
@@ -204,7 +226,7 @@ impl Registry {
         // A native change must be acknowledged by a Lua declaration before its
         // versioned runtime handle can be used again.
         self.revisions.remove(&id);
-        self.records.insert(id, record)?;
+        self.put_record(id, record)?;
         self.registrations += 1;
         Ok(id)
     }
@@ -251,7 +273,7 @@ impl Registry {
             }
         }
         if let Some(runtime) = runtime {
-            self.runtimes.insert(runtime, id);
+            self.set_runtime(runtime, id);
         }
         Ok(id)
     }
@@ -260,7 +282,7 @@ impl Registry {
         let runtime = handle["_runtime"]
             .as_u64()
             .ok_or("missing source runtime")?;
-        self.runtimes.insert(runtime, id);
+        self.set_runtime(runtime, id);
         Ok(())
     }
     pub(crate) fn get(&self, id: Id) -> Result<Record> {

@@ -6,9 +6,11 @@ publish = false
 default-run = "typeql-lsp"
 
 [dependencies]
+mlua = { version = "=0.11.4", features = ["lua54", "vendored", "serialize"] }
+typeql-core = { path = "../core" }
 typeql-protocol = { path = "../protocol" }
 serde = { version = "1.0", features = ["derive"] }
-serde_json = { version = "1.0", features = ["preserve_order"] }
+serde_json = "1.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "process", "io-util", "fs"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 hyper = { version = "1", features = ["server", "http1"] }
@@ -31,6 +33,9 @@ ignore = "0.4"
 
 [lib]
 path = "src/lib.rs"
+
+[build-dependencies]
+sha2 = "0.10"
 
 [[bin]]
 name = "typeql-lsp"

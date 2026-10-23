@@ -327,18 +327,6 @@ impl Snapshot {
     pub fn hash(&self, path: &Path) -> Option<&str> {
         self.files.get(path).and_then(|file| file.hash.as_deref())
     }
-    pub fn engine_hash(&self, native: &Path, helper: &Path, override_hash: Option<&str>) -> String {
-        let mut hash = Sha256::new();
-        hash.update(b"typeql-engine-digests-v1");
-        hash.update(
-            override_hash
-                .or_else(|| self.hash(native))
-                .unwrap_or("")
-                .as_bytes(),
-        );
-        hash.update(self.hash(helper).unwrap_or("").as_bytes());
-        format!("{:x}", hash.finalize())
-    }
     pub fn wait(path: &Path) -> Result<Self, String> {
         let start = Instant::now();
         loop {

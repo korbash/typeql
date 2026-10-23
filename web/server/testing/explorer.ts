@@ -8,7 +8,8 @@ export type {GraphData,GraphEdge,GraphNode,GraphEdgeGroup,FileConnections};
 export {namespaceHint} from '../../src/app/namespace-resolution.ts';
 const root=fileURLToPath(new URL('../../../',import.meta.url));
 export function native<T=any>(method:string,data:any):T {
- const result=spawnSync('lua5.4',['-e',`package.path='./lua/?.lua;./lua/?/init.lua;'..package.path;local j=require('typeql.json');local r=j.decode(io.read('*a'));r.operation='explorer';local ok,v=pcall(require('typeql.native').request,r);if not ok then io.stderr:write(tostring(v));os.exit(1) end;io.write(j.encode(v))`],{cwd:root,input:JSON.stringify({method,...data}),encoding:'utf8',maxBuffer:32*1024*1024});
+ const binary=fileURLToPath(new URL('../../../app/target/debug/examples/explorer_fixture'+(process.platform==='win32'?'.exe':''),import.meta.url));
+ const result=spawnSync(binary,['--evaluate'],{cwd:root,input:JSON.stringify({method,...data}),encoding:'utf8',maxBuffer:32*1024*1024});
  if(result.status!==0)throw new Error(result.stderr || String(result.error));return JSON.parse(result.stdout);
 }
 export function relationshipData(document:Inspection,objectUrl:string,graph?:RelationshipGraph,reference?:string|null,documentUrl?:string):GraphData{return native('merge',{document,objectUrl,graph,reference,documentUrl});}

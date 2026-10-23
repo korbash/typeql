@@ -177,16 +177,11 @@ end
         .unwrap();
     assert_eq!(get(&client, &base, path).await["typeLabel"], "Number");
     assert_eq!(fs::read(root.join("builds")).unwrap().len(), 2);
-    // Unix allows replacing a loaded native library; Windows locks it. There
-    // exercise SDK adapter invalidation instead. Only fixture files are changed.
+    // Only SDK adapter files in the fixture are changed.
     use std::io::Write;
     fs::OpenOptions::new()
         .append(true)
-        .open(root.join(if cfg!(windows) {
-            "lua/typeql/native.lua"
-        } else {
-            crate::platform::NATIVE_MODULE
-        }))
+        .open(root.join("lua/typeql/native.lua"))
         .unwrap()
         .write_all(b"\n-- fixture-change\n")
         .unwrap();

@@ -9,6 +9,50 @@ fn absolute(path: &str) -> bool {
     path.starts_with('/') || path.starts_with('\\') || path.as_bytes().get(1) == Some(&b':')
 }
 
+fn server_command(
+    root: String,
+    library: String,
+    suffix: &str,
+    mut env: Vec<(String, String)>,
+) -> zed::Command {
+    env.retain(|(key, _)| !matches!(key.as_str(), "TYPEQL_ROOT" | "TYPEQL_LIBRARY_ROOT"));
+    let server = format!("{library}/{SERVER_PATH}{suffix}");
+    env.push(("TYPEQL_ROOT".into(), root));
+    env.push(("TYPEQL_LIBRARY_ROOT".into(), library));
+    zed::Command {
+        command: server,
+        args: vec!["--stdio".into()],
+        env,
+    }
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn launches_only_the_sdk_executable_with_an_empty_tool_path() {
+        for suffix in ["", ".exe"] {
+            let command = super::server_command(
+                "/project".into(),
+                "/sdk with spaces".into(),
+                suffix,
+                vec![("PATH".into(), "".into())],
+            );
+            assert_eq!(
+                command.command,
+                format!("/sdk with spaces/bin/typeql{suffix}")
+            );
+            assert_eq!(command.args, vec!["--stdio"]);
+            assert_eq!(
+                command.env,
+                vec![
+                    ("PATH".into(), "".into()),
+                    ("TYPEQL_ROOT".into(), "/project".into()),
+                    ("TYPEQL_LIBRARY_ROOT".into(), "/sdk with spaces".into())
+                ]
+            );
+        }
+    }
+}
+
 struct TypeQlExtension;
 
 impl zed::Extension for TypeQlExtension {
@@ -21,7 +65,7 @@ impl zed::Extension for TypeQlExtension {
         _language_server_id: &LanguageServerId,
         worktree: &zed::Worktree,
     ) -> Result<zed::Command> {
-        let mut env = worktree.shell_env();
+        let env = worktree.shell_env();
         let mut project = ".".to_owned();
         let mut resolved = None;
         for _ in 0..8 {
@@ -65,7 +109,7 @@ impl zed::Extension for TypeQlExtension {
             let library = contract::library(
                 config["library"].as_str(),
                 worktree
-                    .read_text_file(&format!("{project}/lua/typeql/runtime/lsp_worker.lua"))
+                    .read_text_file(&format!("{project}/lua/typeql/runtime/lsp_request.lua"))
                     .is_ok(),
                 env.iter()
                     .find(|(key, _)| key == "TYPEQL_LIBRARY_ROOT")
@@ -82,9 +126,6 @@ impl zed::Extension for TypeQlExtension {
         }
         let (root, library) = resolved.ok_or("typeql.json project redirects form a cycle")?;
 
-        let lua = env.iter().find(|(key, _)| key == "TYPEQL_LUA").map(|(_, value)| value.clone())
-            .or_else(|| ["lua5.4", "lua54", "lua"].iter().find_map(|name| worktree.which(name)))
-            .ok_or("TypeQL LSP requires Lua 5.4; set TYPEQL_LUA in the shell environment visible to Zed")?;
         // This extension is WASM. cfg!(windows) would describe its compilation
         // target, not the OS on which Zed is actually running.
         let suffix = if matches!(zed::current_platform().0, zed::Os::Windows) {
@@ -92,22 +133,7 @@ impl zed::Extension for TypeQlExtension {
         } else {
             ""
         };
-        let server = format!("{library}/{SERVER_PATH}{suffix}");
-        env.retain(|(key, _)| {
-            !matches!(
-                key.as_str(),
-                "TYPEQL_ROOT" | "TYPEQL_LIBRARY_ROOT" | "TYPEQL_LUA"
-            )
-        });
-        env.push(("TYPEQL_ROOT".to_string(), root));
-        env.push(("TYPEQL_LIBRARY_ROOT".to_string(), library));
-        env.push(("TYPEQL_LUA".to_string(), lua));
-
-        Ok(zed::Command {
-            command: server,
-            args: vec!["--stdio".to_string()],
-            env,
-        })
+        Ok(server_command(root, library, suffix, env))
     }
 
     fn label_for_completion(

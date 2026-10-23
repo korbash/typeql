@@ -355,6 +355,9 @@ fn has_runtime(role: Role, value: &serde_json::Value) -> bool {
 }
 
 pub(crate) struct Store {
+    pub(crate) explicit_inputs: RefCell<Option<crate::EngineInputs>>,
+    pub(crate) retain_writer: std::cell::Cell<bool>,
+    pub(crate) database_opens: std::cell::Cell<u64>,
     database: RefCell<Option<idle::Handle>>,
     shared_path: Option<std::path::PathBuf>,
     owner_lock: RefCell<Option<std::fs::File>>,
@@ -394,6 +397,7 @@ impl Drop for Store {
 impl Store {
     pub(crate) fn reset_request(&self) {
         self.generation.borrow_mut().take();
+        self.input_group.borrow_mut().clear();
         self.occurrences.borrow_mut().clear();
         self.bound_scopes.borrow_mut().clear();
         self.reads.set(0);
@@ -481,6 +485,9 @@ impl Store {
             .transpose()?;
         let store = Rc::new(Self {
             idle,
+            explicit_inputs: RefCell::new(None),
+            retain_writer: std::cell::Cell::new(false),
+            database_opens: std::cell::Cell::new(1),
             database: RefCell::new(Some(database)),
             shared_path,
             owner_lock: RefCell::new(lock),
@@ -558,8 +565,8 @@ impl Store {
                     model_revision: 0,
                     storage_revision: 0,
                     database_id,
-                    root: std::env::var("TYPEQL_ROOT").unwrap_or_default(),
-                    engine_hash: std::env::var("TYPEQL_ENGINE_HASH").unwrap_or_default(),
+                    root: String::new(),
+                    engine_hash: String::new(),
                     input_tree_hash: String::new(),
                     role_counts: Default::default(),
                     environment: Default::default(),
@@ -657,6 +664,7 @@ impl Store {
                 .ok_or("read-only store has no path")?;
             let lock = Self::lock(path)?;
             let database = Self::database(path)?;
+            self.database_opens.set(self.database_opens.get() + 1);
             *self.owner_lock.borrow_mut() = Some(lock);
             *self.database.borrow_mut() = Some(idle::Handle::Writer(database));
         }
@@ -689,6 +697,35 @@ impl Store {
             .set(self.write_transactions.get() + 1);
         Ok(())
     }
+    pub(crate) fn configure(&self, root: &str, engine: &str) -> Result<()> {
+        self.prepare(root, engine)?;
+        *self.configuration.borrow_mut() = Some((root.into(), engine.into()));
+        Ok(())
+    }
+    pub(crate) fn checkpoint(&self, path: &Path) -> Result<()> {
+        self.start_command()?;
+        // Publish prepare() changes before copying, while retaining our OS lock.
+        let result = self.commit().and_then(|()| {
+            self.shared_path
+                .as_ref()
+                .ok_or(crate::CoreError::Invalid(
+                    "memory database cannot be copied".into(),
+                ))
+                .and_then(|source| {
+                    std::fs::copy(source, path)
+                        .map(|_| ())
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))
+                })
+        });
+        let ended = self.finish_command();
+        result.and(ended)
+    }
+    fn artifacts(&self) -> Vec<std::path::PathBuf> {
+        if let Some(inputs) = self.explicit_inputs.borrow().as_ref() {
+            return inputs.artifacts.clone();
+        }
+        Vec::new()
+    }
     pub(crate) fn configure_snapshot(
         &self,
         root: &str,
@@ -715,7 +752,10 @@ impl Store {
             };
             let (database, lock) = match parked {
                 Some(value) => value,
-                None => Self::open_handle(path)?,
+                None => {
+                    self.database_opens.set(self.database_opens.get() + 1);
+                    Self::open_handle(path)?
+                }
             };
             *self.owner_lock.borrow_mut() = Some(lock);
             *self.database.borrow_mut() = Some(database);
@@ -751,7 +791,7 @@ impl Store {
             let database = self.database.borrow_mut().take();
             let lock = self.owner_lock.borrow_mut().take();
             if let (Some(database), Some(lock), Some(idle)) = (database, lock, self.idle.as_ref()) {
-                idle.put(database, lock);
+                idle.put(database, lock, self.retain_writer.get());
             }
             Ok(())
         } else {
@@ -1944,18 +1984,15 @@ impl Store {
         files: &[FileRecord],
         startup: Option<&crate::inputs::Snapshot>,
     ) -> Result<crate::inputs::Snapshot> {
-        let library = (!root.is_empty())
-            .then(|| std::env::var_os("TYPEQL_LIBRARY_ROOT"))
-            .flatten()
-            .map(std::path::PathBuf::from);
-        let artifacts: Vec<_> = ["TYPEQL_CORE_LIBRARY", "TYPEQL_LSP_BIN"]
-            .into_iter()
-            .filter_map(std::env::var_os)
-            .map(std::path::PathBuf::from)
-            .filter(|_| {
-                !root.is_empty() || startup.is_some() || self.configuration.borrow().is_some()
-            })
-            .collect();
+        let library = if let Some(inputs) = self.explicit_inputs.borrow().as_ref() {
+            inputs.library.clone()
+        } else {
+            (!root.is_empty())
+                .then(|| std::env::var_os("TYPEQL_LIBRARY_ROOT"))
+                .flatten()
+                .map(std::path::PathBuf::from)
+        };
+        let artifacts = self.artifacts();
         let mut extra: Vec<_> = files
             .iter()
             .map(|file| Path::new(&file.path).to_owned())
@@ -1979,7 +2016,15 @@ impl Store {
         )
         .map_err(crate::CoreError::Storage)
     }
-    fn environment_hash(name: &str) -> Option<String> {
+    fn environment_hash(&self, name: &str) -> Option<String> {
+        if let Some(value) = self
+            .explicit_inputs
+            .borrow()
+            .as_ref()
+            .and_then(|inputs| inputs.environment.get(name))
+        {
+            return Some(format!("{:x}", Sha256::digest(value.as_bytes())));
+        }
         std::env::var_os(name)
             .map(|value| format!("{:x}", Sha256::digest(value.as_encoded_bytes())))
     }
@@ -2014,12 +2059,9 @@ impl Store {
                 .borrow()
                 .as_ref()
                 .is_some_and(|previous| {
-                    ["TYPEQL_CORE_LIBRARY", "TYPEQL_LSP_BIN"]
-                        .into_iter()
-                        .filter_map(std::env::var_os)
-                        .any(|path| {
-                            previous.hash(Path::new(&path)) != snapshot.hash(Path::new(&path))
-                        })
+                    self.artifacts().into_iter().any(|path| {
+                        previous.hash(Path::new(&path)) != snapshot.hash(Path::new(&path))
+                    })
                 });
         *self.input_snapshot.borrow_mut() = Some(snapshot);
         let environment_changed = self
@@ -2029,7 +2071,7 @@ impl Store {
             .unwrap()
             .environment
             .iter()
-            .any(|(name, expected)| Self::environment_hash(name) != *expected);
+            .any(|(name, expected)| self.environment_hash(name) != *expected);
         if tree_changed || file_changed || environment_changed || engine_changed {
             if tree_changed {
                 *self.conflict_reason.borrow_mut() = Some("Lua file inventory changed".into());
@@ -2059,9 +2101,9 @@ impl Store {
         if let Some(startup) = &startup {
             if startup.root != snapshot.root
                 || startup.library != snapshot.library
-                || ["TYPEQL_CORE_LIBRARY", "TYPEQL_LSP_BIN"]
+                || self
+                    .artifacts()
                     .into_iter()
-                    .filter_map(std::env::var_os)
                     .any(|path| startup.hash(Path::new(&path)) != snapshot.hash(Path::new(&path)))
             {
                 return Err(crate::CoreError::Restart(
@@ -2088,7 +2130,7 @@ impl Store {
                 || project
                     .environment
                     .iter()
-                    .any(|(name, expected)| Self::environment_hash(name) != *expected)
+                    .any(|(name, expected)| self.environment_hash(name) != *expected)
                 || !project.input_tree_hash.is_empty() && project.input_tree_hash != input_tree_hash
                 || !engine_hash.is_empty()
                     && !project.engine_hash.is_empty()
@@ -2100,7 +2142,7 @@ impl Store {
             let environment: Vec<_> = project
                 .environment
                 .iter()
-                .filter(|(name, expected)| Self::environment_hash(name) != **expected)
+                .filter(|(name, expected)| self.environment_hash(name) != **expected)
                 .map(|(name, _)| name.as_str())
                 .collect();
             eprintln!("typeql-storage: reset schema={} codec={} layout={} engine={} environment={environment:?}",
@@ -2113,24 +2155,29 @@ impl Store {
             path: String,
             source: Option<String>,
         }
-        let input_manifest = match std::env::var_os("TYPEQL_STORE_INPUTS_FILE") {
-            Some(path) => std::fs::read_to_string(&path).map_err(|e| {
-                format!("storage input manifest {}: {e}", Path::new(&path).display())
-            })?,
-            None => std::env::var("TYPEQL_STORE_INPUTS").unwrap_or_else(|_| "[]".into()),
+        let inputs = if let Some(explicit) = self.explicit_inputs.borrow().as_ref() {
+            explicit.overlays.clone()
+        } else {
+            let input_manifest = match std::env::var_os("TYPEQL_STORE_INPUTS_FILE") {
+                Some(path) => std::fs::read_to_string(&path).map_err(|e| {
+                    format!("storage input manifest {}: {e}", Path::new(&path).display())
+                })?,
+                None => std::env::var("TYPEQL_STORE_INPUTS").unwrap_or_else(|_| "[]".into()),
+            };
+            let inputs: Vec<Input> = serde_json::from_str(&input_manifest)
+                .map_err(|e| crate::CoreError::Storage(format!("storage input manifest: {e}")))?;
+            let inputs: std::collections::HashMap<String, Option<String>> = inputs
+                .into_iter()
+                .map(|input| {
+                    let path = std::path::absolute(&input.path)
+                        .unwrap_or_else(|_| Path::new(&input.path).to_owned())
+                        .to_string_lossy()
+                        .into_owned();
+                    (path, input.source)
+                })
+                .collect();
+            inputs
         };
-        let inputs: Vec<Input> = serde_json::from_str(&input_manifest)
-            .map_err(|e| crate::CoreError::Storage(format!("storage input manifest: {e}")))?;
-        let inputs: std::collections::HashMap<String, Option<String>> = inputs
-            .into_iter()
-            .map(|input| {
-                let path = std::path::absolute(&input.path)
-                    .unwrap_or_else(|_| Path::new(&input.path).to_owned())
-                    .to_string_lossy()
-                    .into_owned();
-                (path, input.source)
-            })
-            .collect();
         // A new Lua owner has no unsaved buffers. Validate every recorded input
         // before it can read a ready object; v1 rebuilds the whole model.
         let mut changed = incompatible;
@@ -2157,9 +2204,9 @@ impl Store {
                     .library
                     .as_ref()
                     .is_some_and(|library| path.starts_with(library.join("lua/typeql")));
-                let artifact = ["TYPEQL_CORE_LIBRARY", "TYPEQL_LSP_BIN"]
+                let artifact = self
+                    .artifacts()
                     .into_iter()
-                    .filter_map(std::env::var_os)
                     .any(|file| Path::new(&file) == path);
                 if !descriptor && !sdk_source && !artifact {
                     changed_files.push(file.id);
@@ -2467,7 +2514,7 @@ impl Store {
                 let name = request["name"]
                     .as_str()
                     .ok_or("missing environment input name")?;
-                let hash = Self::environment_hash(name);
+                let hash = self.environment_hash(name);
                 let mut project = self.project.borrow_mut();
                 let project = project.as_mut().unwrap();
                 match project.environment.get(name) {

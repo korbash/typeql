@@ -41,6 +41,9 @@ fn cancellation_and_shutdown_interrupt_busy_workers_and_queued_requests() {
     let (sender, replies) = mpsc::channel();
     let reader = std::thread::spawn(move || {
         while let Some(reply) = read_message(&mut output).unwrap() {
+            if !reply["id"].is_number() {
+                continue;
+            }
             if sender.send(reply).is_err() {
                 break;
             }
@@ -91,21 +94,14 @@ fn cancellation_and_shutdown_interrupt_busy_workers_and_queued_requests() {
             cancelled.push(reply["id"].clone());
         }
         assert!(cancelled.contains(&json!(2)) && cancelled.contains(&json!(3)));
-        // A second busy worker must not delay the shutdown response either.
-        fs::remove_file(root.join("running")).unwrap();
+        // The independent saved builder is still running after both requests
+        // were cancelled. A later request waits for it rather than rebuilding.
         write_message(
             &mut input,
             &json!({"id":4,"method":"typeql/explorer","params":params}),
         )
         .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !root.join("running").exists() {
-            assert!(
-                Instant::now() < deadline,
-                "worker did not restart after cancellation"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        assert!(root.join("running").exists());
         write_message(
             &mut input,
             &json!({"id":5,"method":"shutdown","params":null}),

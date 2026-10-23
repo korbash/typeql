@@ -350,14 +350,15 @@ fn unsaved_model_is_private_and_closing_it_restores_saved_semantics_without_rebu
 #[test]
 fn killing_an_owner_mid_transaction_preserves_the_last_completed_model() {
     let fixture = Fixture::new();
+    let script = fixture.0.join("crash.lua");
+    fs::write(&script,"local n=require('typeql.native');n.request{operation='allocate'};local f=assert(io.open('.typeql/crash-ready','w'));f:write('ready');f:close();while true do end").unwrap();
     let sql = fixture.run(&["sql", "rows"]).stdout;
     let workspace = typeql_lsp::workspace::Workspace::load(&fixture.0).unwrap();
-    let sdk = &workspace.library;
-    let script=format!("package.path={}..'/lua/?.lua;'..{}..'/lua/?/init.lua;'..package.path; local n=require('typeql.native'); n.command(function() n.request{{operation='allocate'}};local f=assert(io.open('.typeql/crash-ready','w'));f:write('ready');f:close();while true do end end)",json!(sdk.to_string_lossy()),json!(sdk.to_string_lossy()));
-    let mut command = Command::new(typeql_lsp::platform::lua().unwrap());
+    let mut command = Command::new(workspace.syntax_helper_path());
     workspace.configure(&mut command);
     let mut child = command
-        .args(["-e", &script])
+        .arg("--run")
+        .arg(script)
         .stderr(Stdio::inherit())
         .spawn()
         .unwrap();

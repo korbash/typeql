@@ -3,6 +3,62 @@ local expect=require('spec.native_support')
 local native=require('typeql.native')
 local json=require('typeql.json')
 describe('Rust core boundary',function()
+  it('replays immutable type metadata without mixing different type keys',function()
+    local S=require('typeql.dimensions.set')
+    local request=S.prepare('storage',S.Number)
+    expect.equal(native.request(request).value.kind,'number')
+    request.nodes=json.array()
+    expect.equal(native.request(request).value.kind,'number')
+    expect.equal(native.request(request).value.kind,'number')
+    local other=S.prepare('storage',S.String)
+    expect.equal(native.request(other).value.kind,'string')
+    expect.equal(native.request(request).value.kind,'number')
+  end)
+  it('replays union results with each callers known-node inventory',function()
+    local S=require('typeql.dimensions.set')
+    local request=S.prepare('union',S.Number,S.Null)
+    local initial=native.request(request)
+    request.nodes=json.array()
+    expect.equal(native.request(request).value.type,initial.value.type)
+    request.known=json.array()
+    local complete=native.request(request)
+    expect.equal(complete.value.type,initial.value.type)
+    expect.equal(#complete.nodes>0,true)
+    for _,node in ipairs(complete.nodes) do request.known[#request.known+1]=node.key end
+    expect.equal(#native.request(request).nodes,0)
+    expect.equal(#native.request(request).nodes,0)
+    request.nodes=json.array{{key='memo-union-extra',tag='primitive',name='MemoExtra'}}
+    native.request(request)
+    local restored=native.request{operation='sets',method='restore',left='memo-union-extra',nodes=json.array(),known=json.array()}
+    expect.equal(restored.value.type,'memo-union-extra')
+  end)
+  it('invalidates semantic-ID transport replies when a runtime source is rebound',function()
+    local function source(revision,key)
+      native.request{operation='arena',method='schema',source_updates=json.array{{handle={_runtime=910001,_revision=revision},data={tag='group',key=key}}}}
+    end
+    source(1,'semantic-before')
+    local value=native.request{operation='arena',method='put',node={tag='literal',value=1}}
+    local formula=native.request{operation='arena',method='put',node={tag='metric_relation',parent=value,key=value,value=value,value_source={_runtime=910001}}}
+    local request={operation='expressions',method='semantic_id',domain='domain',type='type',graph={version=1,arena=true,shallow_plans=true,
+      plans=json.array(),plan_ids=json.array(),entries=json.array(),source={tag='unit'},expression_roots=json.array{formula}}}
+    local before=native.request(request).values[1]
+    expect.equal(native.request(request).values[1],before)
+    source(2,'semantic-after')
+    local after=native.request(request).values[1]
+    expect.equal(after~=before,true)
+    expect.contains(after,'semantic-after')
+    source(3,'semantic-before')
+    expect.equal(native.request(request).values[1],before)
+  end)
+  it('batches namespace semantic IDs without changing individual results',function()
+    local namespaces=require('typeql.namespaces')
+    local p=tq.project()
+    local Row=p:dimension{name='SemanticBatchRow',identity=tq.Number,metrics={first=tq.returns(tq.String),second=tq.returns(tq.Number)}}
+    local values={Row.id,Row.first,Row.second,Row.first,Row}
+    local expected={};for i,value in ipairs(values) do expected[i]=namespaces.semantic_id(value) end
+    local _,ids=namespaces.prepare_semantic_ids(values)
+    for i,value in ipairs(values) do expect.equal(ids[value],expected[i]) end
+  end)
   it('interns equal derived plans while preserving explicit projection order and project ownership',function()
     local p=tq.project()
     local Item=p:dimension{name='InternedPlanItem',identity=tq.Number,metrics={amount=tq.returns(tq.Number)}}
@@ -62,6 +118,14 @@ describe('Rust core boundary',function()
     ok=pcall(native.request,{operation='metrics',method='source_key',left={callback=function() end}})
     expect.equal(ok,false)
   end)
+  it('snapshots definition packets before the caller mutates its Lua tables',function()
+    local id=native.request{operation='allocate'}
+    local definition={kind='Literal',value={nested={name='original'}}}
+    native.request{operation='storage',method='definition_put',id=id,definition=definition}
+    definition.value.nested.name='changed'
+    expect.equal(native.request{operation='storage',method='definition_get',id=id}.value.nested.name,'original')
+  end)
+
   it('grows the Lua stack for deeply nested native input and output',function()
     local nested={leaf='preserved'}
     for _=1,80 do nested={child=nested} end

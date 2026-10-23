@@ -35,30 +35,10 @@ fn cargo(sdk: &Path, project: &str, operation: &str, args: &[&str]) -> Result<()
         ])
         .args(args))
 }
-fn native(sdk: &Path) -> Result<()> {
-    cargo(sdk, "core", "build", &["--release"])?;
-    let artifact = format!(
-        "{}typeql_core{}",
-        env::consts::DLL_PREFIX,
-        env::consts::DLL_SUFFIX
-    );
-    copy(
-        &sdk.join("core/target/release").join(artifact),
-        &sdk.join(native_module()),
-    )
-}
-fn native_module() -> &'static str {
-    if cfg!(windows) {
-        "lua/typeql/_native.dll"
-    } else {
-        "lua/typeql/_native.so"
-    }
-}
 fn server(profile: &str) -> String {
     format!("app/target/{profile}/typeql-lsp{}", env::consts::EXE_SUFFIX)
 }
 fn build(sdk: &Path, release: bool) -> Result<()> {
-    native(sdk)?;
     cargo(
         sdk,
         "app",
@@ -109,22 +89,6 @@ fn zed(sdk: &Path) -> Result<()> {
         &sdk.join("editors/zed/extension.wasm"),
     )
 }
-fn lua() -> Result<std::ffi::OsString> {
-    let candidates = env::var_os("TYPEQL_LUA")
-        .or_else(|| env::var_os("LUA"))
-        .map(|v| vec![v])
-        .unwrap_or_else(|| ["lua5.4", "lua54", "lua"].map(Into::into).to_vec());
-    for candidate in &candidates {
-        if Command::new(candidate)
-            .args(["-e", "assert(_VERSION == 'Lua 5.4')"])
-            .output()
-            .is_ok_and(|o| o.status.success())
-        {
-            return Ok(candidate.clone());
-        }
-    }
-    Err(format!("Lua 5.4 is required; set TYPEQL_LUA (tried {candidates:?})").into())
-}
 fn walk(directory: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
@@ -140,20 +104,17 @@ fn test(sdk: &Path) -> Result<()> {
     // Integration fixtures use the debug syntax helper and Rust HTTP server.
     // Do not rebuild this running development tool (notably on Windows).
     cargo(sdk, "app", "build", &["--bin", "typeql-lsp", "--examples"])?;
-    let lua = lua()?;
     let mut files = Vec::new();
     for directory in ["lua", "spec", "examples"] {
         walk(&sdk.join(directory), &mut files)?;
     }
-    files.push(sdk.join("typeql-scm-1.rockspec"));
     for file in files
         .into_iter()
-        .filter(|p| p.extension().is_some_and(|e| e == "lua" || e == "rockspec"))
+        .filter(|p| p.extension().is_some_and(|e| e == "lua"))
     {
-        // loadfile compiles without executing the chunk, on stock Lua 5.4.
-        run(Command::new(&lua)
+        run(Command::new(sdk.join(server("release")))
             .current_dir(sdk)
-            .args(["-e", "assert(loadfile(arg[0])); os.exit(0)", "--"])
+            .arg("--check-lua")
             .arg(file))?;
     }
     cargo(sdk, "protocol", "test", &[])?;
@@ -169,8 +130,7 @@ fn test(sdk: &Path) -> Result<()> {
             .current_dir(sdk)
             .arg("--run")
             .args(args)
-            .env("TYPEQL_STORE_FILE", ":memory:")
-            .env("TYPEQL_LUA", &lua))?;
+            .env("TYPEQL_STORE_FILE", ":memory:"))?;
     }
     run(Command::new("cargo")
         .current_dir(sdk)
@@ -184,9 +144,7 @@ fn test(sdk: &Path) -> Result<()> {
         ])
         .arg(sdk)
         .arg("spec/dimension_sql_fixtures.lua")
-        .env("TYPEQL_STORE_FILE", ":memory:")
-        .env("TYPEQL_LUA", &lua)
-        .env("LUA", lua))?;
+        .env("TYPEQL_STORE_FILE", ":memory:"))?;
     run(
         Command::new(sdk.join(format!("bin/typeql-check{}", env::consts::EXE_SUFFIX)))
             .current_dir(sdk)
@@ -205,12 +163,11 @@ fn main() -> ExitCode {
         }
         match env::args().nth(1).as_deref() {
             Some("package") => package(sdk),
-            Some("native") => native(sdk),
             Some("debug") => build(sdk, false),
             Some("build") => build(sdk, true),
             Some("zed") => zed(sdk),
             Some("check") => { build(sdk,true)?; test(sdk) },
-            _ => Err("usage: cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- native|debug|build|zed|check|package".into()),
+            _ => Err("usage: cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- debug|build|zed|check|package".into()),
         }
     })();
     match result {
@@ -235,8 +192,7 @@ fn package(sdk: &Path) -> Result<()> {
         fs::remove_dir_all(&dest)?;
     }
     fs::create_dir_all(&dest)?;
-    // app enables serde_json/preserve_order; keep package manifests sorted as
-    // they were in the standalone build crate, independent of directory order.
+    // Keep package manifests independent of directory enumeration order.
     let mut manifest = std::collections::BTreeMap::new();
     use sha2::{Digest, Sha256};
     for item in [
@@ -255,6 +211,9 @@ fn package(sdk: &Path) -> Result<()> {
             walk(&p, &mut files)?;
         }
         for path in files {
+            if !crate_package_file(&path) {
+                continue;
+            }
             let rel = path.strip_prefix(sdk)?;
             copy(&path, &dest.join(rel))?;
             manifest.insert(
@@ -272,10 +231,8 @@ fn package(sdk: &Path) -> Result<()> {
             "Set TYPEQL_SOURCE_REVISION to the exact published source commit when packaging"
         })?);
     metadata["platform"] = serde_json::json!(format!("{}-{}", env::consts::OS, env::consts::ARCH));
-    metadata["dependencies"] = serde_json::json!([
-        "Lua 5.4 shared runtime",
-        "platform dynamic libraries (inspect with ldd/otool/dumpbin)"
-    ]);
+    metadata["dependencies"] =
+        serde_json::json!(["platform dynamic libraries (inspect with ldd/otool/dumpbin)"]);
     metadata.sort_all_objects();
     fs::write(dest.join("sdk.json"), serde_json::to_vec_pretty(&metadata)?)?;
     manifest.insert(
@@ -291,4 +248,9 @@ fn package(sdk: &Path) -> Result<()> {
     )?;
     println!("{}", dest.display());
     Ok(())
+}
+
+fn crate_package_file(path: &Path) -> bool {
+    path.extension()
+        .is_none_or(|ext| ext != "so" && ext != "dll" && ext != "rockspec")
 }

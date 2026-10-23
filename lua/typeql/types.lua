@@ -62,7 +62,7 @@ function M.restore_metadata(value,state)
   metadata[value]=state;by_key[state.key]=state;objects[state.native_id]=value
   transmitted[state.native_id]=state.native_version
 end
-function M.from_native(id) return objects[id] end
+function M.from_engine(id) return objects[id] end
 function M.analyze(method,left,right,options)
   local nodes,seen=json.array(),{}
   local function add(value)
@@ -91,7 +91,7 @@ function methods:is_sum() return sets.state(self).tag=='union' end
 function methods:alternatives() return M.state(self).alternatives end
 function methods:capabilities() return M.state(self).capabilities end
 function methods:property(name)
-  local owner=M.from_native(M.analyze('property',self,nil,{name=name}))
+  local owner=M.from_engine(M.analyze('property',self,nil,{name=name}))
   return owner and M.state(owner).properties[name]
 end
 function methods:property_names() return M.analyze('property_names',self) end

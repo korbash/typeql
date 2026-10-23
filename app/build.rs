@@ -1,4 +1,24 @@
 fn main() {
+    use sha2::{Digest, Sha256};
+    fn sources(path: &std::path::Path, hash: &mut Sha256) {
+        let mut entries = std::fs::read_dir(path)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect::<Vec<_>>();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                sources(&path, hash);
+            } else if path.extension().is_some_and(|s| s == "rs") {
+                hash.update(path.to_string_lossy().replace('\\', "/"));
+                hash.update(std::fs::read(path).unwrap());
+            }
+        }
+    }
+    println!("cargo:rerun-if-changed=src");
+    let mut hash = Sha256::new();
+    sources(std::path::Path::new("src"), &mut hash);
+    println!("cargo:rustc-env=TYPEQL_APP_HASH={:x}", hash.finalize());
     println!("cargo:rerun-if-env-changed=TYPEQL_HTTP_CONTRACT");
     let source = match std::env::var("TYPEQL_HTTP_CONTRACT") {
         Ok(path) => {

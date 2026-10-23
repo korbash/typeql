@@ -106,15 +106,13 @@ pub fn ensure_frontend(settings: &Settings) -> Result<(), String> {
 }
 pub fn service_revision(settings: &Settings) -> Result<String, String> {
     let mut hash = Sha256::new();
-    hash.update(
-        fs::read(std::env::current_exe().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?,
-    );
+    hash.update(typeql_core::ENGINE_HASH);
+    hash.update(env!("TYPEQL_APP_HASH"));
     hash.update(fingerprint(
         &settings.library,
         &[
             "web/dist/explorer/.typeql-build.json",
-            crate::platform::NATIVE_MODULE,
-            "lua/typeql/runtime/lsp_worker.lua",
+            "lua/typeql/runtime/lsp_request.lua",
         ],
     )?);
     hash.update(

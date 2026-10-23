@@ -1,8 +1,27 @@
 //! TypeQL semantics. All inputs and outputs are data; this crate never executes
 //! user formulas or asks Lua to resolve a type or render SQL.
+pub use allocations::Allocator;
 pub use error::CoreError;
+pub const ENGINE_HASH: &str = concat!(
+    env!("TYPEQL_SEMANTIC_HASH"),
+    ":",
+    env!("CARGO_PKG_VERSION"),
+    ":",
+    env!("TYPEQL_BUILD_REVISION")
+);
 pub use formula::{Expression, Operator};
 use serde_json::Value;
+/// Inputs owned by an embedding process. No process-global environment changes
+/// are needed when saved and overlay engines coexist on the host thread.
+#[derive(Clone, Default)]
+pub struct EngineInputs {
+    pub root: std::path::PathBuf,
+    pub library: Option<std::path::PathBuf>,
+    pub artifacts: Vec<std::path::PathBuf>,
+    pub engine_hash: String,
+    pub overlays: std::collections::HashMap<String, Option<String>>,
+    pub environment: std::collections::HashMap<String, String>,
+}
 mod allocations;
 mod arena;
 mod arena_transform;
@@ -26,19 +45,95 @@ mod type_presentation;
 /// this engine and its store; independent engines never share hidden state.
 pub struct Engine(std::rc::Rc<context::CoreContext>);
 impl Engine {
+    pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, CoreError> {
+        let store = if path.as_ref() == std::path::Path::new(":memory:") {
+            storage::Store::memory()?
+        } else {
+            storage::Store::shared(path.as_ref())?
+        };
+        store.retain_writer.set(true);
+        Ok(Self(std::rc::Rc::new(context::CoreContext::new(store))))
+    }
+    pub fn configure(&mut self, inputs: EngineInputs) -> Result<(), CoreError> {
+        self.configure_inputs(inputs, None)
+    }
+    /// Share a validated startup inventory with other engines in this host.
+    /// File identity/stamp checks still reject stale digests in the scanner.
+    pub fn configure_snapshot(
+        &mut self,
+        inputs: EngineInputs,
+        snapshot: typeql_protocol::inputs::Snapshot,
+    ) -> Result<(), CoreError> {
+        self.configure_inputs(inputs, Some(snapshot))
+    }
+    fn configure_inputs(
+        &mut self,
+        inputs: EngineInputs,
+        snapshot: Option<typeql_protocol::inputs::Snapshot>,
+    ) -> Result<(), CoreError> {
+        let root = inputs.root.to_string_lossy().into_owned();
+        let hash = inputs.engine_hash.clone();
+        self.0.store.reset_request();
+        *self.0.store.explicit_inputs.borrow_mut() = Some(inputs);
+        self.0.store.start_command()?;
+        if let Some(snapshot) = snapshot {
+            self.0.store.configure_snapshot(&root, &hash, snapshot)?;
+        } else {
+            self.0.store.configure(&root, &hash)?;
+        }
+        self.0.store.commit()?;
+        self.0.store.finish_command()?;
+        Ok(())
+    }
+    /// Session coordinators serialize these boundaries with request().
+    pub fn command(&mut self, method: &str) -> Result<(), CoreError> {
+        if method == "begin" {
+            self.0.store.reset_request();
+        }
+        let result = self.with(|| self.0.command(method));
+        if method == "abort" {
+            self.0 = std::rc::Rc::new(context::CoreContext::new(self.0.store.clone()));
+        }
+        result
+    }
+    pub fn reset_session(&mut self) {
+        self.0 = std::rc::Rc::new(context::CoreContext::new(self.0.store.clone()));
+    }
+    pub fn checkpoint(&self, path: &std::path::Path) -> Result<(), CoreError> {
+        self.0.store.checkpoint(path)
+    }
+    pub fn semantic_epoch(&self) -> u64 {
+        self.0.catalog.borrow().sources.semantic_epoch
+    }
+    pub fn database_opens(&self) -> u64 {
+        self.0.store.database_opens.get()
+    }
     pub fn memory() -> Result<Self, crate::CoreError> {
         Ok(Self(std::rc::Rc::new(context::CoreContext::new(
             storage::Store::memory()?,
         ))))
     }
-    pub fn configured() -> Result<Self, crate::CoreError> {
-        Ok(Self(std::rc::Rc::new(context::CoreContext::configured()?)))
-    }
     pub fn request(&self, request: Value) -> Result<Value, CoreError> {
+        let _allocations = allocations::Meter::new(&self.0.stats);
+        let started = std::time::Instant::now();
+        if self.0.stats.enabled.get() {
+            let key = format!(
+                "{}:{}",
+                request["operation"].as_str().unwrap_or(""),
+                request["method"].as_str().unwrap_or("")
+            );
+            *self.0.stats.requests.borrow_mut().entry(key).or_default() += 1;
+        }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.with(|| dispatch(request))
         }))
         .unwrap_or_else(|failure| Err(CoreError::from_panic(failure)));
+        if self.0.stats.enabled.get() {
+            diagnostics::add(
+                &self.0.stats.dispatch_ns,
+                started.elapsed().as_nanos() as u64,
+            );
+        }
         if let Err(error) = &result {
             self.0.fail(error.clone());
         }
@@ -56,7 +151,6 @@ pub mod expressions;
 pub mod finite;
 use typeql_protocol::inputs;
 mod inspection;
-mod lua;
 mod membership;
 pub mod metrics;
 mod model;

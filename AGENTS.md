@@ -103,8 +103,7 @@ External consumer regressions are explicitly selected, never normal test inputs.
 
 After changes to core, app, lua/typeql/lsp, Lua runtime bridges, editor or build configuration,
 run make zed-check (or typeql-dev zed) in the assigned task workspace. Install
-matching bin/typeql, bin/typeql-check, lua/typeql/_native.so (Windows .dll),
-editors/zed/extension.wasm into the actual integrated SDK only after source hashes
+matching bin/typeql, bin/typeql-check and editors/zed/extension.wasm into the actual integrated SDK only after source hashes
 match. The release LSP under app/target/release must also be current for source
 checks. Never restart user services, reload Zed or perform editor UI checks.
 Documentation-only changes need no rebuild. Do not copy binaries into a parent.

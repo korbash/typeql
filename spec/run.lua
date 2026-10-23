@@ -60,7 +60,7 @@ for _, test in ipairs(tests) do
       io.write("[  OK ] ", test.name, "\n")
     else
       failures = failures + 1
-      io.stderr:write("[FAIL ] ", test.name, "\n", failure, "\n")
+      io.stderr:write("[FAIL ] ", test.name, "\n", tostring(failure), "\n")
     end
   end
 end

@@ -19,7 +19,7 @@ Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
   `src/` is the application, `shared/` holds generated TypeScript transport types and
   UI helpers, `server/` contains Node build/test tooling (not a backend),
   `e2e/` contains browser tests, and `vendor/` pins the graph layout dependency.
-- `lua/typeql/runtime/`: Lua entry points and workers launched by the Rust app.
+- `lua/typeql/runtime/`: Lua entry points evaluated inside Rust worker processes.
 - `spec/` and `examples/`: independent SDK tests and models
   ([built-in types](docs/builtin_dimensions.md)).
 - `editors/zed/`: Zed extension; `sdk.json`: SDK compatibility metadata.
@@ -112,9 +112,8 @@ keep reusable modules free of cached project handles or model instances.
 | --- | --- |
 | `typeql.json` | CLI, LSP and Zed: redirects this source checkout to the example project in `examples/`. It is not included in the SDK package. |
 | `examples/typeql.json` | Selects the example's `project` module and this checkout as its SDK. |
-| `sdk.json` | Runtime compatibility and packaging: SDK version, native ABI and Lua version. Packaged copies also identify the source revision and platform. |
+| `sdk.json` | Runtime compatibility and packaging: SDK version, Lua-source/binary ABI and embedded Lua version. Packaged copies also identify the source revision and platform. |
 | `Cargo.toml` and `Cargo.lock` in each Rust crate | Cargo: dependencies for the semantic core, application and WASM extension. |
-| `typeql-scm-1.rockspec` | LuaRocks: installs the Lua/native API subset. |
 | `web/package.json` and `web/package-lock.json` | npm: frontend dependencies and build/test commands. |
 | `web/angular.json` | Angular: application assets, build and development server. |
 | `web/tsconfig.json` | TypeScript and Angular: browser application and template checks. |
@@ -145,12 +144,11 @@ can use a file in the consumer's ignored `.typeql/` directory.
 
 ## Build from source
 
-Install Rust/Cargo, a shared Lua 5.4 runtime and development libraries, and the
-platform OpenSSL development libraries. Node/npm are only needed to build/test
-Angular. Linux: lua5.4, liblua5.4-dev, libssl-dev, pkg-config. macOS: Lua 5.4 and
-OpenSSL via your package manager; expose their pkg-config paths. Windows: a matching
-Lua 5.4 DLL/import library and MSVC toolchain; set TYPEQL_LUA_LIB_DIR and
-TYPEQL_LUA_LIB_NAME (usually lua54). TYPEQL_LUA selects the interpreter.
+Install Rust/Cargo, a C compiler, pkg-config and the platform OpenSSL development
+libraries. Lua 5.4.8 is built from vendored sources through the pinned mlua dependency;
+a system Lua installation or Lua headers are unnecessary, including on Windows.
+Node/npm are only needed to build and test Angular. LuaRocks and third-party Lua C
+modules are unsupported; pure Lua libraries still load through package.path.
 
 From this repository root, on every supported source platform:
 
@@ -260,14 +258,15 @@ Non-Linux native CPU counters are currently unavailable (zero); wall time is por
 
 ## Distribution
 
-The complete SDK is a relocatable directory with bin, Lua/native resources,
-worker scripts, prebuilt Angular and editor artifacts. Set TYPEQL_SOURCE_REVISION
-to the exact source commit, then run `cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- package`.
-Output: `dist/typeql-OS-ARCH`, including version metadata and SHA-256 checksums.
-The system still supplies Lua 5.4 and the binary's platform dynamic libraries.
-Users of a built package do not need Cargo, Node or Python. Archives must be built
-and checked on their target host; a Linux `.so` is not a Windows/macOS binary.
-LuaRocks installs only the Lua/native API subset, not the whole SDK.
+The complete SDK is a relocatable directory containing the typeql executable with
+embedded Lua, Lua SDK sources, prebuilt Angular and editor artifacts. CLI scripts,
+LSP and HTTP all execute Lua in a separate typeql worker process; Rust EngineHost
+owns the database. Set TYPEQL_SOURCE_REVISION to the exact source commit, then run
+cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- package.
+Output: dist/typeql-OS-ARCH, with version metadata and SHA-256 checksums.
+Users of a built package need the binary's platform libraries, but no Lua, Cargo,
+Node or Python. Build and verify each package on its target host. External Lua
+interpreters, LuaRocks and third-party Lua C modules are unsupported.
 
 The Tangled workflow targets Linux and still needs verification on its spindle.
 Before publishing versioned platform archives, select an explicit redistribution

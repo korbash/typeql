@@ -1,8 +1,11 @@
 # Запуск TypeQL
 
 Короткий путь для Linux и Zed.
-Нужны Rust/Cargo через rustup, C-компилятор, pkg-config, Lua 5.4 и OpenSSL
+Нужны Rust/Cargo через rustup, C-компилятор, pkg-config и OpenSSL
 с библиотеками для разработки, Node.js 22 (от 22.22.3) с npm.
+
+Lua собран внутрь бинарника; устанавливать его отдельно не нужно. LuaRocks и
+сторонние C-модули Lua не поддерживаются. Чистые Lua-модули загружаются как обычно.
 
 ## 1. Собрать
 
@@ -17,8 +20,7 @@ npm --prefix web run build
 
 Должны появиться:
 
-- `bin/typeql` — CLI и LSP в одном файле.
-- `lua/typeql/_native.so` — Rust-движок для Lua.
+- `bin/typeql` — CLI, LSP и Lua 5.4.8 в одном файле.
 - `editors/zed/extension.wasm` — расширение Zed.
 - `web/dist/explorer/browser/index.html` — интерфейс Explorer.
 

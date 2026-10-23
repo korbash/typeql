@@ -13,6 +13,12 @@ fn directory(path: &Path) -> PathBuf {
 }
 #[allow(dead_code)] // The application only acquires locks; native owners also yield.
 pub fn waiting(path: &Path) -> bool {
+    waiting_mode(path, false)
+}
+pub fn waiting_readers(path: &Path) -> bool {
+    waiting_mode(path, true)
+}
+fn waiting_mode(path: &Path, readers: bool) -> bool {
     match fs::read_dir(directory(path)) {
         Ok(entries) => entries
             .filter_map(Result::ok)
@@ -33,7 +39,7 @@ pub fn waiting(path: &Path) -> bool {
                     let _ = fs::remove_file(entry.path());
                     false
                 } else {
-                    entry.file_name().to_string_lossy().starts_with("w-")
+                    readers || entry.file_name().to_string_lossy().starts_with("w-")
                 }
             }),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,

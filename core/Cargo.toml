@@ -6,7 +6,7 @@ publish = false
 
 [lib]
 name = "typeql_core"
-crate-type = ["rlib", "cdylib"]
+crate-type = ["rlib"]
 
 [dependencies]
 typeql-protocol = { path = "../protocol" }
@@ -17,7 +17,6 @@ rmp-serde = "1.3"
 sha2 = "0.10"
 
 [build-dependencies]
-cc = "1"
 proc-macro2 = "1"
 sha2 = "0.10"
 

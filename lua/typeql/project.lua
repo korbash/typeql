@@ -61,7 +61,7 @@ function M.restore(id,spec)
   restored[id]=object
   return object
 end
-function M.from_native(id) return restored[id] end
+function M.from_engine(id) return restored[id] end
 
 
 function M.new(spec)

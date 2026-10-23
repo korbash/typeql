@@ -1,346 +1,281 @@
-use crate::inputs::{Snapshot, Stamp};
-use crate::protocol::{read_message, write_message, Explorer};
-use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
-use std::fs;
-use std::io::{BufReader, Write};
-#[cfg(unix)]
-use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-
+//! Disposable Lua execution. All durable state belongs to EngineHost.
 pub use crate::platform::file_uri;
+use crate::{
+    engine_host::{Endpoint, Host},
+    model_builder::ModelBuilder,
+    protocol::{read_message, write_message, Explorer},
+    workspace::Workspace,
+};
+use serde_json::{json, Value};
+#[cfg(unix)]
+use std::os::{fd::AsRawFd, unix::process::CommandExt};
+use std::{
+    fs,
+    io::BufReader,
+    path::Path,
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
+    time::{Duration, Instant},
+};
 pub const REQUEST_CANCELLED: &str = "TypeQL request cancelled";
-
-fn request_timeout(operation: &str) -> std::time::Duration {
-    std::time::Duration::from_secs(
-        std::env::var(if operation == "explorer" {
+fn timeout(operation: &str) -> Duration {
+    Duration::from_secs(
+        std::env::var(if operation == "explorer" || operation == "model" {
             "TYPEQL_EXPLORER_TIMEOUT_SECONDS"
         } else {
             "TYPEQL_WORKER_TIMEOUT_SECONDS"
         })
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
-        .filter(|seconds| (1..=600).contains(seconds))
-        .unwrap_or(if operation == "explorer" { 600 } else { 60 }),
+        .filter(|s| (1..=600).contains(s))
+        .unwrap_or(if operation == "explorer" || operation == "model" {
+            600
+        } else {
+            60
+        }),
     )
 }
-
 struct Process {
     child: Child,
     input: ChildStdin,
-    output: std::sync::mpsc::Receiver<Result<Option<Value>, String>>,
-    _inputs: Option<InputManifest>,
-    _snapshot: Option<SnapshotJob>,
-    completed_requests: usize,
+    output: mpsc::Receiver<Result<Option<Value>, String>>,
+    reader: Option<std::thread::JoinHandle<()>>,
+    host: Host,
+    session: u64,
+    project: std::path::PathBuf,
+    entrypoint: String,
+    resources: std::collections::BTreeMap<std::path::PathBuf, Option<crate::inputs::Stamp>>,
 }
-
-// A unique, private rendezvous file lets the child load its SDK while the
-// parent scans inputs. Publish atomically; the child must await success before
-// touching saved semantic rows. Drop joins the scanner before removing files.
-struct SnapshotJob {
-    path: PathBuf,
-    thread: Option<std::thread::JoinHandle<()>>,
-    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-impl SnapshotJob {
-    fn start(
-        workspace: &crate::workspace::Workspace,
-        expected: &BTreeMap<PathBuf, Option<Stamp>>,
-    ) -> Result<Self, String> {
-        let directory = workspace.root.join(".typeql");
-        fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-        let path = directory.join(format!("input-snapshot-{}.json", uuid::Uuid::new_v4()));
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        options.open(&path).map_err(|e| e.to_string())?;
-        let target = path.clone();
-        let workspace = workspace.clone();
-        let expected = expected.clone();
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let cancellation = cancel.clone();
-        let thread = std::thread::spawn(move || {
-            let mut extra = vec![
-                workspace.library.join(crate::platform::NATIVE_MODULE),
-                workspace.syntax_helper_path(),
-                workspace.root.join("typeql.json"),
-                workspace.root.join("typeql.local.json"),
-                workspace.root.join("typeql.lock"),
-            ];
-            extra.extend(expected.keys().cloned());
-            let result = Snapshot::scan_cancellable(
-                &workspace.root,
-                Some(&workspace.library),
-                &extra,
-                None,
-                &[],
-                Some(&cancellation),
-            )
-            .and_then(|snapshot| {
-                if expected.iter().any(|(path, stamp)| {
-                    snapshot.files.get(path).map(|file| &file.stamp) != Some(stamp)
-                }) {
-                    return Err("source changed while starting its semantic owner".into());
-                }
-                Ok(snapshot)
-            });
-            let publish = || -> Result<(), String> {
-                let temporary = target.with_extension("pending");
-                let mut options = fs::OpenOptions::new();
-                options.write(true).create_new(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    options.mode(0o600);
-                }
-                let mut file = options.open(&temporary).map_err(|e| e.to_string())?;
-                serde_json::to_writer(&mut file, &result).map_err(|e| e.to_string())?;
-                file.flush().map_err(|e| e.to_string())?;
-                fs::rename(temporary, &target).map_err(|e| e.to_string())
-            };
-            if let Err(error) = publish() {
-                // A failed handoff is an error, never permission to skip validation.
-                let _ = fs::write(
-                    &target,
-                    serde_json::to_vec(&Result::<Snapshot, String>::Err(error)).unwrap(),
-                );
-            }
-        });
-        Ok(Self {
-            path,
-            thread: Some(thread),
-            cancel,
-        })
-    }
-}
-impl Drop for SnapshotJob {
-    fn drop(&mut self) {
-        self.cancel
-            .store(true, std::sync::atomic::Ordering::Release);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-        let _ = fs::remove_file(&self.path);
-        let _ = fs::remove_file(self.path.with_extension("pending"));
-    }
-}
-
-// Source buffers can exceed execve's per-environment-variable limit. Keep the
-// durable store's startup manifest in a private file for this worker's lifetime.
-struct InputManifest(PathBuf);
-impl InputManifest {
-    fn update(&self, inputs: &Value) -> Result<(), String> {
-        let pending = self.0.with_extension("pending");
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&pending).map_err(|e| e.to_string())?;
-        serde_json::to_writer(&mut file, inputs).map_err(|e| e.to_string())?;
-        file.flush().map_err(|e| e.to_string())?;
-        drop(file);
-        fs::rename(pending, &self.0).map_err(|e| e.to_string())
-    }
-    fn new(root: &Path, inputs: &Value) -> Result<Self, String> {
-        let directory = root.join(".typeql");
-        fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-        let manifest = Self(directory.join(format!("worker-inputs-{}.json", uuid::Uuid::new_v4())));
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&manifest.0).map_err(|e| e.to_string())?;
-        serde_json::to_writer(&mut file, inputs).map_err(|e| e.to_string())?;
-        file.flush().map_err(|e| e.to_string())?;
-        Ok(manifest)
-    }
-}
-impl Drop for InputManifest {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-        let _ = fs::remove_file(self.0.with_extension("pending"));
-    }
-}
-
-// Unsaved buffers never replace the shared saved model. Seed a private on-disk
-// owner from a committed, unlocked base; deleting it cannot affect other clients.
-struct OverlayStore(PathBuf);
-impl OverlayStore {
-    fn new(root: &Path, base: &Path) -> Result<Self, String> {
-        let directory = root.join(".typeql/overlays");
-        fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-        let store = Self(directory.join(format!("{}.redb", uuid::Uuid::new_v4())));
-        if let Some(parent) = base.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let _lock = crate::owner_lock::acquire(base)?;
-        if base.is_file() {
-            fs::copy(base, &store.0).map_err(|e| e.to_string())?;
-        }
-        Ok(store)
-    }
-}
-impl Drop for OverlayStore {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-        let mut lock = self.0.as_os_str().to_owned();
-        lock.push(".lock");
-        let _ = fs::remove_file(PathBuf::from(lock));
-        let mut waiters = self.0.as_os_str().to_owned();
-        waiters.push(".waiters");
-        let _ = fs::remove_dir_all(PathBuf::from(waiters));
-    }
-}
-
 impl Drop for Process {
     fn drop(&mut self) {
-        // The worker owns its process group, including scope-index helpers and
-        // project subprocesses. Timeout/shutdown must not leave them running.
         #[cfg(unix)]
         unsafe {
             libc::kill(-(self.child.id() as i32), libc::SIGKILL);
         }
-
         let _ = self.child.kill();
         let _ = self.child.wait();
+        self.host.disconnect(self.session);
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
     }
 }
-
-// A single cached workspace generation. Restarting on dependency/overlay
-// changes also clears Lua's package.loaded, failed builds and captured scopes.
+impl Process {
+    fn start(
+        workspace: &Workspace,
+        host: Host,
+        restricted: bool,
+        explorer: Option<&Explorer>,
+        rebind: bool,
+    ) -> Result<Self, String> {
+        let resources = resources(workspace)?;
+        let endpoint = host.connect()?;
+        let mut command = Command::new(crate::platform::worker_binary()?);
+        workspace.configure(&mut command);
+        command
+            .env("TYPEQL_ENGINE_SESSION", endpoint.session.to_string())
+            .env("TYPEQL_LSP_RESTRICT", if restricted { "1" } else { "0" });
+        command.env_remove("TYPEQL_REBIND_READY");
+        if rebind {
+            command.env("TYPEQL_REBIND_READY", "1");
+        }
+        if let Some(explorer) = explorer {
+            command.env("TYPEQL_EXPLORER_URL", &explorer.url);
+        }
+        inherit(&mut command, &endpoint)?;
+        let mut child = command
+            .arg("worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| format!("cannot start Lua worker: {e}"))?;
+        let session = endpoint.session;
+        drop(endpoint);
+        let input = child.stdin.take().unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let (send, output) = mpsc::channel();
+        let thread = std::thread::spawn(move || loop {
+            let response = read_message(&mut reader);
+            let ended = !matches!(response, Ok(Some(_)));
+            if send.send(response).is_err() || ended {
+                break;
+            }
+        });
+        Ok(Self {
+            child,
+            input,
+            output,
+            reader: Some(thread),
+            host,
+            session,
+            project: workspace.root.clone(),
+            entrypoint: workspace.entrypoint.clone(),
+            resources,
+        })
+    }
+}
+fn resources(
+    workspace: &Workspace,
+) -> Result<std::collections::BTreeMap<std::path::PathBuf, Option<crate::inputs::Stamp>>, String> {
+    crate::inputs::stamps(
+        &workspace.library.join("lua"),
+        None,
+        &[workspace.syntax_helper_path()],
+    )
+}
+pub(crate) fn inherit(command: &mut Command, endpoint: &Endpoint) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let fd = endpoint.stream.as_raw_fd();
+        command.env("TYPEQL_ENGINE_FD", fd.to_string());
+        command.process_group(0);
+        let parent = std::process::id() as libc::pid_t;
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() != parent {
+                        libc::_exit(1);
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(windows)]
+    {
+        command.env("TYPEQL_ENGINE_PIPE", &endpoint.pipe);
+    }
+    Ok(())
+}
+/// Exercise exactly the same Lua API through IPC, including the SDK specs.
+/// The ordinary --run path remains in-process unless explicitly selected.
+pub fn run_remote(
+    workspace: &Workspace,
+    command: &mut Command,
+) -> Result<std::process::ExitStatus, String> {
+    let host = Host::start(workspace.clone())?;
+    let endpoint = host.connect()?;
+    let engine = host
+        .bind(endpoint.session, json!([]), true, false)
+        .recv()
+        .map_err(|e| e.to_string())??;
+    command
+        .env("TYPEQL_ENGINE_SESSION", endpoint.session.to_string())
+        .env("TYPEQL_ENGINE_ID", engine.to_string());
+    inherit(command, &endpoint)?;
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    let session = endpoint.session;
+    drop(endpoint);
+    let result = child.wait().map_err(|e| e.to_string());
+    host.disconnect(session);
+    let _ = host.stats();
+    result
+}
 #[derive(Default)]
 pub struct Worker {
     restricted: bool,
-    cancellation: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    preparing: bool,
+    cancellation: Option<Arc<AtomicBool>>,
     process: Option<Process>,
-    files: BTreeMap<PathBuf, Option<Stamp>>,
-    dependencies: Vec<PathBuf>,
-    overlays: Value,
-    overlay_store: Option<OverlayStore>,
-    model_inputs: HashSet<PathBuf>,
+    runtime: Option<Arc<ModelBuilder>>,
+    builder_host: Option<Host>,
 }
-
 impl Worker {
+    pub(crate) fn runtime_missing(&self) -> bool {
+        self.runtime.is_none()
+    }
+    pub(crate) fn builder(host: Host) -> Self {
+        let mut worker = Self {
+            builder_host: Some(host),
+            ..Default::default()
+        };
+        worker.configure_editor_policy();
+        worker
+    }
+    pub fn attach(&mut self, runtime: Arc<ModelBuilder>) {
+        self.runtime = Some(runtime);
+    }
     pub fn configure_editor_policy(&mut self) {
         self.restricted = std::env::var("TYPEQL_LSP_RESTRICT").as_deref() == Ok("1")
             && std::env::var("TYPEQL_LSP_TRUST_PROJECT").as_deref() != Ok("1");
     }
-    pub fn set_cancellation(&mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    pub fn set_cancellation(&mut self, flag: Arc<AtomicBool>) {
         self.cancellation = Some(flag);
     }
     fn cancelled(&self) -> bool {
         self.cancellation
             .as_ref()
-            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
     }
-    /// Start after project initialization, without blocking the protocol loop.
-    /// This only prepares SDK modules/validation, never the model factory.
+    fn runtime(&mut self, workspace: &Workspace) -> Result<Arc<ModelBuilder>, String> {
+        if self.runtime.is_none() {
+            self.runtime = Some(ModelBuilder::shared(workspace.clone())?);
+        }
+        Ok(self.runtime.as_ref().unwrap().clone())
+    }
     pub fn prepare(&mut self, root: &Path, explorer: Option<&Explorer>) {
-        if self.preparing || self.process.is_some() {
-            return;
-        }
-        // Spawn from the stable protocol thread: Linux PDEATHSIG is tied to
-        // the creating thread. Hashing and the child run concurrently; no wait
-        // for validation, database ownership or a protocol response happens here.
-        let result = self
-            .start_generation(root, &json!({}), json!([]), explorer, false)
-            .and_then(|()| {
-                write_message(
-                    &mut self.process.as_mut().unwrap().input,
-                    &json!({"operation":"prepare","request":{},"overlays":[]}),
-                )
-            });
-        match result {
-            Ok(()) => self.preparing = true,
-            Err(error) => {
-                self.process = None;
-                eprintln!("typeql-lsp: cannot prepare SDK: {error}");
-            }
+        let result = (|| {
+            let workspace = Workspace::load(root)?;
+            let runtime = self.runtime(&workspace)?;
+            self.warm(&workspace, &runtime.host, explorer, false)
+        })();
+        if let Err(error) = result {
+            eprintln!("typeql: cannot prepare Lua worker: {error}");
         }
     }
-    fn finish_prepare(&mut self, root: &Path) {
-        if self.preparing {
-            self.preparing = false;
-            let wait = std::time::Instant::now();
-            if let Err(error) =
-                self.receive_response(root, "prepare", false, request_timeout("prepare"))
+    fn warm(
+        &mut self,
+        workspace: &Workspace,
+        host: &Host,
+        explorer: Option<&Explorer>,
+        rebind: bool,
+    ) -> Result<(), String> {
+        if let Some(process) = &self.process {
+            if process.project != workspace.root
+                || process.entrypoint != workspace.entrypoint
+                || resources(workspace)? != process.resources
             {
                 self.process = None;
-                eprintln!("typeql-lsp: preparation failed; retrying on request: {error}");
-            }
-            if let Some(process) = self.process.as_mut() {
-                process.completed_requests = 0;
-            }
-            if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
-                eprintln!(
-                    "typeql-preparation: request_wait_ms={:.3}",
-                    wait.elapsed().as_secs_f64() * 1000.
-                );
             }
         }
+        if self.process.is_none() {
+            self.process = Some(Process::start(
+                workspace,
+                host.clone(),
+                self.restricted,
+                explorer,
+                rebind,
+            )?);
+        }
+        Ok(())
     }
-    fn overlays(
+    pub(crate) fn build_model(
         &mut self,
-        _root: &Path,
-        _files: &BTreeMap<PathBuf, Option<Stamp>>,
-        open: Value,
+        workspace: &Workspace,
+        force: bool,
     ) -> Result<Value, String> {
-        // Saved lexical scopes are in objects. Retain only open buffers here;
-        // the common loader instruments saved modules when actually loaded.
-        let mut overlays = BTreeMap::new();
-        for overlay in open.as_array().into_iter().flatten() {
-            if let Some(uri) = overlay["uri"].as_str() {
-                overlays.insert(uri.to_owned(), overlay.clone());
-            }
-        }
-        Ok(Value::Array(overlays.into_values().collect()))
+        let host = self.builder_host.as_ref().unwrap().clone();
+        self.raw(
+            workspace,
+            &host,
+            "model",
+            json!({}),
+            json!([]),
+            None,
+            true,
+            force,
+        )
     }
-
-    fn files(&self, root: &Path) -> Result<BTreeMap<PathBuf, Option<Stamp>>, String> {
-        let workspace = crate::workspace::Workspace::load(root)?;
-        let mut extra = self.dependencies.clone();
-        extra.extend([
-            workspace.syntax_helper_path(),
-            workspace.library.join(crate::platform::NATIVE_MODULE),
-            workspace.library.join("sdk.json"),
-        ]);
-        extra.extend(
-            ["typeql.json", "typeql.local.json", "typeql.lock"].map(|name| root.join(name)),
-        );
-        // Keep the parent's owner-generation policy: model namespaces and
-        // actual runtime dependencies. The native scanner validates the full
-        // project inventory, including previously unseen resolution candidates.
-        let mut files = crate::inputs::stamps(&root.join("lua"), Some(&workspace.library), &extra)?;
-        let module = workspace.entrypoint.replace('.', "/");
-        'entrypoint: for prefix in [root.join("lua"), root.to_owned()] {
-            for path in [
-                prefix.join(format!("{module}.lua")),
-                prefix.join(&module).join("init.lua"),
-            ] {
-                if path.is_file() {
-                    files.insert(path.clone(), Stamp::at(&path));
-                    if let Some(parent) = path.parent().filter(|parent| *parent != root) {
-                        files.extend(crate::inputs::stamps(parent, None, &[])?);
-                    }
-                    break 'entrypoint;
-                }
-            }
-        }
-        Ok(files)
-    }
-
     pub fn evaluate(
         &mut self,
         root: &Path,
@@ -349,411 +284,203 @@ impl Worker {
         overlays: Value,
         explorer: Option<&Explorer>,
     ) -> Result<Value, String> {
-        self.finish_prepare(root);
-        let mut rebind = false;
-        for _ in 0..3 {
-            if self.cancelled() {
-                return Err(REQUEST_CANCELLED.into());
-            }
-            let result = self.evaluate_generation(
-                root,
-                operation,
-                request.clone(),
-                overlays.clone(),
-                explorer,
-                rebind,
-            );
-            if result
-                .as_ref()
-                .is_err_and(|error| error == crate::tool_bridge::RESTART_REQUIRED)
-            {
-                self.process = None;
-                continue;
-            }
-            if result
-                .as_ref()
-                .is_err_and(|error| error == crate::tool_bridge::REBIND_REQUIRED)
-                && !rebind
-            {
-                self.process = None;
-                rebind = true;
-                continue;
-            }
-            // Never publish a description built while its input files were changing.
-            if self.files(root)? == self.files {
-                return result;
-            }
-            self.process = None;
-        }
-        Err("Workspace files are changing; retry the request".into())
-    }
-
-    fn evaluate_generation(
-        &mut self,
-        root: &Path,
-        operation: &str,
-        request: Value,
-        overlays: Value,
-        explorer: Option<&Explorer>,
-        rebind: bool,
-    ) -> Result<Value, String> {
-        self.start_generation(root, &request, overlays, explorer, rebind)?;
-        let process = self.process.as_mut().unwrap();
-        // Every command owns a fresh Lua VM and can rebuild an invalidated
-        // registry or a missing callable result, even on a retained transport.
-        let timeout = request_timeout(operation);
-        // The optional restricted policy uses a parent-owned wall-clock budget.
-        // Lua protected calls cannot catch a timeout and keep the worker alive.
-        let timeout = if self.restricted {
-            let seconds = std::env::var("TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS")
-                .ok()
-                .and_then(|value| value.parse::<u64>().ok())
-                .filter(|seconds| (1..=60).contains(seconds))
-                .unwrap_or(5);
-            timeout.min(std::time::Duration::from_secs(seconds))
-        } else {
-            timeout
-        };
-        if let Err(error) = write_message(
-            &mut process.input,
-            &json!({"operation":operation,"request":request,"overlays":self.overlays,"report_model_inputs":self.model_inputs.is_empty()}),
-        ) {
-            self.process = None;
-            return Err(error);
-        }
-        let value = self.receive_response(root, operation, rebind, timeout)?;
-        if operation == "explorer" {
-            typeql_protocol::contract::explorer_response(&request, &value)?;
-        }
-        Ok(value)
-    }
-
-    fn start_generation(
-        &mut self,
-        root: &Path,
-        request: &Value,
-        overlays: Value,
-        explorer: Option<&Explorer>,
-        rebind: bool,
-    ) -> Result<(), String> {
-        let files = self.files(root)?;
-        // Direct SDK callers, as well as stdio, must register the active buffer.
-        // Otherwise a later command could mistake its unsaved text for a disk edit.
+        let workspace = Workspace::load(root)?;
+        workspace.verify()?;
+        let runtime = self.runtime(&workspace)?;
+        self.warm(&workspace, &runtime.host, explorer, false)?;
         let mut open = overlays.as_array().cloned().unwrap_or_default();
         if let (Some(uri), Some(source)) = (request["uri"].as_str(), request["source"].as_str()) {
             if !open.iter().any(|input| input["uri"] == uri) {
                 let source = request["syntax"]["runtime_source"]
                     .as_str()
                     .unwrap_or(source);
-                let offsets = match request["syntax"].get("probe_offsets") {
-                    Some(offsets) => offsets.clone(),
-                    None => serde_json::to_value(crate::syntax::probe_offsets(source)?)
-                        .map_err(|e| e.to_string())?,
-                };
-                open.push(json!({"uri":uri,"source":source,"probe_offsets":offsets}));
+                open.push(json!({"uri":uri,"source":source,"probe_offsets":request["syntax"].get("probe_offsets").cloned().unwrap_or(serde_json::to_value(crate::syntax::probe_offsets(source)?).map_err(|e|e.to_string())?)}));
             }
         }
         let overlays = Value::Array(open);
-        let overlays = self.overlays(root, &files, overlays)?;
-        if self.files != files || self.overlays != overlays {
-            let restored_model_input =
-                self.overlays
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|previous| {
-                        let Some(uri) = previous["uri"].as_str() else {
-                            return false;
-                        };
-                        let Ok(path) = crate::platform::uri_path(uri) else {
-                            return false;
-                        };
-                        if !self.model_inputs.contains(&path) {
-                            return false;
-                        }
-                        let disk = fs::read_to_string(path).ok();
-                        if disk.as_deref() == previous["source"].as_str() {
-                            return false;
-                        }
-                        overlays
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .find(|current| current["uri"] == uri)
-                            .is_none_or(|current| disk.as_deref() == current["source"].as_str())
-                    });
-            let reusable = self.process.is_some()
-                && !restored_model_input
-                && self.files == files
-                && self.overlay_store.is_some()
-                && overlays.as_array().is_some_and(|inputs| {
-                    inputs.iter().any(|input| {
-                        input["uri"]
-                            .as_str()
-                            .and_then(|uri| crate::platform::uri_path(uri).ok())
-                            .and_then(|path| fs::read_to_string(path).ok())
-                            .as_deref()
-                            != input["source"].as_str()
-                    })
+        let mut rebind = false;
+        for _ in 0..3 {
+            if let Err(error) = runtime.wait(|| self.cancelled()) {
+                if self.cancelled() {
+                    self.process = None;
+                    return Err(error);
+                }
+                let unsaved = overlays.as_array().into_iter().flatten().any(|input| {
+                    input["uri"]
+                        .as_str()
+                        .and_then(|s| crate::platform::uri_path(s).ok())
+                        .and_then(|p| fs::read_to_string(p).ok())
+                        .as_deref()
+                        != input["source"].as_str()
                 });
-            // A prewarmed owner has not processed an editor request. Saved
-            // buffers still match disk and can use that prepared generation.
-            let prepared = self
-                .process
-                .as_ref()
-                .is_some_and(|p| p.completed_requests == 0)
-                && self.files == files
-                && self.overlays == json!([])
-                && overlays.as_array().is_some_and(|inputs| {
-                    inputs.iter().all(|input| {
-                        input["uri"]
-                            .as_str()
-                            .and_then(|uri| crate::platform::uri_path(uri).ok())
-                            .and_then(|path| fs::read_to_string(path).ok())
-                            .as_deref()
-                            == input["source"].as_str()
-                    })
-                });
-            if !prepared && !reusable {
-                self.process = None;
-            }
-            if !reusable {
-                self.overlay_store = None;
-            }
-            self.files = files;
-            self.overlays = overlays;
-            if reusable {
-                let inputs=self.overlays.as_array().into_iter().flatten().filter_map(|input|{
-                    let path=crate::platform::uri_path(input["uri"].as_str()?).ok()?;
-                    Some(json!({"path":crate::platform::normalized(&path),"source":input["source"]}))
-                }).collect::<Vec<_>>();
-                self.process
-                    .as_ref()
-                    .and_then(|process| process._inputs.as_ref())
-                    .ok_or("missing live overlay input manifest")?
-                    .update(&json!(inputs))?;
-            }
-        }
-        if self.process.is_none() {
-            let mut command = Command::new(crate::platform::lua()?);
-            if let Some(explorer) = explorer {
-                command.env("TYPEQL_EXPLORER_URL", &explorer.url);
-            }
-            #[cfg(unix)]
-            {
-                command.process_group(0);
-            }
-            #[cfg(target_os = "linux")]
-            unsafe {
-                // A hard-killed stdio parent cannot run Drop. Do not leave its
-                // independently grouped Lua worker alive after editor shutdown.
-                let parent = std::process::id() as libc::pid_t;
-                command.pre_exec(move || {
-                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    if libc::getppid() != parent {
-                        libc::_exit(1);
-                    }
-                    Ok(())
-                });
-            }
-            let workspace = crate::workspace::Workspace::load(root)?;
-            workspace.verify()?;
-            workspace.configure(&mut command);
-            command.env(
-                "TYPEQL_LSP_RESTRICT",
-                if self.restricted { "1" } else { "0" },
-            );
-            let snapshot = if workspace.store_path() != Path::new(":memory:") {
-                let job = SnapshotJob::start(&workspace, &self.files)?;
-                command.env("TYPEQL_INPUT_SNAPSHOT_FILE", &job.path);
-                Some(job)
-            } else {
-                None
-            };
-            if rebind {
-                command.env("TYPEQL_REBIND_READY", "1");
-            }
-            let inputs: Vec<_> = self
-                .overlays
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|input| {
-                    let path = crate::platform::uri_path(input["uri"].as_str()?).ok()?;
-                    Some(
-                        json!({"path":crate::platform::normalized(&path),"source":input["source"]}),
-                    )
-                })
-                .collect();
-            command.env_remove("TYPEQL_STORE_INPUTS");
-            command.env_remove("TYPEQL_STORE_INPUTS_FILE");
-            let inputs = if workspace.store_path() != Path::new(":memory:") {
-                let unsaved = inputs.iter().any(|input| {
-                    let path = input["path"].as_str().unwrap();
-                    fs::read_to_string(path).ok().as_deref() != input["source"].as_str()
-                });
-                if unsaved && self.overlay_store.is_none() {
-                    // Publish the saved model independently first. A model built
-                    // while editing a new consumer buffer must still survive
-                    // shutting down this LSP and discarding its private overlay.
-                    let mut saved = Self {
-                        restricted: self.restricted,
-                        ..Default::default()
+                if !unsaved {
+                    return if operation == "explorer" {
+                        Err(error)
+                    } else {
+                        Ok(if operation == "completion" {
+                            json!([])
+                        } else {
+                            Value::Null
+                        })
                     };
-                    if let Some(flag) = &self.cancellation {
-                        saved.set_cancellation(flag.clone());
-                    }
-                    // A saved source can be broken while an unsaved overlay fixes
-                    // it. Preparation is best effort; the actual request validates
-                    // its private snapshot and handles model errors normally.
-                    let _ = saved.evaluate(root, "model", json!({}), json!([]), explorer);
-                    drop(saved);
-                    if self.cancelled() {
-                        return Err(REQUEST_CANCELLED.into());
-                    }
-                    self.overlay_store = Some(OverlayStore::new(root, &workspace.store_path())?);
-                }
-                if let Some(store) = &self.overlay_store {
-                    command.env("TYPEQL_STORE_FILE", &store.0);
-                }
-                let inputs = InputManifest::new(root, &json!(inputs))?;
-                command.env("TYPEQL_STORE_INPUTS_FILE", &inputs.0);
-                Some(inputs)
-            } else {
-                None
-            };
-            let mut child = command
-                .arg(workspace.library.join("lua/typeql/runtime/lsp_worker.lua"))
-                .arg("--stdio")
-                .current_dir(root)
-                .env("PWD", root)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::inherit())
-                .spawn()
-                .map_err(|failure| format!("cannot start Lua worker: {failure}"))?;
-            let input = child.stdin.take().unwrap();
-            let mut reader = BufReader::new(child.stdout.take().unwrap());
-            let (sender, output) = std::sync::mpsc::channel();
-            std::thread::spawn(move || loop {
-                let response = read_message(&mut reader);
-                let ended = !matches!(response, Ok(Some(_)));
-                if sender.send(response).is_err() || ended {
-                    break;
-                }
-            });
-            self.process = Some(Process {
-                child,
-                input,
-                output,
-                _inputs: inputs,
-                _snapshot: snapshot,
-                completed_requests: 0,
-            });
-        }
-        Ok(())
-    }
-
-    fn receive_response(
-        &mut self,
-        root: &Path,
-        operation: &str,
-        rebind: bool,
-        timeout: std::time::Duration,
-    ) -> Result<Value, String> {
-        let deadline = std::time::Instant::now() + timeout;
-        let mut cancelled_at = None;
-        let response = loop {
-            if self.cancelled() {
-                let since = cancelled_at.get_or_insert_with(std::time::Instant::now);
-                if since.elapsed() >= std::time::Duration::from_secs(2) {
-                    break Err(REQUEST_CANCELLED.to_string());
                 }
             }
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() {
-                break Err("Lua worker timed out".to_string());
-            }
-            match self
-                .process
-                .as_ref()
-                .unwrap()
-                .output
-                .recv_timeout(remaining.min(std::time::Duration::from_millis(20)))
-            {
-                Ok(response) => break response,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(_) => break Err("Lua worker exited without a response".to_string()),
-            }
-        }
-        .and_then(|response| {
-            response.ok_or_else(|| "Lua worker exited without a response".to_string())
-        });
-        let response = match response {
-            Ok(response) => response,
-            Err(failure) => {
-                self.process = None;
-                return Err(failure);
-            }
-        };
-        let process = self.process.as_mut().unwrap();
-        if let Some(dependencies) = response.get("dependencies").and_then(Value::as_array) {
-            for dependency in dependencies.iter().filter_map(Value::as_str) {
-                let path = root.join(dependency);
-                if !self.dependencies.contains(&path) {
-                    self.files
-                        .entry(path.clone())
-                        .or_insert_with(|| Stamp::at(&path));
-                    self.dependencies.push(path);
-                }
-            }
-        }
-        if let Some(inputs) = response.get("model_inputs").and_then(Value::as_array) {
-            self.model_inputs = inputs
-                .iter()
-                .filter_map(Value::as_str)
-                .map(PathBuf::from)
-                .collect();
-        }
-        if response.get("ok").and_then(Value::as_bool) != Some(true) {
-            // Lua declaration handles cannot survive a rolled-back command.
-            // Drop the owner together with the aborted semantic transaction.
-            self.process = None;
-            if response["code"] == "rebind" {
-                return Err(crate::tool_bridge::REBIND_REQUIRED.into());
-            }
-            if response["code"] == "restart" {
-                return Err(crate::tool_bridge::RESTART_REQUIRED.into());
-            }
-            return Err(response
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("Lua worker failed")
-                .to_string());
-        }
-        let result = response.get("result").cloned().unwrap_or(Value::Null);
-        process.completed_requests += 1;
-        if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
-            eprintln!(
-                "typeql-storage: operation={operation} model_built={} rebind={rebind} object_reads={} decoded_bytes={} object_writes={} write_transactions={} commits={}",
-                response["model_built"] == true,response["storage"]["object_reads"],response["storage"]["decoded_bytes"],response["storage"]["object_writes"],response["storage"]["write_transactions"],response["storage"]["commits"]
+            let started = Instant::now();
+            let response = self.raw(
+                &workspace,
+                &runtime.host,
+                operation,
+                request.clone(),
+                overlays.clone(),
+                explorer,
+                false,
+                rebind,
             );
+            if let Ok(response) = &response {
+                trace(operation, response, started.elapsed());
+            }
+            match response {
+                Ok(response) if response["ok"] == true => {
+                    let result = response.get("result").cloned().unwrap_or(Value::Null);
+                    if operation == "explorer" {
+                        typeql_protocol::contract::explorer_response(&request, &result)?;
+                    }
+                    self.warm(&workspace, &runtime.host, explorer, false)?;
+                    return Ok(result);
+                }
+                Ok(response)
+                    if matches!(
+                        response["code"].as_str(),
+                        Some("model-pending" | "binding-pending")
+                    ) =>
+                {
+                    rebind = response["code"] == "binding-pending";
+                    continue;
+                }
+                Ok(response) => {
+                    self.warm(&workspace, &runtime.host, explorer, false)?;
+                    return Err(response["error"]
+                        .as_str()
+                        .unwrap_or("Lua worker failed")
+                        .into());
+                }
+                Err(error) => {
+                    if !self.cancelled() {
+                        let _ = self.warm(&workspace, &runtime.host, explorer, false);
+                    }
+                    return Err(error);
+                }
+            }
         }
-        // The transport and native database owner can stay idle. Semantic facades
-        // and lexical environments were destroyed with the disposable request VM.
-        if rebind || response["release_owner"] == true {
+        Err("Workspace model is changing; retry the request".into())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn raw(
+        &mut self,
+        workspace: &Workspace,
+        host: &Host,
+        operation: &str,
+        request: Value,
+        overlays: Value,
+        explorer: Option<&Explorer>,
+        builder: bool,
+        rebind: bool,
+    ) -> Result<Value, String> {
+        if rebind {
             self.process = None;
         }
-        Ok(result)
+        self.warm(workspace, host, explorer, rebind)?;
+        let mut process = self.process.take().unwrap();
+        let session = process.session;
+        // Replenish while this process evaluates, so cancellation leaves an
+        // already loaded replacement in each request queue.
+        if !builder {
+            self.warm(workspace, host, explorer, false)?;
+        }
+        let binding = host.bind(session, overlays.clone(), builder, rebind && !builder);
+        let result = (|| {
+            let engine = loop {
+                if self.cancelled() {
+                    return Err(REQUEST_CANCELLED.into());
+                }
+                match binding.recv_timeout(Duration::from_millis(2)) {
+                    Ok(result) => break result?,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(e) => return Err(e.to_string()),
+                }
+            };
+            write_message(
+                &mut process.input,
+                &json!({"engine":engine,"operation":operation,"request":request,"overlays":overlays,"report_model_inputs":true}),
+            )?;
+            let deadline = Instant::now()
+                + if self.restricted {
+                    timeout(operation).min(Duration::from_secs(
+                        std::env::var("TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS")
+                            .ok()
+                            .and_then(|s| s.parse::<u64>().ok())
+                            .filter(|s| (1..=60).contains(s))
+                            .unwrap_or(5),
+                    ))
+                } else {
+                    timeout(operation)
+                };
+            loop {
+                if self.cancelled() {
+                    return Err(REQUEST_CANCELLED.into());
+                }
+                if Instant::now() >= deadline {
+                    return Err("Lua worker timed out".into());
+                }
+                match process.output.recv_timeout(Duration::from_millis(2)) {
+                    Ok(Ok(Some(value))) => return Ok(value),
+                    Ok(Ok(None)) => return Err("Lua worker exited without a response".into()),
+                    Ok(Err(e)) => return Err(e),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+        })();
+        drop(process);
+        let value = result?;
+        if builder {
+            trace(operation, &value, Duration::ZERO);
+        }
+        Ok(value)
     }
+}
+fn trace(operation: &str, response: &Value, elapsed: Duration) {
+    if std::env::var_os("TYPEQL_STORAGE_TRACE").is_none() {
+        return;
+    }
+    let t = &response["transport"];
+    let exchange = t["exchange_ns"].as_u64().unwrap_or(0);
+    let host = t["host_ns"].as_u64().unwrap_or(0);
+    let wall = t["wall_ns"].as_u64().unwrap_or(elapsed.as_nanos() as u64);
+    let mut counts: Vec<_> = t["methods"].as_object().into_iter().flatten().collect();
+    counts.sort_by_key(|(_, v)| std::cmp::Reverse(v[0].as_u64().unwrap_or(0)));
+    let top_count: Vec<_> = counts
+        .iter()
+        .take(10)
+        .map(|(k, v)| json!({"method":k,"count":v[0],"host_ns":v[1]}))
+        .collect();
+    counts.sort_by_key(|(_, v)| std::cmp::Reverse(v[1].as_u64().unwrap_or(0)));
+    let top_time: Vec<_> = counts
+        .iter()
+        .take(10)
+        .map(|(k, v)| json!({"method":k,"count":v[0],"host_ns":v[1]}))
+        .collect();
+    eprintln!(
+        "typeql-engine: {}",
+        json!({"operation":operation,"model_built":response["model_built"],"calls":t["calls"],"semantic_memo_hits":t["semantic_memo_hits"],"set_memo_hits":t["set_memo_hits"],"sent_bytes":t["sent_bytes"],"received_bytes":t["received_bytes"],"host_ns":host,"transport_ns":exchange.saturating_sub(host),"lua_ns":wall.saturating_sub(exchange),"wall_ns":wall,"top_count":top_count,"top_time":top_time})
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::syntax::{self, Position};
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -852,29 +579,36 @@ end
     const SOURCE: &str = "local p = require('sample.project')()\nlocal value = p.base.Model.field\nlocal result = value\n";
 
     #[test]
-    fn short_cancelled_evaluations_keep_the_worker_and_saved_model() {
+    fn cancellation_kills_only_the_request_and_preserves_the_saved_engine() {
         let fixture = Fixture::new();
         let mut worker = Worker::default();
-        let source = format!(
-            "local until_time=os.clock()+0.4; while os.clock()<until_time do end\n{SOURCE}"
-        );
-        fixture.hover(&mut worker, &source, json!([]));
-        let pid = worker.process.as_ref().unwrap().child.id();
-        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        fixture.hover(&mut worker, SOURCE, json!([]));
+        let model = worker.runtime.as_ref().unwrap().clone();
+        let before = model.host.stats().unwrap();
+        let flag = Arc::new(AtomicBool::new(false));
         worker.set_cancellation(flag.clone());
         let canceller = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(150));
-            flag.store(true, std::sync::atomic::Ordering::Release);
+            std::thread::sleep(Duration::from_millis(150));
+            flag.store(true, Ordering::Release);
+            Instant::now()
         });
-        fixture.hover(&mut worker, &source, json!([]));
-        canceller.join().unwrap();
-        assert_eq!(worker.process.as_ref().unwrap().child.id(), pid);
-        worker.set_cancellation(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
-            false,
-        )));
-        fixture.hover(&mut worker, &source, json!([]));
-        assert_eq!(worker.process.as_ref().unwrap().child.id(), pid);
+        let source = format!("while true do end\n{SOURCE}");
+        let position = Position {
+            line: 3,
+            character: 17,
+        };
+        let result=worker.evaluate(&fixture.root,"hover",json!({"source":source,"uri":"file:///tmp/consumer.lua","position":position,"syntax":syntax::hover(&source,position).unwrap().unwrap()}),json!([]),None);
+        let cancelled = canceller.join().unwrap();
+        assert_eq!(result.unwrap_err(), REQUEST_CANCELLED);
+        assert!(cancelled.elapsed() < Duration::from_millis(100));
+        assert!(worker.process.is_some());
+        worker.set_cancellation(Arc::new(AtomicBool::new(false)));
+        fixture.hover(&mut worker, SOURCE, json!([]));
         assert_eq!(fixture.builds(), 1);
+        assert_eq!(
+            before["saved_database_opens"],
+            model.host.stats().unwrap()["saved_database_opens"]
+        );
     }
 
     #[test]
@@ -884,8 +618,7 @@ end
         fs::write(&path, SOURCE).unwrap();
         let mut worker = Worker::default();
         worker.prepare(&fixture.root, None);
-        worker.finish_prepare(&fixture.root);
-        assert!(!fixture.root.join("builds").exists());
+        worker.runtime.as_ref().unwrap().wait(|| false).unwrap();
         let position = Position {
             line: 2,
             character: 17,
@@ -903,7 +636,6 @@ end
         // The transport stays alive; semantic objects belong to a closed VM.
         assert_eq!(fixture.builds(), 1);
         worker.prepare(&fixture.root, None);
-        worker.finish_prepare(&fixture.root);
         assert!(worker.process.is_some());
         let repeated = worker
             .evaluate(&fixture.root, "hover", request, json!([]), None)
@@ -930,7 +662,7 @@ end
         let changed = SOURCE.replace("local result = value", "local yet_another = value");
         fixture.hover(&mut worker, &changed, json!([]));
         assert_eq!(fixture.builds(), 1);
-        assert_eq!(worker.process.as_ref().unwrap().child.id(), pid);
+        assert_ne!(worker.process.as_ref().unwrap().child.id(), pid);
     }
     #[test]
     fn modules_loaded_before_the_model_keep_their_dependency_in_the_registry() {

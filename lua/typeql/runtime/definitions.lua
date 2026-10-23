@@ -324,7 +324,7 @@ function M.get(id)
   local value
   if spec.kind=='LexicalMap' then value=group(spec.members,nil,function(value) return decode_scope(value) end)
   elseif spec.kind=='Project' then
-    local existing=P.from_native(spec.native_id)
+    local existing=P.from_engine(spec.native_id)
     if existing then restored[id]=existing;return existing end
     value=P.restore(spec.native_id,spec);restored[id]=value
     NS.project(value).persisted=true
@@ -409,12 +409,12 @@ function M.get(id)
     end
   elseif spec.kind=='Metric' then
     get(spec.project)
-    value=E.from_native(spec.native_id);restored[id]=value
+    value=E.from_engine(spec.native_id);restored[id]=value
   elseif spec.kind=='Expression' then
     local st=spec.syntax
     local state={}
     for _,name in ipairs{'project','dtype','source','domain'} do state[name=='dtype' and 'type' or name]=get(st[name]) end
-    state.value=E.from_native(st.value)
+    state.value=E.from_engine(st.value)
     state.decl=get(st.decl);state.identity_owner=get(st.identity_owner);state.component=get(st.component);state.components={}
     for i,id in ipairs(st.components) do state.components[i]=M.get(id) end
     if clean(st.projection) then state.projection={};for name,id in pairs(st.projection) do state.projection[name]=M.get(id) end end

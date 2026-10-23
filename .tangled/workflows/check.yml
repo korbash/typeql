@@ -8,7 +8,6 @@ dependencies:
   - rustup
   - pkg-config
   - openssl
-  - lua54
   - nodejs_22
   - chromium
 steps:
@@ -24,8 +23,10 @@ steps:
       cargo clippy --manifest-path protocol/Cargo.toml --all-targets -- -D warnings
       cargo clippy --manifest-path core/Cargo.toml --all-targets -- -D warnings
       cargo clippy --manifest-path app/Cargo.toml --all-targets --all-features -- -D warnings
-  - name: Rust, Lua and SQL
-    command: cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- check
+  - name: Rust, embedded Lua and SQL without a system interpreter
+    command: |
+      for name in lua lua5.4 lua54; do if command -v "$name" >/dev/null 2>&1; then echo "Unexpected system interpreter: $name"; exit 1; fi; done
+      cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- check
   - name: SDK and Zed artifacts
     command: make zed-check
   - name: Wire contract, Angular and browser tests

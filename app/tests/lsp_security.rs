@@ -59,6 +59,9 @@ impl Lsp {
         let (sender, replies) = mpsc::channel();
         let reader = std::thread::spawn(move || {
             while let Some(reply) = read_message(&mut output).unwrap() {
+                if !reply["id"].is_number() {
+                    continue;
+                }
                 if sender.send(reply).is_err() {
                     break;
                 }
@@ -79,9 +82,15 @@ impl Lsp {
         write_message(&mut self.input, &value).unwrap();
     }
     fn reply(&self) -> Value {
-        self.replies
-            .recv_timeout(Duration::from_secs(30))
-            .expect("LSP stopped responding")
+        loop {
+            let reply = self
+                .replies
+                .recv_timeout(Duration::from_secs(30))
+                .expect("LSP stopped responding");
+            if reply["id"].is_number() {
+                return reply;
+            }
+        }
     }
     fn uri(&self) -> String {
         typeql_lsp::platform::file_uri(&self.root.join("view.lua"))
@@ -206,7 +215,7 @@ fn caught_errors_cannot_bypass_the_process_deadline_or_heap_limit() {
 }
 
 #[test]
-fn opening_a_dependency_cancels_editor_model_preparation() {
+fn opening_a_dependency_cancels_the_request_waiting_for_the_builder() {
     let mut lsp = Lsp::configured(false, false);
     lsp.open();
     fs::write(

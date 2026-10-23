@@ -72,7 +72,7 @@ function M.ensure(registry)
   end
   for _,value in pairs(inventory) do collect(value) end
   for _,ns in pairs(N.project(registry.project).spaces) do for _,value in pairs(N.state(ns).values) do collect(value) end end
-  N.prepare_semantic_ids(semantic_values)
+  local _,semantic_ids=N.prepare_semantic_ids(semantic_values)
   local ctx=I.add_registry(I.context(registry.project),registry)
   local data={dimensions=J.array(),declarations=J.array(),aliases=J.object(),namespaces=N.catalog(registry.project)}
   local values,by_path={},{}
@@ -82,13 +82,13 @@ function M.ensure(registry)
     if path then by_path[path]=D.type_of(item.value) end
     local group=path and path:match('^types%.') and 0 or path and path:match('^base%.') and 1 or 2
     data.dimensions[#data.dimensions+1]={type=key(item.value),rank=group*2+(S.state(D.type_of(item.value)).alias_of and 1 or 0),
-      link={name=S.name(item.value),path=path,typeAlias=not D.is_group_result(item.value),exports=N.metadata(registry.project,item.value),semanticId=N.semantic_id(item.value),description=S.state(item.value).description,definition=definition(item.value)}}
+      link={name=S.name(item.value),path=path,typeAlias=not D.is_group_result(item.value),exports=N.metadata(registry.project,item.value),semanticId=semantic_ids[item.value] or N.semantic_id(item.value),description=S.state(item.value).description,definition=definition(item.value)}}
   end
   for value,entry in pairs(ctx.exports) do
     local s=D.state(value)
     if s.declaration and s.domain and s.type then
       data.declarations[#data.declarations+1]={domain=key(s.domain),result=key(s.type),link={name=s.name,path=entry.path,
-        description=s.doc,invertible=s.inverse==true,exports=N.metadata(registry.project,value),semanticId=N.semantic_id(value),
+        description=s.doc,invertible=s.inverse==true,exports=N.metadata(registry.project,value),semanticId=semantic_ids[value] or N.semantic_id(value),
         identityRequest=D.identity_reference_inputs(value),definition=definition(value)}}
     end
   end

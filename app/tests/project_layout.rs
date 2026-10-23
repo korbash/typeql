@@ -23,29 +23,14 @@ impl Drop for Process {
         let _ = self.0.wait();
     }
 }
-fn executable(name: &str) -> PathBuf {
-    let direct = PathBuf::from(name);
-    if direct.is_absolute() && direct.is_file() {
-        return direct;
-    }
-    std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .map(|p| p.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| panic!("missing {name}"))
-}
 fn command(binary: &Path, project: &Path, path: &Path) -> Command {
     let mut cmd = Command::new(binary);
     cmd.current_dir(project)
         .env("TYPEQL_ROOT", project)
         .env("PATH", path)
-        .env(
-            "TYPEQL_LUA",
-            path.join(format!("lua{}", std::env::consts::EXE_SUFFIX)),
-        )
         .env("TYPEQL_EXPLORER_AUTOSTART", "0")
         .env_remove("TYPEQL_PROJECT_MODULE")
         .env_remove("TYPEQL_LIBRARY_ROOT")
-        .env_remove("TYPEQL_CORE_LIBRARY")
         .env_remove("LUA_PATH");
     cmd
 }
@@ -57,7 +42,7 @@ fn send(child: &mut Child, message: Value) {
     stdin.flush().unwrap();
 }
 #[test]
-#[ignore = "requires release/native artifacts and the built Angular frontend; run make layout-check"]
+#[ignore = "requires release artifacts and the built Angular frontend; run make layout-check"]
 fn separate_project_runtime() {
     let source_sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let selected_sdk = std::env::var_os("TYPEQL_TEST_PACKAGE").map(PathBuf::from);
@@ -70,28 +55,7 @@ fn separate_project_runtime() {
     let path = temporary.0.join("tools");
     fs::create_dir_all(project.join("lua/acme")).unwrap();
     fs::create_dir_all(&path).unwrap();
-    // Neither Python nor Node/npm is available to ANY tested entry point.
-    let lua = executable(&typeql_lsp::platform::lua().unwrap().to_string_lossy());
-    fs::copy(
-        &lua,
-        path.join(format!("lua{}", std::env::consts::EXE_SUFFIX)),
-    )
-    .unwrap();
-    #[cfg(windows)]
-    for directory in std::iter::once(lua.parent().unwrap().to_path_buf())
-        .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))
-    {
-        for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().to_lowercase();
-            if name.ends_with(".dll")
-                && ["lua", "libssl", "libcrypto"]
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix))
-            {
-                fs::copy(entry.path(), path.join(entry.file_name())).unwrap();
-            }
-        }
-    }
+    // No external language runtimes are available to the tested entry points.
     fs::write(
         project.join("typeql.json"),
         json!({"library":sdk,"entrypoint":"acme.model"}).to_string(),
@@ -99,9 +63,8 @@ fn separate_project_runtime() {
     .unwrap();
     fs::write(project.join("lua/acme/model.lua"),r#"local tq = require('typeql')
 local p = tq.project { name = 'acme' }
-local Item = p:dimension('Item', tq.String)
-p:metric(Item, 'id', tq.String, {inverse=true})
-p:metric(Item, 'label', tq.String)
+local Item = p:dimension {name='Item', identity=tq.String,
+  metrics={label=tq.returns(tq.String)}}
 local Items = p:table('items', { id=Item.id, label=Item.label })
 Item:from(Items)
 p:export { inventory = { Item=Item } }

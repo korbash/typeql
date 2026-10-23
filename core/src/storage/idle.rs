@@ -67,7 +67,11 @@ impl Idle {
                         state = wake.wait(state).unwrap();
                         continue;
                     }
-                    if crate::owner_lock::waiting(&task_path) {
+                    if if state.value.as_ref().is_some_and(|(db, _)| !db.read_only()) {
+                        crate::owner_lock::waiting_readers(&task_path)
+                    } else {
+                        crate::owner_lock::waiting(&task_path)
+                    } {
                         state.value.take();
                         continue;
                     }
@@ -86,15 +90,19 @@ impl Idle {
     }
     pub(super) fn take(&self) -> Option<(Handle, File)> {
         let value = self.state.0.lock().unwrap().value.take();
-        if crate::owner_lock::waiting(&self.path) {
+        if if value.as_ref().is_some_and(|(db, _)| !db.read_only()) {
+            crate::owner_lock::waiting_readers(&self.path)
+        } else {
+            crate::owner_lock::waiting(&self.path)
+        } {
             drop(value);
             None
         } else {
             value
         }
     }
-    pub(super) fn put(&self, database: Handle, lock: File) {
-        if !database.read_only() {
+    pub(super) fn put(&self, database: Handle, lock: File, retain_writer: bool) {
+        if !database.read_only() && !retain_writer {
             drop(database);
             drop(lock);
             return;

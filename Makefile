@@ -1,15 +1,10 @@
-LUA ?= lua5.4
-.PHONY: build check test native-build native-check app-build app-check zed-check web web-build web-check run layout-check package
+.PHONY: build check test app-build app-check zed-check web web-build web-check run layout-check package
 build:
 	cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- build
-native-build:
-	cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- native
-app-build: native-build
+app-build:
 	cargo build --manifest-path app/Cargo.toml
 app-check: app-build
 	cargo test --manifest-path app/Cargo.toml
-native-check: native-build
-	cargo test --manifest-path core/Cargo.toml
 zed-check:
 	cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- zed
 check:

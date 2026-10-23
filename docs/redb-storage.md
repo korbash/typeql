@@ -30,8 +30,8 @@ existing file without project metadata releases its read lock and reopens under
 the writer lock to initialize the schema; other metadata errors are reported.
 
 `SCHEMA_VERSION` is the single format version. Project metadata also records a
-codec-source digest, so embedders invalidate incompatible cached rows even without
-`TYPEQL_ENGINE_HASH`. Persisted role/index discriminants have explicit values.
+codec-source digest, so embedders invalidate incompatible cached rows alongside
+the compile-time engine identity. Persisted role/index discriminants have explicit values.
 Invalidation replaces the MessagePack state field while preserving body bytes,
 including nonfinite floats. Audits use a read transaction.
 
@@ -63,8 +63,10 @@ a JSON object tree before storage. JSON fields remain only where they are actual
 literals or transport/presentation data. Type references in stored engine rows
 are object IDs; compatibility string keys are reconstructed at the API boundary.
 CLI function resolution, invocation and JSON result transport share one command.
-The selected syntax helper is hashed with the engine at owner startup; probing
-its existence does not register its binary as a repeatedly hashed model input.
+The engine identity is a build constant containing the core source fingerprint,
+SDK version and explicit source revision when supplied. Startup does not hash
+executables. Rebuilding changed core sources invalidates the saved model; repeated
+starts of the same build retain it. Lua source inputs are validated separately.
 
 ## Explorer rows in objects
 
@@ -100,36 +102,27 @@ precomputed lattice matrix.
 CLI, LSP and Explorer use the project's `.typeql/model.redb` by default. No
 storage environment variable is required. `TYPEQL_STORE_FILE` can select another
 file; `:memory:` is an explicit isolated test backend. Embedders without a
-configured project root also keep their isolated native context. Failure to open
+configured project root can explicitly create an isolated in-memory Engine. Failure to open
 the configured disk file is an error, never an implicit memory fallback.
 
-Read-only redb handles hold a shared SDK OS file lock. Several processes can read
-the committed model concurrently. A worker can retain its read-only handle and
-redb page cache between commands; it retains no transaction while idle. A writer
-publishes its intent, and idle readers close their handles before releasing their
-shared locks. Active reads finish before the writer takes the exclusive lock.
-Read-to-write promotion rechecks the saved storage revision under that lock and
-retries with a fresh owner if another process committed in the meantime. A writer
-closes after committing; subsequent reads can retain a new read-only handle.
-The OS releases the lock
-after a killed process; redb recovers its last committed transaction. No lock
-is stolen based on a timestamp and no user service is restarted.
+Read-only redb handles hold a shared SDK OS file lock. Several processes may
+read committed state. EngineHost retains its handle and page cache between
+commands, without retaining an idle transaction. A hosted writer also retains
+its handle while uncontended; it yields to waiting readers and writers. Active
+commands finish before another process takes the exclusive lock. Promotion
+rechecks the stored revision under that lock. No lock is stolen by timestamp.
+The OS releases locks after process death, and redb recovers its last commit.
 
-Unsaved buffers use a private on-disk overlay seeded from the committed saved
-model while holding the same base lock. The saved model is prepared separately
-first, so closing an editor or discarding a buffer cannot discard the only built
-model. CLI and other LSP instances continue to use saved disk semantics. A
-worker's overlay files are removed when that worker generation is discarded;
-abruptly terminated parents can leave unused overlay files in `.typeql/overlays`.
+Host-owned overlays are private redb files copied from committed saved state
+while holding the base lock. ModelBuilder prepares the saved model independently
+of editor queries. Buffer generation changes and close retire overlays; shutdown
+removes them. Abruptly terminated parents may leave unused overlay files.
 
-LSP source buffers travel over its worker protocol. When a durable store is
-selected, its startup input manifest is passed through a private temporary file
-in the consumer's `.typeql/` directory (`TYPEQL_STORE_INPUTS_FILE`), removed when
-the worker stops. Source text is never placed in the process environment by the
-LSP; large models must not depend on the operating system's argument limits.
-Each semantic request has a 60-second default deadline. A fresh request VM may
-need to build a missing result or an invalidated registry; an explicit
-`TYPEQL_WORKER_TIMEOUT_SECONDS` can raise the deadline up to 600 seconds.
+Open buffers travel in framed worker messages, never in process environment
+variables or command arguments. Explicit EngineInputs belong to the Rust host;
+there is no worker-side input manifest. Requests wait for the independent saved
+builder and execute with a saved or overlay Engine. Request execution defaults
+to 60 seconds, Explorer and model building to 600; cancellation remains separate.
 
 Opening a durable file validates schema, project identity, engine hash and input
 hashes before reading a ready graph. A content change marks the changed file's
@@ -166,12 +159,10 @@ copy of every saved source file.
 Editor registry copies defer reading members until used; local assignment is
 isolated from the shared registry. Unmodified copies retain a durable reference
 when saving a lexical binding, instead of enumerating the complete model.
-The LSP retains its transport process and native redb owner, and creates a fresh
-Lua VM for every command. The VM and its semantic objects are destroyed after
-the response. The next request uses the persisted model and lexical rows;
-an unchanged saved registry does not require another factory execution. Unsaved
-buffer edits can reuse a private database owner. Removing a model overlay returns
-to the saved base rather than rebuilding the saved model in that private database.
+The LSP retains EngineHost and its redb Engines. Each request uses a disposable
+process and fresh embedded Lua VM; the next request restores needed persisted
+rows without rerunning an unchanged model factory. Unsaved generations retain
+their own host-owned overlay Engine, seeded from saved state.
 File/name declaration directories use the existing object selector index to
 restore matching lexical declarations without scanning every project declaration.
 
@@ -247,61 +238,27 @@ The inventory includes names, so adding/removing a Lua module still invalidates
 the model. The digest format is versioned; upgrading from the old format
 invalidates the old saved model, as an SDK change normally does.
 
-LSP `initialize` only reports capabilities. Explorer startup begins in a background
-thread after `initialized`. The first semantic request starts its Lua owner and
-input scanner on a stable worker thread. A private,
-atomically published `.typeql/input-snapshot-*.json` transfers only hashes and
-file metadata to the native owner. The native owner must await a successful
-scan and check its root, inventory and file identities before using saved rows.
-Unix inode/ctime checks detect atomic replacement and same-size edits with
-restored mtime; platforms without these identities rehash instead of accepting
-the startup hint. A missing/failed scan is an error, never an unvalidated read.
-The handoff file and its scanner are removed/joined when the owner stops.
-Stopping an owner cancels its background scan between read blocks before
-joining it; shutdown does not wait for the remaining artifact hashes.
+LSP initialized starts a dedicated ModelBuilder. EngineHost validates the input
+inventory before serving saved rows and retains the redb handle and page cache.
+A saved-file watcher and didSave restart only the builder when inputs change.
+Requests wait cancellably for readiness. Unsaved buffer generations use private
+redb snapshots copied from the committed saved Engine; closing or changing a
+buffer retires them. Shutdown aborts sessions and removes overlay files.
 
-Editor and Explorer requests have separate bounded queues. The protocol keeps
-reading buffer changes, cancellation and shutdown while a worker evaluates.
-Cancellation replies immediately. An active worker has two seconds to finish
-and commit its valid cache before its process group is killed; queued cancellations
-produce LSP error -32800. Document changes invalidate old snapshots with -32801;
-their later worker results are discarded. Editor evaluation failures return
-null for hover/definition and an empty completion list. Explicit Explorer errors
-remain visible. Editor deadlines default to 60 seconds
-(`TYPEQL_WORKER_TIMEOUT_SECONDS`), Explorer deadlines to 600 seconds
-(`TYPEQL_EXPLORER_TIMEOUT_SECONDS`); both accept 1–600. Initialization schedules
-background preparation on the stable worker threads that create each child,
-preserving Linux parent-death signal semantics.
+Editor and Explorer have separate bounded queues and one precompiled replacement
+worker per queue. Cancellation kills the active process group immediately and
+EOF aborts its host-owned command. Explicit cancellation returns -32800; document
+changes cancel both queues with -32801 and do not cancel the saved builder.
+Editor failures return null or an empty completion list; Explorer errors remain
+visible. Editor deadlines default to 60 seconds, Explorer/model deadlines to 600.
+The worker is the same executable with embedded Lua, with fresh request VMs;
+there is no external interpreter or process-level Lua FFI module.
 
-Local editor projects in stdio LSP and HTTP code hints use their normal Lua
-environment by default. `TYPEQL_LSP_RESTRICT=1` opts into a limited environment
-with file/environment read access, a default 256 MiB Lua heap limit
-(`TYPEQL_LSP_MEMORY_LIMIT_BYTES`, minimum 1 MiB), and a five-second process deadline
-(`TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS`, 1–60). The parent enforces this deadline;
-Lua protected calls cannot intercept it. Caught allocation failures still reject
-the command. Standard libraries are private copies and host metatables are not
-exposed in this optional mode. The heap limit covers Lua allocations, not total
-worker RSS or Rust storage allocations. Whole-registry
-callback capture requires `TYPEQL_LSP_CAPTURE_REGISTRY=1`.
-`TYPEQL_LSP_TRUST_PROJECT=1` overrides the optional restricted policy.
-Explicit Explorer requests over LSP and HTTP use the normal project runtime;
-they share the same execution policy. The process deadline and cancellation
-still apply. Restricted editor evaluation permits reading arbitrary files and
-environment variables; it is a capability boundary, not OS isolation.
-
-Parent generation checks inspect metadata rather than hashing the same source
-contents again. Native command boundaries remain authoritative: they perform
-fresh content scans before semantic use and before commit. A startup digest is
-reused only once after checking its metadata; it is not a permanent source
-cache. Engine binary hashes can be reused within an owner while Unix file
-identities remain unchanged. Source/environment/engine changes during a command
-still reject that command. Package integrity verification remains a separate
-check when launching a packaged SDK.
-
-`TYPEQL_STORAGE_TRACE=1` reports input count, content-read attempts, reader count
-and scan time, plus the first request's wait for SDK preparation. It separates
-validation cost from model factory execution; a background preparation entry is
-not evidence that the project model was built.
+Only source/environment input digests are scanned at startup. Engine identity is
+the compile-time constant described above. No binary digest is read for engine
+validation. Package integrity checks remain separate from semantic input reuse.
+TYPEQL_STORAGE_TRACE reports calls, frame bytes, host/transport/Lua time and top
+operations for each completed build and request.
 
 ## Reproducible measurements
 

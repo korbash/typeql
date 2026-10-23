@@ -1,4 +1,3 @@
-#!/usr/bin/env lua5.4
 package.path = './lua/?.lua;./lua/?/init.lua;./?.lua;' .. package.path
 local tq = require('typeql')
 local schema = require('examples.dimensions.schema')

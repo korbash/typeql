@@ -1,4 +1,3 @@
-#!/usr/bin/env lua5.4
 -- Полный пример встроенных типов, множеств и точности времени.
 package.path='./lua/?.lua;./lua/?/init.lua;./?.lua;'..package.path
 local tq=require('typeql')

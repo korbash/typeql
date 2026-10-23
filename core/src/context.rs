@@ -1,4 +1,4 @@
-//! One semantic context per native Lua module; released by Lua's collector.
+//! A semantic context for one engine session, owned by its Rust coordinator.
 use std::cell::RefCell;
 use std::rc::Rc;
 pub(crate) struct CoreContext {
@@ -19,82 +19,6 @@ impl Default for CoreContext {
     }
 }
 impl CoreContext {
-    pub(crate) fn configured() -> Result<Self, crate::CoreError> {
-        if let Some(store) = REQUEST_STORE.with(|slot| slot.borrow().clone()) {
-            store.start_command()?;
-            return Ok(Self::new(store));
-        }
-        let path = std::env::var_os("TYPEQL_STORE_FILE").or_else(|| {
-            std::env::var_os("TYPEQL_ROOT").map(|root| {
-                std::path::PathBuf::from(root)
-                    .join(".typeql/model.redb")
-                    .into_os_string()
-            })
-        });
-        let store = match path {
-            Some(path) if path == ":memory:" => crate::storage::Store::memory()?,
-            Some(path) => {
-                let root = std::env::var("TYPEQL_ROOT").unwrap_or_default();
-                let library = std::env::var_os("TYPEQL_LIBRARY_ROOT")
-                    .filter(|_| !root.is_empty())
-                    .map(std::path::PathBuf::from);
-                let helper = std::env::var_os("TYPEQL_LSP_BIN")
-                    .map(std::path::PathBuf::from)
-                    .or_else(|| {
-                        std::env::var_os("TYPEQL_LIBRARY_ROOT").map(|root| {
-                            std::path::PathBuf::from(root)
-                                .join("bin")
-                                .join(format!("typeql{}", std::env::consts::EXE_SUFFIX))
-                        })
-                    })
-                    .unwrap_or_default();
-                let native = std::env::var_os("TYPEQL_CORE_LIBRARY")
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_default();
-                let hint = std::env::var_os("TYPEQL_INPUT_SNAPSHOT_FILE");
-                let scan_root = root.clone();
-                let scan_native = native.clone();
-                let scan_helper = helper.clone();
-                // Input I/O overlaps opening/recovering redb. The LSP can start
-                // this scan even earlier, in parallel with spawning its owner.
-                let scan = std::thread::spawn(move || match hint {
-                    Some(path) => crate::inputs::Snapshot::wait(std::path::Path::new(&path)),
-                    None => crate::inputs::Snapshot::scan(
-                        std::path::Path::new(&scan_root),
-                        library.as_deref(),
-                        &[scan_native, scan_helper],
-                        None,
-                        &[],
-                    ),
-                });
-                let opened = crate::storage::Store::shared(std::path::Path::new(&path));
-                let snapshot = scan.join().map_err(|_| "input scanner panicked")??;
-                let mut store = opened?;
-                let engine = snapshot.engine_hash(
-                    &native,
-                    &helper,
-                    std::env::var("TYPEQL_ENGINE_HASH").ok().as_deref(),
-                );
-                for attempt in 0..3 {
-                    match store.configure_snapshot(&root, &engine, snapshot.clone()) {
-                        Ok(()) => return Ok(Self::new(store)),
-                        Err(error)
-                            if attempt < 2 && matches!(error, crate::CoreError::Restart(_)) =>
-                        {
-                            let _ = store.abort();
-                            let _ = store.finish_command();
-                            drop(store);
-                            store = crate::storage::Store::shared(std::path::Path::new(&path))?;
-                        }
-                        Err(error) => return Err(error),
-                    }
-                }
-                unreachable!()
-            }
-            None => crate::storage::Store::memory()?,
-        };
-        Ok(Self::new(store))
-    }
     pub(crate) fn new(store: Rc<crate::storage::Store>) -> Self {
         Self {
             arena: RefCell::new(crate::arena::Arena::new(Rc::clone(&store))),
@@ -173,9 +97,6 @@ impl CoreContext {
             *self.failure.borrow_mut() = Some(error);
         }
     }
-    pub(crate) fn failure(&self) -> Option<crate::error::CoreError> {
-        self.failure.borrow().clone()
-    }
 }
 fn initial_context() -> Option<Rc<CoreContext>> {
     // Unit tests exercise internal algorithms directly; production entry points
@@ -190,17 +111,6 @@ fn initial_context() -> Option<Rc<CoreContext>> {
     }
 }
 thread_local! {static CURRENT: RefCell<Option<Rc<CoreContext>>> = RefCell::new(initial_context());}
-thread_local! {static REQUEST_STORE: RefCell<Option<Rc<crate::storage::Store>>> = const {RefCell::new(None)};}
-pub(crate) fn isolated<T>(store: Rc<crate::storage::Store>, f: impl FnOnce() -> T) -> T {
-    struct Restore(Option<Rc<crate::storage::Store>>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            REQUEST_STORE.with(|slot| *slot.borrow_mut() = self.0.take());
-        }
-    }
-    let _restore = Restore(REQUEST_STORE.with(|slot| slot.replace(Some(store))));
-    f()
-}
 pub(crate) fn with<T>(f: impl FnOnce(&CoreContext) -> T) -> T {
     let context = CURRENT
         .with(|c| c.borrow().clone())
@@ -234,7 +144,7 @@ mod tests {
     fn failures_are_scoped_to_the_active_command_and_keep_their_code() {
         let context = CoreContext::default();
         context.fail(crate::CoreError::Rebind);
-        assert!(context.failure().is_none());
+        assert!(context.failure.borrow().is_none());
         context.command("begin").unwrap();
         context.command("commit").unwrap();
         context.fail(crate::CoreError::Internal("outside command".into()));

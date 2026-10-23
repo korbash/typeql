@@ -473,7 +473,7 @@ local function decode_candidates(entries,available)
   return candidates
 end
 local function native_candidates(receiver,name,context,method)
-  local cached=context and context._native_catalog
+  local cached=context and context._engine_catalog
   if cached and rawequal(cached.receiver,receiver) and method~='catalog' and method~='interface' then
     local entry=cached.value.entries[name]
     return entry and decode_candidates(method=='resolve' and entry.best or entry.candidates,cached.available) or {},entry and entry.full or false
@@ -499,8 +499,14 @@ local function native_candidates(receiver,name,context,method)
         rank=candidate.rank,namespace_rank=candidate.namespace_rank,
         lifted=combined and ds[receiver] and (ds[receiver].lifted_fields or {})[state.name]==candidate.value,
         catalog_member=combined and ds[receiver] and (ds[receiver].catalog_members or {})[candidate.value]==true,
-        visibility=M.declaration_visibility(candidate.value,receiver),semantic_id=selected and eligible and require('typeql.namespaces').semantic_id(candidate.value) or nil,eligible=eligible}
+        visibility=M.declaration_visibility(candidate.value,receiver),eligible=eligible}
     end
+  end
+  if selected then
+    local values={}
+    for _,entry in ipairs(declarations) do if entry.eligible then values[#values+1]=available[entry.id].value end end
+    local _,ids=require('typeql.namespaces').prepare_semantic_ids(values)
+    for _,entry in ipairs(declarations) do if entry.eligible then entry.semantic_id=ids[available[entry.id].value] end end
   end
   local options={types=domains,declarations=declarations,name=name,selected_namespaces=selected,
     receiver_metric=receiver_state and receiver_state.value and engine.state(receiver_state.value).native_id}
@@ -518,7 +524,7 @@ local function native_candidates(receiver,name,context,method)
     result=sets.request(method or 'candidates',M.type_of(receiver),nil,options)
   end
   if method=='catalog' or method=='interface' then
-    context._native_catalog={receiver=receiver,available=available,value=result}
+    context._engine_catalog={receiver=receiver,available=available,value=result}
     return result
   end
   local decoded=decode_candidates(result.candidates,available)
@@ -1325,7 +1331,7 @@ local function bin(a,b,symbol)
     right_literal=type(b)=='number' and require('typeql.native').scalar(b) or nil})
   local response=require('typeql.native').request{operation='metric_binary',semantics=semantics,operator=symbol,left=left,right=right}
   local raw=engine.materialize(response,{project=engine.state(parents[1]).project,
-    source=engine.source_from_native(response.source_metric),parents=parents},preferred)
+    source=engine.source_from_engine(response.source_metric),parents=parents},preferred)
   return wrap(raw,engine.state(raw).returns,source_of(M.is(a) and a or b))
 end
 

@@ -5,8 +5,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-// Native shared libraries use dynamic TLS. Avoid resolving TLS on every
-// allocation when no request has opted into allocation telemetry.
+// Avoid accessing TLS on every allocation when no request has opted into
+// allocation telemetry in the embedding executable.
 static ACTIVE_METERS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy, Default)]
@@ -28,9 +28,7 @@ fn record(update: impl FnOnce(&mut Counts)) {
         }
     });
 }
-struct Allocator;
-#[global_allocator]
-static ALLOCATOR: Allocator = Allocator;
+pub struct Allocator;
 unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let pointer = System.alloc(layout);
@@ -104,30 +102,5 @@ impl Drop for Meter<'_> {
         if self.enabled {
             ACTIVE_METERS.fetch_sub(1, Ordering::Relaxed);
         }
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn enabled_requests_count_allocations_and_restore_the_disabled_owner() {
-        let stats = crate::diagnostics::Stats::default();
-        stats.enabled.set(true);
-        {
-            let _meter = Meter::new(&stats);
-            let mut values = Vec::<u8>::with_capacity(32);
-            values.extend_from_slice(&[7; 32]);
-            values.reserve(128);
-            std::hint::black_box(&values);
-        }
-        assert!(stats.allocations.get() >= 1);
-        assert!(stats.reallocations.get() >= 1);
-        assert!(stats.deallocations.get() >= 1);
-        assert!(stats.requested_bytes.get() >= 160);
-        let before = stats.allocations.get();
-        let values = vec![3; 64];
-        std::hint::black_box(&values);
-        assert_eq!(stats.allocations.get(), before);
-        assert!(COUNTS.with(|c| c.get().is_none()));
     }
 }

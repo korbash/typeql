@@ -241,10 +241,10 @@ local function decode_source(s)
   if s.dimensions then out.dimensions={};for i,id in ipairs(s.dimensions) do
     local metric=require('typeql.metric')
     local metric_id=s.dimension_metrics and s.dimension_metrics[i]
-    out.dimensions[i]=metric_id and metric_id~=json.null and metric.from_native(metric_id) or metric.from_expression(M.ref(id))
+    out.dimensions[i]=metric_id and metric_id~=json.null and metric.from_engine(metric_id) or metric.from_expression(M.ref(id))
   end end
   if s.conditions and #s.conditions>0 then
-    out.conditions={};for i,id in ipairs(s.conditions) do out.conditions[i]=require('typeql.metric').from_native(id) end
+    out.conditions={};for i,id in ipairs(s.conditions) do out.conditions[i]=require('typeql.metric').from_engine(id) end
   end
   for _,key in ipairs(source_lists) do
     if s[key] and #s[key]>0 then out[key]={};for i,child in ipairs(s[key]) do out[key][i]=decode_source(child) end end
@@ -276,13 +276,13 @@ function M.source_from_id(id)
     if key=='dimensions' then
       local out={};for i,expression in ipairs(data.dimensions or {}) do
         local metric=data.dimension_metrics and data.dimension_metrics[i]
-        out[i]=metric and metric~=json.null and require('typeql.metric').from_native(metric)
+        out[i]=metric and metric~=json.null and require('typeql.metric').from_engine(metric)
           or require('typeql.metric').from_expression(M.ref(expression))
       end
       return #out>0 and out or nil
     end
     if key=='conditions' then
-      local out={};for i,metric in ipairs(data.conditions or {}) do out[i]=require('typeql.metric').from_native(metric) end
+      local out={};for i,metric in ipairs(data.conditions or {}) do out[i]=require('typeql.metric').from_engine(metric) end
       return #out>0 and out or nil
     end
     if key=='dimension_filter' then return data.dimension_filter~=json.null and data.dimension_filter and M.ref(data.dimension_filter) or nil end

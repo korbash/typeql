@@ -24,24 +24,6 @@ pub(crate) struct Stats {
 pub(crate) fn add(counter: &Cell<u64>, value: u64) {
     counter.set(counter.get() + value)
 }
-#[cfg(target_os = "linux")]
-pub(crate) fn cpu_ns() -> u64 {
-    #[repr(C)]
-    struct Timespec {
-        sec: std::ffi::c_long,
-        nsec: std::ffi::c_long,
-    }
-    extern "C" {
-        fn clock_gettime(clock: std::ffi::c_int, time: *mut Timespec) -> std::ffi::c_int;
-    }
-    let mut t = Timespec { sec: 0, nsec: 0 };
-    unsafe { clock_gettime(3, &mut t) };
-    t.sec as u64 * 1_000_000_000 + t.nsec as u64
-}
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn cpu_ns() -> u64 {
-    0
-}
 pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     crate::context::with(|c| {
         if let Some(enabled) = request["enabled"].as_bool() {

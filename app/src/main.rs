@@ -16,19 +16,14 @@ fn project_root() -> Result<PathBuf, String> {
 
 fn run_lua(arguments: &[String]) -> Result<i32, String> {
     let workspace = typeql_lsp::workspace::Workspace::discover()?;
-    let mut command = std::process::Command::new(typeql_lsp::platform::lua()?);
+    let mut command = std::process::Command::new(typeql_lsp::platform::worker_binary()?);
     workspace.configure(&mut command);
-    // --run accepts a script path relative to the caller, including when a
-    // descriptor redirects model/runtime state to a nested project.
     let cwd = env::current_dir().map_err(|e| e.to_string())?;
     command
         .current_dir(&cwd)
         .env("PWD", typeql_lsp::platform::normalized(&cwd));
-    let status = command
-        .arg(workspace.library.join("lua/typeql/runtime/run.lua"))
-        .args(arguments)
-        .status()
-        .map_err(|e| e.to_string())?;
+    command.arg("worker").arg("--run").args(arguments);
+    let status = typeql_lsp::worker::run_remote(&workspace, &mut command)?;
     Ok(status.code().unwrap_or(1))
 }
 
@@ -58,8 +53,35 @@ fn run_syntax(operation: &str) -> Result<i32, String> {
     Ok(0)
 }
 
+#[global_allocator]
+static ALLOCATOR: typeql_core::Allocator = typeql_core::Allocator;
+
 fn main() {
     let arguments: Vec<String> = env::args().collect();
+    // Worker invocations already belong to their parent's selected SDK.
+    if arguments.get(1).map(String::as_str) == Some("worker") {
+        let result = typeql_lsp::lua_worker::run(&arguments[2..]);
+        match result {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("typeql worker: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if arguments.get(1).map(String::as_str) == Some("--check-lua") {
+        match typeql_lsp::lua_worker::check_files(&arguments[2..]) {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if arguments.get(1).map(String::as_str) == Some("--engine-hash") {
+        println!("{}", typeql_core::ENGINE_HASH);
+        return;
+    }
     // Delegate to the SDK explicitly selected by this project.
     if !arguments.get(1).is_some_and(|a| {
         matches!(

@@ -4,3 +4,5 @@ pub mod contract;
 pub mod inputs;
 pub mod owner_lock;
 pub mod protocol;
+
+pub mod engine;

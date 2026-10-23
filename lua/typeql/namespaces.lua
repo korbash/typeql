@@ -99,24 +99,7 @@ local function semantic_input(value)
   return {domain=domain_key,type=dtype,domain_chain=domain_chain,source_chain=source_chain},
     {expression=expression,source=raw.source,domain=domain_key,dtype=dtype,source_revision=source_revision}
 end
-function M.prepare_semantic_ids(values)
-  local json=require('typeql.json')
-  local entries,expressions,owners,snapshots=json.array(),{}, {},{}
-  local seen={}
-  for _,value in ipairs(values) do if not seen[value] then
-    seen[value]=true
-    local request,snapshot=semantic_input(value)
-    if type(request)=='table' then
-      entries[#entries+1]=request;expressions[#expressions+1]=snapshot.expression
-      owners[#owners+1]=value;snapshots[#snapshots+1]=snapshot
-    end
-  end end
-  if #entries==0 then return end
-  local graph=require('typeql.graph').snapshot(nil,{expressions=expressions,shallow_plans=true,skip_grouping=true})
-  local result=require('typeql.native').request{operation='expressions',method='semantic_id',graph=graph,entries=entries}
-  return result.values
-end
-function M.semantic_id(value)
+local function persisted_semantic_id(value)
   local definitions=package.loaded['typeql.runtime.definitions']
   local target=definitions and definitions.known_id(value)
   if target then
@@ -126,6 +109,31 @@ function M.semantic_id(value)
       if stored~=require('typeql.json').null then return stored end
     end
   end
+end
+function M.prepare_semantic_ids(values)
+  local json=require('typeql.json')
+  local entries,expressions,owners,ids=json.array(),{}, {},{}
+  local seen={}
+  for _,value in ipairs(values) do if not seen[value] then
+    seen[value]=true
+    local stored=persisted_semantic_id(value)
+    if stored then ids[value]=stored
+    else
+      local request,snapshot=semantic_input(value)
+      if type(request)=='table' then
+        entries[#entries+1]=request;expressions[#expressions+1]=snapshot.expression;owners[#owners+1]=value
+      else ids[value]=request end
+    end
+  end end
+  if #entries==0 then return json.array(),ids end
+  local graph=require('typeql.graph').snapshot(nil,{expressions=expressions,shallow_plans=true,skip_grouping=true})
+  local result=require('typeql.native').request{operation='expressions',method='semantic_id',graph=graph,entries=entries}
+  for i,value in ipairs(owners) do ids[value]=result.values[i] end
+  return result.values,ids
+end
+function M.semantic_id(value)
+  local stored=persisted_semantic_id(value)
+  if stored then return stored end
   local request,snapshot=semantic_input(value)
   if type(request)~='table' then return request end
   local graph=require('typeql.graph').snapshot(nil,{expressions={snapshot.expression},shallow_plans=true,skip_grouping=true})
@@ -240,12 +248,13 @@ local function build_index(ps)
       local id=handles[entry.value]
       if not id then
         objects[#objects+1]=entry.value;id=#objects;handles[entry.value]=id
-        semantic_ids[entry.value]=M.semantic_id(entry.value)
       end
-      node.entries[#node.entries+1]={value=id,name=entry.name,namespace=entry.namespace,path=entry.path,semantic_id=semantic_ids[entry.value]}
+      node.entries[#node.entries+1]={value=id,name=entry.name,namespace=entry.namespace,path=entry.path}
     end
     descriptors[#descriptors+1]=node
   end
+  local _,ids=M.prepare_semantic_ids(objects);semantic_ids=ids
+  for _,node in ipairs(descriptors) do for _,entry in ipairs(node.entries) do entry.semantic_id=semantic_ids[objects[entry.value]] end end
   ps.index_members=setmetatable(handles,{__mode='k'})
   local result=require('typeql.native').request{operation='namespaces',method='index',spaces=descriptors}
   local function decode(entries)

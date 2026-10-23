@@ -44,8 +44,8 @@ end
         send(
             json!({"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":uri},"position":position}}),
         );
-        // The durable manifest must also contain an unsaved input larger than
-        // Linux's per-string exec limit and invalidate the previous graph.
+        // Framed buffer messages also carry unsaved input larger than Linux's
+        // per-string exec limit and invalidate the previous overlay graph.
         let unsaved = model.replace("tq.String", "tq.Number");
         send(
             json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":typeql_lsp::platform::file_uri(&root.join("demo/model.lua")),"languageId":"lua","version":1,"text":unsaved}}}),
@@ -83,7 +83,12 @@ end
         for message in input {
             write_message(&mut writer, &message).unwrap();
             if message.get("id").is_some() {
-                let reply = read_message(&mut reader).unwrap().expect("LSP exited");
+                let reply = loop {
+                    let value = read_message(&mut reader).unwrap().expect("LSP exited");
+                    if value["id"].is_number() {
+                        break value;
+                    }
+                };
                 assert_eq!(reply["id"], message["id"]);
                 replies.push(reply);
             }

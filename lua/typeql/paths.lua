@@ -40,5 +40,4 @@ end
 M.executable_suffix = M.windows and '.exe' or ''
 -- Lua uses .so for C modules on both Linux and macOS; Cargo's macOS .dylib
 -- is copied to that module name during the build.
-M.native_filename = M.windows and '_native.dll' or '_native.so'
 return M

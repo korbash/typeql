@@ -1,7 +1,7 @@
 use crate::workspace::Workspace;
 use serde_json::{json, Value};
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::BufReader,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 pub type Result<T> = std::result::Result<T, String>;
@@ -9,6 +9,8 @@ pub const REBIND_REQUIRED: &str = "TypeQL ready model requires a fresh Lua bindi
 pub const RESTART_REQUIRED: &str = "TypeQL semantic generation changed";
 pub struct Bridge {
     child: Child,
+    host: crate::engine_host::Host,
+    session: u64,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
 }
@@ -16,6 +18,7 @@ impl Drop for Bridge {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        self.host.disconnect(self.session);
     }
 }
 impl Bridge {
@@ -23,14 +26,23 @@ impl Bridge {
         Self::with_rebind(w, false)
     }
     pub fn with_rebind(w: &Workspace, rebind: bool) -> Result<Self> {
-        let mut cmd = Command::new(crate::platform::lua()?);
+        let host = crate::engine_host::Host::start(w.clone())?;
+        let endpoint = host.connect()?;
+        let engine = host
+            .bind(endpoint.session, json!([]), true, false)
+            .recv()
+            .map_err(|e| e.to_string())??;
+        let mut cmd = Command::new(crate::platform::worker_binary()?);
         w.configure(&mut cmd);
         if rebind {
             cmd.env("TYPEQL_REBIND_READY", "1");
         }
         cmd.env("TYPEQL_EXPLORER_AUTOSTART", "0");
+        cmd.env("TYPEQL_ENGINE_SESSION", endpoint.session.to_string())
+            .env("TYPEQL_ENGINE_ID", engine.to_string());
+        crate::worker::inherit(&mut cmd, &endpoint)?;
         let mut child = cmd
-            .arg(w.library.join("lua/typeql/runtime/cli_worker.lua"))
+            .args(["worker", "--bridge"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -40,18 +52,13 @@ impl Bridge {
             input: child.stdin.take().unwrap(),
             output: BufReader::new(child.stdout.take().unwrap()),
             child,
+            host,
+            session: endpoint.session,
         })
     }
     pub fn request(&mut self, r: Value) -> Result<Value> {
-        writeln!(self.input, "{r}")
-            .and_then(|_| self.input.flush())
-            .map_err(|e| e.to_string())?;
-        let mut line = String::new();
-        self.output
-            .read_line(&mut line)
-            .map_err(|e| e.to_string())?;
-        let result: Value = serde_json::from_str(&line)
-            .map_err(|e| format!("Lua bridge response: {e}; process may have exited"))?;
+        crate::protocol::write_message(&mut self.input, &r)?;
+        let result = crate::protocol::read_message(&mut self.output)?.ok_or("CLI worker exited")?;
         if result["code"] == "rebind" {
             return Err(REBIND_REQUIRED.into());
         }

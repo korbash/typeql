@@ -9,6 +9,7 @@ pub enum CoreError {
     Invalid(String),
     Internal(String),
     Limit(String),
+    ModelPending { binding: bool },
 }
 impl CoreError {
     pub fn code(&self) -> &'static str {
@@ -20,6 +21,8 @@ impl CoreError {
             Self::Invalid(_) => "invalid-request",
             Self::Internal(_) => "internal",
             Self::Limit(_) => "resource-limit",
+            Self::ModelPending { binding: true } => "binding-pending",
+            Self::ModelPending { binding: false } => "model-pending",
         }
     }
     pub(crate) fn from_panic(failure: Box<dyn Any + Send>) -> Self {
@@ -57,6 +60,11 @@ impl fmt::Display for CoreError {
             | Self::Invalid(s)
             | Self::Internal(s)
             | Self::Limit(s) => f.write_str(s),
+            Self::ModelPending { binding } => f.write_str(if *binding {
+                "model binding pending"
+            } else {
+                "saved model pending"
+            }),
         }
     }
 }

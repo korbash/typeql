@@ -31,6 +31,23 @@ impl QueryBackend for Fixture {
 }
 #[tokio::main]
 async fn main() {
+    // Algorithm fixtures use the rlib directly; model/UI fixtures below use
+    // the production EngineHost and disposable embedded-Lua workers.
+    if std::env::args().any(|arg| arg == "--evaluate") {
+        use std::io::Read;
+        let mut input = String::new();
+        std::io::stdin().read_to_string(&mut input).unwrap();
+        let mut request: Value = serde_json::from_str(&input).unwrap();
+        request["operation"] = json!("explorer");
+        match typeql_core::Engine::memory().and_then(|engine| engine.request(request)) {
+            Ok(value) => println!("{}", value),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let root = std::env::var("TYPEQL_ROOT")
         .unwrap_or_else(|_| std::env::current_dir().unwrap().to_string_lossy().into());
     let mut settings = Settings::load(Path::new(&root)).unwrap();

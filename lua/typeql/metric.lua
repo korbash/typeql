@@ -159,7 +159,7 @@ local function new_metric(state)
   ast.confirm_sources(source_entries)
   local scalar=sets.decode(response.scalar,preferred)
   state.type,state.returns=sets.from_key(scalar.type,scalar),sets.from_key(scalar.returns,scalar)
-  state.nullable=nil;state._native_nullable=scalar.nullable
+  state.nullable=nil;state._engine_nullable=scalar.nullable
   state.unused=response.metadata.unused
   state.unused_origins=response.metadata.unused_origins or state.unused_origins
   state.native_id=response.id
@@ -193,7 +193,7 @@ function M.materialize(response,state,preferred)
   end
   local scalar=sets.decode(response.scalar,preferred)
   state.type,state.returns=sets.from_key(scalar.type,scalar),sets.from_key(scalar.returns,scalar)
-  state.shape=response.shape or 'scalar';state._native_nullable=scalar.nullable
+  state.shape=response.shape or 'scalar';state._engine_nullable=scalar.nullable
   state.unused=response.metadata.unused;state.unused_origins=response.metadata.unused_origins
   state.native_id=response.id
   state.expression=response.expression and ast.ref(response.expression.id,response.expression.node,state.parents or {})
@@ -211,8 +211,8 @@ end
 function M.state(metric)
   return get_state(metric)
 end
-function M.source_from_native(id) return get_state(native_metric(id)).source end
-function M.from_native(id) return native_metric(id) end
+function M.source_from_engine(id) return get_state(native_metric(id)).source end
+function M.from_engine(id) return native_metric(id) end
 local function metric_links(ids)
   local changed,values={},{}
   local function get(name)
@@ -245,11 +245,11 @@ function M.restore(id)
   local A=require('typeql.ast')
   local function present(v) if v~=J.null then return v end end
   local state={native_id=id,shape=record.shape,type=S.from_key(record.type),returns=S.from_key(record.returns),
-    parents=metric_links(record.parents),field_map=metric_links(record.fields),fields_ordered=metric_links(record.ordered_fields),semantic_fields=metric_links(record.semantic_fields),_native_nullable=record.nullable,
+    parents=metric_links(record.parents),field_map=metric_links(record.fields),fields_ordered=metric_links(record.ordered_fields),semantic_fields=metric_links(record.semantic_fields),_engine_nullable=record.nullable,
     unique=record.unique,unused=record.unused,unused_origins=present(record.unused_origins),name=present(record.name),doc=present(record.doc)}
   local object=setmetatable({},metric_metatable);put_state(object,state);remember_metric(object,state)
   local project=present(record.project_id)
-  state.project=project and require('typeql.project').from_native(project)
+  state.project=project and require('typeql.project').from_engine(project)
   state.expression=present(record.expression) and A.ref(record.expression,nil,{})
   state.formula=present(record.formula) and A.ref(record.formula,nil,{})
   state.plan=present(record.plan) and A.plan(record.plan)
@@ -284,7 +284,7 @@ function M.attach_syntax(value, spec)
   state.project=spec.project or state.project
   if not state.returns then
     local scalar=result_type.scalar(spec.type)
-    state.type,state.returns,state._native_nullable=scalar.type,scalar.returns,scalar.nullable
+    state.type,state.returns,state._engine_nullable=scalar.type,scalar.returns,scalar.nullable
   end
   state.declared_returns=spec.type
   local syntax={}
@@ -1549,7 +1549,7 @@ local function row_filter(record, ...)
       formula = metric_state.formula,
       unused = metric_state.unused == true,
       unused_origins = metric_state.unused_origins,
-      nullable = metric_state._native_nullable,
+      nullable = metric_state._engine_nullable,
       unique = metric_state.unique == true,
       true_refinements = copy_refinements(metric_state.true_refinements),
       false_refinements = copy_refinements(metric_state.false_refinements),

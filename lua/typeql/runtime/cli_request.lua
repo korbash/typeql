@@ -1,11 +1,5 @@
--- Object transport for the Rust CLI. Command policy, traversal and output live in Rust.
-local sdk=assert(os.getenv('TYPEQL_LIBRARY_ROOT'))
-local root=assert(os.getenv('TYPEQL_ROOT'))
-package.path=table.concat({sdk..'/lua/?.lua',sdk..'/lua/?/init.lua',root..'/lua/?.lua',root..'/lua/?/init.lua',root..'/?.lua',root..'/?/init.lua',sdk..'/?.lua',package.path},';')
-local J=require('typeql.json')
-require('typeql.native').binary_stdio()
-local output=io.stdout
-_G.print=function(...) local a={...};for i,v in ipairs(a) do a[i]=tostring(v) end;io.stderr:write(table.concat(a,'\t'),'\n') end
+-- Object handles for one CLI command; framing and process ownership are Rust.
+local J=require("typeql.json")
 local objects={}
 local handles=setmetatable({}, {__mode="k"})
 local function pack(v)
@@ -65,14 +59,11 @@ local function execute(r)
  end
  error('unknown bridge operation: '..tostring(r.op))
 end
-for line in io.lines() do
- local request=J.decode(line)
- local ok,result=xpcall(function() return require('typeql.native').command(function(r)
+return function(request)
+ local ok,result=xpcall(function() return require("typeql.native").command(function(r)
    local result=execute(r)
-   if session then require('typeql.lsp.session').flush(session) end
+   if session then require("typeql.lsp.session").flush(session) end
    return result
  end,request) end,debug.traceback)
- if os.getenv('TYPEQL_STORAGE_TRACE') then io.stderr:write('typeql-storage: op='..request.op..' model_built='..tostring(require('typeql.runtime.definitions').built==true)..'\n') end
- local rebind=not ok and require('typeql.native').error_code(result)=='rebind'
- output:write(J.encode(ok and {result=result} or {error=rebind and 'model binding required' or tostring(result),code=not ok and require('typeql.native').error_code(result) or nil}),'\n');output:flush()
+ return ok and {result=result} or {error=tostring(result),code=require("typeql.native").error_code(result)}
 end

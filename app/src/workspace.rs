@@ -68,7 +68,7 @@ impl Workspace {
                 &root,
                 Path::new(contract::library(
                     explicit.as_deref(),
-                    root.join("lua/typeql/runtime/lsp_worker.lua").exists(),
+                    root.join("lua/typeql/runtime/lsp_request.lua").exists(),
                     environment.as_deref(),
                     installed.as_deref(),
                 )),
@@ -98,7 +98,7 @@ impl Workspace {
             .ancestors()
             .find(|p| {
                 p.join("typeql.json").is_file()
-                    || p.join("lua/typeql/runtime/lsp_worker.lua").is_file()
+                    || p.join("lua/typeql/runtime/lsp_request.lua").is_file()
             })
             .unwrap_or(&cwd);
         Self::load(root)
@@ -112,7 +112,9 @@ impl Workspace {
         let metadata: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
-        if metadata["version"] != env!("CARGO_PKG_VERSION") || metadata["abi"] != 1 {
+        if metadata["version"] != env!("CARGO_PKG_VERSION")
+            || metadata["abi"] != crate::lua_worker::ABI
+        {
             return Err(
                 "SDK executable, Lua and native resources must come from the same version".into(),
             );
@@ -245,11 +247,6 @@ impl Workspace {
             )
             .env("TYPEQL_PROJECT_MODULE", &self.entrypoint);
         command.env("TYPEQL_LSP_BIN", self.syntax_helper_path());
-        // The Lua adapter and its native module always come from the same SDK.
-        command.env(
-            "TYPEQL_CORE_LIBRARY",
-            crate::platform::normalized(&self.library.join(crate::platform::NATIVE_MODULE)),
-        );
     }
     pub fn store_path(&self) -> PathBuf {
         std::env::var_os("TYPEQL_STORE_FILE")
@@ -333,7 +330,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("typeql-package-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("typeql.json"), r#"{"library":"."}"#).unwrap();
-        fs::write(root.join("sdk.json"), json!({"version":env!("CARGO_PKG_VERSION"),"abi":1,"development":false,"revision":"abc"}).to_string()).unwrap();
+        fs::write(root.join("sdk.json"), json!({"version":env!("CARGO_PKG_VERSION"),"abi":3,"development":false,"revision":"abc"}).to_string()).unwrap();
         fs::write(root.join("model.lua"), b"original").unwrap();
         fs::write(
             root.join("checksums.json"),

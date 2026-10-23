@@ -2,7 +2,6 @@ pub mod cli;
 pub use typeql_protocol::inputs;
 pub mod live;
 pub mod lsp;
-pub(crate) use typeql_protocol::owner_lock;
 pub mod platform;
 pub use typeql_protocol::protocol;
 pub mod requests;
@@ -11,3 +10,9 @@ pub mod tool_bridge;
 pub mod web;
 pub mod worker;
 pub mod workspace;
+
+pub mod engine_host;
+pub mod model_builder;
+
+mod engine_transport;
+pub mod lua_worker;

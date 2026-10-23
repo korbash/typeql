@@ -9,6 +9,19 @@ pub struct Explorer {
     pub directory: String,
 }
 pub fn read_message(input: &mut impl BufRead) -> Result<Option<Value>, String> {
+    read_frame(input)
+}
+pub fn read_frame<T: serde::de::DeserializeOwned>(
+    input: &mut impl BufRead,
+) -> Result<Option<T>, String> {
+    read_frame_with(input, |body| {
+        serde_json::from_slice(body).map_err(|e| e.to_string())
+    })
+}
+pub fn read_frame_with<T>(
+    input: &mut impl BufRead,
+    decode: impl FnOnce(&[u8]) -> Result<T, String>,
+) -> Result<Option<T>, String> {
     let mut content_length = None;
     let mut header_bytes = 0;
     loop {
@@ -54,17 +67,24 @@ pub fn read_message(input: &mut impl BufRead) -> Result<Option<Value>, String> {
     input
         .read_exact(&mut body)
         .map_err(|failure| failure.to_string())?;
-    serde_json::from_slice(&body)
-        .map(Some)
-        .map_err(|failure| failure.to_string())
+    decode(&body).map(Some)
 }
 
 pub fn write_message(output: &mut impl Write, message: &Value) -> Result<(), String> {
+    write_frame(output, message)
+}
+pub fn write_frame(output: &mut impl Write, message: &impl Serialize) -> Result<(), String> {
     let body = serde_json::to_vec(message).map_err(|failure| failure.to_string())?;
+    write_body(output, &body)
+}
+pub fn write_body(output: &mut impl Write, body: &[u8]) -> Result<(), String> {
+    if body.len() > MAX_MESSAGE_BYTES {
+        return Err("message body too large".into());
+    }
     write!(output, "Content-Length: {}\r\n\r\n", body.len())
         .map_err(|failure| failure.to_string())?;
     output
-        .write_all(&body)
+        .write_all(body)
         .map_err(|failure| failure.to_string())?;
     output.flush().map_err(|failure| failure.to_string())
 }

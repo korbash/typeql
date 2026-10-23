@@ -1,14 +1,5 @@
 //! Host-specific filenames and the path boundary shared by CLI, LSP and HTTP.
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-};
-
-pub const NATIVE_MODULE: &str = if cfg!(windows) {
-    "lua/typeql/_native.dll"
-} else {
-    "lua/typeql/_native.so"
-};
+use std::path::{Path, PathBuf};
 
 pub fn normalized(path: &Path) -> String {
     let value = path.to_string_lossy().replace('\\', "/");
@@ -78,28 +69,37 @@ pub fn uri_path(uri: &str) -> Result<PathBuf, String> {
     };
     Ok(PathBuf::from(path))
 }
-pub fn lua() -> Result<std::ffi::OsString, String> {
-    // An explicit command may be a wrapper (or a fixture process). Preserve
-    // its invocation contract; native.lua verifies the real worker's Lua ABI.
-    if let Some(value) = std::env::var_os("TYPEQL_LUA") {
-        return Ok(value);
+pub fn worker_binary() -> Result<PathBuf, String> {
+    let current = std::env::current_exe().map_err(|e| e.to_string())?;
+    let name = current.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    if matches!(name, "typeql" | "typeql-lsp") {
+        return Ok(current);
     }
-    let candidates: Vec<std::ffi::OsString> = ["lua5.4", "lua54", "lua"].map(Into::into).to_vec();
-    for candidate in &candidates {
-        if Command::new(candidate)
-            .args([
-                "-e",
-                "assert(_VERSION == 'Lua 5.4', 'TypeQL requires Lua 5.4')",
-            ])
-            .output()
-            .is_ok_and(|o| o.status.success())
+    if let Some(profile) = current.parent().and_then(|p| {
+        if p.file_name()
+            .is_some_and(|n| n == "deps" || n == "examples")
         {
-            return Ok(candidate.clone());
+            p.parent()
+        } else {
+            Some(p)
+        }
+    }) {
+        // Cargo helpers use typeql-lsp; the installed checker sits beside typeql.
+        for name in ["typeql-lsp", "typeql"] {
+            let binary = profile.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            if binary.is_file() {
+                return Ok(binary);
+            }
         }
     }
-    Err(format!(
-        "Lua 5.4 is required; set TYPEQL_LUA to its executable (tried {candidates:?})"
-    ))
+    if let Some(root) = std::env::var_os("TYPEQL_LIBRARY_ROOT") {
+        let binary =
+            PathBuf::from(root).join(format!("bin/typeql{}", std::env::consts::EXE_SUFFIX));
+        if binary.is_file() {
+            return Ok(binary);
+        }
+    }
+    Err("Cannot locate the matching TypeQL worker binary; rebuild the SDK".into())
 }
 
 #[cfg(test)]

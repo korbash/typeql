@@ -1,12 +1,9 @@
 local M = {}
 
-local array_mt = { __typeql_json_kind = "array" }
-local object_mt = { __typeql_json_kind = "object" }
-local null = setmetatable({}, {
-  __tostring = function()
-    return "null"
-  end,
-})
+local host=require('typeql._host')
+local array_mt=host.array_metatable
+local object_mt={__typeql_json_kind='object'}
+local null=host.null
 
 M.null = null
 

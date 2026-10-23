@@ -22,7 +22,6 @@ fn main() {
             .env("TYPEQL_ROOT", &root)
             .env_remove("TYPEQL_PROJECT_MODULE")
             .env_remove("TYPEQL_LIBRARY_ROOT")
-            .env_remove("TYPEQL_CORE_LIBRARY")
             .output()
             .unwrap();
         assert!(
