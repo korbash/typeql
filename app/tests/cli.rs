@@ -26,15 +26,18 @@ return function()
 end
 "#).unwrap();
     let run_with = |shift: &str, capture: &str| {
-        let out = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"));
+        command
             .args(["sql", "rows", "--shift", shift])
             .current_dir(&dir)
             .env("TYPEQL_SELECTED_LAUNCHER", "test")
             .env("TYPEQL_TEST_CAPTURE", capture)
             .env_remove("TYPEQL_ROOT")
-            .env("TYPEQL_STORE_FILE", dir.join("graph.redb"))
-            .output()
-            .unwrap();
+            .env("TYPEQL_STORE_FILE", dir.join("graph.redb"));
+        if capture == "unset" {
+            command.env_remove("TYPEQL_TEST_CAPTURE");
+        }
+        let out = command.output().unwrap();
         assert!(
             out.status.success(),
             "{}",
@@ -71,6 +74,13 @@ end
     assert_eq!(
         fs::read_to_string(dir.join("executions.txt")).unwrap(),
         "run\nrun\nrun\n"
+    );
+    // Unset in a later client must not inherit the first owner's value.
+    assert_eq!(changed, run_with("2", "unset"));
+    assert_eq!(changed, run_with("2", "unset"));
+    assert_eq!(
+        fs::read_to_string(dir.join("executions.txt")).unwrap(),
+        "run\nrun\nrun\nrun\n"
     );
     fs::remove_dir_all(dir).unwrap();
 }
@@ -114,18 +124,15 @@ print('ok')
 "#,
     )
     .unwrap();
-    for (args, rebind) in [
-        (vec!["sql", "rows"], false),
-        (
-            vec![
-                "preview",
-                "queries.rows",
-                "--document",
-                r#"{"arguments":{"options":{"shift":2}}}"#,
-            ],
-            false,
-        ),
-        (vec!["--run", "verify.lua"], true),
+    for args in [
+        vec!["sql", "rows"],
+        vec![
+            "preview",
+            "queries.rows",
+            "--document",
+            r#"{"arguments":{"options":{"shift":2}}}"#,
+        ],
+        vec!["--run", "verify.lua"],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
             .args(args)
@@ -133,7 +140,6 @@ print('ok')
             .env("TYPEQL_SELECTED_LAUNCHER", "test")
             .env_remove("TYPEQL_ROOT")
             .env("TYPEQL_STORE_FILE", dir.join("graph.redb"))
-            .env("TYPEQL_REBIND_READY", if rebind { "1" } else { "0" })
             .output()
             .unwrap();
         assert!(

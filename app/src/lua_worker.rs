@@ -259,8 +259,8 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
                 }
             })?,
         )?;
-        module.set("scope_index",lua.create_function(|lua,(path,bindings):(String,bool)| {
-            let source=std::fs::read_to_string(path).map_err(external)?;
+        module.set("scope_index",lua.create_function(|lua,(path,bindings,source):(String,bool,Option<String>)| {
+            let source=match source { Some(source)=>source,None=>std::fs::read_to_string(path).map_err(external)? };
             let value=if bindings {json!({"scopes":crate::syntax::lexical_scopes(&source).map_err(external)?,"offsets":crate::syntax::probe_offsets(&source).map_err(external)?,"functions":crate::syntax::callable_bindings(&source).map_err(external)?})}else{serde_json::to_value(crate::syntax::lexical_scopes(&source).map_err(external)?).map_err(external)?};
             to_lua(lua,&value)
         })?)?;

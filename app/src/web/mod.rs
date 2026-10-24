@@ -122,7 +122,7 @@ impl App {
     async fn explore(&self, args: Vec<String>) -> ApiResult<Value> {
         let key = format!("workspace:{}", json!(args));
         self.queue
-            .run(key, move |contexts| contexts.explore(args))
+            .run(key, move |contexts| contexts.explore(args, None))
             .await
     }
     fn databases(&self) -> ApiResult<Value> {
@@ -145,15 +145,15 @@ impl App {
     ) -> ApiResult<Value> {
         let args = vec![operation.to_owned(), value.to_string()];
         let key = format!("current:{}", json!([args, locator]));
+        let context = locator
+            .as_ref()
+            .and_then(|locator| locator["provider"].as_str())
+            .map(|provider| format!("editor:{provider}"))
+            .unwrap_or_else(|| "disk".into());
         self.queue
-            .run(key, move |contexts| {
-                contexts.select_context(locator);
-                contexts.explore(args)
+            .run_context(context, key, move |contexts| {
+                contexts.explore(args, locator.as_ref())
             })
-            .await
-    }
-    async fn packet(&self, operation: &str, value: Value) -> ApiResult<Value> {
-        self.explore(vec![operation.into(), value.to_string()])
             .await
     }
 }
@@ -352,7 +352,11 @@ async fn route(
                 .await
                 .map_err(ApiError::internal)??;
             app.queue
-                .run(editor.key.clone(), move |contexts| editor.execute(contexts))
+                .run_context(
+                    editor.context.clone(),
+                    editor.key.clone(),
+                    move |contexts| editor.execute(contexts),
+                )
                 .await?
         }
         (true, _, "/api/databases") => app.databases()?,
@@ -381,16 +385,26 @@ async fn route(
             if let Some(order) = param("order").filter(|s| !s.is_empty()) {
                 packet["order"] = serde_json::from_str(order).map_err(ApiError::internal)?;
             }
-            app.packet("--explorer", packet).await?
-        }
-        (_, true, "/api/explorer/navigation") => {
-            app.packet(
+            app.packet_context(
                 "--explorer",
-                json!({"method":"navigation","order":input.get("order").unwrap_or(&json!([]))}),
+                packet,
+                param("provider")
+                    .filter(|p| !p.is_empty())
+                    .map(|provider| json!({"provider":provider})),
             )
             .await?
         }
-        (_, true, "/api/explorer/open") => {
+        (_, true, "/api/explorer/navigation") => {
+            app.packet_context(
+                "--explorer",
+                json!({"method":"navigation","order":input.get("order").unwrap_or(&json!([]))}),
+                input["provider"]
+                    .as_str()
+                    .map(|provider| json!({"provider":provider})),
+            )
+            .await?
+        }
+        (_, true, "/api/explorer/open" | "/api/explorer/view") => {
             let selector =
                 address::validate(input.get("selector").cloned().unwrap_or_else(|| json!({})))?;
             let locator = address::locator_context(&selector);
@@ -429,24 +443,6 @@ async fn route(
                 copy(&mut packet, &selector, &["reference"]);
             }
             app.packet_context("--explorer", packet, locator).await?
-        }
-        (_, true, "/api/explorer/view") => {
-            let mut packet = json!({"method":"view"});
-            copy(
-                &mut packet,
-                &input,
-                &[
-                    "session",
-                    "version",
-                    "knownScope",
-                    "dictionaryId",
-                    "knownRows",
-                    "knownNavigation",
-                    "compact",
-                    "options",
-                ],
-            );
-            app.packet("--explorer", packet).await?
         }
         (_, true, "/api/compile" | "/api/execute") => {
             if input.get("filters").is_some() {

@@ -3,7 +3,7 @@
 use super::{code::Contexts, ApiError, ApiResult};
 use serde_json::Value;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Condvar, Mutex},
 };
 use tokio::sync::watch;
@@ -20,16 +20,22 @@ struct State {
     pending: VecDeque<Job>,
     count: usize,
     closed: bool,
+    busy: HashSet<String>,
+    contexts: HashMap<String, (Arc<Mutex<Contexts>>, std::time::Instant)>,
 }
 struct Job {
     key: String,
     work: Arc<Mutex<Work>>,
     action: Action,
+    context: String,
+    contexts: Arc<Mutex<Contexts>>,
 }
 #[derive(Clone)]
 pub struct Queue {
     state: Arc<(Mutex<State>, Condvar)>,
-    thread: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
+    thread: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    settings: super::settings::Settings,
+    explorer: crate::protocol::Explorer,
 }
 struct Subscriber {
     state: Arc<(Mutex<State>, Condvar)>,
@@ -69,43 +75,69 @@ impl Drop for Queue {
     }
 }
 impl Queue {
-    pub fn new(mut contexts: Contexts) -> Self {
+    pub fn new(contexts: Contexts) -> Self {
         let state = Arc::new((Mutex::new(State::default()), Condvar::new()));
-        let owner = state.clone();
-        let thread = std::thread::Builder::new()
-            .name("typeql-requests".into())
-            .spawn(move || loop {
-                let job = {
-                    let mut state = owner.0.lock().unwrap();
-                    while state.pending.is_empty() && !state.closed {
-                        state = owner.1.wait(state).unwrap();
-                    }
-                    let Some(job) = state.pending.pop_front() else {
-                        break;
+        let settings = contexts.settings.clone();
+        let explorer = contexts.explorer.clone();
+        state.0.lock().unwrap().contexts.insert(
+            "disk".into(),
+            (Arc::new(Mutex::new(contexts)), std::time::Instant::now()),
+        );
+        let mut threads = Vec::new();
+        for _ in 0..4 {
+            let owner = state.clone();
+            let thread = std::thread::Builder::new()
+                .name("typeql-requests".into())
+                .spawn(move || loop {
+                    let job = {
+                        let mut state = owner.0.lock().unwrap();
+                        let job = loop {
+                            if let Some(index) = state
+                                .pending
+                                .iter()
+                                .position(|job| !state.busy.contains(&job.context))
+                            {
+                                let job = state.pending.remove(index).unwrap();
+                                state.busy.insert(job.context.clone());
+                                break Some(job);
+                            }
+                            if state.closed {
+                                break None;
+                            }
+                            state = owner.1.wait(state).unwrap();
+                        };
+                        let Some(job) = job else {
+                            break;
+                        };
+                        job.work.lock().unwrap().started = true;
+                        job
                     };
-                    job.work.lock().unwrap().started = true;
-                    job
-                };
-                let result = (job.action)(&mut contexts);
-                let mut state = owner.0.lock().unwrap();
-                let mut work = job.work.lock().unwrap();
-                if work.counted {
-                    state.count -= 1;
-                    work.counted = false;
-                }
-                if state
-                    .active
-                    .get(&job.key)
-                    .is_some_and(|w| Arc::ptr_eq(w, &job.work))
-                {
-                    state.active.remove(&job.key);
-                }
-                work.result.send_replace(Some(result));
-            })
-            .expect("request actor");
+                    let result = (job.action)(&mut job.contexts.lock().unwrap());
+                    let mut state = owner.0.lock().unwrap();
+                    state.busy.remove(&job.context);
+                    owner.1.notify_all();
+                    let mut work = job.work.lock().unwrap();
+                    if work.counted {
+                        state.count -= 1;
+                        work.counted = false;
+                    }
+                    if state
+                        .active
+                        .get(&job.key)
+                        .is_some_and(|w| Arc::ptr_eq(w, &job.work))
+                    {
+                        state.active.remove(&job.key);
+                    }
+                    work.result.send_replace(Some(result));
+                })
+                .expect("request actor");
+            threads.push(thread);
+        }
         Self {
             state,
-            thread: Arc::new(Mutex::new(Some(thread))),
+            thread: Arc::new(Mutex::new(threads)),
+            settings,
+            explorer,
         }
     }
     fn stop(&self) {
@@ -125,16 +157,28 @@ impl Queue {
     }
     pub async fn close(&self) {
         self.stop();
-        let thread = self.thread.lock().unwrap().take();
-        if let Some(thread) = thread {
-            let _ = tokio::task::spawn_blocking(move || thread.join()).await;
-        }
+        let threads = std::mem::take(&mut *self.thread.lock().unwrap());
+        let _ = tokio::task::spawn_blocking(move || {
+            for thread in threads {
+                let _ = thread.join();
+            }
+        })
+        .await;
     }
     pub async fn run(
         &self,
         key: String,
         action: impl FnOnce(&mut Contexts) -> ApiResult<Value> + Send + 'static,
     ) -> ApiResult<Value> {
+        self.run_context("disk".into(), key, action).await
+    }
+    pub async fn run_context(
+        &self,
+        context: String,
+        key: String,
+        action: impl FnOnce(&mut Contexts) -> ApiResult<Value> + Send + 'static,
+    ) -> ApiResult<Value> {
+        let key = format!("{}:{key}", serde_json::json!(context));
         let (subscriber, mut receiver) = {
             let mut state = self.state.0.lock().unwrap();
             if state.closed {
@@ -146,6 +190,34 @@ impl Queue {
                 if state.count >= 64 {
                     return Err(ApiError::new(429, "LSP занят. Повторите запрос."));
                 }
+                if !state.contexts.contains_key(&context) {
+                    if state.contexts.len() >= 64 {
+                        let idle = state
+                            .contexts
+                            .iter()
+                            .filter(|(_, (contexts, _))| Arc::strong_count(contexts) == 1)
+                            .min_by_key(|(_, (_, used))| *used)
+                            .map(|(key, _)| key.clone());
+                        if let Some(idle) = idle {
+                            state.contexts.remove(&idle);
+                        } else {
+                            return Err(ApiError::new(429, "Too many active editor contexts"));
+                        }
+                    }
+                    state.contexts.insert(
+                        context.clone(),
+                        (
+                            Arc::new(Mutex::new(Contexts::new(
+                                self.settings.clone(),
+                                self.explorer.clone(),
+                            ))),
+                            std::time::Instant::now(),
+                        ),
+                    );
+                }
+                let (contexts, used) = state.contexts.get_mut(&context).unwrap();
+                *used = std::time::Instant::now();
+                let contexts = contexts.clone();
                 let (result, _) = watch::channel(None);
                 let work = Arc::new(Mutex::new(Work {
                     users: 0,
@@ -159,6 +231,8 @@ impl Queue {
                     key: key.clone(),
                     work: work.clone(),
                     action: Box::new(action),
+                    context,
+                    contexts,
                 });
                 self.state.1.notify_one();
                 work
@@ -211,6 +285,33 @@ mod tests {
                 directory: "/tmp/previews".into(),
             },
         ))
+    }
+    #[tokio::test]
+    async fn a_busy_client_does_not_occupy_another_clients_queue() {
+        let queue = queue();
+        let (began, mut started) = tokio::sync::mpsc::channel(1);
+        let (release, gate) = mpsc::channel();
+        let q = queue.clone();
+        let slow = tokio::spawn(async move {
+            q.run_context("agent".into(), "slow".into(), move |_| {
+                began.blocking_send(()).unwrap();
+                gate.recv().unwrap();
+                Ok(Value::Null)
+            })
+            .await
+        });
+        started.recv().await.unwrap();
+        let fast = tokio::time::timeout(
+            Duration::from_millis(250),
+            queue.run_context("editor".into(), "hover".into(), |_| {
+                Ok(serde_json::json!(7))
+            }),
+        )
+        .await;
+        release.send(()).unwrap();
+        slow.await.unwrap().unwrap();
+        assert_eq!(fast.unwrap().unwrap(), 7);
+        queue.close().await;
     }
     #[tokio::test]
     async fn cancellation_retains_started_work_and_removes_queued_work() {

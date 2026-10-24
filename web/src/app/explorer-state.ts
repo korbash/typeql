@@ -2,7 +2,7 @@ import { selectorFromUrl } from '../../shared/address';
 import { Injectable, computed, inject, signal, effect, untracked } from '@angular/core';
 import { Api, type CatalogItem } from './api';
 import type { Inspection, InspectionLink, RelatedModel, NamespaceCatalog, NamespaceExport } from '../../shared/inspection';
-import type { GraphData, GraphNode, GraphEdge, ExplorerView, ExplorerScope, ExplorerSession, ExplorerResource, Resolution, ViewOptions, Navigation, ExplorerWireView, ExplorerCompactViewResult, ExplorerCompactOpened } from '../../shared/explorer';
+import type { GraphData, GraphNode, GraphEdge, ExplorerView, ExplorerScope, ExplorerSession, ExplorerResource, Resolution, ViewOptions, Navigation, ExplorerOpened } from '../../shared/explorer';
 
 export const sourcePath = (path = '') => path.replace(/^.*?(?=lua\/)/, '').replace(/^\.\//, '');
 
@@ -42,9 +42,7 @@ export class ExplorerState {
   private sessionAddress?: {selector:ReturnType<ExplorerState['selector']>;documentUrl:string};
   private resourceVersion = '';
   private resourceNamespaces:NamespaceCatalog[] = [];
-  private resourcePending?:Promise<ExplorerResource>;
-  private dictionaryId = '';
-  private rows:(GraphNode|GraphEdge)[]=[];
+  private resourcePending?:{key:string;promise:Promise<ExplorerResource>};
   private navigationId = '';
   private wantedNavigationId = '';
   private navigationCache=new Map<string,Navigation>();
@@ -85,11 +83,11 @@ export class ExplorerState {
   }
   typeDeclarations(link: InspectionLink) { const id=this.typeId(link);return id && this.scope()?.declarations[id] || []; }
   async loadNavigation(expectedId='') {
-    const order=this.namespaceOrder(),key=JSON.stringify([this.resourceVersion,order]);
+    const order=this.namespaceOrder(),provider=this.provider(),generation=this.generation,version=this.resourceVersion,key=JSON.stringify([provider,version,order]);
     const pending=this.navigationPending.get(key);if(pending)return pending;
-    const request=this.api.request<Navigation>('/explorer/navigation',{order}).then(navigation=>{
-      if(navigation.id)this.cacheNavigation(navigation.id,navigation);
-      if(JSON.stringify(order)===JSON.stringify(this.namespaceOrder()) && (!expectedId || navigation.id===expectedId)) {
+    const request=this.api.request<Navigation>('/explorer/navigation',{order,provider}).then(navigation=>{
+      if(generation===this.generation && version===this.resourceVersion && provider===this.provider() && JSON.stringify(order)===JSON.stringify(this.namespaceOrder()) && (!expectedId || navigation.id===expectedId)) {
+        if(navigation.id)this.cacheNavigation(navigation.id,navigation);
         this.catalogNavigation.set(navigation);this.navigationId=navigation.id || '';
       }
     }).finally(()=>this.navigationPending.delete(key));
@@ -97,13 +95,13 @@ export class ExplorerState {
   }
   private cacheNavigation(id:string,navigation:Navigation) {
     if(this.navigationCache.size>=32)this.navigationCache.clear();this.navigationCache.set(id,navigation);
-    if(!this.wantedNavigationId || this.wantedNavigationId===id){this.navigationId=id;this.catalogNavigation.set(navigation);}
   }
   loadResource():Promise<ExplorerResource> {
-    if(this.resourcePending)return this.resourcePending;
-    const pending=this.api.request<ExplorerResource>('/explorer/resource?version='+encodeURIComponent(this.resourceVersion)+'&navigation='+encodeURIComponent(this.navigationId)+'&order='+encodeURIComponent(JSON.stringify(this.savedNamespaceOrder()))).then(resource=>{this.installResource(resource);return resource;});
-    this.resourcePending=pending;
-    void pending.finally(()=>{if(this.resourcePending===pending)this.resourcePending=undefined;}).catch(()=>{});
+    const provider=this.provider(),generation=this.generation,key=JSON.stringify([provider,generation]);
+    if(this.resourcePending?.key===key)return this.resourcePending.promise;
+    const pending=this.api.request<ExplorerResource>('/explorer/resource?provider='+encodeURIComponent(provider||'')+'&order='+encodeURIComponent(JSON.stringify(this.savedNamespaceOrder()))).then(resource=>{if(generation===this.generation && provider===this.provider())this.installResource(resource);return resource;});
+    this.resourcePending={key,promise:pending};
+    void pending.finally(()=>{if(this.resourcePending?.promise===pending)this.resourcePending=undefined;}).catch(()=>{});
     return pending;
   }
   installResource(resource:ExplorerResource) {if(resource.navigation && resource.navigationId)this.cacheNavigation(resource.navigationId,resource.navigation);this.resourceVersion=resource.version;if(resource.namespaces)this.resourceNamespaces=resource.namespaces;this.namespaces.set(this.resourceNamespaces);}
@@ -156,9 +154,13 @@ export class ExplorerState {
     const selector=this.selector();
     const address=new URL(location.href);address.searchParams.delete('view');address.searchParams.set('inspect','1');
     this.sessionAddress={selector,documentUrl:address.pathname+address.search};
+    const generation=++this.generation;
+    ++this.viewGeneration;this.viewRequest?.abort();this.session=undefined;
     this.loading.set(true);this.error.set('');
     try {
       const opened=await this.openSession(signal,this.initialOptions());
+      signal.throwIfAborted();if(generation!==this.generation)throw new DOMException('Запрос отменён','AbortError');
+      this.installResource(opened.resource);this.session={version:opened.version,root:opened.root};this.scope.set(null);
       this.document=opened.document;
       this.key=JSON.stringify([selector,this.initialOptions()]);
       this.focus.set(opened.root);
@@ -168,7 +170,7 @@ export class ExplorerState {
         this.pending=Promise.resolve({root:view.root,nodes:view.nodes,edges:view.edges});
       }
       return opened.document;
-    } finally {this.loading.set(false);}
+    } finally {if(generation===this.generation)this.loading.set(false);}
   }
   load(document:Inspection,objectUrl:string,options=this.initialOptions()):Promise<GraphData> {
     const selector=this.selector(),key=JSON.stringify([selector,options]);
@@ -178,29 +180,18 @@ export class ExplorerState {
     }
     return Promise.reject(new Error('Сначала откройте объект Explorer'));
   }
+  private provider():string|undefined {const selector=this.selector();return selector.provider || selector.locator?.provider || undefined;}
   private async openSession(signal:AbortSignal,options?:ViewOptions) {
-    const opened=await this.api.request<ExplorerCompactOpened>('/explorer/open',{...this.sessionAddress!,compact:true,knownVersion:this.resourceVersion,knownNavigation:this.navigationId,
-      options:options && {...options,order:this.savedNamespaceOrder() ?? (this.namespaces().length?this.namespaceOrder():undefined),disabled:[...this.disabled()]}},signal);
+    const opened=await this.api.request<ExplorerOpened>('/explorer/open',{...this.sessionAddress!,options:options && {...options,order:this.savedNamespaceOrder() ?? (this.namespaces().length?this.namespaceOrder():undefined),disabled:[...this.disabled()]}},signal);
     signal.throwIfAborted();
-    if(opened.version!==this.resourceVersion)await this.loadResource();
-    signal.throwIfAborted();
-    this.namespaces.set(this.resourceNamespaces);
-    this.session={version:opened.version,session:opened.session,root:opened.root};this.scope.set(null);this.dictionaryId='';this.rows=[];
     return opened;
   }
-  private installView(wire:ExplorerWireView,options:ViewOptions):ExplorerView {
-    const dictionary=wire.dictionary;
-    if(dictionary.id!==this.dictionaryId){this.dictionaryId=dictionary.id;this.rows=[];}
-    if(dictionary.offset!==this.rows.length || dictionary.size!==dictionary.offset+dictionary.rows.length)throw new Error('Неполный справочник Explorer');
-    this.rows.push(...dictionary.rows);
-    const list=<T extends GraphNode|GraphEdge>(ids:number[])=>ids.map(id=>{const row=this.rows[id];if(!row)throw new Error('Неизвестный объект Explorer');return row as T;});
-    const view:ExplorerView={...wire,nodes:list<GraphNode>(wire.nodes),edges:list<GraphEdge>(wire.edges),choices:list<GraphNode>(wire.choices),connections:list<GraphEdge>(wire.connections),containers:list<GraphNode>(wire.containers),
-      groups:wire.groups.map(group=>({...group,metrics:list<GraphEdge>(group.metrics)})),
-      namespaceMetrics:Object.fromEntries(Object.entries(wire.namespaceMetrics).map(([name,preview])=>[name,{visible:list<GraphEdge>(preview.visible),additions:list<GraphEdge>(preview.additions)}]))};
-    this.wantedNavigationId=wire.navigationId;
-    if(wire.navigation)this.cacheNavigation(wire.navigationId,wire.navigation);
-    const navigation=this.navigationCache.get(wire.navigationId);
-    if(navigation){this.navigationId=wire.navigationId;this.catalogNavigation.set(navigation);}
+  private installView(view:ExplorerView,options:ViewOptions):ExplorerView {
+    const wire=view;
+    this.wantedNavigationId=wire.navigationId || '';
+    if(wire.navigation && wire.navigationId)this.cacheNavigation(wire.navigationId,wire.navigation);
+    const navigation=this.navigationCache.get(wire.navigationId || '');
+    if(navigation){this.navigationId=wire.navigationId || '';this.catalogNavigation.set(navigation);}
     else void this.loadNavigation(wire.navigationId).catch(()=>{});
     if(wire.scope)this.scope.set(wire.scope);
     if(this.graphScope())this.graphScope.set({...options,focus:view.focus,context:view.context});
@@ -220,18 +211,11 @@ export class ExplorerState {
     const rootContext=options.context===this.session.root;
     let requested={...options,focusLink:options.focusLink || (!rootFocus?anchor(node(options.focus)):undefined),
       contextLink:options.contextLink || (!rootContext?anchor(node(options.context)):undefined)};
-    for(let attempt=0;attempt<2;attempt++) {
-      const view=await this.api.request<ExplorerCompactViewResult>('/explorer/view',{...this.session,compact:true,knownScope:this.scope()?.id,dictionaryId:this.dictionaryId,knownRows:this.rows.length,knownNavigation:this.navigationId,
-        options:{...requested,order:this.namespaces().length?this.namespaceOrder():undefined,disabled:[...this.disabled()]}},request.signal);
-      if(generation!==this.viewGeneration)throw new Error('Запрос отменён');
-      if(!('dictionary' in view)){
-        await this.openSession(request.signal);
-        if(rootFocus)requested={...requested,focus:this.session!.root,focusLink:undefined};
-        if(rootContext)requested={...requested,context:this.session!.root,contextLink:undefined};
-        continue;
-      }
-      return this.installView(view,options);
-    }throw new Error('Модель изменилась. Повторите запрос.');
+    const opened=await this.api.request<ExplorerOpened>('/explorer/view',{...this.sessionAddress!,options:{...requested,order:this.namespaces().length?this.namespaceOrder():undefined,disabled:[...this.disabled()]}},request.signal);
+    request.signal.throwIfAborted();if(generation!==this.viewGeneration)throw new DOMException('Запрос отменён','AbortError');
+    this.installResource(opened.resource);this.session={version:opened.version,root:opened.root};
+    if(!opened.view)throw new Error('Explorer не вернул представление');
+    return this.installView(opened.view,options);
   }
   filter(document:Inspection):Inspection { const scoped=this.scope()?.document;return scoped?{...scoped,name:document.name}:document; }
 }

@@ -21,6 +21,87 @@ use std::{
     time::{Duration, Instant},
 };
 pub const REQUEST_CANCELLED: &str = "TypeQL request cancelled";
+pub const INPUTS_CHANGED: &str = "TypeQL inputs changed during request";
+
+fn needs_saved_model(
+    workspace: &Workspace,
+    operation: &str,
+    request: &Value,
+    overlays: &Value,
+) -> bool {
+    if operation == "explorer" {
+        return true;
+    }
+    let Some(path) = request["uri"]
+        .as_str()
+        .and_then(|uri| crate::platform::uri_path(uri).ok())
+    else {
+        return true;
+    };
+    let buffers: std::collections::HashMap<_, _> = overlays
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|input| {
+            Some((
+                crate::platform::uri_path(input["uri"].as_str()?).ok()?,
+                input["source"].as_str()?,
+            ))
+        })
+        .collect();
+    let read = |path: &std::path::Path| {
+        buffers
+            .get(path)
+            .map(|source| (*source).to_owned())
+            .or_else(|| fs::read_to_string(path).ok())
+    };
+    let candidates = |module: &str| {
+        let name = module.replace('.', "/");
+        [
+            workspace.root.join(format!("lua/{name}.lua")),
+            workspace.root.join(format!("lua/{name}/init.lua")),
+            workspace.root.join(format!("{name}.lua")),
+            workspace.root.join(format!("{name}/init.lua")),
+        ]
+    };
+    if candidates(&workspace.entrypoint).contains(&path) {
+        return true;
+    }
+    let Some(source) = request["source"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| read(&path))
+    else {
+        return true;
+    };
+    let mut todo = vec![source];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(source) = todo.pop() {
+        let Ok(Some(imports)) = crate::syntax::imports(&source) else {
+            return true;
+        };
+        for module in imports {
+            if module == workspace.entrypoint {
+                return true;
+            }
+            if module == "typeql"
+                || module.starts_with("typeql.")
+                || matches!(module.as_str(), "math" | "string" | "table" | "utf8")
+                || !seen.insert(module.clone())
+            {
+                continue;
+            }
+            if seen.len() > 128 {
+                return true;
+            }
+            let Some(source) = candidates(&module).iter().find_map(|path| read(path)) else {
+                return true;
+            };
+            todo.push(source);
+        }
+    }
+    false
+}
 fn timeout(operation: &str) -> Duration {
     Duration::from_secs(
         std::env::var(if operation == "explorer" || operation == "model" {
@@ -48,6 +129,7 @@ struct Process {
     project: std::path::PathBuf,
     entrypoint: String,
     resources: std::collections::BTreeMap<std::path::PathBuf, Option<crate::inputs::Stamp>>,
+    environment: Value,
 }
 impl Drop for Process {
     fn drop(&mut self) {
@@ -69,26 +151,30 @@ impl Process {
         host: Host,
         restricted: bool,
         explorer: Option<&Explorer>,
-        rebind: bool,
         cancellation: Option<&Arc<AtomicBool>>,
+        environment: Option<&Value>,
     ) -> Result<Self, String> {
         let resources = resources(workspace)?;
         let endpoint = host.connect_cancellable(|| {
             cancellation.is_some_and(|flag| flag.load(Ordering::Acquire))
         })?;
         let mut command = Command::new(crate::platform::worker_binary()?);
+        if let Some(environment) = environment.and_then(Value::as_object) {
+            command.env_clear().envs(
+                environment
+                    .iter()
+                    .filter_map(|(name, value)| value.as_str().map(|value| (name, value))),
+            );
+        }
         workspace.configure(&mut command);
         command
             .env("TYPEQL_ENGINE_SESSION", endpoint.session.to_string())
             .env("TYPEQL_LSP_RESTRICT", if restricted { "1" } else { "0" });
-        command.env_remove("TYPEQL_REBIND_READY");
-        if rebind {
-            command.env("TYPEQL_REBIND_READY", "1");
-        }
         if let Some(explorer) = explorer {
             command.env("TYPEQL_EXPLORER_URL", &explorer.url);
         }
         inherit(&mut command, &endpoint)?;
+        let environment = command_environment_from(&command, environment);
         let mut child = command
             .arg("worker")
             .stdin(Stdio::piped())
@@ -118,8 +204,33 @@ impl Process {
             project: workspace.root.clone(),
             entrypoint: workspace.entrypoint.clone(),
             resources,
+            environment,
         })
     }
+}
+/// Snapshot the child's actual environment, including explicit removals.
+pub(crate) fn command_environment(command: &Command) -> Value {
+    command_environment_from(command, None)
+}
+fn command_environment_from(command: &Command, base: Option<&Value>) -> Value {
+    let mut environment: std::collections::BTreeMap<String, String> = if let Some(base) =
+        base.and_then(Value::as_object)
+    {
+        base.iter()
+            .filter_map(|(name, value)| value.as_str().map(|value| (name.clone(), value.into())))
+            .collect()
+    } else {
+        std::env::vars().collect()
+    };
+    for (name, value) in command.get_envs() {
+        let name = name.to_string_lossy().into_owned();
+        if let Some(value) = value {
+            environment.insert(name, value.to_string_lossy().into_owned());
+        } else {
+            environment.remove(&name);
+        }
+    }
+    json!(environment)
 }
 fn resources(
     workspace: &Workspace,
@@ -172,16 +283,20 @@ pub fn run_remote(
     workspace: &Workspace,
     command: &mut Command,
 ) -> Result<std::process::ExitStatus, String> {
-    let host = Host::start(workspace.clone())?;
+    // An explicitly isolated test script has no saved workspace database to
+    // share. Keep it independent from any installed workspace-owner version.
+    let host = if std::env::var("TYPEQL_STORE_FILE").as_deref() == Ok(":memory:") {
+        Host::start_owned(workspace.clone())?
+    } else {
+        Host::start(workspace.clone())?
+    };
     let endpoint = host.connect()?;
-    let engine = host
-        .bind(endpoint.session, json!([]), true, false)
-        .recv()
-        .map_err(|e| e.to_string())??;
+    command.env("TYPEQL_ENGINE_SESSION", endpoint.session.to_string());
+    inherit_mode(command, &endpoint, false)?;
+    let engine = host.bind_script_environment(endpoint.session, command_environment(command))?;
     command
         .env("TYPEQL_ENGINE_SESSION", endpoint.session.to_string())
         .env("TYPEQL_ENGINE_ID", engine.to_string());
-    inherit_mode(command, &endpoint, false)?;
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     let session = endpoint.session;
     drop(endpoint);
@@ -215,26 +330,76 @@ pub fn run_remote(
 }
 #[derive(Default)]
 pub struct Worker {
+    environment: Option<Value>,
     restricted: bool,
     cancellation: Option<Arc<AtomicBool>>,
     process: Option<Process>,
     runtime: Option<Arc<ModelBuilder>>,
     builder_host: Option<Host>,
     pool: Option<u64>,
+    ready: std::collections::VecDeque<Ready>,
+    ready_bytes: usize,
+    ready_hits: u64,
+}
+struct Ready {
+    key: String,
+    result: Value,
+    inputs: std::collections::BTreeMap<String, Option<String>>,
+    bytes: usize,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.process.take();
+        if let Some(pool) = self.pool.take() {
+            if let Some(runtime) = &self.runtime {
+                runtime.host.release_pool(pool);
+            } else if let Some(host) = &self.builder_host {
+                host.release_pool(pool);
+            }
+        }
+    }
 }
 impl Worker {
+    pub(crate) fn set_environment(&mut self, environment: Option<Value>) {
+        if self.environment != environment {
+            self.process = None;
+            if let Some(pool) = self.pool.take() {
+                if let Some(runtime) = &self.runtime {
+                    runtime.host.release_pool(pool);
+                }
+            }
+            self.ready.clear();
+            self.ready_bytes = 0;
+            self.environment = environment;
+        }
+    }
+    pub fn ready_hits(&self) -> u64 {
+        self.ready_hits
+    }
     pub(crate) fn runtime_missing(&self) -> bool {
-        self.runtime.is_none()
+        self.runtime
+            .as_ref()
+            .is_none_or(|runtime| !runtime.is_alive())
     }
     pub(crate) fn builder(host: Host) -> Self {
-        let mut worker = Self {
-            builder_host: Some(host),
-            ..Default::default()
-        };
+        let mut worker = Self::default();
+        worker.builder_host = Some(host);
         worker.configure_editor_policy();
         worker
     }
     pub fn attach(&mut self, runtime: Arc<ModelBuilder>) {
+        if self
+            .runtime
+            .as_ref()
+            .is_some_and(|old| !Arc::ptr_eq(old, &runtime))
+        {
+            self.process = None;
+            if let Some(pool) = self.pool.take() {
+                self.runtime.as_ref().unwrap().host.release_pool(pool);
+            }
+            self.ready.clear();
+            self.ready_bytes = 0;
+        }
         self.runtime = Some(runtime);
     }
     pub fn configure_editor_policy(&mut self) {
@@ -250,8 +415,12 @@ impl Worker {
             .is_some_and(|flag| flag.load(Ordering::Acquire))
     }
     fn runtime(&mut self, workspace: &Workspace) -> Result<Arc<ModelBuilder>, String> {
-        if self.runtime.is_none() {
-            self.runtime = Some(ModelBuilder::shared(workspace.clone())?);
+        if self
+            .runtime
+            .as_ref()
+            .is_none_or(|runtime| !runtime.is_alive())
+        {
+            self.attach(ModelBuilder::shared(workspace.clone())?);
         }
         Ok(self.runtime.as_ref().unwrap().clone())
     }
@@ -259,7 +428,7 @@ impl Worker {
         let result = (|| {
             let workspace = Workspace::load(root)?;
             let runtime = self.runtime(&workspace)?;
-            self.warm(&workspace, &runtime.host, explorer, false)
+            self.warm(&workspace, &runtime.host, explorer)
         })();
         if let Err(error) = result {
             eprintln!("typeql: cannot prepare Lua worker: {error}");
@@ -270,7 +439,6 @@ impl Worker {
         workspace: &Workspace,
         host: &Host,
         explorer: Option<&Explorer>,
-        rebind: bool,
     ) -> Result<(), String> {
         if let Some(process) = &self.process {
             if process.project != workspace.root
@@ -286,8 +454,8 @@ impl Worker {
                 host.clone(),
                 self.restricted,
                 explorer,
-                rebind,
                 self.cancellation.as_ref(),
+                self.environment.as_ref(),
             )?);
         }
         Ok(())
@@ -295,19 +463,108 @@ impl Worker {
     pub(crate) fn build_model(
         &mut self,
         workspace: &Workspace,
-        force: bool,
+        _force: bool,
     ) -> Result<Value, String> {
         let host = self.builder_host.as_ref().unwrap().clone();
-        self.raw(
-            workspace,
-            &host,
+        let mut response = self.raw(workspace, &host, "model", json!({}), json!([]), None, true)?;
+        let errors = self.replay(workspace, &host, json!([]), None, true, &response["work"])?;
+        response["calculation_errors"] = json!(errors);
+        Ok(response)
+    }
+    fn replay(
+        &mut self,
+        workspace: &Workspace,
+        host: &Host,
+        overlays: Value,
+        explorer: Option<&Explorer>,
+        builder: bool,
+        work: &Value,
+    ) -> Result<Vec<Value>, String> {
+        let mut errors = Vec::new();
+        for application in work["applications"].as_array().into_iter().flatten() {
+            if self.cancelled() {
+                return Err(REQUEST_CANCELLED.into());
+            }
+            let response = self.raw(
+                workspace,
+                host,
+                "recalculate",
+                json!({"application":application}),
+                overlays.clone(),
+                explorer,
+                builder,
+            )?;
+            if response["ok"] != true {
+                errors.push(json!({"id":application["id"],"message":response["error"]}));
+            }
+        }
+        for id in work["cycles"].as_array().into_iter().flatten() {
+            if self.cancelled() {
+                return Err(REQUEST_CANCELLED.into());
+            }
+            let message = "Cyclic cached calculation dependency";
+            self.raw(
+                workspace,
+                host,
+                "calculation_error",
+                json!({"id":id,"message":message}),
+                overlays.clone(),
+                explorer,
+                builder,
+            )?;
+            errors.push(json!({"id":id,"message":message}));
+        }
+        Ok(errors)
+    }
+    pub fn recalculate(
+        &mut self,
+        root: &Path,
+        documents: &std::collections::HashMap<String, crate::requests::Document>,
+    ) -> Result<(), String> {
+        let workspace = Workspace::load(root)?;
+        workspace.verify()?;
+        let runtime = self.runtime(&workspace)?;
+        if self.cancelled() {
+            return Err(REQUEST_CANCELLED.into());
+        }
+        if runtime.wait(|| self.cancelled()).is_err() && self.cancelled() {
+            return Err(REQUEST_CANCELLED.into());
+        }
+        let overlays=json!(documents.iter().map(|(uri,doc)|json!({"uri":crate::platform::canonical_uri(uri).unwrap_or_else(|_|uri.clone()),"source":doc.text,"probe_offsets":doc.probe_offsets})).collect::<Vec<_>>());
+        let response = self.raw(
+            &workspace,
+            &runtime.host,
             "model",
             json!({}),
-            json!([]),
+            overlays.clone(),
             None,
-            true,
-            force,
-        )
+            false,
+        )?;
+        self.replay(
+            &workspace,
+            &runtime.host,
+            overlays.clone(),
+            None,
+            false,
+            &response["work"],
+        )?;
+        // A broken project entrypoint does not prevent checking an independent
+        // module. Each unit commits separately and a failed unit stays stale.
+        for uri in documents.keys() {
+            if self.cancelled() {
+                return Err(REQUEST_CANCELLED.into());
+            }
+            let _ = self.raw(
+                &workspace,
+                &runtime.host,
+                "diagnostic",
+                json!({"uri":crate::platform::canonical_uri(uri)?}),
+                overlays.clone(),
+                None,
+                false,
+            )?;
+        }
+        Ok(())
     }
     pub fn evaluate(
         &mut self,
@@ -320,7 +577,7 @@ impl Worker {
         let workspace = Workspace::load(root)?;
         workspace.verify()?;
         let runtime = self.runtime(&workspace)?;
-        self.warm(&workspace, &runtime.host, explorer, false)?;
+        self.warm(&workspace, &runtime.host, explorer)?;
         let mut open = overlays.as_array().cloned().unwrap_or_default();
         if let (Some(uri), Some(source)) = (request["uri"].as_str(), request["source"].as_str()) {
             if !open.iter().any(|input| input["uri"] == uri) {
@@ -331,81 +588,189 @@ impl Worker {
             }
         }
         let overlays = Value::Array(open);
-        let mut rebind = false;
-        for _ in 0..3 {
-            if let Err(error) = runtime.wait(|| self.cancelled()) {
-                if self.cancelled() {
-                    self.process = None;
-                    return Err(error);
-                }
-                let unsaved = overlays.as_array().into_iter().flatten().any(|input| {
-                    input["uri"]
+        let saved_reserved = runtime.host.stats()?["saved_script_reserved"] == true;
+        if let Err(error) =
+            if !saved_reserved && needs_saved_model(&workspace, operation, &request, &overlays) {
+                runtime.wait(|| self.cancelled())
+            } else {
+                Ok(())
+            }
+        {
+            if self.cancelled() {
+                self.process = None;
+                return Err(error);
+            }
+            let unsaved = overlays.as_array().into_iter().flatten().any(|input| {
+                input["uri"]
+                    .as_str()
+                    .and_then(|uri| crate::platform::uri_path(uri).ok())
+                    .and_then(|path| fs::read_to_string(path).ok())
+                    .as_deref()
+                    != input["source"].as_str()
+            });
+            if !unsaved && operation == "explorer" {
+                return Err(error);
+            }
+        }
+        use sha2::{Digest, Sha256};
+        let version = runtime.input_version_cancellable(self.cancellation.as_deref())?;
+        let key = format!(
+            "{:x}",
+            Sha256::digest(
+                serde_json::to_vec(&json!([
+                    workspace.root,
+                    operation,
+                    request,
+                    overlays,
+                    explorer,
+                    version
+                ]))
+                .map_err(|e| e.to_string())?
+            )
+        );
+        let effective: std::collections::BTreeMap<_, _> = overlays
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|overlay| {
+                let path = crate::platform::uri_path(overlay["uri"].as_str()?).ok()?;
+                Some((
+                    crate::platform::normalized(&path),
+                    overlay["source"]
                         .as_str()
-                        .and_then(|s| crate::platform::uri_path(s).ok())
-                        .and_then(|p| fs::read_to_string(p).ok())
-                        .as_deref()
-                        != input["source"].as_str()
-                });
-                if !unsaved {
-                    return if operation == "explorer" {
-                        Err(error)
-                    } else {
-                        Ok(if operation == "completion" {
-                            json!([])
-                        } else {
-                            Value::Null
-                        })
-                    };
+                        .map(|source| format!("{:x}", Sha256::digest(source.as_bytes()))),
+                ))
+            })
+            .collect();
+        let ready_operation = matches!(operation, "hover" | "completion" | "definition");
+        if let Some(ready) = self.ready.iter().find(|ready| {
+            ready_operation
+                && ready.key == key
+                && ready.inputs.iter().all(|(path, expected)| {
+                    effective.get(path).cloned().unwrap_or_else(|| {
+                        crate::inputs::File::read(Path::new(path))
+                            .ok()
+                            .and_then(|file| file.hash)
+                    }) == *expected
+                })
+        }) {
+            if self.cancelled() {
+                return Err(REQUEST_CANCELLED.into());
+            }
+            self.ready_hits += 1;
+            return Ok(ready.result.clone());
+        }
+        if operation == "definition"
+            && request["syntax"]["role"] == "identifier"
+            && request["syntax"]["runtime_expression"].is_null()
+            && request["syntax"]["runtime_source"].is_null()
+            && request["syntax"]["expression"] == request["syntax"]["identifier"]["name"]
+        {
+            if let (Some(pool), Some(uri), Some(offset), Some(name)) = (
+                self.pool,
+                request["uri"].as_str(),
+                request["syntax"]["probe_offset"].as_u64(),
+                request["syntax"]["identifier"]["name"].as_str(),
+            ) {
+                let declaration = runtime.host.ready_definition(
+                    pool,
+                    overlays.clone(),
+                    crate::platform::uri_path(uri)?,
+                    offset,
+                    name,
+                )?;
+                if !declaration.is_null()
+                    && version == runtime.input_version_cancellable(self.cancellation.as_deref())?
+                {
+                    if self.cancelled() {
+                        return Err(REQUEST_CANCELLED.into());
+                    }
+                    self.ready_hits += 1;
+                    return Ok(declaration);
                 }
             }
-            let started = Instant::now();
-            let response = self.raw(
+        }
+        let started = Instant::now();
+        let mut response = self.raw(
+            &workspace,
+            &runtime.host,
+            operation,
+            request.clone(),
+            overlays.clone(),
+            explorer,
+            false,
+        )?;
+        if operation == "diagnostic"
+            && response["ok"] == true
+            && (response["work"]["applications"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+                || response["work"]["cycles"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty()))
+        {
+            self.replay(
+                &workspace,
+                &runtime.host,
+                overlays.clone(),
+                explorer,
+                false,
+                &response["work"],
+            )?;
+            response = self.raw(
                 &workspace,
                 &runtime.host,
                 operation,
                 request.clone(),
-                overlays.clone(),
+                overlays,
                 explorer,
                 false,
-                rebind,
-            );
-            if let Ok(response) = &response {
-                trace(operation, response, started.elapsed());
-            }
-            match response {
-                Ok(response) if response["ok"] == true => {
-                    let result = response.get("result").cloned().unwrap_or(Value::Null);
-                    if operation == "explorer" {
-                        typeql_protocol::contract::explorer_response(&request, &result)?;
+            )?;
+        }
+        trace(operation, &response, started.elapsed());
+        if response["ok"] != true {
+            return Err(if response["code"] == "input-conflict" {
+                INPUTS_CHANGED.into()
+            } else {
+                response["error"]
+                    .as_str()
+                    .unwrap_or("Lua worker failed")
+                    .into()
+            });
+        }
+        let result = response.get("result").cloned().unwrap_or(Value::Null);
+        if operation == "explorer" {
+            typeql_protocol::contract::explorer_response(&request, &result)?;
+        }
+        if ready_operation
+            && response["cacheable"] == true
+            && !result.is_null()
+            && version == runtime.input_version_cancellable(self.cancellation.as_deref())?
+        {
+            let bytes = serde_json::to_vec(&result)
+                .map_err(|e| e.to_string())?
+                .len();
+            if bytes <= 8 * 1024 * 1024 {
+                while self.ready.len() >= 128 || self.ready_bytes + bytes > 8 * 1024 * 1024 {
+                    if let Some(old) = self.ready.pop_front() {
+                        self.ready_bytes -= old.bytes;
+                    } else {
+                        break;
                     }
-                    self.warm(&workspace, &runtime.host, explorer, false)?;
-                    return Ok(result);
                 }
-                Ok(response)
-                    if matches!(
-                        response["code"].as_str(),
-                        Some("model-pending" | "binding-pending")
-                    ) =>
-                {
-                    rebind = response["code"] == "binding-pending";
-                    continue;
-                }
-                Ok(response) => {
-                    self.warm(&workspace, &runtime.host, explorer, false)?;
-                    return Err(response["error"]
-                        .as_str()
-                        .unwrap_or("Lua worker failed")
-                        .into());
-                }
-                Err(error) => {
-                    if !self.cancelled() {
-                        let _ = self.warm(&workspace, &runtime.host, explorer, false);
-                    }
-                    return Err(error);
-                }
+                let inputs = serde_json::from_value(response["inputs"].clone())
+                    .map_err(|e| e.to_string())?;
+                self.ready.push_back(Ready {
+                    key,
+                    result: result.clone(),
+                    inputs,
+                    bytes,
+                });
+                self.ready_bytes += bytes;
             }
         }
-        Err("Workspace model is changing; retry the request".into())
+        self.warm(&workspace, &runtime.host, explorer)?;
+        Ok(result)
     }
     #[allow(clippy::too_many_arguments)]
     fn raw(
@@ -417,24 +782,31 @@ impl Worker {
         overlays: Value,
         explorer: Option<&Explorer>,
         builder: bool,
-        rebind: bool,
     ) -> Result<Value, String> {
-        if rebind {
-            self.process = None;
-        }
-        self.warm(workspace, host, explorer, rebind)?;
+        self.warm(workspace, host, explorer)?;
         let mut process = self.process.take().unwrap();
         let session = process.session;
         // Replenish while this process evaluates, so cancellation leaves an
         // already loaded replacement in each request queue.
         if !builder {
-            self.warm(workspace, host, explorer, false)?;
+            self.warm(workspace, host, explorer)?;
         }
         static NEXT_POOL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let pool = *self
-            .pool
-            .get_or_insert_with(|| NEXT_POOL.fetch_add(1, Ordering::Relaxed));
-        let binding = host.bind_query(session, overlays.clone(), builder, rebind && !builder, pool);
+        let pool = if builder {
+            0
+        } else {
+            *self
+                .pool
+                .get_or_insert_with(|| NEXT_POOL.fetch_add(1, Ordering::Relaxed))
+        };
+        let binding = host.bind_query_environment(
+            session,
+            overlays.clone(),
+            builder,
+            false,
+            pool,
+            process.environment.clone(),
+        );
         let result = (|| {
             let engine = loop {
                 if self.cancelled() {
@@ -616,6 +988,54 @@ end
     const SOURCE: &str = "local p = require('sample.project')()\nlocal value = p.base.Model.field\nlocal result = value\n";
 
     #[test]
+    fn ready_declarations_match_lua_and_dependency_edits_invalidate_presentations() {
+        let fixture = Fixture::new();
+        let mut worker = Worker::default();
+        let source="local p = require('sample.project')()\nlocal value = p.base.Model\nlocal result = value\n";
+        let path = fixture.root.join("consumer.lua");
+        fs::write(&path, source).unwrap();
+        let position = Position {
+            line: 2,
+            character: 17,
+        };
+        let syntax = syntax::hover(source, position).unwrap().unwrap();
+        let request =
+            json!({"source":source,"uri":file_uri(&path),"position":position,"syntax":syntax});
+        let expected = worker
+            .evaluate(
+                &fixture.root,
+                "definition",
+                request.clone(),
+                json!([]),
+                None,
+            )
+            .unwrap();
+        assert!(!expected.is_null());
+        worker.ready.clear();
+        worker.ready_bytes = 0;
+        let before = worker.ready_hits();
+        let direct = worker
+            .evaluate(&fixture.root, "definition", request, json!([]), None)
+            .unwrap();
+        assert_eq!(direct, expected);
+        assert_eq!(worker.ready_hits(), before + 1);
+        let first = fixture.hover(&mut worker, SOURCE, json!([]));
+        assert!(first["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("String"));
+        let repeated = fixture.hover(&mut worker, SOURCE, json!([]));
+        assert_eq!(first, repeated);
+        fs::write(fixture.root.join("external.lua"), "return 'Number'").unwrap();
+        assert!(
+            fixture.hover(&mut worker, SOURCE, json!([]))["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("Number")
+        );
+    }
+
+    #[test]
     fn cancellation_kills_only_the_request_and_preserves_the_saved_engine() {
         let fixture = Fixture::new();
         let mut worker = Worker::default();
@@ -719,7 +1139,8 @@ end
                 .unwrap()
                 .contains("Number")
         );
-        assert_eq!(fixture.builds(), 2);
+        assert_eq!(worker.runtime.as_ref().unwrap().builds(), 2);
+        assert_eq!(fixture.builds(), 3); // Saved owner plus the retained client's invalidated inputs.
     }
     #[test]
     fn cached_hover_rejects_a_lock_changed_without_the_manifest() {
@@ -774,7 +1195,8 @@ end
             .as_str()
             .unwrap()
             .contains("Number"));
-        assert_eq!(fixture.builds(), 2);
+        assert_eq!(worker.runtime.as_ref().unwrap().builds(), 2);
+        assert_eq!(fixture.builds(), 3);
     }
 
     #[test]
@@ -803,8 +1225,10 @@ end
             .as_str()
             .unwrap()
             .contains("String"));
-        // The saved model was never overwritten by the private overlay.
-        assert_eq!(fixture.builds(), 2);
+        // Discarding a draft updates this retained context; it never replaces
+        // the saved owner's model or discards that context's pending recipes.
+        assert_eq!(worker.runtime.as_ref().unwrap().builds(), 1);
+        assert!((2..=3).contains(&fixture.builds()));
     }
 
     #[test]
@@ -966,6 +1390,131 @@ end
                 .as_str()
                 .unwrap()
                 .contains("String")
+        );
+    }
+
+    #[test]
+    fn cached_consumer_tracks_imports_that_only_return_builtin_values() {
+        let fixture = Fixture::new();
+        let kind = fixture.root.join("lua/kind.lua");
+        fs::write(&kind, "return require('typeql').String").unwrap();
+        let source="local tq=require('typeql')\nlocal kind=require('kind')\nlocal p=tq.project()\nlocal Model=p:dimension{name='Local',metrics={field=tq.returns(kind)}}\nlocal value=Model.field\nlocal result = value\n";
+        let mut worker = Worker::default();
+        let first = fixture.hover(&mut worker, source, json!([]));
+        assert!(
+            first["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("substring()"),
+            "{first}"
+        );
+        fs::write(&kind, "return require('typeql').Number").unwrap();
+        assert!(
+            fixture.hover(&mut worker, source, json!([]))["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("abs()")
+        );
+        let draft = "return require('typeql').Bool";
+        let result=fixture.hover(&mut worker,source,json!([{"uri":file_uri(&kind),"source":draft,"probe_offsets":syntax::probe_offsets(draft).unwrap()}]));
+        assert!(result["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("and_()"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn volatile_module_does_not_reuse_saved_lexical_scopes() {
+        let fixture = Fixture::new();
+        let source = "os.execute('printf x >> \"'..os.getenv('TYPEQL_ROOT')..'/effects.txt\"')\nlocal tq=require('typeql')\nlocal p=tq.project()\nlocal Model=p:dimension{name='Local',metrics={field=tq.returns(tq.String)}}\nlocal value=Model.field\nlocal result = value\n";
+        let mut worker = Worker::default();
+        for _ in 0..2 {
+            assert!(
+                fixture.hover(&mut worker, source, json!([]))["contents"]["value"]
+                    .as_str()
+                    .unwrap()
+                    .contains("String")
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(fixture.root.join("effects.txt")).unwrap(),
+            "xx"
+        );
+    }
+
+    #[test]
+    fn client_environment_can_remove_a_previously_observed_variable() {
+        let fixture = Fixture::new();
+        let source = "local tq=require('typeql')\nlocal kind=os.getenv('TYPEQL_CLIENT_KIND') and tq.Number or tq.String\nlocal p=tq.project()\nlocal Model=p:dimension{name='Local',metrics={field=tq.returns(kind)}}\nlocal value=Model.field\nlocal result = value\n";
+        let mut worker = Worker::default();
+        let mut environment: std::collections::BTreeMap<String, String> =
+            std::env::vars().collect();
+        environment.insert("TYPEQL_CLIENT_KIND".into(), "number".into());
+        worker.set_environment(Some(json!(environment)));
+        let first = fixture.hover(&mut worker, source, json!([]));
+        assert!(
+            first["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("abs()"),
+            "{first}"
+        );
+        environment.remove("TYPEQL_CLIENT_KIND");
+        worker.set_environment(Some(json!(environment)));
+        assert!(
+            fixture.hover(&mut worker, source, json!([]))["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("substring()")
+        );
+    }
+
+    #[test]
+    fn recalculation_retains_an_exported_application_across_line_and_body_edits() {
+        let fixture = Fixture::new();
+        let model = "local tq=require('typeql')\nreturn function()\n local p=tq.project()\n return {project=p,queries={result=function() return tq.String end}}\nend\n";
+        fs::write(fixture.root.join("lua/sample/project.lua"), model).unwrap();
+        let consumer="local p=require('sample.project')()\nlocal value=require('typeql.runtime.definitions').call(p.queries.result)\nlocal result = value\n";
+        let mut worker = Worker::default();
+        let first = fixture.hover(&mut worker, consumer, json!([]));
+        assert!(
+            first["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("substring()"),
+            "{first}"
+        );
+        fs::write(
+            fixture.root.join("lua/sample/project.lua"),
+            format!("\n{}", model.replace("tq.String", "tq.Number")),
+        )
+        .unwrap();
+        let uri = "file:///tmp/consumer.lua";
+        let documents = std::collections::HashMap::from([(
+            uri.into(),
+            crate::requests::Document {
+                text: consumer.into(),
+                version: Some(1),
+                probe_offsets: syntax::probe_offsets(consumer).unwrap(),
+            },
+        )]);
+        worker.recalculate(&fixture.root, &documents).unwrap();
+        let report = crate::requests::evaluate_diagnostic(
+            &mut worker,
+            &fixture.root,
+            &documents,
+            &json!({"textDocument":{"uri":uri}}),
+        )
+        .unwrap();
+        assert_eq!(report, json!([]), "{report}");
+        let result = fixture.hover(&mut worker, consumer, json!([]));
+        assert!(
+            result["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("abs()"),
+            "{result}"
         );
     }
 

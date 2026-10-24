@@ -327,14 +327,10 @@ impl Transport {
             failed_write |= write;
             let failure = reply.error.ok_or("missing engine failure")?;
             let failure = match failure.code.as_str() {
-                "restart" => CoreError::Restart(failure.message),
-                "rebind" => CoreError::Rebind,
                 "input-conflict" => CoreError::InputConflict(failure.message),
                 "storage" => CoreError::Storage(failure.message),
                 "resource-limit" => CoreError::Limit(failure.message),
                 "internal" => CoreError::Internal(failure.message),
-                "model-pending" => CoreError::ModelPending { binding: false },
-                "binding-pending" => CoreError::ModelPending { binding: true },
                 _ => CoreError::Invalid(failure.message),
             };
             error.get_or_insert(failure);

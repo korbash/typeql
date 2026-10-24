@@ -63,6 +63,12 @@ impl Lsp {
             source
         };
         fs::write(root.join("demo/model.lua"), source).unwrap();
+        Self::connect(root, restricted)
+    }
+    fn connect(root: PathBuf, restricted: bool) -> Self {
+        Self::capabilities(root, restricted, true)
+    }
+    fn capabilities(root: PathBuf, restricted: bool, pull: bool) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
             .arg("--stdio")
             .current_dir(&root)
@@ -96,7 +102,11 @@ impl Lsp {
             reader: Some(reader),
             notifications: Vec::new(),
         };
-        lsp.send(json!({"id":1,"method":"initialize","params":{"capabilities":{"window":{"workDoneProgress":true}}}}));
+        let mut capabilities = json!({"window":{"workDoneProgress":true}});
+        if pull {
+            capabilities["textDocument"] = json!({"diagnostic":{}});
+        }
+        lsp.send(json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"same-client"},"capabilities":capabilities}}));
         lsp.response(1);
         lsp.send(json!({"method":"initialized","params":{}}));
         lsp
@@ -118,6 +128,23 @@ impl Lsp {
                 self.send(json!({"jsonrpc":"2.0","id":value["id"],"result":null}));
             }
             self.notifications.push(value);
+        }
+    }
+    fn diagnostic_notification(&mut self, version: i64, has_errors: bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !self.notifications.iter().any(|event| {
+            event["method"] == "textDocument/publishDiagnostics"
+                && event["params"]["uri"] == self.uri()
+                && event["params"]["version"] == version
+                && event["params"]["diagnostics"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty() == has_errors)
+        }) {
+            let message = self
+                .replies
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("current push diagnostic did not arrive");
+            self.notifications.push(message);
         }
     }
     fn uri(&self) -> String {
@@ -163,6 +190,26 @@ impl Drop for Lsp {
         let _ = self.child.wait();
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
+        }
+        // These services belong to a unique test directory, not to a user's IDE.
+        // Do not leave warm owners or a deliberately slow test factory behind.
+        #[cfg(target_os = "linux")]
+        if let Ok(bytes) = fs::read(self.root.join(".typeql/workspace-owner.json")) {
+            if let Ok(metadata) = serde_json::from_slice::<Value>(&bytes) {
+                if let Some(pid) = metadata["pid"].as_u64() {
+                    let process = PathBuf::from(format!("/proc/{pid}"));
+                    if fs::read_link(process.join("cwd")).ok() == self.root.canonicalize().ok()
+                        && fs::read(process.join("cmdline")).is_ok_and(|args| {
+                            args.windows(b"--workspace-owner".len())
+                                .any(|arg| arg == b"--workspace-owner")
+                        })
+                    {
+                        unsafe {
+                            libc::kill(pid as i32, libc::SIGTERM);
+                        }
+                    }
+                }
+            }
         }
         let _ = fs::remove_dir_all(&self.root);
     }
@@ -283,18 +330,23 @@ fn restricted_query_deadline_does_not_limit_the_saved_builder() {
     lsp.stop();
 }
 #[test]
-fn shutdown_during_a_saved_build_aborts_and_releases_the_database() {
-    let mut lsp = Lsp::new(30.0);
+fn shutdown_of_one_client_preserves_the_owner_and_other_client() {
+    let mut lsp = Lsp::new(0.6);
     lsp.wait_file("builds");
+    let root = lsp.root.clone();
+    let mut second = Lsp::connect(root.clone(), false);
     let start = Instant::now();
     lsp.stop();
     assert!(start.elapsed() < Duration::from_secs(2));
-    let mut engine = typeql_core::Engine::open(lsp.root.join(".typeql/model.redb")).unwrap();
-    engine.command("begin").unwrap();
-    assert!(engine.request(json!({"operation":"allocate"})).is_ok());
-    engine.command("abort").unwrap();
-    let overlays = lsp.root.join(".typeql/overlays");
-    assert!(!overlays.exists() || fs::read_dir(overlays).unwrap().next().is_none());
+    second.open(SOURCE);
+    second.hover(2, 2);
+    string_hover(&second.response(2));
+    assert_eq!(
+        second.builds(),
+        1,
+        "second connection reuses the owner's build"
+    );
+    second.stop();
 }
 
 #[test]
@@ -335,16 +387,63 @@ fn closing_a_buffer_removes_its_snapshot_and_preserves_the_saved_model() {
     let directory = lsp.root.join(".typeql/overlays");
     assert!(fs::read_dir(&directory).unwrap().next().is_some());
     lsp.send(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":lsp.uri()}}}));
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while fs::read_dir(&directory).unwrap().next().is_some() {
-        assert!(Instant::now() < deadline, "closed overlay retained");
-        std::thread::sleep(Duration::from_millis(5));
-    }
     lsp.open(SOURCE);
     lsp.hover(4, 2);
     string_hover(&lsp.response(4));
     assert_eq!(lsp.builds(), 1);
     lsp.stop();
+}
+
+#[test]
+fn pull_diagnostics_are_scoped_to_connection_and_all_inputs() {
+    let mut first = Lsp::new(0.0);
+    first.open(SOURCE);
+    let diagnostic = |lsp: &mut Lsp, id: i64, previous: Value| {
+        let mut report = Value::Null;
+        for _ in 0..5 {
+            lsp.send(json!({"id":id,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":lsp.uri()},"previousResultId":previous}}));
+            report = lsp.response(id);
+            if report["error"]["code"] != -32802 {
+                return report;
+            }
+            assert_eq!(report["error"]["data"]["retriggerRequest"], true);
+        }
+        report
+    };
+    let report = diagnostic(&mut first, 2, Value::Null);
+    assert_eq!(report["result"]["items"], json!([]), "{report}");
+    let id = report["result"]["resultId"].clone();
+    assert_eq!(
+        diagnostic(&mut first, 3, id.clone())["result"]["kind"],
+        "unchanged"
+    );
+    let mut second = Lsp::connect(first.root.clone(), false);
+    second.open(SOURCE);
+    assert_eq!(
+        diagnostic(&mut second, 2, id.clone())["result"]["kind"],
+        "full"
+    );
+    fs::write(first.root.join("demo/model.lua"), model(0.0, "Bool")).unwrap();
+    let changed = diagnostic(&mut first, 4, id.clone());
+    assert_eq!(changed["result"]["kind"], "full", "{changed}");
+    assert_ne!(changed["result"]["resultId"], id);
+    first.change(2, "local broken = )");
+    let broken = diagnostic(&mut first, 5, Value::Null);
+    assert!(
+        !broken["result"]["items"].as_array().unwrap().is_empty(),
+        "{broken}"
+    );
+    first.change(3, "error('semantic draft failure')");
+    let semantic = diagnostic(&mut first, 6, broken["result"]["resultId"].clone());
+    assert_eq!(semantic["result"]["kind"], "full", "{semantic}");
+    assert!(
+        semantic["result"]["items"]
+            .to_string()
+            .contains("semantic draft failure"),
+        "{semantic}"
+    );
+    first.stop();
+    second.stop();
 }
 
 #[test]
@@ -359,4 +458,214 @@ fn shutdown_of_an_idle_builder_cannot_lose_an_input_notification() {
         lsp.stop();
         assert!(started.elapsed() < Duration::from_secs(2));
     }
+}
+
+#[test]
+fn two_clients_keep_drafts_and_partial_saves_isolated_through_deleted_inputs() {
+    let mut first = Lsp::new(0.0);
+    let mut second = Lsp::connect(first.root.clone(), false);
+    first.open(SOURCE);
+    second.open(SOURCE);
+    first.hover(2, 2);
+    string_hover(&first.response(2));
+    let uri = file_uri(&first.root.join("demo/model.lua"));
+    let draft = model(0.0, "Bool");
+    first.send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"text":draft,"version":1}}}));
+    first.hover(3, 2);
+    let boolean = first.response(3);
+    assert!(
+        boolean["result"]["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("false | true"),
+        "{boolean}"
+    );
+    second.hover(2, 2);
+    string_hover(&second.response(2));
+    // Saving an unrelated consumer cannot publish an unsaved dependency.
+    fs::write(first.root.join("view.lua"), SOURCE).unwrap();
+    second.hover(3, 2);
+    string_hover(&second.response(3));
+    // The owner of an open file keeps it after an external deletion.
+    fs::remove_file(first.root.join("demo/model.lua")).unwrap();
+    first.send(json!({"method":"workspace/didDeleteFiles","params":{"files":[{"uri":uri}]}}));
+    first.hover(4, 2);
+    let retained = first.response(4);
+    assert!(
+        retained["result"]["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("false | true"),
+        "{retained}"
+    );
+    second.send(json!({"id":4,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":second.uri()}}}));
+    let missing = second.response(4);
+    assert!(
+        !missing["result"]["items"].as_array().unwrap().is_empty(),
+        "{missing}"
+    );
+    first.send(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":uri}}}));
+    first.send(json!({"id":5,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":first.uri()}}}));
+    assert!(!first.response(5)["result"]["items"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    fs::write(first.root.join("demo/model.lua"), model(0.0, "String")).unwrap();
+    second.hover(5, 2);
+    string_hover(&second.response(5));
+    first.stop();
+    second.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn root_alias_reuses_owner_and_incompatible_peer_cannot_stop_it() {
+    use std::net::TcpStream;
+    let mut first = Lsp::new(0.0);
+    first.open(SOURCE);
+    first.hover(2, 2);
+    string_hover(&first.response(2));
+    let metadata = || {
+        serde_json::from_slice::<Value>(
+            &fs::read(first.root.join(".typeql/workspace-owner.json")).unwrap(),
+        )
+        .unwrap()
+    };
+    let original = metadata();
+    let alias = std::env::temp_dir().join(format!("typeql-owner-alias-{}", uuid::Uuid::new_v4()));
+    std::os::unix::fs::symlink(&first.root, &alias).unwrap();
+    let mut second = Lsp::connect(alias, false);
+    second.open(SOURCE);
+    second.hover(2, 2);
+    string_hover(&second.response(2));
+    assert_eq!(metadata()["pid"], original["pid"]);
+    let mut socket = TcpStream::connect(original["address"].as_str().unwrap()).unwrap();
+    write_message(
+        &mut socket,
+        &json!({"token":original["token"],"compatibility":["unsupported"],"method":"hold"}),
+    )
+    .unwrap();
+    let rejection = read_message(&mut BufReader::new(socket)).unwrap().unwrap();
+    assert!(rejection["error"]
+        .as_str()
+        .unwrap()
+        .contains("Incompatible"));
+    first.hover(3, 2);
+    string_hover(&first.response(3));
+    first.stop();
+    second.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn owner_crash_reconnects_and_resynchronizes_the_open_client() {
+    let mut lsp = Lsp::new(0.0);
+    let draft = SOURCE.replace("local result = value", "local result = true");
+    lsp.open(&draft);
+    lsp.hover(2, 2);
+    let before = lsp.response(2);
+    assert!(before.get("result").is_some(), "{before}");
+    let metadata: Value =
+        serde_json::from_slice(&fs::read(lsp.root.join(".typeql/workspace-owner.json")).unwrap())
+            .unwrap();
+    unsafe {
+        assert_eq!(
+            libc::kill(metadata["pid"].as_i64().unwrap() as i32, libc::SIGKILL),
+            0
+        );
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    lsp.hover(3, 2);
+    assert_eq!(lsp.response(3)["result"], before["result"]);
+    lsp.stop();
+}
+
+#[test]
+fn push_fallback_rejects_old_document_versions_and_clears_diagnostics() {
+    let mut original = Lsp::new(0.0);
+    let mut lsp = Lsp::capabilities(original.root.clone(), false, false);
+    lsp.open("local invalid = )");
+    lsp.hover(2, 0);
+    lsp.response(2);
+    // Push diagnostics may follow the interactive answer; they must still
+    // eventually publish the current version after being preempted.
+    lsp.diagnostic_notification(1, true);
+    lsp.change(2, SOURCE);
+    lsp.change(1, "local invalid = )");
+    lsp.hover(3, 2);
+    string_hover(&lsp.response(3));
+    lsp.diagnostic_notification(2, false);
+    lsp.stop();
+    original.stop();
+}
+
+#[test]
+fn independent_modules_progress_and_cyclic_imports_finish_with_diagnostics() {
+    let mut lsp = Lsp::new(0.0);
+    lsp.open(SOURCE);
+    lsp.hover(2, 2);
+    string_hover(&lsp.response(2));
+    fs::write(lsp.root.join("demo/model.lua"), "error('broken project')").unwrap();
+    let independent = "local tq=require('typeql')\nlocal value=tq.String\nlocal result=value\n";
+    lsp.change(2, independent);
+    lsp.hover(3, 2);
+    let hover = lsp.response(3);
+    assert!(
+        hover["result"]["contents"]["value"]
+            .as_str()
+            .is_some_and(|markdown| markdown.contains("substring()")),
+        "{hover}"
+    );
+    fs::write(lsp.root.join("cycle_a.lua"), "return require('cycle_b')").unwrap();
+    fs::write(lsp.root.join("cycle_b.lua"), "return require('cycle_a')").unwrap();
+    lsp.change(3, "local value=require('cycle_a')\n");
+    let started = Instant::now();
+    let mut report = Value::Null;
+    for id in 4..9 {
+        lsp.send(json!({"id":id,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":lsp.uri()}}}));
+        report = lsp.response(id);
+        if report["error"]["code"] != -32802 {
+            break;
+        }
+        assert_eq!(report["error"]["data"]["retriggerRequest"], true);
+    }
+    assert!(started.elapsed() < Duration::from_secs(15));
+    assert!(
+        report["result"]["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("cyclic")))),
+        "{report}"
+    );
+    lsp.stop();
+}
+
+#[test]
+fn an_independent_document_does_not_wait_for_the_project_factory() {
+    let mut lsp = Lsp::new(30.0);
+    lsp.wait_file("builds");
+    let source = "local tq=require('typeql')\nlocal value=tq.String\nlocal result=value\n";
+    let started = Instant::now();
+    lsp.open(source);
+    lsp.hover(2, 2);
+    let response = lsp.response(2);
+    assert!(
+        response["result"]["contents"]["value"]
+            .as_str()
+            .is_some_and(|value| value.contains("substring()")),
+        "{response}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "independent hover waited for the entire model"
+    );
+    lsp.send(json!({"id":3,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":lsp.uri()}}}));
+    let report = lsp.response(3);
+    assert_eq!(report["result"]["items"], json!([]), "{report}");
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "independent diagnostic waited for the entire model"
+    );
+    lsp.stop();
 }

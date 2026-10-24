@@ -13,6 +13,7 @@ pub mod workspace;
 
 pub mod engine_host;
 pub mod model_builder;
+pub mod workspace_owner;
 
 mod engine_transport;
 pub mod lua_worker;

@@ -8,7 +8,7 @@ pub(crate) struct CoreContext {
     pub sets: RefCell<crate::sets::Engine>,
     pub types: RefCell<crate::storage::ObjectMap<usize, crate::types::Dimension>>,
     pub catalog: RefCell<crate::catalog::Catalog>,
-    pub explorer: crate::storage::LazyRecord<crate::explorer::Store>,
+    pub explorer: RefCell<crate::explorer::Store>,
     command: std::cell::Cell<bool>,
     failure: RefCell<Option<crate::error::CoreError>>,
     poisoned: std::cell::Cell<bool>,
@@ -29,10 +29,7 @@ impl CoreContext {
             )),
             catalog: RefCell::new(crate::catalog::Catalog::new(Rc::clone(&store))),
             stats: crate::diagnostics::Stats::default(),
-            explorer: crate::storage::LazyRecord::new(
-                Rc::clone(&store),
-                crate::storage::Role::Explorer,
-            ),
+            explorer: RefCell::new(crate::explorer::Store::default()),
             command: std::cell::Cell::new(false),
             failure: RefCell::new(None),
             poisoned: std::cell::Cell::new(false),
@@ -44,20 +41,20 @@ impl CoreContext {
         self.sets.borrow_mut().flush()?;
         self.types.borrow_mut().flush()?;
         self.catalog.borrow_mut().flush()?;
-        self.explorer.flush()
+        Ok(())
     }
     pub(crate) fn clear_decoded(&self) {
         self.arena.borrow_mut().clear_decoded();
         self.sets.borrow_mut().clear_decoded();
         self.types.borrow_mut().clear_decoded();
         self.catalog.borrow_mut().clear_decoded();
-        self.explorer.clear_decoded();
+        *self.explorer.borrow_mut() = crate::explorer::Store::default();
     }
     pub(crate) fn command(&self, method: &str) -> Result<(), crate::CoreError> {
         match method {
             "begin" => {
                 if self.poisoned.get() {
-                    return Err(crate::CoreError::Restart(
+                    return Err(crate::CoreError::Internal(
                         "semantic command was rolled back; restart its Lua owner".into(),
                     ));
                 }
@@ -78,7 +75,6 @@ impl CoreContext {
                 }
                 self.flush()?;
                 self.store.commit()?;
-                self.clear_decoded();
                 self.command.set(false);
                 self.store.finish_command()
             }
@@ -143,17 +139,17 @@ mod tests {
     #[test]
     fn failures_are_scoped_to_the_active_command_and_keep_their_code() {
         let context = CoreContext::default();
-        context.fail(crate::CoreError::Rebind);
+        context.fail(crate::CoreError::InputConflict("changed".into()));
         assert!(context.failure.borrow().is_none());
         context.command("begin").unwrap();
         context.command("commit").unwrap();
         context.fail(crate::CoreError::Internal("outside command".into()));
         context.command("begin").unwrap();
-        context.fail(crate::CoreError::Rebind);
+        context.fail(crate::CoreError::InputConflict("changed".into()));
         context.fail(crate::CoreError::Internal("later failure".into()));
         assert_eq!(
             context.command("commit").unwrap_err(),
-            crate::CoreError::Rebind
+            crate::CoreError::InputConflict("changed".into())
         );
         context.command("abort").unwrap();
     }

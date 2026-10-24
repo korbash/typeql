@@ -5,21 +5,16 @@ local paths = require('typeql.paths')
 local native=require('typeql._host')
 assert(native.abi==3, 'incompatible TypeQL SDK ABI; rebuild the SDK')
 local M={library=paths.normalize(assert(package.searchpath('typeql.native',package.path)))}
-local control_failure
 local function failure(message,code)
   if not code then return message end
   return setmetatable({message=message,code=code},{__tostring=function(self) return tostring(self.message) end})
 end
 function M.error_code(value) return type(value)=='table' and value.code or nil end
-function M.require_rebind()
-  M.request{operation='control',method='rebind'}
-  error(failure('model binding required','rebind'),0)
-end
 function M.observe(path,overlay)
   path=paths.normalize(path)
   M.request{operation='storage',method='file',path=path,overlay=overlay}
 end
-function M.scope_index(binary,path,bindings) return native.scope_index(path,bindings==true) end
+function M.scope_index(binary,path,bindings,source) return native.scope_index(path,bindings==true,source) end
 function M.run_process(binary,args,input) return native.run_process(binary,args,input or '') end
 function M.scalar(value)
   if type(value)=='number' and (value~=value or math.abs(value)==math.huge) then return {nonfinite=true} end
@@ -31,7 +26,6 @@ function M.request(request)
   if sets and sets.transport_result then sets.transport_result(request,response~=nil) end
   if response==nil then
     local value=failure(message,code)
-    if code=='model-pending' or code=='binding-pending' then control_failure=value end
     error(value, 2)
   end
   return response
@@ -52,9 +46,7 @@ function M.command(fn,...)
     return table.unpack(values,1,values.n)
   end
   local result
-  control_failure=nil
   result=table.pack(native.command(body))
-  if control_failure then result=table.pack(false,control_failure) end
   for _,name in ipairs{'typeql.dimensions.set','typeql.types','typeql.ast'} do
     local module=package.loaded[name]
     if module and module.end_command then module.end_command() end

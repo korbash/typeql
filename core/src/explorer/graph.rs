@@ -615,6 +615,16 @@ impl Adjacency {
         depth: usize,
         direction: &str,
     ) -> (Vec<Node>, Vec<Edge>, HashMap<String, usize>) {
+        self.walk_parts(&graph.nodes, &graph.edges, focus, depth, direction)
+    }
+    pub fn walk_parts(
+        &self,
+        nodes: &[Node],
+        graph_edges: &[Edge],
+        focus: &str,
+        depth: usize,
+        direction: &str,
+    ) -> (Vec<Node>, Vec<Edge>, HashMap<String, usize>) {
         let mut distance = HashMap::from([(focus.to_owned(), 0)]);
         let mut queue = VecDeque::from([focus.to_owned()]);
         let mut edges = HashSet::new();
@@ -637,7 +647,7 @@ impl Adjacency {
                         .filter(|_| direction != "out"),
                 )
             {
-                let e = &graph.edges[*i];
+                let e = &graph_edges[*i];
                 edges.insert(*i);
                 let other = if e.source == id { &e.target } else { &e.source };
                 if !distance.contains_key(other) {
@@ -646,14 +656,12 @@ impl Adjacency {
                 }
             }
         }
-        let nodes = graph
-            .nodes
+        let nodes = nodes
             .iter()
             .filter(|n| distance.contains_key(&n.id))
             .cloned()
             .collect();
-        let edges = graph
-            .edges
+        let edges = graph_edges
             .iter()
             .enumerate()
             .filter(|(i, _)| edges.contains(i))

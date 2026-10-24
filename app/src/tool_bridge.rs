@@ -5,8 +5,6 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 pub type Result<T> = std::result::Result<T, String>;
-pub const REBIND_REQUIRED: &str = "TypeQL ready model requires a fresh Lua binding owner";
-pub const RESTART_REQUIRED: &str = "TypeQL semantic generation changed";
 pub struct Bridge {
     child: Child,
     host: crate::engine_host::Host,
@@ -23,24 +21,20 @@ impl Drop for Bridge {
 }
 impl Bridge {
     pub fn new(w: &Workspace) -> Result<Self> {
-        Self::with_rebind(w, false)
-    }
-    pub fn with_rebind(w: &Workspace, rebind: bool) -> Result<Self> {
-        let host = crate::engine_host::Host::start(w.clone())?;
+        let model = crate::model_builder::ModelBuilder::shared(w.clone())?;
+        // A failed project factory must not disable independent Lua modules.
+        // Model-dependent commands still report that error when they load it.
+        let _ = model.wait(|| false);
+        let host = model.host.clone();
         let endpoint = host.connect()?;
-        let engine = host
-            .bind(endpoint.session, json!([]), true, false)
-            .recv()
-            .map_err(|e| e.to_string())??;
         let mut cmd = Command::new(crate::platform::worker_binary()?);
         w.configure(&mut cmd);
-        if rebind {
-            cmd.env("TYPEQL_REBIND_READY", "1");
-        }
         cmd.env("TYPEQL_EXPLORER_AUTOSTART", "0");
-        cmd.env("TYPEQL_ENGINE_SESSION", endpoint.session.to_string())
-            .env("TYPEQL_ENGINE_ID", engine.to_string());
+        cmd.env("TYPEQL_ENGINE_SESSION", endpoint.session.to_string());
         crate::worker::inherit(&mut cmd, &endpoint)?;
+        let engine = host
+            .bind_script_environment(endpoint.session, crate::worker::command_environment(&cmd))?;
+        cmd.env("TYPEQL_ENGINE_ID", engine.to_string());
         let mut child = cmd
             .args(["worker", "--bridge"])
             .stdin(Stdio::piped())
@@ -59,12 +53,6 @@ impl Bridge {
     pub fn request(&mut self, r: Value) -> Result<Value> {
         crate::protocol::write_message(&mut self.input, &r)?;
         let result = crate::protocol::read_message(&mut self.output)?.ok_or("CLI worker exited")?;
-        if result["code"] == "rebind" {
-            return Err(REBIND_REQUIRED.into());
-        }
-        if result["code"] == "restart" {
-            return Err(RESTART_REQUIRED.into());
-        }
         if let Some(e) = result["error"].as_str() {
             return Err(e.into());
         }

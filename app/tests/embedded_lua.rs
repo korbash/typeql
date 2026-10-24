@@ -132,6 +132,29 @@ fn engine_identity_is_a_stable_build_constant() {
 }
 
 #[test]
+fn scope_index_uses_supplied_text_for_a_file_that_does_not_exist() {
+    let fixture = Fixture::new();
+    let output = fixture.run(
+        r#"
+local N=require('typeql.native')
+local source='local first=1\nlocal function added(value) return first+value end\n'
+local index=N.scope_index('unused','never-created.lua',true,source)
+assert(#index.functions==1 and #index.offsets>0)
+assert(index.functions[1].expression:find('first+value',1,true))
+assert(#N.scope_index('unused','never-created.lua',false,source)>0)
+assert(io.open('never-created.lua','rb')==nil)
+io.write('virtual-scopes-ready')
+"#,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"virtual-scopes-ready");
+}
+
+#[test]
 fn transport_rejects_lossy_lua_values_and_preserves_json_markers() {
     let fixture = Fixture::new();
     let output=fixture.run(r#"

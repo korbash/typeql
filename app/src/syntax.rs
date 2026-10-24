@@ -191,10 +191,81 @@ fn parser() -> Result<Parser, String> {
     Ok(parser)
 }
 
+/// Static imports prove that an editor request is independent of the project
+/// factory. Dynamic/aliased require stays unknown and uses the saved model.
+pub(crate) fn imports(source: &str) -> Result<Option<Vec<String>>, String> {
+    fn visit(source: &str, node: Node<'_>, imports: &mut Vec<String>) -> bool {
+        if node.kind() == "function_call"
+            && node
+                .child_by_field_name("name")
+                .is_some_and(|name| text(source, name) == "require")
+        {
+            let Some(arguments) = node.child_by_field_name("arguments") else {
+                return false;
+            };
+            let Some(argument) = arguments.named_child(0) else {
+                return false;
+            };
+            let raw = text(source, argument);
+            if arguments.named_child_count() != 1
+                || raw.len() < 2
+                || !matches!(raw.as_bytes()[0], b'\'' | b'"')
+                || raw.as_bytes()[0] != raw.as_bytes()[raw.len() - 1]
+            {
+                return false;
+            }
+            let name = &raw[1..raw.len() - 1];
+            if name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+            {
+                return false;
+            }
+            imports.push(name.into());
+            return true;
+        }
+        if node.kind() == "identifier" && text(source, node) == "require" {
+            return false;
+        }
+        named_children(node)
+            .into_iter()
+            .all(|child| visit(source, child, imports))
+    }
+    let tree = parse(source)?;
+    let mut imports = Vec::new();
+    Ok(visit(source, tree.root_node(), &mut imports).then_some(imports))
+}
+
 fn parse(source: &str) -> Result<Tree, String> {
-    parser()?
+    thread_local! {
+        static TREES:std::cell::RefCell<std::collections::VecDeque<(String,Tree)>>=const {std::cell::RefCell::new(std::collections::VecDeque::new())};
+    }
+    if let Some(tree) = TREES.with(|trees| {
+        trees
+            .borrow()
+            .iter()
+            .find(|(text, _)| text == source)
+            .map(|(_, tree)| tree.clone())
+    }) {
+        return Ok(tree);
+    }
+    let tree = parser()?
         .parse(source, None)
-        .ok_or_else(|| "Tree-sitter did not return a Lua syntax tree".to_string())
+        .ok_or_else(|| "Tree-sitter did not return a Lua syntax tree".to_string())?;
+    if source.len() <= 1024 * 1024 {
+        TREES.with(|trees| {
+            let mut trees = trees.borrow_mut();
+            while trees.len() >= 8
+                || trees.iter().map(|(text, _)| text.len()).sum::<usize>() + source.len()
+                    > 2 * 1024 * 1024
+            {
+                trees.pop_front();
+            }
+            trees.push_back((source.into(), tree.clone()));
+        });
+    }
+    Ok(tree)
 }
 
 fn text(source: &str, node: Node<'_>) -> String {
@@ -441,7 +512,7 @@ fn constructor_hover(source: &str, tree: &Tree, offset: usize) -> Option<HoverSy
     }
     let assignment = enclosing_value_assignment(call);
     Some(HoverSyntax {
-        lexical_scopes: lexical_scopes(source).unwrap_or_default(),
+        lexical_scopes: tree_lexical_scopes(tree),
         identifier: Identifier {
             name: text(source, token).trim_matches(['\'', '"']).to_string(),
             range: range(source, token),
@@ -603,7 +674,7 @@ fn model_name_hover(source: &str, tree: &Tree, offset: usize) -> Option<HoverSyn
     }
     let assignment = enclosing_value_assignment(call);
     Some(HoverSyntax {
-        lexical_scopes: lexical_scopes(source).unwrap_or_default(),
+        lexical_scopes: tree_lexical_scopes(tree),
         identifier: Identifier {
             name: text(source, token).trim_matches(['\'', '"']).to_string(),
             range: range(source, token),
@@ -710,7 +781,7 @@ pub fn hover(source: &str, position: Position) -> Result<Option<HoverSyntax>, St
     }
 
     Ok(Some(HoverSyntax {
-        lexical_scopes: lexical_scopes(source).unwrap_or_default(),
+        lexical_scopes: tree_lexical_scopes(&tree),
         identifier,
         role,
         line_start_offset: line_start_offset(source, identifier_node.start_byte()),
@@ -787,7 +858,7 @@ pub fn completion(source: &str, position: Position) -> Result<Option<CompletionS
     let needs_repair = method_access || prefix.is_empty() || original_tree.root_node().has_error();
     Ok(Some(CompletionSyntax {
         method_access,
-        lexical_scopes: lexical_scopes(source).unwrap_or_default(),
+        lexical_scopes: tree_lexical_scopes(&original_tree),
         receiver: text(&completed, table),
         prefix,
         line_start_offset: line_start_offset(source, offset),
@@ -1053,6 +1124,9 @@ pub struct LexicalScope {
 }
 
 pub fn lexical_scopes(source: &str) -> Result<Vec<LexicalScope>, String> {
+    Ok(tree_lexical_scopes(&parse(source)?))
+}
+fn tree_lexical_scopes(tree: &Tree) -> Vec<LexicalScope> {
     fn walk(node: Node<'_>, parent: Option<usize>, scopes: &mut Vec<LexicalScope>) {
         let parent = if matches!(node.kind(), "chunk" | "block") {
             let id = scopes.len();
@@ -1072,8 +1146,22 @@ pub fn lexical_scopes(source: &str) -> Result<Vec<LexicalScope>, String> {
             walk(child, parent, scopes);
         }
     }
-    let tree = parse(source)?;
     let mut scopes = Vec::new();
     walk(tree.root_node(), None, &mut scopes);
-    Ok(scopes)
+    scopes
+}
+
+pub fn diagnostics(source: &str) -> Result<Vec<serde_json::Value>, String> {
+    fn visit(node: Node<'_>, source: &str, items: &mut Vec<serde_json::Value>) {
+        if node.is_error() || node.is_missing() {
+            items.push(serde_json::json!({"range":range(source,node),"severity":1,"source":"TypeQL","message":if node.is_missing(){format!("Expected {}",node.kind())}else{"Invalid Lua syntax".into()}}));
+        } else {
+            for child in named_children(node) {
+                visit(child, source, items);
+            }
+        }
+    }
+    let mut items = Vec::new();
+    visit(parse(source)?.root_node(), source, &mut items);
+    Ok(items)
 }

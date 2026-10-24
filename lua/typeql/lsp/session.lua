@@ -96,8 +96,11 @@ function M.new(overlays)
   self.namespace=namespace
   for _, overlay in ipairs(overlays or {}) do
     local path = file_path(overlay.uri)
-    local name = module_name(path)
-    if name then self.overlays[name] = { path = path, source = overlay.source, offsets = overlay.probe_offsets } end
+    local name = path and (module_name(path) or '__typeql_buffer_'..path)
+    if name then
+      self.overlays[name] = { path = path, source = overlay.source, offsets = overlay.probe_offsets }
+      if overlay.source then require('typeql.dimensions.scope').set_source(path,overlay.source) end
+    end
   end
 
   local function load_module(name)
@@ -128,6 +131,7 @@ function M.new(overlays)
       source = input:read("*a"); input:close()
     end
     local environment = self.environment()
+    require('typeql.dimensions.scope').set_source(path,source)
     local offsets=overlay and overlay.offsets
     if not offsets then
       local index=require('typeql.dimensions.scope').binding_index(path)
@@ -194,6 +198,16 @@ function M.new(overlays)
     if name == entrypoint then return project_factory end
     return load_module(name)
   end
+  function self.document(uri)
+    local path=file_path(uri)
+    local name=module_name(path)
+    if name==entrypoint then return self.project() end
+    if not name and path then
+      name='__typeql_buffer_'..path
+      self.overlays[name]=self.overlays[name] or {path=path}
+    end
+    if name then return load_module(name) end
+  end
 
   function self.environment(values) return sandbox.environment(self.require,values) end
   require('typeql.runtime.definitions').set_environment(self.environment(),self.require)
@@ -228,11 +242,16 @@ function M.new(overlays)
 end
 
 function M.flush(self)
+  if not require('typeql.native').request{operation='storage',method='reuse_allowed'} then
+    self.pending={}
+    return
+  end
   local definitions=require('typeql.runtime.definitions')
   definitions.begin_scopes()
   for path,snapshots in pairs(self.pending) do
     for offset,entries in pairs(snapshots) do
-      for ordinal,snapshot in ipairs(entries) do definitions.save_scope(path,offset,ordinal,snapshot) end
+      local name=module_name(path) or '__typeql_buffer_'..path
+      for ordinal,snapshot in ipairs(entries) do definitions.save_scope(path,offset,ordinal,snapshot,self.module_inputs[name]) end
     end
     self.snapshots[path]=nil
   end
@@ -264,15 +283,17 @@ function M.runtime(request)
       session.overlays[name]={path=path,source=source,offsets=request.syntax.probe_offsets}
     end
   end
-  local saved=os.getenv('TYPEQL_REBIND_READY')~='1' and require('typeql.runtime.definitions').load_scope(path,request.syntax.probe_offset) or {}
+  local saved=require('typeql.runtime.definitions').load_scope(path,request.syntax.probe_offset)
   if #saved>0 then
-    session.project()
+    pcall(session.project)
     return saved,path,nil
   end
   local ok,failure
-  if name == (os.getenv("TYPEQL_PROJECT_MODULE") or "project") or
-    (session.namespace and name:sub(1,#session.namespace+1)==session.namespace..".") then ok,failure=pcall(session.project)
-  else ok,failure=pcall(session.module,name) end
+  if name == (os.getenv("TYPEQL_PROJECT_MODULE") or "project") then ok,failure=pcall(session.project)
+  else
+    ok,failure=pcall(session.module,name)
+    if ok and not (session.snapshots[path] and session.snapshots[path][request.syntax.probe_offset]) then ok,failure=pcall(session.project) end
+  end
   local snapshots = session.snapshots[path]
   if snapshots and not snapshots[request.syntax.probe_offset] then
     session.capture_functions(path,request.position.line+1)

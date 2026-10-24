@@ -184,7 +184,9 @@ local function definition_id(value,path,component_id,canonical)
     if saved and saved.restored then return assert(ids[value]) end
     local native_id=NS.function_id(value)
     local info=debug.getinfo(value,'S')
-    local signature=native_id and {native_id=native_id} or {module=registry_module,path=path,source=info.source,first=info.linedefined,last=info.lastlinedefined}
+    -- Export selectors identify logical callables across body/line edits.
+    -- The file dependency still invalidates their old applications first.
+    local signature=path and {module=registry_module,path=path,source=info.source} or {native_id=assert(native_id)}
     return N.identity('sdk-function',signature,false)
   end
   if type(value)=='string' or type(value)=='number' or type(value)=='boolean' then return N.identity('sdk-literal',value,false) end
@@ -464,7 +466,7 @@ end
 function M.begin_scopes() scope_maps=setmetatable({}, {__mode='k'}) end
 -- Lexical bindings contain SDK references and small literal/module bindings,
 -- never a serialized VM, closure or arbitrary metatable.
-function M.save_scope(path,offset,ordinal,snapshot)
+function M.save_scope(path,offset,ordinal,snapshot,inputs)
   local modules={}
   for name,value in pairs(package.loaded) do
     if name=='typeql' or name:match('^typeql%.') then modules[value]={kind='Module',value=name} end
@@ -522,7 +524,11 @@ function M.save_scope(path,offset,ordinal,snapshot)
   for name in pairs(locals) do
     if rawget(snapshot,name)==nil and name~='_ENV' then bindings[name]={value={kind='Literal',value=J.null},['local']=true} end
   end
-  N.request{operation='storage',method='lexical_put',path=path,offset=offset,ordinal=ordinal,bindings=bindings}
+  local dependencies,seen=J.array(),{}
+  for _,list in ipairs{inputs or {},registry_inputs or {}} do
+    for _,id in ipairs(list) do if not seen[id] then seen[id]=true;dependencies[#dependencies+1]=id end end
+  end
+  N.request{operation='storage',method='lexical_put',path=path,offset=offset,ordinal=ordinal,bindings=bindings,inputs=dependencies}
 end
 decode_scope=function(value)
     if value.kind=='Object' then return M.get(value.value)
@@ -545,14 +551,21 @@ function M.load_scope(path,offset)
   end
   return result
 end
+local bind_callable
 function M.load(module,loader)
   if not os.getenv('TYPEQL_STORE_FILE') and not os.getenv('TYPEQL_ROOT') or os.getenv('TYPEQL_STORE_FILE')==':memory:' then return (loader or require)(module)() end
   registry_module=module
   registry_loader=loader or require
   local id=N.request{operation='storage',method='registry_get',selector=module}
-  if id~=J.null and os.getenv('TYPEQL_REBIND_READY')~='1' then
+  if id~=J.null then
     N.request{operation='catalog',method='restore'}
-    current_registry=M.get(id);ready_registries[current_registry]=true;return current_registry
+    current_registry=M.get(id)
+    local supported=true
+    for _,entry in ipairs(N.request{operation='storage',method='registry_functions',id=id}) do
+      local value=M.get(entry.id)
+      if not bind_callable(functions[value]) then supported=false;break end
+    end
+    if supported then ready_registries[current_registry]=true;return current_registry end
   end
   M.built=true
   current_registry=with_inputs(function() return registry_loader(module)() end)
@@ -563,7 +576,7 @@ function M.load(module,loader)
   return current_registry
 end
 function M.is_restored(registry) return ready_registries[registry]==true end
-local function bind_callable(spec)
+bind_callable=function(spec)
   if spec.bound then return spec.bound end
   local binding=clean(spec.binding)
   if not binding then return nil end
@@ -578,7 +591,7 @@ local function bind_callable(spec)
   end
   environment.require=function(name)
     if name==registry_module then return function(options)
-      if options~=nil then N.require_rebind() end
+      if options~=nil then return registry_loader(name)(options) end
       return current_registry
     end end
     return registry_loader(name)
@@ -638,7 +651,7 @@ function M.invoke(fn,...)
   local target=fn
   if spec.restored then
     target=bind_callable(spec)
-    if not target then N.require_rebind() end
+    assert(target,'saved callable environment is unavailable')
   end
   local result
   if spec.restored then result=with_inputs(function(...) return D.scope.with_bound(target,...) end,table.unpack(args,1,args.n))
@@ -651,6 +664,28 @@ function M.invoke(fn,...)
   local result_id=M.publish(result)
   N.request{operation='storage',method='application_put',function_id=ids[fn],arguments=arguments,result=result_id,inputs=last_inputs}
   return result
+end
+function M.recalculate(work)
+  local function decode(argument)
+    if argument.kind=='Literal' then return clean(argument.value)
+    elseif argument.kind=='Object' then return M.get(argument.value)
+    elseif argument.kind=='List' or argument.kind=='Map' then
+      local out={};for key,value in pairs(argument.value) do out[key]=decode(value) end;return out
+    end
+    error('invalid saved application argument')
+  end
+  local args={}
+  local ready,fn=pcall(function()
+    for i,value in ipairs(work.arguments) do args[i]=decode(value) end
+    return M.get(work.function_id)
+  end)
+  if not ready then
+    -- A prerequisite can still be stale (or have been removed). Keep this
+    -- recipe blocked; absence of its old facade is not a new formula error.
+    if N.error_code(fn)=='invalid-request' and fn.message=='missing SDK definition' then return false end
+    error(fn,0)
+  end
+  return M.invoke(fn,table.unpack(args,1,#work.arguments))
 end
 function M.call(fn,...) if functions[fn] then return M.invoke(fn,...) end;return fn(...) end
 return M

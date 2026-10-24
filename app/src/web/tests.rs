@@ -176,7 +176,7 @@ end
         .set_times(fs::FileTimes::new().set_modified(modified))
         .unwrap();
     assert_eq!(get(&client, &base, path).await["typeLabel"], "Number");
-    assert_eq!(fs::read(root.join("builds")).unwrap().len(), 2);
+    assert_eq!(fs::read(root.join("builds")).unwrap().len(), 3);
     // Only SDK adapter files in the fixture are changed.
     use std::io::Write;
     fs::OpenOptions::new()
@@ -186,23 +186,20 @@ end
         .write_all(b"\n-- fixture-change\n")
         .unwrap();
     assert_eq!(get(&client, &base, path).await["typeLabel"], "Number");
-    assert_eq!(fs::read(root.join("builds")).unwrap().len(), 3);
+    assert_eq!(fs::read(root.join("builds")).unwrap().len(), 5);
     fs::write(root.join("slow"), "").unwrap();
     let c = client.clone();
     let url = format!("{base}{path}");
     let during = tokio::spawn(async move {
-        c.get(url)
-            .send()
-            .await
-            .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap()
+        let response = c.get(url).send().await.unwrap();
+        (response.status(), response.json::<Value>().await.unwrap())
     });
     wait_file(&root.join("running")).await;
     fs::write(&dependency, "return 'String'").unwrap();
-    assert_eq!(during.await.unwrap()["typeLabel"], "String");
-    assert_eq!(fs::read(root.join("builds")).unwrap().len(), 4);
+    let (status, failure) = during.await.unwrap();
+    assert_eq!(status, 409, "{failure}");
+    assert_eq!(get(&client, &base, path).await["typeLabel"], "String");
+    assert_eq!(fs::read(root.join("builds")).unwrap().len(), 7);
     shutdown.cancel();
     server.await.unwrap().unwrap();
 }
@@ -234,8 +231,20 @@ impl QueryBackend for PendingBackend {
 #[tokio::test]
 async fn http_disconnect_cancels_sql_and_releases_query_limit() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let directory = Directory::new();
+    fs::create_dir(directory.0.join("examples")).unwrap();
+    fs::copy(
+        repository.join("examples/project.lua"),
+        directory.0.join("examples/project.lua"),
+    )
+    .unwrap();
+    fs::write(
+        directory.0.join("typeql.json"),
+        json!({"library":repository,"entrypoint":"examples.project"}).to_string(),
+    )
+    .unwrap();
     let settings =
-        Settings::with_environment(repository, std::collections::HashMap::new()).unwrap();
+        Settings::with_environment(&directory.0, std::collections::HashMap::new()).unwrap();
     let (began, mut started) = tokio::sync::mpsc::channel(3);
     let (cancelled, mut cancelled_rx) = tokio::sync::mpsc::channel(3);
     let backend = Arc::new(PendingBackend { began, cancelled });
@@ -382,8 +391,9 @@ end
         line: u32,
     ) -> Value {
         let response=post(client,base,token,"/api/code/lsp",json!({"operation":"hover","path":"consumer.lua","position":{"line":line,"character":15},"locator":{"provider":provider}})).await;
-        assert_eq!(response.status(), 200);
+        let status = response.status();
         let value: Value = response.json().await.unwrap();
+        assert_eq!(status, 200, "{value}");
         let markdown = value["contents"]["value"].as_str().unwrap();
         let captures = regex::Regex::new(r"\[Открыть SQL и результат ↗\]\(([^)]+)\)").unwrap();
         let link = captures
@@ -417,6 +427,17 @@ end
         value
     }
     let first = hover(&client, &base, &token, &bridge.endpoint, 4).await;
+    let other_documents: crate::live::Documents = Default::default();
+    *other_documents.write().unwrap() = documents.read().unwrap().clone();
+    let other_bridge = crate::live::serve(root, other_documents).unwrap();
+    let (owner_a, owner_b) = tokio::join!(
+        hover(&client, &base, &token, &bridge.endpoint, 4),
+        hover(&client, &base, &token, &other_bridge.endpoint, 4)
+    );
+    assert_ne!(
+        owner_a, owner_b,
+        "identical requests retain their own provider"
+    );
     let second = hover(&client, &base, &token, &bridge.endpoint, 9).await;
     assert_ne!(first, second);
     let original = compile(&client, &base, &token, &first).await;
@@ -456,6 +477,34 @@ end
         .await
         .status(),
         409
+    );
+    // A failed/closed context must not poison context-free catalog requests.
+    assert!(!get(&client, &base, "/api/catalog").await.is_null());
+    // Missing disk files remain visible only through their live owner.
+    fs::remove_file(&file).unwrap();
+    let locator = json!({"provider":other_bridge.endpoint});
+    let encoded: String = serde_json::to_vec(&locator)
+        .unwrap()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        get(
+            &client,
+            &base,
+            &format!("/api/code/file?path=consumer.lua&context={encoded}")
+        )
+        .await["source"],
+        source
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/code/file?path=consumer.lua"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
     );
     assert!(
         !root.join(".typeql/previews").exists(),

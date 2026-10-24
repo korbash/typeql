@@ -25,19 +25,14 @@ fn normalized_workspace(mut workspace: Workspace) -> Workspace {
 enum Message {
     Connect(Answer<Endpoint>),
     Bind(u64, Value, bool, bool, Answer<u64>),
+    Script(u64, Value, Answer<u64>),
     Batch(u64, Vec<Call>, tokio::sync::oneshot::Sender<Vec<Reply>>),
     Disconnect(u64),
+    Quiesce(u64, Answer<()>),
+    ReleasePool(u64),
+    ReadyDefinition(u64, Value, PathBuf, u64, String, Answer<Value>),
     Invalidate,
     Refresh(Workspace, crate::inputs::Snapshot, Answer<()>),
-    Copied(
-        u64,
-        Value,
-        EngineInputs,
-        PathBuf,
-        std::fs::File,
-        Answer<u64>,
-        Result<(), String>,
-    ),
     Stats(Answer<Value>),
     Stop,
 }
@@ -53,10 +48,11 @@ pub struct Endpoint {
 #[derive(Clone)]
 pub struct Host {
     sender: channel::UnboundedSender<Message>,
-    _lifetime: Arc<Lifetime>,
+    _lifetime: Option<Arc<Lifetime>>,
+    remote: Option<crate::workspace_owner::Client>,
     pub observed: Arc<Mutex<BTreeMap<PathBuf, Option<crate::inputs::Stamp>>>>,
+    pub context_inputs: Arc<Mutex<BTreeMap<String, std::collections::BTreeSet<PathBuf>>>>,
     pub input_listener: InputListener,
-    pub rebuild: Arc<std::sync::atomic::AtomicU64>,
 }
 struct Lifetime {
     sender: channel::UnboundedSender<Message>,
@@ -74,17 +70,37 @@ impl Drop for Lifetime {
 }
 impl Host {
     pub fn start(workspace: Workspace) -> Result<Self, String> {
+        if cfg!(test) {
+            return Self::start_owned(workspace);
+        }
+        Ok(Self::remote(crate::workspace_owner::Client::connect(
+            &workspace,
+        )?))
+    }
+    pub(crate) fn remote(client: crate::workspace_owner::Client) -> Self {
+        let (sender, _) = channel::unbounded_channel();
+        Self {
+            sender,
+            _lifetime: None,
+            remote: Some(client),
+            observed: Default::default(),
+            context_inputs: Default::default(),
+            input_listener: Default::default(),
+        }
+    }
+    pub(crate) fn start_owned(workspace: Workspace) -> Result<Self, String> {
         let workspace = normalized_workspace(workspace);
         let (sender, mut receiver) = channel::unbounded_channel();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stopping = stop.clone();
         let observed = Arc::new(Mutex::new(BTreeMap::new()));
         let observed_thread = observed.clone();
+        let context_inputs = Arc::new(Mutex::new(BTreeMap::new()));
+        let context_inputs_thread = context_inputs.clone();
         let input_listener: InputListener = Default::default();
         let listener = input_listener.clone();
-        let rebuild = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let rebuild_thread = rebuild.clone();
         let send = sender.clone();
+        let (initialized, ready) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("typeql-engine".into())
             .spawn(move || {
@@ -94,38 +110,15 @@ impl Host {
                     .unwrap();
                 let tasks = tokio::task::LocalSet::new();
                 tasks.block_on(&runtime, async move {
-                    let mut state = loop {
-                        if stopping.load(std::sync::atomic::Ordering::Acquire) {
-                            return;
-                        }
-                        match typeql_protocol::owner_lock::bounded(
-                            std::time::Duration::from_millis(3),
-                            || {
-                                State::new(
-                                    workspace.clone(),
-                                    observed_thread.clone(),
-                                    rebuild_thread.clone(),
-                                )
-                            },
-                        ) {
-                            Ok(mut state) => {
-                                state.sender = Some(send.clone());
-                                state.input_listener = listener.clone();
-                                break state;
-                            }
-                            Err(CoreError::Busy) => {
-                                tokio::time::sleep(std::time::Duration::from_millis(5)).await
-                            }
-                            Err(error) => {
-                                eprintln!("typeql: engine host startup: {error}");
-                                return;
-                            }
-                        }
+                    let mut state=match State::new(workspace,observed_thread) {
+                        Ok(mut state)=>{state.input_listener=listener;state.context_inputs=context_inputs_thread;state},
+                        Err(error)=>{let _=initialized.send(Err(error.to_string()));return;}
                     };
+                    if initialized.send(Ok(())).is_err(){state.shutdown();return;}
                     let mut tick = tokio::time::interval(std::time::Duration::from_millis(5));
                     loop {
                         let message =
-                            tokio::select! {message=receiver.recv()=>message,_=tick.tick()=>None};
+                            tokio::select! {biased; message=receiver.recv()=>message,_=tokio::task::yield_now(), if state.runnable()=>None,_=tick.tick()=>None};
                         if stopping.load(std::sync::atomic::Ordering::Acquire) {
                             break;
                         }
@@ -138,6 +131,7 @@ impl Host {
                                     .bindings
                                     .push_back((session, overlays, builder, isolated, answer))
                             }
+                            Some(Message::Script(session,environment,answer)) => {state.scripts.push_back((session,environment,answer));}
                             Some(Message::Batch(session, calls, answer)) => {
                                 state.pending.push_back(Batch {
                                     session,
@@ -147,64 +141,56 @@ impl Host {
                                 })
                             }
                             Some(Message::Disconnect(session)) => state.disconnect(session),
+                            Some(Message::Quiesce(session,answer)) => {state.disconnect(session);let _=answer.send(Ok(()));}
+                            Some(Message::ReleasePool(pool))=>state.release_pool(pool),
+                            Some(Message::ReadyDefinition(pool,buffers,path,offset,name,answer))=>{let _=answer.send(state.ready_definition(pool,buffers,path,offset,&name));}
                             Some(Message::Invalidate) => state.retire_overlays(),
                             Some(Message::Refresh(workspace, snapshot, answer)) => {
                                 state.refreshes.push_back((workspace, snapshot, answer))
                             }
-                            Some(Message::Copied(
-                                session,
-                                key,
-                                inputs,
-                                path,
-                                live,
-                                answer,
-                                result,
-                            )) => {
-                                let result = result.and_then(|()| {
-                                    state.finish_overlay(session, key, inputs, path.clone(), live)
-                                });
-                                if result.is_err() {
-                                    remove_store(&path);
-                                }
-                                let _ = answer.send(result);
-                            }
                             Some(Message::Stats(answer)) => {
-                                let _ = answer.send(Ok(state.stats()));
+                                let mut stats=state.stats();stats["saved_script_reserved"]=json!(state.sessions.values().any(|session|session.script));
+                                let _ = answer.send(Ok(stats));
                             }
                             Some(Message::Stop) => break,
                             None => {}
                         }
-                        typeql_protocol::owner_lock::bounded(
-                            std::time::Duration::from_millis(3),
-                            || state.drive(),
-                        );
+                        state.drive();
                     }
                     state.shutdown();
-                    while let Ok(message) = receiver.try_recv() {
-                        if let Message::Copied(_, _, _, path, live, _, _) = message {
-                            drop(live);
-                            remove_store(&path);
-                        }
-                    }
                 });
             })
             .map_err(|e| e.to_string())?;
+        match ready.recv().map_err(|e| e.to_string())? {
+            Ok(()) => {}
+            Err(error) => {
+                let _ = thread.join();
+                return Err(error);
+            }
+        }
         Ok(Self {
             sender: sender.clone(),
-            _lifetime: Arc::new(Lifetime {
+            _lifetime: Some(Arc::new(Lifetime {
                 sender,
                 thread: Mutex::new(Some(thread)),
                 stop,
-            }),
+            })),
+            remote: None,
             observed,
+            context_inputs,
             input_listener,
-            rebuild,
         })
     }
     pub fn connect(&self) -> Result<Endpoint, String> {
         self.connect_cancellable(|| false)
     }
     pub fn connect_cancellable(&self, cancel: impl Fn() -> bool) -> Result<Endpoint, String> {
+        if let Some(remote) = &self.remote {
+            if cancel() {
+                return Err(crate::worker::REQUEST_CANCELLED.into());
+            }
+            return remote.endpoint();
+        }
         let (send, receive) = mpsc::channel();
         self.sender
             .send(Message::Connect(send))
@@ -233,6 +219,32 @@ impl Host {
     ) -> mpsc::Receiver<Result<u64, String>> {
         self.bind_query(session, overlays, builder, isolated, 0)
     }
+    pub fn bind_script(&self, session: u64) -> Result<u64, String> {
+        self.bind_script_environment(session, json!(std::env::vars().collect::<BTreeMap<_, _>>()))
+    }
+    pub fn bind_script_environment(&self, session: u64, environment: Value) -> Result<u64, String> {
+        if let Some(remote) = &self.remote {
+            return remote
+                .call(
+                    "script",
+                    json!({"session":session,"environment":environment}),
+                )?
+                .as_u64()
+                .ok_or_else(|| "Invalid script context".into());
+        }
+        self.bind_script_context(session, environment)
+    }
+    pub(crate) fn bind_script_context(
+        &self,
+        session: u64,
+        environment: Value,
+    ) -> Result<u64, String> {
+        let (send, receive) = mpsc::channel();
+        self.sender
+            .send(Message::Script(session, environment, send))
+            .map_err(|e| e.to_string())?;
+        receive.recv().map_err(|e| e.to_string())?
+    }
     pub fn bind_query(
         &self,
         session: u64,
@@ -241,10 +253,29 @@ impl Host {
         isolated: bool,
         pool: u64,
     ) -> mpsc::Receiver<Result<u64, String>> {
+        self.bind_query_environment(session, overlays, builder, isolated, pool, Value::Null)
+    }
+    pub fn bind_query_environment(
+        &self,
+        session: u64,
+        overlays: Value,
+        builder: bool,
+        isolated: bool,
+        pool: u64,
+        environment: Value,
+    ) -> mpsc::Receiver<Result<u64, String>> {
         let (send, receive) = mpsc::channel();
+        if let Some(remote) = &self.remote {
+            let remote = remote.clone();
+            std::thread::spawn(move || {
+                let result=remote.call("bind",json!({"session":session,"buffers":overlays,"builder":builder,"isolated":isolated,"pool":pool,"environment":environment})).and_then(|v|v.as_u64().ok_or_else(||"Invalid engine binding".into()));
+                let _ = send.send(result);
+            });
+            return receive;
+        }
         let _ = self.sender.send(Message::Bind(
             session,
-            json!({"buffers":overlays,"pool":pool}),
+            json!({"buffers":overlays,"pool":pool,"environment":environment}),
             builder,
             isolated,
             send,
@@ -252,9 +283,71 @@ impl Host {
         receive
     }
     pub fn disconnect(&self, session: u64) {
-        let _ = self.sender.send(Message::Disconnect(session));
+        if let Some(remote) = &self.remote {
+            let _ = remote.call("disconnect", json!({"session":session}));
+            return;
+        }
+        let (send, receive) = mpsc::channel();
+        if self.sender.send(Message::Quiesce(session, send)).is_ok() {
+            let _ = receive.recv();
+        }
+    }
+    pub(crate) fn bind_context(
+        &self,
+        session: u64,
+        buffers: Value,
+        isolated: bool,
+        pool: u64,
+        environment: Value,
+    ) -> mpsc::Receiver<Result<u64, String>> {
+        let (send, receive) = mpsc::channel();
+        let _ = self.sender.send(Message::Bind(
+            session,
+            json!({"buffers":buffers,"pool":pool,"environment":environment}),
+            false,
+            isolated,
+            send,
+        ));
+        receive
+    }
+    pub fn release_pool(&self, pool: u64) {
+        if let Some(remote) = &self.remote {
+            let _ = remote.call("release_pool", json!({"pool":pool}));
+        } else {
+            let _ = self.sender.send(Message::ReleasePool(pool));
+        }
+    }
+    pub fn ready_definition(
+        &self,
+        pool: u64,
+        buffers: Value,
+        path: PathBuf,
+        offset: u64,
+        name: &str,
+    ) -> Result<Value, String> {
+        if let Some(remote) = &self.remote {
+            return remote.call(
+                "definition",
+                json!({"pool":pool,"buffers":buffers,"path":path,"offset":offset,"name":name}),
+            );
+        }
+        let (send, receive) = mpsc::channel();
+        self.sender
+            .send(Message::ReadyDefinition(
+                pool,
+                buffers,
+                path,
+                offset,
+                name.into(),
+                send,
+            ))
+            .map_err(|e| e.to_string())?;
+        receive.recv().map_err(|e| e.to_string())?
     }
     pub fn invalidate_overlays(&self) {
+        if self.remote.is_some() {
+            return;
+        }
         let _ = self.sender.send(Message::Invalidate);
     }
     pub fn refresh(&self, workspace: Workspace) -> mpsc::Receiver<Result<(), String>> {
@@ -279,6 +372,9 @@ impl Host {
         receive
     }
     pub fn stats(&self) -> Result<Value, String> {
+        if let Some(remote) = &self.remote {
+            return remote.call("stats", Value::Null);
+        }
         let (send, receive) = mpsc::channel();
         self.sender
             .send(Message::Stats(send))
@@ -301,6 +397,7 @@ struct OwnedEngine {
 struct Session {
     engine: Option<u64>,
     builder: bool,
+    script: bool,
     handshake: bool,
     aborted: bool,
     cancel: Arc<std::sync::atomic::AtomicBool>,
@@ -323,21 +420,84 @@ struct State {
     commits: u64,
     methods: BTreeMap<String, (u64, u64)>,
     observed: Arc<Mutex<BTreeMap<PathBuf, Option<crate::inputs::Stamp>>>>,
-    rebuild: Arc<std::sync::atomic::AtomicU64>,
+    context_inputs: Arc<Mutex<BTreeMap<String, std::collections::BTreeSet<PathBuf>>>>,
     engine_hash: String,
     snapshot: crate::inputs::Snapshot,
     refreshes: VecDeque<(Workspace, crate::inputs::Snapshot, Answer<()>)>,
-    sender: Option<channel::UnboundedSender<Message>>,
-    copies: Vec<JoinHandle<()>>,
+    scripts: VecDeque<(u64, Value, Answer<u64>)>,
+    foundation: Option<Arc<typeql_core::EngineSnapshot>>,
+    snapshot_copies: u64,
+    snapshot_copy_ns: u64,
+    pinned: std::collections::HashSet<u64>,
     input_listener: InputListener,
 }
 impl State {
+    fn script(&mut self, session: u64, environment: Value) -> Result<u64, String> {
+        if !self.sessions.contains_key(&session) {
+            return Err("Client context closed".into());
+        }
+        if self.workspace.store_path() != std::path::Path::new(":memory:") {
+            self.ensure_foundation()?;
+            let mut inputs = self.inputs(&json!([]));
+            Self::client_environment(&mut inputs, &environment);
+            inputs
+                .environment
+                .insert("TYPEQL_ENGINE_SESSION".into(), session.to_string());
+            inputs
+                .environment
+                .insert("TYPEQL_ENGINE_ID".into(), "1".into());
+            let engine = self.engines.get_mut(&1).unwrap();
+            engine
+                .engine
+                .configure_snapshot(inputs, self.snapshot.clone())
+                .map_err(|e| e.to_string())?;
+            // A durable script owns runtime aliases across all its commands.
+            // Do not reset them after its first commit or reuse another VM's.
+            engine.engine.reset_runtime();
+            engine.context_session = Some(session);
+            engine.engine.command("begin").map_err(|e| e.to_string())?;
+            engine.owner = Some(session);
+            let entry = self.sessions.get_mut(&session).unwrap();
+            entry.engine = Some(1);
+            entry.script = true;
+            return Ok(1);
+        }
+        let mut engine = Engine::memory().map_err(|e| e.to_string())?;
+        let mut inputs = self.inputs(&json!([]));
+        Self::client_environment(&mut inputs, &environment);
+        inputs
+            .environment
+            .insert("TYPEQL_ENGINE_SESSION".into(), session.to_string());
+        inputs
+            .environment
+            .insert("TYPEQL_ENGINE_ID".into(), (self.sequence + 1).to_string());
+        engine
+            .configure_snapshot(inputs, self.snapshot.clone())
+            .map_err(|e| e.to_string())?;
+        self.sequence += 1;
+        let id = self.sequence;
+        self.engines.insert(
+            id,
+            OwnedEngine {
+                engine,
+                owner: None,
+                path: None,
+                retired: true,
+                context_session: None,
+                key: Value::Null,
+                _live: None,
+            },
+        );
+        self.sessions.get_mut(&session).unwrap().engine = Some(id);
+        Ok(id)
+    }
     fn inputs(&self, overlays: &Value) -> EngineInputs {
         let mut inputs = EngineInputs {
             root: self.workspace.root.clone(),
             library: Some(self.workspace.library.clone()),
             artifacts: Vec::new(),
             engine_hash: self.engine_hash.clone(),
+            environment: std::env::vars().collect(),
             ..Default::default()
         };
         for overlay in overlays.as_array().into_iter().flatten() {
@@ -375,10 +535,40 @@ impl State {
         );
         inputs
     }
+    fn client_environment(inputs: &mut EngineInputs, environment: &Value) {
+        if let Some(environment) = environment.as_object() {
+            let configured = std::mem::take(&mut inputs.environment);
+            for (name, value) in environment {
+                if let Some(value) = value.as_str() {
+                    inputs.environment.insert(name.clone(), value.into());
+                }
+            }
+            for name in [
+                "TYPEQL_ROOT",
+                "TYPEQL_LIBRARY_ROOT",
+                "TYPEQL_PROJECT_MODULE",
+                "TYPEQL_LSP_BIN",
+                "TYPEQL_STORE_FILE",
+            ] {
+                if let Some(value) = configured.get(name) {
+                    inputs.environment.insert(name.into(), value.clone());
+                }
+            }
+        }
+    }
+    fn saved_available(&self) -> bool {
+        self.engines[&1].owner.is_none() && !self.sessions.values().any(|session| session.script)
+    }
+    fn script_available(&self) -> bool {
+        self.saved_available()
+            && !self
+                .sessions
+                .values()
+                .any(|session| session.engine == Some(1))
+    }
     fn new(
         workspace: Workspace,
         observed: Arc<Mutex<BTreeMap<PathBuf, Option<crate::inputs::Stamp>>>>,
-        rebuild: Arc<std::sync::atomic::AtomicU64>,
     ) -> Result<Self, CoreError> {
         let snapshot = crate::inputs::Snapshot::scan(
             &workspace.root,
@@ -402,12 +592,15 @@ impl State {
             commits: 0,
             methods: BTreeMap::new(),
             observed,
-            rebuild,
+            context_inputs: Default::default(),
             engine_hash,
             snapshot,
             refreshes: VecDeque::new(),
-            sender: None,
-            copies: Vec::new(),
+            scripts: VecDeque::new(),
+            foundation: None,
+            snapshot_copies: 0,
+            snapshot_copy_ns: 0,
+            pinned: Default::default(),
             input_listener: Default::default(),
         };
         let mut saved = saved;
@@ -434,6 +627,7 @@ impl State {
             Session {
                 engine: None,
                 builder: false,
+                script: false,
                 handshake: false,
                 aborted: false,
                 cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -466,6 +660,10 @@ impl State {
         }
     }
     fn disconnect(&mut self, session: u64) {
+        self.context_inputs
+            .lock()
+            .unwrap()
+            .remove(&format!("session:{session}"));
         if let Some(entry) = self.sessions.remove(&session) {
             entry
                 .cancel
@@ -480,9 +678,13 @@ impl State {
         }
         self.pending.retain(|batch| batch.session != session);
         self.bindings.retain(|binding| binding.0 != session);
+        self.scripts.retain(|script| script.0 != session);
         if self.engines.len() > 9 {
             for (id, e) in &mut self.engines {
-                if *id != 1 && !self.sessions.values().any(|s| s.engine == Some(*id)) {
+                if *id != 1
+                    && !self.pinned.contains(&e.key["pool"].as_u64().unwrap_or(0))
+                    && !self.sessions.values().any(|s| s.engine == Some(*id))
+                {
                     e.retired = true;
                 }
             }
@@ -490,19 +692,19 @@ impl State {
         self.collect();
     }
     fn retire_overlays(&mut self) {
+        self.foundation = None;
         for (id, engine) in &mut self.engines {
-            if *id != 1 {
+            if *id != 1
+                && !self
+                    .pinned
+                    .contains(&engine.key["pool"].as_u64().unwrap_or(0))
+            {
                 engine.retired = true;
             }
         }
         self.collect();
     }
     fn collect(&mut self) {
-        for i in (0..self.copies.len()).rev() {
-            if self.copies[i].is_finished() {
-                let _ = self.copies.swap_remove(i).join();
-            }
-        }
         let retired: Vec<_> = self
             .engines
             .iter()
@@ -523,6 +725,19 @@ impl State {
             }
         }
     }
+    fn release_pool(&mut self, pool: u64) {
+        self.context_inputs
+            .lock()
+            .unwrap()
+            .remove(&format!("pool:{pool}"));
+        self.pinned.remove(&pool);
+        for (id, engine) in &mut self.engines {
+            if *id != 1 && engine.key["pool"] == pool {
+                engine.retired = true;
+            }
+        }
+        self.collect();
+    }
     fn bind_engine(
         &mut self,
         session: u64,
@@ -538,12 +753,34 @@ impl State {
         entry.builder = builder;
         if builder {
             entry.engine = Some(1);
-            let _ = answer.send(Ok(1));
+            // Capture the committed base before the saved writer begins. New
+            // independent document contexts can read it during a long build.
+            let result = (|| {
+                let mut inputs = self.inputs(&json!([]));
+                Self::client_environment(&mut inputs, &overlays["environment"]);
+                self.engines
+                    .get_mut(&1)
+                    .unwrap()
+                    .engine
+                    .configure_snapshot(inputs, self.snapshot.clone())
+                    .map_err(|e| e.to_string())?;
+                self.ensure_foundation()?;
+                Ok(1)
+            })();
+            let _ = answer.send(result);
             return;
         }
         let pool = overlays["pool"].as_u64().unwrap_or(0);
+        if pool != 0 {
+            self.pinned.insert(pool);
+        }
+        let environment = overlays["environment"].clone();
         let overlays = overlays["buffers"].clone();
-        let inputs = self.inputs(&overlays);
+        let mut inputs = self.inputs(&overlays);
+        Self::client_environment(&mut inputs, &environment);
+        inputs
+            .environment
+            .insert("TYPEQL_ENGINE_SESSION".into(), session.to_string());
         // Syntax/probe metadata never participates in semantic snapshot identity.
         use sha2::{Digest, Sha256};
         let key = serde_json::to_value(
@@ -578,19 +815,18 @@ impl State {
                     && !e.retired
                     && e.owner.is_none()
                     && !self.sessions.values().any(|s| s.engine == Some(**id))
-                    && (e.key == key || same_overlay_paths(&e.key, &key))
+                    && e.key["pool"] == key["pool"]
                     && !isolated
             })
             .map(|(id, _)| *id);
         if let Some(id) = available {
             let engine = self.engines.get_mut(&id).unwrap();
             let result = (|| {
+                engine
+                    .engine
+                    .configure_snapshot(inputs, self.snapshot.clone())
+                    .map_err(|e| e.to_string())?;
                 if engine.key != key {
-                    engine.engine.reset_session();
-                    engine
-                        .engine
-                        .configure_snapshot(inputs, self.snapshot.clone())
-                        .map_err(|e| e.to_string())?;
                     engine.key = key;
                     engine.engine.command("begin").map_err(|e| e.to_string())?;
                     engine
@@ -609,62 +845,37 @@ impl State {
             return;
         }
         let directory = self.workspace.root.join(".typeql/overlays");
-        let source = self.workspace.store_path();
-        let cancel = self.sessions[&session].cancel.clone();
-        let sender = self.sender.as_ref().unwrap().clone();
-        let task = std::thread::spawn(move || {
+        let result = (|| {
+            std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+            self.ensure_foundation()?;
             let path = directory.join(format!("{}.redb", uuid::Uuid::new_v4()));
-            let created = (|| -> Result<std::fs::File, String> {
-                std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-                let live = std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create_new(true)
-                    .open(format!("{}.live", path.display()))
-                    .map_err(|e| e.to_string())?;
-                live.lock().map_err(|e| e.to_string())?;
-                Ok(live)
-            })();
-            let live = match created {
-                Ok(live) => live,
-                Err(error) => {
-                    let _ = answer.send(Err(error));
-                    return;
-                }
-            };
-            let result = (|| -> Result<(), String> {
-                let lock = loop {
-                    if cancel.load(std::sync::atomic::Ordering::Acquire) {
-                        return Err(crate::worker::REQUEST_CANCELLED.into());
-                    }
-                    match typeql_protocol::owner_lock::bounded(
-                        std::time::Duration::from_millis(5),
-                        || typeql_protocol::owner_lock::acquire_read(&source),
-                    ) {
-                        Ok(lock) => break lock,
-                        Err(typeql_protocol::owner_lock::LockError::Busy) => {}
-                        Err(e) => return Err(e.to_string()),
-                    }
-                };
-                let result = copy_cancellable(&source, &path, &cancel);
-                drop(lock);
-                result
-            })();
-            if cancel.load(std::sync::atomic::Ordering::Acquire) {
-                drop(live);
-                remove_store(&path);
-                return;
-            }
-            if let Err(error) = sender.send(Message::Copied(
-                session, key, inputs, path, live, answer, result,
-            )) {
-                if let Message::Copied(_, _, _, path, live, _, _) = error.0 {
-                    drop(live);
-                    remove_store(&path);
-                }
-            }
-        });
-        self.copies.push(task);
+            let live = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(format!("{}.live", path.display()))
+                .map_err(|e| e.to_string())?;
+            live.lock().map_err(|e| e.to_string())?;
+            self.finish_overlay(session, key, inputs, path, live)
+        })();
+        let _ = answer.send(result);
+    }
+    fn ensure_foundation(&mut self) -> Result<(), String> {
+        if self.foundation.is_none() {
+            let directory = self.workspace.root.join(".typeql/overlays");
+            std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+            let started = Instant::now();
+            self.foundation = Some(
+                typeql_core::EngineSnapshot::capture(
+                    &self.workspace.store_path(),
+                    &directory.join(format!("base-{}.redb", uuid::Uuid::new_v4())),
+                )
+                .map_err(|e| e.to_string())?,
+            );
+            self.snapshot_copies += 1;
+            self.snapshot_copy_ns += started.elapsed().as_nanos() as u64;
+        }
+        Ok(())
     }
     fn finish_overlay(
         &mut self,
@@ -677,7 +888,13 @@ impl State {
         if !self.sessions.contains_key(&session) {
             return Err("engine session disconnected".into());
         }
-        let mut engine = Engine::open(&path).map_err(|e| e.to_string())?;
+        let mut engine = Engine::overlay(
+            self.foundation
+                .clone()
+                .ok_or("Missing immutable foundation")?,
+            &path,
+        )
+        .map_err(|e| e.to_string())?;
         engine
             .configure_snapshot(inputs, self.snapshot.clone())
             .map_err(|e| e.to_string())?;
@@ -724,26 +941,115 @@ impl State {
             .engine
             .configure_snapshot(inputs, snapshot)
     }
+    fn ready_definition(
+        &mut self,
+        pool: u64,
+        buffers: Value,
+        path: PathBuf,
+        offset: u64,
+        name: &str,
+    ) -> Result<Value, String> {
+        use sha2::{Digest, Sha256};
+        let files = serde_json::to_value(
+            self.inputs(&buffers)
+                .overlays
+                .iter()
+                .map(|(path, source)| {
+                    (
+                        path,
+                        source
+                            .as_ref()
+                            .map(|text| format!("{:x}", Sha256::digest(text.as_bytes()))),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>(),
+        )
+        .map_err(|e| e.to_string())?;
+        let Some((_, owned)) = self.engines.iter_mut().find(|(id, owned)| {
+            **id != 1
+                && !owned.retired
+                && owned.owner.is_none()
+                && owned.key == json!({"pool":pool,"files":files})
+                && !self
+                    .sessions
+                    .values()
+                    .any(|session| session.engine == Some(**id))
+        }) else {
+            return Ok(Value::Null);
+        };
+        let engine = &mut owned.engine;
+        let result = (|| {
+            engine.command("begin")?;
+            let result =
+                match engine.lexical_object(&crate::platform::normalized(&path), offset, name)? {
+                    Some(id) => engine.declaration_location(id)?,
+                    None => None,
+                };
+            engine.command("commit")?;
+            Ok::<_, CoreError>(result)
+        })();
+        match result {
+            Ok(Some(location)) if location.line > 0 => {
+                let position = json!({"line":location.line-1,"character":0});
+                Ok(
+                    json!({"uri":crate::platform::file_uri(std::path::Path::new(&location.path)),"range":{"start":position,"end":position}}),
+                )
+            }
+            Ok(_) => Ok(Value::Null),
+            Err(error) => {
+                let _ = engine.command("abort");
+                if matches!(error, CoreError::InputConflict(_)) {
+                    Ok(Value::Null)
+                } else {
+                    Err(error.to_string())
+                }
+            }
+        }
+    }
+    fn runnable(&self) -> bool {
+        self.saved_available() && (!self.refreshes.is_empty() || !self.bindings.is_empty())
+            || self.script_available() && !self.scripts.is_empty()
+            || self.foundation.is_some() && self.bindings.iter().any(|binding| !binding.2)
+            || self.pending.iter().any(|batch| {
+                batch.answer.is_closed()
+                    || batch.calls.front().is_some_and(|call| {
+                        self.engines
+                            .get(&call.engine)
+                            .and_then(|engine| engine.owner)
+                            .is_none_or(|owner| owner == batch.session)
+                    })
+            })
+    }
     fn drive(&mut self) {
         // Waiting frames stay in the actor. The socket reader can still report EOF.
         let mut progress = true;
-        while progress {
+        let started = Instant::now();
+        let mut budget = 64;
+        while progress && budget > 0 && started.elapsed() < std::time::Duration::from_millis(3) {
             progress = false;
-            if self.engines[&1].owner.is_none() {
+            if self.saved_available() {
                 if let Some((workspace, snapshot, answer)) = self.refreshes.pop_front() {
                     let result = self.refresh(workspace.clone(), snapshot.clone());
-                    if matches!(result, Err(CoreError::Busy)) {
-                        self.refreshes.push_front((workspace, snapshot, answer));
-                    } else {
-                        let _ = answer.send(result.map_err(|e| e.to_string()));
-                        progress = true;
-                    }
+                    let _ = answer.send(result.map_err(|e| e.to_string()));
+                    progress = true;
+                }
+            }
+            if self.script_available() {
+                if let Some((session, environment, answer)) = self.scripts.pop_front() {
+                    let result = self.script(session, environment);
+                    let _ = answer.send(result);
+                    progress = true;
                 }
             }
             for _ in 0..self.bindings.len() {
+                if started.elapsed() >= std::time::Duration::from_millis(3) {
+                    break;
+                }
                 let (session, overlays, builder, isolated, answer) =
                     self.bindings.pop_front().unwrap();
-                if builder && self.engines[&1].owner.is_some() {
+                if builder && !self.saved_available()
+                    || self.engines[&1].owner.is_some() && self.foundation.is_none()
+                {
                     self.bindings
                         .push_back((session, overlays, builder, isolated, answer));
                     continue;
@@ -752,26 +1058,30 @@ impl State {
                 progress = true;
             }
             for _ in 0..self.pending.len() {
+                if budget == 0 || started.elapsed() >= std::time::Duration::from_millis(3) {
+                    break;
+                }
                 let mut batch = self.pending.pop_front().unwrap();
                 if batch.answer.is_closed() {
                     self.disconnect(batch.session);
                     continue;
                 }
+                let mut quantum = 16;
                 while let Some(call) = batch.calls.front() {
+                    if quantum == 0
+                        || budget == 0
+                        || started.elapsed() >= std::time::Duration::from_millis(3)
+                    {
+                        break;
+                    }
                     let owner = self.engines.get(&call.engine).and_then(|e| e.owner);
                     if owner.is_some_and(|owner| owner != batch.session) {
                         break;
                     }
                     let call = batch.calls.pop_front().unwrap();
                     let reply = self.dispatch(batch.session, call.clone());
-                    if reply
-                        .error
-                        .as_ref()
-                        .is_some_and(|e| e.code == "database-busy")
-                    {
-                        batch.calls.push_front(call);
-                        break;
-                    }
+                    budget -= 1;
+                    quantum -= 1;
                     batch.replies.push(reply);
                     progress = true;
                 }
@@ -793,58 +1103,7 @@ impl State {
             packet.call["method"].as_str().unwrap_or("")
         );
         let engine = packet.engine;
-        let begin = packet.call["operation"] == "storage" && packet.call["method"] == "begin"
-            || self
-                .engines
-                .get(&packet.engine)
-                .is_some_and(|engine| engine.owner.is_none());
-        let mut result = self.execute(session, packet);
-        if matches!(result, Err(CoreError::Busy)) && !begin {
-            if let Some(e) = self.engines.get_mut(&engine) {
-                if e.owner == Some(session) {
-                    let _ = e.engine.command("abort");
-                    e.owner = None;
-                }
-            }
-            if let Some(s) = self.sessions.get_mut(&session) {
-                s.aborted = true;
-            }
-            result = Err(CoreError::Storage(
-                "database changed owners during command; retry with a fresh session".into(),
-            ));
-        }
-        if self.sessions.get(&session).is_some_and(|s| !s.builder)
-            && matches!(
-                result,
-                Err(CoreError::Restart(_) | CoreError::Rebind | CoreError::InputConflict(_))
-            )
-        {
-            let reason = if matches!(result, Err(CoreError::Rebind)) {
-                "rebind"
-            } else {
-                "restart"
-            };
-            if let Some(engine) = self.engines.get_mut(&engine) {
-                if engine.owner == Some(session) {
-                    let _ = engine.engine.command("abort");
-                    engine.owner = None;
-                    self.aborts += 1;
-                }
-            }
-            if reason != "rebind" {
-                self.rebuild
-                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                if let Some(listener) = self.input_listener.lock().unwrap().as_ref() {
-                    listener();
-                }
-            }
-            if let Some(s) = self.sessions.get_mut(&session) {
-                s.aborted = true;
-            }
-            result = Err(CoreError::ModelPending {
-                binding: reason == "rebind",
-            });
-        }
+        let result = self.execute(session, packet);
         let ns = start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         let entry = self.methods.entry(key).or_default();
         entry.0 += 1;
@@ -861,6 +1120,12 @@ impl State {
         reply
     }
     fn execute(&mut self, session: u64, packet: Call) -> Result<Value, CoreError> {
+        if packet.engine == 1
+            && packet.call["operation"] == "storage"
+            && packet.call["method"] == "commit"
+        {
+            self.foundation = None;
+        }
         if packet.session != session {
             return Err("engine session mismatch".into());
         }
@@ -897,6 +1162,26 @@ impl State {
             entry.aborted = false;
         }
         let builder = entry.builder;
+        if !builder && boundary && call["method"] == "file" {
+            if let Some(path) = call["path"].as_str() {
+                let pool = self
+                    .engines
+                    .get(&packet.engine)
+                    .and_then(|engine| engine.key["pool"].as_u64())
+                    .unwrap_or(0);
+                let owner = if pool == 0 {
+                    format!("session:{session}")
+                } else {
+                    format!("pool:{pool}")
+                };
+                self.context_inputs
+                    .lock()
+                    .unwrap()
+                    .entry(owner)
+                    .or_default()
+                    .insert(PathBuf::from(path));
+            }
+        }
         if builder && call["operation"] == "storage" && call["method"] == "file" {
             if let Some(path) = call["path"].as_str() {
                 let path = PathBuf::from(path);
@@ -921,7 +1206,7 @@ impl State {
             .get_mut(&packet.engine)
             .ok_or("unknown engine")?;
         if engine.owner.is_none() && engine.context_session != Some(session) {
-            engine.engine.reset_session();
+            engine.engine.reset_runtime();
             engine.context_session = Some(session);
         }
         let method = call["method"].as_str().unwrap_or("");
@@ -963,46 +1248,15 @@ impl State {
             engine.engine.command("begin")?;
             engine.owner = Some(session);
         }
-        let rebind = call["operation"] == "control" && call["method"] == "rebind";
-        let result = engine.engine.request(call);
-        if !builder
-            && (result
-                .as_ref()
-                .is_err_and(|e| matches!(e, CoreError::Restart(_) | CoreError::Rebind))
-                || rebind)
-        {
-            let reason = if rebind || matches!(result, Err(CoreError::Rebind)) {
-                "rebind"
-            } else {
-                "restart"
-            };
-            let _ = engine.engine.command("abort");
-            engine.owner = None;
-            self.aborts += 1;
-            if reason != "rebind" {
-                self.rebuild
-                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                if let Some(listener) = self.input_listener.lock().unwrap().as_ref() {
-                    listener();
-                }
-            }
-            entry.aborted = true;
-            return Err(CoreError::ModelPending {
-                binding: reason == "rebind",
-            });
-        }
-        result
+        engine.engine.request(call)
     }
     fn stats(&self) -> Value {
-        json!({"calls":self.calls,"commits":self.commits,"aborts":self.aborts,"sessions":self.sessions.len(),"engines":self.engines.len(),"database_opens":self.engines.values().map(|e|e.engine.database_opens()).sum::<u64>(),"saved_database_opens":self.engines[&1].engine.database_opens(),"methods":self.methods})
+        json!({"snapshot_copies":self.snapshot_copies,"snapshot_copy_ns":self.snapshot_copy_ns,"foundation_bytes":self.foundation.as_ref().map_or(0,|s|s.bytes()),"private_bytes":self.engines.values().map(|e|e.engine.overlay_bytes()).sum::<u64>(),"calls":self.calls,"commits":self.commits,"aborts":self.aborts,"sessions":self.sessions.len(),"engines":self.engines.len(),"database_opens":self.engines.values().map(|e|e.engine.database_opens()).sum::<u64>(),"saved_database_opens":self.engines[&1].engine.database_opens(),"methods":self.methods})
     }
     fn shutdown(&mut self) {
         let sessions: Vec<_> = self.sessions.keys().copied().collect();
         for session in sessions {
             self.disconnect(session);
-        }
-        for task in self.copies.drain(..) {
-            let _ = task.join();
         }
         self.retire_overlays();
         self.engines.clear();
@@ -1057,37 +1311,6 @@ fn remove_store(path: &std::path::Path) {
     let _ = std::fs::remove_file(format!("{}.lock", path.display()));
     let _ = std::fs::remove_dir_all(format!("{}.waiters", path.display()));
 }
-fn copy_cancellable(
-    source: &std::path::Path,
-    target: &std::path::Path,
-    cancel: &std::sync::atomic::AtomicBool,
-) -> Result<(), String> {
-    use std::io::{Read, Write};
-    let mut input = std::fs::File::open(source).map_err(|e| e.to_string())?;
-    let mut output = std::fs::File::create(target).map_err(|e| e.to_string())?;
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        if cancel.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(crate::worker::REQUEST_CANCELLED.into());
-        }
-        let n = input.read(&mut buffer).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        output.write_all(&buffer[..n]).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-fn same_overlay_paths(a: &Value, b: &Value) -> bool {
-    if a["pool"] != b["pool"] {
-        return false;
-    }
-    match (a["files"].as_object(), b["files"].as_object()) {
-        (Some(a), Some(b)) => a.keys().eq(b.keys()),
-        _ => false,
-    }
-}
-
 fn cleanup_overlays(directory: &std::path::Path) {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
@@ -1223,6 +1446,36 @@ async fn connection(
 mod tests {
     use super::*;
     use std::{io::BufReader, os::unix::net::UnixStream, time::Duration};
+    #[test]
+    #[ignore = "controlled context creation measurement"]
+    fn context_creation_measurement() {
+        let (root, host) = fixture();
+        let mut writer = Client::new(&host);
+        writer.command("begin");
+        for _ in 0..1024 {
+            let id = writer.call(json!({"operation":"allocate"})).value;
+            assert!(writer.call(json!({"operation":"storage","method":"definition_put","id":id,"definition":{"kind":"Literal","value":"x".repeat(1024)}})).ok);
+        }
+        writer.command("commit");
+        drop(writer);
+        let started = Instant::now();
+        let clients: Vec<_> = (0..4).map(|_| reader(&host, json!([]))).collect();
+        let elapsed = started.elapsed().as_secs_f64() * 1000.;
+        let mut bytes = 0;
+        for entry in std::fs::read_dir(root.join(".typeql/overlays")).unwrap() {
+            let entry = entry.unwrap();
+            if entry.path().extension().is_some_and(|ext| ext == "redb") {
+                use std::os::unix::fs::MetadataExt;
+                bytes += entry.metadata().unwrap().blocks() * 512;
+            }
+        }
+        eprintln!(
+            "context-benchmark: four_contexts_ms={elapsed:.3} physical_bytes={bytes} stats={}",
+            host.stats().unwrap()
+        );
+        drop((clients, host));
+        std::fs::remove_dir_all(root).unwrap();
+    }
     struct Client {
         session: u64,
         engine: u64,
@@ -1345,27 +1598,6 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn explicit_rebind_is_consumed_by_the_host_and_releases_the_command() {
-        let (root, host) = fixture();
-        let mut client = Client::new(&host);
-        client.engine = host
-            .bind(client.session, json!([]), false, false)
-            .recv()
-            .unwrap()
-            .unwrap();
-        client.command("begin");
-        let reply = client.call(json!({"operation":"control","method":"rebind"}));
-        assert!(!reply.ok);
-        assert_eq!(reply.error.unwrap().code, "binding-pending");
-        assert_eq!(host.rebuild.load(std::sync::atomic::Ordering::Acquire), 0);
-        client.command("begin");
-        assert!(client.call(json!({"operation":"allocate"})).ok);
-        client.command("commit");
-        drop(client);
-        drop(host);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-    #[test]
     fn identity_maps_have_the_same_canonical_order_in_both_transports() {
         let (root, host) = fixture();
         let mut client = Client::new(&host);
@@ -1452,7 +1684,7 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
                 .filter_map(Result::ok)
                 .filter(|p| p.path().extension().is_some_and(|e| e == "redb"))
                 .count(),
-            1
+            2 // one immutable foundation and one sparse private file
         );
         client.command("begin");
         let rolled_back = client.call(json!({"operation":"allocate"})).value;
@@ -1588,32 +1820,6 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn shutdown_and_connect_remain_cancellable_while_cli_holds_the_store_lock() {
-        let (root, host) = fixture();
-        let _ = host.stats().unwrap();
-        drop(host);
-        let store = root.join(".typeql/model.redb");
-        let lock = typeql_protocol::owner_lock::acquire(&store).unwrap();
-        let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .to_owned();
-        let start = Instant::now();
-        let host = Host::start(Workspace {
-            root: root.clone(),
-            library,
-            entrypoint: "project".into(),
-        })
-        .unwrap();
-        assert!(host
-            .connect_cancellable(|| start.elapsed() > Duration::from_millis(30))
-            .is_err());
-        drop(host);
-        assert!(start.elapsed() < Duration::from_secs(1));
-        drop(lock);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-    #[test]
     fn startup_cleans_dead_snapshots_but_preserves_live_snapshots() {
         let (root, host) = fixture();
         let c = reader(&host, json!([]));
@@ -1629,42 +1835,6 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
             .extension()
             .is_some_and(|x| x == "redb")));
         drop((c, host));
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn a_busy_cli_cannot_block_existing_host_connections_or_disconnects() {
-        let (root, host) = fixture();
-        let c = Client::new(&host);
-        let session = c.session;
-        let store = root.join(".typeql/model.redb");
-        let (held, ready) = mpsc::channel();
-        let (release, wait) = mpsc::channel();
-        let task = std::thread::spawn(move || {
-            let _lock = typeql_protocol::owner_lock::acquire(&store).unwrap();
-            held.send(()).unwrap();
-            wait.recv().unwrap();
-        });
-        ready.recv_timeout(Duration::from_secs(3)).unwrap();
-        let packet = Call {
-            session,
-            engine: c.engine,
-            call: json!({"operation":"storage","method":"begin"}),
-        };
-        protocol::write_message(&mut &c.output, &json!([packet])).unwrap();
-        let start = Instant::now();
-        let endpoint = host.connect().unwrap();
-        assert!(host.stats().is_ok());
-        host.disconnect(session);
-        drop(c);
-        drop(endpoint);
-        assert!(start.elapsed() < Duration::from_millis(200));
-        release.send(()).unwrap();
-        task.join().unwrap();
-        let mut next = Client::new(&host);
-        next.command("begin");
-        next.command("commit");
-        drop((next, host));
         std::fs::remove_dir_all(root).unwrap();
     }
 

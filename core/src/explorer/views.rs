@@ -63,7 +63,17 @@ pub fn drawing(
     depth: usize,
     direction: &str,
 ) -> Drawing {
-    let (nodes, edges, _) = adjacency.walk(data, focus, depth, direction);
+    drawing_parts(&data.nodes, &data.edges, adjacency, focus, depth, direction)
+}
+fn drawing_parts(
+    nodes: &[Node],
+    edges: &[Edge],
+    adjacency: &Adjacency,
+    focus: &str,
+    depth: usize,
+    direction: &str,
+) -> Drawing {
+    let (nodes, edges, _) = adjacency.walk_parts(nodes, edges, focus, depth, direction);
     let grouped = graph::groups(&edges);
     let neighbors: HashSet<_> = grouped
         .iter()
@@ -403,22 +413,17 @@ pub fn view(original: &Graph, scope: &Scoped, options: &Options) -> View {
     } else {
         HashSet::new()
     };
-    let allowed = Graph {
-        root: base.root.clone(),
-        nodes: base.nodes.clone(),
-        edges: base
-            .edges
-            .iter()
-            .filter(|e| {
-                !technical.contains(e.source.as_str())
-                    && !technical.contains(e.target.as_str())
-                    && query(e, &query_text, types, &nodes)
-            })
-            .cloned()
-            .collect(),
-        ..Graph::default()
-    };
-    let unchanged = allowed.edges.len() == base.edges.len();
+    let allowed_edges: Vec<_> = base
+        .edges
+        .iter()
+        .filter(|e| {
+            !technical.contains(e.source.as_str())
+                && !technical.contains(e.target.as_str())
+                && query(e, &query_text, types, &nodes)
+        })
+        .cloned()
+        .collect();
+    let unchanged = allowed_edges.len() == base.edges.len();
     let temporary;
     let adjacency = if unchanged {
         if types {
@@ -427,11 +432,12 @@ pub fn view(original: &Graph, scope: &Scoped, options: &Options) -> View {
             &scope.metric_adjacency
         }
     } else {
-        temporary = Adjacency::new(&allowed.edges);
+        temporary = Adjacency::new(&allowed_edges);
         &temporary
     };
-    let mut drawing = drawing(
-        &allowed,
+    let mut drawing = drawing_parts(
+        &base.nodes,
+        &allowed_edges,
         adjacency,
         focus,
         options.depth,
@@ -455,27 +461,28 @@ pub fn view(original: &Graph, scope: &Scoped, options: &Options) -> View {
         }
     }
     let possible_base = if types {
-        scope.all_hierarchy.clone()
+        &scope.all_hierarchy
     } else {
-        original.clone()
+        original
     };
-    let possible = Graph {
-        root: possible_base.root.clone(),
-        nodes: possible_base.nodes,
-        edges: possible_base
-            .edges
-            .into_iter()
-            .filter(|e| {
-                !technical.contains(e.source.as_str())
-                    && !technical.contains(e.target.as_str())
-                    && query(e, &query_text, types, &nodes)
-            })
-            .collect(),
-        ..Graph::default()
-    };
-    let (_, potential, _) =
-        Adjacency::new(&possible.edges).walk(&possible, focus, options.depth, &options.direction);
-    let allowed_ids: HashSet<_> = allowed.edges.iter().map(|e| e.id.as_str()).collect();
+    let possible_edges: Vec<_> = possible_base
+        .edges
+        .iter()
+        .filter(|e| {
+            !technical.contains(e.source.as_str())
+                && !technical.contains(e.target.as_str())
+                && query(e, &query_text, types, &nodes)
+        })
+        .cloned()
+        .collect();
+    let (_, potential, _) = Adjacency::new(&possible_edges).walk_parts(
+        &possible_base.nodes,
+        &possible_edges,
+        focus,
+        options.depth,
+        &options.direction,
+    );
+    let allowed_ids: HashSet<_> = allowed_edges.iter().map(|e| e.id.as_str()).collect();
     let blocked: Vec<_> = potential
         .iter()
         .filter(|e| !allowed_ids.contains(e.id.as_str()))
@@ -525,19 +532,29 @@ pub fn view(original: &Graph, scope: &Scoped, options: &Options) -> View {
             let current: HashSet<_> = drawing.edges.iter().map(Edge::identity).collect();
             let draw = |key: &str| {
                 let (edges, adjacency) = &scope.previews[key];
-                let graph = Graph {
-                    nodes: original.nodes.clone(),
-                    edges: edges
-                        .iter()
-                        .filter(|e| query(e, &query_text, false, &nodes))
-                        .cloned()
-                        .collect(),
-                    ..Graph::default()
-                };
+                let filtered: Vec<_> = edges
+                    .iter()
+                    .filter(|e| query(e, &query_text, false, &nodes))
+                    .cloned()
+                    .collect();
                 if query_text.is_empty() {
-                    self::drawing(&graph, adjacency, focus, options.depth, &options.direction)
+                    drawing_parts(
+                        &original.nodes,
+                        &filtered,
+                        adjacency,
+                        focus,
+                        options.depth,
+                        &options.direction,
+                    )
                 } else {
-                    drawing_for(&graph, focus, options)
+                    drawing_parts(
+                        &original.nodes,
+                        &filtered,
+                        &Adjacency::new(&filtered),
+                        focus,
+                        options.depth,
+                        &options.direction,
+                    )
                 }
             };
             for name in &names {
@@ -613,8 +630,7 @@ pub fn view(original: &Graph, scope: &Scoped, options: &Options) -> View {
             })
             .collect(),
     );
-    let connections: Vec<_> = allowed
-        .edges
+    let connections: Vec<_> = allowed_edges
         .iter()
         .filter(|e| e.source == context || e.target == context)
         .cloned()
@@ -664,7 +680,4 @@ pub fn view(original: &Graph, scope: &Scoped, options: &Options) -> View {
         blocked_metrics,
         namespace_metrics,
     }
-}
-fn drawing_for(g: &Graph, focus: &str, o: &Options) -> Drawing {
-    drawing(g, &Adjacency::new(&g.edges), focus, o.depth, &o.direction)
 }

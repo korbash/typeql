@@ -12,6 +12,50 @@ pub struct Document {
     pub probe_offsets: Vec<usize>,
 }
 
+/// Check the document against all synchronized inputs, including other buffers.
+/// Failure is diagnostic data; cancellation is handled by the request queue.
+pub fn evaluate_diagnostic(
+    worker: &mut Worker,
+    root: &Path,
+    documents: &HashMap<String, Document>,
+    parameters: &Value,
+) -> Result<Value, String> {
+    let uri = request_uri(parameters)?;
+    let source = documents
+        .get(uri)
+        .map(|d| Ok(d.text.clone()))
+        .unwrap_or_else(|| {
+            let path = crate::platform::uri_path(uri)?;
+            if !path.starts_with(root) {
+                return Err("Document outside workspace".into());
+            }
+            std::fs::read_to_string(path).map_err(|e| e.to_string())
+        })?;
+    let mut items = syntax::diagnostics(&source)?;
+    if items.is_empty() {
+        let overlays:Vec<_>=documents.iter().map(|(uri,doc)|json!({"uri":crate::platform::canonical_uri(uri).unwrap_or_else(|_|uri.clone()),"source":doc.text,"probe_offsets":doc.probe_offsets})).collect();
+        match worker.evaluate(
+            root,
+            "diagnostic",
+            json!({"uri":crate::platform::canonical_uri(uri)?}),
+            json!(overlays),
+            None,
+        ) {
+            Ok(Value::Array(diagnostics)) => items.extend(diagnostics),
+            Ok(_) => {}
+            Err(failure) => {
+                if failure == crate::worker::REQUEST_CANCELLED
+                    || failure == crate::worker::INPUTS_CHANGED
+                {
+                    return Err(failure);
+                }
+                items.push(json!({"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"severity":1,"source":"TypeQL","message":failure}));
+            }
+        }
+    }
+    Ok(json!(items))
+}
+
 fn request_position(parameters: &Value) -> Result<Position, String> {
     serde_json::from_value(
         parameters
@@ -60,13 +104,14 @@ pub fn evaluate_request(
         .filter(|(uri, _)| uri.ends_with(".lua"))
         .map(|(uri, document)| {
             json!({
-                "uri": uri, "source": document.text, "probe_offsets": document.probe_offsets,
+                "uri": crate::platform::canonical_uri(uri).unwrap_or_else(|_|uri.clone()), "source": document.text, "probe_offsets": document.probe_offsets,
             })
         })
         .collect();
+    let uri = crate::platform::canonical_uri(uri)?;
     if let Some(source) = syntax.get("runtime_source").and_then(Value::as_str) {
         for overlay in &mut overlays {
-            if overlay["uri"].as_str() == Some(uri) {
+            if overlay["uri"].as_str() == Some(uri.as_str()) {
                 overlay["source"] = json!(source);
                 overlay["probe_offsets"] = syntax["probe_offsets"].clone();
             }
@@ -81,7 +126,7 @@ pub fn evaluate_request(
             "position": position,
             "uri": uri,
             "syntax": syntax,
-            "locator": locator(uri, position, &syntax, parameters["editorProvider"].as_str()),
+            "locator": locator(&uri, position, &syntax, parameters["editorProvider"].as_str()),
         }),
         json!(overlays),
         explorer,

@@ -4,8 +4,10 @@ function M.evaluate(message)
   local N=require('typeql.native')
   local session
   local model_inputs
+  local inputs,cacheable,work
   local ok,result=xpcall(function()
     return N.command(function()
+      if message.operation=='model' then work=N.request{operation='storage',method='stale_work'} end
       local S=require('typeql.lsp.session')
       session=S.new(message.overlays)
       local request=message.request;request._session=session
@@ -13,20 +15,59 @@ function M.evaluate(message)
       local result
       if operation=='prepare' then result=true
       elseif operation=='model' then session.project();result=true
+      elseif operation=='recalculate' then
+        if type(request.application.document)=='string' then session.document(request.application.document) else session.project() end
+        require('typeql.runtime.definitions').recalculate(request.application);result=true
+      elseif operation=='calculation_error' then result=N.request{operation='storage',method='work_error',id=request.id,message=request.message}
+      elseif operation=='diagnostic' then
+        session.document(request.uri);result=require('typeql.json').array()
+        local path=require('typeql.paths').from_uri(request.uri)
+        for _,failure in ipairs(N.request{operation='storage',method='work_errors'}) do
+          if failure.path==path or session.dependencies[failure.path] then
+            local position={line=failure.path==path and math.max(0,(failure.line or 1)-1) or 0,character=0}
+            result[#result+1]={range={start=position,['end']=position},severity=1,source='TypeQL',message=failure.message}
+          end
+        end
       elseif operation=='explorer' then result=require('typeql.explorer').run(session.project(),request.args or {},request)
       else result=require('typeql.lsp.'..operation).evaluate(request) end
+      -- A request can add declarations to the restored project. Publish that
+      -- graph first so scopes reference its current registry IDs; publishing
+      -- it afterward would immediately invalidate the scopes just captured.
+      require('typeql.runtime.definitions').flush()
       S.flush(session)
+      if operation=='diagnostic' then
+        local pending=N.request{operation='storage',method='stale_work'}
+        local path=require('typeql.paths').from_uri(request.uri)
+        work={applications={},cycles={}}
+        for _,application in ipairs(pending.applications) do
+          if application.path==path or session.dependencies[application.path] then
+            application.document=request.uri;work.applications[#work.applications+1]=application
+          end
+        end
+        for _,id in ipairs(pending.cycles) do
+          local location=pending.paths[tostring(id)]
+          if location==path or session.dependencies[location] then work.cycles[#work.cycles+1]=id end
+        end
+      end
       if message.report_model_inputs or require('typeql.runtime.definitions').built then
         model_inputs=N.request{operation='storage',method='registry_inputs',selector=os.getenv('TYPEQL_PROJECT_MODULE') or 'project'}
       end
+      inputs=N.request{operation='storage',method='input_versions'}
+      cacheable=N.request{operation='storage',method='reuse_allowed'}
+      if operation=='model' then work=N.request{operation='storage',method='stale_work'} end
       return result
     end)
   end,debug.traceback)
-  local rebind=not ok and require('typeql.native').error_code(result)=='rebind'
-  local response=ok and {ok=true,result=result,model_built=require('typeql.runtime.definitions').built==true,
+  local response=ok and {ok=true,result=result,inputs=inputs,cacheable=cacheable,model_built=require('typeql.runtime.definitions').built==true,
     storage=N.request{operation='storage',method='stats'}}
-    or {ok=false,error=rebind and 'model binding required' or tostring(result),code=not ok and require('typeql.native').error_code(result) or nil}
+    or {ok=false,error=tostring(result),code=not ok and require('typeql.native').error_code(result) or nil}
   response.dependencies=require('typeql.json').array()
+  response.work=work
+  if not ok and message.operation=='recalculate' and message.request.application then
+    require('typeql._host').command(function()
+      N.request{operation='storage',method='work_error',id=message.request.application.id,message=tostring(result)}
+    end)
+  end
   response.model_inputs=model_inputs
   local dependencies=session and session.dependencies or {}
   for _,path in ipairs(model_inputs or {}) do dependencies[path]=true end

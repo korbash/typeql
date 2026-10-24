@@ -1,10 +1,9 @@
 //! One Explorer model per CoreContext. Scope and view caches are tied to its
 //! generation; local expressions belong to a bounded session in that generation.
+mod budget;
 mod graph;
 mod model;
 mod navigation;
-mod normalized;
-mod transport;
 mod views;
 mod visibility;
 use model::*;
@@ -37,30 +36,15 @@ struct Registration {
     #[serde(default)]
     namespaces: Vec<Value>,
 }
-#[derive(Clone, Serialize, Deserialize)]
-struct Session {
-    document: Document,
-    graph: Graph,
-    #[serde(skip)]
-    scopes: HashMap<String, views::Scoped>,
-    #[serde(skip)]
-    views: HashMap<String, views::View>,
-    #[serde(skip)]
-    view_inputs: HashMap<String, views::Options>,
-    dictionaries: HashMap<String, transport::Dictionary>,
-}
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Store {
     signature: String,
     version: String,
     pending: Option<(String, Registration)>,
     graph: Graph,
-    sessions: HashMap<String, Session>,
-    #[serde(skip)]
-    saved: Option<normalized::Root>,
 }
 impl Store {
-    fn navigation(&mut self, order: &[String]) -> (String, std::rc::Rc<navigation::Navigation>) {
+    fn navigation(&self, order: &[String]) -> (String, std::rc::Rc<navigation::Navigation>) {
         let id = format!("{}:{}", self.version, key(&json!(order)));
         let navigation =
             std::rc::Rc::new(navigation::Navigation::new(&self.graph.namespaces, order));
@@ -84,13 +68,13 @@ fn generation() -> Result<String, crate::CoreError> {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos(),
-        crate::allocate()?
+        {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        }
     ))
 }
 pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
-    if let Some(result) = normalized::fast(request)? {
-        return Ok(result);
-    }
     if let Some(nodes) = request["nodes"]
         .as_array()
         .filter(|_| matches!(request["method"].as_str(), Some("prepare" | "provenance")))
@@ -107,7 +91,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
         "formula" | "provenance" => crate::presentation::evaluate(request),
         "namespace_visibility" | "namespace_tree" => navigation::evaluate(request),
         "navigation" => crate::context::with(|c| {
-            let mut s = c.explorer.borrow_mut()?;
+            let s = c.explorer.borrow();
             let order: Vec<String> = parse(&request["order"])?;
             let (id, navigation) = s.navigation(&order);
             let mut result = navigation.payload();
@@ -116,8 +100,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             Ok(result)
         }),
         "invalidate" => crate::context::with(|c| {
-            *c.explorer.borrow_mut()? = Store::default();
-            c.explorer.changed();
+            *c.explorer.borrow_mut() = Store::default();
             Ok(json!(true))
         }),
         "prepare" => {
@@ -141,7 +124,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 .sort_by(|a, b| a.link.path.cmp(&b.link.path));
             let signature = key(&json!(data));
             crate::context::with(|c| -> Result<Option<Value>, crate::CoreError> {
-                let store = c.explorer.borrow()?;
+                let store = c.explorer.borrow();
                 if store.signature == signature && store.pending.is_none() {
                     Ok(Some(json!({"ready":true,"version":store.version})))
                 } else {
@@ -170,9 +153,8 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                     })
                 })?;
                 crate::context::with(|c| {
-                    let mut s = c.explorer.borrow_mut()?;
+                    let mut s = c.explorer.borrow_mut();
                     s.pending = Some((signature, data));
-                    c.explorer.changed();
                     Ok::<_, crate::CoreError>(())
                 })?;
                 Ok(topology)
@@ -182,7 +164,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             let mut nodes: Vec<Node> = parse(&request["nodes"])?;
             let mapping: HashMap<String, String> = parse(&request["mapping"])?;
             let (signature, data) = crate::context::with(|c| {
-                Ok::<_, crate::CoreError>(c.explorer.borrow_mut()?.pending.take())
+                Ok::<_, crate::CoreError>(c.explorer.borrow_mut().pending.take())
             })?
             .ok_or("missing Explorer registration")?;
             let by_id: HashMap<_, _> = nodes
@@ -302,10 +284,9 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 });
             }
             crate::context::with(|c| {
-                let mut s = c.explorer.borrow_mut()?;
+                let mut s = c.explorer.borrow_mut();
                 s.signature = signature;
                 s.version = generation()?;
-                s.sessions.clear();
                 s.graph = Graph {
                     nodes,
                     edges,
@@ -317,12 +298,11 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                     ]),
                     ..Graph::default()
                 };
-                c.explorer.changed();
                 Ok(json!({"version":s.version}))
             })
         }
         "resource" => crate::context::with(|c| {
-            let mut s = c.explorer.borrow_mut()?;
+            let s = c.explorer.borrow();
             let order: Vec<String> = if request["order"].is_null() {
                 s.graph
                     .namespaces
@@ -342,7 +322,11 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             }
             Ok(result)
         }),
-        "graph" => crate::context::with(|c| Ok(json!(c.explorer.borrow()?.graph))),
+        "graph" => crate::context::with(|c| Ok(json!(c.explorer.borrow().graph))),
+        "ready" => crate::context::with(|c| {
+            let state = c.explorer.borrow();
+            Ok(json!({"ready":!state.version.is_empty(),"version":state.version}))
+        }),
         "open" => {
             let mut doc: Document = parse(&request["document"])?;
             doc.strip_catalog();
@@ -355,134 +339,53 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             let snapshot = request["objectUrl"].as_str().unwrap_or("");
             let reference = request["reference"].as_str();
             let url = request["documentUrl"].as_str().map(str::to_owned);
-            let session = key(&json!([doc, url, snapshot, reference]));
-            let mut opened = crate::context::with(|c| -> Result<Value, crate::CoreError> {
-                let mut s = c.explorer.borrow_mut()?;
-                if !s.sessions.contains_key(&session) {
-                    let graph = if request.get("graphDocument").is_some() {
-                        graph::merge_current(&doc, snapshot, &s.graph, reference, url)
-                    } else {
-                        graph::merge(&doc, snapshot, &s.graph, reference, url)
-                    };
-                    if s.sessions.len() >= 32 {
-                        s.sessions.clear()
-                    }
-                    s.sessions.insert(
-                        session.clone(),
-                        Session {
-                            document: doc,
-                            graph,
-                            scopes: HashMap::new(),
-                            views: HashMap::new(),
-                            view_inputs: HashMap::new(),
-                            dictionaries: HashMap::new(),
-                        },
-                    );
-                    c.explorer.changed();
-                }
-                let root = &s.sessions[&session].graph.root;
-                let resource = json!({"version":s.version});
-                Ok(
-                    json!({"version":s.version,"session":session,"root":root,"document":s.sessions[&session].document,"resource":resource}),
-                )
-            })?;
-            if request.get("options").is_some() {
-                let mut view_request = request.clone();
-                view_request["method"] = json!("view");
-                view_request["session"] = opened["session"].clone();
-                view_request["version"] = opened["version"].clone();
-                if view_request["options"]["order"].is_null() {
-                    view_request["options"]["order"] = crate::context::with(|c| {
-                        Ok::<_, crate::CoreError>(json!(c
-                            .explorer
-                            .borrow()?
-                            .graph
-                            .namespaces
-                            .iter()
-                            .filter_map(|ns| ns["name"].as_str())
-                            .collect::<Vec<_>>()))
-                    })?;
-                }
-                opened["view"] = evaluate(&view_request)?;
-            }
-            Ok(opened)
-        }
-        "view" => {
-            let options: views::Options = parse(&request["options"])?;
-            options.validate()?;
-            let session = request["session"]
-                .as_str()
-                .ok_or("missing Explorer session")?;
-            let scope_key = key(&json!([options.order, options.disabled]));
-            let view_key = key(&request["options"]);
             crate::context::with(|c| {
-                let mut s = c.explorer.borrow_mut()?;
-                if request["version"] != s.version || !s.sessions.contains_key(session) {
-                    return Ok(json!({"reset":true}));
-                }
-                let version = s.version.clone();
-                let (navigation_id, catalog_navigation) =
-                    s.navigation(options.order.as_deref().unwrap_or(&[]));
-                let session = s.sessions.get_mut(session).unwrap();
-                if !session.scopes.contains_key(&scope_key) {
-                    if session.scopes.len() >= 16 {
-                        session.scopes.clear();
-                        session.views.clear();
-                        session.dictionaries.clear();
+                let state = c.explorer.borrow();
+                let graph = if request.get("graphDocument").is_some() {
+                    graph::merge_current(&doc, snapshot, &state.graph, reference, url)
+                } else {
+                    graph::merge(&doc, snapshot, &state.graph, reference, url)
+                };
+                let mut opened = json!({"version":state.version,"root":graph.root,"document":doc,
+                    "resource":{"version":state.version,"namespaces":state.graph.namespaces}});
+                if let Some(value) = request.get("options") {
+                    let mut options: views::Options = parse(value)?;
+                    options.validate()?;
+                    if options.order.is_none() {
+                        options.order = Some(
+                            state
+                                .graph
+                                .namespaces
+                                .iter()
+                                .filter_map(|ns| ns["name"].as_str().map(str::to_owned))
+                                .collect(),
+                        );
                     }
+                    let scope_key = key(&json!([options.order, options.disabled]));
+                    let (navigation_id, navigation) =
+                        state.navigation(options.order.as_deref().unwrap_or(&[]));
                     let disabled = options
                         .disabled
                         .iter()
-                        .map(|p| source_path(p))
-                        .collect::<HashSet<_>>();
-                    session.scopes.insert(
+                        .map(|path| source_path(path))
+                        .collect();
+                    let scope = views::Scoped::with_navigation(
                         scope_key.clone(),
-                        views::Scoped::with_navigation(
-                            scope_key.clone(),
-                            &session.graph,
-                            &session.document,
-                            options.order.as_deref(),
-                            &disabled,
-                            catalog_navigation.clone(),
-                        ),
+                        &graph,
+                        &doc,
+                        options.order.as_deref(),
+                        &disabled,
+                        navigation,
                     );
-                }
-                let scope = &session.scopes[&scope_key];
-                let full = if let Some(v) = session.views.get(&view_key) {
-                    v.clone()
-                } else {
-                    let v = views::view(&session.graph, scope, &options);
-                    if session.views.len() >= 64 {
-                        session.views.clear();
-                    }
-                    session.views.insert(view_key.clone(), v.clone());
-                    session
-                        .view_inputs
-                        .insert(view_key.clone(), options.clone());
-                    c.explorer.changed();
-                    v
-                };
-                let mut view = json!(full);
-                view["version"] = json!(version);
-                view["scopeId"] = json!(scope_key);
-                if request["knownScope"] != scope_key {
-                    let mut payload = scope.payload();
-                    if request["compact"] == true {
-                        payload.as_object_mut().unwrap().remove("navigation");
-                    }
-                    view["scope"] = payload;
-                }
-                if request["compact"] == true {
-                    let dictionary = session.dictionaries.entry(scope_key.clone()).or_default();
-                    // Scope is a separate response resource, never part of a cached view.
-                    let scope = view.as_object_mut().unwrap().remove("scope");
-                    view = dictionary.view(&view_key, &view, request)?;
-                    if let Some(scope) = scope {
-                        view["scope"] = scope;
-                    }
+                    let mut view = json!(views::view(&graph, &scope, &options));
+                    view["version"] = json!(state.version);
+                    view["scopeId"] = json!(scope_key);
+                    view["scope"] = scope.payload();
                     view["navigationId"] = json!(navigation_id);
+                    opened["view"] = view;
                 }
-                Ok(view)
+                budget::apply(&mut opened)?;
+                Ok(opened)
             })
         }
         "select" => {
@@ -527,20 +430,6 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             view["scopeId"] = json!(scope_key);
             if request["knownScope"] != scope_key {
                 view["scope"] = scope.payload();
-            }
-            if request["compact"] == true {
-                let mut dictionary = transport::Dictionary {
-                    id: generation()?,
-                    ..Default::default()
-                };
-                let scope = view.as_object_mut().unwrap().remove("scope");
-                view = dictionary.view("fixture", &view, &json!({}))?;
-                if let Some(mut scope) = scope {
-                    view["navigation"] =
-                        scope.as_object_mut().unwrap().remove("navigation").unwrap();
-                    view["scope"] = scope;
-                }
-                view["navigationId"] = json!("fixture-navigation");
             }
             Ok(view)
         }
@@ -712,108 +601,28 @@ mod tests {
             .into()
     }
     #[test]
-    fn identity_reference_edge_survives_typed_storage_round_trip() {
-        let database = crate::storage::Store::memory().unwrap();
-        let expected = crate::context::enter(
-            Rc::new(crate::context::CoreContext::new(database.clone())),
-            || {
-                crate::context::with(|c| c.command("begin")).unwrap();
-                register_with_identity("Model", true);
-                let graph = call("graph", json!({}));
-                assert_eq!(graph["edges"][0]["identityReference"], true);
-                crate::context::with(|c| c.command("commit")).unwrap();
-                graph
-            },
-        );
-        crate::context::enter(Rc::new(crate::context::CoreContext::new(database)), || {
-            crate::context::with(|c| c.command("begin")).unwrap();
-            assert_eq!(call("graph", json!({})), expected);
-            crate::context::with(|c| c.command("commit")).unwrap();
-        });
-    }
-    #[test]
-    fn shared_catalog_and_scope_are_sent_once_and_registration_invalidates_sessions() {
+    fn views_are_complete_reconstructible_and_do_not_write_semantic_rows() {
         crate::context::enter(Rc::new(crate::context::CoreContext::default()), || {
-            let version = register("Model");
-            assert!(call("graph", json!({}))["nodes"][0]
-                .get("reference")
-                .is_none());
-            assert_eq!(register("Model"), version);
-            let resource = call("resource", json!({}));
-            assert!(resource["namespaces"].is_array());
-            assert!(call("resource", json!({"knownVersion":version}))
-                .get("namespaces")
-                .is_none());
-            let open = call(
-                "open",
-                json!({"document":{"version":1,"kind":"dimension","name":"Alias","path":"dimensions.Alias","types":[{"name":"Alias","path":"dimensions.Alias"}],"metrics":[],"namespaces":[{"name":"duplicated"}]}}),
+            register_with_identity("Model", true);
+            let request = json!({"document":{"version":1,"kind":"dimension","name":"Model","path":"base.Model","types":[{"name":"Model","path":"base.Model"}],"metrics":[]},"options":{"order":["core"],"direction":"out","depth":1}});
+            let before = crate::context::with(|c| c.store.stats());
+            let first = call("open", request.clone());
+            assert_eq!(
+                call("graph", json!({}))["edges"][0]["identityReference"],
+                true
             );
-            let request = json!({"version":version,"session":open["session"],"options":{"order":["core"],"direction":"out","depth":1}});
-            let first = call("view", request.clone());
-            assert!(first["scope"].is_object());
-            assert_eq!(first["root"], "base.Model");
-            assert_eq!(first["nodes"][0]["path"], "base.Model");
-            assert_eq!(first["nodes"][0]["name"], "Model");
-            assert!(first["scope"]["document"].get("namespaces").is_none());
-            let mut known = request.clone();
-            known["knownScope"] = first["scopeId"].clone();
-            let next = call("view", known);
-            assert!(next.get("scope").is_none());
-            assert_eq!(first["nodes"], next["nodes"]);
-            let next_version = register("Renamed");
-            assert_ne!(next_version, version);
-            assert_eq!(call("view", request)["reset"], true);
-        })
-    }
-    #[test]
-    fn ready_view_reopens_without_loading_the_workspace_or_writing_objects() {
-        let database = crate::storage::Store::memory().unwrap();
-        let (request, expected) = crate::context::enter(
-            Rc::new(crate::context::CoreContext::new(database.clone())),
-            || {
-                crate::context::with(|c| c.command("begin")).unwrap();
-                let version = register("Model");
-                crate::context::with(|c| c.command("commit")).unwrap();
-                crate::context::with(|c| c.command("begin")).unwrap();
-                let open = call(
-                    "open",
-                    json!({"compact":true,"options":{"order":["core"],"direction":"out","depth":1},"document":{"name":"Model","kind":"dimension","path":"base.Model","types":[{"name":"Model","path":"base.Model"}],"related":{"supersets":[{"name":"Related","kind":"dimension","metrics":[]}]}}}),
-                );
-                assert!(
-                    open["view"]["dictionary"]["size"].is_number(),
-                    "open must render its uncommitted new session"
-                );
-                let mut request = json!({"version":version,"session":open["session"],"compact":true,"options":{"order":["core"],"direction":"out","depth":1}});
-                let first = call("view", request.clone());
-                request["knownScope"] = first["scopeId"].clone();
-                request["dictionaryId"] = first["dictionary"]["id"].clone();
-                request["knownRows"] = first["dictionary"]["size"].clone();
-                let expected = call("view", request.clone());
-                crate::context::with(|c| c.command("commit")).unwrap();
-                (request, expected)
-            },
-        );
-        let before = database.stats();
-        let ids = database.next_id().unwrap();
-        crate::context::enter(
-            Rc::new(crate::context::CoreContext::new(database.clone())),
-            || {
-                crate::context::with(|c| c.command("begin")).unwrap();
-                assert_eq!(call("view", request), expected);
-                crate::context::with(|c| c.command("commit")).unwrap();
-            },
-        );
-        let after = database.stats();
-        assert_eq!(ids, database.next_id().unwrap());
-        assert_eq!(before["object_writes"], after["object_writes"]);
-        assert_eq!(
-            before["commits"], after["commits"],
-            "a ready view committed a read"
-        );
-        assert!(
-            after["decoded_bytes"].as_u64().unwrap() - before["decoded_bytes"].as_u64().unwrap()
-                < 16384
-        );
+            assert!(first.get("session").is_none());
+            assert!(first["view"].get("dictionary").is_none());
+            assert!(first["view"]["scope"].is_object());
+            assert_eq!(first, call("open", request.clone()));
+            let after = crate::context::with(|c| c.store.stats());
+            assert_eq!(before["object_writes"], after["object_writes"]);
+            call("invalidate", json!({}));
+            register_with_identity("Model", true);
+            let rebuilt = call("open", request);
+            assert_eq!(first["view"]["nodes"], rebuilt["view"]["nodes"]);
+            assert_eq!(first["view"]["edges"], rebuilt["view"]["edges"]);
+        });
     }
     #[test]
     fn selected_document_is_graph_root_instead_of_its_parent_context() {

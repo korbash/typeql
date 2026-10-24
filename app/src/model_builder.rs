@@ -19,8 +19,7 @@ struct Status {
     error: Option<String>,
     building: bool,
     builds: u64,
-    generation: u64,
-    listeners: Vec<Listener>,
+    listeners: HashMap<u64, Listener>,
 }
 struct Shared {
     status: Mutex<Status>,
@@ -34,17 +33,63 @@ pub struct ModelBuilder {
     workspace: Workspace,
     shared: Arc<Shared>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    remote: Option<crate::workspace_owner::Client>,
+    version_snapshot: Mutex<Option<crate::inputs::Snapshot>>,
 }
 static PROJECTS: OnceLock<Mutex<HashMap<PathBuf, Weak<ModelBuilder>>>> = OnceLock::new();
+pub struct Subscription {
+    shared: Weak<Shared>,
+    id: u64,
+    remote: Option<(std::net::TcpStream, JoinHandle<()>)>,
+}
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        if let Some(shared) = self.shared.upgrade() {
+            shared.status.lock().unwrap().listeners.remove(&self.id);
+        }
+        if let Some((stream, thread)) = self.remote.take() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            let _ = thread.join();
+        }
+    }
+}
 impl ModelBuilder {
     pub fn shared(workspace: Workspace) -> Result<Arc<Self>, String> {
         let mut projects = PROJECTS.get_or_init(Default::default).lock().unwrap();
         projects.retain(|_, model| model.strong_count() > 0);
-        if let Some(model) = projects.get(&workspace.root).and_then(Weak::upgrade) {
+        if let Some(model) = projects
+            .get(&workspace.root)
+            .and_then(Weak::upgrade)
+            .filter(|model| model.is_alive())
+        {
             return Ok(model);
         }
+        let model = if cfg!(test) {
+            Self::owned(workspace)?
+        } else {
+            workspace.verify()?;
+            let remote = crate::workspace_owner::Client::connect(&workspace)?;
+            Arc::new(Self {
+                host: Host::remote(remote.clone()),
+                workspace,
+                shared: Arc::new(Shared {
+                    status: Default::default(),
+                    inputs: Default::default(),
+                    wake: Default::default(),
+                    stop: AtomicBool::new(false),
+                    events: Default::default(),
+                }),
+                thread: Mutex::new(None),
+                remote: Some(remote),
+                version_snapshot: Default::default(),
+            })
+        };
+        projects.insert(model.workspace.root.clone(), Arc::downgrade(&model));
+        Ok(model)
+    }
+    pub(crate) fn owned(workspace: Workspace) -> Result<Arc<Self>, String> {
         workspace.verify()?;
-        let host = Host::start(workspace.clone())?;
+        let host = Host::start_owned(workspace.clone())?;
         let shared = Arc::new(Shared {
             status: Mutex::new(Status::default()),
             inputs: Mutex::new(BTreeMap::new()),
@@ -70,14 +115,37 @@ impl ModelBuilder {
             workspace,
             shared,
             thread: Mutex::new(Some(thread)),
+            remote: None,
+            version_snapshot: Default::default(),
         });
-        projects.insert(model.workspace.root.clone(), Arc::downgrade(&model));
         Ok(model)
     }
-    pub fn subscribe(&self, listener: Listener) {
+    pub fn subscribe(&self, listener: Listener) -> Subscription {
+        if let Some(remote) = &self.remote {
+            let connection = remote
+                .open("subscribe", Value::Null)
+                .and_then(|stream| {
+                    let mut reader =
+                        std::io::BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+                    let thread = std::thread::spawn(move || {
+                        while let Ok(Some(message)) = crate::protocol::read_message(&mut reader) {
+                            listener(message);
+                        }
+                    });
+                    Ok((stream, thread))
+                })
+                .ok();
+            return Subscription {
+                shared: Weak::new(),
+                id: 0,
+                remote: connection,
+            };
+        }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let building = {
             let mut status = self.shared.status.lock().unwrap();
-            status.listeners.push(listener.clone());
+            status.listeners.insert(id, listener.clone());
             status.building
         };
         listener(
@@ -86,8 +154,16 @@ impl ModelBuilder {
         if building {
             listener(progress("begin", None));
         }
+        Subscription {
+            shared: Arc::downgrade(&self.shared),
+            id,
+            remote: None,
+        }
     }
     pub fn wait(&self, cancel: impl Fn() -> bool) -> Result<(), String> {
+        if let Some(remote) = &self.remote {
+            return remote.wait(cancel);
+        }
         let mut status = self.shared.status.lock().unwrap();
         loop {
             if cancel() || self.shared.stop.load(Ordering::Acquire) {
@@ -101,10 +177,7 @@ impl ModelBuilder {
                     .unwrap()
                     .iter()
                     .any(|(path, stamp)| Stamp::at(path) != *stamp);
-            if status.ready
-                && !stale
-                && status.generation == self.host.rebuild.load(Ordering::Acquire)
-            {
+            if status.ready && !stale {
                 return status.error.clone().map_or(Ok(()), Err);
             }
             if stale {
@@ -119,11 +192,18 @@ impl ModelBuilder {
         }
     }
     pub fn did_save(&self, _path: &Path) {
+        if let Some(remote) = &self.remote {
+            let _ = remote.call("saved", Value::Null);
+            return;
+        }
         // The watcher compares content versions. A didSave for the version it
         // already saw must not restart the same build a second time.
         wake(&self.shared);
     }
     pub fn shutdown(&self) {
+        if self.remote.is_some() {
+            return;
+        }
         {
             let _status = self.shared.status.lock().unwrap();
             self.shared.stop.store(true, Ordering::Release);
@@ -136,6 +216,83 @@ impl ModelBuilder {
     }
     pub fn builds(&self) -> u64 {
         self.shared.status.lock().unwrap().builds
+    }
+    pub fn is_alive(&self) -> bool {
+        self.remote.as_ref().is_none_or(|remote| remote.is_alive())
+    }
+    pub fn input_version(&self) -> Result<String, String> {
+        self.input_version_cancellable(None)
+    }
+    pub fn input_version_cancellable(&self, cancel: Option<&AtomicBool>) -> Result<String, String> {
+        if let Some(remote) = &self.remote {
+            return match cancel {
+                Some(cancel) => remote.call_cancellable("inputs", Value::Null, cancel),
+                None => remote.call("inputs", Value::Null),
+            }?
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "Invalid input version".into());
+        }
+        let mut extra: Vec<_> = self.shared.inputs.lock().unwrap().keys().cloned().collect();
+        extra.push(self.workspace.syntax_helper_path());
+        extra.extend(
+            ["typeql.json", "typeql.local.json", "typeql.lock"]
+                .into_iter()
+                .map(|name| self.workspace.root.join(name)),
+        );
+        extra.extend(self.host.observed.lock().unwrap().keys().cloned());
+        extra.extend(
+            self.host
+                .context_inputs
+                .lock()
+                .unwrap()
+                .values()
+                .flatten()
+                .cloned(),
+        );
+        let mut previous = self.version_snapshot.lock().unwrap();
+        let snapshot = crate::inputs::Snapshot::scan_cancellable(
+            &self.workspace.root,
+            Some(&self.workspace.library),
+            &extra,
+            previous.as_ref(),
+            &[self.workspace.syntax_helper_path()],
+            cancel,
+        )
+        .map_err(|error| {
+            if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
+                crate::worker::REQUEST_CANCELLED.into()
+            } else {
+                error
+            }
+        })?;
+        use sha2::{Digest, Sha256};
+        let hashes: Vec<_> = snapshot
+            .files
+            .iter()
+            .filter_map(|(path, file)| file.hash.as_ref().map(|hash| (path, hash)))
+            .collect();
+        let digest = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&hashes).map_err(|e| e.to_string())?)
+        );
+        if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+            let changed: Vec<_> = snapshot
+                .files
+                .iter()
+                .filter(|(path, file)| {
+                    file.hash.as_deref()
+                        != previous
+                            .as_ref()
+                            .and_then(|previous| previous.files.get(*path))
+                            .and_then(|file| file.hash.as_deref())
+                })
+                .map(|(path, _)| path)
+                .collect();
+            eprintln!("typeql-input-version: digest={digest} changed={changed:?}");
+        }
+        *previous = Some(snapshot);
+        Ok(digest)
     }
 }
 impl Drop for ModelBuilder {
@@ -156,7 +313,14 @@ fn progress(kind: &str, message: Option<&str>) -> Value {
     value
 }
 fn publish(shared: &Shared, value: Value) {
-    let listeners = shared.status.lock().unwrap().listeners.clone();
+    let listeners: Vec<_> = shared
+        .status
+        .lock()
+        .unwrap()
+        .listeners
+        .values()
+        .cloned()
+        .collect();
     for listener in listeners {
         listener(value.clone());
     }
@@ -184,13 +348,30 @@ struct InputWatch {
     directories: std::collections::HashSet<PathBuf>,
 }
 impl InputWatch {
-    fn new(shared: Arc<Shared>) -> Self {
+    fn new(shared: Arc<Shared>, workspace: &Workspace) -> Self {
+        use notify::Watcher;
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             let relevant = event.as_ref().map_or(true, |event| {
                 if matches!(event.kind, notify::EventKind::Access(_)) {
                     return false;
                 }
                 event.paths.iter().any(|p| {
+                    if p.components().any(|part| {
+                        matches!(
+                            part.as_os_str().to_str(),
+                            Some(
+                                "target"
+                                    | "node_modules"
+                                    | ".git"
+                                    | ".jj"
+                                    | ".typeql"
+                                    | ".angular"
+                                    | "dist"
+                            )
+                        )
+                    }) {
+                        return false;
+                    }
                     p.extension().is_some_and(|e| e == "lua" || e == "json")
                         || p.is_dir()
                         || p.file_name().is_some_and(|name| {
@@ -207,10 +388,22 @@ impl InputWatch {
             }
         })
         .ok();
-        Self {
+        let mut result = Self {
             watcher,
             directories: Default::default(),
+        };
+        if let Some(watcher) = &mut result.watcher {
+            for path in [&workspace.root, &workspace.library.join("lua")] {
+                if path.is_dir()
+                    && watcher
+                        .watch(path, notify::RecursiveMode::Recursive)
+                        .is_ok()
+                {
+                    result.directories.insert(path.to_owned());
+                }
+            }
         }
+        result
     }
     fn sync(&mut self, files: &BTreeMap<PathBuf, Option<Stamp>>) {
         use notify::Watcher;
@@ -223,7 +416,7 @@ impl InputWatch {
                 parent = parent.and_then(Path::parent);
             }
             if let Some(parent) = parent {
-                if !self.directories.contains(parent)
+                if !self.directories.iter().any(|root| parent.starts_with(root))
                     && watcher
                         .watch(parent, notify::RecursiveMode::NonRecursive)
                         .is_ok()
@@ -257,16 +450,24 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
     ] {
         files.insert(path.clone(), Stamp::at(&path));
     }
-    let input_watch = Arc::new(Mutex::new(InputWatch::new(shared.clone())));
-    let mut generation = host.rebuild.load(Ordering::Acquire);
+    let input_watch = Arc::new(Mutex::new(InputWatch::new(shared.clone(), &workspace)));
     let mut needs_build = true;
+    let mut input_tree = String::new();
     while !shared.stop.load(Ordering::Acquire) {
         let events = shared.events.load(Ordering::Acquire);
         merge_observed(&host, &mut files);
         input_watch.lock().unwrap().sync(&files);
-        let observed = host.rebuild.load(Ordering::Acquire);
-        needs_build |= changed(&mut files) || observed != generation;
-        generation = observed;
+        let current_tree = crate::inputs::Snapshot::scan(
+            &workspace.root,
+            Some(&workspace.library),
+            &[],
+            None,
+            &[],
+        )
+        .map(|snapshot| snapshot.layout_hash)
+        .unwrap_or_default();
+        needs_build |= changed(&mut files) || current_tree != input_tree;
+        input_tree = current_tree;
         if !needs_build {
             let delay = input_watch.lock().unwrap().fallback();
             let status = shared.status.lock().unwrap();
@@ -284,7 +485,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
             status.ready = false;
             status.error = None;
             status.building = true;
-            status.listeners.clone()
+            status.listeners.values().cloned().collect::<Vec<_>>()
         };
         for listener in listeners {
             listener(progress("begin", None));
@@ -356,7 +557,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
                     Err(error) => return Err(error.to_string()),
                 }
             }
-            worker.build_model(&current, generation > 0)
+            worker.build_model(&current, false)
         })();
         drop(worker);
         {
@@ -375,17 +576,13 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
         let mut before = started_inputs;
         merge_observed(&host, &mut before);
         let disk_changed = changed(&mut before) || changed(&mut files);
-        let retry = result.as_ref().is_ok_and(|response| {
-            matches!(
-                response["code"].as_str(),
-                Some("restart" | "input-conflict")
-            )
-        });
+        let retry = result
+            .as_ref()
+            .is_ok_and(|response| matches!(response["code"].as_str(), Some("input-conflict")));
         let interrupted = cancel.load(Ordering::Acquire) || disk_changed || retry;
         if interrupted && !shared.stop.load(Ordering::Acquire) {
             publish(&shared, progress("end", Some("Inputs changed; restarting")));
             needs_build = true;
-            generation = host.rebuild.load(Ordering::Acquire);
             continue;
         }
         let failure = match &result {
@@ -398,7 +595,6 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
             ),
             _ => None,
         };
-        generation = host.rebuild.load(Ordering::Acquire);
         if let Ok(response) = &result {
             for path in response["model_inputs"]
                 .as_array()
@@ -420,11 +616,10 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
             status.building = false;
             status.ready = true;
             status.error = failure.clone();
-            status.generation = generation;
             if failure.is_none() {
                 status.builds += 1;
             }
-            status.listeners.clone()
+            status.listeners.values().cloned().collect::<Vec<_>>()
         };
         host.invalidate_overlays();
         shared.wake.notify_all();

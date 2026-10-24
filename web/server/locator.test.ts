@@ -55,20 +55,21 @@ end
  assert.ok(!a.sql.includes('"value"'),'first local selection must not include the second selection');assert.ok(b.sql.includes('"value"'));
  const openedResponse=await post('/api/explorer/open',{selector:first,compact:true,documentUrl:'/e/live?inspect=1',options:{kind:'graph',direction:'out',depth:1}});
  assert.equal(openedResponse.status,200,await openedResponse.clone().text());const opened=await openedResponse.json() as any;
- assert.equal(opened.document.sourceFiles,undefined);assert.equal(opened.version,warm.version,'unchanged consumer must reuse the warmed workspace generation');
- for(const kind of ['types','graph']){const view=await post('/api/explorer/view',{session:opened.session,version:opened.version,compact:true,options:{kind,direction:'both',depth:1}});assert.equal(view.status,200,await view.clone().text());assert.equal((await view.json() as any).reset,undefined);}
+ assert.equal(opened.document.sourceFiles,undefined);assert.equal(typeof opened.version,'string');
+ assert.notEqual(opened.version,warm.version,'disk and editor contexts own distinct presentation generations');
+ for(const kind of ['types','graph']){const view=await post('/api/explorer/view',{selector:first,options:{kind,direction:'both',depth:1}});assert.equal(view.status,200,await view.clone().text());assert.ok((await view.json() as any).view.nodes);}
  // The current buffer bridge remains readable while Lua evaluates a request.
  const slow="os.execute('sleep 1')\n"+source;send('textDocument/didChange',{textDocument:{uri,version:2},contentChanges:[{text:slow}]});
  const busy=rpc('textDocument/hover',{textDocument:{uri},position:{line:5,character:15}});await new Promise(resolve=>setTimeout(resolve,100));
  const liveDuringEvaluation=await(await fetch(first.locator!.provider!,{signal:AbortSignal.timeout(500)})).json() as any;assert.equal(liveDuringEvaluation.buffers.find((b:any)=>b.uri===uri).source,slow);await busy;
  send('textDocument/didChange',{textDocument:{uri,version:3},contentChanges:[{text:source}]});await rpc('textDocument/completion',{textDocument:{uri},position:{line:4,character:15}});
- const changed=source.replace("{'id'}","{'value'}");send('textDocument/didChange',{textDocument:{uri,version:2},contentChanges:[{text:changed}]});await rpc('textDocument/completion',{textDocument:{uri},position:{line:4,character:15}});
+ const changed=source.replace("{'id'}","{'value'}");send('textDocument/didChange',{textDocument:{uri,version:4},contentChanges:[{text:changed}]});await rpc('textDocument/completion',{textDocument:{uri},position:{line:4,character:15}});
  const updated=await compile(first);assert.notEqual(updated.sql,a.sql);assert.notEqual(updated.generation,a.generation);
  const code=await(await fetch(base+'/api/code/file?'+new URLSearchParams({path:'consumer.lua',context:Buffer.from(JSON.stringify(first.locator)).toString('hex')}))).json() as any;
  assert.equal(code.source,changed);
  assert.equal((await post('/api/execute',{selector:first,generation:a.generation,parameters:{}})).status,409);
  assert.equal((await post('/api/execute',{selector:first,generation:updated.generation,parameters:{},database:'FIXTURE_DB'})).status,200);
- send('textDocument/didChange',{textDocument:{uri,version:3},contentChanges:[{text:changed.replace(' local result=selected\n','\n')}]});await rpc('textDocument/completion',{textDocument:{uri},position:{line:4,character:0}});
+ send('textDocument/didChange',{textDocument:{uri,version:5},contentChanges:[{text:changed.replace(' local result=selected\n','\n')}]});await rpc('textDocument/completion',{textDocument:{uri},position:{line:4,character:0}});
  assert.equal((await post('/api/compile',{selector:first})).status,422,'deleted expression cannot resolve to second equally named local');
  // Current callable invocation, SQL parameters and a description with no SQL.
  const extra=source+`do
@@ -82,7 +83,7 @@ do
  local result=Unbound
 end
 `;
- send('textDocument/didChange',{textDocument:{uri,version:4},contentChanges:[{text:extra}]});
+ send('textDocument/didChange',{textDocument:{uri,version:6},contentChanges:[{text:extra}]});
  const parameterized=await hover(13);const parameterQuery=await compile(parameterized);assert.equal(parameterQuery.parameters[0].name,'minimum');
  const callable=await hover(16);
  const callResponse=await post('/api/compile',{selector:callable,arguments:{options:{fields:['id']}}});assert.equal(callResponse.status,200,await callResponse.clone().text());

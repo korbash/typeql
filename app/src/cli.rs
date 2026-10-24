@@ -337,16 +337,22 @@ fn benchmark(b: &mut Bridge, r: &Value, args: &[String], load_ms: f64) -> Result
         .map(|n| n["name"].clone())
         .collect();
     let options = json!({"kind":"graph","depth":1,"direction":"out","query":"","order":order});
-    let (opened,p)=measured(b,r,json!(["--explorer",json!({"method":"open","selector":{"path":path},"knownVersion":resource["version"],"compact":true,"options":options}).to_string()]))?;
+    let (opened, p) = measured(
+        b,
+        r,
+        json!([
+            "--explorer",
+            json!({"method":"open","selector":{"path":path},"options":options}).to_string()
+        ]),
+    )?;
     phases.insert("open".into(), p);
-    let first = &opened["view"];
     for i in 0..5 {
-        let request = json!({"method":"view","version":opened["version"],"session":opened["session"],"compact":true,"knownScope":first["scopeId"],"dictionaryId":first["dictionary"]["id"],"knownRows":first["dictionary"]["size"],"knownNavigation":first["navigationId"],"options":options});
+        let request = json!({"method":"open","selector":{"path":path},"options":options});
         let (_, p) = measured(b, r, json!(["--explorer", request.to_string()]))?;
         phases.insert(format!("view_{i}"), p);
     }
     for kind in ["graph", "types"] {
-        let request = json!({"method":"view","version":opened["version"],"session":opened["session"],"options":{"kind":kind,"focus":opened["root"],"depth":1,"direction":"out","order":order}});
+        let request = json!({"method":"open","selector":{"path":path},"options":{"kind":kind,"focus":opened["root"],"depth":1,"direction":"out","order":order}});
         let (_, p) = measured(b, r, json!(["--explorer", request.to_string()]))?;
         phases.insert(format!("expanded_{kind}"), p);
     }
@@ -362,18 +368,6 @@ fn benchmark(b: &mut Bridge, r: &Value, args: &[String], load_ms: f64) -> Result
     )
 }
 pub fn run(command: &str, args: &[String]) -> Result<i32> {
-    let result = match run_mode(command, args, false) {
-        Err(error) if error == crate::tool_bridge::RESTART_REQUIRED => {
-            run_mode(command, args, false)
-        }
-        result => result,
-    };
-    match result {
-        Err(error) if error == crate::tool_bridge::REBIND_REQUIRED => run_mode(command, args, true),
-        result => result,
-    }
-}
-fn run_mode(command: &str, args: &[String], rebind: bool) -> Result<i32> {
     let w = Workspace::discover()?;
     if command == "lock" {
         let check_only = match args {
@@ -401,7 +395,7 @@ fn run_mode(command: &str, args: &[String], rebind: bool) -> Result<i32> {
     } else if command == "fixtures" {
         fixtures(&w, args.first().ok_or("fixtures requires MODULE")?)?
     } else {
-        let mut b = Bridge::with_rebind(&w, rebind)?;
+        let mut b = Bridge::new(&w)?;
         if command == "schema-check" {
             let mut expected = None;
             let mut catalog = None;

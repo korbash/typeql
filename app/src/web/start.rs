@@ -1,6 +1,5 @@
 use super::{freshness, settings::Settings};
 use crate::protocol::Explorer;
-use serde_json::{json, Value};
 #[cfg(unix)]
 use std::os::unix::{
     fs::{DirBuilderExt, OpenOptionsExt},
@@ -16,7 +15,7 @@ use std::{
 };
 enum Probe {
     Ready,
-    Stale(Value),
+    Stale,
     Occupied,
     Offline,
 }
@@ -59,64 +58,12 @@ fn probe(port: u16, identity: &str, revision: &str) -> Probe {
         if value["runtime"] == "rust" && value["revision"] == revision {
             Probe::Ready
         } else {
-            Probe::Stale(value)
+            Probe::Stale
         }
     } else {
         Probe::Occupied
     }
 }
-fn request(
-    port: u16,
-    method: &str,
-    path: &str,
-    token: &str,
-    input: &Value,
-) -> Option<(u16, Value)> {
-    let mut socket = TcpStream::connect_timeout(
-        &SocketAddr::from(([127, 0, 0, 1], port)),
-        Duration::from_secs(1),
-    )
-    .ok()?;
-    socket.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
-    socket
-        .set_write_timeout(Some(Duration::from_secs(1)))
-        .ok()?;
-    let bytes = if method == "POST" {
-        input.to_string()
-    } else {
-        String::new()
-    };
-    write!(socket, "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: application/json\r\nX-TypeQL-Token: {token}\r\nContent-Length: {}\r\n\r\n{bytes}", bytes.len()).ok()?;
-    let mut response = Vec::new();
-    socket.take(65536).read_to_end(&mut response).ok()?;
-    let end = response.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let status = std::str::from_utf8(&response[..end])
-        .ok()?
-        .split_whitespace()
-        .nth(1)?
-        .parse()
-        .ok()?;
-    Some((status, serde_json::from_slice(&response[end + 4..]).ok()?))
-}
-fn stop_stale(port: u16, settings: &Settings, health: &Value) -> bool {
-    let Some((200, session)) = request(port, "GET", "/api/session", "", &Value::Null) else {
-        return false;
-    };
-    let Some(token) = session["token"].as_str() else {
-        return false;
-    };
-    let Some((status, _)) = request(
-        port,
-        "POST",
-        "/api/service/stop",
-        token,
-        &json!({"workspace":settings.identity(),"revision":health["revision"],"pid":health["pid"]}),
-    ) else {
-        return false;
-    };
-    status == 202
-}
-
 pub fn start(root: &Path) -> Result<Explorer, String> {
     let settings = Settings::load(root).map_err(|e| e.message)?;
     let identity = settings.identity();
@@ -134,33 +81,7 @@ pub fn start(root: &Path) -> Result<Explorer, String> {
         let port = port as u16;
         match probe(port, &identity, &revision) {
             Probe::Ready => {}
-            Probe::Stale(health) => {
-                if !stop_stale(port, &settings, &health) {
-                    continue;
-                }
-                let deadline = Instant::now() + Duration::from_secs(3);
-                loop {
-                    match probe(port, &identity, &revision) {
-                        Probe::Offline => break,
-                        Probe::Ready => {
-                            return Ok(Explorer {
-                                url: format!("http://localhost:{port}"),
-                                directory: settings.preview_dir.to_string_lossy().into(),
-                            })
-                        }
-                        // The owned server may reset an in-flight health probe while
-                        // stopping. Wait for its listener to close before choosing a port.
-                        Probe::Occupied | Probe::Stale(_) => {}
-                    }
-                    if Instant::now() >= deadline {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                if !matches!(probe(port, &identity, &revision), Probe::Offline) {
-                    continue;
-                }
-            }
+            Probe::Stale => return Err("В этом workspace работает несовместимый Explorer. Остановите его явно перед обновлением SDK.".into()),
             Probe::Occupied => continue,
             Probe::Offline => {}
         }
@@ -193,7 +114,7 @@ pub fn start(root: &Path) -> Result<Explorer, String> {
                         ready = true;
                         break;
                     }
-                    Probe::Occupied | Probe::Stale(_) => break,
+                    Probe::Occupied | Probe::Stale => break,
                     Probe::Offline => {}
                 }
                 if child.try_wait().map_err(|e| e.to_string())?.is_some() {

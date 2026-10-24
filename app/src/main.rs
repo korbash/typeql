@@ -78,6 +78,17 @@ fn main() {
             }
         }
     }
+    if arguments.get(1).map(String::as_str) == Some("--workspace-owner") {
+        let result =
+            typeql_lsp::workspace::Workspace::discover().and_then(typeql_lsp::workspace_owner::run);
+        match result {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("typeql owner: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
     // Delegate to the SDK explicitly selected by this project.
     if !arguments.get(1).is_some_and(|a| {
         matches!(

@@ -313,13 +313,12 @@ fn default_disk_model_serves_cli_and_restarted_lsp_without_reexecuting_modules()
 }
 
 #[test]
-fn unsaved_model_is_private_and_closing_it_restores_saved_semantics_without_rebuilding() {
+fn unsaved_model_is_private_and_the_next_client_reuses_saved_semantics() {
     let fixture = Fixture::new();
     let sql = fixture.run(&["sql", "rows"]).stdout;
     let model = fixture.0.join("lua/demo/model.lua");
-    let unsaved = fs::read_to_string(&model)
-        .unwrap()
-        .replace("tq.String", "tq.Bool");
+    let saved_source = fs::read_to_string(&model).unwrap();
+    let unsaved = saved_source.replace("tq.String", "tq.Bool");
     let view = fixture.0.join("view.lua");
     let source = "local m=require('demo.model')()\nlocal result=m.dimensions.Item.field\n";
     {
@@ -330,7 +329,11 @@ fn unsaved_model_is_private_and_closing_it_restores_saved_semantics_without_rebu
         assert!(hover.contains("true"), "{hover}");
         assert_eq!(sql, fixture.run(&["sql", "rows"]).stdout);
     }
-    assert_eq!(fixture.runs(), (2, 2));
+    // An interrupted background attempt may already have written its test
+    // counters. Only a completed saved model is reusable by the next client.
+    let after_draft = fixture.runs();
+    assert!(after_draft.0 >= 2 && after_draft.1 >= 2);
+    assert_eq!(fs::read_to_string(&model).unwrap(), saved_source);
     {
         let mut lsp = Lsp::new(&fixture);
         lsp.open(&view, source);
@@ -338,13 +341,28 @@ fn unsaved_model_is_private_and_closing_it_restores_saved_semantics_without_rebu
             .hover(&view, 1, "local result=m.dimensions.Item.f".len())
             .contains("String"));
     }
-    assert_eq!(fixture.runs(), (2, 2));
-    assert_eq!(
-        fs::read_dir(fixture.0.join(".typeql/overlays"))
+    assert_eq!(fixture.runs(), after_draft);
+    // The shared owner keeps one immutable foundation warm. All private pages
+    // and their liveness guards must disappear after the clients disconnect.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let files: Vec<_> = fs::read_dir(fixture.0.join(".typeql/overlays"))
             .unwrap()
-            .count(),
-        0
-    );
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        if files.len() <= 2
+            && files
+                .iter()
+                .all(|name| name.to_string_lossy().starts_with("base-"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "private context files retained: {files:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]

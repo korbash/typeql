@@ -74,15 +74,14 @@ must stay on the adapter side of this boundary.
 
 ## Native failures and Lua memory errors
 
-LSP and HTTP queues own a long-lived Rust `EngineHost` on one dedicated thread
-(`app/src/engine_host.rs`). Its saved Engine retains the redb handle and cache;
-query Engines use private snapshots copied from committed saved state. Each active
-request has its own Engine, so an Explorer command never reserves the saved writer
-or another query's snapshot. Each request queue retains its own derived Explorer state. Idle snapshots are
-reused within that queue, and unsaved file changes
-are applied by the storage invalidation machinery. Probe offsets are excluded
-from snapshot identity. Publishing a saved build or closing buffers retires the
-snapshots. A liveness lock protects each file; startup removes abandoned copies.
+CLI, LSP and HTTP connect to one workspace-owner process. Its dedicated Rust
+EngineHost retains the saved redb handle and caches; client Engines use a shared
+immutable foundation and private sparse pages. Each context serializes its own
+work and retains its stale set through cancellation. Probe offsets are excluded
+from semantic snapshot identity. Connection closure releases its pools; liveness
+locks protect files and startup removes abandoned copies. Explorer views are
+complete reconstructible responses, without persisted view sessions or dictionaries.
+See [client isolation](client-isolation-and-recalculation.md).
 Copying snapshots and scanning refresh inputs run outside the host thread.
 Database lock acquisition on the actor has a short deadline and retries, while
 connection waits observe request cancellation. Commands belong to private-channel
@@ -147,19 +146,19 @@ packets containing new declarations always reach the host.
 The same command/Engine boundaries and memory bound apply to both caches.
 Set `TYPEQL_ENGINE_ENCODING=json` to compare wire serialization. Both encodings
 keep the same bounded Content-Length framing and ordered packet shape.
-The host consumes restart/rebind failures and returns an internal `model-pending` /
-`binding-pending` retry signal. Restart requests notify the independent builder;
-rebind retries use a private overlay without rebuilding or overwriting the saved model.
+There are no restart/rebind/model-pending control failures. Callable restore is
+validated before registry reuse; input races abort the request. HTTP returns 409,
+and LSP returns ServerCancelled with retriggerRequest for a changed-input report.
 
 The application and worker transport use the same sorted JSON object contract.
 Enabling `serde_json/preserve_order` only in the embedding application would
 change canonical identity keys when Lua tables enumerate keys differently.
 
-Native failures return a message and a stable code: `restart`, `rebind`,
-`input-conflict`, `database-busy`, `storage`, `invalid-request`, `resource-limit` or `internal`. Lua preserves
+Native failures return a message and a stable code: `input-conflict`, `storage`,
+`invalid-request`, `resource-limit` or `internal`. Lua preserves
 these as error objects and never classifies worker control by message substring.
 Core functions carry `CoreError` through the call graph; ordinary string errors
-become invalid requests, never restart/rebind/input-conflict based on their text.
+become invalid requests, never input-conflict based on their text.
 Rust retains command-invalidating failures even when a user callback catches the
 Lua error. Failures are recorded only within the current command and cleared on
 begin. Aborted request VMs are discarded before a replacement process serves more work.
@@ -174,13 +173,13 @@ allocator. Rust panic containment remains at the semantic Engine entry point.
 
 `protocol/explorer.schema.json` is the Explorer response contract. Rust validates
 worker results against it; `web/server/generate-contract.ts` generates the browser
-types and detects stale generated output during build/tests. Both compact and full
-views, including an expired-session reset, are represented explicitly.
+types and detects stale generated output during build/tests. Views are complete
+responses; compact dictionaries and expired server-session resets were removed.
 
 The primary SQL renderer and branch inference match typed formula variants.
 Compatibility formula accessors take a closed `Field` enum; required IDs/text
 return errors. Internal request adapters still use JSON values in several modules.
-Explorer view/session implementation still lives under `core/src/explorer`;
+Explorer view derivation still lives under `core/src/explorer`;
 presentation is independent of Explorer, and inspection no longer calls the UI.
 Rust embedders create an explicit `Engine`; a production call outside an entered
 engine returns an error instead of silently creating an in-memory database.

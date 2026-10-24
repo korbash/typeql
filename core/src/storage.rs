@@ -8,8 +8,10 @@ use sha2::{Digest, Sha256};
 use std::{borrow::Borrow, cell::RefCell, collections::HashSet, hash::Hash, path::Path, rc::Rc};
 mod codec;
 mod facade;
-mod idle;
+pub(crate) mod overlay;
+mod recalculation;
 pub(crate) use codec::Codec;
+pub use facade::Location as SourceLocation;
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
 // Both transaction kinds expose the same typed table reads. Compile the small
@@ -29,6 +31,20 @@ macro_rules! read {
     }};
 }
 pub(super) use read;
+
+impl Store {
+    pub(crate) fn declaration_location(&self, id: u64) -> Result<Option<SourceLocation>> {
+        facade::declaration_location(self, id)
+    }
+    pub(crate) fn lexical_object(
+        &self,
+        path: &str,
+        offset: u64,
+        name: &str,
+    ) -> Result<Option<u64>> {
+        facade::lexical_object(self, path, offset, name)
+    }
+}
 /// Bump when a persisted row codec or index meaning changes.
 const SCHEMA_VERSION: u32 = 4;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -64,73 +80,11 @@ pub(crate) enum Role {
     Scope = 11,
     Binding = 12,
     Function = 13,
-    Explorer = 14,
     DimensionSource = 15,
-    ExplorerPart = 16,
     Definition = 17,
     SourceKey = 32,
 }
 
-pub(crate) struct LazyRecord<T> {
-    store: Rc<Store>,
-    role: Role,
-    value: RefCell<Option<T>>,
-    dirty: std::cell::Cell<bool>,
-}
-impl<T: Default + Clone + Codec> LazyRecord<T> {
-    pub(crate) fn new(store: Rc<Store>, role: Role) -> Self {
-        Self {
-            store,
-            role,
-            value: RefCell::new(None),
-            dirty: std::cell::Cell::new(false),
-        }
-    }
-    fn ensure(&self) -> Result<()> {
-        if self.value.borrow().is_none() {
-            *self.value.borrow_mut() = Some(
-                self.store
-                    .load_direct(self.role, "current")?
-                    .unwrap_or_default(),
-            );
-        }
-        Ok(())
-    }
-    pub(crate) fn borrow(&self) -> Result<T> {
-        if let Some(value) = self.value.borrow().as_ref() {
-            return Ok(value.clone());
-        }
-        Ok(self
-            .store
-            .load_direct(self.role, "current")?
-            .unwrap_or_default())
-    }
-    pub(crate) fn borrow_mut(&self) -> Result<std::cell::RefMut<'_, T>> {
-        self.ensure()?;
-        Ok(std::cell::RefMut::map(self.value.borrow_mut(), |v| {
-            v.as_mut().unwrap()
-        }))
-    }
-    pub(crate) fn changed(&self) {
-        self.dirty.set(true);
-    }
-    pub(crate) fn is_changed(&self) -> bool {
-        self.dirty.get()
-    }
-    pub(crate) fn flush(&self) -> Result<()> {
-        if self.dirty.get() {
-            if let Some(value) = self.value.borrow().as_ref() {
-                self.store.save(self.role, &"current", value)?;
-            }
-        }
-        self.dirty.set(false);
-        Ok(())
-    }
-    pub(crate) fn clear_decoded(&self) {
-        *self.value.borrow_mut() = None;
-        self.dirty.set(false);
-    }
-}
 impl Role {
     fn owns_id(self) -> bool {
         matches!(
@@ -144,7 +98,6 @@ impl Role {
                 | Self::Scope
                 | Self::Binding
                 | Self::Function
-                | Self::ExplorerPart
                 | Self::Definition
         )
     }
@@ -152,7 +105,7 @@ impl Role {
         match self {
             Self::Expression => ObjectKind::Expression,
             Self::Metric | Self::Declaration => ObjectKind::Metric,
-            Self::Plan | Self::Explorer | Self::ExplorerPart => ObjectKind::Plan,
+            Self::Plan => ObjectKind::Plan,
             Self::Source | Self::SourceKey => ObjectKind::Source,
             Self::Set | Self::Dimension => ObjectKind::Dimension,
             Self::EmptyFact | Self::SubtypeFact | Self::DisjointFact => ObjectKind::Fact,
@@ -176,9 +129,8 @@ enum ObjectKind {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum State {
-    Ready,
-    Dirty,
-    Deleted,
+    Current,
+    Stale,
 }
 #[derive(Serialize, Deserialize)]
 struct Record<T> {
@@ -186,6 +138,8 @@ struct Record<T> {
     kind: ObjectKind,
     role: Role,
     state: State,
+    #[serde(default)]
+    deleted: bool,
     built_revision: u64,
     semantic_hash: Option<[u8; 32]>,
     semantic_key: Option<Vec<u8>>,
@@ -208,6 +162,8 @@ struct Project {
     engine_hash: String,
     #[serde(default)]
     input_tree_hash: String,
+    #[serde(default)]
+    overlay_layout_hash: String,
     #[serde(default)]
     role_counts: std::collections::BTreeMap<String, u64>,
     #[serde(default)]
@@ -313,11 +269,11 @@ fn dirty_record(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
     });
     let (state, begin, end) = serde::Deserializer::deserialize_map(&mut decoder, Header(&position))
         .map_err(|e| crate::CoreError::Storage(format!("storage record header: {e}")))?;
-    if state != State::Ready {
+    if state != State::Current {
         return Ok(None);
     }
     let mut result = bytes.to_vec();
-    result.splice(begin..end, encode(&State::Dirty)?);
+    result.splice(begin..end, encode(&State::Stale)?);
     Ok(Some(result))
 }
 /// Canonical inputs use typed fields, ordered tuples and BTreeMap collections.
@@ -356,15 +312,13 @@ fn has_runtime(role: Role, value: &serde_json::Value) -> bool {
 
 pub(crate) struct Store {
     pub(crate) explicit_inputs: RefCell<Option<crate::EngineInputs>>,
-    pub(crate) retain_writer: std::cell::Cell<bool>,
     pub(crate) database_opens: std::cell::Cell<u64>,
-    database: RefCell<Option<idle::Handle>>,
+    database: RefCell<Option<Database>>,
+    pub(crate) cache_epoch: std::cell::Cell<u64>,
+    overlay: Option<overlay::Backend>,
     shared_path: Option<std::path::PathBuf>,
-    owner_lock: RefCell<Option<std::fs::File>>,
-    idle: Option<idle::Idle>,
     configuration: RefCell<Option<(String, String)>>,
     input_snapshot: RefCell<Option<crate::inputs::Snapshot>>,
-    generation: RefCell<Option<(String, u64)>>,
     transaction: RefCell<Option<WriteTransaction>>,
     read_transaction: RefCell<Option<ReadTransaction>>,
     project: RefCell<Option<Project>>,
@@ -378,7 +332,6 @@ pub(crate) struct Store {
     // constructor data. Only digests/counts survive between commands, not bodies.
     occurrences: RefCell<std::collections::HashMap<[u8; 32], u64>>,
     bound_scopes: RefCell<HashSet<u64>>,
-    pub(crate) explorer_hint: RefCell<(String, Option<String>)>,
     changed: std::cell::Cell<bool>,
     row_writes: std::cell::Cell<u64>,
     scratch_next: std::cell::Cell<u64>,
@@ -391,12 +344,27 @@ impl Drop for Store {
         self.transaction.get_mut().take();
         self.read_transaction.get_mut().take();
         self.database.get_mut().take();
-        self.owner_lock.get_mut().take();
     }
 }
 impl Store {
+    pub(crate) fn overlay(
+        base: std::sync::Arc<overlay::Snapshot>,
+        path: &Path,
+    ) -> Result<Rc<Self>> {
+        let backend = overlay::Backend::new(base, path)
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        let database = Database::builder()
+            .set_cache_size(32 * 1024 * 1024)
+            .create_with_backend(backend.clone())
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        let mut store = Self::new_owner(database, None)?;
+        Rc::get_mut(&mut store).expect("new private store").overlay = Some(backend);
+        Ok(store)
+    }
+    pub(crate) fn overlay_bytes(&self) -> u64 {
+        self.overlay.as_ref().map_or(0, overlay::Backend::bytes)
+    }
     pub(crate) fn reset_request(&self) {
-        self.generation.borrow_mut().take();
         self.input_group.borrow_mut().clear();
         self.occurrences.borrow_mut().clear();
         self.bound_scopes.borrow_mut().clear();
@@ -429,71 +397,31 @@ impl Store {
         )
     }
     fn new(database: Database) -> Result<Rc<Self>> {
-        Self::new_owner(idle::Handle::Writer(database), None, None)
+        Self::new_owner(database, None)
     }
     pub(crate) fn shared(path: &Path) -> Result<Rc<Self>> {
-        let (database, lock) = Self::open_handle(path)?;
-        Self::new_owner(database, Some(path.to_owned()), Some(lock))
-    }
-    fn open_handle(path: &Path) -> Result<(idle::Handle, std::fs::File)> {
-        if path.is_file() {
-            let lock = crate::owner_lock::acquire_read(path)?;
-            if let Ok(db) = Database::builder()
-                .set_cache_size(32 * 1024 * 1024)
-                .open_read_only(path)
-            {
-                // Recover files left by an owner that never committed a schema.
-                // Other read errors must not be mistaken for an empty database.
-                let ready = match db
-                    .begin_read()
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .open_table(META)
-                {
-                    Ok(table) => table
-                        .get("project")
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        .is_some(),
-                    Err(redb::TableError::TableDoesNotExist(_)) => false,
-                    Err(error) => return Err(crate::CoreError::Storage(error.to_string())),
-                };
-                if ready {
-                    return Ok((idle::Handle::Reader(db), lock));
-                }
-            }
-            drop(lock);
-        }
-        let lock = Self::lock(path)?;
-        Ok((idle::Handle::Writer(Self::database(path)?), lock))
-    }
-    fn lock(path: &Path) -> Result<std::fs::File> {
-        crate::owner_lock::acquire(path).map_err(Into::into)
+        Self::new_owner(Self::database(path)?, Some(path.to_owned()))
     }
     fn database(path: &Path) -> Result<Database> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        }
         Database::builder()
             .set_cache_size(32 * 1024 * 1024)
             .create(path)
             .map_err(|e| crate::CoreError::Storage(format!("{}: {e}", path.display())))
     }
-    fn new_owner(
-        database: idle::Handle,
-        shared_path: Option<std::path::PathBuf>,
-        lock: Option<std::fs::File>,
-    ) -> Result<Rc<Self>> {
-        let idle = shared_path
-            .as_ref()
-            .map(|path| idle::Idle::new(path.clone()))
-            .transpose()?;
+    fn new_owner(database: Database, shared_path: Option<std::path::PathBuf>) -> Result<Rc<Self>> {
         let store = Rc::new(Self {
-            idle,
             explicit_inputs: RefCell::new(None),
-            retain_writer: std::cell::Cell::new(false),
             database_opens: std::cell::Cell::new(1),
             database: RefCell::new(Some(database)),
+            cache_epoch: Default::default(),
+            overlay: None,
             shared_path,
-            owner_lock: RefCell::new(lock),
             configuration: RefCell::new(None),
             input_snapshot: RefCell::new(None),
-            generation: RefCell::new(None),
             transaction: RefCell::new(None),
             read_transaction: RefCell::new(None),
             project: RefCell::new(None),
@@ -505,7 +433,6 @@ impl Store {
             conflict_reason: Default::default(),
             occurrences: Default::default(),
             bound_scopes: Default::default(),
-            explorer_hint: Default::default(),
             changed: Default::default(),
             row_writes: Default::default(),
             scratch_next: std::cell::Cell::new(usize::MAX as u64),
@@ -531,14 +458,6 @@ impl Store {
                 Ok(_) | Err(redb::TableError::TableDoesNotExist(_)) => {}
                 Err(error) => return Err(crate::CoreError::Storage(error.to_string())),
             }
-        }
-        if self
-            .database
-            .borrow()
-            .as_ref()
-            .is_some_and(|db| db.read_only())
-        {
-            return Ok(());
         }
         self.write(|tx| {
             let mut meta = tx
@@ -568,6 +487,7 @@ impl Store {
                     root: String::new(),
                     engine_hash: String::new(),
                     input_tree_hash: String::new(),
+                    overlay_layout_hash: String::new(),
                     role_counts: Default::default(),
                     environment: Default::default(),
                 })?;
@@ -609,9 +529,7 @@ impl Store {
             .commit()
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         self.changed.set(false);
-        let generation = self.generation.borrow().clone();
         self.reset_request();
-        *self.generation.borrow_mut() = generation;
         self.begin()?;
         Ok(())
     }
@@ -633,40 +551,8 @@ impl Store {
         if self.transaction.borrow().is_some() {
             return Ok(());
         }
-        let upgrading = self
-            .database
-            .borrow()
-            .as_ref()
-            .is_some_and(|db| db.read_only());
-        let expected = if upgrading {
-            read!(self, tx, {
-                let table = tx
-                    .open_table(META)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                let bytes = table
-                    .get("project")
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .map(|v| v.value().to_vec());
-                Ok(bytes)
-            })?
-        } else {
-            None
-        };
         if self.read_transaction.borrow_mut().take().is_none() {
             return Err("graph write outside a storage command".into());
-        }
-        if upgrading {
-            self.database.borrow_mut().take();
-            self.owner_lock.borrow_mut().take();
-            let path = self
-                .shared_path
-                .as_ref()
-                .ok_or("read-only store has no path")?;
-            let lock = Self::lock(path)?;
-            let database = Self::database(path)?;
-            self.database_opens.set(self.database_opens.get() + 1);
-            *self.owner_lock.borrow_mut() = Some(lock);
-            *self.database.borrow_mut() = Some(idle::Handle::Writer(database));
         }
         let mut transaction = self
             .database
@@ -678,20 +564,6 @@ impl Store {
         transaction
             .set_durability(redb::Durability::Immediate)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        if upgrading {
-            let table = transaction
-                .open_table(META)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let actual = table
-                .get("project")
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|v| v.value().to_vec());
-            if actual != expected {
-                return Err(crate::CoreError::Restart(
-                    "semantic owner generation changed; restart its Lua owner".into(),
-                ));
-            }
-        }
         *self.transaction.borrow_mut() = Some(transaction);
         self.write_transactions
             .set(self.write_transactions.get() + 1);
@@ -737,77 +609,13 @@ impl Store {
         Ok(())
     }
     pub(crate) fn start_command(&self) -> Result<()> {
-        let Some(path) = &self.shared_path else {
-            return Ok(());
-        };
         if self.transaction.borrow().is_none() && self.read_transaction.borrow().is_none() {
-            let parked = self.idle.as_ref().and_then(|idle| idle.take());
-            // A retained handle may refer to an unlinked database. Never reuse
-            // its rows after the pathname has been removed. Retained readers
-            // must also upgrade here: acquiring a writer halfway through a
-            // command cannot be retried safely after semantic side effects.
-            let parked = if path.exists()
-                && !parked
-                    .as_ref()
-                    .is_some_and(|(db, _)| self.retain_writer.get() && db.read_only())
-            {
-                parked
-            } else {
-                drop(parked);
-                None
-            };
-            let (database, lock) = match parked {
-                Some(value) => value,
-                None => {
-                    self.database_opens.set(self.database_opens.get() + 1);
-                    if self.retain_writer.get() {
-                        let lock = Self::lock(path)?;
-                        (idle::Handle::Writer(Self::database(path)?), lock)
-                    } else {
-                        Self::open_handle(path)?
-                    }
-                }
-            };
-            *self.owner_lock.borrow_mut() = Some(lock);
-            *self.database.borrow_mut() = Some(database);
             self.begin()?;
-            self.initialize_schema()?;
-            if let Some((root, engine)) = self.configuration.borrow().as_ref() {
-                self.prepare(root, engine)?;
-            }
         }
-        self.ensure_project()?;
-        let generation = {
-            let project = self.project.borrow();
-            let project = project.as_ref().unwrap();
-            (project.database_id.clone(), project.model_revision)
-        };
-        if self
-            .generation
-            .borrow()
-            .as_ref()
-            .is_some_and(|old| *old != generation)
-        {
-            self.abort()?;
-            self.finish_command()?;
-            return Err(crate::CoreError::Restart(
-                "semantic owner generation changed; restart its Lua owner".into(),
-            ));
-        }
-        *self.generation.borrow_mut() = Some(generation);
-        Ok(())
+        self.ensure_project()
     }
     pub(crate) fn finish_command(&self) -> Result<()> {
-        if self.shared_path.is_some() {
-            let database = self.database.borrow_mut().take();
-            let lock = self.owner_lock.borrow_mut().take();
-            if let (Some(database), Some(lock), Some(idle)) = (database, lock, self.idle.as_ref()) {
-                idle.put(database, lock, self.retain_writer.get());
-            }
-            Ok(())
-        } else {
-            self.begin()
-        }
+        self.begin()
     }
     pub(crate) fn commit(&self) -> Result<()> {
         self.validate_inputs()?;
@@ -868,6 +676,7 @@ impl Store {
         Ok(())
     }
     fn write<T>(&self, f: impl FnOnce(&WriteTransaction) -> Result<T>) -> Result<T> {
+        self.cache_epoch.set(self.cache_epoch.get().wrapping_add(1));
         self.promote_write()?;
         let transaction = self.transaction.borrow();
         f(transaction
@@ -929,7 +738,7 @@ impl Store {
             let result = objects
                 .get(id)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|row| decode::<Header>(row.value()).map(|row| row.state != State::Ready))
+                .map(|row| decode::<Header>(row.value()).map(|row| row.state != State::Current))
                 .transpose()
                 .map(|v| v.unwrap_or(false));
             result
@@ -999,7 +808,13 @@ impl Store {
                 }
             }
             let mut count = 0;
+            let mut errors = tx
+                .open_table(recalculation::ERRORS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             for id in affected {
+                errors
+                    .remove(id)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 let bytes = objects
                     .get(id)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -1200,13 +1015,6 @@ impl Store {
         })?;
         Ok(bytes.map(|bytes| (id, bytes)))
     }
-    fn load_direct<K: Serialize + ?Sized, V: Codec>(
-        &self,
-        role: Role,
-        key: &K,
-    ) -> Result<Option<V>> {
-        self.load(role, key)
-    }
     pub(crate) fn load<K: Serialize + ?Sized, V: Codec>(
         &self,
         role: Role,
@@ -1222,7 +1030,7 @@ impl Store {
                 "object {id} codec/identity mismatch"
             )));
         }
-        if record.state != State::Ready {
+        if record.state != State::Current {
             return Ok(None);
         }
         V::restored(record.body, self, role, id, &encode(key)?)
@@ -1275,7 +1083,8 @@ impl Store {
                 id,
                 kind: role.kind(),
                 role,
-                state: State::Ready,
+                state: State::Current,
+                deleted: false,
                 built_revision,
                 semantic_key,
                 semantic_hash,
@@ -1297,7 +1106,7 @@ impl Store {
                     Some(old) => {
                         let old: Record<serde_json::Value> = decode(old.value())?;
                         let incoming: Record<serde_json::Value> = decode(&data)?;
-                        old.state == State::Ready
+                        old.state == State::Current
                             && old.id == incoming.id
                             && old.role == incoming.role
                             && old.kind == incoming.kind
@@ -1491,11 +1300,7 @@ impl Store {
                 add(&value["expression"]);
                 add(&value["source_id"]);
             }
-            Role::Set
-            | Role::Explorer
-            | Role::ExplorerPart
-            | Role::SourceKey
-            | Role::Definition => (),
+            Role::Set | Role::SourceKey | Role::Definition => (),
         }
         let mut types = Vec::new();
         match role {
@@ -1821,7 +1626,6 @@ impl Store {
             Ok(())
         })
     }
-    #[cfg(test)]
     fn replace_dependencies(
         &self,
         dependent: u64,
@@ -2028,13 +1832,13 @@ impl Store {
         .map_err(crate::CoreError::Storage)
     }
     fn environment_hash(&self, name: &str) -> Option<String> {
-        if let Some(value) = self
-            .explicit_inputs
-            .borrow()
-            .as_ref()
-            .and_then(|inputs| inputs.environment.get(name))
-        {
-            return Some(format!("{:x}", Sha256::digest(value.as_bytes())));
+        if let Some(inputs) = self.explicit_inputs.borrow().as_ref() {
+            // An explicit environment is a complete client snapshot. Absence
+            // must not fall back to a different client's owner process.
+            return inputs
+                .environment
+                .get(name)
+                .map(|value| format!("{:x}", Sha256::digest(value.as_bytes())));
         }
         std::env::var_os(name)
             .map(|value| format!("{:x}", Sha256::digest(value.as_encoded_bytes())))
@@ -2117,12 +1921,21 @@ impl Store {
                     .into_iter()
                     .any(|path| startup.hash(Path::new(&path)) != snapshot.hash(Path::new(&path)))
             {
-                return Err(crate::CoreError::Restart(
+                return Err(crate::CoreError::InputConflict(
                     "SDK changed during owner startup; restart its owner".into(),
                 ));
             }
         }
         let input_tree_hash = snapshot.layout_hash.clone();
+        let hard_reset = {
+            let project = self.project.borrow();
+            let project = project.as_ref().unwrap();
+            project.schema_version < SCHEMA_VERSION
+                || project.codec_hash != codec_hash()
+                || !engine_hash.is_empty()
+                    && !project.engine_hash.is_empty()
+                    && project.engine_hash != engine_hash
+        };
         let incompatible = {
             let project = self.project.borrow();
             let project = project.as_ref().unwrap();
@@ -2191,10 +2004,50 @@ impl Store {
         };
         // A new Lua owner has no unsaved buffers. Validate every recorded input
         // before it can read a ready object; v1 rebuilds the whole model.
+        let new_paths: Vec<_> = inputs
+            .iter()
+            .filter(|(path, source)| source.is_some() && snapshot.hash(Path::new(path)).is_none())
+            .map(|(path, _)| path)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let overlay_layout = if new_paths.is_empty() {
+            String::new()
+        } else {
+            format!("{:x}", Sha256::digest(encode(&new_paths)?))
+        };
+        let overlay_layout_changed =
+            self.project.borrow().as_ref().unwrap().overlay_layout_hash != overlay_layout;
+        let module_name = |path: &str| {
+            let relative = Path::new(path).strip_prefix(&root).ok()?.to_str()?;
+            let relative = relative
+                .strip_prefix("lua/")
+                .unwrap_or(relative)
+                .strip_suffix(".lua")?;
+            Some(
+                relative
+                    .strip_suffix("/init")
+                    .unwrap_or(relative)
+                    .to_owned(),
+            )
+        };
+        let introduced: HashSet<_> = if overlay_layout_changed {
+            new_paths
+                .iter()
+                .filter_map(|path| module_name(path))
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let mut changed = incompatible;
         let mut changed_files = Vec::new();
         let mut current = Vec::new();
         for mut file in files {
+            // A new overlay can shadow another candidate for the same module.
+            // Unrelated new consumers do not invalidate the saved registry.
+            if module_name(&file.path).is_some_and(|name| introduced.contains(&name)) {
+                changed_files.push(file.id);
+            }
             let hash = snapshot.hash(Path::new(&file.path)).map(str::to_owned);
             let overlay = inputs
                 .get(&file.path)
@@ -2259,63 +2112,92 @@ impl Store {
         if changed {
             self.occurrences.borrow_mut().clear();
             self.bound_scopes.borrow_mut().clear();
-            self.write(|tx| {
-                tx.delete_table(OBJECTS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                tx.open_table(OBJECTS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                tx.delete_table(LOOKUP)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                tx.open_table(LOOKUP)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                tx.delete_table(FORMULAS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                tx.open_table(FORMULAS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                tx.delete_table(FORMULA_KEYS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                tx.open_table(FORMULA_KEYS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                tx.delete_table(TYPE_KEYS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                tx.open_table(TYPE_KEYS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                tx.delete_table(SELECTORS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                tx.open_table(SELECTORS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                tx.delete_multimap_table(NAMES)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                tx.open_multimap_table(NAMES)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                tx.delete_multimap_table(DEPENDENCIES)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                tx.open_multimap_table(DEPENDENCIES)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                tx.delete_multimap_table(DEPENDENTS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                tx.open_multimap_table(DEPENDENTS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                let mut table = tx
-                    .open_table(FILES)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                for file in &current {
-                    table
-                        .insert(file.id, encode(file)?.as_slice())
+            if hard_reset {
+                self.write(|tx| {
+                    tx.delete_table(OBJECTS)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                }
-                Ok(())
-            })?;
+                    tx.open_table(OBJECTS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_table(LOOKUP)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.open_table(LOOKUP)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_table(FORMULAS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.open_table(FORMULAS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_table(FORMULA_KEYS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.open_table(FORMULA_KEYS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_table(TYPE_KEYS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.open_table(TYPE_KEYS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_table(SELECTORS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.open_table(SELECTORS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_multimap_table(NAMES)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.open_multimap_table(NAMES)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_multimap_table(DEPENDENCIES)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.open_multimap_table(DEPENDENCIES)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_multimap_table(DEPENDENTS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.open_multimap_table(DEPENDENTS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    let mut table = tx
+                        .open_table(FILES)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    for file in &current {
+                        table
+                            .insert(file.id, encode(file)?.as_slice())
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    }
+                    Ok(())
+                })?;
+            } else {
+                let ids = read!(self, tx, {
+                    tx.open_table(OBJECTS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                        .iter()
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                        .map(|row| {
+                            row.map(|(id, _)| id.value())
+                                .map_err(|e| crate::CoreError::Storage(e.to_string()))
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })?;
+                self.invalidate(&ids)?;
+                self.write(|tx| {
+                    let mut table = tx
+                        .open_table(FILES)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    for file in &current {
+                        table
+                            .insert(file.id, encode(file)?.as_slice())
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    }
+                    Ok(())
+                })?;
+            }
             let mut project = self.project.borrow_mut();
             let project = project.as_mut().unwrap();
             project.model_revision += 1;
-            project.role_counts.clear();
+            if hard_reset {
+                project.role_counts.clear();
+            }
             project.environment.clear();
         }
         {
             let mut project = self.project.borrow_mut();
             let project = project.as_mut().unwrap();
             if changed
+                || overlay_layout_changed
                 || project.schema_version != SCHEMA_VERSION
                 || project.codec_hash != codec_hash()
                 || project.input_tree_hash != input_tree_hash
@@ -2327,6 +2209,7 @@ impl Store {
             project.schema_version = SCHEMA_VERSION;
             project.codec_hash = codec_hash();
             project.input_tree_hash = input_tree_hash;
+            project.overlay_layout_hash = overlay_layout;
             if !root.is_empty() {
                 project.root = root.into();
             }
@@ -2334,6 +2217,7 @@ impl Store {
                 project.engine_hash = engine_hash.into();
             }
         }
+        self.remove_absent_definitions(&current)?;
         // Descriptor changes affect module resolution even when Lua text did
         // not change. Missing optional descriptors are tracked as absent inputs.
         if !root.is_empty() {
@@ -2493,6 +2377,22 @@ impl Store {
                 Ok(json!(true))
             }
             "reuse_allowed" => Ok(json!(!self.volatile_input.get())),
+            "stale_work" => self.stale_work(),
+            "work_errors" => self.work_errors(),
+            "work_error" => {
+                self.work_error(
+                    number("id")?,
+                    request["message"]
+                        .as_str()
+                        .ok_or("Missing calculation error")?,
+                )?;
+                Ok(json!(true))
+            }
+            "input_versions" => Ok(json!(self
+                .input_files()?
+                .into_iter()
+                .map(|file| (file.path, file.active_hash))
+                .collect::<std::collections::BTreeMap<_, _>>())),
             "input_group_begin" => {
                 self.input_group.borrow_mut().push(HashSet::new());
                 Ok(json!(true))
@@ -2555,8 +2455,10 @@ impl Store {
             | "lexical_get"
             | "definition_put"
             | "definition_get"
+            | "definition_location"
             | "registry_put"
             | "registry_get"
+            | "registry_functions"
             | "registry_inputs"
             | "registry_forget"
             | "application_get"
@@ -2635,7 +2537,8 @@ impl Store {
                                     .map(|v| v.value().to_vec());
                                 if let Some(bytes) = bytes {
                                     let mut record: Record<Value> = decode(&bytes)?;
-                                    record.state = State::Deleted;
+                                    record.state = State::Stale;
+                                    record.deleted = true;
                                     objects
                                         .insert(id, encode(&record)?.as_slice())
                                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
@@ -2742,7 +2645,9 @@ impl Store {
         ids.into_iter()
             .map(|id| {
                 if self.invalidated(id)? {
-                    return Err(crate::error::CoreError::Rebind);
+                    return Err(crate::error::CoreError::InputConflict(
+                        "Name binding is stale".into(),
+                    ));
                 }
                 Ok((
                     id,
@@ -2760,6 +2665,8 @@ pub(crate) struct ObjectMap<K: Eq + Hash, V> {
     store: Rc<Store>,
     role: Role,
     pending: std::collections::HashMap<K, V>,
+    decoded: RefCell<std::collections::HashMap<K, V>>,
+    decoded_epoch: std::cell::Cell<u64>,
     dirty: HashSet<K>,
     ephemeral: HashSet<K>,
     transient_ids: std::collections::HashMap<K, u64>,
@@ -2805,6 +2712,8 @@ where
             store,
             role,
             pending: Default::default(),
+            decoded: Default::default(),
+            decoded_epoch: Default::default(),
             dirty: HashSet::new(),
             ephemeral: HashSet::new(),
             transient_ids: Default::default(),
@@ -2813,17 +2722,32 @@ where
     pub(crate) fn get<Q>(&self, key: &Q) -> Result<Option<V>>
     where
         K: Borrow<Q>,
-        Q: Eq + Hash + Serialize + ?Sized,
+        Q: Eq + Hash + Serialize + ToOwned<Owned = K> + ?Sized,
     {
         if let Some(value) = self.pending.get(key) {
             return Ok(Some(value.clone()));
         }
-        self.store.load(self.role, key)
+        if self.decoded_epoch.get() != self.store.cache_epoch.get() {
+            self.decoded.borrow_mut().clear();
+            self.decoded_epoch.set(self.store.cache_epoch.get());
+        }
+        if let Some(value) = self.decoded.borrow().get(key) {
+            return Ok(Some(value.clone()));
+        }
+        let value: Option<V> = self.store.load(self.role, key)?;
+        if let Some(value) = &value {
+            let mut decoded = self.decoded.borrow_mut();
+            if decoded.len() >= 2048 {
+                decoded.clear();
+            }
+            decoded.insert(key.to_owned(), value.clone());
+        }
+        Ok(value)
     }
     pub(crate) fn contains_key<Q>(&self, key: &Q) -> Result<bool>
     where
         K: Borrow<Q>,
-        Q: Eq + Hash + Serialize + ?Sized,
+        Q: Eq + Hash + Serialize + ToOwned<Owned = K> + ?Sized,
     {
         if self.pending.contains_key(key) {
             return Ok(true);
@@ -2836,15 +2760,15 @@ where
     pub(crate) fn get_mut<Q>(&mut self, key: &Q) -> Result<Option<&mut V>>
     where
         K: Borrow<Q>,
-        Q: Eq + Hash + Serialize + ?Sized,
+        Q: Eq + Hash + Serialize + ToOwned<Owned = K> + ?Sized,
     {
         if !self.pending.contains_key(key) {
-            let Some(value) = self.store.load(self.role, key)? else {
+            let Some(value) = self.get(key)? else {
                 return Ok(None);
             };
-            self.pending.insert(decode(&encode(key)?)?, value);
+            self.pending.insert(key.to_owned(), value);
         }
-        self.dirty.insert(decode(&encode(key)?)?);
+        self.dirty.insert(key.to_owned());
         Ok(self.pending.get_mut(key))
     }
     pub(crate) fn insert(&mut self, key: K, value: V) -> Result<()> {
@@ -2942,14 +2866,28 @@ where
             .collect::<Result<Vec<_>>>()?;
         let borrowed: Vec<_> = rows.iter().map(|(key, value)| (*key, value)).collect();
         self.store.save_batch(self.role, &borrowed)?;
+        let mut decoded = self.decoded.borrow_mut();
+        if self.decoded_epoch.get() != self.store.cache_epoch.get() {
+            decoded.clear();
+            self.decoded_epoch.set(self.store.cache_epoch.get());
+        }
+        if decoded.len() + rows.len() > 2048 {
+            decoded.clear();
+        }
+        for (key, value) in rows {
+            if decoded.len() < 2048 {
+                decoded.insert(key.clone(), value);
+            }
+        }
         self.dirty.clear();
-        self.pending.retain(|key, _| self.ephemeral.contains(key));
-        self.transient_ids
-            .retain(|key, _| self.ephemeral.contains(key));
+        self.pending.clear();
+        self.ephemeral.clear();
+        self.transient_ids.clear();
         Ok(())
     }
     pub(crate) fn clear_decoded(&mut self) {
         self.pending.clear();
+        self.decoded.borrow_mut().clear();
         self.dirty.clear();
         self.ephemeral.clear();
         self.transient_ids.clear();
@@ -2979,7 +2917,8 @@ mod tests {
             id: 1,
             kind: ObjectKind::Expression,
             role: Role::Expression,
-            state: State::Ready,
+            state: State::Current,
+            deleted: false,
             built_revision: 1,
             semantic_hash: None,
             semantic_key: None,
@@ -2988,13 +2927,13 @@ mod tests {
         let before = encode(&row).unwrap();
         let after = dirty_record(&before).unwrap().unwrap();
         let restored: Record<(f64, f64, Vec<u8>)> = decode(&after).unwrap();
-        assert_eq!(restored.state, State::Dirty);
+        assert_eq!(restored.state, State::Stale);
         assert!(restored.body.0.is_nan());
         assert_eq!(restored.body.1, f64::INFINITY);
         assert_eq!(restored.body.2, vec![0, 255]);
         assert!(dirty_record(&after).unwrap().is_none());
         let mut expected = row;
-        expected.state = State::Dirty;
+        expected.state = State::Stale;
         assert_eq!(after, encode(&expected).unwrap());
     }
     #[test]
@@ -3194,61 +3133,22 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn independent_read_only_owners_can_read_the_same_file_concurrently() {
-        let root = std::env::temp_dir().join(format!(
-            "typeql-readers-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-        ));
+    fn workspace_database_stays_open_between_commands_and_rejects_a_second_owner() {
+        let root = std::env::temp_dir().join(format!("typeql-owner-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("model.redb");
         let store = Store::shared(&path).unwrap();
-        let id = store.allocate().unwrap();
-        store.save(Role::Metric, &id, &"ready".to_owned()).unwrap();
         store.commit().unwrap();
         store.finish_command().unwrap();
-        store.start_command().unwrap();
-        let (sent, received) = std::sync::mpsc::channel();
-        let other_path = path.clone();
-        let child = std::thread::spawn(move || {
-            let other = Store::shared(&other_path).unwrap();
-            sent.send(other.load::<_, String>(Role::Metric, &id).unwrap())
-                .unwrap();
-            other.commit().unwrap();
-            other.finish_command().unwrap();
-        });
-        let value = received.recv_timeout(std::time::Duration::from_secs(3));
-        store.commit().unwrap();
-        store.finish_command().unwrap();
-        child.join().unwrap();
-        assert_eq!(value.unwrap().as_deref(), Some("ready"));
+        for _ in 0..5 {
+            store.start_command().unwrap();
+            store.commit().unwrap();
+            store.finish_command().unwrap();
+        }
+        assert_eq!(store.database_opens.get(), 1);
+        assert!(Store::shared(&path).is_err());
         drop(store);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-    #[test]
-    fn removed_idle_database_recreates_a_committed_schema_and_restarts_its_owner() {
-        let root = std::env::temp_dir().join(format!(
-            "typeql-unlinked-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let path = root.join("model.redb");
-        let store = Store::shared(&path).unwrap();
-        store.start_command().unwrap();
-        store.commit().unwrap();
-        store.finish_command().unwrap();
-        std::fs::remove_file(&path).unwrap();
-        assert!(matches!(
-            store.start_command(),
-            Err(crate::CoreError::Restart(_))
-        ));
-        drop(store);
-        let replacement = Store::shared(&path).unwrap();
-        replacement.start_command().unwrap();
-        replacement.commit().unwrap();
-        replacement.finish_command().unwrap();
-        drop(replacement);
+        assert!(Store::shared(&path).is_ok());
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -3287,55 +3187,6 @@ mod tests {
         assert!(store.transaction.borrow().is_some());
         assert!(store.read_transaction.borrow().is_none());
         store.commit().unwrap();
-    }
-    #[test]
-    fn idle_database_keeps_its_cache_and_yields_to_another_owner() {
-        let root = std::env::temp_dir().join(format!(
-            "typeql-yield-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let path = root.join("model.redb");
-        let store = Store::shared(&path).unwrap();
-        let id = store.allocate().unwrap();
-        store.save(Role::Metric, &id, &"ready".to_owned()).unwrap();
-        store.commit().unwrap();
-        store.finish_command().unwrap();
-        store.start_command().unwrap();
-        store.commit().unwrap();
-        store.finish_command().unwrap();
-        assert!(store.idle.as_ref().unwrap().state_is_parked());
-        let second = path.clone();
-        std::thread::spawn(move || {
-            let other = Store::shared(&second).unwrap();
-            assert_eq!(
-                other
-                    .load::<_, String>(Role::Metric, &id)
-                    .unwrap()
-                    .as_deref(),
-                Some("ready")
-            );
-            other
-                .save(Role::Metric, &id, &"changed".to_owned())
-                .unwrap();
-            other.commit().unwrap();
-            other.finish_command().unwrap();
-        })
-        .join()
-        .unwrap();
-        store.start_command().unwrap();
-        assert_eq!(
-            store
-                .load::<_, String>(Role::Metric, &id)
-                .unwrap()
-                .as_deref(),
-            Some("changed")
-        );
-        store.commit().unwrap();
-        store.finish_command().unwrap();
-        drop(store);
-        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn added_lua_inputs_invalidate_ready_objects_and_mid_command_changes_cannot_publish() {

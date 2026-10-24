@@ -2,6 +2,10 @@
 //! user formulas or asks Lua to resolve a type or render SQL.
 pub use allocations::Allocator;
 pub use error::CoreError;
+pub use storage::overlay::Snapshot as EngineSnapshot;
+pub use storage::SourceLocation;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObjectId(pub u64);
 pub const ENGINE_HASH: &str = concat!(env!("TYPEQL_SEMANTIC_HASH"), ":", env!("CARGO_PKG_VERSION"));
 pub use formula::{Expression, Operator};
 use serde_json::Value;
@@ -14,6 +18,7 @@ pub struct EngineInputs {
     pub artifacts: Vec<std::path::PathBuf>,
     pub engine_hash: String,
     pub overlays: std::collections::HashMap<String, Option<String>>,
+    /// Complete environment of the evaluating client; missing names are unset.
     pub environment: std::collections::HashMap<String, String>,
 }
 mod allocations;
@@ -31,7 +36,6 @@ mod lookup;
 mod lowering;
 mod metric_create;
 mod metric_operation;
-use typeql_protocol::owner_lock;
 mod rows;
 mod type_presentation;
 
@@ -39,13 +43,36 @@ mod type_presentation;
 /// this engine and its store; independent engines never share hidden state.
 pub struct Engine(std::rc::Rc<context::CoreContext>);
 impl Engine {
+    pub fn declaration_location(&self, id: ObjectId) -> Result<Option<SourceLocation>, CoreError> {
+        self.0.store.declaration_location(id.0)
+    }
+    pub fn lexical_object(
+        &self,
+        path: &str,
+        offset: u64,
+        name: &str,
+    ) -> Result<Option<ObjectId>, CoreError> {
+        self.0
+            .store
+            .lexical_object(path, offset, name)
+            .map(|id| id.map(ObjectId))
+    }
+    pub fn overlay(
+        base: std::sync::Arc<EngineSnapshot>,
+        path: &std::path::Path,
+    ) -> Result<Self, CoreError> {
+        let store = storage::Store::overlay(base, path)?;
+        Ok(Self(std::rc::Rc::new(context::CoreContext::new(store))))
+    }
+    pub fn overlay_bytes(&self) -> u64 {
+        self.0.store.overlay_bytes()
+    }
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, CoreError> {
         let store = if path.as_ref() == std::path::Path::new(":memory:") {
             storage::Store::memory()?
         } else {
             storage::Store::shared(path.as_ref())?
         };
-        store.retain_writer.set(true);
         Ok(Self(std::rc::Rc::new(context::CoreContext::new(store))))
     }
     pub fn configure(&mut self, inputs: EngineInputs) -> Result<(), CoreError> {
@@ -67,6 +94,7 @@ impl Engine {
     ) -> Result<(), CoreError> {
         let root = inputs.root.to_string_lossy().into_owned();
         let hash = inputs.engine_hash.clone();
+        let before = self.0.store.cache_epoch.get();
         self.0.store.reset_request();
         *self.0.store.explicit_inputs.borrow_mut() = Some(inputs);
         let result = (|| {
@@ -83,6 +111,8 @@ impl Engine {
             let _ = self.0.store.abort();
             let _ = self.0.store.finish_command();
             self.reset_session();
+        } else if self.0.store.cache_epoch.get() != before {
+            self.reset_session();
         }
         result
     }
@@ -93,11 +123,6 @@ impl Engine {
             self.0.store.reset_request();
         }
         let result = self.with(|| self.0.command(method));
-        if method == "begin" && matches!(result, Err(CoreError::Busy)) {
-            let _ = self.0.store.abort();
-            let _ = self.0.store.finish_command();
-            self.reset_session();
-        }
         if method == "abort" {
             self.0 = std::rc::Rc::new(context::CoreContext::new(self.0.store.clone()));
         }
@@ -105,6 +130,9 @@ impl Engine {
     }
     pub fn reset_session(&mut self) {
         self.0 = std::rc::Rc::new(context::CoreContext::new(self.0.store.clone()));
+    }
+    pub fn reset_runtime(&mut self) {
+        self.0.catalog.borrow_mut().sources.reset_runtime();
     }
     pub fn checkpoint(&self, path: &std::path::Path) -> Result<(), CoreError> {
         self.0.store.checkpoint(path)
@@ -207,10 +235,6 @@ pub fn dispatch(mut request: Value) -> Result<Value, crate::CoreError> {
 }
 fn dispatch_data(request: &Value) -> Result<Value, crate::CoreError> {
     match request["operation"].as_str().unwrap_or("") {
-        "control" if request["method"] == "rebind" => context::with(|c| {
-            c.fail(crate::error::CoreError::Rebind);
-            Ok(serde_json::json!(true))
-        }),
         "storage" => context::with(|c| match request["method"].as_str().unwrap_or("") {
             method @ ("begin" | "commit" | "abort") => {
                 c.command(method)?;

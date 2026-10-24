@@ -8,6 +8,7 @@ export interface CodeLocation { path: string; line: number; focusLine: number; c
 @Injectable({providedIn:'root'})
 export class CodeBrowser {
   private api=inject(Api);
+  private readonly clientId=crypto.randomUUID();
   visible=signal(false);
   loading=signal(false);
   filesLoading=signal(false);
@@ -30,7 +31,7 @@ export class CodeBrowser {
   request(operation:string,path:string,position:{line:number;character:number},options:{source?:string;context?:string;snippet?:CodeLocation}={},signal?:AbortSignal) {
     const prefix=(options.context||'disk')+':';
     const buffers=options.source===undefined?undefined:Object.fromEntries([...this.drafts].filter(([key])=>key.startsWith(prefix)).map(([key,text])=>[key.slice(prefix.length),text]));
-    return this.api.request<any>('/code/lsp',{operation,path,position,...options,locator:options.context?selectorFromUrl('/e/'+options.context).locator:undefined,buffers},signal);
+    return this.api.request<any>('/code/lsp',{operation,path,position,...options,clientId:this.clientId,locator:options.context?selectorFromUrl('/e/'+options.context).locator:undefined,buffers},signal);
   }
   jump(uri:string,line=1,column=1,context?:string) {
     const url=new URL(uri,location.origin);

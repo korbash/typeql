@@ -17,33 +17,27 @@ pub struct Contexts {
     pub settings: Settings,
     pub explorer: Explorer,
     pub workspace: Worker,
-    pub editor: Worker,
+    editors: HashMap<String, EditorContext>,
+}
+struct EditorContext {
+    worker: Worker,
     documents: crate::live::Documents,
-    bridge: Option<crate::live::Bridge>,
-    locator: Option<Value>,
+    bridge: crate::live::Bridge,
+    used: std::time::Instant,
 }
 impl Contexts {
     pub fn new(settings: Settings, explorer: Explorer) -> Self {
-        let mut editor = Worker::default();
-        editor.configure_editor_policy();
         Self {
             settings,
             explorer,
             workspace: Worker::default(),
-            editor,
-            documents: Default::default(),
-            bridge: None,
-            locator: None,
+            editors: HashMap::new(),
         }
     }
-    pub fn select_context(&mut self, locator: Option<Value>) {
-        self.locator = locator;
-    }
-    pub fn explore(&mut self, args: Vec<String>) -> ApiResult<Value> {
-        let overlays = buffers(&self.settings, self.locator.as_ref())?;
-        let provider = self
-            .locator
-            .as_ref()
+    pub fn explore(&mut self, args: Vec<String>, locator: Option<&Value>) -> ApiResult<Value> {
+        let (overlays, environment) = provider_context(&self.settings, locator)?;
+        self.workspace.set_environment(environment);
+        let provider = locator
             .and_then(|l| l["provider"].as_str())
             .map(str::to_owned);
         evaluate_explorer(
@@ -57,7 +51,9 @@ impl Contexts {
     }
 }
 fn worker_error(error: String) -> ApiError {
-    if error == "Lua worker timed out" {
+    if error == crate::worker::INPUTS_CHANGED {
+        ApiError::new(409, "Входы изменились во время запроса. Повторите запрос.")
+    } else if error == "Lua worker timed out" {
         ApiError::new(504, "LSP не успел ответить. Повторите запрос.")
     } else {
         ApiError::new(422, error)
@@ -86,13 +82,23 @@ pub fn path(root: &Path, value: &Value) -> ApiResult<PathBuf> {
     {
         return Err(ApiError::new(403, "Файл находится вне проекта"));
     }
-    let canonical = candidate
-        .canonicalize()
-        .map_err(|_| ApiError::new(404, "Файл не найден"))?;
+    // Open buffers can name files not yet saved (or deleted on disk). Validate
+    // every existing ancestor so a missing leaf cannot bypass symlink checks.
+    let ancestor = candidate
+        .ancestors()
+        .find(|p| p.exists())
+        .ok_or_else(|| ApiError::new(404, "Файл не найден"))?;
+    let canonical_ancestor = ancestor.canonicalize().map_err(ApiError::internal)?;
     let canonical_root = root.canonicalize().map_err(ApiError::internal)?;
-    if !canonical.starts_with(&canonical_root) || canonical == canonical_root {
+    if !canonical_ancestor.starts_with(&canonical_root) {
         return Err(ApiError::new(403, "Файл находится вне проекта"));
     }
+    let relative = candidate.strip_prefix(ancestor).unwrap();
+    let canonical = if relative.as_os_str().is_empty() {
+        canonical_ancestor
+    } else {
+        canonical_ancestor.join(relative)
+    };
     // Keep workspace-relative paths even if the project itself was opened via a symlink.
     Ok(root.join(canonical.strip_prefix(canonical_root).unwrap()))
 }
@@ -100,9 +106,15 @@ pub fn buffers(
     settings: &Settings,
     locator: Option<&Value>,
 ) -> ApiResult<std::collections::BTreeMap<PathBuf, String>> {
+    provider_context(settings, locator).map(|(buffers, _)| buffers)
+}
+fn provider_context(
+    settings: &Settings,
+    locator: Option<&Value>,
+) -> ApiResult<(std::collections::BTreeMap<PathBuf, String>, Option<Value>)> {
     use std::io::Read;
     let Some(provider) = locator.and_then(|l| l["provider"].as_str()) else {
-        return Ok(Default::default());
+        return Ok((Default::default(), None));
     };
     if !super::matches(r"^http://127\.0\.0\.1:[1-9]\d{0,4}/[a-f0-9]{64}$", provider) {
         return Err(ApiError::new(400, "Некорректный контекст редактора"));
@@ -150,16 +162,24 @@ pub fn buffers(
             .ok_or_else(|| ApiError::new(413, "Некорректный буфер Lua"))?;
         result.insert(path(&settings.root, &buffer["uri"])?, source.to_owned());
     }
-    Ok(result)
+    let environment = data
+        .get("environment")
+        .filter(|environment| environment.is_object())
+        .cloned();
+    Ok((result, environment))
 }
 pub fn file(settings: &Settings, value: &Value, locator: Option<&Value>) -> ApiResult<Value> {
     let path = path(&settings.root, value)?;
     let overlays = buffers(settings, locator)?;
-    let source = overlays
-        .get(&path)
-        .cloned()
-        .map(Ok)
-        .unwrap_or_else(|| std::fs::read_to_string(&path).map_err(ApiError::internal))?;
+    let source = overlays.get(&path).cloned().map(Ok).unwrap_or_else(|| {
+        std::fs::read_to_string(&path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                ApiError::new(404, "Файл не найден")
+            } else {
+                ApiError::internal(error)
+            }
+        })
+    })?;
     if source.len() > 1024 * 1024 {
         return Err(ApiError::new(413, "Файл слишком велик для просмотра"));
     }
@@ -194,6 +214,8 @@ pub struct EditorRequest {
     operation: String,
     parameters: Value,
     documents: HashMap<String, Document>,
+    environment: Option<Value>,
+    pub context: String,
 }
 pub fn prepare(settings: &Settings, input: Value) -> ApiResult<EditorRequest> {
     let operation = input["operation"]
@@ -202,7 +224,14 @@ pub fn prepare(settings: &Settings, input: Value) -> ApiResult<EditorRequest> {
         .ok_or_else(|| ApiError::new(400, "Неизвестная операция LSP"))?
         .to_owned();
     let locator = input.get("locator").filter(|l| !l.is_null());
-    let file = file(settings, &input["path"], locator)?;
+    let file = match file(settings, &input["path"], locator) {
+        Ok(file) => file,
+        Err(error) if error.status == 404 && input["source"].is_string() => {
+            let path = path(&settings.root, &input["path"])?;
+            json!({"path":crate::platform::normalized(path.strip_prefix(&settings.root).unwrap()),"source":""})
+        }
+        Err(error) => return Err(error),
+    };
     let source = if input["source"].is_null() {
         &file["source"]
     } else {
@@ -245,10 +274,7 @@ pub fn prepare(settings: &Settings, input: Value) -> ApiResult<EditorRequest> {
             ));
         }
     }
-    let mut overlays = std::collections::BTreeMap::new();
-    for (path, text) in buffers(settings, locator)? {
-        overlays.insert(path, text);
-    }
+    let (mut overlays, environment) = provider_context(settings, locator)?;
     if let Some(buffers) = input.get("buffers") {
         let buffers = buffers
             .as_object()
@@ -271,9 +297,33 @@ pub fn prepare(settings: &Settings, input: Value) -> ApiResult<EditorRequest> {
         None
     };
     overlays.insert(path, source);
+    let context = if let Some(provider) = &provider {
+        format!("editor:{provider}")
+    } else if let Some(client) = input["clientId"].as_str() {
+        if client.len() > 128 || !super::matches(r"^[A-Za-z0-9_-]+$", client) {
+            return Err(ApiError::new(400, "Некорректный контекст редактора"));
+        }
+        // A browser's draft of an editor buffer is owned by that browser,
+        // rather than by the editor whose saved link it originally followed.
+        format!(
+            "web:{client}:{}",
+            locator
+                .and_then(|value| value["provider"].as_str())
+                .unwrap_or_default()
+        )
+    } else {
+        format!("web:{}", uuid::Uuid::new_v4())
+    };
     let key = format!(
         "code:{}",
-        json!([operation, file["path"], overlays, position])
+        json!([
+            context,
+            operation,
+            file["path"],
+            overlays,
+            position,
+            environment
+        ])
     );
     let documents = overlays
         .into_iter()
@@ -294,37 +344,61 @@ pub fn prepare(settings: &Settings, input: Value) -> ApiResult<EditorRequest> {
         key,
         operation,
         documents,
+        environment,
+        context,
         parameters: json!({"textDocument":{"uri":uri},"position":position,"editorProvider":provider}),
     })
 }
 impl EditorRequest {
     pub fn execute(self, contexts: &mut Contexts) -> ApiResult<Value> {
-        if contexts.bridge.is_none() {
-            contexts.bridge = Some(
-                crate::live::serve(&contexts.settings.root, contexts.documents.clone())
-                    .map_err(ApiError::internal)?,
+        if !contexts.editors.contains_key(&self.context) {
+            if contexts.editors.len() >= 64 {
+                if let Some(oldest) = contexts
+                    .editors
+                    .iter()
+                    .min_by_key(|(_, c)| c.used)
+                    .map(|(k, _)| k.clone())
+                {
+                    contexts.editors.remove(&oldest);
+                }
+            }
+            let documents = crate::live::Documents::default();
+            let bridge = crate::live::serve(&contexts.settings.root, documents.clone())
+                .map_err(ApiError::internal)?;
+            let mut worker = Worker::default();
+            worker.configure_editor_policy();
+            contexts.editors.insert(
+                self.context.clone(),
+                EditorContext {
+                    worker,
+                    documents,
+                    bridge,
+                    used: std::time::Instant::now(),
+                },
             );
         }
-        *contexts.documents.write().unwrap() = self.documents.clone();
+        let context = contexts.editors.get_mut(&self.context).unwrap();
+        context.used = std::time::Instant::now();
+        context.worker.set_environment(self.environment.clone());
+        context
+            .bridge
+            .set_environment(self.environment.unwrap_or_else(|| {
+                json!(std::env::vars().collect::<std::collections::BTreeMap<_, _>>())
+            }));
+        *context.documents.write().unwrap() = self.documents.clone();
         let mut parameters = self.parameters;
         if parameters["editorProvider"].is_null() {
-            parameters["editorProvider"] = json!(contexts.bridge.as_ref().unwrap().endpoint);
+            parameters["editorProvider"] = json!(context.bridge.endpoint);
         }
         // Editor protocol returns an empty result for invalid Lua.
-        Ok(evaluate_request(
-            &mut contexts.editor,
+        evaluate_request(
+            &mut context.worker,
             &contexts.settings.root,
             &self.documents,
             &self.operation,
             &parameters,
             Some(&contexts.explorer),
         )
-        .unwrap_or_else(|_| {
-            if self.operation == "completion" {
-                json!({"isIncomplete":false,"items":[]})
-            } else {
-                Value::Null
-            }
-        }))
+        .map_err(worker_error)
     }
 }

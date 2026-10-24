@@ -3,6 +3,32 @@ local expect=require('spec.native_support')
 local native=require('typeql.native')
 local json=require('typeql.json')
 describe('Rust core boundary',function()
+  it('reads known example declarations directly with the same locations as Lua',function()
+    local definitions=require('typeql.runtime.definitions')
+    local inspection=require('typeql.inspection')
+    local D=require('typeql.dimensions.core')
+    local registry=require('examples.project')()
+    definitions.publish(registry,'declaration-equivalence')
+    local seen,count={},0
+    local function visit(value,path)
+      if seen[value] then return end
+      if D.is(value) or type(value)=='function' then
+        seen[value]=true
+        local expected=inspection.definition(value)
+        if expected and expected.path and expected.line and expected.line>0 then
+          local id=definitions.publish(value,path,true)
+          local actual=native.request{operation='storage',method='definition_location',id=id}
+          expect.equal(actual.path,expected.path);expect.equal(actual.line,expected.line)
+          count=count+1
+        end
+      elseif require('typeql.util').is_plain(value) then
+        seen[value]=true
+        for name,child in pairs(value) do visit(child,path..'.'..tostring(name)) end
+      end
+    end
+    visit(registry,'example')
+    expect.equal(count>0,true)
+  end)
   it('replays immutable type metadata without mixing different type keys',function()
     local S=require('typeql.dimensions.set')
     local request=S.prepare('storage',S.Number)

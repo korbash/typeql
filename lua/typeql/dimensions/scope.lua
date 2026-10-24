@@ -32,7 +32,12 @@ function M.export(value, catalog,lookup)
 end
 local override
 local indexes={}
+local sources={}
 function M.set_index(path, scopes) indexes[paths.source(path)]=scopes end
+function M.set_source(path,source)
+  path=paths.source(path)
+  if sources[path]~=source then sources[path]=source;indexes[path]=nil end
+end
 local function helper()
   local root=paths.source(debug.getinfo(1,'S').source):match('^(.-)/lua/typeql/') or '.'
   local installed=adapter_directory:match('^(.-)/share/lua/[^/]+/typeql/$')
@@ -51,10 +56,14 @@ local function helper()
   return binary
 end
 function M.binding_index(path)
-  return require('typeql.native').scope_index(helper(),path,true)
+  return require('typeql.native').scope_index(helper(),path,true,sources[paths.source(path)])
 end
 local function index(path)
   if indexes[path]~=nil then return indexes[path] end
+  if sources[path] then
+    indexes[path]=require('typeql.native').scope_index(helper(),path,false,sources[path])
+    return indexes[path]
+  end
   local file=io.open(path,'rb')
   if not file then indexes[path]=false; return nil end
   file:close()

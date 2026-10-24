@@ -79,6 +79,12 @@ impl Registry {
         self.records.clear_decoded();
         self.keys.clear_decoded();
     }
+    pub(crate) fn reset_runtime(&mut self) {
+        self.runtimes.clear();
+        self.revisions.clear();
+        self.revision_inputs.clear();
+        self.semantic_epoch = self.semantic_epoch.wrapping_add(1);
+    }
     pub(crate) fn runtime_id(&self, runtime: u64) -> Result<Id> {
         self.runtimes
             .get(&runtime)

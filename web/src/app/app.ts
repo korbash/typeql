@@ -276,18 +276,11 @@ export class AppComponent implements OnDestroy {
   }
   async choose(item:CatalogItem,defaults=false) { this.navigate('/m/'+encodeURIComponent(item.name)+(defaults?'?defaults=1':'')); }
   async configure(configuration:{arguments:Record<string,any>}) {
-    this.cancel();this.result.set(null);this.error.set('');this.loading.set(true);
-    try {
-      const selector=selectorFromUrl(location.href);
-      const compiled=await this.api.request<Preview>('/compile',{selector,...configuration});
-      const url=new URL(location.href);url.searchParams.set('arguments',JSON.stringify(compiled.configuration?.arguments || configuration.arguments));url.searchParams.delete('inspect');
-      history.pushState({},'',url.pathname+url.search);
-      this.preview.set(compiled);
-      this.objectUrl.set(objectAddress({...selector,arguments:compiled.configuration?.arguments || configuration.arguments,reference:undefined,member:undefined,dimension:undefined,component:undefined}));
-      const description=await this.explorer.open(url.pathname, new AbortController().signal);
-      this.inspection.set(description);setActiveGeneration(description.generation);
-      if(!compiled.parameters.length)await this.run();
-    } catch(error){this.error.set(this.message(error));}finally{this.loading.set(false);}
+    const url=new URL(location.href);
+    url.searchParams.set('arguments',JSON.stringify(configuration.arguments));
+    url.searchParams.delete('inspect');
+    history.pushState({},'',url.pathname+url.search);
+    await this.openLocation();
   }
   home() { history.pushState({}, '', '/'); void this.openLocation(); }
   async run() {

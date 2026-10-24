@@ -69,6 +69,22 @@ pub fn uri_path(uri: &str) -> Result<PathBuf, String> {
     };
     Ok(PathBuf::from(path))
 }
+/// Resolve aliases without requiring a new or deleted buffer to exist.
+pub fn canonical_uri(uri: &str) -> Result<String, String> {
+    let path = uri_path(uri)?;
+    let ancestor = path
+        .ancestors()
+        .find(|path| path.exists())
+        .ok_or("No existing document ancestor")?;
+    let canonical = ancestor.canonicalize().map_err(|e| e.to_string())?;
+    let relative = path.strip_prefix(ancestor).map_err(|e| e.to_string())?;
+    let canonical = if relative.as_os_str().is_empty() {
+        canonical
+    } else {
+        canonical.join(relative)
+    };
+    Ok(file_uri(&canonical))
+}
 pub fn worker_binary() -> Result<PathBuf, String> {
     let current = std::env::current_exe().map_err(|e| e.to_string())?;
     let name = current.file_stem().and_then(|s| s.to_str()).unwrap_or("");
@@ -105,6 +121,23 @@ pub fn worker_binary() -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn canonical_document_uris_keep_files_and_resolve_missing_descendants() {
+        let root = std::env::temp_dir().join(format!("typeql-uri-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("saved.lua");
+        std::fs::write(&file, "return true").unwrap();
+        assert_eq!(
+            uri_path(&canonical_uri(&file_uri(&file)).unwrap()).unwrap(),
+            file.canonicalize().unwrap()
+        );
+        let missing = root.join("new/nested.lua");
+        assert_eq!(
+            uri_path(&canonical_uri(&file_uri(&missing)).unwrap()).unwrap(),
+            root.canonicalize().unwrap().join("new/nested.lua")
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn file_uri_round_trips_unix_drive_and_unc_paths() {
         for (path, uri) in [

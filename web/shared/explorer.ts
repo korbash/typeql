@@ -15,9 +15,5 @@ export type {
   ExplorerResource,
   ExplorerView,
   ViewOptions,
-  ExplorerDictionary,
-  ExplorerWireView,
-  ExplorerCompactOpened,
-  ExplorerCompactViewResult,
   ExplorerOpened
 } from './wire.generated.ts';

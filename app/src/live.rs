@@ -19,6 +19,12 @@ pub struct Bridge {
     stop: Arc<AtomicBool>,
     address: std::net::SocketAddr,
     thread: Option<std::thread::JoinHandle<()>>,
+    environment: Arc<RwLock<Value>>,
+}
+impl Bridge {
+    pub fn set_environment(&self, environment: Value) {
+        *self.environment.write().unwrap_or_else(|e| e.into_inner()) = environment;
+    }
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
@@ -48,6 +54,10 @@ pub fn serve(root: &Path, documents: Documents) -> Result<Bridge, String> {
     let root = root.to_string_lossy().to_string();
     let stop = Arc::new(AtomicBool::new(false));
     let halt = stop.clone();
+    let environment = Arc::new(RwLock::new(json!(std::env::vars()
+        .collect::<std::collections::BTreeMap<_, _>>(
+    ))));
+    let client_environment = environment.clone();
     let thread = std::thread::spawn(move || {
         while !halt.load(Ordering::Acquire) {
             let (mut socket, _) = match listener.accept() {
@@ -98,7 +108,7 @@ pub fn serve(root: &Path, documents: Documents) -> Result<Bridge, String> {
                         .filter(|(uri, _)| uri.ends_with(".lua") && uri.starts_with(&prefix))
                         .map(|(uri, d)| json!({"uri":uri,"source":d.text,"version":d.version}))
                         .collect();
-                    (200, json!({"root":root,"buffers":overlays}).to_string())
+                    (200, json!({"root":root,"buffers":overlays,"environment":*client_environment.read().unwrap_or_else(|e| e.into_inner())}).to_string())
                 }
             } else {
                 (403, "{}".into())
@@ -111,6 +121,7 @@ pub fn serve(root: &Path, documents: Documents) -> Result<Bridge, String> {
         stop,
         address,
         thread: Some(thread),
+        environment,
     })
 }
 

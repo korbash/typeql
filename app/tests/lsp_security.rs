@@ -268,3 +268,44 @@ fn edits_invalidate_active_and_queued_snapshots_without_waiting_for_user_code() 
         .expect("editor queue blocked by Explorer");
     assert_eq!(reply, json!({"jsonrpc":"2.0","id":4,"result":null}));
 }
+
+#[test]
+fn a_full_queue_keeps_edits_and_cancellation_responsive() {
+    let mut lsp = Lsp::new(true);
+    fs::write(
+        lsp.root.join("demo/model.lua"),
+        "return function() local f=assert(io.open('running','w'));f:close();while true do end end",
+    )
+    .unwrap();
+    lsp.open();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !lsp.root.join("running").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "saved builder did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for id in 2..102 {
+        lsp.send(json!({"id":id,"method":"typeql/explorer","params":{"args":["--namespaces"]}}));
+    }
+    lsp.send(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":lsp.uri(),"version":2},"contentChanges":[{"text":SOURCE}]}}));
+    lsp.send(json!({"id":200,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///missing.lua"},"position":{"line":0,"character":0}}}));
+    let mut cancelled = 0;
+    loop {
+        let reply = lsp
+            .replies
+            .recv_timeout(Duration::from_secs(3))
+            .expect("full queue blocked the protocol reader");
+        if reply["id"] == 200 {
+            assert_eq!(reply["result"], Value::Null, "{reply}");
+            break;
+        }
+        assert!(
+            matches!(reply["error"]["code"].as_i64(), Some(-32801 | -32000)),
+            "{reply}"
+        );
+        cancelled += 1;
+    }
+    assert_eq!(cancelled, 100);
+}

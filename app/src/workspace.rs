@@ -249,9 +249,14 @@ impl Workspace {
         command.env("TYPEQL_LSP_BIN", self.syntax_helper_path());
     }
     pub fn store_path(&self) -> PathBuf {
-        std::env::var_os("TYPEQL_STORE_FILE")
+        let path = std::env::var_os("TYPEQL_STORE_FILE")
             .map(PathBuf::from)
-            .unwrap_or_else(|| self.root.join(".typeql/model.redb"))
+            .unwrap_or_else(|| self.root.join(".typeql/model.redb"));
+        if path.is_absolute() || path == Path::new(":memory:") {
+            path
+        } else {
+            self.root.join(path)
+        }
     }
     pub fn syntax_helper_path(&self) -> PathBuf {
         let helper = self

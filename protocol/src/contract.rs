@@ -117,9 +117,7 @@ pub fn explorer_response(request: &Value, value: &Value) -> Result<(), String> {
         let packet: Value =
             serde_json::from_str(args[1].as_str().unwrap_or("{}")).map_err(|e| e.to_string())?;
         match packet["method"].as_str() {
-            Some("open") if packet["compact"] == true => "ExplorerCompactOpened",
             Some("open") => "ExplorerOpened",
-            Some("view") if packet["compact"] == true => "ExplorerCompactViewResult",
             Some("view") => "ExplorerViewResult",
             Some("resource") => "ExplorerResource",
             Some("navigation") => "Navigation",
@@ -150,7 +148,7 @@ mod tests {
     use serde_json::json;
     #[test]
     fn rejects_missing_and_mistyped_fields_and_validates_recursive_links() {
-        validate("ExplorerViewResult", &json!({"reset":true})).unwrap();
+        assert!(validate("ExplorerViewResult", &json!({"reset":true})).is_err());
         assert!(validate("ExplorerViewResult", &json!({"reset":true,"unexpected":1})).is_err());
         assert!(validate("ExplorerSession", &json!({"version":"v","session":"s"})).is_err());
         assert!(validate(

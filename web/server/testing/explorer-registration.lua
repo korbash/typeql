@@ -12,10 +12,12 @@ local tq=require('typeql');local N=require('typeql.native');local J=require('typ
     local resource=explorer.run(registry,{'--explorer',J.encode{method='resource'}})
     assert(resource.version==version and resource.navigation,'first resource missed the warm graph')
     assert(calls.prepare==1 and calls.publish==1,'warmup or first resource rebuilt the graph')
-    local opened=N.request{operation='explorer',method='open',document={version=1,kind='dimension',name='Row',path='base.Row',types=J.array{{name='Row',path='base.Row'}},metrics=J.array()}}
+    local document,graphDocument=explorer.inspect(registry,{path='base.Row'})
+    graph.ensure(registry)
     calls={}
     for i=1,3 do
-      local view=explorer.run(registry,{'--explorer',J.encode{method='view',session=opened.session,version=opened.version,options={focus=opened.root,depth=1,direction='out',kind='graph'}}})
+      graph.ensure(registry)
+      local view=N.request{operation='explorer',method='open',document=document,graphDocument=graphDocument,options={depth=1,direction='out',kind='graph'}}.view
       assert(not view.reset and #view.nodes>0)
     end
     assert((calls.identity_reference or 0)==0 and (calls.prepare or 0)==0,'view rebuilt graph registration')

@@ -4,13 +4,70 @@ use super::*;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct Location {
-    path: String,
-    line: u64,
+pub struct Location {
+    pub path: String,
+    pub line: u64,
     first: Option<u64>,
     last: Option<u64>,
     #[serde(default)]
     main: bool,
+}
+
+/// Positive canonical reads only. Missing/stale/unsupported objects fall back
+/// to execution rather than guessing a declaration from a display name.
+pub(super) fn declaration_location(db: &Store, id: u64) -> Result<Option<Location>> {
+    let mut todo = Some(id);
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = todo.take() {
+        if !seen.insert(id) {
+            return Ok(None);
+        }
+        match db.load(Role::Definition, &id)? {
+            Some(Definition::Dimension { definition, .. }) => return Ok(definition),
+            Some(Definition::Expression { syntax }) => {
+                if let Some(declaration) = syntax.decl {
+                    todo = Some(declaration);
+                } else {
+                    return Ok(syntax.definition);
+                }
+            }
+            Some(Definition::Function { path, line, .. }) => {
+                return Ok(Some(Location {
+                    path,
+                    line,
+                    first: None,
+                    last: None,
+                    main: false,
+                }))
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok(None)
+}
+pub(super) fn lexical_object(
+    db: &Store,
+    path: &str,
+    offset: u64,
+    name: &str,
+) -> Result<Option<u64>> {
+    let selector = |ordinal| format!("lexical:{}:{path}:{offset}:{ordinal}", path.len());
+    // Multiple observations of one probe require runtime disambiguation.
+    if let Some(id) = db.find_selected_id(Role::Definition, &selector(2))? {
+        if db.load::<_, Definition>(Role::Definition, &id)?.is_some() {
+            return Ok(None);
+        }
+    }
+    let Some(id) = db.find_selected_id(Role::Definition, &selector(1))? else {
+        return Ok(None);
+    };
+    let Some(Definition::LexicalScope { bindings, .. }) = db.load(Role::Definition, &id)? else {
+        return Ok(None);
+    };
+    Ok(bindings.get(name).and_then(|binding| match binding.value {
+        ScopeValue::Object(id) => Some(id),
+        _ => None,
+    }))
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Property {
@@ -653,9 +710,32 @@ fn index_registry(db: &Store, root: u64) -> Result<()> {
     writer.walk(root, "", "", &mut Vec::new(), 0)?;
     Ok(())
 }
+fn registry_functions(db: &Store, root: u64) -> Result<std::collections::BTreeSet<u64>> {
+    let mut todo = vec![root];
+    let mut seen = std::collections::HashSet::new();
+    let mut functions = std::collections::BTreeSet::new();
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(definition) = db.load::<_, Definition>(Role::Definition, &id)? else {
+            continue;
+        };
+        if matches!(definition, Definition::Function { .. }) {
+            functions.insert(id);
+        }
+        todo.extend(definition.dependencies(db, Role::Definition, &encode(&id)?)?);
+    }
+    Ok(functions)
+}
 pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_json::Value> {
     use serde_json::{json, Value};
     match request["method"].as_str().unwrap_or("") {
+        "definition_location" => serde_json::to_value(declaration_location(
+            db,
+            request["id"].as_u64().ok_or("missing definition id")?,
+        )?)
+        .map_err(|e| crate::CoreError::Storage(e.to_string())),
         "definition_semantic_id" => {
             let target = request["target"]
                 .as_u64()
@@ -898,6 +978,22 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                         bindings,
                     },
                 )?;
+                if let Some(inputs) = request["inputs"].as_array() {
+                    let inputs = inputs
+                        .iter()
+                        .map(|input| {
+                            input.as_u64().ok_or_else(|| {
+                                crate::CoreError::Invalid("invalid lexical input ID".into())
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    db.extend_dependencies(id, &inputs)?;
+                    let file = db.file(path, None)?;
+                    db.replace_dependencies(
+                        file,
+                        inputs.into_iter().filter(|input| *input != file),
+                    )?;
+                }
                 Ok(json!(true))
             }
         }
@@ -1028,6 +1124,13 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             }
             Ok(json!(id))
         }
+        "registry_functions" => Ok(json!(registry_functions(
+            db,
+            request["id"].as_u64().ok_or("Missing registry ID")?
+        )?
+        .into_iter()
+        .map(|id| json!({"id":id}))
+        .collect::<Vec<_>>())),
         "definition_get" => {
             let id = request["id"].as_u64().ok_or("missing definition ID")?;
             serde_json::to_value(
@@ -1072,6 +1175,14 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             db.save(Role::Definition, &id, &definition)?;
             db.extend_dependencies(value, &inputs)?;
             index_registry(db, request["id"].as_u64().ok_or("missing registry ID")?)?;
+            let functions = registry_functions(db, value)?;
+            let paths = db
+                .input_files()?
+                .into_iter()
+                .filter(|file| inputs.contains(&file.id))
+                .map(|file| file.path)
+                .collect();
+            db.remove_old_functions(&paths, &functions)?;
             Ok(json!(true))
         }
         "registry_inputs" => {

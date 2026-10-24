@@ -1,45 +1,27 @@
 use serde_json::json;
-use std::{fs, time::Duration};
-use typeql_core::{CoreError, Engine, EngineInputs};
+use std::fs;
+use typeql_core::{Engine, EngineInputs};
 #[test]
-fn a_retained_reader_acquires_writer_ownership_before_begin_and_configuration_retries_cleanly() {
-    let root = std::env::temp_dir().join(format!(
-        "typeql-engine-lock-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+fn one_owner_retains_the_database_until_explicit_drop() {
+    let root = std::env::temp_dir().join(format!("typeql-engine-owner-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     let path = root.join("model.redb");
-    let inputs = EngineInputs {
-        root: root.clone(),
-        engine_hash: "old".into(),
-        ..Default::default()
-    };
-    let mut initial = Engine::open(&path).unwrap();
-    initial.configure(inputs.clone()).unwrap();
-    drop(initial);
     let mut engine = Engine::open(&path).unwrap();
-    engine.configure(inputs.clone()).unwrap();
-    let reader = typeql_protocol::owner_lock::acquire_read(&path).unwrap();
-    assert!(matches!(
-        typeql_protocol::owner_lock::bounded(Duration::from_millis(5), || engine.command("begin")),
-        Err(CoreError::Busy)
-    ));
-    let mut changed = inputs;
-    changed.engine_hash = "changed".into();
-    assert!(matches!(
-        typeql_protocol::owner_lock::bounded(Duration::from_millis(5), || engine
-            .configure(changed.clone())),
-        Err(CoreError::Busy)
-    ));
-    drop(reader);
-    engine.configure(changed).unwrap();
-    engine.command("begin").unwrap();
-    assert!(engine.request(json!({"operation":"allocate"})).is_ok());
-    engine.command("abort").unwrap();
+    engine
+        .configure(EngineInputs {
+            root: root.clone(),
+            engine_hash: "fixture".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    for _ in 0..3 {
+        engine.command("begin").unwrap();
+        engine.request(json!({"operation":"allocate"})).unwrap();
+        engine.command("commit").unwrap();
+    }
+    assert_eq!(engine.database_opens(), 1);
+    assert!(Engine::open(&path).is_err());
     drop(engine);
+    assert!(Engine::open(&path).is_ok());
     fs::remove_dir_all(root).unwrap();
 }

@@ -26,8 +26,8 @@ handles are rejected when writing canonical objects.
 
 A writer commits the complete table skeleton before the first model command.
 Aborting that command leaves a usable empty database. A shared open that finds an
-existing file without project metadata releases its read lock and reopens under
-the writer lock to initialize the schema; other metadata errors are reported.
+existing file without project metadata initializes the schema in the same
+owned handle; other metadata errors are reported.
 
 `SCHEMA_VERSION` is the single format version. Project metadata also records a
 codec-source digest, so embedders invalidate incompatible cached rows alongside
@@ -47,10 +47,10 @@ persistent. A ready read closes its read transaction without opening a writer.
 Unchanged pending records do not cause a write merely because the model revision
 advanced. Scratch IDs do not advance the durable allocator; values that escape
 into a saved result receive persistent IDs on promotion.
-The database page cache is limited to 32 MiB and managed by redb. Typed row
-reads return owned values directly from redb; they are not retained in an SDK
-row cache or key cache. Buffers contain only uncommitted writes and temporary
-calculation results. There is no second retained Rust semantic graph.
+The database page cache is limited to 32 MiB and managed by redb. Typed ObjectMap
+reads additionally retain at most 2048 decoded rows; a storage write invalidates
+their epoch. Unchanged semantic caches survive command boundaries. Failed
+commands reset their temporary state before another VM uses the Engine.
 
 Failed commands abort. Their Lua owner must be discarded because Lua declaration
 handles may point at rolled-back IDs; the LSP worker restarts that owner before
@@ -70,29 +70,14 @@ hash executables. Changes to engine code or dependency versions invalidate the
 saved model; repeated starts of the same build retain it. Lua source inputs are
 validated separately.
 
-## Explorer rows in objects
+## Explorer presentation
 
-Explorer uses derived Plan variants in `objects`, with the same dependency and
-selector indexes. It does not introduce another logical table.
-
-| Row | Main columns |
-| --- | --- |
-| Explorer header | Graph/version IDs, bounded session directory |
-| Session | Document, graph, scope, view and dictionary IDs |
-| Graph/document | Small metadata, IDs of their collections and references |
-| Collection | ID, item count |
-| Member | Collection ID, position, target object ID, optional dictionary number |
-| Node/edge/link | One typed display item |
-| Scope | Document/navigation IDs, resolution and declaration references |
-| View | Parameters, scope/dictionary IDs, IDs of selected item collections |
-| Dictionary | Identity and ordered member collection |
-
-Collection position preserves ordering and repeated references; dependency
-edges remain a set. A ready view reads its own rows and only the missing suffix
-of its dictionary. It does not decode the entire explorer, other sessions or
-the full dictionary when the client already has it. Its row reader does not
-retain decoded rows or navigation objects in an SDK cache. Session/scope/view directories retain their
-existing bounds of 32/16/64; obsolete row collection is separate maintenance.
+Explorer graphs are derived RAM state in CoreContext, not canonical rows.
+An open request carries the selected document and options and returns a complete
+view, resource metadata and navigation identity. Views can be reconstructed after
+discarding the cache. No server view-session, dictionary suffix or normalized
+Explorer row collection is required. Rendering does not advance the semantic
+allocator. The complete serialized answer has a 2 MiB budget and reports omissions.
 
 Lattice construction creates temporary types and relation proofs. These remain
 command-local. A type escaping in a semantic response is promoted together with
@@ -101,29 +86,30 @@ precomputed lattice matrix.
 
 ## Default disk storage and process ownership
 
-CLI, LSP and Explorer use the project's `.typeql/model.redb` by default. No
-storage environment variable is required. `TYPEQL_STORE_FILE` can select another
-file; `:memory:` is an explicit isolated test backend. Embedders without a
+CLI, LSP and Explorer use one workspace owner's `.typeql/model.redb` by default.
+No storage environment variable is required. `TYPEQL_STORE_FILE` remains an
+explicit embedding/test override, included in owner compatibility checks.
+Durable CLI scripts reserve the saved Engine until their connection closes;
+other clients can still read their private snapshots. Explicit `:memory:` scripts
+use an isolated local host. Embedders without a
 configured project root can explicitly create an isolated in-memory Engine. Failure to open
 the configured disk file is an error, never an implicit memory fallback.
 
-Read-only redb handles hold a shared SDK OS file lock. Several processes may
-read committed state. EngineHost retains its handle and page cache between
-commands, without retaining an idle transaction. A hosted writer also retains
-its handle while uncontended; it yields to waiting readers and writers. Active
-commands finish before another process takes the exclusive lock. Promotion
-rechecks the stored revision under that lock. No lock is stolen by timestamp.
-The OS releases locks after process death, and redb recovers its last commit.
+One owner process per canonical workspace retains the shared redb handle and
+page cache between commands. Startup/lifetime locks prevent two owners. No SDK
+read/write-owner, waiter or generation-restart protocol remains. redb rejects a
+second writer handle and recovers its last commit after a crash.
 
-Host-owned overlays are private redb files copied from committed saved state
-while holding the base lock. ModelBuilder prepares the saved model independently
-of editor queries. Buffer generation changes and close retire overlays; shutdown
-removes them. Abruptly terminated parents may leave unused overlay files.
+Host-owned overlays use one immutable disk foundation and sparse private 4 KiB
+pages. Each client retains its own Engine and pending stale recipes through
+edits and cancellation. Closing the connection releases its pool; liveness
+locks protect active files and startup removes abandoned copies.
 
 Open buffers travel in framed worker messages, never in process environment
 variables or command arguments. Explicit EngineInputs belong to the Rust host;
-there is no worker-side input manifest. Requests wait for the independent saved
-builder and execute with a saved or overlay Engine. Request execution defaults
+there is no worker-side input manifest. Independent static document imports can
+execute before the saved builder completes; unknown dynamic imports wait
+conservatively. Request execution defaults
 to 60 seconds, Explorer and model building to 600; cancellation remains separate.
 
 Opening a durable file validates schema, project identity, engine hash and input
@@ -208,9 +194,9 @@ application compiles that callable's validated source span against its saved
 lexical references. This executes the requested function without executing the
 model factory. Callable metadata includes parameter/upvalue names and a source
 binding position. It does not contain Lua bytecode or a serialized closure.
-Unsupported/ambiguous lexical environments retain the explicit fresh-owner
-fallback: abort the attempt and bind from source in a temporary Lua owner.
-CLI/LSP retry once and the LSP releases that temporary owner afterward. Runtime
+Unsupported/ambiguous lexical environments are detected before restoring a
+registry; the source factory is selected before evaluation. There is no
+rebind/restart control error or automatic VM retry loop. Runtime
 arguments that cannot be represented as literals or SDK references bypass
 application reuse.
 
@@ -240,17 +226,19 @@ The inventory includes names, so adding/removing a Lua module still invalidates
 the model. The digest format is versioned; upgrading from the old format
 invalidates the old saved model, as an SDK change normally does.
 
-LSP initialized starts a dedicated ModelBuilder. EngineHost validates the input
+The workspace owner starts its ModelBuilder. EngineHost validates the input
 inventory before serving saved rows and retains the redb handle and page cache.
 A saved-file watcher and didSave restart only the builder when inputs change.
-Requests wait cancellably for readiness. Unsaved buffer generations use private
-redb snapshots copied from the committed saved Engine; closing or changing a
-buffer retires them. Shutdown aborts sessions and removes overlay files.
+Dependent requests wait cancellably for readiness; independent static imports
+can use the committed foundation while the factory is building. Each client
+retains sparse private pages and its stale recipes through edits and cancellation.
+Connection closure releases that client's engines without stopping the owner.
 
-Editor and Explorer have separate bounded queues and one precompiled replacement
-worker per queue. Cancellation kills the active process group immediately and
-EOF aborts its host-owned command. Explicit cancellation returns -32800; document
-changes cancel both queues with -32801 and do not cancel the saved builder.
+Editor and Explorer share one bounded queue inside each LSP context and one
+precompiled replacement worker. Cancellation kills the active process group;
+quiescence waits for the host to abort before changing text. Explicit cancellation
+returns -32800; document changes cancel ordinary requests with -32801 and pull
+diagnostics with -32802/retriggerRequest, without cancelling the saved builder.
 Editor failures return null or an empty completion list; Explorer errors remain
 visible. Editor deadlines default to 60 seconds, Explorer/model deadlines to 600.
 The worker is the same executable with embedded Lua, with fresh request VMs;

@@ -47,13 +47,18 @@ if(process.argv[2]==='ci') {
   const pids = new Set<number>();
   t.after(async () => {
     for (const pid of pids) { try { process.kill(pid, 'SIGTERM'); } catch { /* Already replaced. */ } }
-    await rm(root, { recursive: true, force: true });
+    // Stop the service created for this unique fixture before removing its
+    // directory; its warm semantic owner can otherwise recreate log files.
+    try {const owner=JSON.parse(await readFile(join(root,'.typeql/workspace-owner.json'),'utf8'));process.kill(owner.pid,'SIGTERM');}catch{/* No live owner. */}
+    await rm(root, { recursive: true, force: true, maxRetries:10, retryDelay:100 });
   });
   await mkdir(join(root,'.typeql'),{recursive:true});
   const build = async () => execute(join(bin,'npm'), ['run','build'], {env,cwd:web});
   await build();
   const start = async () => {
-    const { stdout } = await execute(binary, ['--web-start'], { env, cwd: root, timeout: 15000 });
+    let stdout:string;
+    try {({stdout}=await execute(binary, ['--web-start'], { env, cwd: root, timeout: 15000 }));}
+    catch(error:any){error.message+='\n'+await readFile(join(root,'.typeql/explorer.log'),'utf8').catch(()=> '');throw error;}
     const address = JSON.parse(stdout);
     const health = await (await fetch(address.url + '/api/health')).json() as any;
     pids.add(health.pid);
@@ -62,7 +67,14 @@ if(process.argv[2]==='ci') {
   return { root, web, bin, port, env, pids, start, build };
 }
 
-test('Rust launcher serializes startup, reuses without Node and refreshes only the owned service', { timeout: 60000 }, async t => {
+async function stopOwned(service:any) {
+  const {token}=await (await fetch(service.url+'/api/session')).json() as any;
+  const response=await fetch(service.url+'/api/service/stop',{method:'POST',headers:{'Content-Type':'application/json','X-TypeQL-Token':token},body:JSON.stringify(service.health)});
+  assert.equal(response.status,202);await response.json();
+  const deadline=Date.now()+5000;
+  while(true){try{await fetch(service.url+'/api/health',{signal:AbortSignal.timeout(300)});}catch{return;}assert.ok(Date.now()<deadline);await new Promise(resolve=>setTimeout(resolve,20));}
+}
+test('Rust launcher serializes startup and rejects a stale service without stopping it', { timeout: 60000 }, async t => {
   const f = await fixture(t);
   const [first, concurrent] = await Promise.all([f.start(), f.start()]);
   assert.equal(first.health.runtime, 'rust');
@@ -74,6 +86,9 @@ test('Rust launcher serializes startup, reuses without Node and refreshes only t
   await rm(join(f.bin, 'npm'));
   assert.equal((await f.start()).health.pid, first.health.pid);
   await writeFile(join(f.web, '.env.local'), 'SNOWFLAKE_DATABASE=updated\n');
+  await assert.rejects(f.start,(error:any)=>/несовместимый Explorer/.test(error.stderr));
+  assert.equal((await (await fetch(first.url+'/api/health')).json() as any).pid,first.health.pid);
+  await stopOwned(first);
   const configured = await f.start();
   assert.equal(configured.url, first.url);
   assert.notEqual(configured.health.pid, first.health.pid);
@@ -96,14 +111,16 @@ test('Rust launcher reports stale or missing assets without invoking npm', { tim
   await rejectsStale();
   assert.equal(await readFile(join(f.root,'.typeql/builds'),'utf8'),'x');
   await f.build();
+  await assert.rejects(f.start,(error:any)=>/несовместимый Explorer/.test(error.stderr));
+  await stopOwned(first);
   const updated=await f.start();
   assert.equal(updated.url,first.url);assert.notEqual(updated.health.pid,first.health.pid);
   await rm(join(f.web, 'dist/explorer/browser/main.js'));
   await rejectsStale();
-  await f.build();await f.start();
+  await f.build();await stopOwned(updated);const rebuilt=await f.start();
   await writeFile(join(f.web, 'package-lock.json'), '{"lockfileVersion":3}');
   await rejectsStale();
-  await f.build();await f.start();
+  await f.build();await stopOwned(rebuilt);await f.start();
   assert.equal(await readFile(join(f.root,'.typeql/builds'),'utf8'),'xxxx');
 });
 
@@ -122,7 +139,7 @@ test('Rust launcher retains another workspace on the requested port', { timeout:
   assert.equal(other.listening, true);
 });
 
-test('Rust launcher keeps the port when its stopping service resets health probes', { timeout: 30000 }, async t => {
+test('Rust launcher does not stop a stale same-workspace endpoint', { timeout: 30000 }, async t => {
   const f = await fixture(t);
   const first = await f.start();
   const { token } = await (await fetch(first.url + '/api/session')).json() as any;
@@ -156,8 +173,7 @@ test('Rust launcher keeps the port when its stopping service resets health probe
   t.after(() => { if (retiring.listening) retiring.close(); retiring.closeAllConnections(); });
   retiring.listen(f.port, '127.0.0.1');
   await once(retiring, 'listening');
-  const replacement = await f.start();
-  assert.ok(resets > 0, 'the shutdown fixture must reset at least one probe');
-  assert.equal(replacement.url, first.url);
-  assert.equal(replacement.health.runtime, 'rust');
+  await assert.rejects(f.start,(error:any)=>/несовместимый Explorer/.test(error.stderr));
+  assert.equal(stopping,false);assert.equal(resets,0);
+  assert.equal(retiring.listening,true);
 });
