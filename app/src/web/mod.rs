@@ -3,6 +3,7 @@ mod auth;
 mod code;
 mod freshness;
 mod in_flight;
+pub(crate) mod owned;
 mod query;
 pub use query::bind_sql;
 pub mod settings;
@@ -91,6 +92,7 @@ struct App {
     sql_tasks: tokio_util::task::TaskTracker,
     revision: String,
     shutdown: CancellationToken,
+    activity: Option<Arc<owned::Activity>>,
 }
 impl App {
     fn new(
@@ -117,6 +119,7 @@ impl App {
             sql_tasks: tokio_util::task::TaskTracker::new(),
             revision,
             shutdown,
+            activity: None,
         }))
     }
     async fn explore(&self, args: Vec<String>) -> ApiResult<Value> {
@@ -223,6 +226,7 @@ async fn handle(
     request: Request<Incoming>,
     connection: CancellationToken,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
+    let _activity = app.activity.as_ref().map(|activity| activity.enter());
     let cancel = connection.child_token();
     let _guard = CancelOnDrop(cancel.clone());
     let result = tokio::select! {biased;_ = cancel.cancelled()=>Err(ApiError::new(499,"Запрос отменён")),result=route(app,request,cancel.clone())=>result};
@@ -590,10 +594,33 @@ pub async fn serve(
     backend: Arc<dyn QueryBackend>,
     shutdown: CancellationToken,
 ) -> ApiResult<()> {
+    serve_owned(listener, settings, backend, shutdown, None, None).await
+}
+pub(crate) async fn serve_owned(
+    listener: TcpListener,
+    settings: Settings,
+    backend: Arc<dyn QueryBackend>,
+    shutdown: CancellationToken,
+    activity: Option<Arc<owned::Activity>>,
+    ready: Option<std::sync::mpsc::Sender<Result<(), String>>>,
+) -> ApiResult<()> {
     let port = listener.local_addr().map_err(ApiError::internal)?.port();
-    let app = App::new(settings, backend, port, shutdown.clone())?;
+    let mut app = match App::new(settings, backend, port, shutdown.clone()) {
+        Ok(app) => app,
+        Err(error) => {
+            if let Some(ready) = ready {
+                let _ = ready.send(Err(error.message.clone()));
+            }
+            return Err(error);
+        }
+    };
+    Arc::get_mut(&mut app).unwrap().activity = activity;
+    if let Some(ready) = ready {
+        let _ = ready.send(Ok(()));
+    }
     let warm = app.clone();
     tokio::spawn(async move {
+        let _activity = warm.activity.as_ref().map(|activity| activity.enter());
         let started = std::time::Instant::now();
         match warm.lua(&["--warmup"]).await {
             Ok(_) => eprintln!(
@@ -624,37 +651,31 @@ pub async fn serve(
     Ok(())
 }
 pub fn run(root: &Path) -> Result<i32, String> {
-    let settings = Settings::load(root).map_err(|e| e.message)?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+    let workspace = crate::workspace::Workspace::load(root)?;
+    let client = crate::workspace_owner::Client::connect(&workspace)?;
+    let explorer = client.call("explorer", Value::Null)?;
+    eprintln!(
+        "TypeQL Explorer: {}",
+        explorer["url"].as_str().unwrap_or_default()
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    runtime
-        .block_on(async {
-            let listener = TcpListener::bind(("127.0.0.1", settings.port))
-                .await
-                .map_err(ApiError::internal)?;
-            let backend = Snowflake::new(settings.snowflake.clone())?;
-            let shutdown = CancellationToken::new();
-            let stop = shutdown.clone();
-            tokio::spawn(async move {
-                #[cfg(unix)]
-                {
-                    let mut term =
-                        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                            .unwrap();
-                    tokio::select! {_ = term.recv()=>{},_ = tokio::signal::ctrl_c()=>{}}
-                }
-                #[cfg(not(unix))]
-                {
-                    let _ = tokio::signal::ctrl_c().await;
-                }
-                stop.cancel();
-            });
-            eprintln!("TypeQL Explorer: http://localhost:{}", settings.port);
-            serve(listener, settings, backend, shutdown).await
-        })
-        .map_err(|e| e.message)?;
+    runtime.block_on(async {
+        #[cfg(unix)]
+        {
+            let mut term =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .map_err(|e| e.to_string())?;
+            tokio::select! {_=term.recv()=>{},_=tokio::signal::ctrl_c()=>{}}
+        }
+        #[cfg(not(unix))]
+        {
+            tokio::signal::ctrl_c().await.map_err(|e| e.to_string())?;
+        }
+        Ok::<(), String>(())
+    })?;
+    crate::workspace_owner::stop(&workspace)?;
     Ok(0)
 }

@@ -34,6 +34,8 @@ enum Message {
     Invalidate,
     Refresh(Workspace, crate::inputs::Snapshot, Answer<()>),
     Stats(Answer<Value>),
+    Observed(u64, Answer<Value>),
+    EnvironmentNames(Answer<Value>),
     Stop,
 }
 
@@ -152,6 +154,8 @@ impl Host {
                                 let mut stats=state.stats();stats["saved_script_reserved"]=json!(state.sessions.values().any(|session|session.script));
                                 let _ = answer.send(Ok(stats));
                             }
+                            Some(Message::EnvironmentNames(answer)) => { let mut names=std::collections::BTreeSet::new();for engine in state.engines.values() { if let Ok(found)=engine.engine.environment_names() { names.extend(found); } } let _=answer.send(Ok(json!(names))); }
+                            Some(Message::Observed(session,answer)) => { let value=state.sessions.get(&session).map(Session::observed).or_else(||state.recent_inputs.remove(&session)).unwrap_or(Value::Null);let _=answer.send(Ok(value)); }
                             Some(Message::Stop) => break,
                             None => {}
                         }
@@ -219,11 +223,54 @@ impl Host {
     ) -> mpsc::Receiver<Result<u64, String>> {
         self.bind_query(session, overlays, builder, isolated, 0)
     }
+    pub(crate) fn environment_projection(&self, environment: &Value) -> Result<Value, String> {
+        use sha2::{Digest, Sha256};
+        if environment["hashes"].is_object() {
+            return Ok(environment.clone());
+        }
+        let names = self.environment_names()?;
+        let mut hashes = serde_json::Map::new();
+        for name in names
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if matches!(
+                name,
+                "TYPEQL_ROOT"
+                    | "TYPEQL_LIBRARY_ROOT"
+                    | "TYPEQL_PROJECT_MODULE"
+                    | "TYPEQL_LSP_BIN"
+                    | "TYPEQL_STORE_FILE"
+            ) {
+                continue;
+            }
+            let value =
+                crate::input_provider::value(environment.as_object().map(|_| environment), name)?;
+            hashes.insert(
+                name.into(),
+                json!(value.map(|s| format!("{:x}", Sha256::digest(s.as_bytes())))),
+            );
+        }
+        Ok(json!({"hashes":hashes}))
+    }
+    pub(crate) fn environment_names(&self) -> Result<Value, String> {
+        if let Some(remote) = &self.remote {
+            return remote.call("environment_names", Value::Null);
+        }
+        let (send, receive) = mpsc::channel();
+        self.sender
+            .send(Message::EnvironmentNames(send))
+            .map_err(|e| e.to_string())?;
+        receive.recv().map_err(|e| e.to_string())?
+    }
     pub fn bind_script(&self, session: u64) -> Result<u64, String> {
         self.bind_script_environment(session, json!(std::env::vars().collect::<BTreeMap<_, _>>()))
     }
     pub fn bind_script_environment(&self, session: u64, environment: Value) -> Result<u64, String> {
         if let Some(remote) = &self.remote {
+            let environment = self.environment_projection(&environment)?;
             return remote
                 .call(
                     "script",
@@ -265,7 +312,25 @@ impl Host {
         environment: Value,
     ) -> mpsc::Receiver<Result<u64, String>> {
         let (send, receive) = mpsc::channel();
+        let environment = if environment["provider"].is_object() {
+            match self.environment_projection(&environment) {
+                Ok(value) => value,
+                Err(error) => {
+                    let _ = send.send(Err(error));
+                    return receive;
+                }
+            }
+        } else {
+            environment
+        };
         if let Some(remote) = &self.remote {
+            let environment = match self.environment_projection(&environment) {
+                Ok(value) => value,
+                Err(error) => {
+                    let _ = send.send(Err(error));
+                    return receive;
+                }
+            };
             let remote = remote.clone();
             std::thread::spawn(move || {
                 let result=remote.call("bind",json!({"session":session,"buffers":overlays,"builder":builder,"isolated":isolated,"pool":pool,"environment":environment})).and_then(|v|v.as_u64().ok_or_else(||"Invalid engine binding".into()));
@@ -383,6 +448,16 @@ impl Host {
             .recv_timeout(std::time::Duration::from_secs(3))
             .map_err(|e| e.to_string())?
     }
+    pub fn observed_inputs(&self, session: u64) -> Result<Value, String> {
+        if let Some(remote) = &self.remote {
+            return remote.call("observed", json!({"session":session}));
+        }
+        let (send, receive) = mpsc::channel();
+        self.sender
+            .send(Message::Observed(session, send))
+            .map_err(|e| e.to_string())?;
+        receive.recv().map_err(|e| e.to_string())?
+    }
 }
 
 struct OwnedEngine {
@@ -401,6 +476,13 @@ struct Session {
     handshake: bool,
     aborted: bool,
     cancel: Arc<std::sync::atomic::AtomicBool>,
+    files: BTreeMap<String, Option<String>>,
+    environment: BTreeMap<String, Option<String>>,
+}
+impl Session {
+    fn observed(&self) -> Value {
+        json!({"files":self.files,"environment":self.environment})
+    }
 }
 struct Batch {
     session: u64,
@@ -412,6 +494,7 @@ struct State {
     workspace: Workspace,
     engines: HashMap<u64, OwnedEngine>,
     sessions: HashMap<u64, Session>,
+    recent_inputs: BTreeMap<u64, Value>,
     pending: VecDeque<Batch>,
     bindings: VecDeque<(u64, Value, bool, bool, Answer<u64>)>,
     sequence: u64,
@@ -536,6 +619,24 @@ impl State {
         inputs
     }
     fn client_environment(inputs: &mut EngineInputs, environment: &Value) {
+        if let Some(hashes) = environment["hashes"].as_object() {
+            inputs.environment_hashes = hashes
+                .iter()
+                .map(|(name, value)| (name.clone(), value.as_str().map(str::to_owned)))
+                .collect();
+            inputs.environment.retain(|name, _| {
+                matches!(
+                    name.as_str(),
+                    "TYPEQL_ROOT"
+                        | "TYPEQL_LIBRARY_ROOT"
+                        | "TYPEQL_PROJECT_MODULE"
+                        | "TYPEQL_LSP_BIN"
+                        | "TYPEQL_STORE_FILE"
+                        | "PWD"
+                )
+            });
+            return;
+        }
         if let Some(environment) = environment.as_object() {
             let configured = std::mem::take(&mut inputs.environment);
             for (name, value) in environment {
@@ -584,6 +685,7 @@ impl State {
             workspace,
             engines: HashMap::new(),
             sessions: HashMap::new(),
+            recent_inputs: BTreeMap::new(),
             pending: VecDeque::new(),
             bindings: VecDeque::new(),
             sequence: 1,
@@ -631,6 +733,8 @@ impl State {
                 handshake: false,
                 aborted: false,
                 cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                files: BTreeMap::new(),
+                environment: BTreeMap::new(),
             },
         );
         #[cfg(unix)]
@@ -665,6 +769,12 @@ impl State {
             .unwrap()
             .remove(&format!("session:{session}"));
         if let Some(entry) = self.sessions.remove(&session) {
+            if !entry.files.is_empty() || !entry.environment.is_empty() {
+                self.recent_inputs.insert(session, entry.observed());
+            }
+            while self.recent_inputs.len() > 64 {
+                self.recent_inputs.pop_first();
+            }
             entry
                 .cancel
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -1151,6 +1261,34 @@ impl State {
             return Err("unbound engine session".into());
         }
         let boundary = call["operation"] == "storage";
+        if boundary && call["method"] == "file" {
+            if let Some(path) = call["path"].as_str() {
+                use sha2::{Digest, Sha256};
+                let hash = call["overlay"]
+                    .as_str()
+                    .map(|source| format!("{:x}", Sha256::digest(source.as_bytes())))
+                    .or_else(|| {
+                        std::fs::read(path)
+                            .ok()
+                            .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
+                    });
+                entry.files.insert(path.into(), hash);
+            }
+        }
+        if boundary && call["method"] == "environment" {
+            if let Some(name) = call["name"].as_str() {
+                entry.environment.insert(
+                    name.into(),
+                    if call.get("hash").is_some() {
+                        call["hash"].as_str().map(str::to_owned)
+                    } else {
+                        self.engines
+                            .get(&packet.engine)
+                            .and_then(|engine| engine.engine.input_environment_hash(name))
+                    },
+                );
+            }
+        }
         if entry.aborted
             && !(boundary && matches!(call["method"].as_str(), Some("begin" | "abort")))
         {

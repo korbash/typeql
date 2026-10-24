@@ -20,6 +20,8 @@ pub struct EngineInputs {
     pub overlays: std::collections::HashMap<String, Option<String>>,
     /// Complete environment of the evaluating client; missing names are unset.
     pub environment: std::collections::HashMap<String, String>,
+    /// Digests of client inputs; secret values never cross the owner protocol.
+    pub environment_hashes: std::collections::HashMap<String, Option<String>>,
 }
 mod allocations;
 mod arena;
@@ -43,6 +45,12 @@ mod type_presentation;
 /// this engine and its store; independent engines never share hidden state.
 pub struct Engine(std::rc::Rc<context::CoreContext>);
 impl Engine {
+    pub fn environment_names(&self) -> Result<Vec<String>, CoreError> {
+        self.0.store.environment_names()
+    }
+    pub fn input_environment_hash(&self, name: &str) -> Option<String> {
+        self.0.store.environment_hash(name)
+    }
     pub fn declaration_location(&self, id: ObjectId) -> Result<Option<SourceLocation>, CoreError> {
         self.0.store.declaration_location(id.0)
     }

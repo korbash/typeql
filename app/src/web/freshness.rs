@@ -3,9 +3,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
 };
 
 fn visit(path: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -132,57 +130,6 @@ pub fn service_revision(settings: &Settings) -> Result<String, String> {
     );
     Ok(format!("{:x}", hash.finalize()))
 }
-pub struct StartupLock {
-    path: PathBuf,
-    owner: String,
-}
-impl StartupLock {
-    pub fn acquire(root: &Path) -> Result<Self, String> {
-        fs::create_dir_all(root.join(".typeql")).map_err(|e| e.to_string())?;
-        let path = root.join(".typeql/explorer-start.lock");
-        let owner = std::process::id().to_string();
-        let deadline = Instant::now() + Duration::from_secs(120);
-        loop {
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(mut file) => {
-                    file.write_all(owner.as_bytes())
-                        .map_err(|e| e.to_string())?;
-                    return Ok(Self { path, owner });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(e.to_string()),
-            }
-            #[cfg(unix)]
-            if let Ok(previous) = fs::read_to_string(&path) {
-                if let Ok(pid) = previous.parse::<i32>() {
-                    if pid > 1
-                        && unsafe { libc::kill(pid, 0) } != 0
-                        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-                        && fs::read_to_string(&path).ok().as_deref() == Some(previous.as_str())
-                    {
-                        let _ = fs::remove_file(&path);
-                    }
-                }
-            }
-            if Instant::now() >= deadline {
-                return Err("Другой LSP ещё обновляет веб-сервер. Повторите запуск.".into());
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-}
-impl Drop for StartupLock {
-    fn drop(&mut self) {
-        if fs::read_to_string(&self.path).ok().as_deref() == Some(self.owner.as_str()) {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

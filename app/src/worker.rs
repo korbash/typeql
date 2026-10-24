@@ -104,7 +104,9 @@ fn needs_saved_model(
 }
 fn timeout(operation: &str) -> Duration {
     Duration::from_secs(
-        std::env::var(if operation == "explorer" || operation == "model" {
+        std::env::var(if operation == "recalculate" {
+            "TYPEQL_RECALCULATION_TIMEOUT_SECONDS"
+        } else if operation == "explorer" || operation == "model" {
             "TYPEQL_EXPLORER_TIMEOUT_SECONDS"
         } else {
             "TYPEQL_WORKER_TIMEOUT_SECONDS"
@@ -159,7 +161,10 @@ impl Process {
             cancellation.is_some_and(|flag| flag.load(Ordering::Acquire))
         })?;
         let mut command = Command::new(crate::platform::worker_binary()?);
-        if let Some(environment) = environment.and_then(Value::as_object) {
+        if let Some(environment) = environment
+            .filter(|value| !value["provider"].is_object())
+            .and_then(Value::as_object)
+        {
             command.env_clear().envs(
                 environment
                     .iter()
@@ -167,6 +172,9 @@ impl Process {
             );
         }
         workspace.configure(&mut command);
+        if let Some(source) = environment.filter(|value| value["provider"].is_object()) {
+            command.env("TYPEQL_INPUT_PROVIDER", source.to_string());
+        }
         command
             .env("TYPEQL_ENGINE_SESSION", endpoint.session.to_string())
             .env("TYPEQL_LSP_RESTRICT", if restricted { "1" } else { "0" });
@@ -174,7 +182,10 @@ impl Process {
             command.env("TYPEQL_EXPLORER_URL", &explorer.url);
         }
         inherit(&mut command, &endpoint)?;
-        let environment = command_environment_from(&command, environment);
+        let environment = environment
+            .filter(|value| value["provider"].is_object())
+            .cloned()
+            .unwrap_or_else(|| command_environment_from(&command, environment));
         let mut child = command
             .arg("worker")
             .stdin(Stdio::piped())
@@ -340,6 +351,7 @@ pub struct Worker {
     ready: std::collections::VecDeque<Ready>,
     ready_bytes: usize,
     ready_hits: u64,
+    failure_inputs: Value,
 }
 struct Ready {
     key: String,
@@ -481,11 +493,24 @@ impl Worker {
         work: &Value,
     ) -> Result<Vec<Value>, String> {
         let mut errors = Vec::new();
+        let mut failed = std::collections::BTreeSet::new();
         for application in work["applications"].as_array().into_iter().flatten() {
             if self.cancelled() {
                 return Err(REQUEST_CANCELLED.into());
             }
-            let response = self.raw(
+            if application["requires"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .any(|id| failed.contains(&id))
+            {
+                if let Some(id) = application["id"].as_u64() {
+                    failed.insert(id);
+                }
+                continue;
+            }
+            let result = self.raw(
                 workspace,
                 host,
                 "recalculate",
@@ -493,10 +518,34 @@ impl Worker {
                 overlays.clone(),
                 explorer,
                 builder,
-            )?;
-            if response["ok"] != true {
-                errors.push(json!({"id":application["id"],"message":response["error"]}));
+            );
+            let message = match result {
+                Ok(response) if response["ok"] == true => continue,
+                Ok(response) if response["code"] == "input-conflict" => {
+                    return Err(INPUTS_CHANGED.into())
+                }
+                Ok(response) => response["error"]
+                    .as_str()
+                    .unwrap_or("Calculation failed")
+                    .to_owned(),
+                Err(error) if error == REQUEST_CANCELLED || self.cancelled() => {
+                    return Err(REQUEST_CANCELLED.into())
+                }
+                Err(error) => error,
+            };
+            if let Some(id) = application["id"].as_u64() {
+                failed.insert(id);
             }
+            let recorded=self.raw(workspace,host,"calculation_error",
+                json!({"id":application["id"],"message":message,"inputs":self.failure_inputs.clone()}),
+                overlays.clone(),explorer,builder)?;
+            if recorded["ok"] != true {
+                return Err(recorded["error"]
+                    .as_str()
+                    .unwrap_or("Cannot record calculation failure")
+                    .into());
+            }
+            errors.push(json!({"id":application["id"],"message":message}));
         }
         for id in work["cycles"].as_array().into_iter().flatten() {
             if self.cancelled() {
@@ -623,7 +672,14 @@ impl Worker {
                     request,
                     overlays,
                     explorer,
-                    version
+                    version,
+                    runtime.host.environment_projection(
+                        &self
+                            .process
+                            .as_ref()
+                            .map(|p| p.environment.clone())
+                            .unwrap_or(Value::Null)
+                    )?
                 ]))
                 .map_err(|e| e.to_string())?
             )
@@ -850,6 +906,9 @@ impl Worker {
                 }
             }
         })();
+        if !result.as_ref().is_ok_and(|value| value["ok"] == true) {
+            self.failure_inputs = host.observed_inputs(session).unwrap_or(Value::Null);
+        }
         drop(process);
         let value = result?;
         if builder {

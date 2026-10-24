@@ -128,7 +128,7 @@ fn main() {
         return;
     }
     if arguments.get(1).is_some_and(|a| a == "--help") {
-        println!("typeql sql|inspect|preview|schema|schema-check|benchmark|fixtures|test|doctor [ARGS]\ntypeql lock [--check]\ntypeql --run SCRIPT [ARGS] | --stdio | --web | --web-start");
+        println!("typeql sql|inspect|preview|schema|schema-check|benchmark|fixtures|test|doctor [ARGS]\ntypeql lock [--check] | owner stop\ntypeql --run SCRIPT [ARGS] | --stdio | --web | --web-start");
         return;
     }
     if !arguments.get(1).is_some_and(|a| {
@@ -154,7 +154,13 @@ fn main() {
         "doctor",
         "lock",
     ];
-    let result = if arguments
+    let result = if arguments.get(1).map(String::as_str) == Some("owner")
+        && arguments.get(2).map(String::as_str) == Some("stop")
+    {
+        typeql_lsp::workspace::Workspace::discover()
+            .and_then(|workspace| typeql_lsp::workspace_owner::stop(&workspace))
+            .map(|_| 0)
+    } else if arguments
         .get(1)
         .is_some_and(|s| commands.contains(&s.as_str()))
     {

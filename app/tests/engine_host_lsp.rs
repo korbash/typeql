@@ -520,7 +520,7 @@ fn two_clients_keep_drafts_and_partial_saves_isolated_through_deleted_inputs() {
 #[cfg(unix)]
 #[test]
 fn root_alias_reuses_owner_and_incompatible_peer_cannot_stop_it() {
-    use std::net::TcpStream;
+    use std::os::unix::net::UnixStream;
     let mut first = Lsp::new(0.0);
     first.open(SOURCE);
     first.hover(2, 2);
@@ -539,7 +539,7 @@ fn root_alias_reuses_owner_and_incompatible_peer_cannot_stop_it() {
     second.hover(2, 2);
     string_hover(&second.response(2));
     assert_eq!(metadata()["pid"], original["pid"]);
-    let mut socket = TcpStream::connect(original["address"].as_str().unwrap()).unwrap();
+    let mut socket = UnixStream::connect(original["address"].as_str().unwrap()).unwrap();
     write_message(
         &mut socket,
         &json!({"token":original["token"],"compatibility":["unsupported"],"method":"hold"}),

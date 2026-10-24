@@ -46,7 +46,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const OBJECTS: TableDefinition<u64, &[u8]> = TableDefinition::new("objects");
 const FILES: TableDefinition<u64, &[u8]> = TableDefinition::new("files");
@@ -1831,8 +1831,29 @@ impl Store {
         )
         .map_err(crate::CoreError::Storage)
     }
-    fn environment_hash(&self, name: &str) -> Option<String> {
+    pub(crate) fn environment_names(&self) -> Result<Vec<String>> {
+        self.ensure_project()?;
+        let mut names: std::collections::BTreeSet<String> = self
+            .project
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .environment
+            .keys()
+            .cloned()
+            .collect();
+        for failure in self.failures()?.values() {
+            if let Some(environment) = failure.inputs["environment"].as_object() {
+                names.extend(environment.keys().cloned());
+            }
+        }
+        Ok(names.into_iter().collect())
+    }
+    pub(crate) fn environment_hash(&self, name: &str) -> Option<String> {
         if let Some(inputs) = self.explicit_inputs.borrow().as_ref() {
+            if let Some(hash) = inputs.environment_hashes.get(name) {
+                return hash.clone();
+            }
             // An explicit environment is a complete client snapshot. Absence
             // must not fall back to a different client's owner process.
             return inputs
@@ -2114,6 +2135,8 @@ impl Store {
             self.bound_scopes.borrow_mut().clear();
             if hard_reset {
                 self.write(|tx| {
+                    tx.delete_table(recalculation::ERRORS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     tx.delete_table(OBJECTS)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     tx.open_table(OBJECTS)
@@ -2380,11 +2403,12 @@ impl Store {
             "stale_work" => self.stale_work(),
             "work_errors" => self.work_errors(),
             "work_error" => {
-                self.work_error(
+                self.work_error_inputs(
                     number("id")?,
                     request["message"]
                         .as_str()
                         .ok_or("Missing calculation error")?,
+                    request["inputs"].clone(),
                 )?;
                 Ok(json!(true))
             }
@@ -2425,7 +2449,21 @@ impl Store {
                 let name = request["name"]
                     .as_str()
                     .ok_or("missing environment input name")?;
-                let hash = self.environment_hash(name);
+                let hash = if request.get("hash").is_some() {
+                    let hash = request["hash"].as_str().map(str::to_owned);
+                    if hash
+                        .as_ref()
+                        .is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+                    {
+                        return Err("Invalid environment digest".into());
+                    }
+                    if let Some(inputs) = self.explicit_inputs.borrow_mut().as_mut() {
+                        inputs.environment_hashes.insert(name.into(), hash.clone());
+                    }
+                    hash
+                } else {
+                    self.environment_hash(name)
+                };
                 let mut project = self.project.borrow_mut();
                 let project = project.as_mut().unwrap();
                 match project.environment.get(name) {

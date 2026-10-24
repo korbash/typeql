@@ -9,6 +9,7 @@ local function failure(message,code)
   if not code then return message end
   return setmetatable({message=message,code=code},{__tostring=function(self) return tostring(self.message) end})
 end
+M.environment_digest=function(value) return native.environment_digest(value) or json.null end
 function M.error_code(value) return type(value)=='table' and value.code or nil end
 function M.observe(path,overlay)
   path=paths.normalize(path)

@@ -18,6 +18,7 @@ pub struct Contexts {
     pub explorer: Explorer,
     pub workspace: Worker,
     editors: HashMap<String, EditorContext>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 struct EditorContext {
     worker: Worker,
@@ -32,6 +33,14 @@ impl Contexts {
             explorer,
             workspace: Worker::default(),
             editors: HashMap::new(),
+            cancel: Default::default(),
+        }
+    }
+    pub fn set_cancellation(&mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.cancel = flag.clone();
+        self.workspace.set_cancellation(flag.clone());
+        for context in self.editors.values_mut() {
+            context.worker.set_cancellation(flag.clone());
         }
     }
     pub fn explore(&mut self, args: Vec<String>, locator: Option<&Value>) -> ApiResult<Value> {
@@ -162,10 +171,8 @@ fn provider_context(
             .ok_or_else(|| ApiError::new(413, "Некорректный буфер Lua"))?;
         result.insert(path(&settings.root, &buffer["uri"])?, source.to_owned());
     }
-    let environment = data
-        .get("environment")
-        .filter(|environment| environment.is_object())
-        .cloned();
+    let environment =
+        Some(crate::input_provider::lookup(&settings.root, provider).map_err(|_| closed())?);
     Ok((result, environment))
 }
 pub fn file(settings: &Settings, value: &Value, locator: Option<&Value>) -> ApiResult<Value> {
@@ -367,6 +374,7 @@ impl EditorRequest {
                 .map_err(ApiError::internal)?;
             let mut worker = Worker::default();
             worker.configure_editor_policy();
+            worker.set_cancellation(contexts.cancel.clone());
             contexts.editors.insert(
                 self.context.clone(),
                 EditorContext {

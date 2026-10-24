@@ -44,7 +44,7 @@ local function with_inputs(fn,...)
     return open(path,mode,...)
   end
   io.lines=function(path,...) if path then N.observe(require('typeql.paths').absolute(path)) end;N.request{operation='storage',method='observe_effect',event='io.lines',path=path};return lines(path,...) end
-  os.getenv=function(name) N.request{operation='storage',method='environment',name=name};return getenv(name) end
+  os.getenv=function(name) local value=getenv(name);N.request{operation='storage',method='environment',name=name,hash=N.environment_digest(value)};return value end
   loadfile=function(path,...) if path then N.observe(require('typeql.paths').absolute(path)) end;return load(path,...) end
   dofile=function(path) if path then N.observe(require('typeql.paths').absolute(path)) end;N.request{operation='storage',method='observe_effect',event='dofile',path=path};return dofile_original(path) end
   os.execute=function(...) N.request{operation="storage",method="observe_effect",event="os.execute"};return execute(...) end

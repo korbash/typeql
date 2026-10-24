@@ -142,6 +142,27 @@ impl Vm {
     fn new(transport: Channel, redirect: bool) -> mlua::Result<Self> {
         // SDK declaration capture requires debug, including locals and upvalues.
         let lua = unsafe { Lua::unsafe_new_with(StdLib::ALL, LuaOptions::default()) };
+        if let Ok(source) = std::env::var("TYPEQL_INPUT_PROVIDER") {
+            let source: Value = serde_json::from_str(&source).map_err(external)?;
+            let os: Table = lua.globals().get("os")?;
+            os.set(
+                "getenv",
+                lua.create_function(move |_, name: String| {
+                    if matches!(
+                        name.as_str(),
+                        "TYPEQL_ROOT"
+                            | "TYPEQL_LIBRARY_ROOT"
+                            | "TYPEQL_STORE_FILE"
+                            | "TYPEQL_PROJECT_MODULE"
+                            | "TYPEQL_LSP_BIN"
+                            | "PWD"
+                    ) {
+                        return Ok(std::env::var(name).ok());
+                    }
+                    crate::input_provider::value(Some(&source), &name).map_err(external)
+                })?,
+            )?;
+        }
         let exhausted = Rc::new(Cell::new(false));
         if std::env::var("TYPEQL_LSP_RESTRICT").as_deref() == Ok("1") {
             let limit = std::env::var("TYPEQL_LSP_MEMORY_LIMIT_BYTES")
@@ -166,6 +187,13 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
         }
         let module = lua.create_table()?;
         module.set("abi", ABI)?;
+        module.set(
+            "environment_digest",
+            lua.create_function(|_, value: Option<String>| {
+                use sha2::{Digest, Sha256};
+                Ok(value.map(|s| format!("{:x}", Sha256::digest(s.as_bytes()))))
+            })?,
+        )?;
         let array = lua.array_metatable();
         array.raw_set("__metatable", LuaValue::Nil)?;
         array.raw_set("__typeql_json_kind", "array")?;

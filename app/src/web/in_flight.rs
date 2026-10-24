@@ -12,6 +12,7 @@ struct Work {
     users: usize,
     started: bool,
     counted: bool,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
     result: watch::Sender<Option<ApiResult<Value>>>,
 }
 #[derive(Default)]
@@ -112,7 +113,11 @@ impl Queue {
                         job.work.lock().unwrap().started = true;
                         job
                     };
-                    let result = (job.action)(&mut job.contexts.lock().unwrap());
+                    let result = {
+                        let mut contexts = job.contexts.lock().unwrap();
+                        contexts.set_cancellation(job.work.lock().unwrap().cancel.clone());
+                        (job.action)(&mut contexts)
+                    };
                     let mut state = owner.0.lock().unwrap();
                     state.busy.remove(&job.context);
                     owner.1.notify_all();
@@ -143,6 +148,12 @@ impl Queue {
     fn stop(&self) {
         let mut state = self.state.0.lock().unwrap();
         state.closed = true;
+        for work in state.active.values() {
+            work.lock()
+                .unwrap()
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         while let Some(job) = state.pending.pop_front() {
             let mut work = job.work.lock().unwrap();
             if work.counted {
@@ -223,6 +234,7 @@ impl Queue {
                     users: 0,
                     started: false,
                     counted: true,
+                    cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     result,
                 }));
                 state.count += 1;

@@ -19,11 +19,11 @@ pub struct Bridge {
     stop: Arc<AtomicBool>,
     address: std::net::SocketAddr,
     thread: Option<std::thread::JoinHandle<()>>,
-    environment: Arc<RwLock<Value>>,
+    inputs: crate::input_provider::Provider,
 }
 impl Bridge {
     pub fn set_environment(&self, environment: Value) {
-        *self.environment.write().unwrap_or_else(|e| e.into_inner()) = environment;
+        self.inputs.set_source(Some(environment));
     }
 }
 impl Drop for Bridge {
@@ -54,10 +54,7 @@ pub fn serve(root: &Path, documents: Documents) -> Result<Bridge, String> {
     let root = root.to_string_lossy().to_string();
     let stop = Arc::new(AtomicBool::new(false));
     let halt = stop.clone();
-    let environment = Arc::new(RwLock::new(json!(std::env::vars()
-        .collect::<std::collections::BTreeMap<_, _>>(
-    ))));
-    let client_environment = environment.clone();
+    let inputs = crate::input_provider::Provider::start(Path::new(&root), &endpoint)?;
     let thread = std::thread::spawn(move || {
         while !halt.load(Ordering::Acquire) {
             let (mut socket, _) = match listener.accept() {
@@ -108,7 +105,7 @@ pub fn serve(root: &Path, documents: Documents) -> Result<Bridge, String> {
                         .filter(|(uri, _)| uri.ends_with(".lua") && uri.starts_with(&prefix))
                         .map(|(uri, d)| json!({"uri":uri,"source":d.text,"version":d.version}))
                         .collect();
-                    (200, json!({"root":root,"buffers":overlays,"environment":*client_environment.read().unwrap_or_else(|e| e.into_inner())}).to_string())
+                    (200, json!({"root":root,"buffers":overlays}).to_string())
                 }
             } else {
                 (403, "{}".into())
@@ -121,7 +118,7 @@ pub fn serve(root: &Path, documents: Documents) -> Result<Bridge, String> {
         stop,
         address,
         thread: Some(thread),
-        environment,
+        inputs,
     })
 }
 
@@ -157,10 +154,21 @@ mod tests {
                 probe_offsets: vec![],
             },
         )])));
-        let bridge = serve(Path::new("/fixture/"), docs.clone()).unwrap();
+        let root = std::env::temp_dir().join(format!("typeql-live-{}", uuid::Uuid::new_v4()));
+        let uri = crate::worker::file_uri(&root.join("consumer.lua"));
+        let document = docs
+            .write()
+            .unwrap()
+            .remove("file:///fixture/consumer.lua")
+            .unwrap();
+        docs.write().unwrap().insert(uri, document);
+        let bridge = serve(&root, docs.clone()).unwrap();
+        bridge.set_environment(json!({"A_SECRET":"must-never-be-returned"}));
         let first = request(&bridge.endpoint, false);
         let body: Value = serde_json::from_str(first.split_once("\r\n\r\n").unwrap().1).unwrap();
         assert_eq!(body["buffers"][0]["source"], "local result=1");
+        assert!(body.get("environment").is_none());
+        assert!(!first.contains("A_SECRET") && !first.contains("must-never-be-returned"));
         docs.write().unwrap().clear();
         assert!(request(&bridge.endpoint, false).contains("\"buffers\":[]"));
         assert!(request(&bridge.endpoint, true).starts_with("HTTP/1.1 403"));
@@ -174,5 +182,6 @@ mod tests {
             .to_owned();
         drop(bridge);
         assert!(std::net::TcpStream::connect(address).is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

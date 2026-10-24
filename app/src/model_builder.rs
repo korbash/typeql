@@ -40,7 +40,7 @@ static PROJECTS: OnceLock<Mutex<HashMap<PathBuf, Weak<ModelBuilder>>>> = OnceLoc
 pub struct Subscription {
     shared: Weak<Shared>,
     id: u64,
-    remote: Option<(std::net::TcpStream, JoinHandle<()>)>,
+    remote: Option<(crate::local_transport::Stream, JoinHandle<()>)>,
 }
 impl Drop for Subscription {
     fn drop(&mut self) {
@@ -119,6 +119,13 @@ impl ModelBuilder {
             version_snapshot: Default::default(),
         });
         Ok(model)
+    }
+    pub(crate) fn register_owner(self: &Arc<Self>) {
+        PROJECTS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .insert(self.workspace.root.clone(), Arc::downgrade(self));
     }
     pub fn subscribe(&self, listener: Listener) -> Subscription {
         if let Some(remote) = &self.remote {

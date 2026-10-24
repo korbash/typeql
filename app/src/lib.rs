@@ -17,3 +17,7 @@ pub mod workspace_owner;
 
 mod engine_transport;
 pub mod lua_worker;
+
+mod local_transport;
+
+mod input_provider;

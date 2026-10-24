@@ -6,14 +6,16 @@ use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
     io::{BufReader, Read, Write},
-    net::{Shutdown, TcpListener, TcpStream},
+    net::Shutdown,
     path::Path,
     process::{Command, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-const PROTOCOL: u32 = 1;
+use crate::local_transport::{self, Listener, Stream};
+
+const PROTOCOL: u32 = 2;
 fn compatibility(workspace: &Workspace) -> Value {
     json!([
         PROTOCOL,
@@ -25,12 +27,12 @@ fn compatibility(workspace: &Workspace) -> Value {
         crate::platform::normalized(&workspace.store_path())
     ])
 }
-fn read(stream: &TcpStream) -> Result<Value, String> {
+fn read(stream: &Stream) -> Result<Value, String> {
     // No buffered read-ahead: connect replies are immediately followed by binary IPC.
     protocol::read_message(&mut BufReader::with_capacity(1, stream))?
         .ok_or_else(|| "Workspace owner disconnected".into())
 }
-fn write(stream: &TcpStream, value: &Value) -> Result<(), String> {
+fn write(stream: &Stream, value: &Value) -> Result<(), String> {
     protocol::write_message(&mut &*stream, value)
 }
 fn result(value: Value) -> Result<Value, String> {
@@ -46,12 +48,19 @@ fn private_file(path: &Path) -> Result<File, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    options.open(path).map_err(|e| e.to_string())
+    let file = options.open(path).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(file)
 }
 struct Lifetime {
-    hold: TcpStream,
+    hold: Stream,
 }
 impl Drop for Lifetime {
     fn drop(&mut self) {
@@ -62,6 +71,7 @@ impl Drop for Lifetime {
 pub struct Client {
     address: String,
     token: String,
+    pid: u32,
     compatibility: Value,
     owner: String,
     _lifetime: Arc<Lifetime>,
@@ -69,7 +79,7 @@ pub struct Client {
 impl Client {
     pub fn connect(workspace: &Workspace) -> Result<Self, String> {
         let directory = workspace.root.join(".typeql");
-        fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+        local_transport::private_directory(&directory)?;
         let startup = private_file(&directory.join("workspace-owner-start.lock"))?;
         startup.lock().map_err(|e| e.to_string())?;
         let metadata = directory.join("workspace-owner.json");
@@ -81,26 +91,32 @@ impl Client {
                     if let (Some(address), Some(token)) =
                         (info["address"].as_str(), info["token"].as_str())
                     {
-                        if let Ok(stream) = TcpStream::connect(address) {
-                            stream
-                                .set_read_timeout(Some(Duration::from_secs(30)))
-                                .map_err(|e| e.to_string())?;
-                            write(
-                                &stream,
-                                &json!({"token":token,"compatibility":compatibility(workspace),"method":"hold","environment":std::env::vars().collect::<std::collections::BTreeMap<_,_>>()}),
-                            )?;
-                            let owner = result(read(&stream)?)?
-                                .as_str()
-                                .ok_or("Invalid owner identity")?
-                                .to_owned();
-                            stream.set_nonblocking(true).map_err(|e| e.to_string())?;
-                            return Ok(Self {
-                                address: address.into(),
-                                token: token.into(),
-                                compatibility: compatibility(workspace),
-                                owner,
-                                _lifetime: Arc::new(Lifetime { hold: stream }),
-                            });
+                        let pid = info["pid"].as_u64().ok_or("Missing owner PID")? as u32;
+                        let lock = private_file(&directory.join("workspace-owner.lock"))?;
+                        if lock.try_lock().is_err() && is_local_address(address) {
+                            if let Ok(stream) = Stream::connect(address) {
+                                local_transport::verify(&stream, pid)?;
+                                stream
+                                    .set_read_timeout(Some(Duration::from_secs(30)))
+                                    .map_err(|e| e.to_string())?;
+                                write(
+                                    &stream,
+                                    &json!({"token":token,"compatibility":compatibility(workspace),"method":"hold"}),
+                                )?;
+                                let owner = result(read(&stream)?)?
+                                    .as_str()
+                                    .ok_or("Invalid owner identity")?
+                                    .to_owned();
+                                stream.set_nonblocking(true).map_err(|e| e.to_string())?;
+                                return Ok(Self {
+                                    address: address.into(),
+                                    token: token.into(),
+                                    pid,
+                                    compatibility: compatibility(workspace),
+                                    owner,
+                                    _lifetime: Arc::new(Lifetime { hold: stream }),
+                                });
+                            }
                         }
                     }
                 }
@@ -132,8 +148,8 @@ impl Client {
                     std::thread::spawn(move || {
                         let _ = child.wait();
                     });
+                    launched = true;
                 }
-                launched = true;
             }
             if Instant::now() >= deadline {
                 return Err("Workspace owner did not start; inspect .typeql/workspace-owner.log. An existing owner is never stopped automatically.".into());
@@ -141,9 +157,9 @@ impl Client {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    pub fn open(&self, method: &str, params: Value) -> Result<TcpStream, String> {
-        let stream = TcpStream::connect(&self.address).map_err(|e| e.to_string())?;
-        stream.set_nodelay(true).map_err(|e| e.to_string())?;
+    pub fn open(&self, method: &str, params: Value) -> Result<Stream, String> {
+        let stream = Stream::connect(&self.address).map_err(|e| e.to_string())?;
+        local_transport::verify(&stream, self.pid)?;
         write(
             &stream,
             &json!({"token":self.token,"compatibility":self.compatibility,"owner":self.owner,"method":method,"params":params}),
@@ -151,7 +167,7 @@ impl Client {
         Ok(stream)
     }
     pub fn is_alive(&self) -> bool {
-        match self._lifetime.hold.peek(&mut [0]) {
+        match local_transport::peek(&self._lifetime.hold, &mut [0]) {
             Ok(0) => false,
             Ok(_) => true,
             Err(error) => error.kind() == std::io::ErrorKind::WouldBlock,
@@ -172,7 +188,7 @@ impl Client {
             if cancel.load(std::sync::atomic::Ordering::Acquire) {
                 return Err(crate::worker::REQUEST_CANCELLED.into());
             }
-            match stream.peek(&mut [0]) {
+            match local_transport::peek(&stream, &mut [0]) {
                 Ok(0) => return Err("Workspace owner disconnected".into()),
                 Ok(_) => {
                     stream.set_nonblocking(false).map_err(|e| e.to_string())?;
@@ -193,7 +209,7 @@ impl Client {
             if cancel() {
                 return Err(crate::worker::REQUEST_CANCELLED.into());
             }
-            match stream.peek(&mut byte) {
+            match local_transport::peek(&stream, &mut byte) {
                 Ok(0) => return Err("Workspace owner disconnected".into()),
                 Ok(_) => {
                     stream.set_nonblocking(false).map_err(|e| e.to_string())?;
@@ -212,13 +228,7 @@ impl Client {
         let session = info["session"].as_u64().ok_or("Invalid engine session")?;
         #[cfg(unix)]
         {
-            let (local, peer) =
-                std::os::unix::net::UnixStream::pair().map_err(|e| e.to_string())?;
-            std::thread::spawn(move || relay(stream, peer));
-            Ok(crate::engine_host::Endpoint {
-                session,
-                stream: local,
-            })
+            Ok(crate::engine_host::Endpoint { session, stream })
         }
         #[cfg(windows)]
         {
@@ -230,7 +240,7 @@ impl Client {
     }
 }
 #[cfg(unix)]
-fn relay(mut tcp: TcpStream, mut unix: std::os::unix::net::UnixStream) {
+fn relay(mut tcp: Stream, mut unix: std::os::unix::net::UnixStream) {
     let Ok(mut tcp_read) = tcp.try_clone() else {
         return;
     };
@@ -250,9 +260,23 @@ fn relay(mut tcp: TcpStream, mut unix: std::os::unix::net::UnixStream) {
 struct Context {
     sessions: HashSet<u64>,
     pools: HashMap<u64, u64>,
-    environment: Value,
 }
 type Owners = Arc<Mutex<HashMap<String, Context>>>;
+#[derive(Default)]
+struct Service {
+    stop: std::sync::atomic::AtomicBool,
+    connections: Mutex<HashMap<u64, Stream>>,
+    web: Mutex<Option<crate::web::owned::Service>>,
+}
+struct Connection {
+    id: u64,
+    service: Arc<Service>,
+}
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.service.connections.lock().unwrap().remove(&self.id);
+    }
+}
 struct ContextGuard {
     owner: String,
     owners: Owners,
@@ -273,12 +297,21 @@ impl Drop for ContextGuard {
 }
 pub fn run(workspace: Workspace) -> Result<i32, String> {
     let directory = workspace.root.join(".typeql");
-    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    local_transport::private_directory(&directory)?;
     let _lock = private_file(&directory.join("workspace-owner.lock"))?;
     _lock
         .try_lock()
         .map_err(|_| "A workspace owner is already running".to_owned())?;
-    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let address = socket_address(&directory)?;
+    #[cfg(unix)]
+    let _ = fs::remove_file(&address);
+    let listener = Listener::bind(&address).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&address, fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    }
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let token = format!(
         "{}{}",
@@ -288,12 +321,19 @@ pub fn run(workspace: Workspace) -> Result<i32, String> {
     let metadata = directory.join("workspace-owner.json");
     let mut file = private_file(&metadata)?;
     file.set_len(0).map_err(|e| e.to_string())?;
-    file.write_all(json!({"address":listener.local_addr().map_err(|e|e.to_string())?.to_string(),"token":token,"pid":std::process::id()}).to_string().as_bytes()).map_err(|e|e.to_string())?;
+    file.write_all(
+        json!({"address":address,"token":token,"pid":std::process::id()})
+            .to_string()
+            .as_bytes(),
+    )
+    .map_err(|e| e.to_string())?;
     let model = ModelBuilder::owned(workspace.clone())?;
+    model.register_owner();
+    let service = Arc::new(Service::default());
     let owners: Owners = Default::default();
     let mut idle = Instant::now();
     let mut tasks = Vec::new();
-    loop {
+    while !service.stop.load(std::sync::atomic::Ordering::Acquire) {
         tasks.retain(|task: &std::thread::JoinHandle<()>| !task.is_finished());
         match listener.accept() {
             Ok((stream, _)) => {
@@ -303,8 +343,20 @@ pub fn run(workspace: Workspace) -> Result<i32, String> {
                     model.clone(),
                     owners.clone(),
                 );
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                service
+                    .connections
+                    .lock()
+                    .unwrap()
+                    .insert(id, stream.try_clone().map_err(|e| e.to_string())?);
+                let service = service.clone();
                 tasks.push(std::thread::spawn(move || {
-                    let _ = handle(stream, &token, &workspace, model, owners);
+                    let _connection = Connection {
+                        id,
+                        service: service.clone(),
+                    };
+                    let _ = handle(stream, &token, &workspace, model, owners, service);
                 }));
                 idle = Instant::now();
             }
@@ -312,6 +364,15 @@ pub fn run(workspace: Workspace) -> Result<i32, String> {
                 std::thread::sleep(Duration::from_millis(10))
             }
             Err(e) => return Err(e.to_string()),
+        }
+        let web_used = service
+            .web
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|web| web.activity.last_used());
+        if let Some(used) = web_used {
+            idle = idle.max(used);
         }
         if !owners.lock().unwrap().is_empty() || !tasks.is_empty() {
             idle = Instant::now();
@@ -322,21 +383,45 @@ pub fn run(workspace: Workspace) -> Result<i32, String> {
             break;
         }
     }
+    for stream in service.connections.lock().unwrap().values() {
+        let _ = stream.shutdown(Shutdown::Both);
+    }
+    service.web.lock().unwrap().take();
     model.shutdown();
+    for task in tasks {
+        let _ = task.join();
+    }
     let _ = fs::remove_file(metadata);
+    #[cfg(unix)]
+    let _ = fs::remove_file(address);
     Ok(0)
 }
 fn handle(
-    stream: TcpStream,
+    stream: Stream,
     token: &str,
     workspace: &Workspace,
     model: Arc<ModelBuilder>,
     owners: Owners,
+    service: Arc<Service>,
 ) -> Result<(), String> {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .map_err(|e| e.to_string())?;
     let request = read(&stream)?;
     if request["token"] != token {
         return Err("Invalid owner capability".into());
     }
+    if request["method"] == "stop" {
+        if request["root"] != crate::platform::normalized(&workspace.root) {
+            return Err("Foreign workspace stop request".into());
+        }
+        write(&stream, &json!({"result":true}))?;
+        service
+            .stop
+            .store(true, std::sync::atomic::Ordering::Release);
+        return Ok(());
+    }
+    stream.set_read_timeout(None).map_err(|e| e.to_string())?;
     if request["compatibility"] != compatibility(workspace) {
         return write(
             &stream,
@@ -346,13 +431,10 @@ fn handle(
     let method = request["method"].as_str().unwrap_or("");
     if method == "hold" {
         let owner = uuid::Uuid::new_v4().to_string();
-        owners.lock().unwrap().insert(
-            owner.clone(),
-            Context {
-                environment: request["environment"].clone(),
-                ..Default::default()
-            },
-        );
+        owners
+            .lock()
+            .unwrap()
+            .insert(owner.clone(), Context::default());
         let _guard = ContextGuard {
             owner: owner.clone(),
             owners: owners.clone(),
@@ -374,7 +456,8 @@ fn handle(
         }));
         stream.set_nonblocking(true).map_err(|e| e.to_string())?;
         loop {
-            if matches!(stream.peek(&mut [0]), Ok(0)) || !owners.lock().unwrap().contains_key(owner)
+            if matches!(local_transport::peek(&stream, &mut [0]), Ok(0))
+                || !owners.lock().unwrap().contains_key(owner)
             {
                 return Ok(());
             }
@@ -386,7 +469,7 @@ fn handle(
         }
     }
     let session = params["session"].as_u64().unwrap_or(0);
-    if matches!(method, "bind" | "disconnect" | "script")
+    if matches!(method, "bind" | "disconnect" | "script" | "observed")
         && !owners
             .lock()
             .unwrap()
@@ -412,6 +495,17 @@ fn handle(
         0
     };
     let answer: Result<Value, String> = (|| match method {
+        "explorer" => {
+            let mut web = service.web.lock().unwrap();
+            if web.as_ref().is_some_and(|service| service.is_finished()) {
+                web.take();
+            }
+            if web.is_none() {
+                *web = Some(crate::web::owned::Service::start(&workspace.root)?);
+            }
+            web.as_ref().unwrap().ensure_current(&workspace.root)?;
+            serde_json::to_value(&web.as_ref().unwrap().explorer).map_err(|e| e.to_string())
+        }
         "connect" => {
             let endpoint = model.host.connect()?;
             let session = endpoint.session;
@@ -440,17 +534,7 @@ fn handle(
             return Ok(Value::Null);
         }
         "bind" => {
-            let environment = if params["environment"].is_object() {
-                params["environment"].clone()
-            } else {
-                owners
-                    .lock()
-                    .unwrap()
-                    .get(owner)
-                    .ok_or("Client context closed")?
-                    .environment
-                    .clone()
-            };
+            let environment = params["environment"].clone();
             model
                 .host
                 .bind_context(
@@ -484,7 +568,7 @@ fn handle(
         }
         "wait" => {
             stream.set_nonblocking(true).map_err(|e| e.to_string())?;
-            model.wait(|| matches!(stream.peek(&mut [0]), Ok(0)))?;
+            model.wait(|| matches!(local_transport::peek(&stream, &mut [0]), Ok(0)))?;
             stream.set_nonblocking(false).map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
@@ -493,18 +577,10 @@ fn handle(
             Ok(Value::Null)
         }
         "stats" => model.host.stats(),
+        "environment_names" => model.host.environment_names(),
+        "observed" => model.host.observed_inputs(session),
         "script" => {
-            let environment = if params["environment"].is_object() {
-                params["environment"].clone()
-            } else {
-                owners
-                    .lock()
-                    .unwrap()
-                    .get(owner)
-                    .ok_or("Client context closed")?
-                    .environment
-                    .clone()
-            };
+            let environment = params["environment"].clone();
             model
                 .host
                 .bind_script_context(session, environment)
@@ -544,4 +620,130 @@ fn handle(
             Err(error) => json!({"error":error}),
         },
     )
+}
+
+fn socket_address(directory: &Path) -> Result<String, String> {
+    #[cfg(unix)]
+    {
+        Ok(
+            local_transport::socket_path(directory, "workspace-owner.sock")?
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+    #[cfg(windows)]
+    {
+        Ok(format!(
+            r"\\.\pipe\typeql-owner-{}",
+            crate::web::settings::hash(directory.to_string_lossy().as_bytes())
+        ))
+    }
+}
+fn is_local_address(address: &str) -> bool {
+    #[cfg(unix)]
+    {
+        address.starts_with('/')
+    }
+    #[cfg(windows)]
+    {
+        address.starts_with(r"\\.\pipe\typeql-")
+    }
+}
+
+/// Explicit recovery works across SDK hash changes; it never starts an owner.
+pub fn stop(workspace: &Workspace) -> Result<(), String> {
+    let directory = workspace.root.join(".typeql");
+    local_transport::private_directory(&directory)?;
+    let startup = private_file(&directory.join("workspace-owner-start.lock"))?;
+    startup.lock().map_err(|e| e.to_string())?;
+    let lock = private_file(&directory.join("workspace-owner.lock"))?;
+    if lock.try_lock().is_ok() {
+        return Ok(());
+    }
+    let info: Value = serde_json::from_slice(
+        &fs::read(directory.join("workspace-owner.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let address=info["address"].as_str().filter(|s|is_local_address(s)).ok_or("Legacy TCP owner: close its clients and stop that owner process explicitly before upgrading")?;
+    let stream = Stream::connect(address).map_err(|e| e.to_string())?;
+    local_transport::verify(
+        &stream,
+        info["pid"].as_u64().ok_or("Missing owner PID")? as u32,
+    )?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| e.to_string())?;
+    write(
+        &stream,
+        &json!({"token":info["token"],"method":"stop","root":crate::platform::normalized(&workspace.root)}),
+    )?;
+    result(read(&stream)?)?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while lock.try_lock().is_err() {
+        if Instant::now() >= deadline {
+            return Err("Owner is still shutting down".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    #[test]
+    fn client_sends_only_observed_environment_digests_after_peer_verification() {
+        use sha2::{Digest, Sha256};
+        let root = std::env::temp_dir().join(format!("typeql-owner-wire-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("typeql.json"), "{}").unwrap();
+        let workspace = Workspace::load(&root).unwrap();
+        let directory = root.join(".typeql");
+        local_transport::private_directory(&directory).unwrap();
+        let lock = private_file(&directory.join("workspace-owner.lock")).unwrap();
+        lock.lock().unwrap();
+        let address = socket_address(&directory).unwrap();
+        let listener = Listener::bind(&address).unwrap();
+        fs::write(
+            directory.join("workspace-owner.json"),
+            json!({"address":address,"token":"test-capability","pid":std::process::id()})
+                .to_string(),
+        )
+        .unwrap();
+        let server = std::thread::spawn(move || {
+            let (hold, _) = listener.accept().unwrap();
+            #[cfg(target_os = "linux")]
+            assert!(local_transport::verify(&hold, std::process::id().wrapping_add(1)).is_err());
+            let request = read(&hold).unwrap();
+            assert_eq!(request["method"], "hold");
+            assert!(request.get("environment").is_none());
+            write(&hold, &json!({"result":"client-context"})).unwrap();
+            let (names, _) = listener.accept().unwrap();
+            assert_eq!(read(&names).unwrap()["method"], "environment_names");
+            write(&names, &json!({"result":["OBSERVED","ABSENT"]})).unwrap();
+            let (script, _) = listener.accept().unwrap();
+            let request = read(&script).unwrap();
+            assert_eq!(request["method"], "script");
+            assert_eq!(
+                request["params"]["environment"],
+                json!({"hashes":{"OBSERVED":format!("{:x}",Sha256::digest(b"private-value")),"ABSENT":null}})
+            );
+            assert!(!request.to_string().contains("unused-secret"));
+            write(&script, &json!({"result":7})).unwrap();
+        });
+        let client = Client::connect(&workspace).unwrap();
+        let host = crate::engine_host::Host::remote(client);
+        assert_eq!(
+            host.bind_script_environment(
+                1,
+                json!({"OBSERVED":"private-value","UNUSED":"unused-secret"})
+            )
+            .unwrap(),
+            7
+        );
+        drop(host);
+        server.join().unwrap();
+        drop(lock);
+        fs::remove_dir_all(root).unwrap();
+    }
 }

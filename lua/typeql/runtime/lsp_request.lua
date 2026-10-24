@@ -18,7 +18,7 @@ function M.evaluate(message)
       elseif operation=='recalculate' then
         if type(request.application.document)=='string' then session.document(request.application.document) else session.project() end
         require('typeql.runtime.definitions').recalculate(request.application);result=true
-      elseif operation=='calculation_error' then result=N.request{operation='storage',method='work_error',id=request.id,message=request.message}
+      elseif operation=='calculation_error' then result=N.request{operation='storage',method='work_error',id=request.id,message=request.message,inputs=request.inputs}
       elseif operation=='diagnostic' then
         session.document(request.uri);result=require('typeql.json').array()
         local path=require('typeql.paths').from_uri(request.uri)
@@ -63,11 +63,6 @@ function M.evaluate(message)
     or {ok=false,error=tostring(result),code=not ok and require('typeql.native').error_code(result) or nil}
   response.dependencies=require('typeql.json').array()
   response.work=work
-  if not ok and message.operation=='recalculate' and message.request.application then
-    require('typeql._host').command(function()
-      N.request{operation='storage',method='work_error',id=message.request.application.id,message=tostring(result)}
-    end)
-  end
   response.model_inputs=model_inputs
   local dependencies=session and session.dependencies or {}
   for _,path in ipairs(model_inputs or {}) do dependencies[path]=true end
