@@ -173,7 +173,7 @@ fn main() {
         project_root()
             .and_then(|root| typeql_lsp::web::start(&root))
             .map(|explorer| {
-                println!("{}", serde_json::to_string(&explorer).unwrap());
+                println!("{}", serde_json::json!({"url":explorer.browser_url(),"origin":explorer.url,"directory":explorer.directory,"access_token":explorer.access_token}));
                 0
             })
     } else if arguments

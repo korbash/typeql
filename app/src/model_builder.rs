@@ -34,6 +34,7 @@ pub struct ModelBuilder {
     shared: Arc<Shared>,
     thread: Mutex<Option<JoinHandle<()>>>,
     remote: Option<crate::workspace_owner::Client>,
+    model_inputs: Option<Value>,
     version_snapshot: Mutex<Option<crate::inputs::Snapshot>>,
 }
 static PROJECTS: OnceLock<Mutex<HashMap<PathBuf, Weak<ModelBuilder>>>> = OnceLock::new();
@@ -81,6 +82,7 @@ impl ModelBuilder {
                 }),
                 thread: Mutex::new(None),
                 remote: Some(remote),
+                model_inputs: None,
                 version_snapshot: Default::default(),
             })
         };
@@ -88,8 +90,14 @@ impl ModelBuilder {
         Ok(model)
     }
     pub(crate) fn owned(workspace: Workspace) -> Result<Arc<Self>, String> {
+        Self::owned_with_inputs(workspace, None)
+    }
+    pub(crate) fn owned_with_inputs(
+        workspace: Workspace,
+        model_inputs: Option<Value>,
+    ) -> Result<Arc<Self>, String> {
         workspace.verify()?;
-        let host = Host::start_owned(workspace.clone())?;
+        let host = Host::start_owned_with_inputs(workspace.clone(), model_inputs.clone())?;
         let shared = Arc::new(Shared {
             status: Mutex::new(Status::default()),
             inputs: Mutex::new(BTreeMap::new()),
@@ -106,9 +114,10 @@ impl ModelBuilder {
         let run = shared.clone();
         let worker_host = host.clone();
         let project = workspace.clone();
+        let worker_inputs = model_inputs.clone();
         let thread = std::thread::Builder::new()
             .name("typeql-model-builder".into())
-            .spawn(move || manage(project, worker_host, run))
+            .spawn(move || manage(project, worker_host, run, worker_inputs))
             .map_err(|e| e.to_string())?;
         let model = Arc::new(Self {
             host,
@@ -116,9 +125,13 @@ impl ModelBuilder {
             shared,
             thread: Mutex::new(Some(thread)),
             remote: None,
+            model_inputs,
             version_snapshot: Default::default(),
         });
         Ok(model)
+    }
+    pub(crate) fn model_inputs(&self) -> Option<&Value> {
+        self.model_inputs.as_ref()
     }
     pub(crate) fn register_owner(self: &Arc<Self>) {
         PROJECTS
@@ -441,7 +454,7 @@ impl InputWatch {
         }
     }
 }
-fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
+fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, model_inputs: Option<Value>) {
     let mut files = BTreeMap::new();
     let module = workspace.entrypoint.replace('.', "/");
     for path in [
@@ -536,6 +549,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
             }
         });
         let mut worker = Worker::builder(host.clone());
+        worker.set_environment(model_inputs.clone());
         worker.set_cancellation(cancel.clone());
         let result = (|| {
             let current = Workspace::load(&workspace.root)?;

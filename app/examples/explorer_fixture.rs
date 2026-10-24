@@ -71,7 +71,15 @@ async fn main() {
         let _ = tokio::signal::ctrl_c().await;
         stop.cancel();
     });
-    web::serve(listener, settings, Arc::new(Fixture), shutdown)
-        .await
-        .unwrap();
+    let access_token = std::env::var("TYPEQL_HTTP_ACCESS_TOKEN")
+        .expect("fixture requires a private launch capability");
+    web::serve(
+        listener,
+        settings,
+        Arc::new(Fixture),
+        shutdown,
+        access_token,
+    )
+    .await
+    .unwrap();
 }

@@ -15,6 +15,7 @@ use std::{
 };
 
 pub struct Provider {
+    pub descriptor: Value,
     path: PathBuf,
     registration: PathBuf,
     source: Arc<RwLock<Option<Value>>>,
@@ -23,6 +24,22 @@ pub struct Provider {
 }
 impl Provider {
     pub fn start(root: &Path, editor: &str) -> Result<Self, String> {
+        Self::start_with(root, editor, None, false)
+    }
+    pub fn cached(root: &Path, source: Value) -> Result<Self, String> {
+        Self::start_with(
+            root,
+            &format!("owner-inputs:{}", uuid::Uuid::new_v4()),
+            Some(source),
+            true,
+        )
+    }
+    fn start_with(
+        root: &Path,
+        editor: &str,
+        initial: Option<Value>,
+        remember: bool,
+    ) -> Result<Self, String> {
         local_transport::private_directory(&root.join(".typeql"))?;
         let directory = root.join(".typeql/editor-inputs");
         local_transport::private_directory(&directory)?;
@@ -57,11 +74,12 @@ impl Provider {
             .map_err(|e| e.to_string())?
             .write_all(descriptor.to_string().as_bytes())
             .map_err(|e| e.to_string())?;
-        let source = Arc::new(RwLock::new(None));
+        let source = Arc::new(RwLock::new(initial));
         let inputs = source.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let halt = stop.clone();
         let thread = std::thread::spawn(move || {
+            let mut observed = std::collections::HashMap::<String, Option<String>>::new();
             while !halt.load(Ordering::Acquire) {
                 let stream = match listener.accept() {
                     Ok((stream, _)) => stream,
@@ -89,7 +107,19 @@ impl Provider {
                 }) {
                     match value(environment.as_ref(), name) {
                         Ok(value) => {
+                            if remember {
+                                observed.insert(name.into(), value.clone());
+                            }
                             values.insert(name.into(), json!(value));
+                        }
+                        Err(_) if remember => {
+                            values.insert(
+                                name.into(),
+                                json!(observed
+                                    .get(name)
+                                    .cloned()
+                                    .unwrap_or_else(|| std::env::var(name).ok())),
+                            );
                         }
                         Err(_) => {
                             values.clear();
@@ -101,6 +131,7 @@ impl Provider {
             }
         });
         Ok(Self {
+            descriptor,
             path,
             registration,
             source,
@@ -168,4 +199,32 @@ pub fn value(source: Option<&Value>, name: &str) -> Result<Option<String>, Strin
         return Err("Input provider did not return the requested name".into());
     }
     Ok(response["values"][name].as_str().map(str::to_owned))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn owner_retains_only_observed_values_after_the_launcher_disconnects() {
+        let root =
+            std::env::temp_dir().join(format!("typeql-observed-env-{}", uuid::Uuid::new_v4()));
+        let parent = Provider::start(&root, "launch").unwrap();
+        parent.set_source(Some(
+            json!({"OBSERVED":"model-value","NEVER_REQUESTED":"unneeded-secret"}),
+        ));
+        let proxy = Provider::cached(&root, json!({"provider":parent.descriptor})).unwrap();
+        let source = json!({"provider":proxy.descriptor});
+        assert_eq!(
+            value(Some(&source), "OBSERVED").unwrap().as_deref(),
+            Some("model-value")
+        );
+        drop(parent);
+        assert_eq!(
+            value(Some(&source), "OBSERVED").unwrap().as_deref(),
+            Some("model-value")
+        );
+        assert_eq!(value(Some(&source), "NEVER_REQUESTED").unwrap(), None);
+        drop(proxy);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

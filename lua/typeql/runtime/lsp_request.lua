@@ -17,6 +17,7 @@ function M.evaluate(message)
       elseif operation=='model' then session.project();result=true
       elseif operation=='recalculate' then
         if type(request.application.document)=='string' then session.document(request.application.document) else session.project() end
+        N.request{operation='storage',method='recipe_enter',id=request.application.id}
         require('typeql.runtime.definitions').recalculate(request.application);result=true
       elseif operation=='calculation_error' then result=N.request{operation='storage',method='work_error',id=request.id,message=request.message,inputs=request.inputs}
       elseif operation=='diagnostic' then

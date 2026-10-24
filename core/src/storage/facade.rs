@@ -1060,6 +1060,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                             .ok_or("missing application result")?,
                     },
                 )?;
+                db.clear_failure(id)?;
                 Ok(json!(true))
             }
         }

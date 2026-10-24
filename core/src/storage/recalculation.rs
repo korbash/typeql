@@ -2,7 +2,8 @@
 //! Recipes retain their last body so interruption cannot lose pending work.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
-pub(super) const ERRORS: TableDefinition<u64, &[u8]> = TableDefinition::new("calculation.errors");
+pub(super) const ERRORS: TableDefinition<(u64, &str), &[u8]> =
+    TableDefinition::new("calculation.errors");
 #[derive(Serialize, Deserialize)]
 pub(super) struct Failure {
     message: String,
@@ -150,7 +151,9 @@ mod tests {
         assert_eq!(work["applications"].as_array().unwrap().len(), 1);
         assert_eq!(work["applications"][0]["id"], independent);
         assert_eq!(db.work_errors().unwrap().as_array().unwrap().len(), 1);
+        db.commit().unwrap();
         std::fs::write(&file, "fixed").unwrap();
+        db.start_command().unwrap();
         assert_eq!(
             db.stale_work().unwrap()["applications"]
                 .as_array()
@@ -159,6 +162,77 @@ mod tests {
             2
         );
         assert_eq!(db.work_errors().unwrap(), json!([]));
+        std::fs::remove_file(file).unwrap();
+    }
+    #[test]
+    fn failure_rows_are_scoped_and_success_removes_the_current_context_row() {
+        let db = Store::memory().unwrap();
+        let f = function(&db, "scope.lua");
+        let value = save(&db, json!({"kind":"Literal","value":1}), &[f]);
+        let put = json!({"method":"application_put","function_id":f,"arguments":[],"result":value,"inputs":[]});
+        db.evaluate(&put).unwrap();
+        db.invalidate(&[f]).unwrap();
+        let id = db.stale_work().unwrap()["applications"][0]["id"]
+            .as_u64()
+            .unwrap();
+        db.commit().unwrap();
+        let scope = |name: &str| {
+            let mut inputs = crate::EngineInputs::default();
+            inputs.failure_context = name.into();
+            *db.explicit_inputs.borrow_mut() = Some(inputs);
+            db.start_command().unwrap();
+        };
+        scope("a");
+        db.work_error(id, "draft a").unwrap();
+        db.commit().unwrap();
+        scope("b");
+        db.work_error(id, "draft b").unwrap();
+        db.commit().unwrap();
+        scope("a");
+        assert_eq!(db.work_errors().unwrap()[0]["message"], "draft a");
+        db.evaluate(&put).unwrap();
+        assert!(!db.failures().unwrap().contains_key(&id));
+        db.commit().unwrap();
+        scope("b");
+        assert_eq!(db.failures().unwrap()[&id].message, "draft b");
+    }
+    #[test]
+    fn failure_input_files_are_hashed_once_per_command() {
+        use sha2::{Digest, Sha256};
+        let db = Store::memory().unwrap();
+        let f = function(&db, "reads.lua");
+        let a = save(&db, json!({"kind":"Literal","value":1}), &[f]);
+        let b = save(&db, json!({"kind":"Literal","value":2}), &[f]);
+        let one = application(&db, f, a, f);
+        let two = application(&db, f, b, f);
+        db.invalidate(&[f]).unwrap();
+        let file = std::env::temp_dir().join(format!(
+            "typeql-failure-cache-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&file, "broken").unwrap();
+        let inputs = json!({"files":{file.to_string_lossy().to_string():format!("{:x}",Sha256::digest(b"broken"))},"environment":{}});
+        db.work_error_inputs(one, "one", inputs.clone()).unwrap();
+        db.work_error_inputs(two, "two", inputs).unwrap();
+        for _ in 0..3 {
+            assert_eq!(db.work_errors().unwrap().as_array().unwrap().len(), 2);
+            db.stale_work().unwrap();
+        }
+        assert_eq!(db.failure_files.borrow().len(), 1);
+        assert_eq!(db.failure_checks.borrow().len(), 2);
+        db.commit().unwrap();
+        db.start_command().unwrap();
+        assert!(db.failure_files.borrow().is_empty());
+        db.work_errors().unwrap();
+        #[cfg(unix)]
+        assert_eq!(
+            db.failure_disk_reads.get(),
+            1,
+            "unchanged files must not be rehashed for the next diagnostic"
+        );
         std::fs::remove_file(file).unwrap();
     }
     #[test]
@@ -247,6 +321,39 @@ impl Store {
         hash.update(encode(inputs)?);
         Ok(format!("{:x}", hash.finalize()))
     }
+    pub(super) fn failure_context(&self) -> String {
+        self.explicit_inputs
+            .borrow()
+            .as_ref()
+            .map(|i| i.failure_context.clone())
+            .unwrap_or_default()
+    }
+    fn failure_matches(&self, id: u64, failure: &Failure) -> Result<bool> {
+        let key = (id, failure.fingerprint.clone());
+        if let Some(value) = self.failure_checks.borrow().get(&key) {
+            return Ok(*value);
+        }
+        let matches = self
+            .failure_fingerprint(id, &self.current_failure_inputs(&failure.inputs))?
+            == failure.fingerprint;
+        self.failure_checks.borrow_mut().insert(key, matches);
+        Ok(matches)
+    }
+    pub(super) fn clear_failure(&self, id: u64) -> Result<()> {
+        let context = self.failure_context();
+        self.write(|tx| {
+            if tx
+                .open_table(ERRORS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .remove((id, context.as_str()))
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .is_some()
+            {
+                self.changed.set(true);
+            }
+            Ok(())
+        })
+    }
     fn current_failure_inputs(&self, inputs: &serde_json::Value) -> serde_json::Value {
         use sha2::{Digest, Sha256};
         let mut files = BTreeMap::new();
@@ -257,6 +364,10 @@ impl Store {
             .into_iter()
             .flat_map(|files| files.keys())
         {
+            if let Some(hash) = self.failure_files.borrow().get(path).cloned() {
+                files.insert(path, hash);
+                continue;
+            }
             let overlay = self
                 .explicit_inputs
                 .borrow()
@@ -266,10 +377,38 @@ impl Store {
                 Some(source) => {
                     source.map(|source| format!("{:x}", Sha256::digest(source.as_bytes())))
                 }
-                None => std::fs::read(path)
-                    .ok()
-                    .map(|bytes| format!("{:x}", Sha256::digest(bytes))),
+                None => {
+                    #[cfg(unix)]
+                    if let Some(file) = self
+                        .failure_disk
+                        .borrow()
+                        .get(path)
+                        .filter(|file| file.unchanged(std::path::Path::new(path)))
+                        .cloned()
+                    {
+                        files.insert(path, file.hash.clone());
+                        self.failure_files
+                            .borrow_mut()
+                            .insert(path.clone(), file.hash);
+                        continue;
+                    }
+                    self.failure_disk_reads
+                        .set(self.failure_disk_reads.get() + 1);
+                    let file = crate::inputs::File::read(std::path::Path::new(path)).ok();
+                    let hash = file.as_ref().and_then(|file| file.hash.clone());
+                    if let Some(file) = file {
+                        let mut cache = self.failure_disk.borrow_mut();
+                        if cache.len() >= 1024 {
+                            cache.clear();
+                        }
+                        cache.insert(path.clone(), file);
+                    }
+                    hash
+                }
             };
+            self.failure_files
+                .borrow_mut()
+                .insert(path.clone(), digest.clone());
             files.insert(path, digest);
         }
         for name in inputs["environment"]
@@ -288,12 +427,20 @@ impl Store {
                 Err(redb::TableError::TableDoesNotExist(_)) => return Ok(BTreeMap::new()),
                 Err(error) => return Err(crate::CoreError::Storage(error.to_string())),
             };
+            let context = self.failure_context();
             table
                 .iter()
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .filter_map(|row| match row {
+                    Ok((key, value)) if key.value().1.is_empty() || key.value().1 == context => {
+                        Some(Ok((key, value)))
+                    }
+                    Ok(_) => None,
+                    Err(e) => Some(Err(e)),
+                })
                 .map(|row| {
                     let (id, bytes) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    Ok((id.value(), decode(bytes.value())?))
+                    Ok((id.value().0, decode(bytes.value())?))
                 })
                 .collect()
         })
@@ -389,7 +536,7 @@ impl Store {
                         .insert(row.id, encode(&row)?.as_slice())
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     errors
-                        .remove(row.id)
+                        .remove((row.id, self.failure_context().as_str()))
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     self.changed.set(true);
                 }
@@ -401,9 +548,7 @@ impl Store {
         use serde_json::{json, Value};
         let mut current = BTreeMap::new();
         for (id, failure) in self.failures()? {
-            if self.failure_fingerprint(id, &self.current_failure_inputs(&failure.inputs))?
-                == failure.fingerprint
-            {
+            if self.invalidated(id)? && self.failure_matches(id, &failure)? {
                 current.insert(id, failure);
             }
         }
@@ -505,10 +650,7 @@ impl Store {
         }
         let mut blocked = BTreeSet::new();
         for (id, failure) in self.failures()? {
-            if rows.contains_key(&id)
-                && self.failure_fingerprint(id, &self.current_failure_inputs(&failure.inputs))?
-                    == failure.fingerprint
-            {
+            if rows.contains_key(&id) && self.failure_matches(id, &failure)? {
                 blocked.insert(id);
             }
         }
@@ -580,20 +722,20 @@ impl Store {
         if !self.invalidated(id)? {
             return Ok(());
         }
-        let inputs = if inputs.is_null() {
-            serde_json::json!({"files":{},"environment":{}})
-        } else {
-            inputs
-        };
+        let inputs = serde_json::json!({
+            "files": inputs["files"].as_object().cloned().unwrap_or_default(),
+            "environment": inputs["environment"].as_object().cloned().unwrap_or_default()
+        });
         let failure = Failure {
             message: message.into(),
             fingerprint: self.failure_fingerprint(id, &inputs)?,
             inputs,
         };
+        let context = self.failure_context();
         self.write(|tx| {
             tx.open_table(ERRORS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .insert(id, encode(&failure)?.as_slice())
+                .insert((id, context.as_str()), encode(&failure)?.as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             self.changed.set(true);
             Ok(())

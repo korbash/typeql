@@ -7,6 +7,24 @@ const MAX_HEADER_BYTES: usize = 8 * 1024;
 pub struct Explorer {
     pub url: String,
     pub directory: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_token: Option<String>,
+}
+impl Explorer {
+    pub fn browser_url(&self) -> String {
+        self.browser_link("/")
+    }
+    pub fn browser_link(&self, path: &str) -> String {
+        format!(
+            "{}{}{}",
+            self.url.trim_end_matches('/'),
+            path,
+            self.access_token
+                .as_ref()
+                .map(|token| format!("#typeql-token={token}"))
+                .unwrap_or_default()
+        )
+    }
 }
 pub fn read_message(input: &mut impl BufRead) -> Result<Option<Value>, String> {
     read_frame(input)

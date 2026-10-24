@@ -57,7 +57,7 @@ if(process.argv[2]==='ci') {
     let stdout:string;
     try {({stdout}=await execute(binary, ['--web-start'], { env, cwd: root, timeout: 15000 }));}
     catch(error:any){error.message+='\n'+await readFile(join(root,'.typeql/explorer.log'),'utf8').catch(()=> '');throw error;}
-    const address = JSON.parse(stdout);
+    const address = JSON.parse(stdout);address.url=address.origin;
     const health = await (await fetch(address.url + '/api/health')).json() as any;
     return { ...address, health };
   };
@@ -89,7 +89,7 @@ test('Rust launcher serializes startup and rejects a stale service without stopp
   assert.notEqual(configured.health.pid, first.health.pid);
   assert.equal(await readFile(join(f.root, '.typeql/builds'), 'utf8'), 'x');
   // A request for a different PID cannot stop the owned service.
-  const { token } = await (await fetch(configured.url + '/api/session')).json() as any;
+  const { token } = await (await fetch(configured.url + '/api/session',{headers:{'X-TypeQL-Token':configured.access_token}})).json() as any;
   const rejected = await fetch(configured.url + '/api/service/stop', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-TypeQL-Token': token }, body: JSON.stringify({ ...configured.health, pid: configured.health.pid + 1 }) });
   assert.equal(rejected.status, 409);
   assert.equal((await (await fetch(configured.url + '/api/health')).json() as any).pid, configured.health.pid);

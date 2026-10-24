@@ -1,14 +1,15 @@
+import {captureAccess} from './access';
 import { Injectable } from '@angular/core';
 
 export type {Parameter, Preview, Database, CatalogItem, Column, Result} from '../../shared/wire.generated';
 
 @Injectable({ providedIn: 'root' })
 export class Api {
-  private token = '';
+  private token = captureAccess();
   async request<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const response = await fetch('/api' + path, {
       method: body === undefined ? 'GET' : 'POST', signal,
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json', 'X-TypeQL-Token': this.token },
+      headers: { ...(body === undefined ? {} : {'Content-Type':'application/json'}), 'X-TypeQL-Token':this.token },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const data = await response.json();

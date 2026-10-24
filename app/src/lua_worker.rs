@@ -150,7 +150,9 @@ impl Vm {
                 lua.create_function(move |_, name: String| {
                     if matches!(
                         name.as_str(),
-                        "TYPEQL_ROOT"
+                        "TYPEQL_EXPLORER_TOKEN"
+                            | "TYPEQL_EXPLORER_URL"
+                            | "TYPEQL_ROOT"
                             | "TYPEQL_LIBRARY_ROOT"
                             | "TYPEQL_STORE_FILE"
                             | "TYPEQL_PROJECT_MODULE"

@@ -30,6 +30,7 @@ impl Fixture {
             .env("TYPEQL_LSP_TRUST_PROJECT", "1")
             .env("TYPEQL_EXPLORER_AUTOSTART", "0")
             .env("TYPEQL_RECALCULATION_TIMEOUT_SECONDS", "1")
+            .env("TYPEQL_TEST_UNRELATED_SECRET", "must-not-reach-owner")
             .env_remove("TYPEQL_ROOT")
             .env_remove("TYPEQL_STORE_FILE")
             .env_remove("TYPEQL_STORE_INPUTS")
@@ -52,7 +53,13 @@ impl Fixture {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        child.wait_with_output().unwrap()
+        let mut result = child.wait_with_output().unwrap();
+        if args == ["--web-start"] && result.status.success() {
+            let mut data: Value = serde_json::from_slice(&result.stdout).unwrap();
+            data["url"] = data["origin"].clone();
+            result.stdout = serde_json::to_vec(&data).unwrap();
+        }
+        result
     }
     fn success(&self, args: &[&str]) -> Output {
         let result = self.run(args);
@@ -95,6 +102,135 @@ fn explorer_is_owned_and_stop_closes_http_and_all_client_sessions() {
     // The database lock has actually been released, so the next generation works.
     fixture.success(&["--web-start"]);
     fixture.success(&["owner", "stop"]);
+}
+
+#[test]
+fn knowing_the_http_port_does_not_grant_workspace_access() {
+    let fixture = Fixture::new();
+    let launch: Value = serde_json::from_slice(&fixture.success(&["--web-start"]).stdout).unwrap();
+    let origin = launch["url"].as_str().unwrap();
+    let anonymous = reqwest::blocking::Client::new();
+    for path in ["/api/session", "/api/catalog", "/api/code/files"] {
+        assert_eq!(
+            anonymous
+                .get(format!("{origin}{path}"))
+                .send()
+                .unwrap()
+                .status(),
+            403
+        );
+    }
+    let source =
+        "local f=assert(io.open('unauthorized-write','w'));f:write('bad');f:close();local result=1";
+    let input = json!({"operation":"hover","path":"attack.lua","source":source,"position":{"line":0,"character":5}});
+    for token in [None, Some("guessed")] {
+        let mut request = anonymous
+            .post(format!("{origin}/api/code/lsp"))
+            .json(&input);
+        if let Some(token) = token {
+            request = request.header("x-typeql-token", token);
+        }
+        assert_eq!(request.send().unwrap().status(), 403);
+    }
+    assert!(!fixture.0.join("unauthorized-write").exists());
+    #[cfg(target_os = "linux")]
+    {
+        let pid = fixture.info()["pid"].as_u64().unwrap();
+        let environment = fs::read(format!("/proc/{pid}/environ")).unwrap();
+        assert!(!environment
+            .windows(b"TYPEQL_TEST_UNRELATED_SECRET=".len())
+            .any(|part| part == b"TYPEQL_TEST_UNRELATED_SECRET="));
+    }
+    let response = anonymous
+        .get(format!("{origin}/api/session"))
+        .header("x-typeql-token", launch["access_token"].as_str().unwrap())
+        .send()
+        .unwrap();
+    assert_eq!(response.status(), 200);
+}
+
+#[test]
+fn a_larger_budget_can_finish_a_recipe_without_changing_its_inputs() {
+    let fixture = Fixture::new();
+    let model = r#"local tq=require('typeql');return function()
+      local p=tq.project();return {project=p,queries={slow=function()
+        local f=assert(io.open('attempts','a'));f:write('x');f:close()
+        local input=assert(io.open('mode')):read('*a')
+        if input=='slow' then local finish=os.clock()+2;while os.clock()<finish do end end
+        return tq.String
+      end}}
+    end"#;
+    fs::write(fixture.0.join("lua/demo/model.lua"), model).unwrap();
+    fs::write(fixture.0.join("mode"), "fast").unwrap();
+    fs::write(fixture.0.join("verify.lua"),"local N=require('typeql.native');assert(#N.request{operation='storage',method='work_errors'}==0);local work=N.request{operation='storage',method='stale_work'};assert(#work.applications==0)").unwrap();
+    fs::write(fixture.0.join("seed.lua"),"local D=require('typeql.runtime.definitions');local p=D.load('demo.model');D.call(p.queries.slow)").unwrap();
+    fixture.success(&["--run", "seed.lua"]);
+    fs::write(fixture.0.join("mode"), "slow").unwrap();
+    fs::write(
+        fixture.0.join("lua/demo/model.lua"),
+        format!("{model}\n-- replay with slow input\n"),
+    )
+    .unwrap();
+    let workspace = Workspace::load(&fixture.0).unwrap();
+    let client = Client::connect(&workspace).unwrap();
+    client.call("saved", Value::Null).unwrap();
+    let start = Instant::now();
+    client
+        .wait(|| start.elapsed() > Duration::from_secs(20))
+        .unwrap();
+    assert_eq!(fs::read(fixture.0.join("attempts")).unwrap().len(), 2);
+    fixture.success(&["owner", "stop"]);
+    drop(client);
+    // Only the execution budget changes; persisted source and data stay identical.
+    let mut larger = fixture
+        .command()
+        .env("TYPEQL_RECALCULATION_TIMEOUT_SECONDS", "5")
+        .arg("--web-start")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(larger.wait().unwrap().success());
+    let client = Client::connect(&workspace).unwrap();
+    let start = Instant::now();
+    client
+        .wait(|| start.elapsed() > Duration::from_secs(20))
+        .unwrap();
+    assert_eq!(fs::read(fixture.0.join("attempts")).unwrap().len(), 3);
+
+    fixture.success(&["--run", "verify.lua"]);
+}
+
+#[test]
+#[cfg(unix)]
+fn foreground_web_sigint_detaches_without_stopping_other_clients() {
+    let fixture = Fixture::new();
+    fixture.success(&["--web-start"]);
+    let workspace = Workspace::load(&fixture.0).unwrap();
+    let client = Client::connect(&workspace).unwrap();
+    let pid = fixture.info()["pid"].clone();
+    let mut foreground = fixture
+        .command()
+        .arg("--web")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = std::io::BufReader::new(foreground.stderr.take().unwrap());
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut output, &mut line).unwrap();
+    assert!(line.contains("TypeQL Explorer"));
+    unsafe {
+        libc::kill(foreground.id() as i32, libc::SIGINT);
+    }
+    let start = Instant::now();
+    while foreground.try_wait().unwrap().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(client.is_alive());
+    assert!(client.call("stats", Value::Null).is_ok());
+    assert_eq!(fixture.info()["pid"], pid);
 }
 
 #[test]
@@ -168,7 +304,13 @@ fn editor_http_bridge_exposes_no_environment_and_private_inputs_remain_isolated(
     let explorer: Value =
         serde_json::from_slice(&fixture.success(&["--web-start"]).stdout).unwrap();
     let url = explorer["url"].as_str().unwrap();
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-typeql-token",
+        explorer["access_token"].as_str().unwrap().parse().unwrap(),
+    );
     let http = reqwest::blocking::Client::builder()
+        .default_headers(headers)
         .timeout(Duration::from_secs(20))
         .build()
         .unwrap();
@@ -245,7 +387,11 @@ end
         }
         let errors = fixture.success(&["--run", "errors.lua"]);
         let report: String = String::from_utf8(errors.stdout).unwrap();
-        assert!(report.contains("message"), "{failure}: {report}");
+        if failure == "timeout" {
+            assert_eq!(report.trim(), "[]");
+        } else {
+            assert!(report.contains("message"), "{failure}: {report}");
+        }
         assert!(
             fs::read(fixture.0.join("good-runs")).unwrap().len() > initial,
             "independent recipe was skipped: {failure}"

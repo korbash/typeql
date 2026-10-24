@@ -100,11 +100,14 @@ impl App {
         backend: Arc<dyn QueryBackend>,
         port: u16,
         shutdown: CancellationToken,
+        token: String,
     ) -> ApiResult<Arc<Self>> {
-        let mut token = [0; 32];
-        openssl::rand::rand_bytes(&mut token).map_err(ApiError::internal)?;
+        if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ApiError::new(500, "Invalid Explorer capability"));
+        }
         let explorer = Explorer {
             url: format!("http://localhost:{port}"),
+            access_token: Some(token.clone()),
             directory: settings.preview_dir.to_string_lossy().into(),
         };
         let queue = Queue::new(code::Contexts::new(settings.clone(), explorer));
@@ -114,7 +117,7 @@ impl App {
             queue,
             backend,
             databases: OnceLock::new(),
-            token: token.iter().map(|b| format!("{b:02x}")).collect(),
+            token,
             queries: Arc::new(tokio::sync::Semaphore::new(3)),
             sql_tasks: tokio_util::task::TaskTracker::new(),
             revision,
@@ -270,6 +273,20 @@ async fn route(
             200,
             json!({"service":"typeql-explorer","runtime":"rust","workspace":app.settings.identity(),"revision":app.revision,"pid":std::process::id()}),
         ));
+    }
+    if path.starts_with("/api/") {
+        let supplied = headers
+            .get("x-typeql-token")
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or_default();
+        if supplied.len() != app.token.len()
+            || !openssl::memcmp::eq(supplied.as_bytes(), app.token.as_bytes())
+        {
+            return Err(ApiError::new(
+                403,
+                "Откройте Explorer по ссылке из редактора или typeql --web-start",
+            ));
+        }
     }
     if post {
         if let Some(origin) = headers.get("origin") {
@@ -593,8 +610,18 @@ pub async fn serve(
     settings: Settings,
     backend: Arc<dyn QueryBackend>,
     shutdown: CancellationToken,
+    access_token: String,
 ) -> ApiResult<()> {
-    serve_owned(listener, settings, backend, shutdown, None, None).await
+    serve_owned(
+        listener,
+        settings,
+        backend,
+        shutdown,
+        None,
+        None,
+        access_token,
+    )
+    .await
 }
 pub(crate) async fn serve_owned(
     listener: TcpListener,
@@ -603,9 +630,10 @@ pub(crate) async fn serve_owned(
     shutdown: CancellationToken,
     activity: Option<Arc<owned::Activity>>,
     ready: Option<std::sync::mpsc::Sender<Result<(), String>>>,
+    access_token: String,
 ) -> ApiResult<()> {
     let port = listener.local_addr().map_err(ApiError::internal)?.port();
-    let mut app = match App::new(settings, backend, port, shutdown.clone()) {
+    let mut app = match App::new(settings, backend, port, shutdown.clone(), access_token) {
         Ok(app) => app,
         Err(error) => {
             if let Some(ready) = ready {
@@ -653,11 +681,8 @@ pub(crate) async fn serve_owned(
 pub fn run(root: &Path) -> Result<i32, String> {
     let workspace = crate::workspace::Workspace::load(root)?;
     let client = crate::workspace_owner::Client::connect(&workspace)?;
-    let explorer = client.call("explorer", Value::Null)?;
-    eprintln!(
-        "TypeQL Explorer: {}",
-        explorer["url"].as_str().unwrap_or_default()
-    );
+    let explorer: Explorer =
+        serde_json::from_value(client.call("explorer", Value::Null)?).map_err(|e| e.to_string())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -668,14 +693,19 @@ pub fn run(root: &Path) -> Result<i32, String> {
             let mut term =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                     .map_err(|e| e.to_string())?;
-            tokio::select! {_=term.recv()=>{},_=tokio::signal::ctrl_c()=>{}}
+            let mut interrupt =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+                    .map_err(|e| e.to_string())?;
+            eprintln!("TypeQL Explorer: {}", explorer.browser_url());
+            tokio::select! {_=term.recv()=>{},_=interrupt.recv()=>{}}
         }
         #[cfg(not(unix))]
         {
+            eprintln!("TypeQL Explorer: {}", explorer.browser_url());
             tokio::signal::ctrl_c().await.map_err(|e| e.to_string())?;
         }
         Ok::<(), String>(())
     })?;
-    crate::workspace_owner::stop(&workspace)?;
+    drop(client);
     Ok(0)
 }

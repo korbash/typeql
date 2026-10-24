@@ -91,6 +91,12 @@ impl Host {
         }
     }
     pub(crate) fn start_owned(workspace: Workspace) -> Result<Self, String> {
+        Self::start_owned_with_inputs(workspace, None)
+    }
+    pub(crate) fn start_owned_with_inputs(
+        workspace: Workspace,
+        model_inputs: Option<Value>,
+    ) -> Result<Self, String> {
         let workspace = normalized_workspace(workspace);
         let (sender, mut receiver) = channel::unbounded_channel();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -112,7 +118,7 @@ impl Host {
                     .unwrap();
                 let tasks = tokio::task::LocalSet::new();
                 tasks.block_on(&runtime, async move {
-                    let mut state=match State::new(workspace,observed_thread) {
+                    let mut state=match State::new(workspace,observed_thread,model_inputs) {
                         Ok(mut state)=>{state.input_listener=listener;state.context_inputs=context_inputs_thread;state},
                         Err(error)=>{let _=initialized.send(Err(error.to_string()));return;}
                     };
@@ -478,10 +484,11 @@ struct Session {
     cancel: Arc<std::sync::atomic::AtomicBool>,
     files: BTreeMap<String, Option<String>>,
     environment: BTreeMap<String, Option<String>>,
+    recipe_entered: bool,
 }
 impl Session {
     fn observed(&self) -> Value {
-        json!({"files":self.files,"environment":self.environment})
+        json!({"files":self.files,"environment":self.environment,"recipe_entered":self.recipe_entered})
     }
 }
 struct Batch {
@@ -491,6 +498,7 @@ struct Batch {
     answer: tokio::sync::oneshot::Sender<Vec<Reply>>,
 }
 struct State {
+    model_inputs: Option<Value>,
     workspace: Workspace,
     engines: HashMap<u64, OwnedEngine>,
     sessions: HashMap<u64, Session>,
@@ -583,6 +591,29 @@ impl State {
             environment: std::env::vars().collect(),
             ..Default::default()
         };
+        if let (Some(source), Some(saved)) = (&self.model_inputs, self.engines.get(&1)) {
+            if let Ok(names) = saved.engine.environment_names() {
+                use sha2::{Digest, Sha256};
+                for name in names {
+                    if matches!(
+                        name.as_str(),
+                        "TYPEQL_ROOT"
+                            | "TYPEQL_LIBRARY_ROOT"
+                            | "TYPEQL_PROJECT_MODULE"
+                            | "TYPEQL_LSP_BIN"
+                            | "TYPEQL_STORE_FILE"
+                    ) {
+                        continue;
+                    }
+                    if let Ok(value) = crate::input_provider::value(Some(&source), &name) {
+                        inputs.environment_hashes.insert(
+                            name,
+                            value.map(|v| format!("{:x}", Sha256::digest(v.as_bytes()))),
+                        );
+                    }
+                }
+            }
+        }
         for overlay in overlays.as_array().into_iter().flatten() {
             if let Some(path) = overlay["uri"]
                 .as_str()
@@ -670,6 +701,7 @@ impl State {
     fn new(
         workspace: Workspace,
         observed: Arc<Mutex<BTreeMap<PathBuf, Option<crate::inputs::Stamp>>>>,
+        model_inputs: Option<Value>,
     ) -> Result<Self, CoreError> {
         let snapshot = crate::inputs::Snapshot::scan(
             &workspace.root,
@@ -682,6 +714,7 @@ impl State {
         cleanup_overlays(&workspace.root.join(".typeql/overlays"));
         let saved = Engine::open(workspace.store_path())?;
         let mut state = Self {
+            model_inputs,
             workspace,
             engines: HashMap::new(),
             sessions: HashMap::new(),
@@ -735,6 +768,7 @@ impl State {
                 cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 files: BTreeMap::new(),
                 environment: BTreeMap::new(),
+                recipe_entered: false,
             },
         );
         #[cfg(unix)]
@@ -769,7 +803,7 @@ impl State {
             .unwrap()
             .remove(&format!("session:{session}"));
         if let Some(entry) = self.sessions.remove(&session) {
-            if !entry.files.is_empty() || !entry.environment.is_empty() {
+            if entry.recipe_entered || !entry.files.is_empty() || !entry.environment.is_empty() {
                 self.recent_inputs.insert(session, entry.observed());
             }
             while self.recent_inputs.len() > 64 {
@@ -888,6 +922,7 @@ impl State {
         let overlays = overlays["buffers"].clone();
         let mut inputs = self.inputs(&overlays);
         Self::client_environment(&mut inputs, &environment);
+        inputs.failure_context = format!("pool:{pool}");
         inputs
             .environment
             .insert("TYPEQL_ENGINE_SESSION".into(), session.to_string());
@@ -1261,6 +1296,10 @@ impl State {
             return Err("unbound engine session".into());
         }
         let boundary = call["operation"] == "storage";
+        if boundary && call["method"] == "recipe_enter" {
+            entry.recipe_entered = true;
+            return Ok(json!(true));
+        }
         if boundary && call["method"] == "file" {
             if let Some(path) = call["path"].as_str() {
                 use sha2::{Digest, Sha256};

@@ -46,7 +46,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 5;
+const SCHEMA_VERSION: u32 = 6;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const OBJECTS: TableDefinition<u64, &[u8]> = TableDefinition::new("objects");
 const FILES: TableDefinition<u64, &[u8]> = TableDefinition::new("files");
@@ -338,6 +338,10 @@ pub(crate) struct Store {
     input_group: RefCell<Vec<HashSet<u64>>>,
     write_transactions: std::cell::Cell<u64>,
     volatile_input: std::cell::Cell<bool>,
+    failure_checks: RefCell<std::collections::HashMap<(u64, String), bool>>,
+    failure_files: RefCell<std::collections::HashMap<String, Option<String>>>,
+    failure_disk: RefCell<std::collections::HashMap<String, crate::inputs::File>>,
+    failure_disk_reads: std::cell::Cell<u64>,
 }
 impl Drop for Store {
     fn drop(&mut self) {
@@ -439,6 +443,10 @@ impl Store {
             input_group: RefCell::new(Vec::new()),
             write_transactions: Default::default(),
             volatile_input: Default::default(),
+            failure_checks: Default::default(),
+            failure_files: Default::default(),
+            failure_disk: Default::default(),
+            failure_disk_reads: Default::default(),
         });
         store.begin()?;
         store.initialize_schema()?;
@@ -534,6 +542,8 @@ impl Store {
         Ok(())
     }
     pub(crate) fn begin(&self) -> Result<()> {
+        self.failure_checks.borrow_mut().clear();
+        self.failure_files.borrow_mut().clear();
         if self.transaction.borrow().is_some() || self.read_transaction.borrow().is_some() {
             return Err("storage command already active".into());
         }
@@ -676,6 +686,7 @@ impl Store {
         Ok(())
     }
     fn write<T>(&self, f: impl FnOnce(&WriteTransaction) -> Result<T>) -> Result<T> {
+        self.failure_checks.borrow_mut().clear();
         self.cache_epoch.set(self.cache_epoch.get().wrapping_add(1));
         self.promote_write()?;
         let transaction = self.transaction.borrow();
@@ -813,7 +824,7 @@ impl Store {
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             for id in affected {
                 errors
-                    .remove(id)
+                    .remove((id, self.failure_context().as_str()))
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 let bytes = objects
                     .get(id)

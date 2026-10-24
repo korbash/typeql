@@ -118,8 +118,9 @@ function M.markdown(value,request)
     local encoded=json.encode(request.locator):gsub('.',function(c) return string.format('%02x',string.byte(c)) end)
     local base=os.getenv('TYPEQL_EXPLORER_URL') or 'http://localhost:4310'
     local url=base:gsub('/$','')..'/e/'..encoded
-    lines[#lines+1]='\n[Исследовать dimension или метрику в вебе ↗]('..url..'?inspect=1)'
-    lines[#lines+1]='\n[Открыть SQL и результат ↗]('..url..')'
+    local access=os.getenv('TYPEQL_EXPLORER_TOKEN');local fragment=access and '#typeql-token='..access or ''
+    lines[#lines+1]='\n[Исследовать dimension или метрику в вебе ↗]('..url..'?inspect=1'..fragment..')'
+    lines[#lines+1]='\n[Открыть SQL и результат ↗]('..url..fragment..')'
   end
   if doc.interfaceError then lines[#lines+1]='\n**Resolution error**\n```text\n'..doc.interfaceError..'\n```' end
   return table.concat(lines,'\n')

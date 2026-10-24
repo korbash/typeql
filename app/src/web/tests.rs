@@ -1,4 +1,10 @@
 use super::*;
+const ACCESS: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+fn client_builder() -> reqwest::ClientBuilder {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert("x-typeql-token", ACCESS.parse().unwrap());
+    reqwest::Client::builder().default_headers(headers)
+}
 use std::{fs, path::PathBuf, time::Duration};
 struct Directory(PathBuf);
 impl Directory {
@@ -125,9 +131,10 @@ end
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let shutdown = CancellationToken::new();
     let stop = shutdown.clone();
-    let server =
-        tokio::spawn(async move { serve(listener, settings, Arc::new(Fixture), stop).await });
-    let client = reqwest::Client::new();
+    let server = tokio::spawn(async move {
+        serve(listener, settings, Arc::new(Fixture), stop, ACCESS.into()).await
+    });
+    let client = client_builder().build().unwrap();
     let path = "/api/inspect?path=base.Model.field";
     assert_eq!(get(&client, &base, path).await["typeLabel"], "String");
     assert_eq!(fs::read(root.join("builds")).unwrap().len(), 1);
@@ -252,8 +259,9 @@ async fn http_disconnect_cancels_sql_and_releases_query_limit() {
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let shutdown = CancellationToken::new();
     let stop = shutdown.clone();
-    let server = tokio::spawn(async move { serve(listener, settings, backend, stop).await });
-    let client = reqwest::Client::new();
+    let server =
+        tokio::spawn(async move { serve(listener, settings, backend, stop, ACCESS.into()).await });
+    let client = client_builder().build().unwrap();
     let token = get(&client, &base, "/api/session").await["token"]
         .as_str()
         .unwrap()
@@ -373,9 +381,10 @@ end
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let shutdown = CancellationToken::new();
     let stop = shutdown.clone();
-    let server =
-        tokio::spawn(async move { serve(listener, settings, Arc::new(Fixture), stop).await });
-    let client = reqwest::Client::builder()
+    let server = tokio::spawn(async move {
+        serve(listener, settings, Arc::new(Fixture), stop, ACCESS.into()).await
+    });
+    let client = client_builder()
         .timeout(Duration::from_secs(60))
         .build()
         .unwrap();

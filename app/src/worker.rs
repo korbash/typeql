@@ -180,6 +180,9 @@ impl Process {
             .env("TYPEQL_LSP_RESTRICT", if restricted { "1" } else { "0" });
         if let Some(explorer) = explorer {
             command.env("TYPEQL_EXPLORER_URL", &explorer.url);
+            if let Some(token) = &explorer.access_token {
+                command.env("TYPEQL_EXPLORER_TOKEN", token);
+            }
         }
         inherit(&mut command, &endpoint)?;
         let environment = environment
@@ -352,6 +355,7 @@ pub struct Worker {
     ready_bytes: usize,
     ready_hits: u64,
     failure_inputs: Value,
+    recipe_entered: bool,
 }
 struct Ready {
     key: String,
@@ -467,7 +471,11 @@ impl Worker {
                 self.restricted,
                 explorer,
                 self.cancellation.as_ref(),
-                self.environment.as_ref(),
+                self.environment.as_ref().or_else(|| {
+                    self.runtime
+                        .as_ref()
+                        .and_then(|runtime| runtime.model_inputs())
+                }),
             )?);
         }
         Ok(())
@@ -524,12 +532,26 @@ impl Worker {
                 Ok(response) if response["code"] == "input-conflict" => {
                     return Err(INPUTS_CHANGED.into())
                 }
+                Ok(response) if !self.recipe_entered || response["code"] == "resource-limit" => {
+                    if let Some(id) = application["id"].as_u64() {
+                        failed.insert(id);
+                    }
+                    errors.push(json!({"id":application["id"],"message":response["error"],"transient":true}));
+                    continue;
+                }
                 Ok(response) => response["error"]
                     .as_str()
                     .unwrap_or("Calculation failed")
                     .to_owned(),
                 Err(error) if error == REQUEST_CANCELLED || self.cancelled() => {
                     return Err(REQUEST_CANCELLED.into())
+                }
+                Err(error) if error == "Lua worker timed out" || !self.recipe_entered => {
+                    if let Some(id) = application["id"].as_u64() {
+                        failed.insert(id);
+                    }
+                    errors.push(json!({"id":application["id"],"message":error,"transient":true}));
+                    continue;
                 }
                 Err(error) => error,
             };
@@ -839,6 +861,8 @@ impl Worker {
         explorer: Option<&Explorer>,
         builder: bool,
     ) -> Result<Value, String> {
+        self.recipe_entered = false;
+        self.failure_inputs = Value::Null;
         self.warm(workspace, host, explorer)?;
         let mut process = self.process.take().unwrap();
         let session = process.session;
@@ -906,8 +930,12 @@ impl Worker {
                 }
             }
         })();
+        self.recipe_entered = false;
         if !result.as_ref().is_ok_and(|value| value["ok"] == true) {
             self.failure_inputs = host.observed_inputs(session).unwrap_or(Value::Null);
+            self.recipe_entered = self.failure_inputs["recipe_entered"]
+                .as_bool()
+                .unwrap_or(false);
         }
         drop(process);
         let value = result?;

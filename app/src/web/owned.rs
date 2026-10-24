@@ -91,7 +91,11 @@ impl Service {
                 Ok::<_, ApiError>((listener, backend, port))
             })
             .map_err(|e| e.message)?;
+        let mut random = [0u8; 32];
+        openssl::rand::rand_bytes(&mut random).map_err(|e| e.to_string())?;
+        let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
         let explorer = Explorer {
+            access_token: Some(token.clone()),
             url: format!("http://localhost:{port}"),
             directory: settings.preview_dir.to_string_lossy().into_owned(),
         };
@@ -108,6 +112,7 @@ impl Service {
                 stop,
                 Some(requests),
                 Some(ready),
+                token,
             ));
             if let Err(error) = result {
                 eprintln!("typeql-owner: Explorer stopped: {error}");

@@ -61,6 +61,7 @@ fn private_file(path: &Path) -> Result<File, String> {
 }
 struct Lifetime {
     hold: Stream,
+    _launch_inputs: Option<crate::input_provider::Provider>,
 }
 impl Drop for Lifetime {
     fn drop(&mut self) {
@@ -84,6 +85,7 @@ impl Client {
         startup.lock().map_err(|e| e.to_string())?;
         let metadata = directory.join("workspace-owner.json");
         let mut launched = false;
+        let mut launch_inputs = None;
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if let Ok(bytes) = fs::read(&metadata) {
@@ -114,7 +116,10 @@ impl Client {
                                     pid,
                                     compatibility: compatibility(workspace),
                                     owner,
-                                    _lifetime: Arc::new(Lifetime { hold: stream }),
+                                    _lifetime: Arc::new(Lifetime {
+                                        hold: stream,
+                                        _launch_inputs: launch_inputs.take(),
+                                    }),
                                 });
                             }
                         }
@@ -131,6 +136,56 @@ impl Client {
                         .open(directory.join("workspace-owner.log"))
                         .map_err(|e| e.to_string())?;
                     let mut command = Command::new(crate::platform::worker_binary()?);
+                    command.env_clear();
+                    for name in [
+                        "PATH",
+                        "HOME",
+                        "USERPROFILE",
+                        "LOCALAPPDATA",
+                        "APPDATA",
+                        "SystemRoot",
+                        "WINDIR",
+                        "COMSPEC",
+                        "PATHEXT",
+                        "TEMP",
+                        "TMP",
+                        "TMPDIR",
+                        "LANG",
+                        "LC_ALL",
+                        "TZ",
+                        "SSL_CERT_FILE",
+                        "SSL_CERT_DIR",
+                        "PORT",
+                        "TYPEQL_LSP_RESTRICT",
+                        "TYPEQL_LSP_TRUST_PROJECT",
+                        "TYPEQL_LSP_MEMORY_LIMIT_BYTES",
+                        "TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS",
+                        "TYPEQL_WORKER_TIMEOUT_SECONDS",
+                        "TYPEQL_RECALCULATION_TIMEOUT_SECONDS",
+                        "TYPEQL_EXPLORER_TIMEOUT_SECONDS",
+                        "TYPEQL_PREVIEW_DIR",
+                        "SNOWFLAKE_ACCOUNT",
+                        "SNOWFLAKE_USER",
+                        "SNOWFLAKE_DATABASE",
+                        "SNOWFLAKE_SCHEMA",
+                        "SNOWFLAKE_WAREHOUSE",
+                        "SNOWFLAKE_ROLE",
+                        "SNOWFLAKE_PRIVATE_KEY",
+                        "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE",
+                    ] {
+                        if let Some(value) = std::env::var_os(name) {
+                            command.env(name, value);
+                        }
+                    }
+                    let inputs = crate::input_provider::Provider::start(
+                        &workspace.root,
+                        &format!("owner-launch:{}", uuid::Uuid::new_v4()),
+                    )?;
+                    command.env(
+                        "TYPEQL_INPUT_PROVIDER",
+                        json!({"provider":inputs.descriptor}).to_string(),
+                    );
+                    launch_inputs = Some(inputs);
                     workspace.configure(&mut command);
                     command
                         .arg("--workspace-owner")
@@ -143,6 +198,15 @@ impl Client {
                     {
                         use std::os::unix::process::CommandExt;
                         command.process_group(0);
+                    }
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        use windows_sys::Win32::System::Threading::{
+                            CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
+                        };
+                        // The shared owner must outlive its launcher's console.
+                        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
                     }
                     let mut child = command.spawn().map_err(|e| e.to_string())?;
                     std::thread::spawn(move || {
@@ -327,7 +391,22 @@ pub fn run(workspace: Workspace) -> Result<i32, String> {
             .as_bytes(),
     )
     .map_err(|e| e.to_string())?;
-    let model = ModelBuilder::owned(workspace.clone())?;
+    // Keep only values actually requested while the launching client is alive.
+    // Configure before starting semantic/HTTP workers; the new endpoint is not yet used.
+    let _model_inputs = if let Ok(source) = std::env::var("TYPEQL_INPUT_PROVIDER") {
+        let source: Value = serde_json::from_str(&source).map_err(|e| e.to_string())?;
+        let provider = crate::input_provider::Provider::cached(&workspace.root, source)?;
+
+        Some(provider)
+    } else {
+        None
+    };
+    let model = ModelBuilder::owned_with_inputs(
+        workspace.clone(),
+        _model_inputs
+            .as_ref()
+            .map(|provider| json!({"provider":provider.descriptor})),
+    )?;
     model.register_owner();
     let service = Arc::new(Service::default());
     let owners: Owners = Default::default();

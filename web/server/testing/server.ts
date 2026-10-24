@@ -1,3 +1,4 @@
+import {randomBytes} from 'node:crypto';
 // HTTP integration tests use the production Rust server with a fixture SQL backend.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
@@ -12,8 +13,9 @@ export async function startServer(root: string) {
   const port = (socket.address() as { port: number }).port;
   await new Promise<void>((resolve, reject) => socket.close(error => error ? reject(error) : resolve()));
   const binary = fileURLToPath(new URL('../../../app/target/debug/examples/explorer_fixture' + (process.platform === 'win32' ? '.exe' : ''), import.meta.url));
+  const token=randomBytes(32).toString('hex');
   const child = spawn(binary, [], {
-    cwd: root, env: { ...process.env, TYPEQL_ROOT: root, PORT: String(port) },
+    cwd: root, env: { ...process.env, TYPEQL_ROOT: root, PORT: String(port),TYPEQL_HTTP_ACCESS_TOKEN:token },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   let errors = '';
@@ -28,7 +30,7 @@ export async function startServer(root: string) {
   for (let attempt = 0; attempt < 200; attempt++) {
     if (finished || child.pid === undefined) break;
     try {
-      if ((await fetch(url + '/api/health', { signal: AbortSignal.timeout(500) })).ok) return { url, close };
+      if ((await fetch(url + '/api/health', { signal: AbortSignal.timeout(500) })).ok) return { url, close, token };
     } catch { /* Wait for the listener. */ }
     await delay(50);
   }

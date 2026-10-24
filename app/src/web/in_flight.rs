@@ -293,6 +293,7 @@ mod tests {
         Queue::new(Contexts::new(
             settings,
             Explorer {
+                access_token: None,
                 url: "http://localhost:4310".into(),
                 directory: "/tmp/previews".into(),
             },
