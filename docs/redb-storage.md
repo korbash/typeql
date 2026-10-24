@@ -29,9 +29,12 @@ Aborting that command leaves a usable empty database. A shared open that finds a
 existing file without project metadata initializes the schema in the same
 owned handle; other metadata errors are reported.
 
-`SCHEMA_VERSION` is the single format version. Project metadata also records a
-codec-source digest, so embedders invalidate incompatible cached rows alongside
-the compile-time engine identity. Persisted role/index discriminants have explicit values.
+Persisted compatibility combines `SCHEMA_VERSION`, a digest of serialized data
+declarations and `SEMANTICS_VERSION`. The engine build identity protects live
+transport compatibility; recompiling an unchanged storage/semantics version
+does not invalidate persisted results. `spec/semantic-goldens.json` binds the
+SQL/LSP/Explorer golden inventory to the explicit semantics version.
+Persisted role/index discriminants have explicit values.
 Invalidation replaces the MessagePack state field while preserving body bytes,
 including nonfinite floats. Audits use a read transaction.
 
@@ -66,9 +69,8 @@ CLI function resolution, invocation and JSON result transport share one command.
 The engine identity is a build constant covering Rust tokens in core/src and
 protocol/src, Cargo manifests and lockfiles, and the SDK version. Source commit
 IDs are package metadata and do not invalidate semantic data. Startup does not
-hash executables. Changes to engine code or dependency versions invalidate the
-saved model; repeated starts of the same build retain it. Lua source inputs are
-validated separately.
+hash executables for semantic compatibility. Engine rebuilds retain compatible
+saved models. Lua source inputs are validated separately.
 
 ## Explorer presentation
 
@@ -100,31 +102,56 @@ page cache between commands. Startup/lifetime locks prevent two owners. No SDK
 read/write-owner, waiter or generation-restart protocol remains. redb rejects a
 second writer handle and recovers its last commit after a crash.
 
-Host-owned overlays use one immutable disk foundation and sparse private 4 KiB
-pages. Each client retains its own Engine and pending stale recipes through
-edits and cancellation. Closing the connection releases its pool; liveness
-locks protect active files and startup removes abandoned copies.
+Host-owned contexts use row deltas and tombstones in memory over a pinned redb
+read transaction. They create no foundation or private database files. Each
+client retains its Engine and stale recipes through edits and cancellation.
+Idle contexts adopt new common snapshots without discarding private source
+text. Disposable computed payloads have a 64 MiB LRU budget per context;
+source text, declarations and rebuild recipes are retained. Closing a client's
+pool releases its contexts. Startup also cleans abandoned legacy snapshot files
+while preserving files with a live lock.
 
 Open buffers travel in framed worker messages, never in process environment
 variables or command arguments. Explicit EngineInputs belong to the Rust host;
 there is no worker-side input manifest. Independent static document imports can
 execute before the saved builder completes; unknown dynamic imports wait
-conservatively. Request execution defaults
-to 60 seconds, Explorer and model building to 600; cancellation remains separate.
+conservatively. Interactive LSP work has an 1800 ms budget with a marked
+snapshot/preparing response. Other Lua requests and individual recalculation
+units have their own deadlines; the complete model build has no total timeout.
 
-Opening a durable file validates schema, project identity, engine hash and input
-hashes before reading a ready graph. A content change marks the changed file's
+Opening a durable file validates format/semantics, project identity and input
+hashes before reading a ready graph. A semantic content change marks the file's
 reverse dependents dirty; unrelated object rows and indexes remain available.
-SDK, schema, environment and module-resolution changes still reset the model
-conservatively. The global ID counter remains monotonic. The imperative Lua model
-registry is a rebuild unit: changing one of its observed inputs can rerun its
-factory and invalidate its facade consumers. This does not implement statement
-level replay of arbitrary Lua side effects. Unchanged canonical rows survive
-that rebuild. Closing a buffer returns to the committed saved model. Changes detected
-during a command poison its transaction even if Lua catches the input error;
+Lua identity compares tree-sitter tokens, excluding comments and whitespace
+outside literals. Invalid syntax is conservative. Trivia updates source anchors
+without invalidation; reads map locations to the current text. Observed byte
+reads use raw hashes even for `.lua` data files. SDK semantic or format changes
+still reset conservatively; environment and resolution changes invalidate their
+observers. The global ID counter remains monotonic.
+
+Modules and recipes publish separately. Dirty rows retain input-result proofs:
+unchanged semantic input versions revive a row without executing it. Module
+outputs hash exported values; reuse proofs retain observed inputs. The scheduler
+rechecks its remaining warm queue after each module commit so cutoff also avoids
+starting redundant Lua processes. Dynamic/aliased imports and
+untracked module effects are logged and rerun conservatively. Project factories
+restore unchanged module exports. Module callables receiving mutable objects
+execute against those live objects; arbitrary Lua side effects are not replayed.
+Unchanged canonical rows survive rebuilds. Ownership references do not imply a
+dependency on the entire project catalogue. Closing a buffer returns to the
+committed saved model. A facade publication finalizes output hashes after all
+references exist; cyclic components keep the same identity across partial
+publications. Source positions and private lexical observations do not change
+public module outputs. Query results retain references to known model objects
+instead of publishing their temporary declarations into the shared project.
+Facade rows publish in bounded batches of 128 before finalizing their output
+hashes. Payload changes update only the difference between old and new dependency
+edges. Persistent engine channels have no inherited RPC deadline; the worker
+supervisor controls unit cancellation and time budgets.
+Changes detected during a command poison its transaction even if Lua catches the input error;
 the owner must restart. Project descriptors are tracked alongside Lua inputs.
-The Lua file inventory is hashed too, so adding a module or changing resolution
-invalidates the graph. Inputs are revalidated before commit. Tool caches and
+Module resolution observes missing candidates as well as the selected file;
+adding an unrelated module does not invalidate the graph. Inputs are revalidated before commit. Tool caches and
 Rust target directories are excluded from that inventory. Model construction and
 callable rebinding observe ordinary file reads and environment reads. Environment
 values are stored only as hashes. Untracked subprocess execution disables reuse
@@ -222,25 +249,36 @@ dependencies. Each reader streams through a 64 KiB buffer. Duplicate paths are
 read once per validation phase; tree hashes are computed from the resulting
 per-file hashes in deterministic inventory order. The file dependency checks
 and input observations use the same hashes instead of reading the tree again.
-The inventory includes names, so adding/removing a Lua module still invalidates
-the model. The digest format is versioned; upgrading from the old format
-invalidates the old saved model, as an SDK change normally does.
+Resolution checks include names and missing candidates. Unix digest reuse checks
+device/inode, ctime, size and mtime; a same-size replacement with restored mtime
+is re-read. Other platforms re-read content. The digest format is versioned.
+Repeated observations of identical loaded Lua bytes reuse their verified token
+fingerprint in the command and transport session. Changed payloads are checked
+again; file validation and the commit guard remain active.
 
 The workspace owner starts its ModelBuilder. EngineHost validates the input
 inventory before serving saved rows and retains the redb handle and page cache.
 A saved-file watcher and didSave restart only the builder when inputs change.
-Dependent requests wait cancellably for readiness; independent static imports
-can use the committed foundation while the factory is building. Each client
-retains sparse private pages and its stale recipes through edits and cancellation.
+Known hover/completion/definition and Explorer reads use independent read
+transactions over the last published model, with freshness metadata. They do
+not change existing array APIs: HTTP responses also carry `X-TypeQL-Freshness`
+with the same metadata, scoped to that request. Snapshot reads do
+not acquire the semantic writer or execute Lua. Unknown objects prioritize
+their module; dynamic expressions use a bounded Lua fallback. Each client
+retains its memory layer and stale recipes through edits and cancellation.
 Connection closure releases that client's engines without stopping the owner.
 
-Editor and Explorer share one bounded queue inside each LSP context and one
-precompiled replacement worker. Cancellation kills the active process group;
-quiescence waits for the host to abort before changing text. Explicit cancellation
+Interactive and background work have separate bounded queues and warm
+replacement workers. Edits debounce for 300 ms and cancel the active unit only
+when its inputs are affected. Cancellation kills that process group;
+cleanup does not block the protocol reader. Explicit cancellation
 returns -32800; document changes cancel ordinary requests with -32801 and pull
 diagnostics with -32802/retriggerRequest, without cancelling the saved builder.
-Editor failures return null or an empty completion list; Explorer errors remain
-visible. Editor deadlines default to 60 seconds, Explorer/model deadlines to 600.
+Evaluation failures are reported rather than hidden as empty successful replies.
+Before a model is ready, tree-sitter provides local navigation, symbols and
+highlighting. Owner loss triggers background reconnection and open-buffer
+resynchronization. Three failed connection attempts terminate the stdio adapter
+with a recorded reason.
 The worker is the same executable with embedded Lua, with fresh request VMs;
 there is no external interpreter or process-level Lua FFI module.
 
@@ -249,6 +287,13 @@ the compile-time constant described above. No binary digest is read for engine
 validation. Package integrity checks remain separate from semantic input reuse.
 TYPEQL_STORAGE_TRACE reports calls, frame bytes, host/transport/Lua time and top
 operations for each completed build and request.
+The rotating `.typeql/logs/typeql-YYYY-MM-DD.log` journal records lifecycle
+reasons, request freshness/timing, worker outcomes and per-wave counters.
+Counters distinguish dirty marking, proof-based reuse, module/recipe execution
+and logical object-record bytes read/written. `make responsiveness-check` runs
+isolated cold-start and generated 200-module/20,000-metric latency scenarios
+(the latter uses the production release profile);
+the development `check` command includes them after correctness tests.
 
 ## Reproducible measurements
 

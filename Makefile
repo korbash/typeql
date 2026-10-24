@@ -7,6 +7,9 @@ app-check: app-build
 	cargo test --manifest-path app/Cargo.toml
 zed-check:
 	cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- zed
+responsiveness-check:
+	cargo test --manifest-path app/Cargo.toml --lib cold_start_tests -- --include-ignored --test-threads=1
+	cargo test --release --manifest-path app/Cargo.toml --test responsiveness -- --ignored --test-threads=1 --nocapture
 check:
 	cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- check
 test: build

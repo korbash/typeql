@@ -11,7 +11,8 @@ local NS=require('typeql.namespaces')
 local M={}
 local runtime_environment=_G
 local runtime_require=require
-function M.set_environment(environment,loader) runtime_environment=environment;runtime_require=loader end
+local instrument_callable
+function M.set_environment(environment,loader,instrument) runtime_environment=environment;runtime_require=loader;instrument_callable=instrument end
 local decode_scope
 local scope_maps=setmetatable({}, {__mode='k'})
 local scope_aliases=setmetatable({}, {__mode='k'})
@@ -19,6 +20,13 @@ local callable_indexes={}
 local ids=setmetatable({}, {__mode='k'})
 local restored=setmetatable({}, {__mode='v'})
 local functions=setmetatable({}, {__mode='k'})
+local module_ids=setmetatable({}, {__mode="k"})
+local module_callables=setmetatable({}, {__mode="k"})
+function M.remember_module(value,id) if type(value)=="table" or type(value)=="function" then module_ids[value]=id end end
+function M.mark_module(value,seen)
+  if type(value)=="function" then module_callables[value]=true
+  elseif require("typeql.util").is_plain(value) then seen=seen or {};if seen[value] then return end;seen[value]=true;for _,v in pairs(value) do M.mark_module(v,seen) end end
+end
 local registry_module
 local registry_loader=require
 local current_registry
@@ -28,22 +36,22 @@ local publishing=false
 local observing=false
 local registry_inputs
 local last_inputs
-local function with_inputs(fn,...)
+local function with_inputs_mode(isolated,fn,...)
   if observing then
-    N.request{operation='storage',method='input_group_begin'}
+    N.request{operation='storage',method='input_group_begin',isolated=isolated}
     local result=table.pack(pcall(fn,...))
     last_inputs=N.request{operation='storage',method='input_group_end'}
     if not result[1] then error(result[2],0) end
     return table.unpack(result,2,result.n)
   end
   observing=true
-  N.request{operation='storage',method='input_group_begin'}
+  N.request{operation='storage',method='input_group_begin',isolated=isolated}
   local open,lines,getenv,load,execute,popen,dofile_original,run_process=io.open,io.lines,os.getenv,loadfile,os.execute,io.popen,dofile,N.run_process
   io.open=function(path,mode,...)
-    if type(path)=='string' and (mode==nil or mode:sub(1,1)=='r') then N.observe(require('typeql.paths').absolute(path)) end
+    if type(path)=='string' and (mode==nil or mode:sub(1,1)=='r') then N.observe_bytes(require('typeql.paths').absolute(path)) end
     return open(path,mode,...)
   end
-  io.lines=function(path,...) if path then N.observe(require('typeql.paths').absolute(path)) end;N.request{operation='storage',method='observe_effect',event='io.lines',path=path};return lines(path,...) end
+  io.lines=function(path,...) if path then N.observe_bytes(require('typeql.paths').absolute(path)) end;N.request{operation='storage',method='observe_effect',event='io.lines',path=path};return lines(path,...) end
   os.getenv=function(name) local value=getenv(name);N.request{operation='storage',method='environment',name=name,hash=N.environment_digest(value)};return value end
   loadfile=function(path,...) if path then N.observe(require('typeql.paths').absolute(path)) end;return load(path,...) end
   dofile=function(path) if path then N.observe(require('typeql.paths').absolute(path)) end;N.request{operation='storage',method='observe_effect',event='dofile',path=path};return dofile_original(path) end
@@ -58,6 +66,7 @@ local function with_inputs(fn,...)
   if not result[1] then error(result[2],0) end
   return table.unpack(result,2,result.n)
 end
+local function with_inputs(fn,...) return with_inputs_mode(false,fn,...) end
 M.with_inputs=with_inputs
 local function location(value)
   return value and {path=value.path,line=value.line,first=type(value.first)=='number' and value.first or nil,last=type(value.last)=='number' and value.last or nil,main=value.main==true}
@@ -193,8 +202,18 @@ local function definition_id(value,path,component_id,canonical)
   return ids[value] or N.request{operation='allocate'}
 end
 function M.publish(value,selector,reuse_known)
+  if reuse_known and ids[value] then return ids[value] end
+  -- Public descriptors hash canonical types/formulas, including newly built
+  -- nodes. Flush those rows before recording the facade's output identity.
+  N.request{operation='storage',method='flush'}
   local original_types=S.canonical_snapshot()
   local seen={}
+  local pending=J.array()
+  local function flush_definitions()
+    if #pending==0 then return end
+    N.request{operation='storage',method='definitions_put',definitions=pending}
+    pending=J.array()
+  end
   local identities={}
   local canonical_views={}
   local function identify(value,path)
@@ -223,7 +242,7 @@ function M.publish(value,selector,reuse_known)
     if seen[value] then return seen[value] end
     local id=identify(value,path)
     seen[value]=id
-    if type(value)=='table' or type(value)=='function' then ids[value]=id end
+    if type(value)=='table' or type(value)=='function' then ids[value]=id;restored[id]=value end
     local spec
     if P.is_project(value) then
       local st=P.state(value);D.sync_declarations(value)
@@ -289,8 +308,21 @@ function M.publish(value,selector,reuse_known)
       local metadata=require('typeql.function_metadata')
       spec.fallbacks=J.object();for _,name in ipairs(parameters) do spec.fallbacks[name]=metadata.has_fallback(value,name) end
       spec.documentation=metadata.get(value)
-      spec.upvalues=J.array()
-      for i=1,info.nups do local name=debug.getupvalue(value,i);spec.upvalues[#spec.upvalues+1]=name end
+      spec.upvalues=J.array();spec.captures=J.array();spec.literals=J.object();spec.module_callable=module_callables[value]==true
+      local standard={}
+      for name,loaded in pairs(package.loaded) do if name=='typeql' or name:match('^typeql%.') or name=='os' or name=='io' or name=='math' or name=='string' or name=='table' or name=='debug' or name=='coroutine' or name=='utf8' then standard[loaded]=true end end
+      for i=1,info.nups do
+        local name,upvalue=debug.getupvalue(value,i);spec.upvalues[#spec.upvalues+1]=name
+        if name~='_ENV' then
+          local kind=type(upvalue)
+          if module_ids[upvalue] then spec.captures[#spec.captures+1]=module_ids[upvalue]
+          elseif kind=='string' or kind=='number' or kind=='boolean' or kind=='nil' then spec.literals[name]=upvalue==nil and J.null or upvalue
+          elseif not standard[upvalue] then
+            local ok,capture=pcall(ref,upvalue,(path or '')..'.#capture:'..name)
+            if ok then if capture~=id then spec.captures[#spec.captures+1]=capture end else spec.opaque=true end
+          end
+        end
+      end
       local path=spec.path
       if not callable_indexes[path] then callable_indexes[path]=D.scope.binding_index(path).functions or {} end
       local binding
@@ -308,10 +340,17 @@ function M.publish(value,selector,reuse_known)
     elseif type(value)=='string' or type(value)=='number' or type(value)=='boolean' then
       spec={kind='Literal',value=value}
     else error('unsupported SDK export '..tostring(path)..': '..type(value)) end
-    N.request{operation='storage',method='definition_put',id=id,definition=spec}
+    pending[#pending+1]={id=id,definition=spec}
+    if #pending>=128 then flush_definitions() end
     return id
   end
   local ok,result=pcall(save,value,selector)
+  if ok then
+    flush_definitions()
+    N.request{operation='storage',method='flush'}
+    local publication=J.array();for _,id in pairs(seen) do publication[#publication+1]=id end
+    N.request{operation='storage',method='definitions_seal',ids=publication}
+  end
   S.restore_canonical_snapshot(original_types)
   if not ok then error(result,0) end
   return result
@@ -525,10 +564,10 @@ function M.save_scope(path,offset,ordinal,snapshot,inputs)
     if rawget(snapshot,name)==nil and name~='_ENV' then bindings[name]={value={kind='Literal',value=J.null},['local']=true} end
   end
   local dependencies,seen=J.array(),{}
-  for _,list in ipairs{inputs or {},registry_inputs or {}} do
+  for _,list in ipairs{inputs or {}} do
     for _,id in ipairs(list) do if not seen[id] then seen[id]=true;dependencies[#dependencies+1]=id end end
   end
-  N.request{operation='storage',method='lexical_put',path=path,offset=offset,ordinal=ordinal,bindings=bindings,inputs=dependencies}
+  return N.request{operation='storage',method='lexical_put',path=path,offset=offset,ordinal=ordinal,bindings=bindings,inputs=dependencies,return_id=true}
 end
 decode_scope=function(value)
     if value.kind=='Object' then return M.get(value.value)
@@ -568,13 +607,25 @@ function M.load(module,loader)
     if supported then ready_registries[current_registry]=true;return current_registry end
   end
   M.built=true
-  current_registry=with_inputs(function() return registry_loader(module)() end)
+  -- A calling document consumes the registry result. Its own observations
+  -- must not become inputs of the factory's construction scopes.
+  current_registry=with_inputs_mode(true,function()
+    local factory=registry_loader(module)
+    local spec=functions[factory]
+    if spec and spec.restored then
+      local target=bind_callable(spec)
+      if not target then factory=registry_loader(module,true);spec=functions[factory]
+      else return D.scope.with_bound(target) end
+    end
+    return factory()
+  end)
   registry_inputs=last_inputs
   if not N.request{operation='storage',method='reuse_allowed'} then return current_registry end
   local id=M.publish(current_registry,'')
   N.request{operation='storage',method='registry_put',selector=module,id=id,inputs=registry_inputs}
   return current_registry
 end
+function M.model_inputs() return registry_inputs end
 function M.is_restored(registry) return ready_registries[registry]==true end
 bind_callable=function(spec)
   if spec.bound then return spec.bound end
@@ -594,15 +645,16 @@ bind_callable=function(spec)
       if options~=nil then return registry_loader(name)(options) end
       return current_registry
     end end
-    return registry_loader(name)
+    return (registry_loader or runtime_require)(name)
   end
   D.scope.bind_environment(environment)
   N.observe(spec.path)
-  local expression
+  local expression,selected
   for _,candidate in ipairs(D.scope.binding_index(spec.path).functions or {}) do
-    if candidate.start==binding.start and candidate['end']==binding['end'] and candidate.method==binding.method then expression=candidate.expression;break end
+    if candidate.start==binding.start and candidate['end']==binding['end'] and candidate.method==binding.method then expression=candidate.expression;selected=candidate;break end
   end
   if not expression then return nil end
+  if instrument_callable and selected then expression=instrument_callable(expression,spec.path,selected,environment) end
   local chunk=load(string.rep('\n',spec.line-1)..'return '..expression,'@'..spec.path,'t',environment)
   if not chunk then return nil end
   local ok,fn=pcall(chunk)
@@ -623,6 +675,10 @@ end
 function M.invoke(fn,...)
   local spec=assert(functions[fn],'missing exported callable definition')
   local args=table.pack(...)
+  if spec.module_callable then
+    local target=spec.restored and assert(bind_callable(spec),'saved module callable environment is unavailable') or fn
+    return with_inputs(function(...) return D.scope.with_bound(target,...) end,table.unpack(args,1,args.n))
+  end
   local arguments=J.array()
   local active={}
   local function argument(value)
@@ -661,7 +717,10 @@ function M.invoke(fn,...)
     return result
   end
   if not serializable then return result end
-  local result_id=M.publish(result)
+  -- Query-local declarations belong to this result. Its known project and
+  -- source objects remain references to the published model; recursively
+  -- publishing them would grow that model and invalidate its own registry.
+  local result_id=M.publish(result,"@application:"..tostring(ids[fn]),true)
   N.request{operation='storage',method='application_put',function_id=ids[fn],arguments=arguments,result=result_id,inputs=last_inputs}
   return result
 end
@@ -682,7 +741,8 @@ function M.recalculate(work)
   if not ready then
     -- A prerequisite can still be stale (or have been removed). Keep this
     -- recipe blocked; absence of its old facade is not a new formula error.
-    if N.error_code(fn)=='invalid-request' and fn.message=='missing SDK definition' then return false end
+    if N.error_code(fn)=='invalid-request' and type(fn.message)=='string'
+      and (fn.message=='missing SDK definition' or fn.message:match('^missing current SDK definition ')) then return false end
     error(fn,0)
   end
   return M.invoke(fn,table.unpack(args,1,#work.arguments))

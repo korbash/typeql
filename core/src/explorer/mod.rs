@@ -43,6 +43,29 @@ pub(crate) struct Store {
     pending: Option<(String, Registration)>,
     graph: Graph,
 }
+/// Publication retains an immutable graph in O(1). A writer forks it only
+/// when it actually changes the graph, independently of database readers.
+#[derive(Clone, Default)]
+pub(crate) struct State(std::sync::Arc<Store>);
+impl State {
+    pub(crate) fn snapshot(&self) -> Option<std::sync::Arc<Store>> {
+        (!self.0.version.is_empty()).then(|| self.0.clone())
+    }
+    pub(crate) fn from_snapshot(snapshot: std::sync::Arc<Store>) -> Self {
+        Self(snapshot)
+    }
+}
+impl std::ops::Deref for State {
+    type Target = Store;
+    fn deref(&self) -> &Store {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for State {
+    fn deref_mut(&mut self) -> &mut Store {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
 impl Store {
     fn navigation(&self, order: &[String]) -> (String, std::rc::Rc<navigation::Navigation>) {
         let id = format!("{}:{}", self.version, key(&json!(order)));
@@ -100,7 +123,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             Ok(result)
         }),
         "invalidate" => crate::context::with(|c| {
-            *c.explorer.borrow_mut() = Store::default();
+            *c.explorer.borrow_mut() = State::default();
             Ok(json!(true))
         }),
         "prepare" => {

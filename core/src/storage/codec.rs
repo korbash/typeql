@@ -116,7 +116,7 @@ impl<T: Codec> Codec for Rc<T> {
 }
 
 impl<T> sets::Node<T> {
-    fn map_types<U>(self, mut f: impl FnMut(T) -> Result<U>) -> Result<sets::Node<U>> {
+    pub(super) fn map_types<U>(self, mut f: impl FnMut(T) -> Result<U>) -> Result<sets::Node<U>> {
         Ok(sets::Node {
             key: self.key,
             tag: self.tag,

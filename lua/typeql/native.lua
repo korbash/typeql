@@ -11,10 +11,11 @@ local function failure(message,code)
 end
 M.environment_digest=function(value) return native.environment_digest(value) or json.null end
 function M.error_code(value) return type(value)=='table' and value.code or nil end
-function M.observe(path,overlay)
+function M.observe(path,overlay,loaded_source)
   path=paths.normalize(path)
-  M.request{operation='storage',method='file',path=path,overlay=overlay}
+  M.request{operation='storage',method='file',path=path,overlay=overlay,loaded_source=loaded_source}
 end
+function M.observe_bytes(path) M.request{operation='storage',method='file_bytes',path=paths.normalize(path)} end
 function M.scope_index(binary,path,bindings,source) return native.scope_index(path,bindings==true,source) end
 function M.run_process(binary,args,input) return native.run_process(binary,args,input or '') end
 function M.scalar(value)

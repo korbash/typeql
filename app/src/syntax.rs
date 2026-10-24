@@ -119,6 +119,7 @@ pub fn probe_offsets(source: &str) -> Result<Vec<usize>, String> {
 
 #[derive(Serialize)]
 pub struct CallableBinding {
+    body_start: usize,
     first: usize,
     last: usize,
     start: usize,
@@ -159,6 +160,7 @@ pub fn callable_bindings(source: &str) -> Result<Vec<CallableBinding>, String> {
                     )
                 };
                 bindings.push(CallableBinding {
+                    body_start: parameters.end_byte(),
                     first: node.start_position().row + 1,
                     last: node.end_position().row + 1,
                     start: parameters.start_byte(),
@@ -1126,6 +1128,207 @@ pub struct LexicalScope {
 pub fn lexical_scopes(source: &str) -> Result<Vec<LexicalScope>, String> {
     Ok(tree_lexical_scopes(&parse(source)?))
 }
+
+/// Declaration-only navigation is available before the semantic owner starts.
+pub fn lexical_definition(source: &str, position: Position) -> Result<Option<Range>, String> {
+    let Some(context) = hover(source, position)? else {
+        return Ok(None);
+    };
+    if context.role != HoverRole::Identifier {
+        return Ok(None);
+    }
+    let Some(binding) = context
+        .bindings
+        .iter()
+        .rev()
+        .find(|b| b.name == context.identifier.name)
+    else {
+        let tree = parse(source)?;
+        let offset = byte_offset(source, position)?;
+        let Some(mut cursor) = identifier_at(tree.root_node(), source.len(), offset) else {
+            return Ok(None);
+        };
+        loop {
+            if let Some(parameters) = cursor.child_by_field_name("parameters") {
+                if let Some(parameter) = named_children(parameters)
+                    .into_iter()
+                    .find(|n| text(source, *n) == context.identifier.name)
+                {
+                    return Ok(Some(range(source, parameter)));
+                }
+            }
+            if matches!(cursor.kind(), "block" | "chunk") {
+                let declaration = named_children(cursor)
+                    .into_iter()
+                    .rev()
+                    .filter(|n| n.start_byte() < offset && n.kind() == "function_declaration")
+                    .filter_map(|n| n.child_by_field_name("name"))
+                    .find(|n| text(source, *n) == context.identifier.name);
+                if let Some(name) = declaration {
+                    return Ok(Some(range(source, name)));
+                }
+            }
+            let Some(parent) = cursor.parent() else { break };
+            cursor = parent;
+        }
+        return Ok(None);
+    };
+    let start = binding.declaration_start_offset.saturating_sub(1);
+    let tree = parse(source)?;
+    let Some(statement) = tree
+        .root_node()
+        .named_descendant_for_byte_range(start, start + 1)
+    else {
+        return Ok(None);
+    };
+    let mut node = statement;
+    while node.kind() != "variable_declaration" {
+        let Some(parent) = node.parent() else {
+            return Ok(None);
+        };
+        node = parent;
+    }
+    let Some(assignment) = named_children(node)
+        .into_iter()
+        .find(|n| n.kind() == "assignment_statement")
+    else {
+        return Ok(None);
+    };
+    let Some((variables, _)) = assignment_parts(assignment) else {
+        return Ok(None);
+    };
+    Ok(named_children(variables)
+        .into_iter()
+        .find(|n| text(source, *n) == binding.name)
+        .map(|n| range(source, n)))
+}
+pub fn document_symbols(source: &str) -> Result<serde_json::Value, String> {
+    fn indexed_range(source: &str, lines: &[usize], n: Node<'_>) -> Range {
+        let point = |offset: usize| {
+            let line = lines
+                .partition_point(|&start| start <= offset)
+                .saturating_sub(1);
+            Position {
+                line,
+                character: source[lines[line]..offset].encode_utf16().count(),
+            }
+        };
+        Range {
+            start: point(n.start_byte()),
+            end: point(n.end_byte()),
+        }
+    }
+    fn visit(n: Node<'_>, source: &str, lines: &[usize], items: &mut Vec<serde_json::Value>) {
+        if n.kind() == "variable_declaration" {
+            if let Some(assignment) = named_children(n)
+                .into_iter()
+                .find(|n| n.kind() == "assignment_statement")
+            {
+                if let Some((variables, _)) = assignment_parts(assignment) {
+                    for name in named_children(variables) {
+                        items.push(serde_json::json!({"name":text(source,name),"kind":13,"range":indexed_range(source,lines,n),"selectionRange":indexed_range(source,lines,name)}));
+                    }
+                }
+            }
+        } else if n.kind() == "function_declaration" {
+            if let Some(name) = n.child_by_field_name("name") {
+                items.push(serde_json::json!({"name":text(source,name),"kind":12,"range":indexed_range(source,lines,n),"selectionRange":indexed_range(source,lines,name)}));
+            }
+        }
+        for child in named_children(n) {
+            visit(child, source, lines, items);
+        }
+    }
+    let tree = parse(source)?;
+    let mut items = Vec::new();
+    let mut lines = vec![0];
+    lines.extend(source.match_indices('\n').map(|(at, _)| at + 1));
+    visit(tree.root_node(), source, &lines, &mut items);
+    Ok(serde_json::json!(items))
+}
+pub fn semantic_tokens(source: &str) -> Result<serde_json::Value, String> {
+    fn visit(
+        n: Node<'_>,
+        source: &str,
+        lines: &[usize],
+        tokens: &mut Vec<(usize, usize, u32, u32)>,
+    ) {
+        let kind = match n.kind() {
+            "comment" => Some(9),
+            "string" => Some(7),
+            "number" => Some(8),
+            "identifier" => Some(if n.parent().is_some_and(|p| p.kind() == "parameters") {
+                4
+            } else {
+                3
+            }),
+            _ if n.child_count() == 0 => {
+                Some(if n.kind().chars().all(|c| c.is_ascii_alphabetic()) {
+                    6
+                } else {
+                    10
+                })
+            }
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            let mut offset = n.start_byte();
+            for line in source[n.byte_range()].split_inclusive('\n') {
+                let text = line.trim_end_matches(['\r', '\n']);
+                if !text.is_empty() {
+                    let line = lines
+                        .partition_point(|&start| start <= offset)
+                        .saturating_sub(1);
+                    let p = Position {
+                        line,
+                        character: source[lines[line]..offset].encode_utf16().count(),
+                    };
+                    tokens.push((
+                        p.line,
+                        p.character,
+                        text.encode_utf16().count() as u32,
+                        kind,
+                    ));
+                }
+                offset += line.len();
+            }
+        } else {
+            let mut cursor = n.walk();
+            for child in n.children(&mut cursor) {
+                visit(child, source, lines, tokens)
+            }
+        }
+    }
+    let tree = parse(source)?;
+    let mut tokens = Vec::new();
+    let mut lines = vec![0];
+    lines.extend(
+        source
+            .bytes()
+            .enumerate()
+            .filter_map(|(i, b)| (b == b'\n').then_some(i + 1)),
+    );
+    visit(tree.root_node(), source, &lines, &mut tokens);
+    tokens.sort();
+    let mut result = Vec::new();
+    let (mut line, mut column) = (0, 0);
+    for (l, c, len, kind) in tokens {
+        result.extend([
+            l as u32 - line as u32,
+            if l == line {
+                c as u32 - column as u32
+            } else {
+                c as u32
+            },
+            len,
+            kind,
+            0,
+        ]);
+        line = l;
+        column = c;
+    }
+    Ok(serde_json::json!({"data":result}))
+}
 fn tree_lexical_scopes(tree: &Tree) -> Vec<LexicalScope> {
     fn walk(node: Node<'_>, parent: Option<usize>, scopes: &mut Vec<LexicalScope>) {
         let parent = if matches!(node.kind(), "chunk" | "block") {
@@ -1164,4 +1367,78 @@ pub fn diagnostics(source: &str) -> Result<Vec<serde_json::Value>, String> {
     let mut items = Vec::new();
     visit(parse(source)?.root_node(), source, &mut items);
     Ok(items)
+}
+
+#[cfg(test)]
+mod cold_start_tests {
+    use super::*;
+    #[test]
+    fn navigation_symbols_and_highlighting_do_not_need_a_model() {
+        let source =
+            "local value=1\nlocal function f(argument)\n  return argument + value\nend\nf(value)\n";
+        let start = std::time::Instant::now();
+        assert_eq!(
+            lexical_definition(
+                source,
+                Position {
+                    line: 4,
+                    character: 4
+                }
+            )
+            .unwrap()
+            .unwrap()
+            .start
+            .line,
+            0
+        );
+        assert_eq!(
+            lexical_definition(
+                source,
+                Position {
+                    line: 2,
+                    character: 10
+                }
+            )
+            .unwrap()
+            .unwrap()
+            .start
+            .line,
+            1
+        );
+        assert_eq!(
+            lexical_definition(
+                source,
+                Position {
+                    line: 4,
+                    character: 0
+                }
+            )
+            .unwrap()
+            .unwrap()
+            .start
+            .line,
+            1
+        );
+        assert!(document_symbols(source).unwrap().as_array().unwrap().len() >= 2);
+        assert!(!semantic_tokens(source).unwrap()["data"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
+    #[test]
+    #[ignore = "isolated timing check: make responsiveness-check"]
+    fn large_document_tokens_are_linear_in_lines_and_keep_utf16_columns() {
+        let source = (0..10000)
+            .map(|i| format!("local x{i}='😀' -- строка\n"))
+            .collect::<String>();
+        let start = std::time::Instant::now();
+        let tokens = semantic_tokens(&source).unwrap();
+        assert!(tokens["data"].as_array().unwrap().len() > 100000);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
+    }
 }

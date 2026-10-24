@@ -45,4 +45,75 @@ fn semantic_fingerprint() {
 
 fn main() {
     semantic_fingerprint();
+    // Persisted codecs depend on data declarations, not function bodies or
+    // executable timestamps. Whitespace/comments are normalized by tokenizing.
+    let mut declarations = Vec::new();
+    for path in [
+        "src/storage.rs",
+        "src/storage/facade.rs",
+        "src/storage/codec.rs",
+        "src/model.rs",
+        "src/types.rs",
+        "src/sources.rs",
+        "src/storage/recalculation.rs",
+        "src/sets.rs",
+        "src/catalog.rs",
+        "src/plan.rs",
+        "src/formula.rs",
+    ] {
+        let Ok(source) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let tokens: proc_macro2::TokenStream = source.parse().unwrap();
+        let tokens = tokens.into_iter().collect::<Vec<_>>();
+        let mut schema = proc_macro2::TokenStream::new();
+        let mut at = 0;
+        let mut serialized = false;
+        let mut attributes = Vec::new();
+        while at < tokens.len() {
+            if matches!(&tokens[at],proc_macro2::TokenTree::Punct(p) if p.as_char()=='#') {
+                if let Some(proc_macro2::TokenTree::Group(group)) = tokens.get(at + 1) {
+                    if group.delimiter() == proc_macro2::Delimiter::Bracket {
+                        let text = group.stream().to_string();
+                        serialized |= text.contains("Serialize") || text.contains("Deserialize");
+                        attributes.extend([tokens[at].clone(), tokens[at + 1].clone()]);
+                        at += 2;
+                        continue;
+                    }
+                }
+            }
+            if matches!(&tokens[at],proc_macro2::TokenTree::Ident(id) if id=="struct"||id=="enum") {
+                if serialized {
+                    schema.extend(attributes.drain(..));
+                }
+                loop {
+                    let token = tokens[at].clone();
+                    let end = matches!(&token,proc_macro2::TokenTree::Group(g) if matches!(g.delimiter(),proc_macro2::Delimiter::Brace|proc_macro2::Delimiter::Parenthesis));
+                    if serialized {
+                        schema.extend([token]);
+                    }
+                    at += 1;
+                    if end || at == tokens.len() {
+                        break;
+                    }
+                }
+                serialized = false;
+                attributes.clear();
+            } else {
+                if matches!(&tokens[at],proc_macro2::TokenTree::Ident(id) if id=="fn"||id=="mod"||id=="impl"||id=="const")
+                {
+                    serialized = false;
+                    attributes.clear();
+                }
+                at += 1;
+            }
+        }
+        declarations.push((path.to_owned(), schema.to_string()));
+    }
+    let digest = fingerprint::fingerprint(
+        declarations
+            .iter()
+            .map(|(path, source)| (path.as_str(), source.as_str())),
+    );
+    println!("cargo:rustc-env=TYPEQL_STORAGE_FORMAT_HASH={digest}");
 }

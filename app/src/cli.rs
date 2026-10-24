@@ -187,7 +187,9 @@ fn export_group(b: &mut Bridge, g: &Value) -> Result<Value> {
     let mut qs = vec![];
     for name in b.keys(&queries)? {
         let q = b.get(&queries, name.as_str())?;
-        let sql = b.method(&project, "compile_sql", vec![q.clone()])?;
+        let sql = b
+            .method(&project, "compile_sql", vec![q.clone()])
+            .map_err(|error| format!("query {name}: {error}"))?;
         let params = b.method(&project, "parameters", vec![q])?;
         let params = b.data(&params)?;
         let exp = if expected.is_null() {
@@ -230,7 +232,9 @@ pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
     let mut result = Map::new();
     for name in b.keys(&groups)? {
         let group = b.get(&groups, name.as_str())?;
-        result.insert(name, export_group(&mut b, &group)?);
+        let exported = export_group(&mut b, &group)
+            .map_err(|error| format!("fixture group {name}: {error}"))?;
+        result.insert(name, exported);
     }
     Ok(json!(result))
 }

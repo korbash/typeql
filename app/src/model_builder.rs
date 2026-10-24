@@ -163,16 +163,18 @@ impl ModelBuilder {
         }
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let building = {
+        let (building, ready, error) = {
             let mut status = self.shared.status.lock().unwrap();
             status.listeners.insert(id, listener.clone());
-            status.building
+            (status.building, status.ready, status.error.clone())
         };
         listener(
             json!({"jsonrpc":"2.0","method":"window/workDoneProgress/create","id":"typeql-model-progress","params":{"token":"typeql-model"}}),
         );
         if building {
             listener(progress("begin", None));
+        } else if ready {
+            listener(progress("end", error.as_deref()));
         }
         Subscription {
             shared: Arc::downgrade(&self.shared),
@@ -210,6 +212,28 @@ impl ModelBuilder {
                 .unwrap()
                 .0;
         }
+    }
+    pub(crate) fn ready_hint(&self) -> bool {
+        if let Some(remote) = &self.remote {
+            return remote
+                .call("model_state", Value::Null)
+                .ok()
+                .is_some_and(|v| v["ready"] == true);
+        }
+        let status = self.shared.status.lock().unwrap();
+        let ready = status.ready
+            && !status.building
+            && self
+                .shared
+                .inputs
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(path, stamp)| Stamp::at(path) == *stamp);
+        if status.ready && !ready {
+            self.shared.wake.notify_all();
+        }
+        ready
     }
     pub fn did_save(&self, _path: &Path) {
         if let Some(remote) = &self.remote {
@@ -276,7 +300,7 @@ impl ModelBuilder {
             Some(&self.workspace.library),
             &extra,
             previous.as_ref(),
-            &[self.workspace.syntax_helper_path()],
+            &[],
             cancel,
         )
         .map_err(|error| {
@@ -517,6 +541,8 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, model_inputs: O
         let watcher_host = host.clone();
         let watcher_shared = shared.clone();
         let cancelled = cancel.clone();
+        let units = crate::scheduler::Units::default();
+        let watching_units = units.clone();
         let done = finished.clone();
         let mut watched = files.clone();
         if let Ok(inventory) = crate::inputs::stamps(&workspace.root, None, &[]) {
@@ -529,8 +555,18 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, model_inputs: O
                 let events = watcher_shared.events.load(Ordering::Acquire);
                 merge_observed(&watcher_host, &mut watched);
                 registrations.lock().unwrap().sync(&watched);
-                if watcher_shared.stop.load(Ordering::Acquire) || changed(&mut watched) {
+                if watcher_shared.stop.load(Ordering::Acquire) {
                     cancelled.store(true, Ordering::Release);
+                    break;
+                }
+                for (path, stamp) in &mut watched {
+                    let current = Stamp::at(path);
+                    if *stamp != current {
+                        *stamp = current;
+                        watching_units.changed(path);
+                    }
+                }
+                if cancelled.load(Ordering::Acquire) {
                     break;
                 }
                 let delay = registrations.lock().unwrap().fallback();
@@ -549,6 +585,15 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, model_inputs: O
             }
         });
         let mut worker = Worker::builder(host.clone());
+        worker.track_units(units);
+        let reporting = shared.clone();
+        worker.progress(Arc::new(move |n, m| {
+            let mut value = progress("report", Some(&format!("Пересчёт: {n} из {m}")));
+            if m > 0 {
+                value["params"]["value"]["percentage"] = json!(n * 100 / m);
+            }
+            publish(&reporting, value);
+        }));
         worker.set_environment(model_inputs.clone());
         worker.set_cancellation(cancel.clone());
         let result = (|| {

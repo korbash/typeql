@@ -19,6 +19,7 @@ use std::{
 };
 
 struct Control {
+    uri: Option<String>,
     id: Value,
     cancel: Arc<AtomicBool>,
     reason: AtomicI64,
@@ -76,6 +77,7 @@ fn error(id: Value, code: i64, message: impl Into<String>) -> Value {
     reply
 }
 struct Job {
+    queued: std::time::Instant,
     id: Value,
     method: String,
     params: Value,
@@ -86,16 +88,19 @@ enum Work {
     Prepare,
     Wake,
     Request(Box<Job>),
-    Barrier(mpsc::Sender<()>),
     Recalculate(HashMap<String, Document>, Arc<AtomicBool>),
 }
 struct Queue {
+    due: Arc<Mutex<std::time::Instant>>,
     sender: Option<Arc<mpsc::SyncSender<Work>>>,
     thread: Option<std::thread::JoinHandle<()>>,
     recalculation: Arc<Mutex<Option<(HashMap<String, Document>, Arc<AtomicBool>)>>>,
 }
 #[derive(Clone, Default)]
 struct HostControl {
+    ready: Arc<AtomicBool>,
+    pool: u64,
+    units: crate::scheduler::Units,
     model: Arc<Mutex<Option<Arc<ModelBuilder>>>>,
     progress_allowed: Arc<AtomicBool>,
     stopping: Arc<AtomicBool>,
@@ -105,6 +110,7 @@ struct HostControl {
     pull: Arc<AtomicBool>,
     refresh: Arc<AtomicBool>,
     context: Arc<String>,
+    fatal: Option<Arc<dyn Fn(&str) + Send + Sync>>,
 }
 impl Queue {
     fn start<W: Write + Send + 'static>(
@@ -113,9 +119,13 @@ impl Queue {
         pending: Pending,
         explorer: Arc<RwLock<Option<Explorer>>>,
         restricted: bool,
+        interactive: bool,
         host_control: HostControl,
     ) -> Self {
         let HostControl {
+            ready,
+            pool,
+            units,
             model,
             progress_allowed,
             stopping,
@@ -125,6 +135,7 @@ impl Queue {
             pull,
             refresh,
             context,
+            fatal,
         } = host_control;
         // Bound outstanding work even if a client sends requests faster than Lua.
         let (sender, receiver) = mpsc::sync_channel::<Work>(64);
@@ -134,9 +145,45 @@ impl Queue {
             None::<(HashMap<String, Document>, Arc<AtomicBool>)>,
         ));
         let background = recalculation.clone();
+        let due = Arc::new(Mutex::new(std::time::Instant::now()));
+        if !interactive {
+            let (latest, documents, deadline, sender) = (
+                recalculation.clone(),
+                documents.clone(),
+                due.clone(),
+                weak_sender.clone(),
+            );
+            units.on_priority(Arc::new(move || {
+                let mut latest = latest.lock().unwrap();
+                if latest.is_none() {
+                    // A priority read can wake an idle queue, but must not
+                    // shorten the debounce of a pending document change.
+                    *deadline.lock().unwrap() = std::time::Instant::now();
+                    *latest = Some((
+                        documents.read().unwrap().clone(),
+                        Arc::new(AtomicBool::new(false)),
+                    ));
+                }
+                drop(latest);
+                if let Some(sender) = sender.upgrade() {
+                    let _ = sender.try_send(Work::Wake);
+                }
+            }));
+        }
+        let deadline = due.clone();
         let thread = std::thread::spawn(move || {
+            let resync = units.clone();
             // This stable thread also spawns the process (Linux PDEATHSIG owner).
             let mut worker = Worker::default();
+            worker.managed_reconnection();
+            let mut connection_failures = 0;
+            if interactive {
+                worker.snapshot_reads();
+                worker.prioritize_with(units);
+            } else {
+                worker.track_units(units);
+            }
+            worker.context_pool(pool);
             if restricted {
                 worker.configure_editor_policy();
             }
@@ -159,10 +206,38 @@ impl Queue {
                                 let pending = latest.take();
                                 drop(latest);
                                 if let Some((documents, cancel)) = pending {
-                                    Work::Recalculate(documents, cancel)
+                                    let due = *deadline.lock().unwrap();
+                                    if let Some(delay) =
+                                        due.checked_duration_since(std::time::Instant::now())
+                                    {
+                                        let mut latest = background.lock().unwrap();
+                                        if latest.is_none() {
+                                            *latest = Some((documents, cancel));
+                                        }
+                                        drop(latest);
+                                        match receiver.recv_timeout(delay) {
+                                            Ok(work) => work,
+                                            Err(mpsc::RecvTimeoutError::Timeout) => Work::Wake,
+                                            Err(_) => break,
+                                        }
+                                    } else {
+                                        Work::Recalculate(documents, cancel)
+                                    }
                                 } else {
-                                    match receiver.recv() {
+                                    match receiver.recv_timeout(std::time::Duration::from_secs(1)) {
                                         Ok(work) => work,
+                                        Err(mpsc::RecvTimeoutError::Timeout)
+                                            if !interactive
+                                                && !stopping.load(Ordering::Acquire)
+                                                && worker.runtime_missing()
+                                                && !documents.read().unwrap().is_empty() =>
+                                        {
+                                            Work::Recalculate(
+                                                documents.read().unwrap().clone(),
+                                                Arc::new(AtomicBool::new(false)),
+                                            )
+                                        }
+                                        Err(mpsc::RecvTimeoutError::Timeout) => Work::Wake,
                                         Err(_) => break,
                                     }
                                 }
@@ -172,10 +247,6 @@ impl Queue {
                 };
                 let work = match work {
                     Work::Wake => continue,
-                    Work::Barrier(answer) => {
-                        let _ = answer.send(());
-                        continue;
-                    }
                     Work::Request(ref job) if job.control.cancel.load(Ordering::Acquire) => {
                         continue
                     }
@@ -187,13 +258,25 @@ impl Queue {
                 }
                 if worker.runtime_missing() {
                     let result = (|| {
-                        let mut slot = model.lock().unwrap();
+                        let mut slot = if interactive {
+                            model
+                                .try_lock()
+                                .map_err(|_| "TypeQL owner is reconnecting".to_string())?
+                        } else {
+                            model.lock().unwrap()
+                        };
                         if slot.as_ref().is_none_or(|runtime| !runtime.is_alive()) {
+                            ready.store(false, Ordering::Release);
+                            if interactive {
+                                return Err("TypeQL owner is reconnecting".into());
+                            }
                             let runtime =
                                 ModelBuilder::shared(crate::workspace::Workspace::load(&root)?)?;
                             let target = output.clone();
                             let progress_allowed = progress_allowed.clone();
                             let progress_state = progress_state.clone();
+                            let ready = ready.clone();
+                            let reschedule = resync.clone();
                             let (documents, pull, refresh, pending, weak_sender) = (
                                 documents.clone(),
                                 pull.clone(),
@@ -219,11 +302,20 @@ impl Queue {
                                     }
                                     return;
                                 }
+                                if message["method"] == "$/progress" {
+                                    match message["params"]["value"]["kind"].as_str(){Some("begin")=>ready.store(false,Ordering::Release),Some("end")=>ready.store(true,Ordering::Release),_=>{}}
+                                    if message["params"]["value"]["kind"]=="end" {reschedule.wake();}
+                                }
                                 if matches!(
                                     message["method"].as_str(),
                                     Some("$/progress" | "window/workDoneProgress/create")
                                 ) && !progress_allowed.load(Ordering::Acquire)
                                 {
+                                    if message["method"]=="$/progress" {
+                                        if let Some(text)=message["params"]["value"]["message"].as_str().or(message["params"]["value"]["title"].as_str()) {
+                                            let _=protocol::write_message(&mut *target.lock().unwrap(),&json!({"jsonrpc":"2.0","method":"window/logMessage","params":{"type":3,"message":text}}));
+                                        }
+                                    }
                                     return;
                                 }
                                 if message["method"] == "$/progress" {
@@ -243,14 +335,37 @@ impl Queue {
                             *slot = Some(runtime);
                         }
                         worker.attach(slot.as_ref().unwrap().clone());
+                        worker.context_pool(pool);
                         Ok::<_, String>(())
                     })();
                     if let Err(error) = result {
-                        eprintln!("typeql-lsp: cannot start engine host: {error}");
-                        let _ = protocol::write_message(
-                            &mut *output.lock().unwrap(),
-                            &json!({"jsonrpc":"2.0","method":"window/logMessage","params":{"type":1,"message":format!("TypeQL engine host failed: {error}")}}),
-                        );
+                        if !interactive {
+                            connection_failures += 1;
+                            crate::journal::event(
+                                &root,
+                                "owner.reconnect_failed",
+                                json!({"attempt":connection_failures,"reason":error}),
+                            );
+                            if connection_failures >= 3 {
+                                let reason = format!("Cannot reconnect to TypeQL owner after {connection_failures} attempts: {error}");
+                                crate::journal::event(
+                                    &root,
+                                    "stop",
+                                    json!({"component":"lsp adapter","reason":reason}),
+                                );
+                                if let Some(fatal) = &fatal {
+                                    fatal(&reason);
+                                }
+                                stopping.store(true, Ordering::Release);
+                            }
+                            eprintln!("typeql-lsp: cannot start engine host: {error}");
+                            let _ = protocol::write_message(
+                                &mut *output.lock().unwrap(),
+                                &json!({"jsonrpc":"2.0","method":"window/logMessage","params":{"type":1,"message":format!("TypeQL engine host failed: {error}")}}),
+                            );
+                        }
+                    } else {
+                        connection_failures = 0;
                     }
                 }
                 let job = match work {
@@ -260,20 +375,60 @@ impl Queue {
                         continue;
                     }
                     Work::Request(job) => job,
-                    Work::Barrier(_) | Work::Wake => unreachable!(),
-                    Work::Recalculate(documents, cancel) => {
+                    Work::Wake => unreachable!(),
+                    Work::Recalculate(snapshot, cancel) => {
                         worker.set_cancellation(cancel);
-                        if let Err(error) = worker.recalculate(&root, &documents) {
+                        let target = output.clone();
+                        let allowed = progress_allowed.clone();
+                        let progress_token = format!("typeql-context-{pool}");
+                        worker.progress(Arc::new(move |n,m| {
+                            let text=format!("Пересчёт: {n} из {m}");
+                            let message=if allowed.load(Ordering::Acquire) {json!({"jsonrpc":"2.0","method":"$/progress","params":{"token":progress_token,"value":{"kind":"report","message":text,"percentage":if m>0 {n*100/m}else{0}}}})}else{json!({"jsonrpc":"2.0","method":"window/logMessage","params":{"type":3,"message":text}})};
+                            let _=protocol::write_message(&mut *target.lock().unwrap(),&message);
+                        }));
+                        let token = format!("typeql-context-{pool}");
+                        if progress_allowed.load(Ordering::Acquire) {
+                            let _ = protocol::write_message(
+                                &mut *output.lock().unwrap(),
+                                &json!({"jsonrpc":"2.0","id":token,"method":"window/workDoneProgress/create","params":{"token":token}}),
+                            );
+                            let _ = protocol::write_message(
+                                &mut *output.lock().unwrap(),
+                                &json!({"jsonrpc":"2.0","method":"$/progress","params":{"token":token,"value":{"kind":"begin","title":"Пересчёт контекста"}}}),
+                            );
+                        }
+                        let result = worker.recalculate(&root, &snapshot);
+                        if progress_allowed.load(Ordering::Acquire) {
+                            let _ = protocol::write_message(
+                                &mut *output.lock().unwrap(),
+                                &json!({"jsonrpc":"2.0","method":"$/progress","params":{"token":token,"value":{"kind":"end","message":result.as_ref().err()}}}),
+                            );
+                        }
+                        if let Err(error) = result {
                             if error != REQUEST_CANCELLED {
                                 eprintln!("typeql: client recalculation: {error}");
+                            }
+                        }
+                        if !pull.load(Ordering::Acquire) {
+                            if let Some(sender) = weak_sender.upgrade() {
+                                for uri in snapshot.keys() {
+                                    push_diagnostic(&sender, &pending, &documents, uri);
+                                }
                             }
                         }
                         continue;
                     }
                 };
+                let request_started = job.queued;
                 worker.set_cancellation(job.control.cancel.clone());
                 let result = if job.control.cancel.load(Ordering::Acquire) {
                     Err(REQUEST_CANCELLED.into())
+                } else if interactive && worker.runtime_missing() {
+                    requests::preparing_request(
+                        &job.documents,
+                        job.method.rsplit('/').next().unwrap(),
+                        &job.params,
+                    )
                 } else {
                     let explorer = explorer.read().unwrap().clone();
                     if job.control.diagnostic {
@@ -337,6 +492,11 @@ impl Queue {
                         )
                     }
                 };
+                crate::journal::event(
+                    &root,
+                    "request",
+                    json!({"method":job.method,"elapsed_ms":request_started.elapsed().as_millis(),"success":result.is_ok(),"freshness":result.as_ref().ok().and_then(|v|v.get("data")).and_then(|v|v.get("freshness"))}),
+                );
                 // Serialize completion with cancellation and ID reuse. A cancelled
                 // request always receives the LSP cancellation error, even if its
                 // evaluation happened to finish at the same time.
@@ -381,19 +541,7 @@ impl Queue {
                             Err(failure) if job.method == "typeql/explorer" => {
                                 error(job.id.clone(), -32603, failure)
                             }
-                            Err(failure) => {
-                                if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
-                                    eprintln!("typeql-lsp: {} failed: {failure}", job.method);
-                                }
-                                response(
-                                    job.id.clone(),
-                                    if job.method == "textDocument/completion" {
-                                        json!([])
-                                    } else {
-                                        Value::Null
-                                    },
-                                )
-                            }
+                            Err(failure) => error(job.id.clone(), -32603, failure),
                         }
                     };
                     if protocol::write_message(&mut *output.lock().unwrap(), &message).is_err() {
@@ -410,6 +558,7 @@ impl Queue {
             }
         });
         Self {
+            due,
             sender: Some(sender),
             thread: Some(thread),
             recalculation,
@@ -418,26 +567,20 @@ impl Queue {
     fn prepare(&self) {
         let _ = self.sender.as_ref().unwrap().try_send(Work::Prepare);
     }
-    fn barrier(&self) -> Result<(), String> {
-        let (send, receive) = mpsc::channel();
-        self.sender
-            .as_ref()
-            .unwrap()
-            .send(Work::Barrier(send))
-            .map_err(|e| e.to_string())?;
-        receive.recv().map_err(|e| e.to_string())
-    }
     fn recalculate(
         &self,
         documents: &live::Documents,
         cancel: Arc<AtomicBool>,
     ) -> Result<(), String> {
-        let first = self
-            .recalculation
-            .lock()
-            .unwrap()
+        // Publish the pending snapshot and its deadline under the same lock
+        // used by priority wakes, so a read cannot race away the debounce.
+        let mut pending = self.recalculation.lock().unwrap();
+        *self.due.lock().unwrap() =
+            std::time::Instant::now() + std::time::Duration::from_millis(300);
+        let first = pending
             .replace((documents.read().unwrap().clone(), cancel))
             .is_none();
+        drop(pending);
         if first {
             match self.sender.as_ref().unwrap().try_send(Work::Wake) {
                 Ok(()) | Err(mpsc::TrySendError::Full(_)) => {}
@@ -471,6 +614,7 @@ fn push_diagnostic(
     let params = json!({"textDocument":{"uri":uri},"version":document.version});
     let id = json!(format!("typeql-diagnostics:{}", uuid::Uuid::new_v4()));
     let control = Arc::new(Control {
+        uri: Some(uri.to_owned()),
         id: id.clone(),
         cancel: Arc::new(AtomicBool::new(false)),
         reason: AtomicI64::new(0),
@@ -482,6 +626,7 @@ fn push_diagnostic(
     active.insert(id.to_string(), control.clone());
     if sender
         .try_send(Work::Request(Box::new(Job {
+            queued: std::time::Instant::now(),
             id: id.clone(),
             method: "textDocument/diagnostic".into(),
             params,
@@ -536,6 +681,17 @@ pub fn serve<W: Write + Send + 'static>(
     input: &mut impl BufRead,
     output: W,
 ) -> Result<i32, String> {
+    serve_with_failure_handler(root, input, output, None)
+}
+
+pub fn serve_with_failure_handler<W: Write + Send + 'static>(
+    root: PathBuf,
+    input: &mut impl BufRead,
+    output: W,
+    fatal: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+) -> Result<i32, String> {
+    let mut journal = crate::journal::Lifetime::start(&root, "lsp adapter");
+    journal.reason("adapter transport failure or unwind");
     let output = Arc::new(Mutex::new(output));
     let pending: Pending = Default::default();
     let explorer = Arc::new(RwLock::new(None));
@@ -548,6 +704,9 @@ pub fn serve<W: Write + Send + 'static>(
     let refresh = Arc::new(AtomicBool::new(false));
     let recalculation = Arc::new(Mutex::new(Arc::new(AtomicBool::new(false))));
     let host_control = HostControl {
+        ready: Default::default(),
+        pool: Worker::new_pool(),
+        units: Default::default(),
         model: model.clone(),
         progress_allowed: progress_allowed.clone(),
         stopping: stopping.clone(),
@@ -557,6 +716,7 @@ pub fn serve<W: Write + Send + 'static>(
         pull: pull.clone(),
         refresh: refresh.clone(),
         context: Arc::new(uuid::Uuid::new_v4().to_string()),
+        fatal,
     };
     let bridge = if std::env::var("TYPEQL_EDITOR_BRIDGE").as_deref() != Ok("0") {
         Some(live::serve(&root, documents.clone())?)
@@ -568,6 +728,16 @@ pub fn serve<W: Write + Send + 'static>(
         output.clone(),
         pending.clone(),
         explorer.clone(),
+        true,
+        false,
+        host_control.clone(),
+    );
+    let interactive_queue = Queue::start(
+        root.clone(),
+        output.clone(),
+        pending.clone(),
+        explorer.clone(),
+        true,
         true,
         host_control.clone(),
     );
@@ -631,7 +801,7 @@ pub fn serve<W: Write + Send + 'static>(
                     reply = Some(response(
                         id,
                         json!({
-                            "capabilities":{"completionProvider":{"triggerCharacters":[".",":"]},"hoverProvider":true,"definitionProvider":true,"textDocumentSync":{"openClose":true,"change":1,"save":true},"diagnosticProvider":{"identifier":"typeql","interFileDependencies":true,"workspaceDiagnostics":false},"workspace":{"fileOperations":{"didCreate":{"filters":[{"pattern":{"glob":"**/*.lua"}}]},"didDelete":{"filters":[{"pattern":{"glob":"**/*.lua"}}]},"didRename":{"filters":[{"pattern":{"glob":"**/*.lua"}}]}}}},
+                            "capabilities":{"completionProvider":{"triggerCharacters":[".",":"]},"hoverProvider":true,"definitionProvider":true,"documentSymbolProvider":true,"semanticTokensProvider":{"legend":{"tokenTypes":["namespace","type","function","variable","parameter","property","keyword","string","number","comment","operator"],"tokenModifiers":[]},"full":true},"textDocumentSync":{"openClose":true,"change":1,"save":true},"diagnosticProvider":{"identifier":"typeql","interFileDependencies":true,"workspaceDiagnostics":false},"workspace":{"fileOperations":{"didCreate":{"filters":[{"pattern":{"glob":"**/*.lua"}}]},"didDelete":{"filters":[{"pattern":{"glob":"**/*.lua"}}]},"didRename":{"filters":[{"pattern":{"glob":"**/*.lua"}}]}}}},
                             "serverInfo":{"name":"typeql-lsp","version":env!("CARGO_PKG_VERSION")}
                         }),
                     ));
@@ -651,6 +821,29 @@ pub fn serve<W: Write + Send + 'static>(
                     cancel_requests(&pending, &output, |c| c.id == *id, -32800)?;
                 }
             }
+            "textDocument/documentSymbol" | "textDocument/semanticTokens/full" => {
+                if let Some(id) = id {
+                    let uri = params
+                        .pointer("/textDocument/uri")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let docs = documents.read().unwrap();
+                    let result = docs
+                        .get(uri)
+                        .ok_or("Document is not open".to_owned())
+                        .and_then(|doc| {
+                            if method == "textDocument/documentSymbol" {
+                                syntax::document_symbols(&doc.text)
+                            } else {
+                                syntax::semantic_tokens(&doc.text)
+                            }
+                        });
+                    reply = Some(match result {
+                        Ok(value) => response(id, value),
+                        Err(failure) => error(id, -32602, failure),
+                    });
+                }
+            }
             "shutdown" => {
                 shutdown = true;
                 stopping.store(true, Ordering::Release);
@@ -661,7 +854,14 @@ pub fn serve<W: Write + Send + 'static>(
                     reply = Some(response(id, Value::Null));
                 }
             }
-            "exit" => return Ok(if shutdown { 0 } else { 1 }),
+            "exit" => {
+                journal.reason(if shutdown {
+                    "LSP shutdown and exit"
+                } else {
+                    "LSP exit without shutdown"
+                });
+                return Ok(if shutdown { 0 } else { 1 });
+            }
             _ if shutdown => {
                 if let Some(id) = id {
                     reply = Some(error(id, -32600, "Server is shutting down"));
@@ -672,9 +872,15 @@ pub fn serve<W: Write + Send + 'static>(
                     params.pointer("/textDocument/uri").and_then(Value::as_str),
                     params.pointer("/textDocument/text").and_then(Value::as_str),
                 ) {
-                    cancel_requests(&pending, &output, |_| true, -32801)?;
-                    recalculation.lock().unwrap().store(true, Ordering::Release);
-                    editor_queue.barrier()?;
+                    cancel_requests(
+                        &pending,
+                        &output,
+                        |c| c.diagnostic || c.uri.as_deref() == Some(uri),
+                        -32801,
+                    )?;
+                    if let Ok(path) = crate::platform::uri_path(uri) {
+                        host_control.units.changed_source(&path, Some(text));
+                    }
                     *recalculation.lock().unwrap() = Arc::new(AtomicBool::new(false));
                     documents.write().unwrap().insert(
                         uri.into(),
@@ -709,31 +915,45 @@ pub fn serve<W: Write + Send + 'static>(
                         .pointer("/textDocument/version")
                         .and_then(Value::as_i64);
                     if documents.read().unwrap().get(uri).is_none_or(|document|matches!((document.version,version),(Some(old),Some(new)) if new<=old)) {continue;}
-                    cancel_requests(&pending, &output, |_| true, -32801)?;
-                    recalculation.lock().unwrap().store(true, Ordering::Release);
-                    editor_queue.barrier()?;
+                    cancel_requests(
+                        &pending,
+                        &output,
+                        |c| c.diagnostic || c.uri.as_deref() == Some(uri),
+                        -32801,
+                    )?;
+                    let semantic = documents
+                        .read()
+                        .unwrap()
+                        .get(uri)
+                        .is_none_or(|doc| !typeql_protocol::lua::equivalent(&doc.text, text));
+                    if semantic {
+                        if let Ok(path) = crate::platform::uri_path(uri) {
+                            host_control.units.changed_source(&path, Some(text));
+                        }
+                    }
                     *recalculation.lock().unwrap() = Arc::new(AtomicBool::new(false));
                     if let Some(doc) = documents.write().unwrap().get_mut(uri) {
                         doc.text = text.into();
                         doc.version = version;
                         doc.probe_offsets = syntax::probe_offsets(text).unwrap_or_default();
                     }
-                    editor_queue.recalculate(&documents, recalculation.lock().unwrap().clone())?;
-                    if !pull.load(Ordering::Acquire) {
-                        push_diagnostic(
-                            editor_queue.sender.as_ref().unwrap(),
-                            &pending,
-                            &documents,
-                            uri,
-                        );
+                    if semantic {
+                        editor_queue
+                            .recalculate(&documents, recalculation.lock().unwrap().clone())?;
                     }
                 }
             }
             "textDocument/didClose" => {
                 if let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) {
-                    cancel_requests(&pending, &output, |_| true, -32801)?;
-                    recalculation.lock().unwrap().store(true, Ordering::Release);
-                    editor_queue.barrier()?;
+                    cancel_requests(
+                        &pending,
+                        &output,
+                        |c| c.diagnostic || c.uri.as_deref() == Some(uri),
+                        -32801,
+                    )?;
+                    if let Ok(path) = crate::platform::uri_path(uri) {
+                        host_control.units.changed(&path);
+                    }
                     *recalculation.lock().unwrap() = Arc::new(AtomicBool::new(false));
                     documents.write().unwrap().remove(uri);
                     editor_queue.recalculate(&documents, recalculation.lock().unwrap().clone())?;
@@ -769,12 +989,32 @@ pub fn serve<W: Write + Send + 'static>(
             | "textDocument/hover"
             | "textDocument/completion"
             | "textDocument/definition" => {
+                if method == "textDocument/definition"
+                    && !host_control.ready.load(Ordering::Acquire)
+                {
+                    if let (Some(id), Some(uri), Ok(position)) = (
+                        id.clone(),
+                        params.pointer("/textDocument/uri").and_then(Value::as_str),
+                        serde_json::from_value::<syntax::Position>(params["position"].clone()),
+                    ) {
+                        if let Some(doc) = documents.read().unwrap().get(uri) {
+                            if let Some(range) = syntax::lexical_definition(&doc.text, position)? {
+                                protocol::write_message(
+                                    &mut *output.lock().unwrap(),
+                                    &response(
+                                        id,
+                                        json!({"uri":uri,"range":range,"data":{"freshness":{"state":"preparing","source":"syntax"}}}),
+                                    ),
+                                )?;
+                                continue;
+                            }
+                        }
+                    }
+                }
                 if let Some(id) = id {
                     // Interactive work preempts a background wave, retaining
                     // its stale set in the engine. Resume after the request.
-                    cancel_requests(&pending, &output, |control| control.publish, -32802)?;
-                    recalculation.lock().unwrap().store(true, Ordering::Release);
-                    *recalculation.lock().unwrap() = Arc::new(AtomicBool::new(false));
+
                     let key = id.to_string();
                     let mut active = pending.lock().unwrap();
                     if active.contains_key(&key) {
@@ -783,6 +1023,10 @@ pub fn serve<W: Write + Send + 'static>(
                         let cancel = Arc::new(AtomicBool::new(false));
                         let snapshot = documents.read().unwrap().clone();
                         let control = Arc::new(Control {
+                            uri: params
+                                .pointer("/textDocument/uri")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned),
                             id: id.clone(),
                             cancel,
                             reason: AtomicI64::new(0),
@@ -791,8 +1035,18 @@ pub fn serve<W: Write + Send + 'static>(
                             publish: false,
                         });
                         active.insert(key.clone(), control.clone());
-                        let queue = &editor_queue;
+                        let queue = if matches!(
+                            method,
+                            "textDocument/hover"
+                                | "textDocument/completion"
+                                | "textDocument/definition"
+                        ) {
+                            &interactive_queue
+                        } else {
+                            &editor_queue
+                        };
                         if let Err(id) = queue.submit(Job {
+                            queued: std::time::Instant::now(),
                             id,
                             method: method.into(),
                             params,
@@ -803,9 +1057,13 @@ pub fn serve<W: Write + Send + 'static>(
                             reply = Some(error(id, -32000, "Too many pending requests"));
                         }
                         drop(active);
-                        editor_queue
-                            .recalculate(&documents, recalculation.lock().unwrap().clone())?;
-                        if !pull.load(Ordering::Acquire) {
+                        if !matches!(
+                            method,
+                            "textDocument/hover"
+                                | "textDocument/completion"
+                                | "textDocument/definition"
+                        ) && !pull.load(Ordering::Acquire)
+                        {
                             let uris: Vec<_> = documents.read().unwrap().keys().cloned().collect();
                             for uri in uris {
                                 push_diagnostic(
@@ -829,5 +1087,10 @@ pub fn serve<W: Write + Send + 'static>(
             protocol::write_message(&mut *output.lock().unwrap(), &reply)?;
         }
     }
+    journal.reason(if shutdown {
+        "stdin EOF after shutdown"
+    } else {
+        "stdin EOF"
+    });
     Ok(if shutdown { 0 } else { 1 })
 }

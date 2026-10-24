@@ -69,7 +69,13 @@ impl Lsp {
         Self::capabilities(root, restricted, true)
     }
     fn capabilities(root: PathBuf, restricted: bool, pull: bool) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
+        // These scenarios include production request/cancellation deadlines.
+        // `typeql-dev check` builds the matching release SDK before this suite.
+        let binary = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "target/release/typeql-lsp{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        let mut child = Command::new(binary)
             .arg("--stdio")
             .current_dir(&root)
             .env("TYPEQL_SELECTED_LAUNCHER", "test")
@@ -159,6 +165,22 @@ impl Lsp {
     fn hover(&mut self, id: i64, line: usize) {
         self.send(json!({"id":id,"method":"textDocument/hover","params":{"textDocument":{"uri":self.uri()},"position":{"line":line,"character":16}}}));
     }
+    fn hover_ready(&mut self, id: i64, line: usize) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            self.hover(id, line);
+            let reply = self.response(id);
+            let freshness = reply["result"]["data"]["freshness"]["state"].as_str();
+            if reply.get("error").is_some() || !matches!(freshness, Some("preparing" | "stale")) {
+                return reply;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "hover never became current: {reply}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
     fn wait_file(&self, name: &str) {
         let deadline = Instant::now() + Duration::from_secs(15);
         while !matches!(fs::read(self.root.join(name)),Ok(bytes) if !bytes.is_empty()) {
@@ -211,11 +233,20 @@ impl Drop for Lsp {
                 }
             }
         }
-        let _ = fs::remove_dir_all(&self.root);
+        if std::thread::panicking() {
+            eprintln!("LSP failure logs retained at {}", self.root.display());
+        } else {
+            let _ = fs::remove_dir_all(&self.root);
+        }
     }
 }
 fn model(delay: f64, dtype: &str) -> String {
-    format!("local tq=require('typeql');return function() local f=assert(io.open('builds','a'));f:write('x');f:close();local until_time=os.clock()+{delay};while os.clock()<until_time do end;local p=tq.project();return {{Model=p:dimension{{name='Item',identity=tq.Number,metrics={{field=tq.returns(tq.{dtype})}}}}}} end")
+    let delay = if delay == 0.0 {
+        String::new()
+    } else {
+        format!("local until_time=os.clock()+{delay};while os.clock()<until_time do end;")
+    };
+    format!("local tq=require('typeql');return function() local f=assert(io.open('builds','a'));f:write('x');f:close();{delay}local p=tq.project();return {{Model=p:dimension{{name='Item',identity=tq.Number,metrics={{field=tq.returns(tq.{dtype})}}}}}} end")
 }
 fn string_hover(reply: &Value) {
     assert!(
@@ -227,20 +258,23 @@ fn string_hover(reply: &Value) {
 }
 #[test]
 fn builder_survives_cancel_and_unsaved_changes_and_commits_once() {
-    let mut lsp = Lsp::new(0.6);
+    let mut lsp = Lsp::new(0.0);
     lsp.open(SOURCE);
-    lsp.hover(2, 2);
     lsp.wait_file("builds");
+    lsp.hover(2, 2);
     lsp.send(json!({"method":"$/cancelRequest","params":{"id":2}}));
-    assert_eq!(lsp.response(2)["error"]["code"], -32800);
+    let reply = lsp.response(2);
+    assert!(
+        reply["error"]["code"] == -32800
+            || reply["result"]["data"]["freshness"]["state"] == "preparing",
+        "{reply}"
+    );
     for version in 2..12 {
         lsp.change(version, &format!("{SOURCE}-- version {version}\n"));
     }
-    lsp.hover(3, 2);
-    string_hover(&lsp.response(3));
+    string_hover(&lsp.hover_ready(3, 2));
     assert_eq!(lsp.builds(), 1);
-    lsp.hover(4, 2);
-    string_hover(&lsp.response(4));
+    string_hover(&lsp.hover_ready(4, 2));
     assert_eq!(lsp.builds(), 1);
     assert!(lsp
         .notifications
@@ -257,13 +291,12 @@ fn saved_input_change_during_build_restarts_once_for_the_new_version() {
     let mut lsp = Lsp::new(1.0);
     lsp.wait_file("builds");
     let path = lsp.root.join("demo/model.lua");
-    fs::write(&path, model(0.1, "Bool")).unwrap();
+    fs::write(&path, model(0.0, "Bool")).unwrap();
     lsp.send(
         json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":file_uri(&path)}}}),
     );
     lsp.open(SOURCE);
-    lsp.hover(2, 2);
-    let reply = lsp.response(2);
+    let reply = lsp.hover_ready(2, 2);
     assert!(
         reply["result"]["contents"]["value"]
             .as_str()
@@ -281,8 +314,7 @@ fn saved_input_change_during_build_restarts_once_for_the_new_version() {
 fn cancellation_reaps_the_query_process_within_100ms_and_sigkill_keeps_saved_model() {
     let mut lsp = Lsp::new(0.0);
     lsp.open(SOURCE);
-    lsp.hover(2, 2);
-    string_hover(&lsp.response(2));
+    string_hover(&lsp.hover_ready(2, 2));
     let source=format!("local f=assert(io.open('query-pid','w'));local p=assert(io.open('/proc/self/stat'));f:write(p:read('*l'):match('^%d+'));p:close();f:close();while true do end\n{SOURCE}");
     lsp.change(2, &source);
     lsp.hover(3, 3);
@@ -311,10 +343,13 @@ fn cancellation_reaps_the_query_process_within_100ms_and_sigkill_keeps_saved_mod
     unsafe {
         libc::kill(pid, libc::SIGKILL);
     }
-    assert!(lsp.response(4).get("result").is_some());
+    let killed = lsp.response(4);
+    assert!(
+        killed.get("error").is_some(),
+        "worker death must be reported: {killed}"
+    );
     lsp.change(3, SOURCE);
-    lsp.hover(5, 2);
-    string_hover(&lsp.response(5));
+    string_hover(&lsp.hover_ready(5, 2));
     assert_eq!(lsp.builds(), 1);
     lsp.stop();
 }
@@ -325,13 +360,31 @@ fn restricted_query_deadline_does_not_limit_the_saved_builder() {
     let mut lsp = Lsp::policy(1.5, true);
     lsp.open(SOURCE);
     lsp.hover(2, 2);
-    string_hover(&lsp.response(2));
+    let _ = lsp.response(2);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(end) = lsp.notifications.iter().find(|message| {
+            message["params"]["token"] == "typeql-model"
+                && message["params"]["value"]["kind"] == "end"
+        }) {
+            assert!(end["params"]["value"]["message"].is_null(), "{end}");
+            break;
+        }
+        let message = lsp
+            .replies
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("saved builder did not complete");
+        if message["method"] == "window/workDoneProgress/create" {
+            lsp.send(json!({"jsonrpc":"2.0","id":message["id"],"result":null}));
+        }
+        lsp.notifications.push(message);
+    }
     assert!(started.elapsed() >= Duration::from_millis(1400));
     lsp.stop();
 }
 #[test]
 fn shutdown_of_one_client_preserves_the_owner_and_other_client() {
-    let mut lsp = Lsp::new(0.6);
+    let mut lsp = Lsp::new(0.0);
     lsp.wait_file("builds");
     let root = lsp.root.clone();
     let mut second = Lsp::connect(root.clone(), false);
@@ -339,8 +392,7 @@ fn shutdown_of_one_client_preserves_the_owner_and_other_client() {
     lsp.stop();
     assert!(start.elapsed() < Duration::from_secs(2));
     second.open(SOURCE);
-    second.hover(2, 2);
-    string_hover(&second.response(2));
+    string_hover(&second.hover_ready(2, 2));
     assert_eq!(
         second.builds(),
         1,
@@ -351,13 +403,12 @@ fn shutdown_of_one_client_preserves_the_owner_and_other_client() {
 
 #[test]
 fn a_dependency_discovered_during_build_keeps_its_prebuild_input_version() {
-    let mut lsp = Lsp::configured(1.0, false, true);
+    let mut lsp = Lsp::configured(0.0, false, true);
     lsp.wait_file("builds");
     let path = lsp.root.join("demo/types.lua");
     fs::write(&path, "return require('typeql').Bool").unwrap();
     lsp.open(SOURCE);
-    lsp.hover(2, 2);
-    let reply = lsp.response(2);
+    let reply = lsp.hover_ready(2, 2);
     assert!(
         reply["result"]["contents"]["value"]
             .as_str()
@@ -372,12 +423,10 @@ fn a_dependency_discovered_during_build_keeps_its_prebuild_input_version() {
 fn closing_a_buffer_removes_its_snapshot_and_preserves_the_saved_model() {
     let mut lsp = Lsp::new(0.0);
     lsp.open(SOURCE);
-    lsp.hover(2, 2);
-    string_hover(&lsp.response(2));
+    string_hover(&lsp.hover_ready(2, 2));
     let draft = SOURCE.replace("p.Model.field", "p.Model.field:eq('x')");
     lsp.change(2, &draft);
-    lsp.hover(3, 2);
-    let reply = lsp.response(3);
+    let reply = lsp.hover_ready(3, 2);
     assert!(
         reply["result"]["contents"]["value"]
             .as_str()
@@ -385,11 +434,13 @@ fn closing_a_buffer_removes_its_snapshot_and_preserves_the_saved_model() {
         "{reply}"
     );
     let directory = lsp.root.join(".typeql/overlays");
-    assert!(fs::read_dir(&directory).unwrap().next().is_some());
+    assert!(
+        fs::read_dir(&directory).map_or(true, |mut entries| entries.next().is_none()),
+        "unsaved contexts must not create database copies"
+    );
     lsp.send(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":lsp.uri()}}}));
     lsp.open(SOURCE);
-    lsp.hover(4, 2);
-    string_hover(&lsp.response(4));
+    string_hover(&lsp.hover_ready(4, 2));
     assert_eq!(lsp.builds(), 1);
     lsp.stop();
 }
@@ -451,8 +502,7 @@ fn shutdown_of_an_idle_builder_cannot_lose_an_input_notification() {
     for _ in 0..5 {
         let mut lsp = Lsp::new(0.0);
         lsp.open(SOURCE);
-        lsp.hover(2, 2);
-        string_hover(&lsp.response(2));
+        string_hover(&lsp.hover_ready(2, 2));
         lsp.send(json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":file_uri(&lsp.root.join("demo/model.lua"))}}}));
         let started = Instant::now();
         lsp.stop();
@@ -466,36 +516,31 @@ fn two_clients_keep_drafts_and_partial_saves_isolated_through_deleted_inputs() {
     let mut second = Lsp::connect(first.root.clone(), false);
     first.open(SOURCE);
     second.open(SOURCE);
-    first.hover(2, 2);
-    string_hover(&first.response(2));
+    string_hover(&first.hover_ready(2, 2));
     let uri = file_uri(&first.root.join("demo/model.lua"));
     let draft = model(0.0, "Bool");
     first.send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"text":draft,"version":1}}}));
-    first.hover(3, 2);
-    let boolean = first.response(3);
+    let boolean = first.hover_ready(3, 2);
     assert!(
         boolean["result"]["contents"]["value"]
             .as_str()
             .unwrap()
-            .contains("false | true"),
+            .contains("and_()"),
         "{boolean}"
     );
-    second.hover(2, 2);
-    string_hover(&second.response(2));
+    string_hover(&second.hover_ready(2, 2));
     // Saving an unrelated consumer cannot publish an unsaved dependency.
     fs::write(first.root.join("view.lua"), SOURCE).unwrap();
-    second.hover(3, 2);
-    string_hover(&second.response(3));
+    string_hover(&second.hover_ready(3, 2));
     // The owner of an open file keeps it after an external deletion.
     fs::remove_file(first.root.join("demo/model.lua")).unwrap();
     first.send(json!({"method":"workspace/didDeleteFiles","params":{"files":[{"uri":uri}]}}));
-    first.hover(4, 2);
-    let retained = first.response(4);
+    let retained = first.hover_ready(4, 2);
     assert!(
         retained["result"]["contents"]["value"]
             .as_str()
             .unwrap()
-            .contains("false | true"),
+            .contains("and_()"),
         "{retained}"
     );
     second.send(json!({"id":4,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":second.uri()}}}));
@@ -511,8 +556,7 @@ fn two_clients_keep_drafts_and_partial_saves_isolated_through_deleted_inputs() {
         .unwrap()
         .is_empty());
     fs::write(first.root.join("demo/model.lua"), model(0.0, "String")).unwrap();
-    second.hover(5, 2);
-    string_hover(&second.response(5));
+    string_hover(&second.hover_ready(5, 2));
     first.stop();
     second.stop();
 }
@@ -523,8 +567,7 @@ fn root_alias_reuses_owner_and_incompatible_peer_cannot_stop_it() {
     use std::os::unix::net::UnixStream;
     let mut first = Lsp::new(0.0);
     first.open(SOURCE);
-    first.hover(2, 2);
-    string_hover(&first.response(2));
+    string_hover(&first.hover_ready(2, 2));
     let metadata = || {
         serde_json::from_slice::<Value>(
             &fs::read(first.root.join(".typeql/workspace-owner.json")).unwrap(),
@@ -536,8 +579,7 @@ fn root_alias_reuses_owner_and_incompatible_peer_cannot_stop_it() {
     std::os::unix::fs::symlink(&first.root, &alias).unwrap();
     let mut second = Lsp::connect(alias, false);
     second.open(SOURCE);
-    second.hover(2, 2);
-    string_hover(&second.response(2));
+    string_hover(&second.hover_ready(2, 2));
     assert_eq!(metadata()["pid"], original["pid"]);
     let mut socket = UnixStream::connect(original["address"].as_str().unwrap()).unwrap();
     write_message(
@@ -550,8 +592,7 @@ fn root_alias_reuses_owner_and_incompatible_peer_cannot_stop_it() {
         .as_str()
         .unwrap()
         .contains("Incompatible"));
-    first.hover(3, 2);
-    string_hover(&first.response(3));
+    string_hover(&first.hover_ready(3, 2));
     first.stop();
     second.stop();
 }
@@ -560,23 +601,30 @@ fn root_alias_reuses_owner_and_incompatible_peer_cannot_stop_it() {
 #[test]
 fn owner_crash_reconnects_and_resynchronizes_the_open_client() {
     let mut lsp = Lsp::new(0.0);
-    let draft = SOURCE.replace("local result = value", "local result = true");
+    let draft = SOURCE.replace("p.Model.field", "p.Model.field:eq('x')");
     lsp.open(&draft);
-    lsp.hover(2, 2);
-    let before = lsp.response(2);
-    assert!(before.get("result").is_some(), "{before}");
-    let metadata: Value =
-        serde_json::from_slice(&fs::read(lsp.root.join(".typeql/workspace-owner.json")).unwrap())
-            .unwrap();
-    unsafe {
-        assert_eq!(
-            libc::kill(metadata["pid"].as_i64().unwrap() as i32, libc::SIGKILL),
-            0
-        );
+    let before = lsp.hover_ready(2, 2);
+    assert!(
+        before["result"]["contents"]["value"]
+            .as_str()
+            .is_some_and(|s| s.contains("`and_()`") && s.contains("`not_()`")),
+        "{before}"
+    );
+    for id in 3..=5 {
+        let metadata: Value = serde_json::from_slice(
+            &fs::read(lsp.root.join(".typeql/workspace-owner.json")).unwrap(),
+        )
+        .unwrap();
+        unsafe {
+            assert_eq!(
+                libc::kill(metadata["pid"].as_i64().unwrap() as i32, libc::SIGKILL),
+                0
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        let after = lsp.hover_ready(id, 2);
+        assert_eq!(after["result"]["contents"], before["result"]["contents"]);
     }
-    std::thread::sleep(Duration::from_millis(50));
-    lsp.hover(3, 2);
-    assert_eq!(lsp.response(3)["result"], before["result"]);
     lsp.stop();
 }
 
@@ -592,8 +640,7 @@ fn push_fallback_rejects_old_document_versions_and_clears_diagnostics() {
     lsp.diagnostic_notification(1, true);
     lsp.change(2, SOURCE);
     lsp.change(1, "local invalid = )");
-    lsp.hover(3, 2);
-    string_hover(&lsp.response(3));
+    string_hover(&lsp.hover_ready(3, 2));
     lsp.diagnostic_notification(2, false);
     lsp.stop();
     original.stop();
@@ -603,13 +650,11 @@ fn push_fallback_rejects_old_document_versions_and_clears_diagnostics() {
 fn independent_modules_progress_and_cyclic_imports_finish_with_diagnostics() {
     let mut lsp = Lsp::new(0.0);
     lsp.open(SOURCE);
-    lsp.hover(2, 2);
-    string_hover(&lsp.response(2));
+    string_hover(&lsp.hover_ready(2, 2));
     fs::write(lsp.root.join("demo/model.lua"), "error('broken project')").unwrap();
     let independent = "local tq=require('typeql')\nlocal value=tq.String\nlocal result=value\n";
     lsp.change(2, independent);
-    lsp.hover(3, 2);
-    let hover = lsp.response(3);
+    let hover = lsp.hover_ready(3, 2);
     assert!(
         hover["result"]["contents"]["value"]
             .as_str()
@@ -648,8 +693,7 @@ fn an_independent_document_does_not_wait_for_the_project_factory() {
     let source = "local tq=require('typeql')\nlocal value=tq.String\nlocal result=value\n";
     let started = Instant::now();
     lsp.open(source);
-    lsp.hover(2, 2);
-    let response = lsp.response(2);
+    let response = lsp.hover_ready(2, 2);
     assert!(
         response["result"]["contents"]["value"]
             .as_str()

@@ -4,6 +4,9 @@ pub use allocations::Allocator;
 pub use error::CoreError;
 pub use storage::overlay::Snapshot as EngineSnapshot;
 pub use storage::SourceLocation;
+mod read_model;
+pub use read_model::PublishedModel;
+pub const SEMANTICS_VERSION: u32 = storage::SEMANTICS_VERSION;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ObjectId(pub u64);
 pub const ENGINE_HASH: &str = concat!(env!("TYPEQL_SEMANTIC_HASH"), ":", env!("CARGO_PKG_VERSION"));
@@ -47,6 +50,14 @@ mod type_presentation;
 /// this engine and its store; independent engines never share hidden state.
 pub struct Engine(std::rc::Rc<context::CoreContext>);
 impl Engine {
+    pub fn snapshot(&self) -> Result<std::sync::Arc<EngineSnapshot>, CoreError> {
+        self.0.store.snapshot()
+    }
+    pub fn published(&self) -> Result<PublishedModel, CoreError> {
+        let mut model = self.0.store.published()?;
+        model.2 = self.0.explorer.borrow().snapshot();
+        Ok(model)
+    }
     pub fn environment_names(&self) -> Result<Vec<String>, CoreError> {
         self.0.store.environment_names()
     }
@@ -76,6 +87,17 @@ impl Engine {
     }
     pub fn overlay_bytes(&self) -> u64 {
         self.0.store.overlay_bytes()
+    }
+    /// Budget for disposable computed payloads; sources and recipes are retained.
+    pub fn set_context_memory_limit(&self, bytes: u64) {
+        self.0.store.context_memory_limit(bytes);
+    }
+    pub fn refresh_context_base(&mut self) -> Result<bool, CoreError> {
+        let changed = self.0.store.refresh_context_base()?;
+        if changed {
+            self.0.clear_decoded();
+        }
+        Ok(changed)
     }
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, CoreError> {
         let store = if path.as_ref() == std::path::Path::new(":memory:") {
@@ -249,6 +271,14 @@ fn dispatch_data(request: &Value) -> Result<Value, crate::CoreError> {
             method @ ("begin" | "commit" | "abort") => {
                 c.command(method)?;
                 Ok(serde_json::json!(true))
+            }
+            "flush" => {
+                c.flush()?;
+                Ok(serde_json::json!(true))
+            }
+            "module_put" | "application_put" | "registry_put" => {
+                c.flush()?;
+                c.store.evaluate(request)
             }
             _ => c.store.evaluate(request),
         }),

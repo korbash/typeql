@@ -95,6 +95,13 @@ mod tests {
             blocked["applications"]
         );
         db.invalidate(&[f]).unwrap();
+        assert_eq!(db.work_errors().unwrap()[0]["message"], "broken input");
+        db.save(
+            Role::Definition,
+            &f,
+            &json!({"kind":"Function","path":"changed.lua"}),
+        )
+        .unwrap();
         assert_eq!(db.work_errors().unwrap(), json!([]));
     }
     #[test]
@@ -272,7 +279,11 @@ impl Store {
                 .transpose()?;
             let mut todo = Vec::new();
             if let Some(recipe) = recipe {
-                hash.update(encode(&recipe.body)?);
+                hash.update(encode(&(
+                    recipe.body.get("function_id"),
+                    recipe.body.get("arguments"),
+                    recipe.body.get("inputs"),
+                ))?);
                 if let Some(function) = recipe.body["function_id"].as_u64() {
                     todo.push(function);
                 }
@@ -297,13 +308,20 @@ impl Store {
                     .get(dependency)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 {
-                    records.insert(dependency, bytes.value().to_vec());
+                    #[derive(Deserialize)]
+                    struct Version {
+                        semantic_hash: Option<[u8; 32]>,
+                    }
+                    records.insert(
+                        dependency,
+                        encode(&decode::<Version>(bytes.value())?.semantic_hash)?,
+                    );
                 } else if let Some(bytes) = files
                     .get(dependency)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 {
                     let file: FileRecord = decode(bytes.value())?;
-                    records.insert(dependency, encode(&(file.path, file.active_hash))?);
+                    records.insert(dependency, encode(&(file.path, file.semantic_hash))?);
                 }
                 for edge in edges
                     .get(dependency)
@@ -318,6 +336,15 @@ impl Store {
             hash.update(encode(&records)?);
             Ok(())
         })?;
+        hash.update(codec_hash().as_bytes());
+        hash.update(
+            self.project
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .sdk_semantics_hash
+                .as_bytes(),
+        );
         hash.update(encode(inputs)?);
         Ok(format!("{:x}", hash.finalize()))
     }
@@ -364,19 +391,28 @@ impl Store {
             .into_iter()
             .flat_map(|files| files.keys())
         {
-            if let Some(hash) = self.failure_files.borrow().get(path).cloned() {
+            let mode = inputs["file_modes"][path].as_str().unwrap_or("legacy");
+            let cache_key = format!("{mode}:{path}");
+            if let Some(hash) = self.failure_files.borrow().get(&cache_key).cloned() {
                 files.insert(path, hash);
                 continue;
             }
-            let overlay = self
-                .explicit_inputs
-                .borrow()
-                .as_ref()
-                .and_then(|inputs| inputs.overlays.get(path).cloned());
+            let overlay = if mode == "bytes" {
+                None
+            } else {
+                self.explicit_inputs
+                    .borrow()
+                    .as_ref()
+                    .and_then(|inputs| inputs.overlays.get(path).cloned())
+            };
             let digest = match overlay {
-                Some(source) => {
-                    source.map(|source| format!("{:x}", Sha256::digest(source.as_bytes())))
-                }
+                Some(source) => source.map(|source| {
+                    if mode == "source" && path.ends_with(".lua") {
+                        typeql_protocol::lua::fingerprint(&source)
+                    } else {
+                        format!("{:x}", Sha256::digest(source.as_bytes()))
+                    }
+                }),
                 None => {
                     #[cfg(unix)]
                     if let Some(file) = self
@@ -386,16 +422,27 @@ impl Store {
                         .filter(|file| file.unchanged(std::path::Path::new(path)))
                         .cloned()
                     {
-                        files.insert(path, file.hash.clone());
+                        let hash = if mode == "source" {
+                            file.semantic_hash.or(file.hash)
+                        } else {
+                            file.hash
+                        };
+                        files.insert(path, hash.clone());
                         self.failure_files
                             .borrow_mut()
-                            .insert(path.clone(), file.hash);
+                            .insert(cache_key.clone(), hash);
                         continue;
                     }
                     self.failure_disk_reads
                         .set(self.failure_disk_reads.get() + 1);
                     let file = crate::inputs::File::read(std::path::Path::new(path)).ok();
-                    let hash = file.as_ref().and_then(|file| file.hash.clone());
+                    let hash = file.as_ref().and_then(|file| {
+                        if mode == "source" {
+                            file.semantic_hash.clone().or(file.hash.clone())
+                        } else {
+                            file.hash.clone()
+                        }
+                    });
                     if let Some(file) = file {
                         let mut cache = self.failure_disk.borrow_mut();
                         if cache.len() >= 1024 {
@@ -408,7 +455,7 @@ impl Store {
             };
             self.failure_files
                 .borrow_mut()
-                .insert(path.clone(), digest.clone());
+                .insert(cache_key, digest.clone());
             files.insert(path, digest);
         }
         for name in inputs["environment"]
@@ -418,7 +465,7 @@ impl Store {
         {
             environment.insert(name, self.environment_hash(name));
         }
-        serde_json::json!({"files":files,"environment":environment})
+        serde_json::json!({"files":files,"file_modes":inputs["file_modes"].as_object().cloned().unwrap_or_default(),"environment":environment})
     }
     pub(super) fn failures(&self) -> Result<BTreeMap<u64, Failure>> {
         read!(self, tx, {
@@ -428,7 +475,7 @@ impl Store {
                 Err(error) => return Err(crate::CoreError::Storage(error.to_string())),
             };
             let context = self.failure_context();
-            table
+            let result = table
                 .iter()
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .filter_map(|row| match row {
@@ -442,7 +489,8 @@ impl Store {
                     let (id, bytes) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     Ok((id.value().0, decode(bytes.value())?))
                 })
-                .collect()
+                .collect();
+            result
         })
     }
     pub(super) fn remove_absent_definitions(&self, files: &[FileRecord]) -> Result<()> {
@@ -724,6 +772,7 @@ impl Store {
         }
         let inputs = serde_json::json!({
             "files": inputs["files"].as_object().cloned().unwrap_or_default(),
+            "file_modes": inputs["file_modes"].as_object().cloned().unwrap_or_default(),
             "environment": inputs["environment"].as_object().cloned().unwrap_or_default()
         });
         let failure = Failure {

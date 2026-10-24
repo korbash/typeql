@@ -73,6 +73,30 @@ fn request_uri(parameters: &Value) -> Result<&str, String> {
         .ok_or_else(|| "request does not contain a document URI".to_string())
 }
 
+/// Reconnection belongs to the background worker; an editor request must not
+/// wait on the owner startup lock or its transport handshake.
+pub(crate) fn preparing_request(
+    documents: &HashMap<String, Document>,
+    operation: &str,
+    parameters: &Value,
+) -> Result<Value, String> {
+    let uri = request_uri(parameters)?;
+    let document = documents.get(uri).ok_or("document is not open")?;
+    let position = request_position(parameters)?;
+    let freshness = json!({"state":"preparing","source":"owner reconnecting"});
+    Ok(match operation {
+        "definition" => match syntax::lexical_definition(&document.text, position)? {
+            Some(range) => json!({"uri":uri,"range":range,"data":{"freshness":freshness}}),
+            None => json!([]),
+        },
+        "completion" => json!({"isIncomplete":true,"items":[],"data":{"freshness":freshness}}),
+        "hover" => {
+            json!({"contents":{"kind":"markdown","value":"Модель подключается; данные ещё не опубликованы."},"data":{"freshness":freshness}})
+        }
+        _ => return Err("TypeQL owner is reconnecting".into()),
+    })
+}
+
 pub fn evaluate_request(
     worker: &mut Worker,
     root: &Path,
@@ -112,7 +136,7 @@ pub fn evaluate_request(
     if let Some(source) = syntax.get("runtime_source").and_then(Value::as_str) {
         for overlay in &mut overlays {
             if overlay["uri"].as_str() == Some(uri.as_str()) {
-                overlay["source"] = json!(source);
+                overlay["runtime_source"] = json!(source);
                 overlay["probe_offsets"] = syntax["probe_offsets"].clone();
             }
         }

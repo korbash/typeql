@@ -294,7 +294,7 @@ impl Registry {
     pub(crate) fn get(&self, id: Id) -> Result<Record> {
         self.records
             .get(&id)?
-            .ok_or(crate::CoreError::Invalid("unknown canonical source".into()))
+            .ok_or_else(|| crate::CoreError::Invalid(format!("unknown canonical source {id}")))
     }
     pub(crate) fn key(&self, id: Id) -> Result<String> {
         Ok(Self::semantic_key(&self.get(id)?.data))

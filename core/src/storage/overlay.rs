@@ -1,229 +1,150 @@
-//! Immutable disk foundation plus sparse private pages. A context never copies
-//! the complete database and never writes into its foundation.
+//! Sparse record layers over a pinned redb read transaction. No database file
+//! is copied, truncated or created for a context. Publication swaps one Arc.
+use redb::ReadableDatabase;
 use std::{
-    collections::BTreeSet,
-    fs::{self, File},
-    io::{self, Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, RwLock},
 };
-const PAGE: u64 = 4096;
-#[derive(Debug)]
-pub struct Snapshot {
-    file: Mutex<Option<File>>,
-    path: PathBuf,
-    length: u64,
-    live: Option<File>,
+#[derive(Clone, Default)]
+pub(super) struct Normal {
+    pub rows: BTreeMap<Vec<u8>, Option<Arc<Vec<u8>>>>,
+    pub cleared: bool,
+    pub dropped: bool,
+    pub created: bool,
 }
-impl Snapshot {
-    /// The owner serializes capture with all writes to the saved database.
-    pub fn capture(source: &Path, path: &Path) -> io::Result<Arc<Self>> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let live = fs::OpenOptions::new()
-            .write(true)
-            .read(true)
-            .create_new(true)
-            .open(format!("{}.live", path.display()))?;
-        live.lock()?;
-        let length = match fs::copy(source, path) {
-            Ok(length) => length,
-            Err(error) => {
-                drop(live);
-                let _ = fs::remove_file(format!("{}.live", path.display()));
-                return Err(error);
-            }
-        };
-        Ok(Arc::new(Self {
-            file: Mutex::new(Some(File::open(path)?)),
-            path: path.into(),
-            length,
-            live: Some(live),
-        }))
+impl Normal {
+    pub fn clear(&mut self) {
+        self.rows.clear();
+        self.cleared = true;
+        self.dropped = true;
+    }
+}
+#[derive(Clone, Default)]
+pub(super) struct Edits {
+    pub add: BTreeSet<Vec<u8>>,
+    pub remove: BTreeSet<Vec<u8>>,
+    pub cleared: bool,
+}
+#[derive(Clone, Default)]
+pub(super) struct Multi {
+    pub rows: BTreeMap<Vec<u8>, Edits>,
+    pub cleared: bool,
+    pub dropped: bool,
+    pub created: bool,
+}
+impl Multi {
+    pub fn clear(&mut self) {
+        self.rows.clear();
+        self.cleared = true;
+        self.dropped = true;
+    }
+}
+#[derive(Clone, Default)]
+pub(super) struct Layer {
+    pub semantic_base_epoch: u64,
+    pub normal: BTreeMap<String, Arc<Normal>>,
+    pub multi: BTreeMap<String, Arc<Multi>>,
+    pub used: Arc<std::sync::Mutex<BTreeMap<Vec<u8>, u64>>>,
+    pub clock: Arc<std::sync::atomic::AtomicU64>,
+}
+impl Layer {
+    pub fn touch(&self, key: &[u8]) {
+        self.used.lock().unwrap().insert(
+            key.to_vec(),
+            self.clock
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        );
     }
     pub fn bytes(&self) -> u64 {
-        self.length
-    }
-    fn read(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
-        let mut file = self.file.lock().unwrap();
-        let file = file.as_mut().unwrap();
-        file.seek(SeekFrom::Start(offset))?;
-        file.read_exact(out)
-    }
-}
-impl Drop for Snapshot {
-    fn drop(&mut self) {
-        self.file.get_mut().unwrap().take();
-        self.live.take();
-        let _ = fs::remove_file(&self.path);
-        let _ = fs::remove_file(format!("{}.live", self.path.display()));
-    }
-}
-#[derive(Debug)]
-struct Private {
-    file: Option<File>,
-    pages: BTreeSet<u64>,
-    length: u64,
-    base_limit: u64,
-}
-#[derive(Debug)]
-struct Inner {
-    base: Arc<Snapshot>,
-    path: PathBuf,
-    private: Mutex<Private>,
-}
-impl Drop for Inner {
-    fn drop(&mut self) {
-        self.private.get_mut().unwrap().file.take();
-        let _ = fs::remove_file(&self.path);
+        self.normal
+            .values()
+            .map(|t| {
+                t.rows
+                    .iter()
+                    .map(|(k, v)| (k.len() + v.as_ref().map_or(0, |v| v.len()) + 32) as u64)
+                    .sum::<u64>()
+            })
+            .sum::<u64>()
+            + self
+                .multi
+                .values()
+                .map(|t| {
+                    t.rows
+                        .iter()
+                        .map(|(k, v)| {
+                            (k.len()
+                                + v.add
+                                    .iter()
+                                    .chain(v.remove.iter())
+                                    .map(Vec::len)
+                                    .sum::<usize>()
+                                + 48) as u64
+                        })
+                        .sum::<u64>()
+                })
+                .sum::<u64>()
     }
 }
-#[derive(Clone, Debug)]
-pub(crate) struct Backend(Arc<Inner>);
+pub struct Snapshot {
+    pub(super) database: Arc<redb::Database>,
+    pub(super) transaction: Arc<redb::ReadTransaction>,
+    pub(super) revision: u64,
+    pub(super) semantic_revision: u64,
+}
+impl Snapshot {
+    pub(super) fn new(database: Arc<redb::Database>) -> Result<Arc<Self>, crate::CoreError> {
+        let transaction = Arc::new(
+            database
+                .begin_read()
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
+        );
+        let (revision, semantic_revision) = transaction
+            .open_table(super::META)
+            .ok()
+            .and_then(|table| {
+                table.get("project").ok().flatten().map(|v| {
+                    super::decode::<super::Project>(v.value())
+                        .map(|p| (p.storage_revision, p.semantic_revision))
+                })
+            })
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Arc::new(Self {
+            database,
+            transaction,
+            revision,
+            semantic_revision,
+        }))
+    }
+    /// Extra disk bytes owned by this snapshot: a read transaction pins pages.
+    pub fn bytes(&self) -> u64 {
+        0
+    }
+}
+#[derive(Clone)]
+pub(crate) struct Backend {
+    // The base and its delta are one publication. A reader must never mix a
+    // replacement base with the preceding delta while contexts adopt commits.
+    pub(super) view: Arc<RwLock<(Arc<Snapshot>, Arc<Layer>)>>,
+    pub(super) limit: Arc<std::sync::atomic::AtomicU64>,
+}
 impl Backend {
-    pub(crate) fn new(base: Arc<Snapshot>, path: &Path) -> io::Result<Self> {
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(path)?;
-        file.set_len(base.length)?;
-        Ok(Self(Arc::new(Inner {
-            private: Mutex::new(Private {
-                file: Some(file),
-                pages: BTreeSet::new(),
-                length: base.length,
-                base_limit: base.length,
-            }),
-            base,
-            path: path.into(),
-        })))
-    }
-    pub(crate) fn bytes(&self) -> u64 {
-        self.0.private.lock().unwrap().pages.len() as u64 * PAGE
-    }
-    fn page(&self, private: &mut Private, page: u64, out: &mut [u8]) -> io::Result<()> {
-        out.fill(0);
-        let offset = page * PAGE;
-        if private.pages.contains(&page) {
-            let count = out
-                .len()
-                .min(private.length.saturating_sub(offset) as usize);
-            let file = private.file.as_mut().unwrap();
-            file.seek(SeekFrom::Start(offset))?;
-            file.read_exact(&mut out[..count])?;
-        } else {
-            let count = out
-                .len()
-                .min(private.base_limit.saturating_sub(offset) as usize);
-            if count > 0 {
-                self.0.base.read(offset, &mut out[..count])?;
-            }
+    pub(super) fn pinned(&self) -> Self {
+        Self {
+            view: Arc::new(RwLock::new(self.view.read().unwrap().clone())),
+            limit: self.limit.clone(),
         }
-        Ok(())
     }
-}
-impl redb::StorageBackend for Backend {
-    fn len(&self) -> io::Result<u64> {
-        Ok(self.0.private.lock().unwrap().length)
+    pub(crate) fn semantic_base_epoch(&self) -> u64 {
+        self.view.read().unwrap().1.semantic_base_epoch
     }
-    fn read(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
-        let mut private = self.0.private.lock().unwrap();
-        if offset
-            .checked_add(out.len() as u64)
-            .is_none_or(|end| end > private.length)
-        {
-            return Err(io::ErrorKind::UnexpectedEof.into());
+    pub(super) fn new(base: Arc<Snapshot>) -> Self {
+        Self {
+            view: Arc::new(RwLock::new((base, Arc::new(Layer::default())))),
+            limit: Arc::new(std::sync::atomic::AtomicU64::new(64 * 1024 * 1024)),
         }
-        let mut position = 0;
-        let mut buffer = [0; PAGE as usize];
-        while position < out.len() {
-            let at = offset + position as u64;
-            let within = (at % PAGE) as usize;
-            let count = (PAGE as usize - within).min(out.len() - position);
-            self.page(&mut private, at / PAGE, &mut buffer)?;
-            out[position..position + count].copy_from_slice(&buffer[within..within + count]);
-            position += count;
-        }
-        Ok(())
     }
-    fn write(&self, offset: u64, data: &[u8]) -> io::Result<()> {
-        let mut private = self.0.private.lock().unwrap();
-        if offset
-            .checked_add(data.len() as u64)
-            .is_none_or(|end| end > private.length)
-        {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        let mut position = 0;
-        let mut buffer = [0; PAGE as usize];
-        while position < data.len() {
-            let at = offset + position as u64;
-            let page = at / PAGE;
-            let within = (at % PAGE) as usize;
-            let count = (PAGE as usize - within).min(data.len() - position);
-            self.page(&mut private, page, &mut buffer)?;
-            buffer[within..within + count].copy_from_slice(&data[position..position + count]);
-            let count_on_disk =
-                (PAGE as usize).min(private.length.saturating_sub(page * PAGE) as usize);
-            let file = private.file.as_mut().unwrap();
-            file.seek(SeekFrom::Start(page * PAGE))?;
-            file.write_all(&buffer[..count_on_disk])?;
-            private.pages.insert(page);
-            position += count;
-        }
-        Ok(())
-    }
-    fn set_len(&self, length: u64) -> io::Result<()> {
-        let mut private = self.0.private.lock().unwrap();
-        private.file.as_ref().unwrap().set_len(length)?;
-        if length < private.length {
-            private.base_limit = private.base_limit.min(length);
-            private.pages.retain(|page| page * PAGE < length);
-        }
-        private.length = length;
-        Ok(())
-    }
-    fn sync_data(&self) -> io::Result<()> {
-        self.0
-            .private
-            .lock()
-            .unwrap()
-            .file
-            .as_ref()
-            .unwrap()
-            .sync_data()
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use redb::StorageBackend;
-    #[test]
-    fn private_pages_do_not_change_siblings_or_restore_truncated_bytes() {
-        let root = std::env::temp_dir().join(format!("typeql-pages-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
-        let source = root.join("source");
-        fs::write(&source, vec![17; 32768]).unwrap();
-        let base = Snapshot::capture(&source, &root.join("base")).unwrap();
-        let a = Backend::new(base.clone(), &root.join("a")).unwrap();
-        let b = Backend::new(base.clone(), &root.join("b")).unwrap();
-        a.write(4094, &[1, 2, 3, 4]).unwrap();
-        let mut out = [0; 4];
-        b.read(4094, &mut out).unwrap();
-        assert_eq!(out, [17; 4]);
-        a.read(4094, &mut out).unwrap();
-        assert_eq!(out, [1, 2, 3, 4]);
-        assert_eq!(a.bytes(), 8192);
-        a.set_len(4095).unwrap();
-        a.set_len(32768).unwrap();
-        a.read(4094, &mut out).unwrap();
-        assert_eq!(out, [1, 0, 0, 0]);
-        a.write(32767, &[9]).unwrap();
-        b.read(32767, &mut out[..1]).unwrap();
-        assert_eq!(out[0], 17);
-        drop((a, b, base));
-        fs::remove_dir_all(root).unwrap();
+    pub(super) fn bytes(&self) -> u64 {
+        self.view.read().unwrap().1.bytes()
     }
 }

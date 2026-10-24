@@ -1,3 +1,4 @@
+local source_open=io.open -- Module loading is distinct from user byte I/O.
 -- One workspace generation in the language server. Project modules are loaded
 -- in a private require graph, so unsaved modules never replace package.loaded.
 local M = {}
@@ -44,6 +45,12 @@ local function environment_at(level, info)
   end
   local parent = values._ENV or _G
   values._ENV = nil
+  -- A reconstructed callable resolves its original captures through _ENV.
+  -- Preserve those lexical bindings in nested probes as well: pairs(snapshot)
+  -- cannot see values inherited through the environment's metatable.
+  for name in pairs(rawget(parent, '__typeql_locals') or {}) do
+    if not present[name] then values[name], present[name] = parent[name], true end
+  end
   values.__typeql_locals=present
   return setmetatable(values, { __index = function(_, key)
     if not present[key] then return parent[key] end
@@ -89,8 +96,8 @@ local function copy_registries(value, seen, changes)
   return result
 end
 
-function M.new(overlays)
-  local self = { modules = {}, module_inputs={}, loading = {}, overlays = {}, snapshots = {}, pending = {}, dependencies = {} }
+function M.new(overlays,failures)
+  local self = { modules = {}, module_ids={}, module_inputs={}, module_events={}, loading = {}, overlays = {}, snapshots = {}, pending = {}, dependencies = {} }
   local entrypoint=os.getenv("TYPEQL_PROJECT_MODULE") or "project"
   local namespace=entrypoint:match("^(.*)%.")
   self.namespace=namespace
@@ -98,72 +105,105 @@ function M.new(overlays)
     local path = file_path(overlay.uri)
     local name = path and (module_name(path) or '__typeql_buffer_'..path)
     if name then
-      self.overlays[name] = { path = path, source = overlay.source, offsets = overlay.probe_offsets }
+      self.overlays[name] = { path = path, source = overlay.source, runtime_source=overlay.runtime_source, offsets = overlay.probe_offsets }
       if overlay.source then require('typeql.dimensions.scope').set_source(path,overlay.source) end
     end
   end
 
-  local function load_module(name)
-    if self.modules[name] ~= nil then
-      require('typeql.native').request{operation='storage',method='input_group_merge',inputs=self.module_inputs[name] or {}}
+  function self.capture(path,offset)
+    local snapshots=self.snapshots[path] or {};self.snapshots[path]=snapshots;self.pending[path]=snapshots
+    local entries=snapshots[offset] or {};snapshots[offset]=entries
+    if #entries<8 then entries[#entries+1]=environment_at(4,debug.getinfo(3,'f')) end
+  end
+  function self.instrument_callable(expression,path,binding,environment)
+    local offsets={}
+    for _,offset in ipairs(require('typeql.dimensions.scope').binding_index(path).offsets or {}) do
+      if offset>=(binding.body_start or binding.start) and offset<binding['end'] then offsets[#offsets+1]=offset end
+    end
+    local probe='__typeql_lsp_bound_capture';while expression:find(probe,1,true) do probe=probe..'_' end
+    environment[probe]=function(offset) self.capture(path,offset) end
+    local chunks,previous={},0
+    for _,offset in ipairs(offsets) do
+      local relative=#expression-(binding['end']-offset)
+      if relative>=previous and relative<=#expression then chunks[#chunks+1]=expression:sub(previous+1,relative);chunks[#chunks+1]=';'..probe..'('..offset..');';previous=relative end
+    end
+    chunks[#chunks+1]=expression:sub(previous+1);return table.concat(chunks)
+  end
+  local function load_module(name,force)
+    local native=require('typeql.native')
+    if failures and failures[name] then error(failures[name],0) end
+    if force then self.modules[name]=nil end
+    if self.modules[name]~=nil then
+      native.request{operation='storage',method='input_group_merge',inputs=self.module_ids[name] and {self.module_ids[name]} or self.module_inputs[name] or {}}
       return self.modules[name]
     end
-    if self.loading[name] then error("cyclic module dependency " .. name, 0) end
-    local overlay = self.overlays[name]
-    local path = overlay and overlay.path or package.searchpath(name, package.path)
+    if self.loading[name] then error('cyclic module dependency '..name,0) end
+    local overlay=self.overlays[name]
+    local path=overlay and overlay.path or package.searchpath(name,package.path)
     if path then path=paths.normalize(path) end
     sandbox.allow_module(name,path)
-    local standard=sandbox.standard_module(name)
-    if standard then return standard end
-    if name=="typeql" or name:match("^typeql%.") or not path then
-      if path then self.dependencies[path] = true end
-      return require(name)
+    local standard=sandbox.standard_module(name);if standard then return standard end
+    if name=='typeql' or name:match('^typeql%.') then if path then self.dependencies[path]=true end;return require(name) end
+    native.request{operation='storage',method='input_group_begin',isolated=true}
+    -- Resolution is an observed input too: creating an earlier candidate must
+    -- invalidate this module even when the previously selected file is intact.
+    for template in (name:match('^__typeql_buffer_') and '' or package.path):gmatch('[^;]+') do
+      local candidate=paths.absolute((template:gsub('%?',name:gsub('%.','/'))))
+      native.observe(candidate)
+      if candidate==path then break end
     end
-    self.dependencies[path] = true
-    local native=require('typeql.native')
-    native.request{operation='storage',method='input_group_begin'}
+    if not path then native.request{operation='storage',method='input_group_end'};return require(name) end
+    self.dependencies[path]=true
+    native.observe(path,overlay and overlay.source)
+    local info=native.request{operation='storage',method='module_get',name=name,path=path}
+    local definitions=require('typeql.runtime.definitions')
+    if not force and info.value and info.value~=require('typeql.json').null then
+      native.request{operation='catalog',method='restore'}
+      local ok,value=pcall(definitions.get,info.value)
+      if ok then
+        native.request{operation='storage',method='input_group_end'}
+        native.request{operation='storage',method='input_group_merge',inputs={info.id}}
+        self.modules[name]=value;self.module_ids[name]=info.id;self.module_inputs[name]=info.inputs
+        definitions.remember_module(value,info.id);return value
+      end
+    end
     self.loading[name]=true
     local ok,result=pcall(function()
-    native.observe(path,overlay and overlay.source)
-    local source = overlay and overlay.source
-    if not source then
-      local input = assert(io.open(path, "rb"))
-      source = input:read("*a"); input:close()
-    end
-    local environment = self.environment()
-    require('typeql.dimensions.scope').set_source(path,source)
-    local offsets=overlay and overlay.offsets
-    if not offsets then
+      local source=overlay and (type(overlay.runtime_source)=='string' and overlay.runtime_source or overlay.source)
+      if not source then local input=assert(source_open(path,'rb'));source=input:read('*a');input:close() end
+      native.observe(path,overlay and overlay.source,overlay and overlay.source or source)
+      local environment=self.environment()
+      require('typeql.dimensions.scope').set_source(path,overlay and overlay.source or source)
       local index=require('typeql.dimensions.scope').binding_index(path)
-      offsets=index.offsets
+      local offsets=overlay and overlay.offsets or index.offsets
       require('typeql.dimensions.scope').set_index(path,index.scopes)
-    end
-    if offsets then
-      local probe_name = "__typeql_lsp_capture"
-      while source:find(probe_name, 1, true) do probe_name = probe_name .. "_" end
-      local snapshots = {}
-      self.snapshots[path] = snapshots
-      self.pending[path]=snapshots
-      environment[probe_name] = function(offset)
-        local entries = snapshots[offset] or {}
-        snapshots[offset] = entries
-        -- Keep the first executions in loops, as runtime evaluation has no
-        -- user-selected iteration. Bound retained environments per statement.
-        if #entries < 8 then
-          entries[#entries + 1] = environment_at(3, debug.getinfo(2, "f"))
-        end
+      if offsets then
+        local probe='__typeql_lsp_capture';while source:find(probe,1,true) do probe=probe..'_' end
+        environment[probe]=function(offset) self.capture(path,offset) end
+        source=instrument(source,offsets,probe)
       end
-      source = instrument(source, offsets, probe_name)
-    end
-    local chunk = assert(load(source, "@" .. path, "t", environment))
-    return require('typeql.runtime.definitions').with_inputs(chunk)
+      return definitions.with_inputs(assert(load(source,'@'..path,'t',environment)))
     end)
-    self.loading[name] = nil
-    self.module_inputs[name]=native.request{operation='storage',method='input_group_end'}
-    if not ok then error(result, 0) end
-    if result == nil then result = true end
-    self.modules[name] = result
-    return result
+    self.loading[name]=nil
+    if not ok then native.request{operation='storage',method='input_group_end'};error(result,0) end
+    if result==nil then result=true end
+    self.module_inputs[name]=native.request{operation='storage',method='input_group_peek'}
+    definitions.mark_module(result)
+    local cacheable,value=pcall(definitions.publish,result,'@module:'..name)
+    local declarations=M.flush(self,path) or {}
+    local inputs=native.request{operation='storage',method='input_group_end'}
+    self.module_inputs[name]=inputs
+    self.module_events[#self.module_events+1]={name=name,path=path,executed=true,conservative=info.policy.conservative}
+    if cacheable and native.request{operation='storage',method='reuse_allowed'} then
+      local id=native.request{operation='storage',method='module_put',name=name,path=path,value=value,inputs=inputs,declarations=declarations,conservative=info.policy.conservative}
+      self.module_ids[name]=id;definitions.remember_module(result,id)
+      native.request{operation='storage',method='input_group_merge',inputs={id}}
+    else
+      native.request{operation='storage',method='input_group_merge',inputs=inputs}
+      native.request{operation='storage',method='observe_effect',event='module.opaque'}
+      self.module_events[#self.module_events].conservative={'unsupported module result'}
+    end
+    self.modules[name]=result;return result
   end
 
   function self.module(name)
@@ -178,7 +218,7 @@ function M.new(overlays)
       self.built, self.building = true, true
       local ok, result = pcall(function() return require('typeql.runtime.definitions').load(entrypoint,load_module) end)
       self.building = false
-      if ok then self.value = result else self.failure = tostring(result) end
+      if ok then self.value = result;self.module_inputs[entrypoint]=require("typeql.runtime.definitions").model_inputs() or self.module_inputs[entrypoint] else self.failure = tostring(result) end
     end
     if self.failure then error(self.failure, 0) end
     return self.value
@@ -210,7 +250,7 @@ function M.new(overlays)
   end
 
   function self.environment(values) return sandbox.environment(self.require,values) end
-  require('typeql.runtime.definitions').set_environment(self.environment(),self.require)
+  require('typeql.runtime.definitions').set_environment(self.environment(),self.require,self.instrument_callable)
   self.evaluated_functions={}
   function self.capture_functions(path,line)
     local registry=self.value
@@ -241,28 +281,30 @@ function M.new(overlays)
   return self
 end
 
-function M.flush(self)
-  if not require('typeql.native').request{operation='storage',method='reuse_allowed'} then
-    self.pending={}
-    return
-  end
-  local definitions=require('typeql.runtime.definitions')
-  definitions.begin_scopes()
+function M.flush(self,only_path)
+  if not require('typeql.native').request{operation='storage',method='reuse_allowed'} then self.pending={};return {} end
+  local definitions=require('typeql.runtime.definitions');definitions.begin_scopes()
+  local declarations={}
   for path,snapshots in pairs(self.pending) do
-    for offset,entries in pairs(snapshots) do
+    if not only_path or path==only_path then
       local name=module_name(path) or '__typeql_buffer_'..path
-      for ordinal,snapshot in ipairs(entries) do definitions.save_scope(path,offset,ordinal,snapshot,self.module_inputs[name]) end
+      for offset,entries in pairs(snapshots) do for ordinal,snapshot in ipairs(entries) do
+        declarations[#declarations+1]=definitions.save_scope(path,offset,ordinal,snapshot,self.module_inputs[name])
+      end end
+      -- The disposable VM still needs its live observations for the current
+      -- request. Publishing a scope must not force a second execution just to
+      -- recover those same locals from storage.
+      self.pending[path]=nil
     end
-    self.snapshots[path]=nil
   end
-  self.pending={}
+  return declarations
 end
 
 function M.for_request(request)
   if not request._session then
     local repaired = request.syntax and request.syntax.runtime_source
     request._session = M.new { {
-      uri = request.uri, source = type(repaired) == "string" and repaired or request.source,
+      uri = request.uri, source = request.source, runtime_source=repaired,
       probe_offsets = request.syntax and request.syntax.probe_offsets,
     } }
   end
@@ -276,16 +318,16 @@ function M.runtime(request)
   local name=module_name(path)
   if not name then
     name='__typeql_buffer_'..path
-    local source=request.syntax.runtime_source or request.source
+    local source=request.source
+    local repaired=type(request.syntax.runtime_source)=='string' and request.syntax.runtime_source or nil
     local previous=session.overlays[name]
-    if not previous or previous.source~=source then
+    if not previous or previous.source~=source or previous.runtime_source~=repaired then
       session.modules[name]=nil
-      session.overlays[name]={path=path,source=source,offsets=request.syntax.probe_offsets}
+      session.overlays[name]={path=path,source=source,runtime_source=repaired,offsets=request.syntax.probe_offsets}
     end
   end
   local saved=require('typeql.runtime.definitions').load_scope(path,request.syntax.probe_offset)
   if #saved>0 then
-    pcall(session.project)
     return saved,path,nil
   end
   local ok,failure

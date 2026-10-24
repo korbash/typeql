@@ -51,6 +51,7 @@ pub(super) fn lexical_object(
     offset: u64,
     name: &str,
 ) -> Result<Option<u64>> {
+    let offset = db.canonical_offset(path, offset)?;
     let selector = |ordinal| format!("lexical:{}:{path}:{offset}:{ordinal}", path.len());
     // Multiple observations of one probe require runtime disambiguation.
     if let Some(id) = db.find_selected_id(Role::Definition, &selector(2))? {
@@ -78,7 +79,7 @@ struct Property {
     doc: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
-struct TypeMetadata {
+pub(super) struct TypeMetadata {
     native_id: u64,
     name: String,
     kind: String,
@@ -93,7 +94,7 @@ struct TypeFieldView {
     path: Option<Vec<String>>,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
-struct TypeView {
+pub(super) struct TypeView {
     parent: Option<u64>,
     left: Option<u64>,
     right: Option<u64>,
@@ -103,7 +104,7 @@ struct TypeView {
     fields: Option<Vec<TypeFieldView>>,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
-struct DimensionView {
+pub(super) struct DimensionView {
     project: Option<u64>,
     dtype: Option<u64>,
     value: Option<u64>,
@@ -133,7 +134,7 @@ struct DimensionView {
     catalog: Vec<u64>,
 }
 #[derive(Clone, Serialize, Deserialize)]
-struct Syntax {
+pub(super) struct Syntax {
     project: Option<u64>,
     value: u64,
     dtype: u64,
@@ -164,7 +165,7 @@ struct Syntax {
     components: Vec<u64>,
 }
 #[derive(Clone, Serialize, Deserialize)]
-struct LiteralVariant {
+pub(super) struct LiteralVariant {
     value: serde_json::Value,
     fields: BTreeMap<String, serde_json::Value>,
 }
@@ -187,14 +188,14 @@ fn present_default<'de, D: serde::Deserializer<'de>>(
     serde_json::Value::deserialize(d).map(Some)
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
-struct Documentation {
+pub(super) struct Documentation {
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
     #[serde(default)]
     parameters: BTreeMap<String, ParameterDocumentation>,
 }
 #[derive(Clone, Serialize, Deserialize)]
-struct Reverse {
+pub(super) struct Reverse {
     mode: String,
     target: u64,
     from: u64,
@@ -202,7 +203,15 @@ struct Reverse {
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind")]
-enum Definition {
+pub(super) enum Definition {
+    FileBytes {
+        path: String,
+        hash: Option<String>,
+    },
+    Environment {
+        name: String,
+        hash: Option<String>,
+    },
     LexicalMap {
         members: BTreeMap<String, ScopeValue>,
     },
@@ -235,6 +244,15 @@ enum Definition {
         value: u64,
         #[serde(default, skip_serializing)]
         inputs: Vec<u64>,
+    },
+    Module {
+        name: String,
+        path: String,
+        value: u64,
+        inputs: Vec<u64>,
+        #[serde(default)]
+        declarations: Vec<u64>,
+        conservative: Vec<String>,
     },
     Presentation {
         target: u64,
@@ -286,6 +304,14 @@ enum Definition {
         syntax: Syntax,
     },
     Function {
+        #[serde(default)]
+        module_callable: bool,
+        #[serde(default)]
+        opaque: bool,
+        #[serde(default)]
+        captures: Vec<u64>,
+        #[serde(default)]
+        literals: BTreeMap<String, serde_json::Value>,
         native_id: Option<u64>,
         selector: String,
         path: String,
@@ -318,7 +344,7 @@ enum Definition {
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", content = "value")]
-enum Argument {
+pub(super) enum Argument {
     Literal(serde_json::Value),
     Object(u64),
     List(Vec<Argument>),
@@ -343,12 +369,12 @@ impl Argument {
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
-struct ScopeBinding {
+pub(super) struct ScopeBinding {
     value: ScopeValue,
     local: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
-struct CallableBinding {
+pub(super) struct CallableBinding {
     start: usize,
     end: usize,
     offset: u64,
@@ -356,7 +382,7 @@ struct CallableBinding {
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value")]
-enum ScopeValue {
+pub(super) enum ScopeValue {
     Object(u64),
     Module(String),
     Member { module: String, name: String },
@@ -381,8 +407,14 @@ impl Codec for Definition {
         Ok(body)
     }
     fn dependencies(&self, db: &Store, _: Role, _: &[u8]) -> Result<Vec<u64>> {
+        // Ownership is an identity reference, not a read of the whole project
+        // catalogue. Native rows carry the observed scope/source dependencies.
+        // Otherwise adding a query result invalidates every existing metric
+        // while that same query is still restoring its inputs.
         let mut ids = Vec::new();
         match self {
+            Self::Environment { .. } => {}
+            Self::FileBytes { .. } => {}
             Self::LexicalMap { members } => {
                 for value in members.values() {
                     value.references(&mut ids);
@@ -417,15 +449,22 @@ impl Codec for Definition {
                 ids.push(*value);
                 ids.extend(inputs);
             }
+            Self::Module {
+                value,
+                inputs,
+                declarations,
+                ..
+            } => {
+                ids.push(*value);
+                ids.extend(inputs);
+                ids.extend(declarations);
+            }
             Self::Presentation { target, .. } => ids.push(*target),
             Self::NamespaceEntry { target, .. } => ids.push(*target),
             Self::Namespace {
-                project,
-                native_id,
-                members,
-                ..
+                native_id, members, ..
             } => {
-                ids.extend([*project, *native_id]);
+                ids.push(*native_id);
                 ids.extend(members.values());
             }
             Self::Dimension {
@@ -454,7 +493,6 @@ impl Codec for Definition {
                 if let Some(o) = owner {
                     ids.extend(
                         [
-                            o.project,
                             o.dtype,
                             o.value,
                             o.representation,
@@ -477,19 +515,14 @@ impl Codec for Definition {
                     }
                 }
             }
-            Self::Metric { native_id, project } => {
+            Self::Metric { native_id, .. } => {
                 ids.push(*native_id);
-                ids.extend(project);
             }
             Self::Expression { syntax: s } => {
                 if let Some(location) = &s.definition {
                     ids.push(db.file(&location.path, None)?);
                 }
-                ids.extend(
-                    [s.project, s.source, s.domain, s.native_id]
-                        .into_iter()
-                        .flatten(),
-                );
+                ids.extend([s.source, s.domain, s.native_id].into_iter().flatten());
                 ids.extend([s.value, s.dtype]);
                 ids.extend(
                     [s.decl, s.identity_owner, s.component]
@@ -501,8 +534,9 @@ impl Codec for Definition {
                     ids.extend(p.values());
                 }
             }
-            Self::Function { path, .. } => {
+            Self::Function { path, captures, .. } => {
                 ids.push(db.file(path, None)?);
+                ids.extend(captures);
             }
             Self::Literal { .. } => {}
             Self::Fact { dtype, .. } => ids.push(*dtype),
@@ -934,7 +968,13 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 None => return Ok(json!([])),
                 _ => return Err("invalid declaration directory".into()),
             };
-            Ok(json!(members.values().collect::<Vec<_>>()))
+            let mut current = Vec::new();
+            for id in members.values() {
+                if db.load::<_, Definition>(Role::Definition, id)?.is_some() {
+                    current.push(*id);
+                }
+            }
+            Ok(json!(current))
         }
         "lexical_map_put" => {
             let members: BTreeMap<String, ScopeValue> =
@@ -947,6 +987,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
         "lexical_get" | "lexical_put" => {
             let path = request["path"].as_str().ok_or("missing lexical path")?;
             let offset = request["offset"].as_u64().ok_or("missing lexical offset")?;
+            let offset = db.canonical_offset(path, offset)?;
             let ordinal = request["ordinal"]
                 .as_u64()
                 .filter(|n| (1..=8).contains(n))
@@ -961,6 +1002,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                     None => return Ok(Value::Null),
                     _ => return Err("invalid lexical scope row".into()),
                 };
+                db.observe_saved_inputs(&[id])?;
                 serde_json::to_value(bindings).map_err(|e| crate::CoreError::Storage(e.to_string()))
             } else {
                 let bindings =
@@ -988,13 +1030,12 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                         })
                         .collect::<Result<Vec<_>>>()?;
                     db.extend_dependencies(id, &inputs)?;
-                    let file = db.file(path, None)?;
-                    db.replace_dependencies(
-                        file,
-                        inputs.into_iter().filter(|input| *input != file),
-                    )?;
                 }
-                Ok(json!(true))
+                Ok(if request["return_id"] == true {
+                    json!(id)
+                } else {
+                    json!(true)
+                })
             }
         }
         "registry_forget" => {
@@ -1042,6 +1083,10 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 if stored != function_id || args != arguments {
                     return Err("function application hash collision".into());
                 }
+                if !db.check_current(result)? {
+                    return Ok(Value::Null);
+                }
+                db.observe_saved_inputs(&[id])?;
                 Ok(json!(result))
             } else {
                 let id = db.selected_id(Role::Definition, &selector)?;
@@ -1064,66 +1109,126 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 Ok(json!(true))
             }
         }
-        "definition_put" => {
-            let id = request["id"].as_u64().ok_or("missing definition ID")?;
-            let definition: Definition = serde_json::from_value(request["definition"].clone())
-                .map_err(|e| crate::CoreError::Storage(format!("invalid SDK definition: {e}")))?;
-            db.save(Role::Definition, &id, &definition)?;
-            if let Definition::Dimension {
-                owner: Some(owner), ..
-            } = &definition
-            {
-                db.write(|tx| {
-                    let mut names = tx
-                        .open_multimap_table(NAMES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    let keys = names
-                        .range((id, "\0catalog")..(id, "\0cataloh"))
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        .map(|row| {
-                            row.map(|(key, _)| key.value().1.to_owned())
-                                .map_err(|e| crate::CoreError::Storage(e.to_string()))
-                        })
-                        .collect::<Result<Vec<_>>>()?;
-                    for key in keys {
-                        names
-                            .remove_all((id, key.as_str()))
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    }
-                    Ok(())
+        "definition_put" | "definitions_put" => {
+            let single = request["method"] == "definition_put";
+            let entries = if single {
+                vec![request]
+            } else {
+                request["definitions"]
+                    .as_array()
+                    .ok_or("missing definitions")?
+                    .iter()
+                    .collect()
+            };
+            let mut definitions = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let id = entry["id"].as_u64().ok_or("missing definition ID")?;
+                let mut definition = entry["definition"].clone();
+                db.position_definition(&mut definition, true)?;
+                let definition: Definition = serde_json::from_value(definition).map_err(|e| {
+                    crate::CoreError::Storage(format!("invalid SDK definition: {e}"))
                 })?;
-                for &decl in &owner.catalog {
-                    directory_insert(db, id, "\0catalog", decl)?;
-                    if let Some(Definition::Expression { syntax }) =
-                        db.load(Role::Definition, &decl)?
-                    {
-                        if let Some(name) = syntax.name {
-                            directory_insert(db, id, &format!("\0catalog:{name}"), decl)?;
+                definitions.push((id, definition));
+            }
+            let rows = definitions
+                .iter()
+                .map(|(id, definition)| (*id, definition))
+                .collect::<Vec<_>>();
+            db.save_batch(Role::Definition, &rows)?;
+            for (id, definition) in definitions {
+                if let Definition::Dimension {
+                    owner: Some(owner), ..
+                } = &definition
+                {
+                    db.write(|tx| {
+                        let mut names = tx
+                            .open_multimap_table(NAMES)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                        let keys = names
+                            .range((id, "\0catalog")..(id, "\0cataloh"))
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                            .map(|row| {
+                                row.map(|(key, _)| key.value().1.to_owned())
+                                    .map_err(|e| crate::CoreError::Storage(e.to_string()))
+                            })
+                            .collect::<Result<Vec<_>>>()?;
+                        for key in keys {
+                            names
+                                .remove_all((id, key.as_str()))
+                                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                        }
+                        Ok(())
+                    })?;
+                    for &decl in &owner.catalog {
+                        directory_insert(db, id, "\0catalog", decl)?;
+                        if let Some(Definition::Expression { syntax }) =
+                            db.load(Role::Definition, &decl)?
+                        {
+                            if let Some(name) = syntax.name {
+                                directory_insert(db, id, &format!("\0catalog:{name}"), decl)?;
+                            }
+                        }
+                    }
+                }
+                if let Definition::Expression { syntax } = &definition {
+                    if syntax.declaration {
+                        if let (Some(location), Some(name)) = (&syntax.definition, &syntax.name) {
+                            let path = std::path::Path::new(&location.path)
+                                .canonicalize()
+                                .unwrap_or_else(|_| (&location.path).into())
+                                .to_string_lossy()
+                                .into_owned();
+                            let selector = format!("declarations:{}:{path}:{name}", path.len());
+                            let directory = db.selected_id(Role::Definition, &selector)?;
+                            // The directory is an index: a stale member must not
+                            // hide its other entries while one declaration changes.
+                            let previous = db
+                                .record_bytes(Role::Definition, &directory)?
+                                .map(|(_, bytes)| decode::<Record<Definition>>(&bytes))
+                                .transpose()?;
+                            let mut members =
+                                match previous.filter(|row| !row.deleted).map(|row| row.body) {
+                                    Some(Definition::Group { members }) => members,
+                                    None => BTreeMap::new(),
+                                    _ => return Err("invalid declaration directory".into()),
+                                };
+                            // A declaration keeps its native identity when its
+                            // inferred result changes. Replace the preceding facade
+                            // version instead of restoring it alongside the new one.
+                            if !members.values().any(|member| *member == id) {
+                                let mut current = BTreeMap::new();
+                                for (key, previous) in members {
+                                    let old = db
+                                        .record_bytes(Role::Definition, &previous)?
+                                        .map(|(_, bytes)| decode::<Record<Definition>>(&bytes))
+                                        .transpose()?;
+                                    if let Some(Record {
+                                        body: Definition::Expression { syntax: old },
+                                        deleted: false,
+                                        ..
+                                    }) = old
+                                    {
+                                        if syntax.native_id.is_some()
+                                            && old.native_id == syntax.native_id
+                                        {
+                                            continue;
+                                        }
+                                        current.insert(key, previous);
+                                    }
+                                }
+                                members = current;
+                            }
+                            members.insert(id.to_string(), id);
+                            db.save(Role::Definition, &directory, &Definition::Group { members })?;
                         }
                     }
                 }
             }
-            if let Definition::Expression { syntax } = &definition {
-                if syntax.declaration {
-                    if let (Some(location), Some(name)) = (&syntax.definition, &syntax.name) {
-                        let path = std::path::Path::new(&location.path)
-                            .canonicalize()
-                            .unwrap_or_else(|_| (&location.path).into())
-                            .to_string_lossy()
-                            .into_owned();
-                        let selector = format!("declarations:{}:{path}:{name}", path.len());
-                        let directory = db.selected_id(Role::Definition, &selector)?;
-                        let mut members = match db.load(Role::Definition, &directory)? {
-                            Some(Definition::Group { members }) => members,
-                            None => BTreeMap::new(),
-                            _ => return Err("invalid declaration directory".into()),
-                        };
-                        members.insert(id.to_string(), id);
-                        db.save(Role::Definition, &directory, &Definition::Group { members })?;
-                    }
-                }
-            }
-            Ok(json!(id))
+            Ok(if single {
+                request["id"].clone()
+            } else {
+                json!(true)
+            })
         }
         "registry_functions" => Ok(json!(registry_functions(
             db,
@@ -1134,11 +1239,15 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
         .collect::<Vec<_>>())),
         "definition_get" => {
             let id = request["id"].as_u64().ok_or("missing definition ID")?;
-            serde_json::to_value(
+            let mut value = serde_json::to_value(
                 db.load::<_, Definition>(Role::Definition, &id)?
-                    .ok_or("missing SDK definition")?,
+                    .ok_or_else(|| {
+                        crate::CoreError::Invalid(format!("missing current SDK definition {id}"))
+                    })?,
             )
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            db.position_definition(&mut value, false)?;
+            Ok(value)
         }
         "registry_put" => {
             if db.volatile_input.get() {
@@ -1184,6 +1293,14 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 .map(|file| file.path)
                 .collect();
             db.remove_old_functions(&paths, &functions)?;
+            for group in db
+                .input_group
+                .borrow_mut()
+                .iter_mut()
+                .skip(db.input_isolation.borrow().last().copied().unwrap_or(0))
+            {
+                group.insert(id);
+            }
             Ok(json!(true))
         }
         "registry_inputs" => {
@@ -1221,6 +1338,15 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             let Some(Definition::Registry { value, .. }) = db.load(Role::Definition, &id)? else {
                 return Ok(Value::Null);
             };
+            db.observe_saved_inputs(&[id])?;
+            for group in db
+                .input_group
+                .borrow_mut()
+                .iter_mut()
+                .skip(db.input_isolation.borrow().last().copied().unwrap_or(0))
+            {
+                group.insert(id);
+            }
             Ok(json!(value))
         }
         _ => Err("unknown SDK definition operation".into()),
@@ -1231,6 +1357,46 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn growing_a_project_does_not_invalidate_its_unchanged_metrics() {
+        let db = Store::memory().unwrap();
+        let native = db.allocate().unwrap();
+        db.save(Role::Metric, &native, &"first".to_owned()).unwrap();
+        let project = db.allocate().unwrap();
+        let metric = db.allocate().unwrap();
+        let mut body = json!({"kind":"Project","native_id":999,"name":"example","dialect":"snowflake","namespaces":{},"declarations":{},"models":{},"materializations":{},"reverse":{}});
+        evaluate(
+            &db,
+            &json!({"method":"definition_put","id":project,"definition":body}),
+        )
+        .unwrap();
+        evaluate(&db,&json!({"method":"definition_put","id":metric,"definition":{"kind":"Metric","native_id":native,"project":project}})).unwrap();
+        let original_metric_hash = db.semantic_version(metric).unwrap();
+        body["name"] = json!("expanded project");
+        evaluate(
+            &db,
+            &json!({"method":"definition_put","id":project,"definition":body}),
+        )
+        .unwrap();
+        assert!(db
+            .load::<_, Definition>(Role::Definition, &metric)
+            .unwrap()
+            .is_some());
+        assert_eq!(db.semantic_version(metric).unwrap(), original_metric_hash);
+        // Change the native input in a subsequent unit; an unfinished
+        // publication cohort deliberately protects its own assembled rows.
+        db.commit().unwrap();
+        db.reset_request();
+        db.begin().unwrap();
+        db.save(Role::Metric, &native, &"changed".to_owned())
+            .unwrap();
+        assert!(db
+            .load::<_, Definition>(Role::Definition, &metric)
+            .unwrap()
+            .is_none());
+        evaluate(&db,&json!({"method":"definition_put","id":metric,"definition":{"kind":"Metric","native_id":native,"project":project}})).unwrap();
+        assert_ne!(db.semantic_version(metric).unwrap(), original_metric_hash);
+    }
     #[test]
     fn presentation_reads_select_only_matching_bindings_and_track_renamed_members() {
         let db = Store::memory().unwrap();

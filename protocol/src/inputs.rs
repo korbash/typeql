@@ -50,6 +50,8 @@ impl Stamp {
 pub struct File {
     pub stamp: Option<Stamp>,
     pub hash: Option<String>,
+    #[serde(default)]
+    pub semantic_hash: Option<String>,
 }
 impl File {
     pub fn unchanged(&self, path: &Path) -> bool {
@@ -72,12 +74,17 @@ impl File {
                 return Ok(Self {
                     stamp: None,
                     hash: None,
+                    semantic_hash: None,
                 });
             }
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
         let before = Stamp::metadata(&input.metadata().map_err(|e| e.to_string())?);
         let mut hash = Sha256::new();
+        let mut source = path
+            .extension()
+            .is_some_and(|ext| ext == "lua")
+            .then(Vec::new);
         let mut buffer = [0u8; 64 * 1024];
         loop {
             check_cancelled(cancel)?;
@@ -88,6 +95,9 @@ impl File {
                 break;
             }
             hash.update(&buffer[..n]);
+            if let Some(source) = source.as_mut() {
+                source.extend_from_slice(&buffer[..n]);
+            }
         }
         if Stamp::at(path).as_ref() != Some(&before)
             || Stamp::metadata(&input.metadata().map_err(|e| e.to_string())?) != before
@@ -100,6 +110,9 @@ impl File {
         Ok(Self {
             stamp: Some(before),
             hash: Some(format!("{:x}", hash.finalize())),
+            semantic_hash: source
+                .and_then(|s| String::from_utf8(s).ok())
+                .map(|s| crate::lua::fingerprint(&s)),
         })
     }
 }
@@ -295,16 +308,31 @@ impl Snapshot {
         layout.update(b"typeql-resolution-layout-v1");
         for (group, relative, path) in entries {
             let relative = relative.to_string_lossy();
-            layout.update([group]);
-            layout.update((relative.len() as u64).to_le_bytes());
-            layout.update(relative.as_bytes());
-            if group == 1 {
-                layout.update(files[&path].hash.as_deref().unwrap_or("missing").as_bytes());
+            // A consumer can use the SDK checkout itself as its library. Its
+            // own lua/ modules must not turn every edit into an SDK reset.
+            if group == 1 && (relative.starts_with("typeql/") || relative == "typeql.lua") {
+                layout.update((relative.len() as u64).to_le_bytes());
+                layout.update(relative.as_bytes());
+                layout.update(
+                    files[&path]
+                        .semantic_hash
+                        .as_ref()
+                        .or(files[&path].hash.as_ref())
+                        .map(String::as_bytes)
+                        .unwrap_or(b"missing"),
+                );
             }
             hash.update([group]);
             hash.update((relative.len() as u64).to_le_bytes());
             hash.update(relative.as_bytes());
-            hash.update(files[&path].hash.as_deref().unwrap_or("missing").as_bytes());
+            hash.update(
+                files[&path]
+                    .semantic_hash
+                    .as_ref()
+                    .or(files[&path].hash.as_ref())
+                    .map(String::as_bytes)
+                    .unwrap_or(b"missing"),
+            );
         }
         let snapshot = Self {
             root: root.to_owned(),

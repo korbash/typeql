@@ -35,7 +35,11 @@ impl Lsp {
         )
         .unwrap();
         fs::write(root.join("demo/model.lua"), MODEL).unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
+        let binary = sdk.join(format!(
+            "app/target/release/typeql-lsp{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        let mut child = Command::new(binary)
             .arg("--stdio")
             .current_dir(&root)
             .env("TYPEQL_SELECTED_LAUNCHER", "test")
@@ -76,6 +80,7 @@ impl Lsp {
         };
         server.send(json!({"id":1,"method":"initialize","params":{}}));
         assert_eq!(server.reply()["id"], 1);
+        server.send(json!({"method":"initialized","params":{}}));
         server
     }
     fn send(&mut self, value: Value) {
@@ -99,10 +104,20 @@ impl Lsp {
         self.send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":self.uri(),"version":1,"text":SOURCE}}}));
     }
     fn hover(&mut self, id: i64) -> Value {
-        self.send(json!({"id":id,"method":"textDocument/hover","params":{"textDocument":{"uri":self.uri()},"position":{"line":1,"character":22}}}));
-        let reply = self.reply();
-        assert_eq!(reply["id"], id, "{reply}");
-        reply
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            self.send(json!({"id":id,"method":"textDocument/hover","params":{"textDocument":{"uri":self.uri()},"position":{"line":1,"character":22}}}));
+            let reply = self.reply();
+            assert_eq!(reply["id"], id, "{reply}");
+            if !matches!(
+                reply["result"]["data"]["freshness"]["state"].as_str(),
+                Some("preparing" | "stale")
+            ) {
+                return reply;
+            }
+            assert!(std::time::Instant::now() < deadline, "{reply}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 impl Drop for Lsp {
@@ -124,7 +139,23 @@ impl Drop for Lsp {
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
-        let _ = fs::remove_dir_all(&self.root);
+        let binary = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "target/release/typeql-lsp{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        let _ = Command::new(binary)
+            .current_dir(&self.root)
+            .args(["owner", "stop"])
+            .env("TYPEQL_SELECTED_LAUNCHER", "test")
+            .env_remove("TYPEQL_ROOT")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if std::thread::panicking() {
+            eprintln!("security failure logs retained at {}", self.root.display());
+        } else {
+            let _ = fs::remove_dir_all(&self.root);
+        }
     }
 }
 
@@ -195,12 +226,17 @@ fn caught_errors_cannot_bypass_the_process_deadline_or_heap_limit() {
     {
         lsp.send(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":lsp.uri(),"version":index*2+2},"contentChanges":[{"text":format!("{attack}\n{SOURCE}")}]}}));
         let id = 10 + index as i64 * 2;
+        let started = std::time::Instant::now();
         lsp.send(json!({"id":id,"method":"textDocument/hover","params":{"textDocument":{"uri":lsp.uri()},"position":{"line":2,"character":22}}}));
         let reply = lsp.reply();
-        assert_eq!(reply["result"], Value::Null, "{reply}");
         assert!(
-            reply.get("error").is_none(),
-            "editor failures use empty results: {reply}"
+            reply.get("error").is_some()
+                || reply["result"]["data"]["freshness"]["state"] == "preparing",
+            "failed or budget-limited evaluation must be explicit: {reply}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "sandbox evaluation blocked the editor"
         );
         lsp.send(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":lsp.uri(),"version":index*2+3},"contentChanges":[{"text":SOURCE}]}}));
         let recovered = lsp.hover(11 + index as i64 * 2);
@@ -214,7 +250,7 @@ fn caught_errors_cannot_bypass_the_process_deadline_or_heap_limit() {
 }
 
 #[test]
-fn opening_a_dependency_cancels_the_request_waiting_for_the_builder() {
+fn opening_a_dependency_remains_responsive_while_the_builder_is_busy() {
     let mut lsp = Lsp::configured(false, false);
     lsp.open();
     fs::write(
@@ -238,11 +274,15 @@ fn opening_a_dependency_cancels_the_request_waiting_for_the_builder() {
         .recv_timeout(Duration::from_secs(1))
         .expect("document open blocked behind model preparation");
     assert_eq!(reply["id"], 2, "{reply}");
-    assert_eq!(reply["error"]["code"], -32801, "{reply}");
+    assert!(
+        reply["error"]["code"] == -32801
+            || reply["result"]["data"]["freshness"]["state"] == "preparing",
+        "{reply}"
+    );
 }
 
 #[test]
-fn edits_invalidate_active_and_queued_snapshots_without_waiting_for_user_code() {
+fn edits_and_explicit_cancellation_do_not_wait_for_unrelated_explorer_work() {
     let mut lsp = Lsp::new(true);
     lsp.open();
     fs::write(lsp.root.join("demo/model.lua"),"return function() local f=assert(io.open('running','w')); f:close(); while true do end end").unwrap();
@@ -254,19 +294,29 @@ fn edits_invalidate_active_and_queued_snapshots_without_waiting_for_user_code() 
     }
     lsp.send(json!({"id":3,"method":"typeql/explorer","params":{"args":["--namespaces"]}}));
     lsp.send(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":lsp.uri(),"version":2},"contentChanges":[{"text":SOURCE}]}}));
+    for id in [2, 3] {
+        lsp.send(json!({"method":"$/cancelRequest","params":{"id":id}}));
+    }
     for _ in 0..2 {
         let reply = lsp
             .replies
             .recv_timeout(Duration::from_secs(1))
             .expect("didChange blocked");
-        assert_eq!(reply["error"]["code"], -32801, "{reply}");
+        assert_eq!(reply["error"]["code"], -32800, "{reply}");
     }
     lsp.send(json!({"id":4,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///missing.lua"},"position":{"line":0,"character":0}}}));
     let reply = lsp
         .replies
         .recv_timeout(Duration::from_secs(1))
         .expect("editor queue blocked by Explorer");
-    assert_eq!(reply, json!({"jsonrpc":"2.0","id":4,"result":null}));
+    assert_eq!(reply["id"], 4);
+    assert_eq!(reply["error"]["code"], -32603, "{reply}");
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("not open")),
+        "{reply}"
+    );
 }
 
 #[test]
@@ -290,6 +340,9 @@ fn a_full_queue_keeps_edits_and_cancellation_responsive() {
         lsp.send(json!({"id":id,"method":"typeql/explorer","params":{"args":["--namespaces"]}}));
     }
     lsp.send(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":lsp.uri(),"version":2},"contentChanges":[{"text":SOURCE}]}}));
+    for id in 2..102 {
+        lsp.send(json!({"method":"$/cancelRequest","params":{"id":id}}));
+    }
     lsp.send(json!({"id":200,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///missing.lua"},"position":{"line":0,"character":0}}}));
     let mut cancelled = 0;
     loop {
@@ -298,11 +351,11 @@ fn a_full_queue_keeps_edits_and_cancellation_responsive() {
             .recv_timeout(Duration::from_secs(3))
             .expect("full queue blocked the protocol reader");
         if reply["id"] == 200 {
-            assert_eq!(reply["result"], Value::Null, "{reply}");
+            assert_eq!(reply["error"]["code"], -32603, "{reply}");
             break;
         }
         assert!(
-            matches!(reply["error"]["code"].as_i64(), Some(-32801 | -32000)),
+            matches!(reply["error"]["code"].as_i64(), Some(-32800 | -32000)),
             "{reply}"
         );
         cancelled += 1;

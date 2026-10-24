@@ -120,6 +120,34 @@ fn test(sdk: &Path) -> Result<()> {
     cargo(sdk, "protocol", "test", &[])?;
     cargo(sdk, "core", "test", &[])?;
     cargo(sdk, "app", "test", &[])?;
+    // Timing runs are isolated from the parallel correctness suite and from
+    // one another. The generated model never uses a consumer checkout.
+    cargo(
+        sdk,
+        "app",
+        "test",
+        &[
+            "--lib",
+            "cold_start_tests",
+            "--",
+            "--include-ignored",
+            "--test-threads=1",
+        ],
+    )?;
+    cargo(
+        sdk,
+        "app",
+        "test",
+        &[
+            "--release",
+            "--test",
+            "responsiveness",
+            "--",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture",
+        ],
+    )?;
     cargo(sdk, "app", "test", &["--example", "sql_check"])?;
     for args in [
         &["spec/run.lua"][..],

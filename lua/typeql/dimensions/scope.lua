@@ -3,7 +3,6 @@ local M = {}
 local paths = require('typeql.paths')
 -- The selected helper is covered by the native engine fingerprint. This is
 -- only an existence probe, not a read of the model's input data.
-local open_helper=io.open
 local adapter_directory=assert(paths.source(debug.getinfo(1,'S').source):match('^(.*)/dimensions/[^/]+$'))..'/'
 local declarations = setmetatable({}, {__mode='k'})
 local modules, modules_by_name = {}, {}
@@ -44,15 +43,6 @@ local function helper()
   local name='typeql'..paths.executable_suffix
   local legacy='typeql-lsp'..paths.executable_suffix
   local binary=os.getenv('TYPEQL_LSP_BIN') or (installed and installed..'/bin/'..name) or (root..'/bin/'..name)
-  local executable=open_helper(binary,'rb')
-  if not executable then
-    binary=root..'/app/target/debug/'..legacy; executable=open_helper(binary,'rb')
-  end
-  if not executable then
-    binary=root..'/app/target/release/'..legacy; executable=open_helper(binary,'rb')
-  end
-  if not executable then error('lexical dimension scopes require the syntax helper; from the SDK run cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- build',3) end
-  executable:close()
   return binary
 end
 function M.binding_index(path)
@@ -64,10 +54,8 @@ local function index(path)
     indexes[path]=require('typeql.native').scope_index(helper(),path,false,sources[path])
     return indexes[path]
   end
-  local file=io.open(path,'rb')
-  if not file then indexes[path]=false; return nil end
-  file:close()
-  indexes[path]=require('typeql.native').scope_index(helper(), path)
+  local ok,result=pcall(require('typeql.native').scope_index,helper(),path)
+  indexes[path]=ok and result or false
   return indexes[path]
 end
 local function lexical(path,line)

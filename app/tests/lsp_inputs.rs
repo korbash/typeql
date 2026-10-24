@@ -37,6 +37,7 @@ end
         let mut input = Vec::new();
         let mut send = |message| input.push(message);
         send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+        send(json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
         send(
             json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"lua","version":1,"text":source}}}),
         );
@@ -83,9 +84,20 @@ end
         for message in input {
             write_message(&mut writer, &message).unwrap();
             if message.get("id").is_some() {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
                 let reply = loop {
                     let value = read_message(&mut reader).unwrap().expect("LSP exited");
                     if value["id"].is_number() {
+                        assert_eq!(value["id"], message["id"]);
+                        if matches!(
+                            value["result"]["data"]["freshness"]["state"].as_str(),
+                            Some("preparing" | "stale")
+                        ) {
+                            assert!(std::time::Instant::now() < deadline, "{value}");
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                            write_message(&mut writer, &message).unwrap();
+                            continue;
+                        }
                         break value;
                     }
                 };

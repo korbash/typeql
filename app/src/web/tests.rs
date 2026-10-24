@@ -183,7 +183,7 @@ end
         .set_times(fs::FileTimes::new().set_modified(modified))
         .unwrap();
     assert_eq!(get(&client, &base, path).await["typeLabel"], "Number");
-    assert_eq!(fs::read(root.join("builds")).unwrap().len(), 3);
+    assert_eq!(fs::read(root.join("builds")).unwrap().len(), 2);
     // Only SDK adapter files in the fixture are changed.
     use std::io::Write;
     fs::OpenOptions::new()
@@ -193,7 +193,11 @@ end
         .write_all(b"\n-- fixture-change\n")
         .unwrap();
     assert_eq!(get(&client, &base, path).await["typeLabel"], "Number");
-    assert_eq!(fs::read(root.join("builds")).unwrap().len(), 5);
+    assert_eq!(
+        fs::read(root.join("builds")).unwrap().len(),
+        2,
+        "an SDK comment must not execute the project factory"
+    );
     fs::write(root.join("slow"), "").unwrap();
     let c = client.clone();
     let url = format!("{base}{path}");
@@ -206,7 +210,7 @@ end
     let (status, failure) = during.await.unwrap();
     assert_eq!(status, 409, "{failure}");
     assert_eq!(get(&client, &base, path).await["typeLabel"], "String");
-    assert_eq!(fs::read(root.join("builds")).unwrap().len(), 7);
+    assert_eq!(fs::read(root.join("builds")).unwrap().len(), 3);
     shutdown.cancel();
     server.await.unwrap().unwrap();
 }
@@ -435,6 +439,8 @@ end
         assert_eq!(status, 200, "{value}");
         value
     }
+    let saved_graph = get(&client, &base, "/api/graph").await;
+    assert!(saved_graph["nodes"].is_array(), "{saved_graph}");
     let first = hover(&client, &base, &token, &bridge.endpoint, 4).await;
     let other_documents: crate::live::Documents = Default::default();
     *other_documents.write().unwrap() = documents.read().unwrap().clone();
@@ -457,6 +463,27 @@ end
     let updated = compile(&client, &base, &token, &first).await;
     assert_eq!(updated["sql"], other["sql"]);
     assert_ne!(updated["generation"], original["generation"]);
+    let model_file = root.join("lua/sample/project.lua");
+    let saved_model = fs::read_to_string(&model_file).unwrap();
+    let draft_model =
+        saved_model.replace("value=tq.returns(tq.Number)", "value=tq.returns(tq.Bool)");
+    assert_ne!(saved_model, draft_model);
+    documents.write().unwrap().insert(
+        crate::platform::file_uri(&model_file),
+        crate::requests::Document {
+            text: draft_model.clone(),
+            version: Some(2),
+            probe_offsets: crate::syntax::probe_offsets(&draft_model).unwrap(),
+        },
+    );
+    let private = compile(&client, &base, &token, &first).await;
+    assert_ne!(private["generation"], updated["generation"]);
+    let still_saved = get(&client, &base, "/api/graph").await;
+    assert_eq!(
+        still_saved["nodes"], saved_graph["nodes"],
+        "a provider must not replace the saved snapshot pool"
+    );
+    assert_eq!(still_saved["edges"], saved_graph["edges"]);
     assert_eq!(
         post(
             &client,
@@ -488,7 +515,18 @@ end
         409
     );
     // A failed/closed context must not poison context-free catalog requests.
-    assert!(!get(&client, &base, "/api/catalog").await.is_null());
+    let catalog = client
+        .get(format!("{base}/api/catalog"))
+        .send()
+        .await
+        .unwrap();
+    let freshness: Value =
+        serde_json::from_str(catalog.headers()["X-TypeQL-Freshness"].to_str().unwrap()).unwrap();
+    assert_eq!(freshness["state"], "current");
+    assert!(
+        catalog.json::<Value>().await.unwrap().is_array(),
+        "freshness must not change an array API's shape"
+    );
     // Missing disk files remain visible only through their live owner.
     fs::remove_file(&file).unwrap();
     let locator = json!({"provider":other_bridge.endpoint});

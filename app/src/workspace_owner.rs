@@ -97,7 +97,16 @@ impl Client {
                         let lock = private_file(&directory.join("workspace-owner.lock"))?;
                         if lock.try_lock().is_err() && is_local_address(address) {
                             if let Ok(stream) = Stream::connect(address) {
-                                local_transport::verify(&stream, pid)?;
+                                if let Err(error) = local_transport::verify(&stream, pid) {
+                                    // A child we just launched can bind the old
+                                    // socket path before replacing discovery.
+                                    // Never send the capability using that stale PID.
+                                    if launched && Instant::now() < deadline {
+                                        std::thread::sleep(Duration::from_millis(10));
+                                        continue;
+                                    }
+                                    return Err(error);
+                                }
                                 stream
                                     .set_read_timeout(Some(Duration::from_secs(30)))
                                     .map_err(|e| e.to_string())?;
@@ -160,6 +169,7 @@ impl Client {
                         "TYPEQL_LSP_TRUST_PROJECT",
                         "TYPEQL_LSP_MEMORY_LIMIT_BYTES",
                         "TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS",
+                        "TYPEQL_STORAGE_TRACE",
                         "TYPEQL_WORKER_TIMEOUT_SECONDS",
                         "TYPEQL_RECALCULATION_TIMEOUT_SECONDS",
                         "TYPEQL_EXPLORER_TIMEOUT_SECONDS",
@@ -224,6 +234,18 @@ impl Client {
     pub fn open(&self, method: &str, params: Value) -> Result<Stream, String> {
         let stream = Stream::connect(&self.address).map_err(|e| e.to_string())?;
         local_transport::verify(&stream, self.pid)?;
+        stream
+            .set_read_timeout(match method {
+                // A subscription can be silent throughout a large publication.
+                // Its lifetime is the connection, not an ordinary RPC deadline.
+                "subscribe" => None,
+                "read_model" => Some(Duration::from_millis(1500)),
+                _ => Some(Duration::from_secs(30)),
+            })
+            .map_err(|e| e.to_string())?;
+        stream
+            .set_write_timeout(Some(Duration::from_secs(1)))
+            .map_err(|e| e.to_string())?;
         write(
             &stream,
             &json!({"token":self.token,"compatibility":self.compatibility,"owner":self.owner,"method":method,"params":params}),
@@ -287,9 +309,39 @@ impl Client {
         }
     }
     pub fn endpoint(&self) -> Result<crate::engine_host::Endpoint, String> {
+        self.endpoint_cancellable(|| false)
+    }
+    pub(crate) fn endpoint_cancellable(
+        &self,
+        cancel: impl Fn() -> bool,
+    ) -> Result<crate::engine_host::Endpoint, String> {
         let stream = self.open("connect", Value::Null)?;
+        stream.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if cancel() {
+                return Err(crate::worker::REQUEST_CANCELLED.into());
+            }
+            if Instant::now() >= deadline {
+                return Err("Engine connection timed out".into());
+            }
+            match local_transport::peek(&stream, &mut [0]) {
+                Ok(0) => return Err("Workspace owner disconnected".into()),
+                Ok(_) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(2))
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        stream.set_nonblocking(false).map_err(|e| e.to_string())?;
         let info = result(read(&stream)?)?;
         let session = info["session"].as_u64().ok_or("Invalid engine session")?;
+        // The stream now carries engine frames for a worker's entire lifetime.
+        // Its unit deadlines/cancellation are enforced by the worker supervisor;
+        // inheriting the RPC deadline aborts long storage publications.
+        stream.set_read_timeout(None).map_err(|e| e.to_string())?;
+        stream.set_write_timeout(None).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         {
             Ok(crate::engine_host::Endpoint { session, stream })
@@ -360,6 +412,8 @@ impl Drop for ContextGuard {
     }
 }
 pub fn run(workspace: Workspace) -> Result<i32, String> {
+    let mut journal = crate::journal::Lifetime::start(&workspace.root, "owner");
+    journal.reason("owner startup/transport failure or unwind");
     let directory = workspace.root.join(".typeql");
     local_transport::private_directory(&directory)?;
     let _lock = private_file(&directory.join("workspace-owner.lock"))?;
@@ -459,8 +513,12 @@ pub fn run(workspace: Workspace) -> Result<i32, String> {
         // Keep the saved model warm between sequential commands. No client can
         // prolong another client's context; only its own live hold connection can.
         if idle.elapsed() >= Duration::from_secs(30) {
+            journal.reason("idle timeout");
             break;
         }
+    }
+    if service.stop.load(std::sync::atomic::Ordering::Acquire) {
+        journal.reason("explicit stop request");
     }
     for stream in service.connections.lock().unwrap().values() {
         let _ = stream.shutdown(Shutdown::Both);
@@ -574,6 +632,20 @@ fn handle(
         0
     };
     let answer: Result<Value, String> = (|| match method {
+        "read_model" => {
+            let pool = owners
+                .lock()
+                .unwrap()
+                .get(owner)
+                .and_then(|context| {
+                    context
+                        .pools
+                        .get(&params["pool"].as_u64().unwrap_or(0))
+                        .copied()
+                })
+                .unwrap_or(0);
+            model.host.read_model(pool, params.clone())
+        }
         "explorer" => {
             let mut web = service.web.lock().unwrap();
             if web.as_ref().is_some_and(|service| service.is_finished()) {
@@ -656,6 +728,7 @@ fn handle(
             Ok(Value::Null)
         }
         "stats" => model.host.stats(),
+        "model_state" => Ok(json!({"ready":model.ready_hint()})),
         "environment_names" => model.host.environment_names(),
         "observed" => model.host.observed_inputs(session),
         "script" => {
@@ -809,9 +882,12 @@ mod tests {
             );
             assert!(!request.to_string().contains("unused-secret"));
             write(&script, &json!({"result":7})).unwrap();
+            let (engine, _) = listener.accept().unwrap();
+            assert_eq!(read(&engine).unwrap()["method"], "connect");
+            write(&engine, &json!({"result":{"session":42}})).unwrap();
         });
         let client = Client::connect(&workspace).unwrap();
-        let host = crate::engine_host::Host::remote(client);
+        let host = crate::engine_host::Host::remote(client.clone());
         assert_eq!(
             host.bind_script_environment(
                 1,
@@ -820,6 +896,10 @@ mod tests {
             .unwrap(),
             7
         );
+        let endpoint = client.endpoint().unwrap();
+        assert_eq!(endpoint.session, 42);
+        assert_eq!(endpoint.stream.read_timeout().unwrap(), None);
+        assert_eq!(endpoint.stream.write_timeout().unwrap(), None);
         drop(host);
         server.join().unwrap();
         drop(lock);

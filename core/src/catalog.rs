@@ -264,10 +264,9 @@ pub(crate) fn resolve(request: &mut Value) -> Result<(), crate::CoreError> {
         {
             for descriptor in declarations {
                 if let Some(id) = descriptor["declaration"].as_u64() {
-                    let original = catalog
-                        .declarations
-                        .get(&id)?
-                        .ok_or("unknown registered declaration")?;
+                    let original = catalog.declarations.get(&id)?.ok_or_else(|| {
+                        crate::CoreError::Invalid(format!("unknown registered declaration {id}"))
+                    })?;
                     for key in ["domain", "result", "name", "identity"] {
                         if descriptor[key].is_null() {
                             descriptor[key] = original[key].clone();

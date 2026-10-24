@@ -13,7 +13,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) type SnapshotReader =
+    std::sync::Arc<std::sync::RwLock<Option<(crate::engine_host::Host, u64)>>>;
 pub struct Contexts {
+    pub(crate) reader: SnapshotReader,
     pub settings: Settings,
     pub explorer: Explorer,
     pub workspace: Worker,
@@ -29,6 +32,7 @@ struct EditorContext {
 impl Contexts {
     pub fn new(settings: Settings, explorer: Explorer) -> Self {
         Self {
+            reader: Default::default(),
             settings,
             explorer,
             workspace: Worker::default(),
@@ -45,18 +49,63 @@ impl Contexts {
     }
     pub fn explore(&mut self, args: Vec<String>, locator: Option<&Value>) -> ApiResult<Value> {
         let (overlays, environment) = provider_context(&self.settings, locator)?;
-        self.workspace.set_environment(environment);
         let provider = locator
             .and_then(|l| l["provider"].as_str())
             .map(str::to_owned);
-        evaluate_explorer(
-            &mut self.workspace,
-            &self.settings.root,
+        let root = self.settings.root.clone();
+        let explorer = self.explorer.clone();
+        // The saved reader retains the workspace pool. A provider must never
+        // rebind that pool to its private buffers while HTTP snapshots read it.
+        let worker = if let Some(provider) = &provider {
+            &mut self.editor_context(&format!("editor:{provider}"))?.worker
+        } else {
+            &mut self.workspace
+        };
+        worker.set_environment(environment);
+        let result=evaluate_explorer(
+            worker,
+            &root,
             json!({"args":args,"buffers":overlays.iter().map(|(path,source)| json!({"uri":file_uri(path),"source":source})).collect::<Vec<_>>()}),
-            Some(&self.explorer),
+            Some(&explorer),
         )
         .map(|value| super::address::decorate(value, provider.as_deref()))
-        .map_err(worker_error)
+        .map_err(worker_error);
+        if provider.is_none() {
+            *self.reader.write().unwrap() = self.workspace.read_handle();
+        }
+        result
+    }
+    fn editor_context(&mut self, key: &str) -> ApiResult<&mut EditorContext> {
+        if !self.editors.contains_key(key) {
+            if self.editors.len() >= 64 {
+                if let Some(oldest) = self
+                    .editors
+                    .iter()
+                    .min_by_key(|(_, c)| c.used)
+                    .map(|(k, _)| k.clone())
+                {
+                    self.editors.remove(&oldest);
+                }
+            }
+            let documents = crate::live::Documents::default();
+            let bridge = crate::live::serve(&self.settings.root, documents.clone())
+                .map_err(ApiError::internal)?;
+            let mut worker = Worker::default();
+            worker.configure_editor_policy();
+            worker.set_cancellation(self.cancel.clone());
+            self.editors.insert(
+                key.to_owned(),
+                EditorContext {
+                    worker,
+                    documents,
+                    bridge,
+                    used: std::time::Instant::now(),
+                },
+            );
+        }
+        let context = self.editors.get_mut(key).unwrap();
+        context.used = std::time::Instant::now();
+        Ok(context)
     }
 }
 fn worker_error(error: String) -> ApiError {
@@ -358,35 +407,9 @@ pub fn prepare(settings: &Settings, input: Value) -> ApiResult<EditorRequest> {
 }
 impl EditorRequest {
     pub fn execute(self, contexts: &mut Contexts) -> ApiResult<Value> {
-        if !contexts.editors.contains_key(&self.context) {
-            if contexts.editors.len() >= 64 {
-                if let Some(oldest) = contexts
-                    .editors
-                    .iter()
-                    .min_by_key(|(_, c)| c.used)
-                    .map(|(k, _)| k.clone())
-                {
-                    contexts.editors.remove(&oldest);
-                }
-            }
-            let documents = crate::live::Documents::default();
-            let bridge = crate::live::serve(&contexts.settings.root, documents.clone())
-                .map_err(ApiError::internal)?;
-            let mut worker = Worker::default();
-            worker.configure_editor_policy();
-            worker.set_cancellation(contexts.cancel.clone());
-            contexts.editors.insert(
-                self.context.clone(),
-                EditorContext {
-                    worker,
-                    documents,
-                    bridge,
-                    used: std::time::Instant::now(),
-                },
-            );
-        }
-        let context = contexts.editors.get_mut(&self.context).unwrap();
-        context.used = std::time::Instant::now();
+        let root = contexts.settings.root.clone();
+        let explorer = contexts.explorer.clone();
+        let context = contexts.editor_context(&self.context)?;
         context.worker.set_environment(self.environment.clone());
         context
             .bridge
@@ -401,11 +424,11 @@ impl EditorRequest {
         // Editor protocol returns an empty result for invalid Lua.
         evaluate_request(
             &mut context.worker,
-            &contexts.settings.root,
+            &root,
             &self.documents,
             &self.operation,
             &parameters,
-            Some(&contexts.explorer),
+            Some(&explorer),
         )
         .map_err(worker_error)
     }

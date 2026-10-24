@@ -4,7 +4,9 @@ pub mod live;
 pub mod lsp;
 pub mod platform;
 pub use typeql_protocol::protocol;
+mod native_lsp;
 pub mod requests;
+mod scheduler;
 pub mod syntax;
 pub mod tool_bridge;
 pub mod web;
@@ -21,3 +23,5 @@ pub mod lua_worker;
 mod local_transport;
 
 mod input_provider;
+
+pub mod journal;

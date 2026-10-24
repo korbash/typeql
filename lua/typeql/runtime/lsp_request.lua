@@ -6,14 +6,20 @@ function M.evaluate(message)
   local model_inputs
   local inputs,cacheable,work
   local ok,result=xpcall(function()
+    local operation=message.operation
+    local complete=operation=='hover' or operation=='completion' or operation=='definition' or operation=='diagnostic' or operation=='explorer'
+      or message.builder and (operation=='model' or operation=='recalculate')
+    N.request{operation='transport',method='publication',complete=complete==true}
     return N.command(function()
       if message.operation=='model' then work=N.request{operation='storage',method='stale_work'} end
       local S=require('typeql.lsp.session')
-      session=S.new(message.overlays)
+      session=S.new(message.overlays,message.module_failures)
       local request=message.request;request._session=session
       local operation=message.operation
       local result
       if operation=='prepare' then result=true
+      elseif operation=='module_work' then result=N.request{operation='storage',method='module_work',modules=request.modules}
+      elseif operation=='module' then session.module(request.name);result=true
       elseif operation=='model' then session.project();result=true
       elseif operation=='recalculate' then
         if type(request.application.document)=='string' then session.document(request.application.document) else session.project() end
@@ -64,6 +70,7 @@ function M.evaluate(message)
     or {ok=false,error=tostring(result),code=not ok and require('typeql.native').error_code(result) or nil}
   response.dependencies=require('typeql.json').array()
   response.work=work
+  response.module_events=session and session.module_events
   response.model_inputs=model_inputs
   local dependencies=session and session.dependencies or {}
   for _,path in ipairs(model_inputs or {}) do dependencies[path]=true end

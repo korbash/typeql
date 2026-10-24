@@ -28,7 +28,6 @@ impl Fixture {
             root.join("lua/demo/model.lua"),
             r#"
 local tq=require('typeql')
-local modules=assert(io.open('module-runs','a')); modules:write('x'); modules:close()
 return function()
   local builds=assert(io.open('factory-runs','a')); builds:write('x'); builds:close()
   local p=tq.project{name='persisted'}
@@ -44,7 +43,10 @@ end
         Self(root)
     }
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"));
+        let mut command = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "target/release/typeql-lsp{}",
+            std::env::consts::EXE_SUFFIX
+        )));
         command
             .current_dir(&self.0)
             .env("TYPEQL_SELECTED_LAUNCHER", "test")
@@ -82,15 +84,45 @@ end
         output
     }
     fn runs(&self) -> (usize, usize) {
+        // Instrumentation must not itself make a module impure. Count real
+        // loader publications in the journal instead of top-level file writes.
+        let modules = fs::read_dir(self.0.join(".typeql/logs"))
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| fs::read_to_string(entry.path()).ok())
+            .flat_map(|text| {
+                text.lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|event| {
+                event["event"] == "module"
+                    && event["details"]["name"] == "demo.model"
+                    && event["details"]["executed"] == true
+            })
+            .count();
         (
-            fs::read(self.0.join("module-runs")).unwrap().len(),
+            modules,
             fs::read(self.0.join("factory-runs")).unwrap().len(),
         )
     }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = self
+            .command()
+            .args(["owner", "stop"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if std::thread::panicking() {
+            eprintln!(
+                "persistent model failure logs retained at {}",
+                self.0.display()
+            );
+        } else {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 }
 struct Lsp {
@@ -118,6 +150,11 @@ impl Lsp {
             next: 0,
         };
         server.request("initialize", json!({}));
+        write_message(
+            &mut server.input,
+            &json!({"jsonrpc":"2.0","method":"initialized","params":{}}),
+        )
+        .unwrap();
         server
     }
     fn request(&mut self, method: &str, params: Value) -> Value {
@@ -140,7 +177,24 @@ impl Lsp {
         write_message(&mut self.input,&json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":file_uri(path),"languageId":"lua","version":1,"text":source}}})).unwrap();
     }
     fn hover(&mut self, path: &Path, line: usize, character: usize) -> String {
-        self.request("textDocument/hover",json!({"textDocument":{"uri":file_uri(path)},"position":{"line":line,"character":character}}))["contents"]["value"].as_str().expect("hover markdown").into()
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let result=self.request("textDocument/hover",json!({"textDocument":{"uri":file_uri(path)},"position":{"line":line,"character":character}}));
+            if !matches!(
+                result["data"]["freshness"]["state"].as_str(),
+                Some("preparing" | "stale")
+            ) {
+                return result["contents"]["value"]
+                    .as_str()
+                    .expect("hover markdown")
+                    .into();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "hover never became current: {result}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 impl Drop for Lsp {
@@ -342,19 +396,16 @@ fn unsaved_model_is_private_and_the_next_client_reuses_saved_semantics() {
             .contains("String"));
     }
     assert_eq!(fixture.runs(), after_draft);
-    // The shared owner keeps one immutable foundation warm. All private pages
-    // and their liveness guards must disappear after the clients disconnect.
+    // Contexts use memory layers and pin the shared read transaction. No
+    // foundation or private database files are created, even while connected.
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         let files: Vec<_> = fs::read_dir(fixture.0.join(".typeql/overlays"))
-            .unwrap()
+            .into_iter()
+            .flatten()
             .map(|entry| entry.unwrap().file_name())
             .collect();
-        if files.len() <= 2
-            && files
-                .iter()
-                .all(|name| name.to_string_lossy().starts_with("base-"))
-        {
+        if files.is_empty() {
             break;
         }
         assert!(
@@ -485,8 +536,8 @@ fn first_unsaved_consumer_buffer_still_publishes_a_model_for_the_next_lsp_proces
 }
 
 #[test]
-#[ignore = "requires TYPEQL_PREVIOUS_RUNTIME built before the core change"]
-fn compiled_engine_change_invalidates_model_at_the_same_sdk_path() {
+#[ignore = "requires TYPEQL_PREVIOUS_RUNTIME with matching storage and semantics versions"]
+fn compiled_engine_change_preserves_model_with_the_same_storage_and_semantics() {
     fn copy_tree(source: &Path, target: &Path) {
         fs::create_dir_all(target).unwrap();
         for entry in fs::read_dir(source).unwrap() {
@@ -531,10 +582,11 @@ fn compiled_engine_change_invalidates_model_at_the_same_sdk_path() {
     let old_hash = run(&["--engine-hash"]).stdout;
     run(&["sql", "rows"]);
     assert_eq!(fixture.runs(), (1, 1));
+    run(&["owner", "stop"]);
     fs::copy(env!("CARGO_BIN_EXE_typeql-lsp"), &binary).unwrap();
     assert_ne!(old_hash, run(&["--engine-hash"]).stdout);
     run(&["sql", "rows"]);
-    assert_eq!(fixture.runs(), (2, 2));
+    assert_eq!(fixture.runs(), (1, 1));
     run(&["sql", "rows"]);
-    assert_eq!(fixture.runs(), (2, 2));
+    assert_eq!(fixture.runs(), (1, 1));
 }

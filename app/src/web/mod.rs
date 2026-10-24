@@ -83,6 +83,7 @@ pub(crate) fn decode(value: &str) -> ApiResult<String> {
     String::from_utf8(output).map_err(|_| ApiError::new(400, "Некорректная кодировка URL"))
 }
 struct App {
+    reader: code::SnapshotReader,
     settings: Settings,
     queue: Queue,
     backend: Arc<dyn QueryBackend>,
@@ -110,9 +111,12 @@ impl App {
             access_token: Some(token.clone()),
             directory: settings.preview_dir.to_string_lossy().into(),
         };
-        let queue = Queue::new(code::Contexts::new(settings.clone(), explorer));
+        let contexts = code::Contexts::new(settings.clone(), explorer);
+        let reader = contexts.reader.clone();
+        let queue = Queue::new(contexts);
         let revision = freshness::service_revision(&settings).map_err(ApiError::internal)?;
         Ok(Arc::new(Self {
+            reader,
             settings,
             queue,
             backend,
@@ -127,9 +131,39 @@ impl App {
     }
     async fn explore(&self, args: Vec<String>) -> ApiResult<Value> {
         let key = format!("workspace:{}", json!(args));
-        self.queue
-            .run(key, move |contexts| contexts.explore(args, None))
+        let reader = self.reader.read().unwrap().clone();
+        if let Some((host, pool)) = reader {
+            let arguments = args.clone();
+            let packet = tokio::task::spawn_blocking(move || {
+                host.read_model(pool, json!({"kind":"explorer","args":arguments}))
+            })
             .await
+            .map_err(|e| ApiError::internal(e.to_string()))?
+            .map_err(ApiError::internal)?;
+            if !packet.is_null() {
+                if packet["freshness"]["state"] == "stale" {
+                    let queue = self.queue.clone();
+                    let arguments = args.clone();
+                    let refresh_key = key.clone();
+                    tokio::spawn(async move {
+                        let _ = queue
+                            .run(refresh_key, move |contexts| {
+                                contexts.explore(arguments, None)
+                            })
+                            .await;
+                    });
+                }
+                return Ok(response_freshness(
+                    packet["result"].clone(),
+                    packet["freshness"].clone(),
+                ));
+            }
+        }
+        let result = self
+            .queue
+            .run(key, move |contexts| contexts.explore(args, None))
+            .await?;
+        Ok(evaluated_response(result))
     }
     fn databases(&self) -> ApiResult<Value> {
         if let Some(value) = self.databases.get() {
@@ -150,18 +184,42 @@ impl App {
         locator: Option<Value>,
     ) -> ApiResult<Value> {
         let args = vec![operation.to_owned(), value.to_string()];
+        if locator.is_none() {
+            return self.explore(args).await;
+        }
         let key = format!("current:{}", json!([args, locator]));
         let context = locator
             .as_ref()
             .and_then(|locator| locator["provider"].as_str())
             .map(|provider| format!("editor:{provider}"))
             .unwrap_or_else(|| "disk".into());
-        self.queue
+        let result = self
+            .queue
             .run_context(context, key, move |contexts| {
                 contexts.explore(args, locator.as_ref())
             })
-            .await
+            .await?;
+        Ok(evaluated_response(result))
     }
+}
+tokio::task_local! {
+    // Scoped to one HTTP request, including when it moves between executor
+    // threads. Array APIs retain their shape and carry metadata in a header.
+    static RESPONSE_FRESHNESS: std::cell::RefCell<Option<Value>>;
+}
+fn response_freshness(mut result: Value, freshness: Value) -> Value {
+    let _ = RESPONSE_FRESHNESS.try_with(|slot| *slot.borrow_mut() = Some(freshness.clone()));
+    if let Some(object) = result.as_object_mut() {
+        object.insert("freshness".into(), freshness);
+    }
+    result
+}
+fn evaluated_response(result: Value) -> Value {
+    let freshness = result
+        .get("freshness")
+        .cloned()
+        .unwrap_or_else(|| json!({"state":"current","source":"evaluation"}));
+    response_freshness(result, freshness)
 }
 // JavaScript Number.isInteger accepts JSON numbers written as 3.0 as well.
 fn integer(value: &Value) -> Option<u64> {
@@ -232,11 +290,20 @@ async fn handle(
     let _activity = app.activity.as_ref().map(|activity| activity.enter());
     let cancel = connection.child_token();
     let _guard = CancelOnDrop(cancel.clone());
-    let result = tokio::select! {biased;_ = cancel.cancelled()=>Err(ApiError::new(499,"Запрос отменён")),result=route(app,request,cancel.clone())=>result};
-    Ok(match result {
+    let (result,freshness)=RESPONSE_FRESHNESS.scope(std::cell::RefCell::new(None),async {
+        let result = tokio::select! {biased;_ = cancel.cancelled()=>Err(ApiError::new(499,"Запрос отменён")),result=route(app,request,cancel.clone())=>result};
+        (result,RESPONSE_FRESHNESS.with(|slot|slot.borrow().clone()))
+    }).await;
+    let mut response = match result {
         Ok(response) => response,
         Err(error) => json_response(error.status, json!({"error":error.message})),
-    })
+    };
+    if let Some(freshness) = freshness {
+        if let Ok(value) = hyper::header::HeaderValue::from_str(&freshness.to_string()) {
+            response.headers_mut().insert("X-TypeQL-Freshness", value);
+        }
+    }
+    Ok(response)
 }
 async fn route(
     app: Arc<App>,

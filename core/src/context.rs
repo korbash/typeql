@@ -8,7 +8,7 @@ pub(crate) struct CoreContext {
     pub sets: RefCell<crate::sets::Engine>,
     pub types: RefCell<crate::storage::ObjectMap<usize, crate::types::Dimension>>,
     pub catalog: RefCell<crate::catalog::Catalog>,
-    pub explorer: RefCell<crate::explorer::Store>,
+    pub explorer: RefCell<crate::explorer::State>,
     command: std::cell::Cell<bool>,
     failure: RefCell<Option<crate::error::CoreError>>,
     poisoned: std::cell::Cell<bool>,
@@ -29,7 +29,7 @@ impl CoreContext {
             )),
             catalog: RefCell::new(crate::catalog::Catalog::new(Rc::clone(&store))),
             stats: crate::diagnostics::Stats::default(),
-            explorer: RefCell::new(crate::explorer::Store::default()),
+            explorer: RefCell::new(crate::explorer::State::default()),
             command: std::cell::Cell::new(false),
             failure: RefCell::new(None),
             poisoned: std::cell::Cell::new(false),
@@ -37,18 +37,39 @@ impl CoreContext {
         }
     }
     pub(crate) fn flush(&self) -> Result<(), crate::CoreError> {
-        self.arena.borrow_mut().flush()?;
-        self.sets.borrow_mut().flush()?;
-        self.types.borrow_mut().flush()?;
-        self.catalog.borrow_mut().flush()?;
-        Ok(())
+        let trace = std::env::var_os("TYPEQL_STORAGE_TRACE").is_some();
+        let mut started = std::time::Instant::now();
+        let mut phase = |name: &str| {
+            if trace {
+                eprintln!(
+                    "typeql-flush: phase={name} elapsed_ms={}",
+                    started.elapsed().as_millis()
+                );
+            }
+            started = std::time::Instant::now();
+        };
+        self.store.begin_native_publication();
+        let result = (|| {
+            self.sets.borrow_mut().flush()?;
+            phase("sets");
+            self.arena.borrow_mut().flush()?;
+            phase("arena");
+            self.types.borrow_mut().flush()?;
+            phase("dimensions");
+            self.catalog.borrow_mut().flush()?;
+            phase("catalog");
+            Ok(())
+        })();
+        self.store.finish_native_publication(result.is_ok())?;
+        phase("proofs");
+        result
     }
     pub(crate) fn clear_decoded(&self) {
         self.arena.borrow_mut().clear_decoded();
         self.sets.borrow_mut().clear_decoded();
         self.types.borrow_mut().clear_decoded();
         self.catalog.borrow_mut().clear_decoded();
-        *self.explorer.borrow_mut() = crate::explorer::Store::default();
+        *self.explorer.borrow_mut() = crate::explorer::State::default();
     }
     pub(crate) fn command(&self, method: &str) -> Result<(), crate::CoreError> {
         match method {

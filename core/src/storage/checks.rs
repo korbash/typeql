@@ -1,0 +1,898 @@
+//! Dirty means "check", not "execute". Input versions outlive invalidation.
+use super::*;
+use serde_json::Value;
+pub(super) const CHECKS: TableDefinition<u64, &[u8]> = TableDefinition::new("objects.input_checks");
+type Version = (u64, Option<[u8; 32]>);
+fn semantic(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            // Literal payloads and captured Lua values may themselves contain
+            // keys such as line or definition. They are semantic user data.
+            if object.get("kind").and_then(Value::as_str) == Some("Literal") {
+                return;
+            }
+            if object.get("kind").and_then(Value::as_str) == Some("Function") {
+                for key in ["line", "last", "binding"] {
+                    object.remove(key);
+                }
+            }
+            if object.get("kind").and_then(Value::as_str) == Some("LexicalScope") {
+                object.remove("offset");
+            }
+            if object.get("kind").and_then(Value::as_str) == Some("Namespace") {
+                object.remove("definitions");
+            }
+            if object
+                .get("definition")
+                .is_some_and(|v| v["path"].is_string())
+            {
+                object.remove("definition");
+            }
+            for (key, value) in object.iter_mut() {
+                if key != "literals" {
+                    semantic(value);
+                }
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                semantic(value)
+            }
+        }
+        _ => {}
+    }
+}
+
+impl Store {
+    pub(super) fn semantic_version(&self, id: u64) -> Result<Option<[u8; 32]>> {
+        if let Some(version) = self.result_versions.borrow().get(&id) {
+            return Ok(Some(*version));
+        }
+        read!(self, tx, {
+            #[derive(Deserialize)]
+            struct Header {
+                semantic_hash: Option<[u8; 32]>,
+            }
+            let objects = tx
+                .open_table(OBJECTS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            if let Some(row) = objects
+                .get(id)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            {
+                return Ok(decode::<Header>(row.value())?.semantic_hash);
+            }
+            let files = tx
+                .open_table(FILES)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let result = files
+                .get(id)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .map(|row| decode::<FileRecord>(row.value()))
+                .transpose()?
+                .and_then(|f| f.semantic_hash)
+                .map(|s| Sha256::digest(s.as_bytes()).into());
+            Ok(result)
+        })
+    }
+    pub(super) fn type_hashes(
+        &self,
+        staged: &std::collections::BTreeMap<u64, Value>,
+    ) -> Result<std::collections::BTreeMap<u64, [u8; 32]>> {
+        // Hash the finite reachable type graph, including back references.
+        // A recursion marker containing a model revision made primitive/self
+        // cycles change identity after unrelated edits. Flat canonical graphs
+        // are independent of traversal order and the current flush batch.
+        let mut bodies = staged
+            .iter()
+            .map(|(&id, body)| (id, Some(body.clone())))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let mut normalized = std::collections::BTreeMap::<u64, (Value, Vec<u64>)>::new();
+        let mut hashes = std::collections::BTreeMap::new();
+        for &root in staged.keys() {
+            let mut records = std::collections::BTreeMap::new();
+            let mut todo = vec![root];
+            while let Some(id) = todo.pop() {
+                if records.contains_key(&id) {
+                    continue;
+                }
+                if !normalized.contains_key(&id) {
+                    if !bodies.contains_key(&id) {
+                        let body = read!(self, tx, {
+                            let table = tx
+                                .open_table(OBJECTS)
+                                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                            Ok(table
+                                .get(id)
+                                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                                .map(|v| decode::<Record<Value>>(v.value()))
+                                .transpose()?
+                                .filter(|v| v.role == Role::Set)
+                                .map(|v| v.body))
+                        })?;
+                        bodies.insert(id, body);
+                    }
+                    let mut dependencies = std::collections::BTreeSet::new();
+                    let body = if let Some(body) = bodies[&id].clone() {
+                        let node: crate::sets::Node<codec::TypeRef> = serde_json::from_value(body)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                        let node = node.map_types(|reference| {
+                            let target = match &reference {
+                                codec::TypeRef::Id(id) => Some(*id),
+                                codec::TypeRef::Primitive(key) if !key.is_empty() => {
+                                    self.type_object_id(key)?
+                                }
+                                _ => None,
+                            };
+                            Ok(if let Some(target) = target {
+                                dependencies.insert(target);
+                                codec::TypeRef::Id(target)
+                            } else {
+                                reference
+                            })
+                        })?;
+                        serde_json::to_value(node)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    } else {
+                        serde_json::json!({"missing":id})
+                    };
+                    normalized.insert(id, (body, dependencies.into_iter().collect()));
+                }
+                let (body, dependencies) = &normalized[&id];
+                records.insert(id, body.clone());
+                todo.extend(dependencies);
+            }
+            let mut hash = Sha256::new();
+            hash.update(b"typeql-type-graph-v2");
+            hash.update(encode(&records)?);
+            hashes.insert(root, hash.finalize().into());
+        }
+        Ok(hashes)
+    }
+    pub(super) fn result_hash<T: Serialize>(
+        &self,
+        role: Role,
+        body: &T,
+        key: Option<&Vec<u8>>,
+    ) -> Result<[u8; 32]> {
+        let mut hash = Sha256::new();
+        hash.update([role as u8]);
+        if role != Role::Definition {
+            if let Some(key) = key {
+                hash.update(key);
+            }
+            hash.update(encode(body)?);
+            return Ok(hash.finalize().into());
+        }
+        let mut value =
+            serde_json::to_value(body).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        match value["kind"].as_str() {
+            Some("Module" | "Registry") => {
+                if let Some(id) = value["value"].as_u64() {
+                    hash.update(encode(&self.semantic_version(id)?)?);
+                }
+                // Internal lexical observations serve navigation inside this
+                // module. Importers consume its exported value, whose hash
+                // already folds public declarations and captured callables.
+                // A changed unused local must not propagate through imports.
+                if value["conservative"]
+                    .as_array()
+                    .is_some_and(|v| !v.is_empty())
+                {
+                    hash.update(
+                        self.project
+                            .borrow()
+                            .as_ref()
+                            .unwrap()
+                            .storage_revision
+                            .to_le_bytes(),
+                    );
+                }
+                return Ok(hash.finalize().into());
+            }
+            Some("Dimension") => {
+                if let Some(key) = value["key"].as_str() {
+                    if let Some(id) = self.type_object_id(key)? {
+                        hash.update(encode(&self.semantic_version(id)?)?);
+                    }
+                }
+                for id in value["owner"]["catalog"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_u64)
+                {
+                    let body = read!(self, tx, {
+                        let table = tx
+                            .open_table(OBJECTS)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                        Ok(table
+                            .get(id)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                            .map(|v| decode::<Record<Value>>(v.value()))
+                            .transpose()?
+                            .map(|v| v.body))
+                    })?;
+                    if body.as_ref().is_some_and(|v| v["kind"] == "Expression") {
+                        hash.update(encode(&self.semantic_version(id)?)?);
+                    }
+                }
+            }
+            Some("Metric") => {
+                if let Some(id) = value["native_id"].as_u64() {
+                    hash.update(encode(&self.semantic_version(id)?)?);
+                }
+            }
+            Some("Expression") => {
+                if let Some(id) = value["syntax"]["value"].as_u64() {
+                    hash.update(encode(&self.semantic_version(id)?)?);
+                }
+                if let Some(id) = value["syntax"]["dtype"].as_u64() {
+                    let body = read!(self, tx, {
+                        let table = tx
+                            .open_table(OBJECTS)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                        Ok(table
+                            .get(id)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                            .map(|v| decode::<Record<Value>>(v.value()))
+                            .transpose()?
+                            .map(|v| v.body))
+                    })?;
+                    if let Some(key) = body.as_ref().and_then(|v| v["key"].as_str()) {
+                        if let Some(id) = self.type_object_id(key)? {
+                            hash.update(encode(&self.semantic_version(id)?)?);
+                        }
+                    }
+                }
+            }
+            Some("Project") => {
+                for field in ["models", "declarations", "materializations", "namespaces"] {
+                    for id in value[field]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|v| v.values())
+                        .filter_map(Value::as_u64)
+                    {
+                        hash.update(encode(&self.semantic_version(id)?)?);
+                    }
+                }
+            }
+            Some("Group" | "Namespace") => {
+                if let Some(members) = value["members"].as_object_mut() {
+                    for value in members.values_mut() {
+                        if let Some(id) = value.as_u64() {
+                            *value = serde_json::to_value(self.semantic_version(id)?).unwrap();
+                        }
+                    }
+                }
+            }
+            Some("LexicalScope" | "LexicalMap") => {
+                fn refs(db: &Store, v: &mut Value) -> Result<()> {
+                    match v {
+                        Value::Object(object) => {
+                            if matches!(
+                                object.get("kind").and_then(Value::as_str),
+                                Some("Object" | "Map")
+                            ) {
+                                if let Some(id) = object.get("value").and_then(Value::as_u64) {
+                                    object.insert(
+                                        "value".into(),
+                                        serde_json::to_value(db.semantic_version(id)?).unwrap(),
+                                    );
+                                }
+                                return Ok(());
+                            }
+                            if object.get("kind").and_then(Value::as_str) == Some("Literal") {
+                                return Ok(());
+                            }
+                            for v in object.values_mut() {
+                                refs(db, v)?;
+                            }
+                        }
+                        Value::Array(values) => {
+                            for v in values {
+                                refs(db, v)?;
+                            }
+                        }
+                        _ => {}
+                    }
+                    Ok(())
+                }
+                refs(self, &mut value)?;
+            }
+            Some("Function") => {
+                hash.update(codec_hash());
+                hash.update(&self.project.borrow().as_ref().unwrap().sdk_semantics_hash);
+                if value["opaque"] == true {
+                    hash.update(
+                        self.project
+                            .borrow()
+                            .as_ref()
+                            .unwrap()
+                            .storage_revision
+                            .to_le_bytes(),
+                    );
+                }
+                if let Some(path) = value["path"].as_str() {
+                    let file = self.source_record(path)?;
+                    if let Some(file) = file {
+                        if let Some(source) = file.locations_source.or(file.source) {
+                            let code = value["binding"]["start"]
+                                .as_u64()
+                                .zip(value["binding"]["end"].as_u64())
+                                .and_then(|(a, b)| source.get(a as usize..b as usize))
+                                .unwrap_or(&source);
+                            let code = if typeql_protocol::lua::Tokens::parse(code).is_some() {
+                                typeql_protocol::lua::fingerprint(code)
+                            } else {
+                                typeql_protocol::lua::fingerprint(&format!("return function{code}"))
+                            };
+                            hash.update(code);
+                        }
+                    }
+                }
+                for id in value["captures"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_u64)
+                {
+                    hash.update(encode(&self.semantic_version(id)?)?);
+                }
+            }
+            _ => {}
+        }
+        semantic(&mut value);
+        hash.update(encode(&value)?);
+        Ok(hash.finalize().into())
+    }
+    /// Resolve a complete facade publication together. Recursive SDK objects
+    /// can refer to records which did not exist when their first row was saved.
+    /// Hash dependency components once, instead of retaining those provisional
+    /// versions or repeatedly hashing cycles to an impossible fixed point.
+    pub(super) fn seal_definitions(&self, ids: &[u64]) -> Result<()> {
+        use std::collections::{BTreeMap, HashMap};
+        let records = read!(self, tx, {
+            let table = tx
+                .open_table(OBJECTS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let mut records = BTreeMap::new();
+            let publication = ids.iter().copied().collect::<HashSet<_>>();
+            let mut visited = HashSet::new();
+            let mut todo = ids.to_vec();
+            while let Some(id) = todo.pop() {
+                if !visited.insert(id) {
+                    continue;
+                }
+                let row = table
+                    .get(id)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                let Some(row) = row else {
+                    if publication.contains(&id) {
+                        return Err(format!("missing published definition {id}").into());
+                    }
+                    continue;
+                };
+                #[derive(Deserialize)]
+                struct Header {
+                    role: Role,
+                    state: State,
+                }
+                let header: Header = decode(row.value())?;
+                if header.role != Role::Definition {
+                    if publication.contains(&id) {
+                        return Err("invalid definition publication".into());
+                    }
+                    continue;
+                }
+                // A partial publication can enter an existing cycle. Include
+                // its ready neighbours, without reviving unexecuted dirty work.
+                if !publication.contains(&id) && header.state != State::Current {
+                    continue;
+                }
+                let row: Record<Value> = decode(row.value())?;
+                todo.extend(self.dependencies_of(id)?);
+                records.insert(id, row);
+            }
+            Ok(records)
+        })?;
+        let mut graph = BTreeMap::new();
+        let mut reverse: BTreeMap<u64, Vec<u64>> =
+            records.keys().map(|&id| (id, Vec::new())).collect();
+        for &id in records.keys() {
+            // Ownership and observation edges belong to CHECKS. Only references
+            // folded by result_hash form semantic output cycles.
+            let body = &records[&id].body;
+            let values = |value: &Value| {
+                value
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|v| v.values())
+                    .filter_map(Value::as_u64)
+                    .collect::<Vec<_>>()
+            };
+            let dependencies = match body["kind"].as_str() {
+                Some("Group" | "Namespace") => values(&body["members"]),
+                Some("Project") => ["models", "declarations", "materializations", "namespaces"]
+                    .into_iter()
+                    .flat_map(|field| values(&body[field]))
+                    .collect(),
+                Some("Module" | "Registry") => body["value"].as_u64().into_iter().collect(),
+                Some("Function") => body["captures"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_u64)
+                    .collect(),
+                Some("Dimension") => body["owner"]["catalog"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_u64)
+                    .filter(|id| {
+                        records
+                            .get(id)
+                            .is_some_and(|row| row.body["kind"] == "Expression")
+                    })
+                    .collect(),
+                Some("LexicalScope" | "LexicalMap") => self.dependencies_of(id)?,
+                _ => Vec::new(),
+            };
+            let dependencies = dependencies
+                .into_iter()
+                .filter(|input| records.contains_key(input))
+                .collect::<Vec<_>>();
+            for input in &dependencies {
+                reverse.get_mut(input).unwrap().push(id);
+            }
+            graph.insert(id, dependencies);
+        }
+        // Iterative Kosaraju traversal also handles long chains without using
+        // the Rust stack. Edges point from a consumer to its inputs.
+        let mut seen = HashSet::new();
+        let mut order = Vec::new();
+        for &id in records.keys() {
+            let mut todo = vec![(id, false)];
+            while let Some((id, expanded)) = todo.pop() {
+                if expanded {
+                    order.push(id);
+                    continue;
+                }
+                if !seen.insert(id) {
+                    continue;
+                }
+                todo.push((id, true));
+                todo.extend(graph[&id].iter().rev().map(|&input| (input, false)));
+            }
+        }
+        seen.clear();
+        let mut components = Vec::new();
+        for &id in order.iter().rev() {
+            let mut component = Vec::new();
+            let mut todo = vec![id];
+            while let Some(id) = todo.pop() {
+                if !seen.insert(id) {
+                    continue;
+                }
+                component.push(id);
+                todo.extend(reverse[&id].iter().copied());
+            }
+            if !component.is_empty() {
+                component.sort_unstable();
+                components.push(component);
+            }
+        }
+        struct Versions<'a>(&'a RefCell<HashMap<u64, [u8; 32]>>);
+        impl Drop for Versions<'_> {
+            fn drop(&mut self) {
+                self.0.borrow_mut().clear();
+            }
+        }
+        let guard = Versions(&self.result_versions);
+        for component in components.into_iter().rev() {
+            let cyclic = component.len() > 1 || graph[&component[0]].contains(&component[0]);
+            if cyclic {
+                for &id in &component {
+                    let mut hash = Sha256::new();
+                    hash.update(b"sdk-component-link");
+                    hash.update(id.to_le_bytes());
+                    self.result_versions
+                        .borrow_mut()
+                        .insert(id, hash.finalize().into());
+                }
+            }
+            let mut hashes = Vec::new();
+            for &id in &component {
+                let row = &records[&id];
+                hashes.push((
+                    id,
+                    self.result_hash(Role::Definition, &row.body, row.semantic_key.as_ref())?,
+                ));
+            }
+            if cyclic {
+                let component: [u8; 32] = Sha256::digest(encode(&hashes)?).into();
+                for (id, _) in &mut hashes {
+                    let mut hash = Sha256::new();
+                    hash.update(b"sdk-component-result");
+                    hash.update(component);
+                    hash.update(id.to_le_bytes());
+                    self.result_versions
+                        .borrow_mut()
+                        .insert(*id, hash.finalize().into());
+                }
+            } else {
+                self.result_versions.borrow_mut().extend(hashes);
+            }
+        }
+        let versions = self.result_versions.take();
+        drop(guard);
+        let mut updates = Vec::new();
+        let mut changed = Vec::new();
+        let publication = records.keys().copied().collect::<Vec<_>>();
+        for (id, mut row) in records {
+            let version = Some(versions[&id]);
+            if row.semantic_hash != version {
+                changed.push(id);
+            }
+            if row.semantic_hash != version || row.state != State::Current {
+                row.semantic_hash = version;
+                row.state = State::Current;
+                updates.push((id, encode(&row)?));
+            }
+        }
+        let produced = publication.iter().copied().collect::<HashSet<_>>();
+        if !changed.is_empty() {
+            self.invalidate_except(&changed, &produced, true)?;
+        }
+        if !updates.is_empty() {
+            self.write(|tx| {
+                let mut table = tx
+                    .open_table(OBJECTS)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                for (id, bytes) in &updates {
+                    table
+                        .insert(*id, bytes.as_slice())
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    self.row_writes.set(self.row_writes.get() + 1);
+                    self.row_write_bytes
+                        .set(self.row_write_bytes.get() + bytes.len() as u64);
+                }
+                self.changed.set(true);
+                Ok(())
+            })?;
+        }
+        if !changed.is_empty() {
+            self.project
+                .borrow_mut()
+                .as_mut()
+                .unwrap()
+                .semantic_revision += 1;
+        }
+        self.check_cache.borrow_mut().clear();
+        self.seal_output_checks(&publication)
+    }
+    pub(super) fn seal_checks(&self, id: u64, inputs: &[u64]) -> Result<()> {
+        let versions: Vec<Version> = inputs
+            .iter()
+            .filter(|&&input| input != id)
+            .map(|&input| Ok((input, self.semantic_version(input)?)))
+            .collect::<Result<_>>()?;
+        let encoded = encode(&versions)?;
+        let same = read!(self, tx, {
+            let table = match tx.open_table(CHECKS) {
+                Ok(t) => t,
+                Err(redb::TableError::TableDoesNotExist(_)) => return Ok(false),
+                Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
+            };
+            Ok(table
+                .get(id)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .is_some_and(|v| v.value() == encoded.as_slice()))
+        })?;
+        if same {
+            return Ok(());
+        }
+        self.write(|tx| {
+            tx.open_table(CHECKS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .insert(id, encoded.as_slice())
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            Ok(())
+        })
+    }
+    pub(super) fn check_current(&self, id: u64) -> Result<bool> {
+        if let Some(value) = self.check_cache.borrow().get(&id) {
+            return Ok(*value);
+        }
+        let root = id;
+        let blocked = |id| {
+            self.check_cache
+                .borrow_mut()
+                .extend([(root, false), (id, false)]);
+            Ok(false)
+        };
+        // Validate the reachable dirty component before reviving any row.
+        // Cyclic project/declaration links are common; a back edge is not a
+        // changed input and must not force an otherwise unchanged SCC to run.
+        let mut seen = HashSet::new();
+        let mut todo = vec![id];
+        let mut revive = Vec::new();
+        while let Some(id) = todo.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let cached = self.check_cache.borrow().get(&id).copied();
+            match cached {
+                Some(true) => continue,
+                Some(false) => return blocked(id),
+                None => {}
+            }
+            #[derive(Deserialize)]
+            struct Header {
+                state: State,
+                deleted: bool,
+                role: Role,
+            }
+            let row = read!(self, tx, {
+                let table = tx
+                    .open_table(OBJECTS)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                Ok(table
+                    .get(id)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .map(|v| v.value().to_vec()))
+            })?;
+            let Some(bytes) = row else {
+                let file = read!(self, tx, {
+                    let table = tx
+                        .open_table(FILES)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    Ok(table
+                        .get(id)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                        .is_some())
+                })?;
+                if file {
+                    continue;
+                }
+                return blocked(id);
+            };
+            let header: Header = decode(&bytes)?;
+            if header.deleted {
+                return blocked(id);
+            }
+            if header.state == State::Current {
+                continue;
+            }
+            if header.role == Role::Definition {
+                let row: Record<Value> = decode(&bytes)?;
+                if row.body["kind"] == "Module"
+                    && row.body["conservative"]
+                        .as_array()
+                        .is_some_and(|v| !v.is_empty())
+                {
+                    return blocked(id);
+                }
+            }
+            let versions = read!(self, tx, {
+                let table = match tx.open_table(CHECKS) {
+                    Ok(t) => t,
+                    Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+                    Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
+                };
+                Ok(table
+                    .get(id)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .map(|v| decode::<Vec<Version>>(v.value()))
+                    .transpose()?)
+            })?;
+            let Some(versions) = versions else {
+                return blocked(id);
+            };
+            for (input, expected) in versions {
+                if self.semantic_version(input)? != expected {
+                    if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+                        eprintln!("typeql-proof: object {id}, changed input {input}");
+                    }
+                    return blocked(id);
+                }
+                todo.push(input);
+            }
+            revive.push((id, bytes));
+        }
+        if !revive.is_empty() && !self.read_only {
+            self.write(|tx| {
+                let mut table = tx
+                    .open_table(OBJECTS)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                for (id, bytes) in &revive {
+                    if let Some(bytes) = record_state(bytes, State::Current)? {
+                        table
+                            .insert(*id, bytes.as_slice())
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    }
+                }
+                Ok(())
+            })?;
+            self.checked.set(self.checked.get() + revive.len() as u64);
+            self.changed.set(true);
+        }
+        self.check_cache
+            .borrow_mut()
+            .extend(seen.into_iter().map(|id| (id, true)));
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn first_plan_publication_seals_forward_sources_but_later_changes_invalidate_them() {
+        let db = Store::memory().unwrap();
+        let plan_id = db.allocate().unwrap();
+        db.reserve(Role::Plan, &plan_id).unwrap();
+        let source_id = db.allocate().unwrap();
+        let source = crate::sources::Record {
+            data: serde_json::from_value(serde_json::json!({"tag":"model","id":plan_id})).unwrap(),
+            input: None,
+            alternatives: Vec::new(),
+            branches: Vec::new(),
+        };
+        db.save(Role::Source, &source_id, &source).unwrap();
+        let mut plan: crate::catalog::Plan =
+            serde_json::from_value(serde_json::json!({"id":plan_id,"tag":"model","name":"first"}))
+                .unwrap();
+        db.begin_native_publication();
+        db.save(Role::Plan, &plan_id, &plan).unwrap();
+        db.finish_native_publication(true).unwrap();
+        assert!(db
+            .load::<_, crate::sources::Record>(Role::Source, &source_id)
+            .unwrap()
+            .is_some());
+        db.commit().unwrap();
+        db.begin().unwrap();
+        assert!(db.check_current(source_id).unwrap());
+        plan.name = "changed".into();
+        db.save(Role::Plan, &plan_id, &plan).unwrap();
+        assert!(db
+            .load::<_, crate::sources::Record>(Role::Source, &source_id)
+            .unwrap()
+            .is_none());
+    }
+    #[test]
+    fn ownership_cycles_do_not_change_leaf_output_hashes() {
+        use super::super::facade::Definition;
+        let db = Store::memory().unwrap();
+        let a = db.allocate().unwrap();
+        let b = db.allocate().unwrap();
+        let group = Definition::Group {
+            members: [("s:child".into(), b)].into(),
+        };
+        let alias = Definition::Presentation {
+            target: a,
+            path: "alias".into(),
+            name: "alias".into(),
+        };
+        db.save(Role::Definition, &a, &group).unwrap();
+        db.save(Role::Definition, &b, &alias).unwrap();
+        db.seal_definitions(&[a, b]).unwrap();
+        assert_eq!(
+            db.semantic_version(b).unwrap(),
+            Some(db.result_hash(Role::Definition, &alias, None).unwrap())
+        );
+        assert_eq!(
+            db.semantic_version(a).unwrap(),
+            Some(db.result_hash(Role::Definition, &group, None).unwrap())
+        );
+    }
+    #[test]
+    fn recursive_definition_hashes_are_stable_across_partial_publications() {
+        use super::super::facade::Definition;
+        let db = Store::memory().unwrap();
+        let a = db.allocate().unwrap();
+        let b = db.allocate().unwrap();
+        let literal = db.allocate().unwrap();
+        db.save(
+            Role::Definition,
+            &literal,
+            &Definition::Literal {
+                value: serde_json::json!(1),
+            },
+        )
+        .unwrap();
+        let left = Definition::Group {
+            members: [("s:next".into(), b)].into(),
+        };
+        let right = Definition::Group {
+            members: [("s:next".into(), a), ("s:value".into(), literal)].into(),
+        };
+        db.save(Role::Definition, &a, &left).unwrap();
+        db.save(Role::Definition, &b, &right).unwrap();
+        db.seal_definitions(&[a, b, literal]).unwrap();
+        let before = db.semantic_version(a).unwrap();
+        db.seal_definitions(&[a]).unwrap();
+        assert_eq!(db.semantic_version(a).unwrap(), before);
+        db.save(
+            Role::Definition,
+            &literal,
+            &Definition::Literal {
+                value: serde_json::json!(2),
+            },
+        )
+        .unwrap();
+        db.save(Role::Definition, &a, &left).unwrap();
+        db.save(Role::Definition, &b, &right).unwrap();
+        db.seal_definitions(&[a, b, literal]).unwrap();
+        assert_ne!(db.semantic_version(a).unwrap(), before);
+        let changed = db.semantic_version(a).unwrap();
+        db.seal_definitions(&[b]).unwrap();
+        assert_eq!(db.semantic_version(a).unwrap(), changed);
+    }
+    #[test]
+    fn verifies_a_dirty_cycle_before_reviving_any_of_its_rows() {
+        let db = Store::memory().unwrap();
+        let a = db.allocate().unwrap();
+        let b = db.allocate().unwrap();
+        db.save(Role::Metric, &a, &"left".to_owned()).unwrap();
+        db.save(Role::Metric, &b, &"right".to_owned()).unwrap();
+        db.replace_dependencies(a, [b]).unwrap();
+        db.replace_dependencies(b, [a]).unwrap();
+        db.invalidate(&[a]).unwrap();
+        assert!(db.check_current(a).unwrap());
+        assert!(!db.invalidated(a).unwrap());
+        assert!(!db.invalidated(b).unwrap());
+        db.invalidate(&[a]).unwrap();
+        db.save(Role::Metric, &b, &"changed".to_owned()).unwrap();
+        assert!(!db.check_current(a).unwrap());
+        assert!(db.invalidated(a).unwrap());
+    }
+    #[test]
+    fn type_hashes_follow_constraints_and_batch_forward_references() {
+        let db = Store::memory().unwrap();
+        let mut base = crate::sets::Node::syntax("Base".into(), "literal");
+        base.value = serde_json::json!(1);
+        let mut alias = crate::sets::Node::syntax("Alias".into(), "refinement");
+        alias.parent = "Base".into();
+        // Parent intentionally comes last: map iteration must not lose its edge.
+        db.save_batch(Role::Set, &[("Alias", &alias), ("Base", &base)])
+            .unwrap();
+        let alias_id = db.type_object_id("Alias").unwrap().unwrap();
+        let base_id = db.type_object_id("Base").unwrap().unwrap();
+        assert!(db.dependencies_of(alias_id).unwrap().contains(&base_id));
+        let original = db.semantic_version(alias_id).unwrap();
+        base.value = serde_json::json!(2);
+        db.save(Role::Set, &"Base", &base).unwrap();
+        assert!(!db.check_current(alias_id).unwrap());
+        db.save(Role::Set, &"Alias", &alias).unwrap();
+        assert_ne!(db.semantic_version(alias_id).unwrap(), original);
+        let current = db.semantic_version(alias_id).unwrap();
+        db.save(Role::Set, &"Alias", &alias).unwrap();
+        assert_eq!(db.semantic_version(alias_id).unwrap(), current);
+    }
+}
+
+#[cfg(test)]
+mod recursive_type_identity_tests {
+    use super::*;
+    #[test]
+    fn recursive_types_keep_identity_across_unrelated_edits_and_partial_flushes() {
+        let db = Store::memory().unwrap();
+        let mut a = crate::sets::Node::syntax("A".into(), "atom");
+        a.primitive = "B".into();
+        let mut b = crate::sets::Node::syntax("B".into(), "atom");
+        b.primitive = "A".into();
+        db.save_batch(Role::Set, &[("A", &a), ("B", &b)]).unwrap();
+        let id = db.type_object_id("A").unwrap().unwrap();
+        let hash = db.semantic_version(id).unwrap();
+        db.project.borrow_mut().as_mut().unwrap().model_revision += 1;
+        db.save(Role::Set, &"A", &a).unwrap();
+        assert_eq!(hash, db.semantic_version(id).unwrap());
+        b.storage = "integer".into();
+        db.save(Role::Set, &"B", &b).unwrap();
+        assert!(!db.check_current(id).unwrap());
+        db.save(Role::Set, &"A", &a).unwrap();
+        assert_ne!(hash, db.semantic_version(id).unwrap());
+    }
+}

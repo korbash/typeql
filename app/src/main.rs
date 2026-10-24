@@ -28,7 +28,15 @@ fn run_lua(arguments: &[String]) -> Result<i32, String> {
 }
 
 fn run_stdio() -> Result<i32, String> {
-    typeql_lsp::lsp::serve(project_root()?, &mut io::stdin().lock(), io::stdout())
+    typeql_lsp::lsp::serve_with_failure_handler(
+        project_root()?,
+        &mut io::stdin().lock(),
+        io::stdout(),
+        Some(std::sync::Arc::new(|reason| {
+            eprintln!("typeql-lsp: {reason}");
+            std::process::exit(1);
+        })),
+    )
 }
 
 fn run_syntax(operation: &str) -> Result<i32, String> {

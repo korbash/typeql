@@ -1,0 +1,315 @@
+{
+  "dimension.completion": {
+    "isIncomplete": false,
+    "items": [
+      {
+        "detail": "String · full · import",
+        "documentation": {
+          "kind": "markdown",
+          "value": "\n\n[`Declared at`](file:///$SDK/lua/sample/project.lua#L8)"
+        },
+        "kind": 5,
+        "label": "field",
+        "sortText": "1_field"
+      }
+    ]
+  },
+  "dimension.definition": {
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 7
+      },
+      "start": {
+        "character": 0,
+        "line": 7
+      }
+    },
+    "uri": "file:///$SDK/lua/sample/project.lua"
+  },
+  "dimension.hover": {
+    "contents": {
+      "kind": "markdown",
+      "value": "**dimension:** [`Model`](file:///$SDK/lua/sample/project.lua#L8)\n\nDeclared at [`value`](file:///$SDK/lua/sample/project.lua#L8)\n\n**Metrics**\n- [`field`](file:///$SDK/lua/sample/project.lua#L8): [`String`](file:///$SDK/lua/typeql/dimensions/builtins.lua#L4) — full · import\n- [`id`](file:///$SDK/lua/sample/project.lua#L8): [`String`](file:///$SDK/lua/typeql/dimensions/builtins.lua#L4) — full · import\n\n**Common functions**\n`alias()`, `as_type()`, `assign()`, `contains()`, `count()`, `describe()`, `descriptions()`, `doc()`, `drop()`, `fact()`, `filter()`, `from()`, `in_()`, `interface()`, `ir()`, `keys()`, `literal()`, `materialization()`, `materialized_as()`, `members()`, `membership()`, `metrics()`, `named()`, `nest()`, `not_in()`, `operations()`, `parameter()`, `rename()`, `returns()`, `select()`, `storage_fields()`"
+    },
+    "range": {
+      "end": {
+        "character": 20,
+        "line": 2
+      },
+      "start": {
+        "character": 15,
+        "line": 2
+      }
+    }
+  },
+  "explorer.catalog": [
+    {
+      "callable": false,
+      "group": "base",
+      "name": "base.Model",
+      "sourcePath": "lua/sample/project.lua",
+      "title": "Model"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Any",
+      "title": "Any"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Bool",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Bool"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.CalendarDuration",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "CalendarDuration"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Date",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Date"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.DateTime",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "DateTime"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Day",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Day"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Days",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Days"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Duration",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Duration"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Empty",
+      "title": "Empty"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.False",
+      "title": "False"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Hour",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Hour"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Hours",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Hours"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Integer",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Integer"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Minute",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Minute"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Minutes",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Minutes"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Month",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Month"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Months",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Months"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Null",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Null"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Number",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Number"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Quarter",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Quarter"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Quarters",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Quarters"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Second",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Second"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Seconds",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Seconds"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.String",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "String"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Time",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Time"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.TimeOfDay",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "TimeOfDay"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.True",
+      "title": "True"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Unit",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Unit"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Week",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Week"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Weeks",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Weeks"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Year",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Year"
+    },
+    {
+      "callable": false,
+      "group": "types",
+      "name": "types.Years",
+      "sourcePath": "lua/typeql/dimensions/builtins.lua",
+      "title": "Years"
+    }
+  ],
+  "metric.completion": {
+    "isIncomplete": false,
+    "items": [
+      {
+        "detail": "TypeQL function · String",
+        "kind": 2,
+        "label": "substring",
+        "sortText": "2_substring"
+      }
+    ]
+  },
+  "metric.definition": {
+    "range": {
+      "end": {
+        "character": 0,
+        "line": 7
+      },
+      "start": {
+        "character": 0,
+        "line": 7
+      }
+    },
+    "uri": "file:///$SDK/lua/sample/project.lua"
+  },
+  "metric.hover": {
+    "contents": {
+      "kind": "markdown",
+      "value": "**metric:** [`String`](file:///$SDK/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Model`](file:///$SDK/lua/sample/project.lua#L8) → [`String`](file:///$SDK/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`value`](file:///$SDK/lua/sample/project.lua#L8)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `cube()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `in_()`, `interface()`, `ir()`, `is_not_null()`, `is_null()`, `isin()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `map()`, `max()`, `members()`, `membership()`, `metrics()`, `min()`, `named()`, `ne()`, `not_in()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `where()`\n\n**Expression**\n```lua\nFixture.field\n```"
+    },
+    "range": {
+      "end": {
+        "character": 20,
+        "line": 2
+      },
+      "start": {
+        "character": 15,
+        "line": 2
+      }
+    }
+  }
+}

@@ -23,7 +23,10 @@ impl Fixture {
         Self(root)
     }
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"));
+        let mut command = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "target/release/typeql-lsp{}",
+            std::env::consts::EXE_SUFFIX
+        )));
         command
             .current_dir(&self.0)
             .env("TYPEQL_SELECTED_LAUNCHER", "test")
@@ -78,7 +81,11 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = self.run(&["owner", "stop"]);
-        let _ = fs::remove_dir_all(&self.0);
+        if std::thread::panicking() {
+            eprintln!("owner failure logs retained at {}", self.0.display());
+        } else {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 }
 
