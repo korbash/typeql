@@ -1,4 +1,6 @@
 //! Portable SDK build/check/package orchestration, enabled only for development.
+#[path = "typeql-dev/cache.rs"]
+mod cache;
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -195,9 +197,14 @@ fn main() -> ExitCode {
             Some("build") => build(sdk, true),
             Some("zed") => zed(sdk),
             Some("check") => { build(sdk,true)?; test(sdk) },
-            _ => Err("usage: cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- debug|build|zed|check|package".into()),
+            Some("cache") => return cache::prune(sdk).map_err(Into::into),
+            _ => return Err("usage: cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- debug|build|zed|check|package|cache".into()),
         }
     })();
+    // Run only after all child builds/tests have exited, including on failure.
+    // Failure to maintain the budget must be visible to the caller.
+    let cleanup = cache::prune(sdk).map_err(Into::into);
+    let result = result.and(cleanup);
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

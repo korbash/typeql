@@ -4,6 +4,17 @@ version = "0.3.0"
 edition = "2021"
 publish = false
 
+[profile.dev]
+debug = 1
+incremental = true
+
+[profile.full-debug]
+inherits = "dev"
+debug = 2
+
+[profile.dev.package."*"]
+debug = 0
+
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

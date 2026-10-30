@@ -163,6 +163,19 @@ Executables are `bin/typeql` and the optional development SQL runner
 `bin/typeql-check` (`.exe` on Windows). Add this SDK's bin directory to PATH.
 The build utility `typeql-dev` is enabled by Cargo feature `dev` and stays in
 `app/target/`; it is not installed into `bin/` or included in SDK packages.
+Development and test builds use limited debug information (`debug = 1`) and
+retain incremental compilation; third-party dependencies omit debug information.
+For local variable/type inspection, explicitly
+build with `--profile full-debug`. After each `typeql-dev` command, native
+`debug` and `full-debug` artifacts across `app`, `core` and `protocol` share a
+5 GiB budget. The oldest modified artifact groups and incremental units are
+evicted first; Cargo rebuilds evicted outputs when needed. Size accounting is
+conservative and counts hard links separately. Release artifacts, installed
+binaries and current executable entry points are retained. Cleanup holds Cargo's
+profile locks and defers if a build is active; the budget can temporarily be
+exceeded during a build. After direct Cargo commands, run `make cache` explicitly.
+Cleanup reports an error if retained entry points alone prevent meeting the
+budget. This is a size budget, not a background timer or a filesystem quota.
 For Zed also install Rust target wasm32-wasip2 and run:
 
 ```sh

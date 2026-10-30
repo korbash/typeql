@@ -1,15 +1,17 @@
-.PHONY: build check test app-build app-check zed-check web web-build web-check run layout-check package
+.PHONY: build check test app-build app-check zed-check web web-build web-check run layout-check package cache
 build:
 	cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- build
 app-build:
-	cargo build --manifest-path app/Cargo.toml
+	cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- debug
 app-check: app-build
 	cargo test --manifest-path app/Cargo.toml
+	$(MAKE) cache
 zed-check:
 	cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- zed
 responsiveness-check:
 	cargo test --manifest-path app/Cargo.toml --lib cold_start_tests -- --include-ignored --test-threads=1
 	cargo test --release --manifest-path app/Cargo.toml --test responsiveness -- --ignored --test-threads=1 --nocapture
+	$(MAKE) cache
 check:
 	cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- check
 test: build
@@ -25,9 +27,13 @@ web-check: zed-check
 	npm --prefix web test
 	npm --prefix web run build
 	npm --prefix web run test:e2e
+	$(MAKE) cache
 run:
 	bin/typeql --run "$(SCRIPT)" $(ARGS)
 layout-check:
 	cargo test --manifest-path app/Cargo.toml --test project_layout -- --ignored --nocapture
+	$(MAKE) cache
 package:
 	cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- package
+cache:
+	cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- cache

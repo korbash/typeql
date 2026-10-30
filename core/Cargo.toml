@@ -4,6 +4,23 @@ version = "0.3.0"
 edition = "2021"
 publish = false
 
+[profile.dev]
+debug = 1
+incremental = true
+
+[profile.full-debug]
+inherits = "dev"
+debug = 2
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.dev.package.typeql-protocol]
+debug = 1
+
+[profile.full-debug.package.typeql-protocol]
+debug = 2
+
 [lib]
 name = "typeql_core"
 crate-type = ["rlib"]
