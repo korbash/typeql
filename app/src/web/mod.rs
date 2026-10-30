@@ -154,7 +154,7 @@ impl App {
                     });
                 }
                 return Ok(response_freshness(
-                    packet["result"].clone(),
+                    address::decorate(packet["result"].clone(), None),
                     packet["freshness"].clone(),
                 ));
             }

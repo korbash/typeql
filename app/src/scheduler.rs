@@ -1,10 +1,10 @@
-//! Cancellation is scoped to the active unit, never to an entire workspace.
+//! One input inventory per wave; cancellation is scoped to its active unit.
 use crate::workspace::Workspace;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
 };
@@ -13,12 +13,176 @@ pub(crate) struct Units(
     Arc<Mutex<Option<Unit>>>,
     Arc<Mutex<BTreeMap<PathBuf, std::time::Instant>>>,
     Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
+    // Some(hash) is an open buffer; None means use disk, never a saved disk hash.
     Arc<Mutex<BTreeMap<PathBuf, Option<String>>>>,
+    Arc<AtomicU64>,
 );
+#[derive(Clone)]
+struct File {
+    path: PathBuf,
+    hash: Option<String>,
+    imports: Vec<(String, usize)>,
+    requires: Vec<String>,
+    conservative: bool,
+}
+struct Inputs {
+    files: BTreeSet<usize>,
+    conservative: bool,
+}
 struct Unit {
     cancel: Arc<AtomicBool>,
-    inputs: BTreeMap<PathBuf, Option<String>>,
-    conservative: bool,
+    inventory: Arc<Vec<File>>,
+    inputs: Arc<Inputs>,
+}
+/// Files and import closures are loaded at most once in this wave. Recipe calls
+/// share integer-indexed closures rather than copying source trees or paths.
+pub(crate) struct Wave {
+    files: Arc<Vec<File>>,
+    paths: BTreeMap<PathBuf, usize>,
+    buffers: BTreeMap<PathBuf, String>,
+    buffer_hashes: BTreeMap<PathBuf, String>,
+    closures: BTreeMap<PathBuf, Arc<Inputs>>,
+    validated: BTreeMap<PathBuf, (u64, bool)>,
+}
+impl Wave {
+    pub(crate) fn new(overlays: &serde_json::Value) -> Self {
+        let buffers: BTreeMap<_, _> = overlays
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|b| {
+                Some((
+                    crate::platform::uri_path(b["uri"].as_str()?).ok()?,
+                    b["source"].as_str()?.to_owned(),
+                ))
+            })
+            .collect();
+        let buffer_hashes = buffers
+            .iter()
+            .map(|(p, s)| (p.clone(), typeql_protocol::lua::fingerprint(s)))
+            .collect();
+        Self {
+            files: Arc::new(Vec::new()),
+            paths: BTreeMap::new(),
+            buffers,
+            buffer_hashes,
+            closures: BTreeMap::new(),
+            validated: BTreeMap::new(),
+        }
+    }
+    fn resolve(&self, workspace: &Workspace, name: &str) -> Option<PathBuf> {
+        candidates(workspace, name)
+            .into_iter()
+            .find(|p| self.buffers.contains_key(p) || p.is_file())
+    }
+    fn add(&mut self, path: PathBuf) -> Option<(usize, bool)> {
+        if let Some(&id) = self.paths.get(&path) {
+            return Some((id, false));
+        }
+        if self.files.len() >= 2048 {
+            return None;
+        }
+        let id = self.files.len();
+        self.paths.insert(path.clone(), id);
+        Arc::make_mut(&mut self.files).push(File {
+            path,
+            hash: None,
+            imports: Vec::new(),
+            requires: Vec::new(),
+            conservative: true,
+        });
+        Some((id, true))
+    }
+    fn load(&mut self, workspace: &Workspace, path: PathBuf) -> Option<usize> {
+        let (root, fresh) = self.add(path)?;
+        let mut pending = if fresh { vec![root] } else { Vec::new() };
+        while let Some(id) = pending.pop() {
+            let path = self.files[id].path.clone();
+            let source = self
+                .buffers
+                .get(&path)
+                .cloned()
+                .or_else(|| std::fs::read_to_string(&path).ok());
+            let hash = self
+                .buffer_hashes
+                .get(&path)
+                .cloned()
+                .or_else(|| source.as_deref().map(typeql_protocol::lua::fingerprint));
+            let policy = source.as_deref().map(typeql_protocol::lua::module_policy);
+            let mut conservative = policy.as_ref().is_none_or(|p| !p.conservative.is_empty());
+            let mut imports = Vec::new();
+            let requires = policy.map(|p| p.imports).unwrap_or_default();
+            for name in &requires {
+                if name == "typeql" || name.starts_with("typeql.") {
+                    continue;
+                }
+                match self.resolve(workspace, name).and_then(|p| self.add(p)) {
+                    Some((child, fresh)) => {
+                        imports.push((name.clone(), child));
+                        if fresh {
+                            pending.push(child);
+                        }
+                    }
+                    None => conservative = true,
+                }
+            }
+            let file = &mut Arc::make_mut(&mut self.files)[id];
+            file.hash = hash;
+            file.imports = imports;
+            file.requires = requires;
+            file.conservative = conservative;
+        }
+        Some(root)
+    }
+    fn inputs(&mut self, workspace: &Workspace, path: &Path) -> Arc<Inputs> {
+        if let Some(inputs) = self.closures.get(path) {
+            return inputs.clone();
+        }
+        let mut todo: Vec<_> = self.load(workspace, path.to_owned()).into_iter().collect();
+        let mut conservative = todo.is_empty();
+        let mut files = BTreeSet::new();
+        while let Some(id) = todo.pop() {
+            if !files.insert(id) {
+                continue;
+            }
+            conservative |= self.files[id].conservative;
+            todo.extend(self.files[id].imports.iter().map(|(_, id)| *id));
+        }
+        let inputs = Arc::new(Inputs {
+            files,
+            conservative,
+        });
+        self.closures.insert(path.to_owned(), inputs.clone());
+        inputs
+    }
+    pub(crate) fn modules(&mut self, workspace: &Workspace) -> Vec<serde_json::Value> {
+        let Some(path) = self.resolve(workspace, &workspace.entrypoint) else {
+            return Vec::new();
+        };
+        let Some(root) = self.load(workspace, path) else {
+            return Vec::new();
+        };
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![(workspace.entrypoint.clone(), root, false)];
+        let mut out = Vec::new();
+        while let Some((name, id, expanded)) = todo.pop() {
+            let file = &self.files[id];
+            if expanded {
+                out.push(
+                    serde_json::json!({"name":name,"path":file.path,"requires":file.requires}),
+                );
+            } else if seen.insert(name.clone()) {
+                todo.push((name, id, true));
+                todo.extend(
+                    file.imports
+                        .iter()
+                        .rev()
+                        .map(|(name, child)| (name.clone(), *child, false)),
+                );
+            }
+        }
+        out
+    }
 }
 pub(crate) struct Guard(Units, Arc<AtomicBool>);
 impl Drop for Guard {
@@ -32,7 +196,7 @@ impl Drop for Guard {
         }
     }
 }
-pub(crate) fn module_path(workspace: &Workspace, name: &str) -> Option<PathBuf> {
+fn candidates(workspace: &Workspace, name: &str) -> [PathBuf; 4] {
     let name = name.replace('.', "/");
     [
         workspace.root.join(format!("lua/{name}.lua")),
@@ -40,8 +204,11 @@ pub(crate) fn module_path(workspace: &Workspace, name: &str) -> Option<PathBuf> 
         workspace.root.join(format!("{name}.lua")),
         workspace.root.join(format!("{name}/init.lua")),
     ]
-    .into_iter()
-    .find(|p| p.is_file())
+}
+pub(crate) fn module_path(workspace: &Workspace, name: &str) -> Option<PathBuf> {
+    candidates(workspace, name)
+        .into_iter()
+        .find(|p| p.is_file())
 }
 impl Units {
     pub(crate) fn on_priority(&self, wake: Arc<dyn Fn() + Send + Sync>) {
@@ -57,9 +224,7 @@ impl Units {
         let previous = self.1.lock().unwrap().insert(path, now);
         if previous.is_none_or(|at| now.duration_since(at) > std::time::Duration::from_millis(300))
         {
-            if let Some(wake) = self.2.lock().unwrap().as_ref() {
-                wake();
-            }
+            self.wake();
         }
     }
     pub(crate) fn priority(&self, path: &Path) -> bool {
@@ -69,202 +234,167 @@ impl Units {
     }
     pub(crate) fn begin(
         &self,
+        wave: &mut Wave,
         workspace: &Workspace,
         path: PathBuf,
         cancel: Arc<AtomicBool>,
-        overlays: &serde_json::Value,
     ) -> Guard {
-        let mut inputs = BTreeMap::new();
-        let buffers = overlays
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|b| {
-                Some((
-                    crate::platform::uri_path(b["uri"].as_str()?).ok()?,
-                    b["source"].as_str()?.to_owned(),
-                ))
-            })
-            .collect::<BTreeMap<_, _>>();
-        let mut todo = vec![path];
-        let mut conservative = false;
-        while let Some(path) = todo.pop() {
-            if inputs.contains_key(&path) {
-                continue;
-            }
-            let source = buffers
-                .get(&path)
-                .cloned()
-                .or_else(|| std::fs::read_to_string(&path).ok());
-            inputs.insert(
-                path.clone(),
-                source.as_deref().map(typeql_protocol::lua::fingerprint),
-            );
-            if inputs.len() > 2048 {
-                conservative = true;
-                break;
-            }
-            let Some(source) = source else {
-                conservative = true;
-                continue;
-            };
-            let policy = typeql_protocol::lua::module_policy(&source);
-            conservative |= !policy.conservative.is_empty();
-            for name in policy.imports {
-                if name == "typeql" || name.starts_with("typeql.") {
-                    continue;
-                }
-                match module_path(workspace, &name) {
-                    Some(p) => todo.push(p),
-                    None => conservative = true,
-                }
-            }
-        }
-        // An edit may arrive between units, before there is an active guard
-        // to cancel. Reject that obsolete input snapshot before executing it.
+        let inputs = wave.inputs(workspace, &path);
         let latest = self.3.lock().unwrap();
-        if inputs
-            .iter()
-            .any(|(path, source)| latest.get(path).is_some_and(|now| now != source))
-        {
+        let revision = self.4.load(Ordering::Acquire);
+        let valid = match wave.validated.get(&path) {
+            Some(&(seen, valid)) if seen == revision => valid,
+            _ => {
+                let valid = latest.iter().all(|(path, current)| {
+                    let id = wave.paths.get(path).filter(|id| inputs.files.contains(id));
+                    if id.is_none() && !inputs.conservative {
+                        return true;
+                    }
+                    match current {
+                        Some(current) => {
+                            wave.buffer_hashes
+                                .get(path)
+                                .or_else(|| id.and_then(|&id| wave.files[id].hash.as_ref()))
+                                == Some(current)
+                        }
+                        None => !wave.buffers.contains_key(path),
+                    }
+                });
+                wave.validated.insert(path.clone(), (revision, valid));
+                valid
+            }
+        };
+        if !valid {
             cancel.store(true, Ordering::Release);
         }
         *self.0.lock().unwrap() = Some(Unit {
             cancel: cancel.clone(),
+            inventory: wave.files.clone(),
             inputs,
-            conservative,
         });
         Guard(self.clone(), cancel)
     }
     pub(crate) fn changed(&self, path: &Path) {
-        self.changed_source(path, std::fs::read_to_string(path).ok().as_deref());
+        let hash = std::fs::read_to_string(path)
+            .ok()
+            .as_deref()
+            .map(typeql_protocol::lua::fingerprint);
+        self.change(path, None, hash);
     }
     pub(crate) fn changed_source(&self, path: &Path, source: Option<&str>) {
-        let fingerprint = source.map(typeql_protocol::lua::fingerprint);
+        let hash = source.map(typeql_protocol::lua::fingerprint);
+        self.change(path, hash.clone(), hash);
+    }
+    fn change(&self, path: &Path, overlay: Option<String>, hash: Option<String>) {
         let mut latest = self.3.lock().unwrap();
-        latest.insert(path.to_owned(), fingerprint.clone());
+        latest.insert(path.to_owned(), overlay);
+        self.4.fetch_add(1, Ordering::Release);
         if let Some(unit) = self.0.lock().unwrap().as_ref() {
-            if unit.conservative || unit.inputs.get(path).is_some_and(|old| *old != fingerprint) {
+            if unit.inputs.conservative
+                || unit
+                    .inputs
+                    .files
+                    .iter()
+                    .any(|&id| unit.inventory[id].path == path && unit.inventory[id].hash != hash)
+            {
                 unit.cancel.store(true, Ordering::Release);
             }
         }
     }
 }
-
-/// Static project modules in dependency order. Dynamic imports retain the
-/// loader's conservative fallback; ordinary editor documents are separate units.
-pub(crate) fn project_modules(
-    workspace: &Workspace,
-    overlays: &serde_json::Value,
-) -> Vec<serde_json::Value> {
-    let buffers = overlays
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|b| {
-            Some((
-                crate::platform::uri_path(b["uri"].as_str()?).ok()?,
-                b["source"].as_str()?.to_owned(),
-            ))
-        })
-        .collect::<BTreeMap<_, _>>();
-    fn visit(
-        workspace: &Workspace,
-        name: &str,
-        buffers: &BTreeMap<PathBuf, String>,
-        seen: &mut std::collections::BTreeSet<String>,
-        out: &mut Vec<serde_json::Value>,
-    ) {
-        if name == "typeql"
-            || name.starts_with("typeql.")
-            || seen.len() > 4096
-            || !seen.insert(name.into())
-        {
-            return;
-        }
-        let relative = name.replace('.', "/");
-        let path = [
-            workspace.root.join(format!("lua/{relative}.lua")),
-            workspace.root.join(format!("lua/{relative}/init.lua")),
-            workspace.root.join(format!("{relative}.lua")),
-            workspace.root.join(format!("{relative}/init.lua")),
-        ]
-        .into_iter()
-        .find(|p| buffers.contains_key(p) || p.is_file());
-        let Some(path) = path else { return };
-        let source = buffers
-            .get(&path)
-            .cloned()
-            .or_else(|| std::fs::read_to_string(&path).ok())
-            .unwrap_or_default();
-        let policy = typeql_protocol::lua::module_policy(&source);
-        for child in &policy.imports {
-            visit(workspace, child, buffers, seen, out);
-        }
-        out.push(serde_json::json!({"name":name,"path":path,"requires":policy.imports}));
-    }
-    let mut out = Vec::new();
-    visit(
-        workspace,
-        &workspace.entrypoint,
-        &buffers,
-        &mut Default::default(),
-        &mut out,
-    );
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn edits_cancel_only_a_unit_whose_semantic_inputs_changed() {
+    fn module_inventory_keeps_import_names_and_independent_units_can_progress() {
         let root = std::env::temp_dir().join(format!("typeql-unit-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(root.join("lua")).unwrap();
-        std::fs::write(root.join("lua/a.lua"), "local b=require('b');return b\n").unwrap();
-        std::fs::write(root.join("lua/b.lua"), "return 1\n").unwrap();
+        std::fs::create_dir_all(root.join("lua/pkg")).unwrap();
+        let a = root.join("lua/a.lua");
+        let b = root.join("lua/pkg/init.lua");
+        std::fs::write(
+            &a,
+            "local tq=require('typeql');local b=require('pkg.init');return b",
+        )
+        .unwrap();
+        std::fs::write(&b, "return 1").unwrap();
         let workspace = Workspace {
             root: root.clone(),
             library: root.clone(),
             entrypoint: "a".into(),
         };
         let units = Units::default();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let guard = units.begin(
-            &workspace,
-            root.join("lua/a.lua"),
-            cancel.clone(),
-            &serde_json::json!([]),
+        let overlays =
+            serde_json::json!([{"uri":crate::platform::file_uri(&b),"source":"return 2"}]);
+        let mut wave = Wave::new(&overlays);
+        let modules = wave.modules(&workspace);
+        assert_eq!(
+            modules
+                .iter()
+                .map(|m| m["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["pkg.init", "a"]
         );
-        units.changed_source(&root.join("lua/unrelated.lua"), Some("return 2"));
-        units.changed_source(&root.join("lua/b.lua"), Some("-- comment\nreturn 1\n"));
+        assert_eq!(
+            modules[1]["requires"],
+            serde_json::json!(["pkg.init", "typeql"])
+        );
+        units.changed_source(&b, Some("return 2"));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let _guard = units.begin(&mut wave, &workspace, b, cancel.clone());
+        units.changed_source(&a, Some("return false"));
+        assert!(
+            !cancel.load(Ordering::Acquire),
+            "an unrelated edited importer must not cancel its dependency"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn closed_disk_changes_do_not_poison_later_waves_and_files_are_loaded_once() {
+        let root = std::env::temp_dir().join(format!("typeql-unit-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("lua")).unwrap();
+        let a = root.join("lua/a.lua");
+        let b = root.join("lua/b.lua");
+        std::fs::write(&a, "local b=require('b');return b\n").unwrap();
+        std::fs::write(&b, "return 1\n").unwrap();
+        let workspace = Workspace {
+            root: root.clone(),
+            library: root.clone(),
+            entrypoint: "a".into(),
+        };
+        let units = Units::default();
+        let mut wave = Wave::new(&serde_json::json!([]));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let guard = units.begin(&mut wave, &workspace, a.clone(), cancel.clone());
+        units.changed_source(&root.join("unrelated.lua"), Some("return 0"));
+        units.changed_source(&b, Some("-- trivia\nreturn 1\n"));
         assert!(!cancel.load(Ordering::Acquire));
-        units.changed_source(&root.join("lua/b.lua"), Some("return 3\n"));
+        drop(guard);
+        // The open buffer is still return 1. A new unit in this wave must
+        // reuse its inventory rather than rereading the newer disk payload.
+        std::fs::write(&b, "return 4\n").unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let guard = units.begin(&mut wave, &workspace, a.clone(), cancel.clone());
+        assert!(!cancel.load(Ordering::Acquire));
+        units.changed_source(&b, Some("return 3\n"));
         assert!(cancel.load(Ordering::Acquire));
         drop(guard);
-        let obsolete = Arc::new(AtomicBool::new(false));
-        let guard = units.begin(
-            &workspace,
-            root.join("lua/b.lua"),
-            obsolete.clone(),
-            &serde_json::json!([]),
-        );
-        assert!(
-            obsolete.load(Ordering::Acquire),
-            "edits between units must reject an older snapshot"
-        );
-        drop(guard);
-        let next = Arc::new(AtomicBool::new(false));
-        let _guard = units.begin(
-            &workspace,
-            root.join("lua/b.lua"),
-            next.clone(),
-            &serde_json::json!([{"uri":crate::platform::file_uri(&root.join("lua/b.lua")),"source":"return 3\n"}]),
-        );
-        units.changed_source(&root.join("lua/a.lua"), Some("return false"));
-        assert!(
-            !next.load(Ordering::Acquire),
-            "a later independent unit must keep making progress"
+        // The wave keeps its original inventory even if the disk changes. A
+        // unit does not do new I/O or parsing for every replayed recipe.
+        for _ in 0..100 {
+            let c = Arc::new(AtomicBool::new(false));
+            let _g = units.begin(&mut wave, &workspace, a.clone(), c.clone());
+            assert!(c.load(Ordering::Acquire));
+        }
+        assert_eq!(wave.files.len(), 2);
+        units.changed(&b); // close: release the overlay, do not remember disk 4
+        std::fs::write(&b, "return 5\n").unwrap();
+        let mut next = Wave::new(&serde_json::json!([]));
+        let c = Arc::new(AtomicBool::new(false));
+        let _g = units.begin(&mut next, &workspace, a, c.clone());
+        assert!(!c.load(Ordering::Acquire));
+        assert_eq!(
+            next.files[next.paths[&b]].hash,
+            Some(typeql_protocol::lua::fingerprint("return 5\n"))
         );
         std::fs::remove_dir_all(root).unwrap();
     }

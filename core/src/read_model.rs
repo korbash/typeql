@@ -49,6 +49,7 @@ impl PublishedModel {
             changed_buffers |= previous != fingerprint;
         }
         *store.explicit_inputs.borrow_mut() = Some(inputs);
+        let missing = || json!({"descriptor":null,"freshness":{"state":if changed_buffers || live_changed {"preparing"} else {"current"},"source":"published snapshot"}});
         let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
             store.clone(),
         )));
@@ -116,17 +117,17 @@ impl PublishedModel {
             .iter()
             .any(|p| p.is_empty() || !p.chars().all(|c| c == '_' || c.is_alphanumeric()))
         {
-            return Ok(Value::Null);
+            return Ok(missing());
         }
         let Some(mut id) = store.lexical_object(path, offset, parts[0])? else {
-            return Ok(Value::Null);
+            return Ok(missing());
         };
         let mut stale = changed_buffers || live_changed;
         for part in &parts[1..] {
             stale |= store.read_stale(id)?;
             let object = store.read_definition(id)?;
             let Some(child) = member(&store, &object, part)? else {
-                return Ok(Value::Null);
+                return Ok(missing());
             };
             id = child;
         }

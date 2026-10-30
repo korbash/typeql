@@ -941,6 +941,14 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                         editor_queue
                             .recalculate(&documents, recalculation.lock().unwrap().clone())?;
                     }
+                    if !pull.load(Ordering::Acquire) {
+                        push_diagnostic(
+                            editor_queue.sender.as_ref().unwrap(),
+                            &pending,
+                            &documents,
+                            uri,
+                        );
+                    }
                 }
             }
             "textDocument/didClose" => {
@@ -998,7 +1006,17 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                         serde_json::from_value::<syntax::Position>(params["position"].clone()),
                     ) {
                         if let Some(doc) = documents.read().unwrap().get(uri) {
-                            if let Some(range) = syntax::lexical_definition(&doc.text, position)? {
+                            let range = match syntax::lexical_definition(&doc.text, position) {
+                                Ok(range) => range,
+                                Err(message) => {
+                                    protocol::write_message(
+                                        &mut *output.lock().unwrap(),
+                                        &error(id, -32602, message),
+                                    )?;
+                                    continue;
+                                }
+                            };
+                            if let Some(range) = range {
                                 protocol::write_message(
                                     &mut *output.lock().unwrap(),
                                     &response(

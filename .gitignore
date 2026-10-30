@@ -4,6 +4,11 @@ dist/
 *.rock
 lua_modules/
 
+# Legacy generated native Lua library
+/lua/typeql/_native.so
+/lua/typeql/_native.dylib
+/lua/typeql/_native.dll
+
 # Local environments
 .luarocks/
 

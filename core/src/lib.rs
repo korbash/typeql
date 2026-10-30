@@ -88,7 +88,8 @@ impl Engine {
     pub fn overlay_bytes(&self) -> u64 {
         self.0.store.overlay_bytes()
     }
-    /// Budget for disposable computed payloads; sources and recipes are retained.
+    /// Budget for the full private delta. Evict computed payloads first; reject
+    /// the commit if retained sources, declarations and recipes exceed it.
     pub fn set_context_memory_limit(&self, bytes: u64) {
         self.0.store.context_memory_limit(bytes);
     }

@@ -471,7 +471,11 @@ impl Store {
         )
     }
     pub(crate) fn overlay_bytes(&self) -> u64 {
-        self.overlay.as_ref().map_or(0, overlay::Backend::bytes)
+        self.transaction
+            .borrow()
+            .as_ref()
+            .map(WriteTransaction::private_bytes)
+            .unwrap_or_else(|| self.overlay.as_ref().map_or(0, overlay::Backend::bytes))
     }
     pub(crate) fn context_memory_limit(&self, bytes: u64) {
         if let Some(overlay) = &self.overlay {
@@ -521,22 +525,17 @@ impl Store {
             return Ok(());
         };
         let limit = overlay.limit.load(std::sync::atomic::Ordering::Relaxed);
+        let mut size = self.overlay_bytes();
+        if size <= limit {
+            return Ok(());
+        }
         let rows = self
             .transaction
             .borrow()
             .as_ref()
             .map(WriteTransaction::private_objects)
             .unwrap_or_default();
-        if rows
-            .iter()
-            .map(|(_, bytes, _)| bytes.len() as u64)
-            .sum::<u64>()
-            <= limit
-        {
-            return Ok(());
-        }
         let mut candidates = Vec::new();
-        let mut size = 0u64;
         for (id, bytes, used) in rows {
             #[derive(Deserialize)]
             struct Header {
@@ -562,12 +561,8 @@ impl Store {
                 matches!(row.body["kind"].as_str(), Some("Metric" | "Plan"))
             };
             if disposable {
-                size += bytes.len() as u64;
                 candidates.push((used, id, bytes.len() as u64));
             }
-        }
-        if size <= limit {
-            return Ok(());
         }
         candidates.sort_unstable();
         let mut evicted = Vec::new();
@@ -578,7 +573,10 @@ impl Store {
             evicted.push(id);
             size = size.saturating_sub(bytes);
         }
-        self.invalidate(&evicted)?;
+        // Dropping a cached payload is not an input change. Keep its outgoing
+        // dependency edges so a later source edit still invalidates consumers,
+        // but do not dirty valid declarations/scopes merely to reclaim memory.
+        // Direct payload reads and constructor lookups miss on the tombstone.
         self.write(|tx| {
             let mut table = tx
                 .open_table(OBJECTS)
@@ -589,7 +587,14 @@ impl Store {
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             }
             Ok(())
-        })
+        })?;
+        let remaining = self.overlay_bytes();
+        if remaining > limit {
+            return Err(crate::CoreError::Limit(format!(
+                "Client context needs {remaining} bytes after computed-record eviction; limit is {limit}. Source buffers and declarations were preserved."
+            )));
+        }
+        Ok(())
     }
     pub(crate) fn reset_request(&self) {
         self.input_group.borrow_mut().clear();
@@ -1134,7 +1139,6 @@ impl Store {
         if let Some(project) = self.project.borrow_mut().as_mut() {
             project.storage_revision += 1;
         }
-        self.trim_context()?;
         if let Some(project) = self.project.borrow().as_ref() {
             self.write(|tx| {
                 tx.open_table(META)
@@ -1144,6 +1148,7 @@ impl Store {
                 Ok(())
             })?;
         }
+        self.trim_context()?;
         let begin = std::time::Instant::now();
         self.transaction
             .borrow_mut()
@@ -1695,25 +1700,34 @@ impl Store {
             let mut changed = Vec::new();
             let mut changed_outputs = Vec::new();
             let mut introduced = Vec::new();
-            for (id, data, dependencies) in prepared {
+            for (id, mut data, dependencies) in prepared {
                 let old = objects
                     .get(id)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 let unchanged = match old {
                     Some(old) if old.value() == data.as_slice() => true,
                     Some(old) => {
-                        let old: Record<serde_json::Value> = decode(old.value())?;
+                        let bytes = old.value();
+                        let old: Record<serde_json::Value> = decode(bytes)?;
                         let incoming: Record<serde_json::Value> = decode(&data)?;
                         if old.semantic_hash != incoming.semantic_hash {
                             changed_outputs.push(id);
                         }
-                        old.state == State::Current
-                            && old.id == incoming.id
+                        let same = old.id == incoming.id
+                            && old.deleted == incoming.deleted
                             && old.role == incoming.role
                             && old.kind == incoming.kind
                             && old.semantic_key == incoming.semantic_key
                             && old.semantic_hash == incoming.semantic_hash
-                            && old.body == incoming.body
+                            && old.body == incoming.body;
+                        if same {
+                            // Revalidation changes proofs, not the value's
+                            // build revision. This can fall through to the
+                            // common row rather than retaining a full copy.
+                            data = record_state(bytes, State::Current)?
+                                .unwrap_or_else(|| bytes.to_vec());
+                        }
+                        old.state == State::Current && same
                     }
                     None => {
                         introduced.push(id);
@@ -4693,6 +4707,98 @@ mod tests {
         assert!(rows.pending.is_empty());
         assert!(rows.transient_ids.is_empty());
         assert_eq!(store.find_formula(b"literal:bool:false").unwrap(), Some(id));
+    }
+    #[test]
+    fn evicted_private_objects_do_not_leave_a_reusable_formula_index() {
+        let base = Store::memory().unwrap();
+        base.commit().unwrap();
+        let store = Store::overlay(base.snapshot().unwrap(), Path::new("unused")).unwrap();
+        let id = store.allocate().unwrap();
+        store
+            .save(Role::Metric, &id, &"private payload".to_owned())
+            .unwrap();
+        store.bind_formula(b"private-formula", id).unwrap();
+        store.commit().unwrap();
+        store.begin().unwrap();
+        store
+            .write(|tx| {
+                tx.open_table(OBJECTS).unwrap().remove(id).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.find_formula(b"private-formula").unwrap(), None);
+    }
+    #[test]
+    fn payload_eviction_preserves_consumers_until_a_real_input_changes() {
+        let base = Store::memory().unwrap();
+        base.commit().unwrap();
+        let store = Store::overlay(base.snapshot().unwrap(), Path::new("unused")).unwrap();
+        let source = store.allocate().unwrap();
+        let payload = store.allocate().unwrap();
+        let declaration = store.allocate().unwrap();
+        store
+            .save(Role::Source, &source, &"input".to_owned())
+            .unwrap();
+        store
+            .save(Role::Metric, &payload, &"x".repeat(10_000))
+            .unwrap();
+        store.replace_dependencies(payload, [source]).unwrap();
+        store
+            .save(Role::Definition, &declaration, &"declaration".to_owned())
+            .unwrap();
+        store.replace_dependencies(declaration, [payload]).unwrap();
+        let budget = store.overlay_bytes() - 5_000;
+        store.context_memory_limit(budget);
+        store.commit().unwrap();
+        assert!(store.overlay_bytes() <= budget);
+        store.reset_request();
+        store.begin().unwrap();
+        assert_eq!(
+            store.load::<_, String>(Role::Metric, &payload).unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .load::<_, String>(Role::Definition, &declaration)
+                .unwrap(),
+            Some("declaration".into())
+        );
+        store
+            .save(Role::Source, &source, &"changed input".to_owned())
+            .unwrap();
+        assert_eq!(
+            store
+                .load::<_, String>(Role::Definition, &declaration)
+                .unwrap(),
+            None
+        );
+    }
+    #[test]
+    fn rebuilding_an_identical_value_restores_a_retired_record() {
+        let store = Store::memory().unwrap();
+        let id = store.allocate().unwrap();
+        store
+            .save(Role::Metric, &id, &"same value".to_owned())
+            .unwrap();
+        store
+            .write(|tx| {
+                let mut table = tx.open_table(OBJECTS).unwrap();
+                let mut row: Record<serde_json::Value> =
+                    decode(table.get(id).unwrap().unwrap().value())?;
+                row.state = State::Stale;
+                row.deleted = true;
+                table.insert(id, encode(&row)?.as_slice()).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.load::<_, String>(Role::Metric, &id).unwrap(), None);
+        store
+            .save(Role::Metric, &id, &"same value".to_owned())
+            .unwrap();
+        assert_eq!(
+            store.load::<_, String>(Role::Metric, &id).unwrap(),
+            Some("same value".into())
+        );
     }
     #[test]
     fn repeated_reads_go_to_redb_without_retaining_records_or_index_keys() {

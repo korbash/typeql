@@ -215,6 +215,74 @@ end
     server.await.unwrap().unwrap();
 }
 
+#[tokio::test]
+async fn snapshot_explorer_keeps_generation_on_derived_links() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let directory = Directory::new();
+    fs::create_dir(directory.0.join("examples")).unwrap();
+    fs::copy(
+        repository.join("examples/project.lua"),
+        directory.0.join("examples/project.lua"),
+    )
+    .unwrap();
+    fs::write(
+        directory.0.join("typeql.json"),
+        json!({"library":repository,"entrypoint":"examples.project"}).to_string(),
+    )
+    .unwrap();
+    let settings = Settings::with_environment(&directory.0, Default::default()).unwrap();
+    let app = App::new(
+        settings,
+        Arc::new(Fixture),
+        12345,
+        CancellationToken::new(),
+        ACCESS.into(),
+    )
+    .unwrap();
+    app.explore(vec![
+        "--explorer".into(),
+        json!({"method":"resource"}).to_string(),
+    ])
+    .await
+    .unwrap();
+    // Force the next request through Contexts; the following one reads the
+    // same published model directly in the HTTP handler.
+    app.reader.write().unwrap().take();
+    let args = vec!["--explorer".into(), json!({"method":"fixture_view","document":{"version":1,"kind":"dimension","name":"Derived","reference":"dimension1","types":[{"name":"Derived","reference":"dimension1"}],"metrics":[]},"objectUrl":"/m/base.Item?ref=dimension1","graph":{},"options":{}}).to_string()];
+    let queued = app.explore(args.clone()).await.unwrap();
+    let (host, pool) = app
+        .reader
+        .read()
+        .unwrap()
+        .clone()
+        .expect("the first request must publish a snapshot");
+    let packet = host
+        .read_model(pool, json!({"kind":"explorer","args":args}))
+        .unwrap();
+    assert!(
+        !packet.is_null(),
+        "this regression must exercise the snapshot branch"
+    );
+    let snapshot = app.explore(args).await.unwrap();
+    assert!(snapshot["version"].is_string(), "{snapshot}");
+    assert!(
+        snapshot.to_string().contains("generation=fixture"),
+        "{snapshot}"
+    );
+    let mut comparable = snapshot.clone();
+    comparable.as_object_mut().unwrap().remove("freshness");
+    let mut queued = queued;
+    queued.as_object_mut().unwrap().remove("freshness");
+    assert_eq!(comparable, queued);
+    assert_eq!(
+        snapshot,
+        response_freshness(
+            address::decorate(packet["result"].clone(), None),
+            packet["freshness"].clone()
+        )
+    );
+}
+
 struct PendingBackend {
     began: tokio::sync::mpsc::Sender<()>,
     cancelled: tokio::sync::mpsc::Sender<()>,

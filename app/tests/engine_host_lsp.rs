@@ -647,6 +647,112 @@ fn push_fallback_rejects_old_document_versions_and_clears_diagnostics() {
 }
 
 #[test]
+fn invalid_cold_definition_is_a_request_error_and_the_server_keeps_serving() {
+    let mut lsp = Lsp::new(30.0);
+    lsp.wait_file("builds");
+    lsp.open("local value=1\nreturn value\n");
+    for (id, position) in [
+        (2, json!({"line":100,"character":0})),
+        (3, json!({"line":0,"character":100})),
+    ] {
+        lsp.send(json!({"id":id,"method":"textDocument/definition","params":{"textDocument":{"uri":lsp.uri()},"position":position}}));
+        let reply = lsp.response(id);
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    }
+    lsp.send(json!({"id":4,"method":"textDocument/definition","params":{"textDocument":{"uri":lsp.uri()},"position":{"line":1,"character":9}}}));
+    let reply = lsp.response(4);
+    assert_eq!(reply["result"]["range"]["start"]["line"], 0, "{reply}");
+    lsp.stop();
+}
+
+#[test]
+fn a_closed_dependency_changed_on_disk_recalculates_without_reopening() {
+    let mut lsp = Lsp::configured(0.0, false, true);
+    lsp.open(SOURCE);
+    string_hover(&lsp.hover_ready(2, 2));
+    let path = lsp.root.join("demo/types.lua");
+    let uri = file_uri(&path);
+    lsp.send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":fs::read_to_string(&path).unwrap()}}}));
+    lsp.send(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":uri}}}));
+    fs::write(&path, "return require('typeql').Number").unwrap();
+    lsp.send(json!({"method":"workspace/didChangeWatchedFiles","params":{"changes":[{"uri":uri,"type":2}]}}));
+    // Watched-file notifications start asynchronous work. Wait for its new
+    // result, rather than treating the preceding publication as completion.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let response = lsp.hover_ready(3, 2);
+        if response["result"]["contents"]["value"]
+            .as_str()
+            .is_some_and(|text| text.contains("Number"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the closed dependency never recalculated: {response}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Reading a common snapshot alone is insufficient: the private queue must
+    // also finish a diagnostic command without reopening the closed buffer.
+    loop {
+        lsp.send(json!({"id":4,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":lsp.uri()}}}));
+        let response = lsp.response(4);
+        if response["error"]["code"] == -32802 {
+            assert!(
+                Instant::now() < deadline,
+                "private context never became ready: {response}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        assert_eq!(response["result"]["items"], json!([]), "{response}");
+        break;
+    }
+    lsp.stop();
+}
+
+#[test]
+fn push_diagnostics_move_after_a_comment_edit() {
+    let mut original = Lsp::new(0.0);
+    original.open(SOURCE);
+    string_hover(&original.hover_ready(2, 2));
+    let mut lsp = Lsp::capabilities(original.root.clone(), false, false);
+    let source = "local value=)\nreturn value\n";
+    lsp.open(source);
+    lsp.diagnostic_notification(1, true);
+    let previous = lsp
+        .notifications
+        .iter()
+        .rev()
+        .find(|e| e["method"] == "textDocument/publishDiagnostics" && e["params"]["version"] == 1)
+        .unwrap()["params"]["diagnostics"]
+        .clone();
+    lsp.change(2, &format!("-- comment\n{source}"));
+    lsp.diagnostic_notification(2, true);
+    let current = &lsp
+        .notifications
+        .iter()
+        .rev()
+        .find(|e| e["method"] == "textDocument/publishDiagnostics" && e["params"]["version"] == 2)
+        .unwrap()["params"]["diagnostics"];
+    assert_eq!(current[0]["message"], previous[0]["message"]);
+    assert_eq!(
+        current[0]["range"]["start"]["line"].as_u64(),
+        previous[0]["range"]["start"]["line"]
+            .as_u64()
+            .map(|line| line + 1)
+    );
+    assert_eq!(
+        original.builds(),
+        1,
+        "a comment edit must not rebuild the saved factory"
+    );
+    lsp.stop();
+    original.stop();
+}
+
+#[test]
 fn independent_modules_progress_and_cyclic_imports_finish_with_diagnostics() {
     let mut lsp = Lsp::new(0.0);
     lsp.open(SOURCE);

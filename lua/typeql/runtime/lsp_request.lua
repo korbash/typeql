@@ -13,7 +13,7 @@ function M.evaluate(message)
     return N.command(function()
       if message.operation=='model' then work=N.request{operation='storage',method='stale_work'} end
       local S=require('typeql.lsp.session')
-      session=S.new(message.overlays,message.module_failures)
+      session=S.new(message.overlays,message.module_failures,message.retry_modules)
       local request=message.request;request._session=session
       local operation=message.operation
       local result

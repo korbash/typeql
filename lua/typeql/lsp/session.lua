@@ -96,8 +96,9 @@ local function copy_registries(value, seen, changes)
   return result
 end
 
-function M.new(overlays,failures)
+function M.new(overlays,failures,retry_modules)
   local self = { modules = {}, module_ids={}, module_inputs={}, module_events={}, loading = {}, overlays = {}, snapshots = {}, pending = {}, dependencies = {} }
+  local retries={};for _,name in ipairs(retry_modules or {}) do retries[name]=true end
   local entrypoint=os.getenv("TYPEQL_PROJECT_MODULE") or "project"
   local namespace=entrypoint:match("^(.*)%.")
   self.namespace=namespace
@@ -132,6 +133,7 @@ function M.new(overlays,failures)
   local function load_module(name,force)
     local native=require('typeql.native')
     if failures and failures[name] then error(failures[name],0) end
+    if retries[name] then force=true;retries[name]=nil end
     if force then self.modules[name]=nil end
     if self.modules[name]~=nil then
       native.request{operation='storage',method='input_group_merge',inputs=self.module_ids[name] and {self.module_ids[name]} or self.module_inputs[name] or {}}

@@ -127,6 +127,12 @@ impl ReadTransaction {
     }
 }
 impl WriteTransaction {
+    pub(super) fn private_bytes(&self) -> u64 {
+        match self {
+            Self::Memory { state, .. } => state.as_ref().borrow().bytes(),
+            _ => 0,
+        }
+    }
     pub(super) fn touch_object(&self, id: u64) {
         if let Self::Memory { state, .. } = self {
             state
@@ -378,14 +384,28 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
                 .map(|v| v.map(|v| Guard::new(V::as_bytes(&v.value()).as_ref().to_vec()))),
             Self::Memory { .. } => {
                 let old = self.get(key)?;
-                let Self::Memory { state, name, .. } = self else {
+                let Self::Memory { base, state, name } = self else {
                     unreachable!()
                 };
+                let bytes = V::as_bytes(value);
+                let common = base
+                    .as_ref()
+                    .map(|table| table.get(key))
+                    .transpose()?
+                    .flatten();
+                let same = common
+                    .as_ref()
+                    .is_some_and(|entry| V::as_bytes(&entry.value()).as_ref() == bytes.as_ref());
                 state.normal_write(name, |d| {
-                    d.rows.insert(
-                        K::as_bytes(key).as_ref().to_vec(),
-                        Some(Arc::new(V::as_bytes(value).as_ref().to_vec())),
-                    );
+                    let key = K::as_bytes(key);
+                    if same && !d.cleared {
+                        d.rows.remove(key.as_ref());
+                    } else {
+                        d.rows.insert(
+                            key.as_ref().to_vec(),
+                            Some(Arc::new(bytes.as_ref().to_vec())),
+                        );
+                    }
                 })?;
                 Ok(old)
             }
@@ -403,11 +423,24 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
                 .map(|v| v.map(|v| Guard::new(V::as_bytes(&v.value()).as_ref().to_vec()))),
             Self::Memory { .. } => {
                 let old = self.get(key)?;
-                let Self::Memory { state, name, .. } = self else {
+                let Self::Memory { base, state, name } = self else {
                     unreachable!()
                 };
+                let common = base
+                    .as_ref()
+                    .map(|table| table.get(key))
+                    .transpose()?
+                    .flatten()
+                    .is_some();
                 state.normal_write(name, |d| {
-                    d.rows.insert(K::as_bytes(key).as_ref().to_vec(), None);
+                    let key = K::as_bytes(key);
+                    // Object tombstones also invalidate retained constructor
+                    // indices when a private computed payload is evicted.
+                    if name == "objects" || common && !d.cleared {
+                        d.rows.insert(key.as_ref().to_vec(), None);
+                    } else {
+                        d.rows.remove(key.as_ref());
+                    }
                 })?;
                 Ok(old)
             }
@@ -625,17 +658,48 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
             Self::Memory { .. } => {
                 let bytes = V::as_bytes(value).as_ref().to_vec();
                 let exists = self.contains(key, value)?;
-                let Self::Memory { state, name, .. } = self else {
+                if exists {
+                    return Ok(true);
+                }
+                let Self::Memory { base, state, name } = self else {
                     unreachable!()
                 };
-                state.multi_write(name, |d| {
-                    let edits = d
-                        .rows
-                        .entry(K::as_bytes(key).as_ref().to_vec())
-                        .or_default();
-                    edits.remove.remove(&bytes);
-                    edits.add.insert(bytes);
-                })?;
+                state.multi_write(name, |d| -> Result<(), E> {
+                    let keybytes = K::as_bytes(key);
+                    let edits = d.rows.entry(keybytes.as_ref().to_vec()).or_default();
+                    // A removed common member becomes a passthrough again.
+                    if !edits.remove.remove(&bytes) || edits.cleared || d.cleared {
+                        edits.add.insert(bytes);
+                    }
+                    // Replacing a dependency list often reconstructs exactly
+                    // its common contents. Keep no copy of that index row.
+                    let restored = if edits.cleared && !d.cleared && edits.remove.is_empty() {
+                        if let Some(base) = base {
+                            let mut values = base.get(key)?;
+                            if values.len() == edits.add.len() as u64 {
+                                let mut same = true;
+                                for value in &mut values {
+                                    if !edits.add.contains(V::as_bytes(&value?.value()).as_ref()) {
+                                        same = false;
+                                        break;
+                                    }
+                                }
+                                same
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if restored || edits.add.is_empty() && edits.remove.is_empty() && !edits.cleared
+                    {
+                        d.rows.remove(keybytes.as_ref());
+                    }
+                    Ok(())
+                })??;
                 Ok(exists)
             }
             _ => Err(E::Corrupted("read-only multimap".into())),
@@ -653,16 +717,21 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
             Self::Memory { .. } => {
                 let bytes = V::as_bytes(value).as_ref().to_vec();
                 let exists = self.contains(key, value)?;
+                if !exists {
+                    return Ok(false);
+                }
                 let Self::Memory { state, name, .. } = self else {
                     unreachable!()
                 };
                 state.multi_write(name, |d| {
-                    let edits = d
-                        .rows
-                        .entry(K::as_bytes(key).as_ref().to_vec())
-                        .or_default();
-                    edits.add.remove(&bytes);
-                    edits.remove.insert(bytes);
+                    let keybytes = K::as_bytes(key);
+                    let edits = d.rows.entry(keybytes.as_ref().to_vec()).or_default();
+                    if !edits.add.remove(&bytes) && !edits.cleared && !d.cleared {
+                        edits.remove.insert(bytes);
+                    }
+                    if edits.add.is_empty() && edits.remove.is_empty() && !edits.cleared {
+                        d.rows.remove(keybytes.as_ref());
+                    }
                 })?;
                 Ok(exists)
             }
@@ -678,17 +747,24 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
             Self::Write(t) => owned_values(t.remove_all(key)?),
             Self::Memory { .. } => {
                 let values = self.get(key)?;
-                let Self::Memory { state, name, .. } = self else {
+                let Self::Memory { base, state, name } = self else {
                     unreachable!()
                 };
+                let common = base
+                    .as_ref()
+                    .map(|table| table.get(key))
+                    .transpose()?
+                    .is_some_and(|values| values.len() > 0);
                 state.multi_write(name, |d| {
-                    let edits = d
-                        .rows
-                        .entry(K::as_bytes(key).as_ref().to_vec())
-                        .or_default();
-                    edits.cleared = true;
-                    edits.add.clear();
-                    edits.remove.clear();
+                    let keybytes = K::as_bytes(key);
+                    if common && !d.cleared {
+                        let edits = d.rows.entry(keybytes.as_ref().to_vec()).or_default();
+                        edits.cleared = true;
+                        edits.add.clear();
+                        edits.remove.clear();
+                    } else {
+                        d.rows.remove(keybytes.as_ref());
+                    }
                 })?;
                 Ok(values)
             }
@@ -839,6 +915,77 @@ mod tests {
             &state.as_ref().borrow().multi["multi"]
         ));
     }
+    #[test]
+    fn unchanged_and_reverted_writes_leave_no_private_payload_or_index_copies() {
+        const NORMAL: redb::TableDefinition<u64, u64> = redb::TableDefinition::new("normal");
+        const MULTI: redb::MultimapTableDefinition<u64, u64> =
+            redb::MultimapTableDefinition::new("multi");
+        let database = Arc::new(
+            redb::Database::builder()
+                .create_with_backend(redb::backends::InMemoryBackend::new())
+                .unwrap(),
+        );
+        let saved = database.begin_write().unwrap();
+        saved.open_table(NORMAL).unwrap().insert(7, 123).unwrap();
+        {
+            let mut table = saved.open_multimap_table(MULTI).unwrap();
+            for value in [1, 128, 256, 1000] {
+                table.insert(7, value).unwrap();
+            }
+        }
+        saved.commit().unwrap();
+        let backend = Backend::new(super::super::overlay::Snapshot::new(database).unwrap());
+        let tx = WriteTransaction::memory(&backend);
+        for _ in 0..1000 {
+            assert_eq!(
+                tx.open_table(NORMAL)
+                    .unwrap()
+                    .insert(7, 123)
+                    .unwrap()
+                    .unwrap()
+                    .value(),
+                123
+            );
+            assert!(tx
+                .open_multimap_table(MULTI)
+                .unwrap()
+                .insert(7, 256)
+                .unwrap());
+        }
+        assert_eq!(tx.private_bytes(), 0);
+        {
+            let mut table = tx.open_table(NORMAL).unwrap();
+            table.insert(7, 999).unwrap();
+            table.insert(7, 123).unwrap();
+            table.remove(7).unwrap();
+            table.insert(7, 123).unwrap();
+            table.insert(8, 99).unwrap();
+            table.remove(8).unwrap();
+        }
+        {
+            let mut table = tx.open_multimap_table(MULTI).unwrap();
+            table.remove(7, 128).unwrap();
+            table.insert(7, 128).unwrap();
+            table.insert(7, 999).unwrap();
+            table.remove(7, 999).unwrap();
+            table.remove_all(7).unwrap();
+            for value in [1, 128, 256, 1000] {
+                table.insert(7, value).unwrap();
+            }
+            assert_eq!(
+                table
+                    .get(7)
+                    .unwrap()
+                    .map(|v| v.unwrap().value())
+                    .collect::<Vec<_>>(),
+                vec![1, 128, 256, 1000]
+            );
+            table.insert(8, 99).unwrap();
+            table.remove_all(8).unwrap();
+        }
+        assert_eq!(tx.private_bytes(), 0);
+    }
+
     #[test]
     fn sparse_multimap_keeps_membership_order_and_tombstones_at_high_fanout() {
         const TABLE: redb::MultimapTableDefinition<u64, u64> =

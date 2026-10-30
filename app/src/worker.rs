@@ -22,6 +22,7 @@ use std::{
 };
 pub const REQUEST_CANCELLED: &str = "TypeQL request cancelled";
 pub const INPUTS_CHANGED: &str = "TypeQL inputs changed during request";
+const INTERACTIVE_DEADLINE: &str = "Interactive Lua evaluation exceeded the 1800 ms request budget";
 
 fn needs_saved_model(
     workspace: &Workspace,
@@ -121,6 +122,46 @@ fn timeout(operation: &str) -> Duration {
         }),
     )
 }
+fn evaluation_budget() -> Duration {
+    Duration::from_secs(
+        std::env::var("TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|s| (1..=60).contains(s))
+            .unwrap_or(5),
+    )
+}
+fn receive_reply(
+    output: &mpsc::Receiver<Result<Option<Value>, String>>,
+    cancellation: Option<&Arc<AtomicBool>>,
+    deadline: Option<(Instant, &str)>,
+) -> Result<Value, String> {
+    loop {
+        if cancellation.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Err(REQUEST_CANCELLED.into());
+        }
+        let wait = deadline.map_or(Duration::from_millis(2), |(at, _)| {
+            at.saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(2))
+        });
+        // Even a zero-duration receive checks the ready queue first. A
+        // completed reply is never replaced by a simultaneous budget expiry.
+        match output.recv_timeout(wait) {
+            Ok(Ok(Some(value))) => return Ok(value),
+            Ok(Ok(None)) => return Err("Lua worker exited without a response".into()),
+            Ok(Err(error)) => return Err(error),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("Lua worker response channel closed".into())
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Some((at, error)) = deadline.filter(|(at, _)| Instant::now() >= *at) {
+                    let _ = at;
+                    return Err(error.into());
+                }
+            }
+        }
+    }
+}
 struct Process {
     asynchronous_close: bool,
     child: Child,
@@ -159,12 +200,24 @@ impl Process {
         restricted: bool,
         explorer: Option<&Explorer>,
         cancellation: Option<&Arc<AtomicBool>>,
+        deadline: Option<(Instant, &'static str)>,
         environment: Option<&Value>,
     ) -> Result<Self, String> {
         let resources = resources(workspace)?;
-        let endpoint = host.connect_cancellable(|| {
-            cancellation.is_some_and(|flag| flag.load(Ordering::Acquire))
-        })?;
+        let endpoint = host
+            .connect_cancellable(|| {
+                cancellation.is_some_and(|flag| flag.load(Ordering::Acquire))
+                    || deadline.is_some_and(|(at, _)| Instant::now() >= at)
+            })
+            .map_err(|error| {
+                if deadline.is_some_and(|(at, _)| Instant::now() >= at)
+                    && !cancellation.is_some_and(|flag| flag.load(Ordering::Acquire))
+                {
+                    deadline.unwrap().1.to_owned()
+                } else {
+                    error
+                }
+            })?;
         let mut command = Command::new(crate::platform::worker_binary()?);
         if let Some(environment) = environment
             .filter(|value| !value["provider"].is_object())
@@ -351,6 +404,11 @@ pub fn run_remote(
 #[derive(Default)]
 pub struct Worker {
     snapshot_reads: bool,
+    request_deadline: Option<(Instant, &'static str)>,
+    query_pending: bool,
+    retry_modules: std::collections::BTreeSet<String>,
+    unit_wave: Option<crate::scheduler::Wave>,
+    last_progress: Option<Instant>,
     reconnect_managed: bool,
     wave: std::collections::BTreeMap<String, u64>,
     progress: Option<Arc<dyn Fn(usize, usize) + Send + Sync>>,
@@ -363,6 +421,7 @@ pub struct Worker {
     runtime: Option<Arc<ModelBuilder>>,
     builder_host: Option<Host>,
     pool: Option<u64>,
+    fallback_pool: Option<u64>,
     ready: std::collections::VecDeque<Ready>,
     ready_bytes: usize,
     ready_hits: u64,
@@ -379,7 +438,12 @@ struct Ready {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.process.take();
-        if let Some(pool) = self.pool.take() {
+        for pool in self
+            .pool
+            .take()
+            .into_iter()
+            .chain(self.fallback_pool.take())
+        {
             if let Some(runtime) = &self.runtime {
                 runtime.host.release_pool(pool);
             } else if let Some(host) = &self.builder_host {
@@ -394,16 +458,33 @@ impl Worker {
     }
     fn wave_begin(&mut self, workspace: &Workspace) {
         self.wave.clear();
-        self.module_failures.clear();
+        self.retry_failed_modules();
+        self.unit_wave = None;
+        self.last_progress = None;
         crate::journal::event(&workspace.root, "wave.begin", json!({}));
     }
     fn wave_end(&self, workspace: &Workspace) {
         crate::journal::event(&workspace.root, "wave.end", json!({"counts":self.wave}));
     }
+    fn retry_failed_modules(&mut self) {
+        // A failed wave can leave an older module export in its private layer.
+        // Retry only when that module is needed; independent documents proceed.
+        self.retry_modules
+            .extend(std::mem::take(&mut self.module_failures).into_keys());
+    }
     pub(crate) fn progress(&mut self, notify: Arc<dyn Fn(usize, usize) + Send + Sync>) {
         self.progress = Some(notify);
     }
-    fn report(&self, n: usize, m: usize) {
+    fn report(&mut self, n: usize, m: usize) {
+        let now = Instant::now();
+        if n != m
+            && self
+                .last_progress
+                .is_some_and(|last| now.duration_since(last) < Duration::from_millis(100))
+        {
+            return;
+        }
+        self.last_progress = Some(now);
         if let Some(notify) = &self.progress {
             notify(n, m);
         }
@@ -433,7 +514,12 @@ impl Worker {
     pub(crate) fn set_environment(&mut self, environment: Option<Value>) {
         if self.environment != environment {
             self.process = None;
-            if let Some(pool) = self.pool.take() {
+            for pool in self
+                .pool
+                .take()
+                .into_iter()
+                .chain(self.fallback_pool.take())
+            {
                 if let Some(runtime) = &self.runtime {
                     runtime.host.release_pool(pool);
                 }
@@ -464,7 +550,12 @@ impl Worker {
             .is_some_and(|old| !Arc::ptr_eq(old, &runtime))
         {
             self.process = None;
-            if let Some(pool) = self.pool.take() {
+            for pool in self
+                .pool
+                .take()
+                .into_iter()
+                .chain(self.fallback_pool.take())
+            {
                 self.runtime.as_ref().unwrap().host.release_pool(pool);
             }
             self.ready.clear();
@@ -483,6 +574,10 @@ impl Worker {
         self.cancellation
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Acquire))
+    }
+    fn budget_expired(&self) -> bool {
+        self.request_deadline
+            .is_some_and(|(at, _)| Instant::now() >= at)
     }
     fn runtime(&mut self, workspace: &Workspace) -> Result<Arc<ModelBuilder>, String> {
         if self
@@ -528,6 +623,7 @@ impl Worker {
                 self.restricted,
                 explorer,
                 self.cancellation.as_ref(),
+                self.request_deadline,
                 self.environment.as_ref().or_else(|| {
                     self.runtime
                         .as_ref()
@@ -569,7 +665,10 @@ impl Worker {
         explorer: Option<&Explorer>,
         builder: bool,
     ) -> Result<(), String> {
-        let modules = crate::scheduler::project_modules(workspace, &overlays);
+        let modules = self
+            .unit_wave
+            .get_or_insert_with(|| crate::scheduler::Wave::new(&overlays))
+            .modules(workspace);
         let work = self.raw(
             workspace,
             host,
@@ -828,8 +927,19 @@ impl Worker {
                     return Ok(());
                 }
             }
-            if runtime.wait(|| self.cancelled()).is_err() && self.cancelled() {
-                return Err(REQUEST_CANCELLED.into());
+            let wait_until = self
+                .restricted
+                .then(|| Instant::now() + evaluation_budget());
+            if let Err(error) = runtime
+                .wait(|| self.cancelled() || wait_until.is_some_and(|at| Instant::now() >= at))
+            {
+                return Err(if self.cancelled() {
+                    REQUEST_CANCELLED.into()
+                } else if wait_until.is_some_and(|at| Instant::now() >= at) {
+                    "Saved model preparation exceeded the client evaluation budget".into()
+                } else {
+                    error
+                });
             }
             self.modules(&workspace, &runtime.host, overlays.clone(), None, false)?;
             let response = self.raw(
@@ -887,34 +997,29 @@ impl Worker {
         overlays: Value,
         explorer: Option<&Explorer>,
     ) -> Result<Value, String> {
-        if !self.snapshot_reads || !matches!(operation, "hover" | "completion" | "definition") {
-            return self.evaluate_inner(root, operation, request, overlays, explorer);
-        }
-        let original = self.cancellation.clone();
-        let source = original.clone();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let target = cancel.clone();
-        let (done, wait) = mpsc::channel::<()>();
-        let deadline = Instant::now() + Duration::from_millis(1800);
-        let timer = std::thread::spawn(move || loop {
-            if source.as_ref().is_some_and(|v| v.load(Ordering::Acquire))
-                || Instant::now() >= deadline
-            {
-                target.store(true, Ordering::Release);
-                break;
-            }
-            match wait.recv_timeout(Duration::from_millis(5)) {
-                Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                _ => {}
-            }
-        });
-        self.cancellation = Some(cancel.clone());
+        // Failed imports describe one wave, never a later independent request.
+        self.retry_failed_modules();
+        self.unit_wave = None;
+        self.query_pending = false;
+        let interactive =
+            self.snapshot_reads && matches!(operation, "hover" | "completion" | "definition");
+        let previous = self.request_deadline;
+        self.request_deadline = if interactive {
+            Some((
+                Instant::now() + Duration::from_millis(1800),
+                INTERACTIVE_DEADLINE,
+            ))
+        } else if self.restricted {
+            Some((Instant::now() + evaluation_budget(), "Lua worker timed out"))
+        } else {
+            None
+        };
         let result = self.evaluate_inner(root, operation, request.clone(), overlays, explorer);
-        self.cancellation = original;
-        drop(done);
-        let _ = timer.join();
-        if (cancel.load(Ordering::Acquire)
-            || result.as_ref().is_err_and(|e| e == "owner-reconnecting"))
+        self.request_deadline = previous;
+        if interactive
+            && result.as_ref().is_err_and(|e| {
+                e == "owner-reconnecting" || e == INTERACTIVE_DEADLINE && self.query_pending
+            })
             && !self.cancelled()
         {
             let freshness = json!({"state":"preparing","source":"published snapshot"});
@@ -982,6 +1087,10 @@ impl Worker {
             ) {
                 let packet=runtime.host.read_model(self.pool.unwrap_or(0),json!({"path":crate::platform::normalized(&crate::platform::uri_path(uri)?),"offset":offset,"expression":expression,"source":request["source"],"buffers":overlays.as_array().into_iter().flatten().filter_map(|buffer|Some(json!({"path":crate::platform::normalized(&crate::platform::uri_path(buffer["uri"].as_str()?).ok()?),"source":buffer["source"]}))).collect::<Vec<_>>()}));
                 if let Ok(packet) = packet {
+                    self.query_pending = matches!(
+                        packet["freshness"]["state"].as_str(),
+                        Some("stale" | "preparing")
+                    );
                     if let Some(result) =
                         crate::native_lsp::render(operation, &request, &packet, explorer)
                     {
@@ -1021,13 +1130,16 @@ impl Worker {
             && !saved_reserved
             && needs_saved_model(&workspace, operation, &request, &overlays)
         {
-            runtime.wait(|| self.cancelled())
+            runtime.wait(|| self.cancelled() || self.budget_expired())
         } else {
             Ok(())
         } {
             if self.cancelled() {
                 self.process = None;
                 return Err(error);
+            }
+            if self.budget_expired() {
+                return Err(self.request_deadline.unwrap().1.into());
             }
             let unsaved = overlays.as_array().into_iter().flatten().any(|input| {
                 input["uri"]
@@ -1238,8 +1350,8 @@ impl Worker {
         self.failure_inputs = Value::Null;
         let _unit = self
             .units
-            .as_ref()
-            .zip(self.cancellation.as_ref())
+            .clone()
+            .zip(self.cancellation.clone())
             .map(|(units, cancel)| {
                 let path = request["path"]
                     .as_str()
@@ -1252,13 +1364,20 @@ impl Worker {
                     })
                     .or_else(|| crate::scheduler::module_path(workspace, &workspace.entrypoint))
                     .unwrap_or_else(|| workspace.root.clone());
-                units.begin(workspace, path, cancel.clone(), &overlays)
+                let wave = self
+                    .unit_wave
+                    .get_or_insert_with(|| crate::scheduler::Wave::new(&overlays));
+                units.begin(wave, workspace, path, cancel)
             });
         if self.cancelled() {
             return Err(REQUEST_CANCELLED.into());
         }
         self.warm(workspace, host, explorer)?;
         let mut process = self.process.take().unwrap();
+        // The next writer unit must observe this unit's detached context,
+        // rather than racing its asynchronous disconnect and starting again
+        // from the saved base. Interactive cancellation must remain nonblocking.
+        process.asynchronous_close = self.snapshot_reads;
         let session = process.session;
         // Replenish while this process evaluates, so cancellation leaves an
         // already loaded replacement in each request queue.
@@ -1267,6 +1386,11 @@ impl Worker {
         }
         let pool = if builder {
             0
+        } else if self.snapshot_reads {
+            // Native reads use the editor's publication (self.pool). A Lua
+            // fallback may overlap its writer and must never borrow or publish
+            // over that writer's private engine.
+            *self.fallback_pool.get_or_insert_with(Self::new_pool)
         } else {
             *self.pool.get_or_insert_with(Self::new_pool)
         };
@@ -1283,6 +1407,9 @@ impl Worker {
                 if self.cancelled() {
                     return Err(REQUEST_CANCELLED.into());
                 }
+                if self.budget_expired() {
+                    return Err(self.request_deadline.unwrap().1.into());
+                }
                 match binding.recv_timeout(Duration::from_millis(2)) {
                     Ok(result) => break result?,
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -1291,37 +1418,30 @@ impl Worker {
             };
             write_message(
                 &mut process.input,
-                &json!({"engine":engine,"operation":operation,"request":request,"overlays":overlays,"report_model_inputs":true,"module_failures":self.module_failures,"builder":builder}),
+                &json!({"engine":engine,"operation":operation,"request":request,"overlays":overlays,"report_model_inputs":true,"module_failures":self.module_failures,"retry_modules":self.retry_modules,"builder":builder}),
             )?;
-            let deadline = (operation != "model").then(|| {
+            let unit_deadline = (operation != "model" || self.restricted).then(|| {
                 Instant::now()
-                    + if self.snapshot_reads && self.restricted && !builder {
-                        timeout(operation).min(Duration::from_secs(
-                            std::env::var("TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS")
-                                .ok()
-                                .and_then(|s| s.parse::<u64>().ok())
-                                .filter(|s| (1..=60).contains(s))
-                                .unwrap_or(5),
-                        ))
+                    + if self.restricted {
+                        if builder {
+                            timeout("recalculate")
+                        } else {
+                            timeout(operation).min(evaluation_budget())
+                        }
                     } else {
                         timeout(operation)
                     }
             });
-            loop {
-                if self.cancelled() {
-                    return Err(REQUEST_CANCELLED.into());
-                }
-                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                    return Err("Lua worker timed out".into());
-                }
-                match process.output.recv_timeout(Duration::from_millis(2)) {
-                    Ok(Ok(Some(value))) => return Ok(value),
-                    Ok(Ok(None)) => return Err("Lua worker exited without a response".into()),
-                    Ok(Err(e)) => return Err(e),
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(e) => return Err(e.to_string()),
-                }
-            }
+            let (deadline, budget_error) = match (unit_deadline, self.request_deadline) {
+                (Some(unit), Some((request, error))) if request < unit => (Some(request), error),
+                (None, Some((request, error))) => (Some(request), error),
+                (unit, _) => (unit, "Lua worker timed out"),
+            };
+            receive_reply(
+                &process.output,
+                self.cancellation.as_ref(),
+                deadline.map(|at| (at, budget_error)),
+            )
         })();
         self.recipe_entered = false;
         if !self.snapshot_reads
@@ -1351,6 +1471,11 @@ impl Worker {
         );
         if let Ok(value) = &result {
             for module in value["module_events"].as_array().into_iter().flatten() {
+                if value["ok"] == true && module["executed"] == true {
+                    if let Some(name) = module["name"].as_str() {
+                        self.retry_modules.remove(name);
+                    }
+                }
                 crate::journal::event(&workspace.root, "module", module.clone());
             }
         }
@@ -1509,6 +1634,244 @@ end
     }
 
     const SOURCE: &str = "local p = require('sample.project')()\nlocal value = p.base.Model.field\nlocal result = value\n";
+
+    #[test]
+    fn completed_reply_wins_at_the_deadline_and_cancellation_is_explicit() {
+        let (send, receive) = mpsc::channel();
+        let expired = Instant::now() - Duration::from_millis(1);
+        send.send(Ok(Some(json!({"ok":true})))).unwrap();
+        assert_eq!(
+            receive_reply(&receive, None, Some((expired, "budget"))).unwrap(),
+            json!({"ok":true})
+        );
+        assert_eq!(
+            receive_reply(&receive, None, Some((expired, "budget"))).unwrap_err(),
+            "budget"
+        );
+        send.send(Ok(Some(json!({"ok":true})))).unwrap();
+        let cancel = Arc::new(AtomicBool::new(true));
+        assert_eq!(
+            receive_reply(&receive, Some(&cancel), None).unwrap_err(),
+            REQUEST_CANCELLED
+        );
+    }
+
+    #[test]
+    fn concurrent_lua_fallback_cannot_replace_the_editors_private_publication() {
+        let fixture = Fixture::new();
+        let path = fixture.root.join("consumer.lua");
+        fs::write(&path, SOURCE).unwrap();
+        let dependency = fixture.root.join("external.lua");
+        let overlays = json!([{"uri":file_uri(&dependency),"source":"return 'Number'"}]);
+        let mut writer = Worker::default();
+        writer
+            .evaluate(
+                &fixture.root,
+                "diagnostic",
+                json!({"uri":file_uri(&path)}),
+                overlays.clone(),
+                None,
+            )
+            .unwrap();
+        let (host, pool) = writer.read_handle().unwrap();
+        let syntax = syntax::hover(
+            SOURCE,
+            Position {
+                line: 2,
+                character: 17,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let query = json!({"path":path,"offset":syntax.probe_offset,"expression":syntax.expression,"source":SOURCE,"buffers":[{"path":dependency,"source":"return 'Number'"}]});
+        let before = host.read_model(pool, query.clone()).unwrap();
+        assert_eq!(before["descriptor"]["type"]["name"], "Number", "{before}");
+        // Keep the publishing engine attached, as during a background unit.
+        // A fallback must use a disposable context and leave this publication
+        // intact even when the canonical writer is unavailable for binding.
+        let held = host.connect().unwrap();
+        host.bind_query(held.session, overlays.clone(), false, false, pool)
+            .recv()
+            .unwrap()
+            .unwrap();
+        let mut reader = Worker::default();
+        reader.attach(writer.runtime.as_ref().unwrap().clone());
+        reader.context_pool(pool);
+        reader.snapshot_reads();
+        let independent = fixture.root.join("independent.lua");
+        fs::write(&independent, "local x=1\nreturn x").unwrap();
+        let workspace = Workspace::load(&fixture.root).unwrap();
+        reader
+            .raw(
+                &workspace,
+                &host,
+                "diagnostic",
+                json!({"uri":file_uri(&independent)}),
+                overlays,
+                None,
+                false,
+            )
+            .unwrap();
+        let after = host.read_model(pool, query).unwrap();
+        reader.pool = None; // The writer owns the shared publication's lifetime.
+        host.disconnect(held.session);
+        assert_eq!(
+            after, before,
+            "a fallback replaced the private editor snapshot"
+        );
+    }
+
+    #[test]
+    fn progress_is_rate_limited_and_keeps_the_final_count() {
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let collected = events.clone();
+        let mut worker = Worker::default();
+        worker.progress(Arc::new(move |n, m| collected.lock().unwrap().push((n, m))));
+        for n in 0..=34_077 {
+            worker.report(n, 34_077);
+        }
+        let events = events.lock().unwrap();
+        assert_eq!(events.first(), Some(&(0, 34_077)));
+        assert_eq!(events.last(), Some(&(34_077, 34_077)));
+        assert!(
+            events.len() < 100,
+            "{} progress messages for one tight loop",
+            events.len()
+        );
+    }
+
+    #[test]
+    fn restricted_background_model_times_out_and_the_queue_can_continue() {
+        let fixture = Fixture::new();
+        fs::write(
+            fixture.root.join("lua/sample/project.lua"),
+            "return function() while true do end end",
+        )
+        .unwrap();
+        let workspace = Workspace::load(&fixture.root).unwrap();
+        let host = Host::start(workspace.clone()).unwrap();
+        let mut worker = Worker::default();
+        worker.restricted = true;
+        let start = Instant::now();
+        assert_eq!(
+            worker
+                .raw(
+                    &workspace,
+                    &host,
+                    "model",
+                    json!({}),
+                    json!([]),
+                    None,
+                    false
+                )
+                .unwrap_err(),
+            "Lua worker timed out"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "restricted background work was not bounded"
+        );
+        let uri = file_uri(&fixture.root.join("independent.lua"));
+        let source = "local x=1\nreturn x";
+        let response = worker
+            .raw(
+                &workspace,
+                &host,
+                "diagnostic",
+                json!({"uri":uri,"source":source}),
+                json!([{"uri":uri,"source":source}]),
+                None,
+                false,
+            )
+            .unwrap();
+        assert_eq!(response["ok"], true, "{response}");
+    }
+
+    #[test]
+    fn repaired_disk_module_is_not_poisoned_by_previous_wave_failure() {
+        let fixture = Fixture::new();
+        let mut worker = Worker::default();
+        fixture.hover(&mut worker, SOURCE, json!([]));
+        let path = fixture.root.join("external.lua");
+        fs::write(&path, "error('broken module')").unwrap();
+        let workspace = Workspace::load(&fixture.root).unwrap();
+        let host = worker.runtime.as_ref().unwrap().host.clone();
+        worker.wave_begin(&workspace);
+        worker
+            .modules(&workspace, &host, json!([]), None, false)
+            .unwrap();
+        assert!(
+            !worker.module_failures.is_empty(),
+            "a broken import must be recorded for this wave"
+        );
+        let independent = fixture.root.join("independent.lua");
+        fs::write(&independent, "local value=1\nreturn value").unwrap();
+        let diagnostics = worker
+            .evaluate(
+                &fixture.root,
+                "diagnostic",
+                json!({"uri":file_uri(&independent)}),
+                json!([]),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            diagnostics,
+            json!([]),
+            "a failed project import must not block an independent document"
+        );
+        fs::write(&path, "return 'Number'").unwrap();
+        worker.runtime.as_ref().unwrap().did_save(&path);
+        let response = fixture.hover(&mut worker, SOURCE, json!([]));
+        assert!(
+            response["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("Number"),
+            "{response}"
+        );
+        assert!(worker.module_failures.is_empty());
+    }
+
+    #[test]
+    fn slow_dynamic_completion_on_a_current_model_reports_a_budget_error() {
+        let fixture = Fixture::new();
+        let source = "local p=require('sample.project')()\nlocal function slow()\n local deadline=os.clock()+2.5\n while os.clock()<deadline do end\n return p.base.Model\nend\nlocal value = slow().field\nreturn value\n";
+        let path = fixture.root.join("consumer.lua");
+        fs::write(&path, source).unwrap();
+        let mut writer = Worker::default();
+        writer
+            .evaluate(
+                &fixture.root,
+                "diagnostic",
+                json!({"uri":file_uri(&path)}),
+                json!([]),
+                None,
+            )
+            .unwrap();
+        let position = Position {
+            line: 6,
+            character: source.lines().nth(6).unwrap().find(".field").unwrap() + 3,
+        };
+        let syntax = syntax::completion(source, position).unwrap().unwrap();
+        assert_eq!(syntax.receiver, "slow()");
+        let mut reader = Worker::default();
+        reader.attach(writer.runtime.as_ref().unwrap().clone());
+        reader.context_pool(writer.pool.unwrap());
+        reader.snapshot_reads();
+        let start = Instant::now();
+        let result = reader.evaluate(
+            &fixture.root,
+            "completion",
+            json!({"uri":file_uri(&path),"source":source,"position":position,"syntax":syntax}),
+            json!([]),
+            None,
+        );
+        reader.pool = None; // The publishing worker owns this borrowed test pool.
+        assert!(!reader.query_pending, "the document was already published");
+        assert_eq!(result.unwrap_err(), INTERACTIVE_DEADLINE);
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
 
     #[test]
     fn canonical_snapshot_matches_lua_hover_completion_and_definition() {
