@@ -32,7 +32,7 @@ for _, name in ipairs { "Seconds", "Minutes", "Hours", "Days", "Weeks", "Months"
   M[name:lower()] = function(value) return dimensions.temporal.duration(name, value) end
 end
 for _, period in ipairs { "second", "minute", "hour", "day", "week", "month", "quarter", "year" } do
-  M[period] = function(value) return value["to_" .. period](value) end
+  M[period] = function(value) value=dimensions.expression(value);return value["to_" .. period](value) end
 end
 
 function M.dimension(name, representation)
@@ -43,7 +43,19 @@ function M.metric(domain, name, returns, options)
   return dimensions.declare(dimensions.state(domain).project, domain, name, returns, options)
 end
 function M.case(branches, default)
-  return dimensions.wrap(metric.case(dimensions.transform(branches), dimensions.unwrap(default)))
+  local converted={};local anchor
+  for i,branch in ipairs(branches) do
+    local condition=rawget(branch,'when');if condition==nil then condition=branch[1] end
+    local value=rawget(branch,'then_value');if value==nil then value=rawget(branch,'then_') end;if value==nil then value=branch[2] end
+    converted[i]={dimensions.expression(condition),dimensions.expression(value)}
+    for _,v in ipairs(converted[i]) do if dimensions.source_of(v) then anchor=anchor or v end end
+  end
+  local fallback=dimensions.expression(default)
+  anchor=anchor or (dimensions.source_of(fallback) and fallback)
+  for _,branch in ipairs(converted) do
+    for i,v in ipairs(branch) do branch[i]=dimensions.unwrap(dimensions.expression(v,anchor)) end
+  end
+  return dimensions.wrap(metric.case(converted, dimensions.unwrap(dimensions.expression(fallback,anchor))))
 end
 function M.type_of(value)
   if rawequal(value, M.null) then return M.Null end
@@ -54,8 +66,8 @@ function M.intersect_types(left, right) return dimensions.sets.intersection(left
 function M.is_group_key(value)
   return dimensions.is_expr(value) and metric.is_group_key(dimensions.unwrap(value))
 end
-function M.defined(value) return value:defined() end
-function M.as_type(value, dimension) return value:as_type(dimension) end
+function M.defined(value) return dimensions.expression(value):defined() end
+function M.as_type(value, dimension) return dimensions.expression(value):as_type(dimension) end
 function M.literal(anchor, value, dimension) return anchor:literal(value, dimension) end
 
 local function owner(value)

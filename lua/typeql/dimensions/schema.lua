@@ -340,11 +340,15 @@ function M.derive(p,spec)
   if core.is(metrics) then
     return M.import(M.inferred(core.unwrap(metrics):named(spec.name,spec.doc),spec.name),spec.import)
   end
-  local any_formula=false
-  for _,value in pairs(metrics or {}) do if core.is(value) then any_formula=true end end
+  local any_formula=spec.source~=nil
+  for _,value in pairs(metrics or {}) do if not C.is_field(value) then any_formula=true end end
   if not any_formula then return M.dimension(p,spec) end
-  local converted=core.transform(metrics)
-  return M.import(M.inferred(E.model(p,{name=spec.name,metrics=converted,doc=spec.doc}),spec.name),spec.import)
+  local converted={}
+  for name,value in pairs(metrics or {}) do
+    converted[name]=C.is_field(value) and value or core.unwrap(core.expression(value))
+  end
+  return M.import(M.inferred(E.model(p,{name=spec.name,metrics=converted,doc=spec.doc,
+    source=spec.source and core.unwrap(spec.source)}),spec.name),spec.import)
 end
 function M.catalog(p,spec)
   assert(spec.relations==nil and spec.fields==nil,'catalog declarations use metrics')
@@ -425,7 +429,7 @@ function M.result(description,columns)
     end
   end
   local hints={}
-  for _,entry in ipairs(F.new(columns):entries()) do if core.is(entry.value) then hints[entry.name]=core.type_of(entry.value) end end
+  for _,entry in ipairs(F.new(columns):entries()) do hints[entry.name]=core.type_of(core.expression(entry.value)) end
   return M.inferred(E.result(description,core.transform(columns)),nil,nil,nil,hints)
 end
 function M.unused(dtype,options)

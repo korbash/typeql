@@ -640,7 +640,7 @@ local function ensure_metric(value, project, source, expected_type)
   local literal_type = types.for_literal(value)
 local check={method='ensure_literal',is_null=value==nil,
     left={kind=require('typeql.types').state(literal_type).kind,name=require('typeql.dimensions.set').name(literal_type)},right=expected_type and {kind=require('typeql.types').state(expected_type).kind,name=require('typeql.dimensions.set').name(expected_type)}}
-  local value_type = expected_type or literal_type
+  local value_type = expected_type or require('typeql.dimensions.set').literal(value, literal_type)
   return new_metric {
     project = project,
     shape = "scalar",
@@ -761,14 +761,23 @@ local operation_types,operation_builtins
 local function native_operation(metric,name,arguments,options)
   local S=require('typeql.dimensions.set');local J=require('typeql.json');local A=require('typeql.ast')
   local state=get_state(metric);options=options or {}
+  if state.source.tag=='unit' then
+    for i=1,arguments.n or #arguments do
+      local peer=arguments[i]
+      if M.is_metric(peer) and get_state(peer).source.tag~='unit' then
+        metric=M.anchor(metric,peer);state=get_state(metric);break
+      end
+    end
+  end
   if not operation_types then
     operation_types,operation_builtins={},{}
     for key,t in pairs(S) do if S.is(t) then operation_types[#operation_types+1]=t;operation_builtins[key]=S.state(t).key end end
   end
   local values={state.returns};for _,t in ipairs(operation_types) do values[#values+1]=t end
   local function argument(v)
-    if M.is_metric(v) then local st=get_state(v);values[#values+1]=st.returns;return {handle=st.native_id} end
-    return {kind=type(v),value=require('typeql.native').scalar(v)}
+    local st=get_state(M.is_metric(v) and v or ensure_metric(v,state.project,state.source))
+    values[#values+1]=st.returns
+    return {handle=st.native_id}
   end
   local args=J.array()
   for i=1,arguments.n or #arguments do args[i]=argument(arguments[i]) end
@@ -1104,7 +1113,7 @@ local function derived_model_source(project, name, fields)
   for i,entry in ipairs(entries) do
     local raw=M.is_metric(entry.value) and get_state(entry.value) or nil
     descriptions[i]={name=entry.name,declared=contract.is_field(entry.value),metric=raw~=nil,
-      same_project=raw and raw.project==project,source=raw and source_descriptor(raw.source)}
+      same_project=raw and (raw.project==nil or raw.project==project),source=raw and source_descriptor(raw.source)}
   end
   local analysis=require('typeql.native').request{operation='metrics',method='model_source',name=name,fields=descriptions}
   local selected=entries[analysis.source]
@@ -1122,11 +1131,19 @@ function M.model(project, spec)
     name,
     declared_fields
   )
+  if spec.source then
+    local source_state=get_state(spec.source)
+    assert(source_state.project==project, 'derive source belongs to another project')
+    local explicit=source_state.plan or source_state.source
+    assert(not formula_source or same_source(formula_source,explicit), 'derive source conflicts with metric sources')
+    formula_source=explicit
+    has_formula=true
+  end
   if has_formula then
     if formula_source == nil or not is_plan(formula_source) then
       error(
         "derived model " .. name
-          .. " needs at least one metric backed by a row model",
+          .. " needs a source dimension; set source = Rows or include a metric backed by a row model",
         2
       )
     end
@@ -1850,7 +1867,7 @@ function M.result(description, field_set)
     local raw=M.is_metric(entry.value) and get_state(entry.value) or nil
     local project=raw and raw.project
     if project and not known[project] then projects[#projects+1]=project;known[project]=#projects end
-    descriptions[i]={metric=raw~=nil,project=known[project],source=raw and source_descriptor(raw.source)}
+    descriptions[i]={metric=raw~=nil and raw.source.tag~='unit',project=known[project],source=raw and source_descriptor(raw.source)}
   end
   local analysis=require('typeql.native').request{operation='metrics',method='result_source',fields=descriptions}
   local project=projects[analysis.project]

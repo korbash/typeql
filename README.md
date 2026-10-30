@@ -326,3 +326,5 @@ A consumer may keep its namespace directly at the project root (for example,
 `domain/project.lua` with `entrypoint: "domain.project"`) or under `lua/`.
 CLI, saved LSP scopes and Explorer paths follow the selected project root.
 The SDK is installed separately; a consumer does not need an SDK subdirectory.
+
+Lua API: [values, constants and source dimensions](docs/lua-values.md).

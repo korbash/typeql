@@ -78,6 +78,10 @@ local function nullable(t) return not sets.disjoint(t,sets.Null) end
 local function unview(t) return ds[t] and ds[t].type or t end
 function M.type_of(x)
   if facts[x] then return facts[x].type end
+  if not sets.is(x) and not es[x] then
+    if rawequal(x,M.null) then return sets.Null end
+    return sets.literal(x,types.for_literal(x))
+  end
   return sets.is(x) and unview(x) or assert(es[x],'expected metric').type
 end
 function M.unwrap(x)
@@ -92,6 +96,30 @@ function M.unwrap(x)
   if es[x] then return es[x].value end
   if rawequal(x,M.null) then return nil end
   return x
+end
+-- Values have no row domain until a declaration or a peer supplies one.
+function M.expression(value, anchor)
+  if M.is(value) and (not anchor or engine.compatible_source(M.unwrap(value),M.unwrap(anchor))) then return value end
+  local raw=M.unwrap(value)
+  if not engine.is_metric(raw) then raw=engine.literal(nil,raw) end
+  if anchor then raw=engine.anchor(raw,M.unwrap(anchor)) end
+  return wrap(raw,engine.state(raw).returns,anchor and M.source_of(anchor) or M.source_of(value))
+end
+local function expressions(values)
+  local anchor
+  for i=1,values.n or #values do
+    values[i]=M.expression(values[i])
+    if engine.state(M.unwrap(values[i])).source.tag~='unit' then anchor=anchor or values[i] end
+  end
+  if anchor then
+    for i=1,values.n or #values do
+      local raw=M.unwrap(values[i])
+      assert(engine.state(raw).source.tag=='unit' or engine.compatible_source(raw,M.unwrap(anchor)),
+        'components must have the same source')
+      values[i]=M.expression(values[i],anchor)
+    end
+  end
+  return values
 end
 -- A grouping's semantic domain depends only on its keys. Its populated rows
 -- and null-key filtering belong to execution, not to set identity.
@@ -412,8 +440,7 @@ function M.declare(p,domain,name,returns,options)
   local decl=setmetatable({},decl_mt)
   local value
   if options.formula then
-    local compiled=options.formula(domain)
-    assert(M.is_expr(compiled),'metric formula must return a symbolic metric')
+    local compiled=M.expression(options.formula(domain),domain)
     if returns then
       assert(sets.subtype(M.type_of(compiled),returns),'metric formula has incompatible result type')
     else
@@ -1312,6 +1339,9 @@ decl_mt.__call=apply
 decl_mt.__tostring=function(x) return sets.name(es[x].domain)..'.'..es[x].name end
 decl_mt.__newindex=expr_mt.__newindex
 local function bin(a,b,symbol)
+  if M.is(a) and M.is(b) then
+    local values=expressions(table.pack(a,b));a,b=values[1],values[2]
+  end
   local types,builtins={},{}
   for name,t in pairs(sets) do if sets.is(t) then types[#types+1]=t;builtins[name]=sets.state(t).key end end
   local parents={}
@@ -1358,7 +1388,7 @@ function M.physical(p,name,columns,storage)
   return result
 end
 function M.pair(...)
-  local components=table.pack(...)
+  local components=expressions(table.pack(...))
   local raw=engine.pair(table.unpack(transform(components),1,components.n))
   local dtype=M.type_of(components[1])
   for i=2,components.n do dtype=sets.product(dtype,M.type_of(components[i])) end
@@ -1368,10 +1398,14 @@ end
 -- stored, projected, returned by a formula and lifted through row unions.
 function M.tuple(left,right)
   if right==nil and not M.is(left) then
-    local entries=sets.product_entries(left)
+    local entries={}
+    for i,entry in ipairs(sets.product_entries(left)) do entries[i]={name=entry.name,value=entry.value} end
     local type_fields={}
-    for _,entry in ipairs(entries) do
-      assert(M.is_expr(entry.value),'tuple fields must be metrics')
+    local values={}
+    for i,entry in ipairs(entries) do values[i]=entry.value end
+    expressions(values)
+    for i,entry in ipairs(entries) do
+      entry.value=values[i]
       type_fields[entry.name]=M.type_of(entry.value)
     end
     local dtype=M.product(type_fields)
@@ -1389,7 +1423,8 @@ function M.tuple(left,right)
     end
     return wrap(engine.with_formula(raw,formula),dtype,source_of(value),{projection={left=M.unwrap(value),right=M.unwrap(right)}})
   end
-  assert(M.is_expr(left) and M.is_expr(right),'tuple expects two metrics')
+  local values=expressions(table.pack(left,right))
+  left,right=values[1],values[2]
   assert(engine.compatible_source(M.unwrap(left),M.unwrap(right)), 'tuple components must have the same source')
   local dtype=sets.product(M.type_of(left),M.type_of(right))
   local p=engine.state(M.unwrap(left)).project
