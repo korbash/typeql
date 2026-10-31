@@ -51,16 +51,24 @@ After all edits and processes stop and required checks pass, call
 `checks_complete: true`. It saves/verifies the task and prepares an empty child.
 Report its saved commit/change and checks. Unlock does not integrate work. After unlock, call `submit` with the saved commit,
 then poll `submit_status` (wait_seconds at most 30) until merged, failed or conflict.
-Only the server moves local main after its gate passes. On failed/conflict,
-acquire a task workspace, fix the result and submit again. Never use
-`bookmark_set main`, rebase/squash/abandon or generic run to bypass submit. Failed completion keeps the reservation.
+The server automatically moves local main after its gate passes. On failed/conflict,
+acquire a task workspace, fix the result and submit again. If the user explicitly
+instructs integration regardless of checks, submit the saved result with
+`force_reason` quoting that instruction. This skips the gate for that request only;
+FIFO order, conflict checks and lease protection remain. The equivalent
+`bookmark_set(name="main", revision=saved_commit, force_reason=instruction)` also
+queues the request on the server and needs no active task lease. A routine request
+to merge does not authorize force. Never use history rewrites or generic run to
+bypass the queue. Failed task completion keeps the reservation.
 
 ## Integration, recovery and cleanup
 
 A workspace lease protects its changes only until explicit unlock. Any executor
 holding its own workspace lease can merge, rebase, squash or edit released task
 results with dedicated MCP tools. The protected destination main advances only
-through submit; other authorized bookmarks follow the ordinary lease rules. Preserve other outstanding leases, including against indirect rewrites.
+through the server queue, normally after gate success or with a recorded explicit
+user instruction to force integration; other authorized bookmarks follow the
+ordinary lease rules. Preserve other outstanding leases, including against indirect rewrites.
 Changes adopted by the current task remain protected until its own unlock.
 
 Repository-wide undo, fetch and push require every other lease in that repository
@@ -112,8 +120,9 @@ External consumer regressions are explicitly selected, never normal test inputs.
 
 Local checks are optional; cargo check for affected crates is the recommended
 minimum to avoid queueing compilation errors. The server runs typeql-dev gate
-before every integration into main, including matching release binaries and the
-Zed extension. Full typeql-dev check and make zed-check are required before SDK
+before normal integration into main, including matching release binaries and the
+Zed extension. Only an explicit user instruction recorded in force_reason skips
+that gate. Full typeql-dev check and make zed-check are required before SDK
 installation in StarPets. Install matching bin/typeql, bin/typeql-check and
 editors/zed/extension.wasm only after source hashes match the integrated SDK.
 The release LSP under app/target/release must be current for source checks.

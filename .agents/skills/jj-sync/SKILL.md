@@ -27,11 +27,22 @@ ticket immediately. Poll submit_status(ticket, wait_seconds <= 30) to terminal:
   then save/unlock and submit again.
 - cancelled: report cancellation; submit again only if still requested.
 
-Only the server moves main after rebasing onto current main and passing gate in
-its permanent integration copy. Never use bookmark_set main, run, undo or history
-rewrites to bypass the queue. A client missing submit tools needs an integration
-refresh/new conversation; do not invoke shell jj or create another backend.
-The emergency bypass is an operator startup setting, not an agent tool.
+The server rebases onto current main and automatically integrates after gate
+success in its permanent copy. If the user explicitly instructs integration
+regardless of checks, pass force_reason with that instruction to submit. The
+server skips only that ticket's gate and records the reason and caller. FIFO,
+conflict checks, current-main checks and lease protection still apply. Never infer
+force permission from an ordinary request to merge or from a failing test.
+
+The equivalent bookmark_set(repo, name="main", revision=saved_commit,
+force_reason=instruction) enters the same server queue without an active lease;
+it returns a ticket/status and may wait up to 30 seconds for completion. It can
+also be used by a client that already has bookmark_set but lacks the new submit
+tool name, when the user has explicitly authorized force. A queued/running response
+still requires monitoring; it is not proof of integration. Normal bookmark_set,
+run, undo and history rewrites cannot bypass the queue. For ordinary submissions,
+a client missing submit needs an integration refresh/new conversation. Do not
+invoke shell jj, invent identity metadata or create another backend.
 
 Full check and zed-check are required before installing matching SDK artifacts;
 source hashes must match integrated sources. Installation and publishing are

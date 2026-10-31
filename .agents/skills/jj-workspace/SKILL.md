@@ -46,7 +46,8 @@ reserved; inspect its process before ending it.
 ## Finish
 
 Local checks are optional; cargo check for affected crates is recommended.
-The server gate is mandatory for main integration. Documentation/skill-only changes need review and skill validation,
+The server gate runs for normal main integration; only an explicit user instruction
+recorded in force_reason permits a forced queued integration. Documentation/skill-only changes need review and skill validation,
 not unrelated Rust/Lua/browser builds. Then call `jj.workspace_unlock`:
 
 ```json
@@ -58,9 +59,14 @@ or publish. Call submit(repo, revision=saved_commit), retain its ticket and poll
 submit_status(ticket, wait_seconds <= 30) until terminal. Only merged proves
 integration into main. On failed/conflict, acquire your own workspace, continue
 from the reported result, fix it and submit a new saved result. Do not retry a
-known failure unchanged. Main is protected: never move it through bookmark_set,
-run or history rewrites. If tools are missing, report the client integration
-problem; do not create another backend or bypass ownership.
+known failure unchanged. An explicit user instruction to integrate regardless of
+checks permits submit(force_reason=instruction), or equivalently
+bookmark_set(name="main", revision=saved_commit, force_reason=instruction).
+Both use the same server queue without an active task lease and retain FIFO,
+conflict and ownership checks. Record the instruction, never infer it from an
+ordinary merge request. Main remains protected from normal bookmark_set, run and
+history rewrites. If tools are missing, report the client integration problem;
+do not create another backend or bypass ownership.
 
 Full check plus zed-check is required before SDK installation. Other leases and
 legacy quarantine remain protected. Resume interrupted workspace transitions

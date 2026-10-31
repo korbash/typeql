@@ -7,6 +7,15 @@ cold-start tests do not run. The final summary records step durations, failures
 and flaky tests. A per-workspace file lock excludes concurrent gate/check runs.
 Install cargo-nextest before using this command.
 
+Released saved results normally enter the server queue with `submit`; the server
+integrates them automatically after gate success. If the user explicitly says
+to integrate regardless of checks, `submit` accepts `force_reason` containing
+that instruction and skips this request's gate. The same forced request can be
+queued with `bookmark_set(name="main", revision=saved_commit,
+force_reason=instruction)`. The reason and caller are persisted with the ticket.
+FIFO order, fresh-main integration, conflict detection and lease protection still
+apply. A routine merge request or a failed test does not itself authorize force.
+
 `make check` adds the isolated cold-start and ignored release responsiveness
 checks. Run it before installing the SDK. A warm gate targets five minutes;
 the first build includes dependency optimization and Angular preparation.
