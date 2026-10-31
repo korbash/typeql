@@ -84,6 +84,14 @@ fn assets_ready(settings: &Settings) -> bool {
     });
     ready
 }
+pub fn frontend_is_current(root: &Path) -> Result<bool, String> {
+    let settings = Settings::with_environment(root, std::collections::HashMap::new())
+        .map_err(|e| e.to_string())?;
+    Ok(
+        stamp(root)["revision"].as_str() == Some(frontend_revision(root)?.as_str())
+            && assets_ready(&settings),
+    )
+}
 pub fn ensure_frontend(settings: &Settings) -> Result<(), String> {
     // A standalone, already built runtime has no Angular source package.
     if !settings.library.join("web/package.json").exists() {

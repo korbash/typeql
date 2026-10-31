@@ -1,0 +1,242 @@
+use super::*;
+use std::{
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    },
+    time::Instant,
+};
+
+fn frontend(sdk: &Path) -> Result<()> {
+    if typeql_lsp::web::frontend_is_current(sdk)? {
+        return Ok(());
+    }
+    let lock = fs::read(sdk.join("web/package-lock.json"))?;
+    let stamp = sdk.join("web/node_modules/.typeql-lock");
+    if fs::read(&stamp).ok().as_deref() != Some(lock.as_slice()) {
+        run(Command::new("npm")
+            .current_dir(sdk)
+            .args(["--prefix", "web", "ci"]))?;
+        fs::write(stamp, lock)?;
+    }
+    run(Command::new("npm")
+        .current_dir(sdk)
+        .args(["--prefix", "web", "run", "build"]))
+}
+fn lua(sdk: &Path) -> Result<()> {
+    let mut files = Vec::new();
+    for directory in ["lua", "spec", "examples"] {
+        walk(&sdk.join(directory), &mut files)?;
+    }
+    files.retain(|p| p.extension().is_some_and(|e| e == "lua"));
+    files.sort();
+    let next = AtomicUsize::new(0);
+    let failures = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(file) = files.get(i) else {
+                    break;
+                };
+                match Command::new(sdk.join(server("release")))
+                    .current_dir(sdk)
+                    .arg("--check-lua")
+                    .arg(file)
+                    .output()
+                {
+                    Ok(o) if o.status.success() => {}
+                    Ok(o) => failures.lock().unwrap().push(format!(
+                        "{}: {}\n{}\n{}",
+                        file.display(),
+                        o.status,
+                        String::from_utf8_lossy(&o.stdout),
+                        String::from_utf8_lossy(&o.stderr)
+                    )),
+                    Err(error) => failures
+                        .lock()
+                        .unwrap()
+                        .push(format!("{}: {error}", file.display())),
+                }
+            });
+        }
+    });
+    let errors = failures.into_inner().unwrap();
+    eprintln!(
+        "Lua syntax: {} files, {} failures",
+        files.len(),
+        errors.len()
+    );
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n").into())
+    }
+}
+// Capture nextest output and repeat useful diagnostics in the
+// final summary, so an MCP client needs only the last 200 lines.
+fn rust(sdk: &Path, project: &str, diagnostics: &mut Vec<String>) -> Result<()> {
+    let mut command = Command::new("cargo");
+    command.current_dir(sdk).args([
+        "nextest",
+        "run",
+        "--manifest-path",
+        &format!("{project}/Cargo.toml"),
+        "--config-file",
+        ".config/nextest.toml",
+        "--status-level",
+        "pass",
+        "--final-status-level",
+        "flaky",
+        "--no-fail-fast",
+    ]);
+    command.args(["-E", "not test(cold_start_tests)"]);
+    super::command::cargo_environment(&mut command);
+    let output = command.output()?;
+    use std::io::Write;
+    std::io::stdout().write_all(&output.stdout)?;
+    std::io::stderr().write_all(&output.stderr)?;
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let duration = regex::Regex::new(r"\[\s*([0-9.]+)s\]")?;
+    let lines: Vec<_> = text.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
+        let slow = duration
+            .captures(line)
+            .and_then(|m| m[1].parse::<f64>().ok())
+            .is_some_and(|seconds| seconds > 10.0);
+        if slow || line.contains("FAIL") || line.contains("FLAKY") || line.contains("RETRY") {
+            diagnostics.push(format!("{project}: {line}"));
+        }
+        if line.contains("panicked at") {
+            diagnostics.push(format!(
+                "{project}: {}",
+                lines[index..(index + 5).min(lines.len())].join("\n")
+            ));
+        }
+    }
+    if !output.status.success() && !lines.iter().any(|l| l.contains("panicked at")) {
+        diagnostics.push(format!(
+            "{project}: {}\n{}",
+            output.status,
+            lines
+                .iter()
+                .rev()
+                .take(20)
+                .copied()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!("{project} tests failed").into())
+    }
+}
+pub fn check(sdk: &Path, full: bool) -> Result<()> {
+    fs::create_dir_all(sdk.join("target"))?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(sdk.join("target/typeql-gate.lock"))?;
+    lock.try_lock()
+        .map_err(|e| format!("another gate/check is running: {e}"))?;
+    diagnostics::prune();
+    let started = Instant::now();
+    let mut rows = Vec::new();
+    let mut details = Vec::new();
+    let mut failed = false;
+    macro_rules! step {
+        ($name:expr, $action:expr) => {{
+            let timer = Instant::now();
+            eprintln!("gate: {}", $name);
+            let result: Result<()> = $action;
+            let ok = result.is_ok();
+            if let Err(error) = result {
+                details.push(format!("{}: {error}", $name));
+                failed = true;
+            }
+            rows.push(($name.to_string(), timer.elapsed(), ok));
+            ok
+        }};
+    }
+    let ready = step!("frontend", frontend(sdk))
+        && step!("release binaries", build(sdk, true))
+        && step!(
+            "debug fixtures",
+            cargo(sdk, "app", "build", &["--bin", "typeql-lsp", "--examples"])
+        );
+    if ready {
+        for project in ["protocol", "core", "app"] {
+            step!(format!("Rust {project}"), rust(sdk, project, &mut details));
+            if full {
+                step!(
+                    format!("Rust doctests {project}"),
+                    cargo(sdk, project, "test", &["--doc"])
+                );
+            }
+        }
+        step!("Lua syntax", lua(sdk));
+        step!("Lua and SQL suites", sql_and_lua(sdk));
+        step!("Zed", zed(sdk));
+        if full {
+            step!(
+                "cold start",
+                cargo(
+                    sdk,
+                    "app",
+                    "test",
+                    &[
+                        "--lib",
+                        "cold_start_tests",
+                        "--",
+                        "--include-ignored",
+                        "--test-threads=1"
+                    ]
+                )
+            );
+            step!(
+                "responsiveness",
+                cargo(
+                    sdk,
+                    "app",
+                    "test",
+                    &[
+                        "--release",
+                        "--test",
+                        "responsiveness",
+                        "--",
+                        "--ignored",
+                        "--test-threads=1",
+                        "--nocapture"
+                    ]
+                )
+            );
+        }
+    }
+    eprintln!("\nGate summary ({:.2}s)", started.elapsed().as_secs_f64());
+    for (name, elapsed, ok) in rows {
+        eprintln!(
+            "{} | {:.2}s | {}",
+            name,
+            elapsed.as_secs_f64(),
+            if ok { "PASS" } else { "FAIL" }
+        );
+    }
+    for detail in details {
+        eprintln!("{detail}");
+    }
+    if failed {
+        Err("gate failed (see summary above)".into())
+    } else {
+        Ok(())
+    }
+}

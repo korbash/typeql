@@ -623,7 +623,27 @@ fn owner_crash_reconnects_and_resynchronizes_the_open_client() {
         }
         std::thread::sleep(Duration::from_millis(50));
         let after = lsp.hover_ready(id, 2);
-        assert_eq!(after["result"]["contents"], before["result"]["contents"]);
+        // Native and Lua presentation paths may attach optional Explorer links.
+        // Reconnection must preserve the complete semantic documentation.
+        let semantic = |contents: &Value| {
+            let mut contents = contents.clone();
+            if let Some(text) = contents["value"].as_str() {
+                let text = text
+                    .lines()
+                    .filter(|line| {
+                        !line.starts_with("[Исследовать dimension или метрику в вебе")
+                            && !line.starts_with("[Открыть SQL и результат")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                contents["value"] = json!(text.trim_end());
+            }
+            contents
+        };
+        assert_eq!(
+            semantic(&after["result"]["contents"]),
+            semantic(&before["result"]["contents"])
+        );
     }
     lsp.stop();
 }

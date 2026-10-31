@@ -1,20 +1,19 @@
 //! Portable SDK build/check/package orchestration, enabled only for development.
 #[path = "typeql-dev/cache.rs"]
 mod cache;
+#[path = "typeql-dev/command.rs"]
+mod command;
+#[path = "typeql-dev/diagnostics.rs"]
+mod diagnostics;
+#[path = "typeql-dev/gate.rs"]
+mod gate;
+use command::run;
 use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-fn run(command: &mut Command) -> Result<()> {
-    eprintln!("{command:?}");
-    let status = command.status()?;
-    if !status.success() {
-        return Err(format!("command failed: {status}").into());
-    }
-    Ok(())
-}
 fn copy(source: &Path, destination: &Path) -> Result<()> {
     fs::create_dir_all(destination.parent().unwrap())?;
     let temporary = destination.with_extension("typeql-tmp");
@@ -102,54 +101,7 @@ fn walk(directory: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     }
     Ok(())
 }
-fn test(sdk: &Path) -> Result<()> {
-    // Integration fixtures use the debug syntax helper and Rust HTTP server.
-    // Do not rebuild this running development tool (notably on Windows).
-    cargo(sdk, "app", "build", &["--bin", "typeql-lsp", "--examples"])?;
-    let mut files = Vec::new();
-    for directory in ["lua", "spec", "examples"] {
-        walk(&sdk.join(directory), &mut files)?;
-    }
-    for file in files
-        .into_iter()
-        .filter(|p| p.extension().is_some_and(|e| e == "lua"))
-    {
-        run(Command::new(sdk.join(server("release")))
-            .current_dir(sdk)
-            .arg("--check-lua")
-            .arg(file))?;
-    }
-    cargo(sdk, "protocol", "test", &[])?;
-    cargo(sdk, "core", "test", &[])?;
-    cargo(sdk, "app", "test", &[])?;
-    // Timing runs are isolated from the parallel correctness suite and from
-    // one another. The generated model never uses a consumer checkout.
-    cargo(
-        sdk,
-        "app",
-        "test",
-        &[
-            "--lib",
-            "cold_start_tests",
-            "--",
-            "--include-ignored",
-            "--test-threads=1",
-        ],
-    )?;
-    cargo(
-        sdk,
-        "app",
-        "test",
-        &[
-            "--release",
-            "--test",
-            "responsiveness",
-            "--",
-            "--ignored",
-            "--test-threads=1",
-            "--nocapture",
-        ],
-    )?;
+fn sql_and_lua(sdk: &Path) -> Result<()> {
     cargo(sdk, "app", "test", &["--example", "sql_check"])?;
     for args in [
         &["spec/run.lua"][..],
@@ -195,16 +147,13 @@ fn main() -> ExitCode {
             Some("package") => package(sdk),
             Some("debug") => build(sdk, false),
             Some("build") => build(sdk, true),
-            Some("zed") => zed(sdk),
-            Some("check") => { build(sdk,true)?; test(sdk) },
+            Some("zed") => { diagnostics::prune(); zed(sdk) },
+            Some("gate") => gate::check(sdk, false),
+            Some("check") => gate::check(sdk, true),
             Some("cache") => return cache::prune(sdk).map_err(Into::into),
-            _ => return Err("usage: cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- debug|build|zed|check|package|cache".into()),
+            _ => return Err("usage: cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- debug|build|zed|gate|check|package|cache".into()),
         }
     })();
-    // Run only after all child builds/tests have exited, including on failure.
-    // Failure to maintain the budget must be visible to the caller.
-    let cleanup = cache::prune(sdk).map_err(Into::into);
-    let result = result.and(cleanup);
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

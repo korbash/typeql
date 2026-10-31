@@ -166,16 +166,18 @@ The build utility `typeql-dev` is enabled by Cargo feature `dev` and stays in
 Development and test builds use limited debug information (`debug = 1`) and
 retain incremental compilation; third-party dependencies omit debug information.
 For local variable/type inspection, explicitly
-build with `--profile full-debug`. After each `typeql-dev` command, native
-`debug` and `full-debug` artifacts across `app`, `core` and `protocol` share a
-5 GiB budget. The oldest modified artifact groups and incremental units are
-evicted first; Cargo rebuilds evicted outputs when needed. Size accounting is
-conservative and counts hard links separately. Release artifacts, installed
-binaries and current executable entry points are retained. Cleanup holds Cargo's
-profile locks and defers if a build is active; the budget can temporarily be
-exceeded during a build. After direct Cargo commands, run `make cache` explicitly.
-Cleanup reports an error if retained entry points alone prevent meeting the
-budget. This is a size budget, not a background timer or a filesystem quota.
+build with `--profile full-debug`. Dependencies use opt-level 2 in development
+builds; typeql-core uses opt-level 1 while retaining its debug information. Build caches persist across commands. Run `make cache` explicitly to
+apply the manual 5 GiB debug/full-debug budget across app, core and protocol;
+it keeps release artifacts and installed binaries and defers while Cargo holds
+its profile locks. No command automatically prunes this build cache.
+
+`make gate` prepares stale Angular assets, matching binaries and the Zed
+extension, then runs nextest (one retry), parallel Lua syntax checks and the
+Lua/SQL suites. Its summary includes step durations, failures and flaky tests.
+`make check` also runs doctests, cold-start and ignored release responsiveness
+checks. See [verification and temporary artifact retention](docs/merge-gate.md).
+
 For Zed also install Rust target wasm32-wasip2 and run:
 
 ```sh

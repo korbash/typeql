@@ -16,9 +16,11 @@ inherits = "dev"
 debug = 2
 
 [profile.dev.package."*"]
+opt-level = 2
 debug = 0
 
 [profile.dev.package.typeql-core]
+opt-level = 1
 debug = 1
 
 [profile.dev.package.typeql-protocol]

@@ -2,6 +2,7 @@ mod address;
 mod auth;
 mod code;
 mod freshness;
+pub use freshness::frontend_is_current;
 mod in_flight;
 pub(crate) mod owned;
 mod query;

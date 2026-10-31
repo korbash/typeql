@@ -49,15 +49,18 @@ Preserve pre-existing work; do not follow an unexpected current change.
 After all edits and processes stop and required checks pass, call
 `workspace_unlock` with the assigned `repo`, a final `message` and
 `checks_complete: true`. It saves/verifies the task and prepares an empty child.
-Report its saved commit/change and checks. Unlock does not merge work, move a
-bookmark, publish or create a PR. Failed completion keeps the reservation.
+Report its saved commit/change and checks. Unlock does not integrate work. After unlock, call `submit` with the saved commit,
+then poll `submit_status` (wait_seconds at most 30) until merged, failed or conflict.
+Only the server moves local main after its gate passes. On failed/conflict,
+acquire a task workspace, fix the result and submit again. Never use
+`bookmark_set main`, rebase/squash/abandon or generic run to bypass submit. Failed completion keeps the reservation.
 
 ## Integration, recovery and cleanup
 
 A workspace lease protects its changes only until explicit unlock. Any executor
 holding its own workspace lease can merge, rebase, squash or edit released task
-results and move an authorized local bookmark, including main, with dedicated MCP
-tools. Preserve other outstanding leases, including against indirect rewrites.
+results with dedicated MCP tools. The protected destination main advances only
+through submit; other authorized bookmarks follow the ordinary lease rules. Preserve other outstanding leases, including against indirect rewrites.
 Changes adopted by the current task remain protected until its own unlock.
 
 Repository-wide undo, fetch and push require every other lease in that repository
@@ -107,12 +110,15 @@ are read directly. Rebuild Rust explicitly. Run the same tool with check for
 Rust/Lua/SQL checks; npm --prefix web test and test:e2e for frontend work.
 External consumer regressions are explicitly selected, never normal test inputs.
 
-After changes to core, app, lua/typeql/lsp, Lua runtime bridges, editor or build configuration,
-run make zed-check (or typeql-dev zed) in the assigned task workspace. Install
-matching bin/typeql, bin/typeql-check and editors/zed/extension.wasm into the actual integrated SDK only after source hashes
-match. The release LSP under app/target/release must also be current for source
-checks. Never restart user services, reload Zed or perform editor UI checks.
-Documentation-only changes need no rebuild. Do not copy binaries into a parent.
+Local checks are optional; cargo check for affected crates is the recommended
+minimum to avoid queueing compilation errors. The server runs typeql-dev gate
+before every integration into main, including matching release binaries and the
+Zed extension. Full typeql-dev check and make zed-check are required before SDK
+installation in StarPets. Install matching bin/typeql, bin/typeql-check and
+editors/zed/extension.wasm only after source hashes match the integrated SDK.
+The release LSP under app/target/release must be current for source checks.
+Never restart user services, reload Zed or perform editor UI checks.
+Documentation-only changes need no local rebuild. Do not copy binaries into a parent.
 
 For installed SDKs, do not silently rebuild Angular or mutate the installation.
 Consumer credentials, logs and previews belong to each consumer. A local library

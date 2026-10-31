@@ -43,3 +43,6 @@ agent-handoff.json
 
 /bin/
 **/web/.typeql-tests/
+
+# Verification lock
+/target/

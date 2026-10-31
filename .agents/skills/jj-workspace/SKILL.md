@@ -45,8 +45,8 @@ reserved; inspect its process before ending it.
 
 ## Finish
 
-Run the project's required checks and the smallest meaningful checks for the
-actual diff. Documentation/skill-only changes need review and skill validation,
+Local checks are optional; cargo check for affected crates is recommended.
+The server gate is mandatory for main integration. Documentation/skill-only changes need review and skill validation,
 not unrelated Rust/Lua/browser builds. Then call `jj.workspace_unlock`:
 
 ```json
@@ -54,16 +54,16 @@ not unrelated Rust/Lua/browser builds. Then call `jj.workspace_unlock`:
 ```
 
 Report the saved result and checks. Unlock saves and releases; it does not merge
-or publish. An overdue or interrupted task remains reserved. Resume only the same
-identity after inspecting work/processes; do not end a foreign activity.
+or publish. Call submit(repo, revision=saved_commit), retain its ticket and poll
+submit_status(ticket, wait_seconds <= 30) until terminal. Only merged proves
+integration into main. On failed/conflict, acquire your own workspace, continue
+from the reported result, fix it and submit a new saved result. Do not retry a
+known failure unchanged. Main is protected: never move it through bookmark_set,
+run or history rewrites. If tools are missing, report the client integration
+problem; do not create another backend or bypass ownership.
 
-Use `workspace_cleanup` only within authorized cleanup scope. It independently
-checks integration into main or an explicitly accepted named destination, local
-file contents and idle limits. Legacy quarantine and local data remain protected.
-Unlock also releases protection of the task's changes. Another executor holding
-a workspace lease may merge, rebase, squash or edit them and move main with the
-ordinary MCP tools. Adopted changes are protected until that executor unlocks.
-For integration requests use the project `jj-sync` skill; its narrow check policy
-still applies. Undo/fetch/push require other repository leases to be released;
-generic run requires all other leases coordinated by the backend to be released.
-There is no separate operator mode. Other outstanding leases remain protected.
+Full check plus zed-check is required before SDK installation. Other leases and
+legacy quarantine remain protected. Resume interrupted workspace transitions
+only under the original executor identity after inspecting work and processes.
+Cleanup still requires proven integration and preserves local/ignored files;
+release alone is not proof. Publishing needs destination-specific authorization.
