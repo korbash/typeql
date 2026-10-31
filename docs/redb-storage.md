@@ -110,6 +110,7 @@ text. Disposable computed payloads have a 64 MiB LRU budget per context;
 source text, declarations and rebuild recipes are retained. Closing a client's
 pool releases its contexts. Startup also cleans abandoned legacy snapshot files
 while preserving files with a live lock.
+The LRU eviction is being replaced: see [context-layer.md](context-layer.md).
 
 Open buffers travel in framed worker messages, never in process environment
 variables or command arguments. Explicit EngineInputs belong to the Rust host;
