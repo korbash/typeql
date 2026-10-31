@@ -22,6 +22,12 @@ true` for an isolated server-managed copy. Use the returned workspace for every
 edit, process and MCP call; creating a copy does not switch the editor or cwd.
 Re-read the base, instructions and affected files after acquisition.
 
+The primary checkout belongs to the user and always shows local `main`. Never
+edit or run checks there. The server returns a managed copy started from `main`
+for every lock (an idle copy is reused, otherwise a new one is created); work only
+in that returned path. After `main` moves, the server moves the idle, unmodified
+primary checkout onto it.
+
 Keep the lease throughout all edits, checks and saving. Its duration is an
 estimate, never permission to take another writer's workspace. Acquisition
 retries return the same assignment. Sequential tasks reuse a prepared copy;

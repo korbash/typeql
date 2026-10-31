@@ -13,8 +13,9 @@ saved snapshots. Acquire immediately before editing:
 ```
 
 Call `jj.workspace_lock`. If busy, use `wait_seconds` up to 30 or `parallel: true`.
-Use its returned workspace for every write and test. Revalidate the inspected
-base, instructions and files. Do not provision a permanent copy per task or use
+The primary checkout is the user's view of `main`: the lock returns a managed
+copy started from `main` (an idle one is reused). Use its returned workspace for
+every write and test. Revalidate the inspected base, instructions and files. Do not provision a permanent copy per task or use
 the historical `jj-workspace-owner` helper. Each child acquires under its own
 integration identity; never pass a model-managed lease token.
 
