@@ -75,7 +75,7 @@ fn lua(sdk: &Path) -> Result<()> {
 }
 // Capture nextest output and repeat useful diagnostics in the
 // final summary, so an MCP client needs only the last 200 lines.
-fn rust(sdk: &Path, project: &str, diagnostics: &mut Vec<String>) -> Result<()> {
+fn rust(sdk: &Path, project: &str, production: bool, diagnostics: &mut Vec<String>) -> Result<()> {
     let mut command = Command::new("cargo");
     command.current_dir(sdk).args([
         "nextest",
@@ -90,7 +90,15 @@ fn rust(sdk: &Path, project: &str, diagnostics: &mut Vec<String>) -> Result<()> 
         "flaky",
         "--no-fail-fast",
     ]);
-    command.args(["-E", "not test(cold_start_tests)"]);
+    // These integration suites exercise production deadlines and launch the
+    // release LSP directly. Keep their dependency explicit when ordering stages.
+    let production_suites = "binary(=engine_host_lsp) | binary(=persistent_model) | binary(=workspace_owner) | binary(=lsp_security)";
+    let filter = if project == "app" {
+        format!("not test(cold_start_tests) & {}({production_suites})", if production { "" } else { "not " })
+    } else {
+        "not test(cold_start_tests)".to_owned()
+    };
+    command.args(["-E", &filter]);
     super::command::cargo_environment(&mut command);
     let output = command.output()?;
     use std::io::Write;
@@ -164,19 +172,19 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
                 details.push(format!("{}: {error}", $name));
                 failed = true;
             }
-            rows.push(($name.to_string(), timer.elapsed(), ok));
+            rows.push(($name.to_string(), timer.elapsed(), if ok { "PASS" } else { "FAIL" }));
             ok
         }};
     }
     let ready = step!("frontend", frontend(sdk))
-        && step!("release binaries", build(sdk, true))
         && step!(
             "debug fixtures",
             cargo(sdk, "app", "build", &["--bin", "typeql-lsp", "--examples"])
         );
     if ready {
+        let mut rust_ok = true;
         for project in ["protocol", "core", "app"] {
-            step!(format!("Rust {project}"), rust(sdk, project, &mut details));
+            rust_ok &= step!(format!("Rust {project}"), rust(sdk, project, false, &mut details));
             if full {
                 step!(
                     format!("Rust doctests {project}"),
@@ -184,9 +192,22 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
                 );
             }
         }
-        step!("Lua syntax", lua(sdk));
-        step!("Lua and SQL suites", sql_and_lua(sdk));
-        step!("Zed", zed(sdk));
+        if full || rust_ok {
+            if step!("release binaries", build(sdk, true)) {
+                step!("Rust app production", rust(sdk, "app", true, &mut details));
+                step!("Lua syntax", lua(sdk));
+                step!("Lua and SQL suites", sql_and_lua(sdk));
+                step!("Zed", zed(sdk));
+            } else {
+                for name in ["Rust app production", "Lua syntax", "Lua and SQL suites", "Zed"] {
+                    rows.push((name.to_string(), std::time::Duration::ZERO, "SKIP"));
+                }
+            }
+        } else {
+            for name in ["release binaries", "Rust app production", "Lua syntax", "Lua and SQL suites", "Zed"] {
+                rows.push((name.to_string(), std::time::Duration::ZERO, "SKIP"));
+            }
+        }
         if full {
             step!(
                 "cold start",
@@ -257,12 +278,12 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
         }
     }
     eprintln!("\nGate summary ({:.2}s)", started.elapsed().as_secs_f64());
-    for (name, elapsed, ok) in rows {
+    for (name, elapsed, status) in rows {
         eprintln!(
             "{} | {:.2}s | {}",
             name,
             elapsed.as_secs_f64(),
-            if ok { "PASS" } else { "FAIL" }
+            status
         );
     }
     for detail in details {
