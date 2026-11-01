@@ -1,4 +1,5 @@
 local tq=require('typeql');local N=require('typeql.native');local J=require('typeql.json')
+assert(require('typeql.explorer').run({}, {'--warmup'}).ready==false, 'ordinary SDK values have no Explorer graph')
     local calls={};local original=N.request
     N.request=function(request) local key=request.method or request.operation;calls[key]=(calls[key] or 0)+1;return original(request) end
     local p=tq.project();local Row=p:dimension{name='CacheRow',metrics={amount=tq.returns(tq.Number)}}

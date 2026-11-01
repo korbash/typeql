@@ -85,11 +85,23 @@ impl Engine {
         let store = storage::Store::overlay(base, path)?;
         Ok(Self(std::rc::Rc::new(context::CoreContext::new(store))))
     }
+    /// Contexts initially share the immutable delta. A later edit detaches only
+    /// changed table pages, so independently owned commands cannot overwrite one another.
+    pub fn fork_context(&self) -> Result<Self, CoreError> {
+        let context = context::CoreContext::new(self.0.store.fork_context()?);
+        if let Some(snapshot) = self.0.explorer.borrow().snapshot() {
+            *context.explorer.borrow_mut() = explorer::State::from_snapshot(snapshot);
+        }
+        Ok(Self(std::rc::Rc::new(context)))
+    }
     pub fn overlay_bytes(&self) -> u64 {
         self.0.store.overlay_bytes()
     }
-    /// Budget for the full private delta. Evict computed payloads first; reject
-    /// the commit if retained sources, declarations and recipes exceed it.
+    pub fn overlay_records(&self) -> u64 {
+        self.0.store.overlay_records()
+    }
+    /// Hard limit for the complete context delta; exceeding it aborts without eviction.
+
     pub fn set_context_memory_limit(&self, bytes: u64) {
         self.0.store.context_memory_limit(bytes);
     }
@@ -125,12 +137,43 @@ impl Engine {
         inputs: EngineInputs,
         snapshot: Option<typeql_protocol::inputs::Snapshot>,
     ) -> Result<(), CoreError> {
+        let same_inputs = self
+            .0
+            .store
+            .explicit_inputs
+            .borrow()
+            .as_ref()
+            .is_some_and(|old| {
+                let environment = |values: &std::collections::HashMap<String, String>| {
+                    values
+                        .iter()
+                        .filter(|(name, _)| {
+                            !matches!(
+                                name.as_str(),
+                                "TYPEQL_ENGINE_SESSION"
+                                    | "TYPEQL_ENGINE_ID"
+                                    | "TYPEQL_EXPLORER_URL"
+                                    | "TYPEQL_EXPLORER_TOKEN"
+                            )
+                        })
+                        .map(|(name, value)| (name.clone(), value.clone()))
+                        .collect::<std::collections::BTreeMap<_, _>>()
+                };
+                old.overlays == inputs.overlays
+                    && old.environment_hashes == inputs.environment_hashes
+                    && environment(&old.environment) == environment(&inputs.environment)
+            });
+        let previous_revision = self.0.store.model_revision();
+        let previous_graph = (same_inputs && self.0.store.is_context())
+            .then(|| self.0.explorer.borrow().snapshot())
+            .flatten();
         let root = inputs.root.to_string_lossy().into_owned();
         let hash = inputs.engine_hash.clone();
         let before = self.0.store.cache_epoch.get();
         self.0.store.reset_request();
         *self.0.store.explicit_inputs.borrow_mut() = Some(inputs);
         let result = (|| {
+            self.0.store.discard_matched_context()?;
             self.0.store.start_command()?;
             if let Some(snapshot) = snapshot {
                 self.0.store.configure_snapshot(&root, &hash, snapshot)?;
@@ -146,6 +189,13 @@ impl Engine {
             self.reset_session();
         } else if self.0.store.cache_epoch.get() != before {
             self.reset_session();
+            // Dropping request scratch must not change the generation of an
+            // unchanged model. The next graph ensure still checks its signature.
+            if let Some(graph) =
+                previous_graph.filter(|_| previous_revision == self.0.store.model_revision())
+            {
+                *self.0.explorer.borrow_mut() = explorer::State::from_snapshot(graph);
+            }
         }
         result
     }

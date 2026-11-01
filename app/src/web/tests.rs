@@ -350,6 +350,21 @@ async fn http_disconnect_cancels_sql_and_releases_query_limit() {
     .await
     .unwrap();
     assert!(compiled["generation"].is_string(), "{compiled}");
+    let repeated: Value = post(
+        &client,
+        &base,
+        &token,
+        "/api/compile",
+        json!({"name":"queries.items"}),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(
+        compiled["generation"], repeated["generation"],
+        "unchanged preview inputs must retain their generation"
+    );
     let payload = json!({"selector":{"path":"queries.items"},"generation":compiled["generation"],"database":"FIXTURE_DB","parameters":{}});
     let path = "/api/execute".to_owned();
     let mut requests = Vec::new();

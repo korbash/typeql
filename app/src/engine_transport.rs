@@ -63,8 +63,10 @@ impl Transport {
         {
             return self.semantic_ids(call);
         }
+        // An allocated ID is needed immediately by dependent publications.
         if std::env::var("TYPEQL_ENGINE_BATCH").as_deref() != Ok("0")
             && call["operation"] == "storage"
+            && call["return_id"] != true
             && matches!(
                 call["method"].as_str(),
                 Some("definition_put" | "lexical_put")
@@ -327,6 +329,7 @@ impl Transport {
             failed_write |= write;
             let failure = reply.error.ok_or("missing engine failure")?;
             let failure = match failure.code.as_str() {
+                "preparing" => CoreError::Preparing,
                 "input-conflict" => CoreError::InputConflict(failure.message),
                 "storage" => CoreError::Storage(failure.message),
                 "resource-limit" => CoreError::Limit(failure.message),

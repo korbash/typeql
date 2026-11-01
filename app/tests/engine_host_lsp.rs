@@ -311,30 +311,35 @@ fn saved_input_change_during_build_restarts_once_for_the_new_version() {
 }
 #[cfg(target_os = "linux")]
 #[test]
-fn cancellation_reaps_the_query_process_within_100ms_and_sigkill_keeps_saved_model() {
+fn edits_reap_background_work_within_100ms_and_sigkill_keeps_saved_model() {
     let mut lsp = Lsp::new(0.0);
     lsp.open(SOURCE);
     string_hover(&lsp.hover_ready(2, 2));
     let source=format!("local f=assert(io.open('query-pid','w'));local p=assert(io.open('/proc/self/stat'));f:write(p:read('*l'):match('^%d+'));p:close();f:close();while true do end\n{SOURCE}");
     lsp.change(2, &source);
-    lsp.hover(3, 3);
     lsp.wait_file("query-pid");
     let pid: i32 = fs::read_to_string(lsp.root.join("query-pid"))
         .unwrap()
         .parse()
         .unwrap();
+    lsp.hover(3, 3);
+    let pending = lsp.response(3);
+    assert_eq!(
+        pending["result"]["data"]["freshness"]["state"], "preparing",
+        "{pending}"
+    );
     let start = Instant::now();
-    lsp.send(json!({"method":"$/cancelRequest","params":{"id":3}}));
-    assert_eq!(lsp.response(3)["error"]["code"], -32800);
+    lsp.change(3, SOURCE);
     while unsafe { libc::kill(pid, 0) } == 0 {
         assert!(
             start.elapsed() < Duration::from_millis(100),
-            "worker outlived cancellation"
+            "worker outlived the change signal"
         );
         std::thread::sleep(Duration::from_millis(1));
     }
+    string_hover(&lsp.hover_ready(4, 2));
     fs::remove_file(lsp.root.join("query-pid")).unwrap();
-    lsp.hover(4, 3);
+    lsp.change(4, &source);
     lsp.wait_file("query-pid");
     let pid: i32 = fs::read_to_string(lsp.root.join("query-pid"))
         .unwrap()
@@ -343,13 +348,14 @@ fn cancellation_reaps_the_query_process_within_100ms_and_sigkill_keeps_saved_mod
     unsafe {
         libc::kill(pid, libc::SIGKILL);
     }
-    let killed = lsp.response(4);
-    assert!(
-        killed.get("error").is_some(),
-        "worker death must be reported: {killed}"
+    lsp.hover(5, 3);
+    let killed = lsp.response(5);
+    assert_eq!(
+        killed["result"]["data"]["freshness"]["state"], "preparing",
+        "{killed}"
     );
-    lsp.change(3, SOURCE);
-    string_hover(&lsp.hover_ready(5, 2));
+    lsp.change(5, SOURCE);
+    string_hover(&lsp.hover_ready(6, 2));
     assert_eq!(lsp.builds(), 1);
     lsp.stop();
 }
@@ -813,13 +819,23 @@ fn independent_modules_progress_and_cyclic_imports_finish_with_diagnostics() {
 }
 
 #[test]
-fn an_independent_document_does_not_wait_for_the_project_factory() {
-    let mut lsp = Lsp::new(30.0);
+fn independent_unsaved_document_waits_for_the_base_without_blocking_reads() {
+    let mut lsp = Lsp::new(3.0);
     lsp.wait_file("builds");
     let source = "local tq=require('typeql')\nlocal value=tq.String\nlocal result=value\n";
     let started = Instant::now();
     lsp.open(source);
-    let response = lsp.hover_ready(2, 2);
+    lsp.hover(2, 2);
+    let preparing = lsp.response(2);
+    assert_eq!(
+        preparing["result"]["data"]["freshness"]["state"], "preparing",
+        "{preparing}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "reading flags blocked on the saved builder"
+    );
+    let response = lsp.hover_ready(3, 2);
     assert!(
         response["result"]["contents"]["value"]
             .as_str()
@@ -827,15 +843,12 @@ fn an_independent_document_does_not_wait_for_the_project_factory() {
         "{response}"
     );
     assert!(
-        started.elapsed() < Duration::from_secs(15),
-        "independent hover waited for the entire model"
+        started.elapsed() >= Duration::from_secs(2),
+        "the context computed its own cold base"
     );
-    lsp.send(json!({"id":3,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":lsp.uri()}}}));
-    let report = lsp.response(3);
+    assert_eq!(lsp.builds(), 1);
+    lsp.send(json!({"id":4,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":lsp.uri()}}}));
+    let report = lsp.response(4);
     assert_eq!(report["result"]["items"], json!([]), "{report}");
-    assert!(
-        started.elapsed() < Duration::from_secs(15),
-        "independent diagnostic waited for the entire model"
-    );
     lsp.stop();
 }

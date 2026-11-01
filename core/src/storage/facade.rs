@@ -1083,7 +1083,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 if stored != function_id || args != arguments {
                     return Err("function application hash collision".into());
                 }
-                if !db.check_current(result)? {
+                if db.invalidated(result)? {
                     return Ok(Value::Null);
                 }
                 db.observe_saved_inputs(&[id])?;
@@ -1327,6 +1327,14 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 paths.sort();
                 Ok(json!(paths))
             })
+        }
+        "context_compute" => {
+            let selector = request["selector"]
+                .as_str()
+                .ok_or("missing registry selector")?;
+            let id = db.find_selected_id(Role::Definition, selector)?;
+            db.context_compute(id, None)?;
+            Ok(json!(true))
         }
         "registry_get" => {
             let selector = request["selector"]

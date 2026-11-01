@@ -33,6 +33,7 @@ enum Message {
     ReleasePool(u64),
     ReadyDefinition(u64, Value, PathBuf, u64, String, Answer<Value>),
     Invalidate,
+    BuilderWait,
     Refresh(Workspace, crate::inputs::Snapshot, Answer<()>),
     Stats(Answer<Value>),
     Observed(u64, Answer<Value>),
@@ -51,6 +52,7 @@ pub struct Endpoint {
 #[derive(Clone)]
 pub struct Host {
     published: Published,
+    read_preparing: Arc<std::sync::atomic::AtomicU64>,
     sender: channel::UnboundedSender<Message>,
     _lifetime: Option<Arc<Lifetime>>,
     remote: Option<crate::workspace_owner::Client>,
@@ -85,6 +87,7 @@ impl Host {
         let (sender, _) = channel::unbounded_channel();
         Self {
             published: Default::default(),
+            read_preparing: Default::default(),
             sender,
             _lifetime: None,
             remote: Some(client),
@@ -158,6 +161,7 @@ impl Host {
                             Some(Message::ReleasePool(pool))=>state.release_pool(pool),
                             Some(Message::ReadyDefinition(pool,buffers,path,offset,name,answer))=>{let _=answer.send(state.ready_definition(pool,buffers,path,offset,&name));}
                             Some(Message::Invalidate) => state.retire_overlays(),
+                            Some(Message::BuilderWait) => state.builder_waits += 1,
                             Some(Message::Refresh(workspace, snapshot, answer)) => {
                                 state.refreshes.push_back((workspace, snapshot, answer))
                             }
@@ -185,6 +189,7 @@ impl Host {
         }
         Ok(Self {
             published,
+            read_preparing: Default::default(),
             sender: sender.clone(),
             _lifetime: Some(Arc::new(Lifetime {
                 sender,
@@ -199,6 +204,42 @@ impl Host {
     }
     /// Never enters the actor mailbox. The database supplies an independent
     /// read transaction even while a recipe holds the writer transaction.
+    pub(crate) fn record_builder_wait(&self) {
+        let _ = self.sender.send(Message::BuilderWait);
+    }
+    pub(crate) fn signal_buffers(&self, pool: u64, buffers: Value) -> Result<(), String> {
+        if let Some(remote) = &self.remote {
+            return remote
+                .call(
+                    "context_inputs_changed",
+                    json!({"pool":pool,"buffers":buffers}),
+                )
+                .map(|_| ());
+        }
+        let mut models = self.published.write().unwrap();
+        let mut model = models.get(&pool).or_else(|| models.get(&0)).cloned();
+        if let Some(model) = model.as_mut() {
+            let inputs = buffers
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|buffer| {
+                    let path = buffer["uri"]
+                        .as_str()
+                        .and_then(|uri| crate::platform::uri_path(uri).ok())?;
+                    Some((
+                        crate::platform::normalized(&path),
+                        buffer["source"].as_str().map(str::to_owned),
+                    ))
+                })
+                .collect();
+            model.signal_buffers(inputs).map_err(|e| e.to_string())?;
+        }
+        if let Some(model) = model {
+            models.insert(pool, model);
+        }
+        Ok(())
+    }
     pub(crate) fn read_model(&self, pool: u64, mut request: Value) -> Result<Value, String> {
         if let Some(remote) = &self.remote {
             request["pool"] = json!(pool);
@@ -206,12 +247,25 @@ impl Host {
         }
         let model = {
             let models = self.published.read().unwrap();
-            models.get(&pool).or_else(|| models.get(&0)).cloned()
+            let model = models.get(&pool).or_else(|| models.get(&0));
+            if request["kind"] == "explorer" && model.is_some_and(|m| m.shares_saved_inputs()) {
+                models.get(&0).or(model).cloned()
+            } else {
+                model.cloned()
+            }
         };
-        match model {
+        let result = match model {
             Some(model) => model.query(&request).map_err(|e| e.to_string()),
-            None => Ok(Value::Null),
+            None => Ok(typeql_core::PublishedModel::preparing()),
+        };
+        if result
+            .as_ref()
+            .is_ok_and(|v| v["freshness"]["state"] == "preparing")
+        {
+            self.read_preparing
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
+        result
     }
     pub fn connect(&self) -> Result<Endpoint, String> {
         self.connect_cancellable(|| false)
@@ -480,9 +534,16 @@ impl Host {
         self.sender
             .send(Message::Stats(send))
             .map_err(|e| e.to_string())?;
-        receive
+        let mut stats = receive
             .recv_timeout(std::time::Duration::from_secs(3))
-            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())??;
+        stats["preparing_replies"] = json!(
+            stats["preparing_replies"].as_u64().unwrap_or(0)
+                + self
+                    .read_preparing
+                    .load(std::sync::atomic::Ordering::Relaxed)
+        );
+        Ok(stats)
     }
     pub fn observed_inputs(&self, session: u64) -> Result<Value, String> {
         if let Some(remote) = &self.remote {
@@ -542,6 +603,8 @@ struct State {
     sequence: u64,
     calls: u64,
     aborts: u64,
+    preparing_replies: u64,
+    builder_waits: u64,
     commits: u64,
     methods: BTreeMap<String, (u64, u64)>,
     observed: Arc<Mutex<BTreeMap<PathBuf, Option<crate::inputs::Stamp>>>>,
@@ -759,6 +822,8 @@ impl State {
             sequence: 1,
             calls: 0,
             aborts: 0,
+            preparing_replies: 0,
+            builder_waits: 0,
             commits: 0,
             methods: BTreeMap::new(),
             observed,
@@ -947,6 +1012,13 @@ impl State {
                     .engine
                     .configure_snapshot(inputs, self.snapshot.clone())
                     .map_err(|e| e.to_string())?;
+                self.published.write().unwrap().insert(
+                    0,
+                    self.engines[&1]
+                        .engine
+                        .published()
+                        .map_err(|e| e.to_string())?,
+                );
                 self.ensure_snapshot()?;
                 Ok(1)
             })();
@@ -982,7 +1054,7 @@ impl State {
                 .collect::<BTreeMap<_, _>>(),
         )
         .unwrap();
-        let key = json!({"pool":pool,"files":key});
+        let key = json!({"pool":pool,"files":key,"environment":environment});
         if isolated {
             for (id, engine) in &mut self.engines {
                 if *id != 1 && engine.key["pool"] == pool {
@@ -998,7 +1070,10 @@ impl State {
                 **id != 1
                     && !e.retired
                     && e.owner.is_none()
-                    && !self.sessions.values().any(|s| s.engine == Some(**id))
+                    && !self
+                        .sessions
+                        .iter()
+                        .any(|(other, s)| *other != session && s.engine == Some(**id))
                     && e.key["pool"] == key["pool"]
                     && !isolated
             })
@@ -1061,12 +1136,42 @@ impl State {
         if !self.sessions.contains_key(&session) {
             return Err("engine session disconnected".into());
         }
-        let mut engine = Engine::overlay(
-            self.snapshot_base
-                .clone()
-                .ok_or("Missing immutable snapshot_base")?,
-            &self.workspace.root,
-        )
+        if self.engines.len() > 64 {
+            return Err("Active context layer limit exceeded (64)".into());
+        }
+        let shared = self
+            .engines
+            .iter()
+            .find(|(id, owned)| {
+                **id != 1
+                    && !owned.retired
+                    && owned.owner.is_none()
+                    && owned.key["files"] == key["files"]
+                    && owned.key["environment"] == key["environment"]
+            })
+            .map(|(id, _)| *id);
+        let mut engine = match shared {
+            Some(id) => {
+                let owned = self.engines.get_mut(&id).unwrap();
+                if owned
+                    .engine
+                    .refresh_context_base()
+                    .map_err(|e| e.to_string())?
+                {
+                    self.published.write().unwrap().insert(
+                        owned.key["pool"].as_u64().unwrap_or(0),
+                        owned.engine.published().map_err(|e| e.to_string())?,
+                    );
+                }
+                owned.engine.fork_context()
+            }
+            None => Engine::overlay(
+                self.snapshot_base
+                    .clone()
+                    .ok_or("Missing immutable snapshot_base")?,
+                &self.workspace.root,
+            ),
+        }
         .map_err(|e| e.to_string())?;
         engine
             .configure_snapshot(inputs, self.snapshot.clone())
@@ -1116,7 +1221,21 @@ impl State {
             .get_mut(&1)
             .unwrap()
             .engine
-            .configure_snapshot(inputs, snapshot)
+            .configure_snapshot(inputs, snapshot)?;
+        self.published
+            .write()
+            .unwrap()
+            .insert(0, self.engines[&1].engine.published()?);
+        for (id, context) in &mut self.engines {
+            if *id != 1 && context.owner.is_none() {
+                context.engine.refresh_context_base()?;
+                self.published.write().unwrap().insert(
+                    context.key["pool"].as_u64().unwrap_or(0),
+                    context.engine.published()?,
+                );
+            }
+        }
+        Ok(())
     }
     fn ready_definition(
         &mut self,
@@ -1146,11 +1265,8 @@ impl State {
             **id != 1
                 && !owned.retired
                 && owned.owner.is_none()
-                && owned.key == json!({"pool":pool,"files":files})
-                && !self
-                    .sessions
-                    .values()
-                    .any(|session| session.engine == Some(**id))
+                && owned.key["pool"] == pool
+                && owned.key["files"] == files
         }) else {
             return Ok(Value::Null);
         };
@@ -1289,7 +1405,12 @@ impl State {
         entry.1 += ns;
         let mut reply = match result {
             Ok(value) => Reply::value(value, ns),
-            Err(error) => Reply::failure(error.code(), error.to_string(), ns),
+            Err(error) => {
+                if error == CoreError::Preparing {
+                    self.preparing_replies += 1;
+                }
+                Reply::failure(error.code(), error.to_string(), ns)
+            }
         };
         reply.semantic_epoch = self
             .engines
@@ -1472,6 +1593,9 @@ impl State {
                 entry.aborted = true;
                 return Ok(json!(true));
             }
+            if method == "begin" && engine.owner.is_none() && packet.engine != 1 {
+                engine.engine.refresh_context_base()?;
+            }
             let result = engine.engine.command(method);
             if method == "begin" && result.is_ok() {
                 engine.owner = Some(session);
@@ -1490,11 +1614,22 @@ impl State {
             if packet.engine == 1 && method == "commit" && result.is_ok() {
                 for (id, context) in &mut self.engines {
                     if *id != 1 && context.owner.is_none() {
-                        let _ = context.engine.refresh_context_base();
+                        context.engine.refresh_context_base()?;
+                        self.published.write().unwrap().insert(
+                            context.key["pool"].as_u64().unwrap_or(0),
+                            context.engine.published()?,
+                        );
                     }
                 }
             }
-            if method == "commit" && result.is_ok() && entry.publish {
+            if method == "commit" && result.is_ok() {
+                if packet.engine != 1 {
+                    self.engines
+                        .get_mut(&packet.engine)
+                        .unwrap()
+                        .engine
+                        .refresh_context_base()?;
+                }
                 let engine = &self.engines[&packet.engine];
                 let pool = if packet.engine == 1 {
                     0
@@ -1516,13 +1651,16 @@ impl State {
             return engine.engine.request(call);
         }
         if engine.owner.is_none() {
+            if packet.engine != 1 {
+                engine.engine.refresh_context_base()?;
+            }
             engine.engine.command("begin")?;
             engine.owner = Some(session);
         }
         engine.engine.request(call)
     }
     fn stats(&self) -> Value {
-        json!({"snapshot_copies":0,"read_snapshots":self.read_snapshots,"read_snapshot_ns":self.read_snapshot_ns,"snapshot_base_bytes":self.snapshot_base.as_ref().map_or(0,|s|s.bytes()),"private_bytes":self.engines.values().map(|e|e.engine.overlay_bytes()).sum::<u64>(),"calls":self.calls,"commits":self.commits,"aborts":self.aborts,"sessions":self.sessions.len(),"engines":self.engines.len(),"database_opens":self.engines.values().map(|e|e.engine.database_opens()).sum::<u64>(),"saved_database_opens":self.engines[&1].engine.database_opens(),"methods":self.methods})
+        json!({"contexts":self.engines.iter().filter(|(id,_)|**id!=1).map(|(id,e)|json!({"engine":id,"pool":e.key["pool"],"bytes":e.engine.overlay_bytes(),"records":e.engine.overlay_records()})).collect::<Vec<_>>(),"preparing_replies":self.preparing_replies,"builder_waits":self.builder_waits,"snapshot_copies":0,"read_snapshots":self.read_snapshots,"read_snapshot_ns":self.read_snapshot_ns,"snapshot_base_bytes":self.snapshot_base.as_ref().map_or(0,|s|s.bytes()),"private_bytes":self.engines.values().map(|e|e.engine.overlay_bytes()).sum::<u64>(),"calls":self.calls,"commits":self.commits,"aborts":self.aborts,"sessions":self.sessions.len(),"engines":self.engines.len(),"database_opens":self.engines.values().map(|e|e.engine.database_opens()).sum::<u64>(),"saved_database_opens":self.engines[&1].engine.database_opens(),"methods":self.methods})
     }
     fn shutdown(&mut self) {
         self.published.write().unwrap().clear();
@@ -1912,6 +2050,8 @@ mod tests {
         let script = root.join("fault.lua");
         std::fs::write(&script,r#"local N=require('typeql.native')
 N.request{operation='allocate'}
+local scope=N.request{operation='storage',method='lexical_put',path='fixture.lua',offset=0,ordinal=1,bindings={},return_id=true}
+assert(math.type(scope)=='integer','lexical publication must return its ID before dependent writes')
 N.request{operation='storage',method='lexical_put',path='fixture.lua',offset=0,ordinal=0,bindings={}}
 assert(not pcall(N.request,{operation='allocate'}))
 assert(not pcall(N.request,{operation='allocate'}))
@@ -2001,7 +2141,7 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
         client
     }
     #[test]
-    fn module_commits_retain_the_last_complete_read_publication() {
+    fn module_commits_hide_stale_bindings_until_the_builder_republishes_them() {
         let (root, host) = fixture();
         let path = root.join("model.lua");
         std::fs::write(&path, "local x=1\nreturn x\n").unwrap();
@@ -2026,8 +2166,8 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
         assert!(writer.call(json!({"operation":"storage","method":"definition_put","id":id,"definition":{"kind":"Literal","value":2}})).ok);
         writer.command("commit");
         let retained = host.read_model(0, request.clone()).unwrap();
-        assert_eq!(retained["object"]["value"], 1);
-        assert_eq!(retained["freshness"]["state"], "stale");
+        assert_eq!(retained["freshness"]["state"], "preparing");
+        assert!(retained["object"].is_null());
 
         assert!(
             writer
@@ -2035,6 +2175,7 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
                 .ok
         );
         writer.command("begin");
+        assert!(writer.call(json!({"operation":"storage","method":"lexical_put","path":path,"offset":10,"ordinal":1,"bindings":{"x":{"local":true,"value":{"kind":"Object","value":id}}}})).ok);
         writer.command("commit");
         let completed = host.read_model(0, request).unwrap();
         assert_eq!(completed["object"]["value"], 2);

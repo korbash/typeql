@@ -600,8 +600,10 @@ plain!(Scope, |v: &Scope, _: &Store, _: Role, _: &[u8]| Ok(v
     .chain(v.owner_file_id)
     .chain(v.imports.iter().copied())
     .collect()));
+// Local bindings keep their explicit target when namespace imports change.
+// Lookup computations depend on the scope; the binding itself depends only on
+// its target and source. Rebuilding a scope explicitly removes its old names.
 plain!(Binding, |v: &Binding, _: &Store, _: Role, _: &[u8]| Ok([
-    Some(v.scope_id),
     Some(v.target_id),
     v.file_id
 ]

@@ -24,6 +24,25 @@ pub const REQUEST_CANCELLED: &str = "TypeQL request cancelled";
 pub const INPUTS_CHANGED: &str = "TypeQL inputs changed during request";
 const INTERACTIVE_DEADLINE: &str = "Interactive Lua evaluation exceeded the 1800 ms request budget";
 
+fn saved_document_module(workspace: &Workspace, uri: &str) -> Option<String> {
+    let path = crate::platform::uri_path(uri).ok()?;
+    if !path.is_file() {
+        return None;
+    }
+    let relative = path
+        .strip_prefix(&workspace.root)
+        .ok()?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let relative = relative.strip_prefix("lua/").unwrap_or(&relative);
+    let relative = relative.strip_suffix(".lua")?;
+    Some(
+        relative
+            .strip_suffix("/init")
+            .unwrap_or(relative)
+            .replace('/', "."),
+    )
+}
 fn needs_saved_model(
     workspace: &Workspace,
     operation: &str,
@@ -403,6 +422,7 @@ pub fn run_remote(
 }
 #[derive(Default)]
 pub struct Worker {
+    pub(crate) saved_modules: std::collections::BTreeSet<String>,
     snapshot_reads: bool,
     request_deadline: Option<(Instant, &'static str)>,
     query_pending: bool,
@@ -454,7 +474,9 @@ impl Drop for Worker {
 }
 impl Worker {
     pub(crate) fn read_handle(&self) -> Option<(Host, u64)> {
-        Some((self.runtime.as_ref()?.host.clone(), self.pool?))
+        // Published reads without a private pool use the saved publication (0),
+        // exactly like this worker's own read_model calls.
+        Some((self.runtime.as_ref()?.host.clone(), self.pool.unwrap_or(0)))
     }
     fn wave_begin(&mut self, workspace: &Workspace) {
         self.wave.clear();
@@ -645,8 +667,27 @@ impl Worker {
             let mut response =
                 self.raw(workspace, &host, "model", json!({}), json!([]), None, true)?;
             let errors = self.replay(workspace, &host, json!([]), None, true, &response["work"])?;
+            if response["ok"] == true {
+                let graph = self.raw(
+                    workspace,
+                    &host,
+                    "explorer",
+                    json!({"args":["--warmup"]}),
+                    json!([]),
+                    None,
+                    true,
+                )?;
+                if graph["ok"] != true {
+                    return Err(graph["error"]
+                        .as_str()
+                        .unwrap_or("Cannot publish the saved graph")
+                        .into());
+                }
+            }
             response["calculation_errors"] = json!(errors);
             response["wave"] = json!(self.wave);
+            response["saved_modules"] = json!(self.saved_modules);
+            response["module_failures"] = json!(self.module_failures);
             Ok(response)
         })();
         self.wave_end(workspace);
@@ -665,10 +706,40 @@ impl Worker {
         explorer: Option<&Explorer>,
         builder: bool,
     ) -> Result<(), String> {
-        let modules = self
+        let wave = self
             .unit_wave
-            .get_or_insert_with(|| crate::scheduler::Wave::new(&overlays))
-            .modules(workspace);
+            .get_or_insert_with(|| crate::scheduler::Wave::new(&overlays));
+        let mut modules = wave.modules(workspace);
+        let extra_modules: std::collections::BTreeSet<String> = if builder {
+            self.saved_modules.clone()
+        } else {
+            overlays
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|buffer| buffer["source"].as_str())
+                .flat_map(|source| typeql_protocol::lua::module_policy(source).imports)
+                .collect()
+        };
+        for module in extra_modules {
+            let mut dependency = workspace.clone();
+            dependency.entrypoint = module;
+            for row in wave.modules(&dependency) {
+                if !modules
+                    .iter()
+                    .any(|existing| existing["name"] == row["name"])
+                {
+                    modules.push(row);
+                }
+            }
+        }
+        if builder {
+            self.saved_modules.extend(
+                modules
+                    .iter()
+                    .filter_map(|row| row["name"].as_str().map(str::to_owned)),
+            );
+        }
         let work = self.raw(
             workspace,
             host,
@@ -899,47 +970,34 @@ impl Worker {
         self.wave_begin(&workspace);
         let result = (|| {
             let overlays=json!(documents.iter().map(|(uri,doc)|json!({"uri":crate::platform::canonical_uri(uri).unwrap_or_else(|_|uri.clone()),"source":doc.text,"probe_offsets":doc.probe_offsets})).collect::<Vec<_>>());
-            if !runtime.ready_hint() {
-                let mut independent = 0;
-                // Publish standalone documents before waiting for the saved
-                // factory. Interactive fallback VMs have bounded lifetimes;
-                // repeated requests must not be their only way to make progress.
-                for (uri, document) in documents {
-                    let request =
-                        json!({"uri":crate::platform::canonical_uri(uri)?,"source":document.text});
-                    if !needs_saved_model(&workspace, "diagnostic", &request, &overlays) {
-                        if self.cancelled() {
-                            return Err(REQUEST_CANCELLED.into());
-                        }
-                        self.raw(
-                            &workspace,
-                            &runtime.host,
-                            "diagnostic",
-                            request,
-                            overlays.clone(),
-                            None,
-                            false,
-                        )?;
-                        independent += 1;
-                    }
-                }
-                if independent == documents.len() && independent > 0 {
-                    return Ok(());
-                }
-            }
+            runtime.require_modules(
+                documents
+                    .values()
+                    .flat_map(|doc| typeql_protocol::lua::module_policy(&doc.text).imports)
+                    .chain(
+                        documents
+                            .keys()
+                            .filter_map(|uri| saved_document_module(&workspace, uri)),
+                    )
+                    .collect(),
+            )?;
+            // Saved-model errors are reported by the module wave below; only
+            // cancellation and the client budget stop this request.
             let wait_until = self
                 .restricted
                 .then(|| Instant::now() + evaluation_budget());
-            if let Err(error) = runtime
+            if runtime
                 .wait(|| self.cancelled() || wait_until.is_some_and(|at| Instant::now() >= at))
+                .is_err()
             {
-                return Err(if self.cancelled() {
-                    REQUEST_CANCELLED.into()
-                } else if wait_until.is_some_and(|at| Instant::now() >= at) {
-                    "Saved model preparation exceeded the client evaluation budget".into()
-                } else {
-                    error
-                });
+                if self.cancelled() {
+                    return Err(REQUEST_CANCELLED.into());
+                }
+                if wait_until.is_some_and(|at| Instant::now() >= at) {
+                    return Err(
+                        "Saved model preparation exceeded the client evaluation budget".into(),
+                    );
+                }
             }
             self.modules(&workspace, &runtime.host, overlays.clone(), None, false)?;
             let response = self.raw(
@@ -980,6 +1038,21 @@ impl Worker {
                     .as_str()
                     .unwrap_or("Project recalculation failed")
                     .to_owned());
+            }
+            let graph = self.raw(
+                &workspace,
+                &runtime.host,
+                "explorer",
+                json!({"args":["--warmup"]}),
+                overlays,
+                None,
+                false,
+            )?;
+            if graph["ok"] != true {
+                return Err(graph["error"]
+                    .as_str()
+                    .unwrap_or("Cannot publish the context graph")
+                    .into());
             }
             Ok(())
         })();
@@ -1062,14 +1135,89 @@ impl Worker {
         let workspace = Workspace::load(root)?;
         workspace.verify()?;
         let runtime = self.runtime(&workspace)?;
+        if !self.snapshot_reads {
+            let modules = overlays
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|b| b["source"].as_str())
+                .chain(request["source"].as_str())
+                .chain(request["target"]["source"].as_str())
+                .flat_map(|source| typeql_protocol::lua::module_policy(source).imports)
+                .chain(
+                    overlays
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|b| b["uri"].as_str())
+                        .chain(request["uri"].as_str())
+                        .chain(request["target"]["uri"].as_str())
+                        .filter_map(|uri| saved_document_module(&workspace, uri)),
+                )
+                .collect();
+            runtime.require_modules(modules)?;
+        }
+        // Background/CLI contexts wait for the sole saved writer, including
+        // standalone documents with edits. Interactive readers return flags.
+        if (!self.snapshot_reads || operation == "diagnostic")
+            && !runtime.ready_hint()
+            && runtime.host.stats()?["saved_script_reserved"] != true
+        {
+            if let Err(error) = runtime.wait(|| self.cancelled()) {
+                if self.cancelled() {
+                    return Err(error);
+                }
+                if operation != "diagnostic" {
+                    return Ok(crate::native_lsp::render(
+                        operation,
+                        &request,
+                        &typeql_core::PublishedModel::preparing(),
+                        explorer,
+                    )
+                    .unwrap_or_else(typeql_core::PublishedModel::preparing));
+                }
+            }
+        }
+        if operation == "diagnostic" {
+            // A saved error does not describe an unsaved replacement of that
+            // module or one of its dependencies. Its private wave owns errors.
+            let changed: std::collections::BTreeSet<_> = overlays
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|buffer| {
+                    let path = crate::platform::uri_path(buffer["uri"].as_str()?).ok()?;
+                    (fs::read_to_string(&path).ok().as_deref() != buffer["source"].as_str())
+                        .then_some(path)
+                })
+                .collect();
+            for (name, error) in runtime.module_failures()? {
+                let mut dependency = workspace.clone();
+                dependency.entrypoint = name.clone();
+                let private = self
+                    .unit_wave
+                    .get_or_insert_with(|| crate::scheduler::Wave::new(&overlays))
+                    .modules(&dependency)
+                    .iter()
+                    .any(|module| {
+                        module["path"]
+                            .as_str()
+                            .is_some_and(|path| changed.contains(Path::new(path)))
+                    });
+                if !private {
+                    self.module_failures.insert(name, error);
+                }
+            }
+        }
         if operation == "explorer" {
             if let Ok(packet) = runtime.host.read_model(
                 self.pool.unwrap_or(0),
                 json!({"kind":"explorer","args":request["args"]}),
             ) {
-                if !packet.is_null()
-                    && (packet["freshness"]["state"] == "current" || !runtime.ready_hint())
-                {
+                if packet["freshness"]["state"] == "preparing" && !runtime.ready_hint() {
+                    return Ok(packet);
+                }
+                if !packet.is_null() && packet["freshness"]["state"] == "current" {
                     return Ok(packet["result"].clone());
                 }
             }
@@ -1285,6 +1433,15 @@ impl Worker {
             )?;
         }
         trace(operation, &response, started.elapsed());
+        if response["code"] == "preparing" {
+            return Ok(crate::native_lsp::render(
+                operation,
+                &request,
+                &typeql_core::PublishedModel::preparing(),
+                explorer,
+            )
+            .unwrap_or_else(typeql_core::PublishedModel::preparing));
+        }
         if response["ok"] != true {
             return Err(if response["code"] == "input-conflict" {
                 INPUTS_CHANGED.into()
@@ -1635,6 +1792,12 @@ end
 
     const SOURCE: &str = "local p = require('sample.project')()\nlocal value = p.base.Model.field\nlocal result = value\n";
 
+    fn publish_saved_change(worker: &Worker, path: &Path) -> Result<(), String> {
+        let runtime = worker.runtime.as_ref().expect("initialized saved builder");
+        runtime.did_save(path);
+        runtime.wait(|| false)
+    }
+
     #[test]
     fn completed_reply_wins_at_the_deadline_and_cancellation_is_explicit() {
         let (send, receive) = mpsc::channel();
@@ -1753,20 +1916,26 @@ end
         let mut worker = Worker::default();
         worker.restricted = true;
         let start = Instant::now();
-        assert_eq!(
-            worker
-                .raw(
-                    &workspace,
-                    &host,
-                    "model",
-                    json!({}),
-                    json!([]),
-                    None,
-                    false
-                )
-                .unwrap_err(),
-            "Lua worker timed out"
-        );
+        match worker.raw(
+            &workspace,
+            &host,
+            "model",
+            json!({}),
+            json!([]),
+            None,
+            false,
+        ) {
+            Err(error) => assert_eq!(error, "Lua worker timed out"),
+            // A client context never builds the saved model itself; it reports
+            // that the base is preparing instead of running the factory.
+            Ok(response) => assert!(
+                response["ok"] == false
+                    && response["error"]
+                        .as_str()
+                        .is_some_and(|e| e.starts_with("Model is preparing")),
+                "{response}"
+            ),
+        }
         assert!(
             start.elapsed() < Duration::from_secs(8),
             "restricted background work was not bounded"
@@ -1784,7 +1953,12 @@ end
                 false,
             )
             .unwrap();
-        assert_eq!(response["ok"], true, "{response}");
+        // The queue continues: the document is answered at once, either from
+        // its own context or as waiting for the unbuilt saved base.
+        assert!(
+            response["ok"] == true || response["code"] == "preparing",
+            "{response}"
+        );
     }
 
     #[test]
@@ -1919,6 +2093,20 @@ end
                 if case != "comparison" {
                     golden.insert(format!("{case}.{operation}"), expected.clone());
                 }
+                // A syntax-only definition can return before publishing the
+                // changed document. Deliver its change wave before comparing
+                // the read-only canonical path, which must never evaluate it.
+                if operation == "definition" {
+                    legacy
+                        .evaluate(
+                            &fixture.root,
+                            "diagnostic",
+                            json!({"uri":file_uri(&path),"source":source}),
+                            json!([]),
+                            None,
+                        )
+                        .unwrap();
+                }
                 let mut native = Worker::default();
                 native.attach(legacy.runtime.as_ref().unwrap().clone());
                 native.context_pool(legacy.pool.unwrap());
@@ -2036,6 +2224,7 @@ end
         let repeated = fixture.hover(&mut worker, SOURCE, json!([]));
         assert_eq!(first, repeated);
         fs::write(fixture.root.join("external.lua"), "return 'Number'").unwrap();
+        publish_saved_change(&worker, &fixture.root.join("external.lua")).unwrap();
         assert!(
             fixture.hover(&mut worker, SOURCE, json!([]))["contents"]["value"]
                 .as_str()
@@ -2142,6 +2331,7 @@ end
                 .contains("String")
         );
         fs::write(fixture.root.join("external.lua"), "return 'Number'").unwrap();
+        publish_saved_change(&worker, &fixture.root.join("external.lua")).unwrap();
         assert!(
             fixture.hover(&mut worker, &source, json!([]))["contents"]["value"]
                 .as_str()
@@ -2199,6 +2389,7 @@ end
         // external.lua lies outside lua/, and both file versions have the same
         // length: invalidation must follow dependencies and file contents.
         fs::write(fixture.root.join("external.lua"), "return 'Number'").unwrap();
+        publish_saved_change(&worker, &fixture.root.join("external.lua")).unwrap();
         let result = fixture.hover(&mut worker, SOURCE, json!([]));
         assert!(result["contents"]["value"]
             .as_str()
@@ -2418,6 +2609,7 @@ end
             "{first}"
         );
         fs::write(&kind, "return require('typeql').Number").unwrap();
+        publish_saved_change(&worker, &kind).unwrap();
         let second = fixture.hover(&mut worker, source, json!([]));
         assert!(
             second["contents"]["value"]
@@ -2481,6 +2673,44 @@ end
                 .as_str()
                 .unwrap()
                 .contains("substring()")
+        );
+    }
+
+    #[test]
+    fn private_factory_recalculation_keeps_unused_import_bindings_current() {
+        let fixture = Fixture::new();
+        let factory = "local tq=require('typeql')\nreturn function(p)\n local fields={}\n for n=1,100 do fields['field'..n]=tq.returns(tq.String) end\n return p:dimension{name='First',identity=tq.Number,metrics=fields}\nend\n";
+        fs::write(fixture.root.join("lua/sample/first.lua"), factory).unwrap();
+        fs::write(
+            fixture.root.join("lua/sample/second.lua"),
+            format!(
+                "local previous=require('sample.first')\n{}",
+                factory.replace("First", "Second")
+            ),
+        )
+        .unwrap();
+        fs::write(fixture.root.join("lua/sample/project.lua"), "local tq=require('typeql')\nlocal first=require('sample.first')\nlocal second=require('sample.second')\nreturn function() local p=tq.project();local a=first(p);local b=second(p);return {project=p,base={Model=a,Other=b}} end\n").unwrap();
+        let mut worker = Worker::default();
+        let consumer = SOURCE.replace(".field", ".field1");
+        fixture.hover(&mut worker, &consumer, json!([]));
+        let path = fixture.root.join("lua/sample/first.lua");
+        let edited = factory.replace("tq.String", "tq.Bool");
+        let documents = std::collections::HashMap::from([(
+            file_uri(&path),
+            crate::requests::Document {
+                probe_offsets: syntax::probe_offsets(&edited).unwrap(),
+                text: edited,
+                version: Some(1),
+            },
+        )]);
+        worker.recalculate(&fixture.root, &documents).unwrap();
+        let result = fixture.hover(&mut worker, &consumer, json!(documents.iter().map(|(uri,doc)|json!({"uri":uri,"source":doc.text,"probe_offsets":doc.probe_offsets})).collect::<Vec<_>>()));
+        assert!(
+            result["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("not_()"),
+            "{result}"
         );
     }
 
@@ -2552,11 +2782,13 @@ end
             "error('broken dependency')",
         )
         .unwrap();
-        // The hover fallback handles evaluation errors as null, never returning
-        // the previous generation's model.
+        assert!(publish_saved_change(&worker, &fixture.root.join("external.lua")).is_err());
+        // A failed saved build leaves semantic reads preparing, without exposing
+        // the previous generation.
         let result = fixture.hover(&mut worker, SOURCE, json!([]));
-        assert!(result.is_null());
+        assert_eq!(result["data"]["freshness"]["state"], "preparing");
         fs::write(fixture.root.join("external.lua"), "return 'Number'").unwrap();
+        publish_saved_change(&worker, &fixture.root.join("external.lua")).unwrap();
         let result = fixture.hover(&mut worker, SOURCE, json!([]));
         assert!(result["contents"]["value"]
             .as_str()

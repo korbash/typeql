@@ -130,6 +130,10 @@ fn a_published_reader_never_waits_for_or_observes_an_open_writer() {
         &engine,
         json!({"method":"definition_put","id":id,"definition":{"kind":"Literal","value":2}}),
     );
+    storage(
+        &engine,
+        json!({"method":"lexical_put","path":path,"offset":10,"ordinal":1,"bindings":{"x":{"local":true,"value":{"kind":"Object","value":id}}}}),
+    );
     let request = json!({"path":path,"offset":10,"expression":"x"});
     let other = request.clone();
     let concurrent = reader.clone();
@@ -143,7 +147,7 @@ fn a_published_reader_never_waits_for_or_observes_an_open_writer() {
         retained["object"]["value"], 1,
         "a published reader pins its completed transaction"
     );
-    assert_eq!(retained["freshness"]["state"], "stale");
+    assert_eq!(retained["freshness"]["state"], "current");
     assert_eq!(
         engine.published().unwrap().query(&request).unwrap()["object"]["value"],
         2
@@ -312,14 +316,26 @@ fn context_adopts_a_new_base_without_id_collisions_or_losing_its_draft() {
     );
     saved.command("commit").unwrap();
     let mut draft = Engine::overlay(saved.snapshot().unwrap(), &root.0).unwrap();
-    draft.configure(inputs.clone()).unwrap();
+    let path = root.0.join("draft.lua");
+    fs::write(&path, "return 'saved'").unwrap();
+    let mut draft_inputs = inputs.clone();
+    draft_inputs
+        .overlays
+        .insert(path.to_string_lossy().into(), Some("return 'draft'".into()));
+    draft.configure(draft_inputs.clone()).unwrap();
     draft.command("begin").unwrap();
+    storage(&draft, json!({"method":"input_group_begin"}));
+    storage(
+        &draft,
+        json!({"method":"file","path":path,"overlay":"return 'draft'"}),
+    );
     let own = draft.request(json!({"operation":"allocate"})).unwrap();
     assert!(own.as_u64().unwrap() >= 1 << 52);
     storage(
         &draft,
         json!({"method":"definition_put","id":own,"definition":{"kind":"Literal","value":"draft"}}),
     );
+    storage(&draft, json!({"method":"input_group_end"}));
     draft.command("commit").unwrap();
     saved.command("begin").unwrap();
     let common = saved.request(json!({"operation":"allocate"})).unwrap();
@@ -334,7 +350,7 @@ fn context_adopts_a_new_base_without_id_collisions_or_losing_its_draft() {
     );
     saved.command("commit").unwrap();
     assert!(draft.refresh_context_base().unwrap());
-    draft.configure(inputs).unwrap();
+    draft.configure(draft_inputs).unwrap();
     draft.command("begin").unwrap();
     assert_eq!(
         storage(&draft, json!({"method":"definition_get","id":id}))["value"],
@@ -353,7 +369,7 @@ fn context_adopts_a_new_base_without_id_collisions_or_losing_its_draft() {
 }
 
 #[test]
-fn context_evicts_lru_computed_payloads_and_keeps_source_text_and_recent_reads() {
+fn context_limit_aborts_without_evicting_records() {
     let root = Fixture::new();
     let path = root.0.join("source.lua");
     fs::write(&path, "return 'saved'").unwrap();
@@ -365,6 +381,7 @@ fn context_evicts_lru_computed_payloads_and_keeps_source_text_and_recent_reads()
     saved.configure(inputs.clone()).unwrap();
     let mut draft = Engine::overlay(saved.snapshot().unwrap(), &root.0).unwrap();
     draft.configure(inputs).unwrap();
+    draft.set_context_memory_limit(1024);
     draft.command("begin").unwrap();
     storage(
         &draft,
@@ -380,125 +397,27 @@ fn context_evicts_lru_computed_payloads_and_keeps_source_text_and_recent_reads()
         ids.push(id);
     }
     storage(&draft, json!({"method":"definition_get","id":ids[0]}));
-    let budget = draft.overlay_bytes().saturating_sub(64);
-    draft.set_context_memory_limit(budget);
-    draft.command("commit").unwrap();
-    assert!(draft.overlay_bytes() <= budget);
-    draft.command("begin").unwrap();
-    assert!(!storage(&draft, json!({"method":"definition_get","id":ids[0]})).is_null());
-    assert!(draft
-        .request(json!({"operation":"storage","method":"definition_get","id":ids[1]}))
-        .is_err());
-    assert!(
-        storage(&draft, json!({"method":"input_versions"}))[path.to_str().unwrap()].is_string()
-    );
-    storage(
-        &draft,
-        json!({"method":"definition_put","id":ids[1],"definition":{"kind":"Metric","native_id":ids[1]}}),
-    );
-    assert!(!storage(&draft, json!({"method":"definition_get","id":ids[1]})).is_null());
-    draft.set_context_memory_limit(u64::MAX);
-    draft.command("commit").unwrap();
-}
-
-#[test]
-fn revalidating_common_modules_keeps_a_small_delta_under_the_full_context_budget() {
-    let root = Fixture::new();
-    let path = root.0.join("shared.lua");
-    fs::write(&path, "return 1").unwrap();
-    let inputs = EngineInputs {
-        root: root.0.clone(),
-        ..Default::default()
-    };
-    let mut saved = Engine::open(root.0.join("graph.redb")).unwrap();
-    saved.configure(inputs.clone()).unwrap();
-    saved.command("begin").unwrap();
-    let literal = saved.request(json!({"operation":"allocate"})).unwrap();
-    storage(
-        &saved,
-        json!({"method":"definition_put","id":literal,"definition":{"kind":"Literal","value":"unchanged"}}),
-    );
-    let file = storage(&saved, json!({"method":"file","path":path}));
-    for i in 0..1000 {
-        storage(
-            &saved,
-            json!({"method":"module_put","name":format!("m{i}"),"path":path,"value":literal,"inputs":[file],"declarations":[],"conservative":[]}),
-        );
-    }
-    saved.command("commit").unwrap();
-    let mut draft = Engine::overlay(saved.snapshot().unwrap(), &root.0).unwrap();
-    let mut inputs = inputs;
-    inputs
-        .overlays
-        .insert(path.to_string_lossy().into(), Some("return 1+0".into()));
-    draft.configure(inputs).unwrap();
-    draft.set_context_memory_limit(256 * 1024);
-    draft.command("begin").unwrap();
-    storage(&draft, json!({"method":"file","path":path}));
-    for i in 0..1000 {
-        storage(
-            &draft,
-            json!({"method":"module_put","name":format!("m{i}"),"path":path,"value":literal,"inputs":[file],"declarations":[],"conservative":[]}),
-        );
-    }
-    draft.command("commit").unwrap();
-    assert!(
-        draft.overlay_bytes() <= 256 * 1024,
-        "{} bytes of copied common data",
-        draft.overlay_bytes()
-    );
-    draft.command("begin").unwrap();
-    assert_eq!(
-        storage(
-            &draft,
-            json!({"method":"module_get","name":"m999","path":path})
-        )["value"],
-        literal
-    );
+    assert!(matches!(
+        draft.command("commit"),
+        Err(typeql_core::CoreError::Limit(_))
+    ));
     draft.command("abort").unwrap();
-}
-
-#[test]
-fn context_limit_counts_required_sources_and_rejects_an_oversized_commit() {
-    let root = Fixture::new();
-    let path = root.0.join("source.lua");
-    fs::write(&path, "return 'saved'").unwrap();
-    let mut saved = Engine::open(root.0.join("graph.redb")).unwrap();
-    saved
-        .configure(EngineInputs {
-            root: root.0.clone(),
-            ..Default::default()
-        })
-        .unwrap();
-    let mut draft = Engine::overlay(saved.snapshot().unwrap(), &root.0).unwrap();
-    draft
-        .configure(EngineInputs {
-            root: root.0.clone(),
-            ..Default::default()
-        })
-        .unwrap();
-    draft.set_context_memory_limit(1);
-    draft.command("begin").unwrap();
-    storage(
-        &draft,
-        json!({"method":"file","path":path,"overlay":"return 'unsaved'"}),
-    );
-    assert!(draft.overlay_bytes() > 1);
-    let error = draft.command("commit").unwrap_err();
-    assert!(matches!(error, typeql_core::CoreError::Limit(_)), "{error}");
-    draft.command("abort").unwrap();
-    assert!(
-        draft.overlay_bytes() <= 1,
-        "an oversized delta must not be published"
-    );
+    assert_eq!(draft.overlay_bytes(), 0);
+    // With sufficient budget every computed record remains available.
     draft.set_context_memory_limit(1024 * 1024);
     draft.command("begin").unwrap();
-    storage(
-        &draft,
-        json!({"method":"file","path":path,"overlay":"return 'unsaved'"}),
-    );
+    for id in &ids {
+        storage(
+            &draft,
+            json!({"method":"definition_put","id":id,"definition":{"kind":"Metric","native_id":id}}),
+        );
+    }
     draft.command("commit").unwrap();
-    assert_eq!(fs::read_to_string(path).unwrap(), "return 'saved'");
+    draft.command("begin").unwrap();
+    for id in &ids {
+        assert!(!storage(&draft, json!({"method":"definition_get","id":id})).is_null());
+    }
+    draft.command("commit").unwrap();
 }
 
 #[test]
@@ -607,7 +526,7 @@ fn cached_registry_reads_still_guard_their_original_file_inputs_at_commit() {
 }
 
 #[test]
-fn a_retained_explorer_graph_is_stale_after_its_private_context_adopts_a_new_base() {
+fn context_readers_hide_obsolete_graphs_and_follow_current_object_flags() {
     let root = Fixture::new();
     let path = root.0.join("model.lua");
     fs::write(&path, "local x=1\nreturn x\n").unwrap();
@@ -650,15 +569,154 @@ fn a_retained_explorer_graph_is_stale_after_its_private_context_adopts_a_new_bas
     saved.command("commit").unwrap();
     context.refresh_context_base().unwrap();
     let stale = reader.query(&request).unwrap();
-    assert_eq!(stale["result"]["namespaces"][0]["name"], "before");
-    assert_eq!(stale["freshness"]["state"], "stale");
+    assert!(stale["result"].is_null());
+    assert_eq!(stale["freshness"]["state"], "preparing");
     let lsp = json!({"path":path,"offset":10,"expression":"x"});
     let stale = reader.query(&lsp).unwrap();
     assert_eq!(stale["object"]["value"], "private metadata");
-    assert_eq!(stale["freshness"]["state"], "stale");
+    assert_eq!(stale["freshness"]["state"], "current");
     assert_eq!(
         context.published().unwrap().query(&lsp).unwrap()["freshness"]["state"],
         "current",
         "unchanged private inputs can be proved current against the replacement base"
     );
+}
+
+#[test]
+fn query_scratch_cleanup_preserves_the_unchanged_explorer_generation() {
+    let root = Fixture::new();
+    let mut saved = Engine::open(root.0.join("graph.redb")).unwrap();
+    let inputs = EngineInputs {
+        root: root.0.clone(),
+        ..Default::default()
+    };
+    saved.configure(inputs.clone()).unwrap();
+    let mut context = Engine::overlay(saved.snapshot().unwrap(), &root.0).unwrap();
+    context.configure(inputs.clone()).unwrap();
+    context.command("begin").unwrap();
+    let id = context.request(json!({"operation":"allocate"})).unwrap();
+    storage(
+        &context,
+        json!({"method":"definition_put","id":id,"definition":{"kind":"Literal","value":"query scratch"}}),
+    );
+    context
+        .request(
+            json!({"operation":"explorer","method":"prepare","registration":{"namespaces":[]}}),
+        )
+        .unwrap();
+    context.request(json!({"operation":"explorer","method":"publish","nodes":[],"mapping":{},"dimensions":[]})).unwrap();
+    let before = context
+        .request(json!({"operation":"explorer","method":"resource"}))
+        .unwrap()["version"]
+        .clone();
+    context.command("commit").unwrap();
+    assert!(context.overlay_bytes() > 0);
+    context.configure(inputs).unwrap();
+    assert_eq!(context.overlay_bytes(), 0);
+    assert_eq!(
+        context
+            .request(json!({"operation":"explorer","method":"resource"}))
+            .unwrap()["version"],
+        before
+    );
+}
+
+#[test]
+fn revalidating_common_modules_keeps_a_small_delta_under_the_full_context_budget() {
+    let root = Fixture::new();
+    let path = root.0.join("shared.lua");
+    fs::write(&path, "return 1").unwrap();
+    let inputs = EngineInputs {
+        root: root.0.clone(),
+        ..Default::default()
+    };
+    let mut saved = Engine::open(root.0.join("graph.redb")).unwrap();
+    saved.configure(inputs.clone()).unwrap();
+    saved.command("begin").unwrap();
+    let literal = saved.request(json!({"operation":"allocate"})).unwrap();
+    storage(
+        &saved,
+        json!({"method":"definition_put","id":literal,"definition":{"kind":"Literal","value":"unchanged"}}),
+    );
+    let file = storage(&saved, json!({"method":"file","path":path}));
+    for i in 0..1000 {
+        storage(
+            &saved,
+            json!({"method":"module_put","name":format!("m{i}"),"path":path,"value":literal,"inputs":[file],"declarations":[],"conservative":[]}),
+        );
+    }
+    saved.command("commit").unwrap();
+    let mut draft = Engine::overlay(saved.snapshot().unwrap(), &root.0).unwrap();
+    let mut inputs = inputs;
+    inputs
+        .overlays
+        .insert(path.to_string_lossy().into(), Some("return 1+0".into()));
+    draft.configure(inputs).unwrap();
+    draft.set_context_memory_limit(256 * 1024);
+    draft.command("begin").unwrap();
+    storage(&draft, json!({"method":"file","path":path}));
+    for i in 0..1000 {
+        storage(
+            &draft,
+            json!({"method":"module_put","name":format!("m{i}"),"path":path,"value":literal,"inputs":[file],"declarations":[],"conservative":[]}),
+        );
+    }
+    draft.command("commit").unwrap();
+    assert!(
+        draft.overlay_bytes() <= 256 * 1024,
+        "{} bytes of copied common data",
+        draft.overlay_bytes()
+    );
+    draft.command("begin").unwrap();
+    assert_eq!(
+        storage(
+            &draft,
+            json!({"method":"module_get","name":"m999","path":path})
+        )["value"],
+        literal
+    );
+    draft.command("abort").unwrap();
+}
+
+#[test]
+fn context_limit_counts_required_sources_and_rejects_an_oversized_commit() {
+    let root = Fixture::new();
+    let path = root.0.join("source.lua");
+    fs::write(&path, "return 'saved'").unwrap();
+    let mut saved = Engine::open(root.0.join("graph.redb")).unwrap();
+    saved
+        .configure(EngineInputs {
+            root: root.0.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut draft = Engine::overlay(saved.snapshot().unwrap(), &root.0).unwrap();
+    draft
+        .configure(EngineInputs {
+            root: root.0.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+    draft.set_context_memory_limit(1);
+    draft.command("begin").unwrap();
+    storage(
+        &draft,
+        json!({"method":"file","path":path,"overlay":"return 'unsaved'"}),
+    );
+    // The limit applies to the complete delta when it is committed.
+    let error = draft.command("commit").unwrap_err();
+    assert!(matches!(error, typeql_core::CoreError::Limit(_)), "{error}");
+    draft.command("abort").unwrap();
+    assert!(
+        draft.overlay_bytes() <= 1,
+        "an oversized delta must not be published"
+    );
+    draft.set_context_memory_limit(1024 * 1024);
+    draft.command("begin").unwrap();
+    storage(
+        &draft,
+        json!({"method":"file","path":path,"overlay":"return 'unsaved'"}),
+    );
+    draft.command("commit").unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), "return 'saved'");
 }

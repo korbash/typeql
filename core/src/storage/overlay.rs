@@ -8,6 +8,8 @@ use std::{
 #[derive(Clone, Default)]
 pub(super) struct Normal {
     pub rows: BTreeMap<Vec<u8>, Option<Arc<Vec<u8>>>>,
+    // Object readiness is a column of the delta, not a copy of common payloads.
+    pub stale: BTreeSet<u64>,
     pub cleared: bool,
     pub dropped: bool,
     pub created: bool,
@@ -15,6 +17,7 @@ pub(super) struct Normal {
 impl Normal {
     pub fn clear(&mut self) {
         self.rows.clear();
+        self.stale.clear();
         self.cleared = true;
         self.dropped = true;
     }
@@ -44,16 +47,18 @@ pub(super) struct Layer {
     pub semantic_base_epoch: u64,
     pub normal: BTreeMap<String, Arc<Normal>>,
     pub multi: BTreeMap<String, Arc<Multi>>,
-    pub used: Arc<std::sync::Mutex<BTreeMap<Vec<u8>, u64>>>,
-    pub clock: Arc<std::sync::atomic::AtomicU64>,
 }
 impl Layer {
-    pub fn touch(&self, key: &[u8]) {
-        self.used.lock().unwrap().insert(
-            key.to_vec(),
-            self.clock
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        );
+    pub fn records(&self) -> u64 {
+        self.normal
+            .values()
+            .map(|t| (t.rows.len() + t.stale.len()) as u64)
+            .sum::<u64>()
+            + self
+                .multi
+                .values()
+                .map(|t| t.rows.len() as u64)
+                .sum::<u64>()
     }
     pub fn bytes(&self) -> u64 {
         self.normal
@@ -63,6 +68,7 @@ impl Layer {
                     .iter()
                     .map(|(k, v)| (k.len() + v.as_ref().map_or(0, |v| v.len()) + 32) as u64)
                     .sum::<u64>()
+                    + t.stale.len() as u64 * 40
             })
             .sum::<u64>()
             + self

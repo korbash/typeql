@@ -6,6 +6,11 @@ pub(super) const MODULES: TableDefinition<&str, u64> = TableDefinition::new("mod
 pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
     let method = request["method"].as_str().unwrap_or("");
     if method == "module_work" {
+        // Preserve the saved builder's output cutoff. Private contexts check
+        // module proofs here and their full graph once before the factory.
+        if db.overlay.is_none() {
+            db.check_dirty()?;
+        }
         let entries = read!(db, tx, {
             let table = match tx.open_table(MODULES) {
                 Ok(t) => t,
@@ -64,7 +69,7 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                             .is_some_and(|v| !v.is_empty())
                     }))
             })?;
-            if conservative {
+            if conservative && db.overlay.is_none() {
                 db.invalidate(&[id])?;
             }
         }
@@ -84,7 +89,17 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 row.as_ref()
                     .is_none_or(|row| row.body["path"] != planned["path"])
             });
-            if !path_changed && (!db.invalidated(id)? || db.check_current(id)?) {
+            let mut scopes_current = true;
+            for scope in row
+                .as_ref()
+                .into_iter()
+                .flat_map(|r| r.body["declarations"].as_array())
+                .flatten()
+                .filter_map(Value::as_u64)
+            {
+                scopes_current &= !db.invalidated(scope)? || db.check_current(scope)?;
+            }
+            if !path_changed && scopes_current && (!db.invalidated(id)? || db.check_current(id)?) {
                 continue;
             }
             if row.as_ref().is_some_and(|row| row.deleted) {
@@ -158,11 +173,42 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 imports: Vec::new(),
                 conservative: vec!["source unavailable".into()],
             });
-        let cached = if policy.conservative.is_empty() {
+        let mut cached = if db.overlay.is_some() || policy.conservative.is_empty() {
             db.load::<_, Definition>(Role::Definition, &id)?
         } else {
             None
         };
+        if let Some(Definition::Module { declarations, .. }) = &cached {
+            for &scope in declarations {
+                if db.invalidated(scope)? {
+                    cached = None;
+                    break;
+                }
+            }
+        }
+        // Export reuse does not imply that every requested lexical capture is
+        // current. A change wave must publish those captures before readers run.
+        for offset in request["offsets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+        {
+            let offset = db.canonical_offset(path, offset)?;
+            let selector = format!("lexical:{}:{path}:{offset}:1", path.len());
+            let scope = db.find_selected_id(Role::Definition, &selector)?;
+            let current = match scope {
+                Some(scope) => !db.invalidated(scope)?,
+                None => false,
+            };
+            if !current {
+                cached = None;
+                break;
+            }
+        }
+        if cached.is_none() {
+            db.context_compute(Some(id), Some(path))?;
+        }
         return Ok(match cached {
             Some(Definition::Module {
                 value,
@@ -170,7 +216,7 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 conservative,
                 path: cached_path,
                 ..
-            }) if conservative.is_empty() && cached_path == path => {
+            }) if (db.overlay.is_some() || conservative.is_empty()) && cached_path == path => {
                 json!({"id":id,"value":value,"inputs":inputs,"policy":policy})
             }
             _ => json!({"id":id,"policy":policy}),

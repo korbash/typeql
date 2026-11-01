@@ -619,7 +619,7 @@ fn handle(
         );
     }
     static NEXT_POOL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let pool = if method == "bind" {
+    let pool = if matches!(method, "bind" | "context_inputs_changed") {
         *owners
             .lock()
             .unwrap()
@@ -632,6 +632,14 @@ fn handle(
         0
     };
     let answer: Result<Value, String> = (|| match method {
+        "context_inputs_changed" => model
+            .host
+            .signal_buffers(pool, params["buffers"].clone())
+            .map(|_| json!(true)),
+        "require_modules" => {
+            let modules = serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
+            model.require_modules(modules).map(|_| json!(true))
+        }
         "read_model" => {
             let pool = owners
                 .lock()
@@ -729,6 +737,7 @@ fn handle(
         }
         "stats" => model.host.stats(),
         "model_state" => Ok(json!({"ready":model.ready_hint()})),
+        "module_failures" => model.module_failures().map(|failures| json!(failures)),
         "environment_names" => model.host.environment_names(),
         "observed" => model.host.observed_inputs(session),
         "script" => {

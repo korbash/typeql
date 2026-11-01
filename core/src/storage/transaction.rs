@@ -11,6 +11,166 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+// Build stamps and MessagePack map ordering do not distinguish an object
+// from its saved counterpart. Readiness and every payload field still do.
+fn equivalent(name: &str, saved: &[u8], incoming: &[u8]) -> Result<bool, E> {
+    if saved == incoming {
+        return Ok(true);
+    }
+    if name != "objects" {
+        return Ok(false);
+    }
+    let field = |bytes, name| {
+        super::record_field::<u64>(bytes, name).map_err(|e| E::Corrupted(e.to_string()))
+    };
+    let saved_flags = super::record_field::<super::State>(saved, "state")
+        .map_err(|e| E::Corrupted(e.to_string()))?;
+    let incoming_flags = super::record_field::<super::State>(incoming, "state")
+        .map_err(|e| E::Corrupted(e.to_string()))?;
+    if saved_flags.map(|v| v.0) != incoming_flags.map(|v| v.0) {
+        return Ok(false);
+    }
+    let (_, begin, end) = field(saved, "built_revision")?
+        .ok_or_else(|| E::Corrupted("missing build stamp".into()))?;
+    let (_, other_begin, other_end) = field(incoming, "built_revision")?
+        .ok_or_else(|| E::Corrupted("missing build stamp".into()))?;
+    if saved[..begin] == incoming[..other_begin] && saved[end..] == incoming[other_end..] {
+        return Ok(true);
+    }
+    // Native codecs keep payload bytes stable, including nonfinite numbers.
+    // Facade definitions are JSON transport values and can reorder map keys.
+    if !super::record_field::<super::Role>(saved, "role")
+        .map_err(|e| E::Corrupted(e.to_string()))?
+        .is_some_and(|(role, _, _)| role == super::Role::Definition)
+    {
+        return Ok(false);
+    }
+    let saved: super::Record<serde_json::Value> =
+        super::decode(saved).map_err(|e| E::Corrupted(e.to_string()))?;
+    let incoming: super::Record<serde_json::Value> =
+        super::decode(incoming).map_err(|e| E::Corrupted(e.to_string()))?;
+    Ok(saved.id == incoming.id
+        && saved.kind == incoming.kind
+        && saved.role == incoming.role
+        && saved.state == incoming.state
+        && saved.deleted == incoming.deleted
+        && saved.semantic_key == incoming.semantic_key
+        && saved.semantic_hash == incoming.semantic_hash
+        && saved.body == incoming.body)
+}
+/// Discard rows which became common after a builder publication. Tombstones
+/// remain when the replacement base still contains the deleted row.
+pub(super) fn compact_layer(
+    layer: &mut Layer,
+    base: &redb::ReadTransaction,
+) -> Result<(), crate::CoreError> {
+    fn compact<K: Key + 'static, V: Value + 'static>(
+        layer: &mut Layer,
+        base: &redb::ReadTransaction,
+        definition: redb::TableDefinition<K, V>,
+    ) -> Result<(), crate::CoreError> {
+        let Some(delta) = layer.normal.get_mut(definition.name()) else {
+            return Ok(());
+        };
+        if delta.cleared || delta.dropped {
+            return Ok(());
+        }
+        let table = match base.open_table(definition) {
+            Ok(table) => Some(table),
+            Err(redb::TableError::TableDoesNotExist(_)) => None,
+            Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
+        };
+        let mut common = Vec::new();
+        for (key, value) in &delta.rows {
+            let saved = table
+                .as_ref()
+                .map(|t| t.get(K::from_bytes(key)))
+                .transpose()
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .flatten();
+            let same = match (saved, value) {
+                (None, None) => true,
+                (Some(saved), Some(value)) => equivalent(
+                    definition.name(),
+                    V::as_bytes(&saved.value()).as_ref(),
+                    value,
+                )
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
+                _ => false,
+            };
+            if same {
+                common.push(key.clone());
+            }
+        }
+        let delta = Arc::make_mut(delta);
+        for key in common {
+            delta.rows.remove(&key);
+        }
+        Ok(())
+    }
+    fn compact_multi<K: Key + 'static, V: Key + 'static>(
+        layer: &mut Layer,
+        base: &redb::ReadTransaction,
+        definition: redb::MultimapTableDefinition<K, V>,
+    ) -> Result<(), crate::CoreError> {
+        let Some(delta) = layer.multi.get_mut(definition.name()) else {
+            return Ok(());
+        };
+        if delta.cleared || delta.dropped {
+            return Ok(());
+        }
+        let table = match base.open_multimap_table(definition) {
+            Ok(table) => Some(table),
+            Err(redb::TableError::TableDoesNotExist(_)) => None,
+            Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
+        };
+        let delta = Arc::make_mut(delta);
+        for (key, edits) in &mut delta.rows {
+            let mut saved = std::collections::BTreeSet::new();
+            if let Some(table) = &table {
+                for value in table
+                    .get(K::from_bytes(key))
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                {
+                    let value = value.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    saved.insert(V::as_bytes(&value.value()).as_ref().to_vec());
+                }
+            }
+            if edits.cleared {
+                // A rebuilt scope can replace its names with the exact saved
+                // set. Keep a differing clear as a tombstone, including empty.
+                if edits.add == saved {
+                    edits.cleared = false;
+                    edits.add.clear();
+                    edits.remove.clear();
+                }
+                continue;
+            }
+            edits.add.retain(|value| !saved.contains(value));
+            edits.remove.retain(|value| saved.contains(value));
+        }
+        delta
+            .rows
+            .retain(|_, edits| edits.cleared || !edits.add.is_empty() || !edits.remove.is_empty());
+        Ok(())
+    }
+    compact_multi(layer, base, super::NAMES)?;
+    compact_multi(layer, base, super::DEPENDENCIES)?;
+    compact_multi(layer, base, super::DEPENDENTS)?;
+    compact(layer, base, super::META)?;
+    compact(layer, base, super::OBJECTS)?;
+    compact(layer, base, super::FILES)?;
+    compact(layer, base, super::FILE_PATHS)?;
+    compact(layer, base, super::LOOKUP)?;
+    compact(layer, base, super::FORMULAS)?;
+    compact(layer, base, super::FORMULA_KEYS)?;
+    compact(layer, base, super::SELECTORS)?;
+    compact(layer, base, super::TYPE_KEYS)?;
+    compact(layer, base, super::checks::CHECKS)?;
+    compact(layer, base, super::modules::MODULES)?;
+    compact(layer, base, super::recalculation::ERRORS)?;
+    Ok(())
+}
 type E = redb::StorageError;
 pub(super) struct Guard<V: Value + 'static> {
     data: Arc<Vec<u8>>,
@@ -32,6 +192,14 @@ impl<V: Value + 'static> Guard<V> {
     pub(super) fn value(&self) -> V::SelfType<'_> {
         V::from_bytes(&self.data)
     }
+}
+fn stale_value<V: Value + 'static>(value: Guard<V>) -> Result<Guard<V>, E> {
+    Ok(
+        match super::dirty_record(&value.data).map_err(|e| E::Corrupted(e.to_string()))? {
+            Some(bytes) => Guard::new(bytes),
+            None => value,
+        },
+    )
 }
 type Rows<'a, K, V> = Box<dyn Iterator<Item = Result<(Guard<K>, Guard<V>), E>> + 'a>;
 type Values<V> = std::vec::IntoIter<Result<Guard<V>, E>>;
@@ -91,11 +259,6 @@ pub(super) enum WriteTransaction {
     },
 }
 impl ReadTransaction {
-    pub(super) fn touch_object(&self, id: u64) {
-        if let Self::Memory { state, .. } = self {
-            state.touch(<u64 as Value>::as_bytes(&id).as_ref());
-        }
-    }
     pub(super) fn memory(backend: &Backend) -> Self {
         let view = backend.view.read().unwrap();
         Self::Memory {
@@ -133,33 +296,51 @@ impl WriteTransaction {
             _ => 0,
         }
     }
-    pub(super) fn touch_object(&self, id: u64) {
-        if let Self::Memory { state, .. } = self {
-            state
+    pub(super) fn is_private_object(&self, id: u64) -> bool {
+        match self {
+            Self::Memory { state, .. } => state
                 .as_ref()
                 .borrow()
-                .touch(<u64 as Value>::as_bytes(&id).as_ref());
+                .normal
+                .get("objects")
+                .is_some_and(|table| {
+                    // A private readiness flag also belongs to the context.
+                    // Its unchanged common body can pass the wave proof.
+                    table.stale.contains(&id)
+                        || table
+                            .rows
+                            .contains_key(<u64 as Value>::as_bytes(&id).as_ref())
+                }),
+            _ => false,
         }
     }
-    pub(super) fn private_objects(&self) -> Vec<(u64, Arc<Vec<u8>>, u64)> {
-        let Self::Memory { state, .. } = self else {
-            return Vec::new();
+    pub(super) fn private_object_ids(&self) -> std::collections::HashSet<u64> {
+        let layer = match self {
+            Self::Memory { state, .. } => state.as_ref().borrow(),
+            _ => return Default::default(),
         };
-        let layer = state.as_ref().borrow();
-        let used = layer.used.lock().unwrap();
         layer
             .normal
             .get("objects")
             .into_iter()
-            .flat_map(|t| t.rows.iter())
-            .filter_map(|(key, value)| {
-                Some((
-                    <u64 as Value>::from_bytes(key),
-                    value.as_ref()?.clone(),
-                    used.get(key).copied().unwrap_or(0),
-                ))
+            .flat_map(|table| {
+                table
+                    .rows
+                    .keys()
+                    .map(|key| <u64 as Value>::from_bytes(key))
+                    .chain(table.stale.iter().copied())
             })
             .collect()
+    }
+
+    pub(super) fn layer_usage(&self) -> (u64, u64) {
+        match self {
+            Self::Memory { state, .. } => {
+                let layer = state.as_ref().borrow();
+                (layer.bytes(), layer.records())
+            }
+            _ => (0, 0),
+        }
     }
     pub(super) fn memory(backend: &Backend) -> Self {
         let view = backend.view.read().unwrap();
@@ -168,6 +349,12 @@ impl WriteTransaction {
             base: view.0.transaction.clone(),
             state: Rc::new(RefCell::new((*view.1).clone())),
         }
+    }
+    pub(super) fn compact(&self) -> Result<(), crate::CoreError> {
+        if let Self::Memory { base, state, .. } = self {
+            compact_layer(&mut state.borrow_mut(), base)?;
+        }
+        Ok(())
     }
     pub(super) fn open_table<K: Key + 'static, V: Value + 'static>(
         &self,
@@ -356,17 +543,26 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
             Self::Memory { base, state, name } => {
                 let bytes = K::as_bytes(key);
                 let delta = state.normal(name);
-                if let Some(value) = delta.rows.get(bytes.as_ref()) {
-                    return Ok(value.clone().map(Guard::shared));
-                }
-                if delta.cleared {
-                    return Ok(None);
-                }
-                match base {
-                    Some(t) => t
-                        .get(key)
-                        .map(|v| v.map(|v| Guard::new(V::as_bytes(&v.value()).as_ref().to_vec()))),
-                    None => Ok(None),
+                let value = if let Some(value) = delta.rows.get(bytes.as_ref()) {
+                    value.clone().map(Guard::shared)
+                } else if delta.cleared {
+                    None
+                } else {
+                    match base {
+                        Some(t) => t.get(key).map(|v| {
+                            v.map(|v| Guard::new(V::as_bytes(&v.value()).as_ref().to_vec()))
+                        })?,
+                        None => None,
+                    }
+                };
+                if name == "objects"
+                    && delta
+                        .stale
+                        .contains(&<u64 as Value>::from_bytes(bytes.as_ref()))
+                {
+                    value.map(stale_value).transpose()
+                } else {
+                    Ok(value)
                 }
             }
         }
@@ -398,6 +594,9 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
                     .is_some_and(|entry| V::as_bytes(&entry.value()).as_ref() == bytes.as_ref());
                 state.normal_write(name, |d| {
                     let key = K::as_bytes(key);
+                    if name == "objects" {
+                        d.stale.remove(&<u64 as Value>::from_bytes(key.as_ref()));
+                    }
                     if same && !d.cleared {
                         d.rows.remove(key.as_ref());
                     } else {
@@ -434,6 +633,9 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
                     .is_some();
                 state.normal_write(name, |d| {
                     let key = K::as_bytes(key);
+                    if name == "objects" {
+                        d.stale.remove(&<u64 as Value>::from_bytes(key.as_ref()));
+                    }
                     // Object tombstones also invalidate retained constructor
                     // indices when a private computed payload is evicted.
                     if name == "objects" || common && !d.cleared {
@@ -493,14 +695,135 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
                         None => Box::new(std::iter::empty()),
                     }
                 };
-                Ok(Box::new(Merge {
+                let rows = Merge {
                     base: base.peekable(),
                     delta: rows.into_iter().peekable(),
-                }))
+                };
+                let objects = name == "objects";
+                Ok(Box::new(rows.map(move |row| {
+                    let (key, value) = row?;
+                    let value = if objects
+                        && delta.stale.contains(&<u64 as Value>::from_bytes(&key.data))
+                    {
+                        stale_value(value)?
+                    } else {
+                        value
+                    };
+                    Ok((key, value))
+                })))
             }
         }
     }
 }
+impl Table<'_, u64, &'static [u8]> {
+    /// Inspect metadata in place. The flag is separate from the immutable body;
+    /// callers must account for it when reading readiness, never for hashes.
+    pub(super) fn inspect<T>(
+        &self,
+        id: u64,
+        inspect: impl FnOnce(&[u8], bool) -> Result<T, E>,
+    ) -> Result<Option<T>, E> {
+        match self {
+            Self::Read(table) => table
+                .get(id)?
+                .map(|row| inspect(row.value(), false))
+                .transpose(),
+            Self::Write(table) => table
+                .get(id)?
+                .map(|row| inspect(row.value(), false))
+                .transpose(),
+            Self::Memory { base, state, name } => {
+                let delta = state.normal(name);
+                let stale = delta.stale.contains(&id);
+                let key = <u64 as Value>::as_bytes(&id);
+                if let Some(row) = delta.rows.get(key.as_ref()) {
+                    return row.as_ref().map(|bytes| inspect(bytes, stale)).transpose();
+                }
+                if delta.cleared {
+                    return Ok(None);
+                }
+                base.as_ref()
+                    .map(|t| t.get(id))
+                    .transpose()?
+                    .flatten()
+                    .map(|row| inspect(row.value(), stale))
+                    .transpose()
+            }
+        }
+    }
+    /// Read headers in place and store only the readiness bit for private views.
+    pub(super) fn mark_stale(
+        &mut self,
+        id: u64,
+        mut inspect: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let mut visit = |bytes: &[u8]| -> Result<bool, E> {
+            let current = super::record_field::<super::State>(bytes, "state")
+                .map_err(|e| E::Corrupted(e.to_string()))?
+                .is_some_and(|(state, _, _)| state == super::State::Current);
+            if current {
+                inspect(bytes)?;
+            }
+            Ok(current)
+        };
+        match self {
+            Self::Memory { base, state, name } => {
+                if name != "objects" {
+                    return Err(E::Corrupted(
+                        "readiness flags require the objects table".into(),
+                    ));
+                }
+                // Drop this Arc before mutating: retaining it would copy the
+                // growing flag set on every insertion instead of once per view.
+                let changed = {
+                    let delta = state.normal(name);
+                    if delta.stale.contains(&id) {
+                        return Ok(false);
+                    }
+                    let key = <u64 as Value>::as_bytes(&id);
+                    if let Some(value) = delta.rows.get(key.as_ref()) {
+                        match value {
+                            Some(bytes) => visit(bytes)?,
+                            None => false,
+                        }
+                    } else if delta.cleared {
+                        false
+                    } else {
+                        let row = base.as_ref().map(|t| t.get(id)).transpose()?.flatten();
+                        match row {
+                            Some(row) => visit(row.value())?,
+                            None => false,
+                        }
+                    }
+                };
+                if changed {
+                    state.normal_write(name, |delta| {
+                        delta.stale.insert(id);
+                    })?;
+                }
+                Ok(changed)
+            }
+            Self::Write(table) => {
+                let bytes = {
+                    let row = table.get(id)?;
+                    match row {
+                        Some(row) if visit(row.value())? => super::dirty_record(row.value())
+                            .map_err(|e| E::Corrupted(e.to_string()))?,
+                        _ => None,
+                    }
+                };
+                if let Some(bytes) = bytes {
+                    table.insert(id, bytes.as_slice())?;
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            Self::Read(_) => Err(E::Corrupted("read-only table".into())),
+        }
+    }
+}
+
 fn in_bounds<K: Key>(key: &[u8], lower: &Bound<Vec<u8>>, upper: &Bound<Vec<u8>>) -> bool {
     let lower = match lower {
         Bound::Unbounded => true,
@@ -717,12 +1040,12 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
             Self::Memory { .. } => {
                 let bytes = V::as_bytes(value).as_ref().to_vec();
                 let exists = self.contains(key, value)?;
-                if !exists {
-                    return Ok(false);
-                }
                 let Self::Memory { state, name, .. } = self else {
                     unreachable!()
                 };
+                if !exists {
+                    return Ok(false);
+                }
                 state.multi_write(name, |d| {
                     let keybytes = K::as_bytes(key);
                     let edits = d.rows.entry(keybytes.as_ref().to_vec()).or_default();
@@ -986,6 +1309,135 @@ mod tests {
         assert_eq!(tx.private_bytes(), 0);
     }
 
+    #[test]
+    fn identical_cleared_name_sets_are_common_but_different_clears_keep_tombstones() {
+        use super::super::NAMES;
+        let database = Arc::new(
+            redb::Database::builder()
+                .create_with_backend(redb::backends::InMemoryBackend::new())
+                .unwrap(),
+        );
+        let saved = database.begin_write().unwrap();
+        saved
+            .open_multimap_table(NAMES)
+            .unwrap()
+            .insert((7, "field"), 11)
+            .unwrap();
+        saved.commit().unwrap();
+        let backend = Backend::new(super::super::overlay::Snapshot::new(database).unwrap());
+        let transaction = WriteTransaction::memory(&backend);
+        let mut names = transaction.open_multimap_table(NAMES).unwrap();
+        names.remove_all((7, "field")).unwrap();
+        names.insert((7, "field"), 11).unwrap();
+        transaction.compact().unwrap();
+        assert_eq!(transaction.layer_usage(), (0, 0));
+        names.remove_all((7, "field")).unwrap();
+        transaction.compact().unwrap();
+        assert_eq!(transaction.layer_usage().1, 1);
+        assert_eq!(names.get((7, "field")).unwrap().len(), 0);
+        names.insert((7, "field"), 12).unwrap();
+        transaction.compact().unwrap();
+        assert_eq!(transaction.layer_usage().1, 1);
+        assert_eq!(
+            names
+                .get((7, "field"))
+                .unwrap()
+                .map(|v| v.unwrap().value())
+                .collect::<Vec<_>>(),
+            vec![12]
+        );
+    }
+    #[test]
+    fn native_compaction_preserves_nonfinite_payloads_without_json_conversion() {
+        let encode = |revision, value| {
+            super::super::encode(&super::super::Record {
+                id: 1,
+                kind: super::super::Role::Expression.kind(),
+                role: super::super::Role::Expression,
+                state: super::super::State::Current,
+                deleted: false,
+                built_revision: revision,
+                semantic_hash: None,
+                semantic_key: None,
+                body: value,
+            })
+            .unwrap()
+        };
+        let saved = encode(1, f64::NAN);
+        assert!(equivalent("objects", &saved, &encode(2, f64::NAN)).unwrap());
+        assert!(!equivalent("objects", &saved, &encode(2, f64::INFINITY)).unwrap());
+        assert!(!equivalent("objects", &saved, &encode(2, 0.0)).unwrap());
+    }
+    #[test]
+    fn identical_objects_drop_build_stamps_and_encoding_copies_without_reviving_stale_rows() {
+        use super::super::{encode, Record, Role, State, OBJECTS};
+        let database = Arc::new(
+            redb::Database::builder()
+                .create_with_backend(redb::backends::InMemoryBackend::new())
+                .unwrap(),
+        );
+        let row = Record {
+            id: 1,
+            kind: Role::Definition.kind(),
+            role: Role::Definition,
+            state: State::Current,
+            deleted: false,
+            built_revision: 1,
+            semantic_hash: Some([1; 32]),
+            semantic_key: None,
+            body: super::super::facade::Definition::Literal {
+                value: serde_json::json!({"z":1,"a":2}),
+            },
+        };
+        let bytes = encode(&row).unwrap();
+        let saved = database.begin_write().unwrap();
+        saved
+            .open_table(OBJECTS)
+            .unwrap()
+            .insert(1, bytes.as_slice())
+            .unwrap();
+        saved.commit().unwrap();
+        let backend = Backend::new(super::super::overlay::Snapshot::new(database).unwrap());
+        let transaction = WriteTransaction::memory(&backend);
+        let mut copy: Record<serde_json::Value> = super::super::decode(&bytes).unwrap();
+        copy.built_revision = 2;
+        let normalized = encode(&copy).unwrap();
+        assert_ne!(bytes, normalized);
+        transaction
+            .open_table(OBJECTS)
+            .unwrap()
+            .insert(1, normalized.as_slice())
+            .unwrap();
+        transaction.compact().unwrap();
+        assert_eq!(transaction.layer_usage(), (0, 0));
+        copy.state = State::Stale;
+        transaction
+            .open_table(OBJECTS)
+            .unwrap()
+            .insert(1, encode(&copy).unwrap().as_slice())
+            .unwrap();
+        transaction.compact().unwrap();
+        assert_eq!(transaction.layer_usage().1, 1);
+        copy.state = State::Current;
+        copy.body["value"]["z"] = serde_json::json!(3);
+        transaction
+            .open_table(OBJECTS)
+            .unwrap()
+            .insert(1, encode(&copy).unwrap().as_slice())
+            .unwrap();
+        transaction.compact().unwrap();
+        assert_eq!(transaction.layer_usage().1, 1);
+        transaction
+            .open_table(OBJECTS)
+            .unwrap()
+            .insert(1, normalized.as_slice())
+            .unwrap();
+        transaction.compact().unwrap();
+        assert_eq!(transaction.layer_usage(), (0, 0));
+        transaction.open_table(OBJECTS).unwrap().remove(1).unwrap();
+        transaction.compact().unwrap();
+        assert_eq!(transaction.layer_usage().1, 1);
+    }
     #[test]
     fn sparse_multimap_keeps_membership_order_and_tombstones_at_high_fanout() {
         const TABLE: redb::MultimapTableDefinition<u64, u64> =

@@ -16,6 +16,18 @@ pub(crate) fn render(
     packet: &Value,
     explorer: Option<&Explorer>,
 ) -> Option<Value> {
+    if packet["freshness"]["state"] == "preparing" {
+        return Some(match operation {
+            "completion" => {
+                json!({"isIncomplete":true,"items":[],"data":{"freshness":packet["freshness"]}})
+            }
+            "definition" => json!([]),
+            "hover" => {
+                json!({"contents":{"kind":"markdown","value":"Модель пересчитывается; объявление ещё не опубликовано."},"data":{"freshness":packet["freshness"]}})
+            }
+            _ => return None,
+        });
+    }
     let doc = &packet["descriptor"];
     let kind = doc["kind"].as_str()?;
     let freshness = packet["freshness"].clone();

@@ -97,7 +97,7 @@ local function copy_registries(value, seen, changes)
 end
 
 function M.new(overlays,failures,retry_modules)
-  local self = { modules = {}, module_ids={}, module_inputs={}, module_events={}, loading = {}, overlays = {}, snapshots = {}, pending = {}, dependencies = {} }
+  local self = { modules = {}, module_ids={}, module_inputs={}, module_events={}, loading = {}, overlays = {}, snapshots = {}, pending = {}, required_offsets = {}, dependencies = {} }
   local retries={};for _,name in ipairs(retry_modules or {}) do retries[name]=true end
   local entrypoint=os.getenv("TYPEQL_PROJECT_MODULE") or "project"
   local namespace=entrypoint:match("^(.*)%.")
@@ -157,7 +157,7 @@ function M.new(overlays,failures,retry_modules)
     if not path then native.request{operation='storage',method='input_group_end'};return require(name) end
     self.dependencies[path]=true
     native.observe(path,overlay and overlay.source)
-    local info=native.request{operation='storage',method='module_get',name=name,path=path}
+    local info=native.request{operation='storage',method='module_get',name=name,path=path,offsets=self.required_offsets[path]}
     local definitions=require('typeql.runtime.definitions')
     if not force and info.value and info.value~=require('typeql.json').null then
       native.request{operation='catalog',method='restore'}
@@ -332,6 +332,10 @@ function M.runtime(request)
   if #saved>0 then
     return saved,path,nil
   end
+  -- A module load needs its top-level captures. Only the requested probe
+  -- requires a body capture; unexecuted function bodies must not force every
+  -- ordinary import to execute the module again.
+  session.required_offsets[path]={request.syntax.probe_offset}
   local ok,failure
   if name == (os.getenv("TYPEQL_PROJECT_MODULE") or "project") then ok,failure=pcall(session.project)
   else

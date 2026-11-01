@@ -94,6 +94,8 @@ struct Queue {
     due: Arc<Mutex<std::time::Instant>>,
     sender: Option<Arc<mpsc::SyncSender<Work>>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    stopping: Arc<AtomicBool>,
+    active_cancellation: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     recalculation: Arc<Mutex<Option<(HashMap<String, Document>, Arc<AtomicBool>)>>>,
 }
 #[derive(Clone, Default)]
@@ -111,6 +113,18 @@ struct HostControl {
     refresh: Arc<AtomicBool>,
     context: Arc<String>,
     fatal: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+}
+fn signal_context(control: &HostControl, documents: &live::Documents) -> Result<(), String> {
+    if let Some(model) = control.model.try_lock().ok().and_then(|slot| slot.clone()) {
+        let buffers = documents
+            .read()
+            .unwrap()
+            .iter()
+            .map(|(uri, doc)| json!({"uri":uri,"source":doc.text}))
+            .collect::<Vec<_>>();
+        model.host.signal_buffers(control.pool, json!(buffers))?;
+    }
+    Ok(())
 }
 impl Queue {
     fn start<W: Write + Send + 'static>(
@@ -171,7 +185,20 @@ impl Queue {
             }));
         }
         let deadline = due.clone();
+        let active_cancellation = Arc::new(Mutex::new(None::<Arc<AtomicBool>>));
+        let active_cancel = active_cancellation.clone();
+        let queue_stopping = stopping.clone();
         let thread = std::thread::spawn(move || {
+            let install_cancellation = |worker: &mut Worker, flag: Arc<AtomicBool>| {
+                let mut active = active_cancel.lock().unwrap();
+                // Covers priority wakes as well as protocol requests, and the
+                // race where shutdown starts just before this wave is installed.
+                if stopping.load(Ordering::Acquire) {
+                    flag.store(true, Ordering::Release);
+                }
+                *active = Some(flag.clone());
+                worker.set_cancellation(flag);
+            };
             let resync = units.clone();
             // This stable thread also spawns the process (Linux PDEATHSIG owner).
             let mut worker = Worker::default();
@@ -370,14 +397,14 @@ impl Queue {
                 }
                 let job = match work {
                     Work::Prepare => {
-                        worker.set_cancellation(stopping.clone());
+                        install_cancellation(&mut worker, stopping.clone());
                         worker.prepare(&root, explorer.read().unwrap().as_ref());
                         continue;
                     }
                     Work::Request(job) => job,
                     Work::Wake => unreachable!(),
                     Work::Recalculate(snapshot, cancel) => {
-                        worker.set_cancellation(cancel);
+                        install_cancellation(&mut worker, cancel);
                         let target = output.clone();
                         let allowed = progress_allowed.clone();
                         let progress_token = format!("typeql-context-{pool}");
@@ -420,7 +447,7 @@ impl Queue {
                     }
                 };
                 let request_started = job.queued;
-                worker.set_cancellation(job.control.cancel.clone());
+                install_cancellation(&mut worker, job.control.cancel.clone());
                 let result = if job.control.cancel.load(Ordering::Acquire) {
                     Err(REQUEST_CANCELLED.into())
                 } else if interactive && worker.runtime_missing() {
@@ -561,6 +588,8 @@ impl Queue {
             due,
             sender: Some(sender),
             thread: Some(thread),
+            stopping: queue_stopping,
+            active_cancellation,
             recalculation,
         }
     }
@@ -640,6 +669,10 @@ fn push_diagnostic(
 }
 impl Drop for Queue {
     fn drop(&mut self) {
+        self.stopping.store(true, Ordering::Release);
+        if let Some(cancel) = self.active_cancellation.lock().unwrap().as_ref() {
+            cancel.store(true, Ordering::Release);
+        }
         self.sender.take();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -656,7 +689,21 @@ impl Drop for CancelAll {
         }
     }
 }
+fn configured_explorer(root: &Path) -> Option<Explorer> {
+    let url = std::env::var("TYPEQL_EXPLORER_URL")
+        .ok()
+        .filter(|url| !url.is_empty())?;
+    Some(Explorer {
+        url,
+        access_token: std::env::var("TYPEQL_EXPLORER_TOKEN").ok(),
+        directory: std::env::var("TYPEQL_PREVIEW_DIR")
+            .unwrap_or_else(|_| root.join(".typeql/previews").to_string_lossy().into_owned()),
+    })
+}
 fn start_explorer(root: &Path) -> Option<Explorer> {
+    if let Some(explorer) = configured_explorer(root) {
+        return Some(explorer);
+    }
     if std::env::var("TYPEQL_EXPLORER_AUTOSTART")
         .or_else(|_| std::env::var("TYPEQL_PREVIEW_AUTOSTART"))
         .as_deref()
@@ -694,7 +741,7 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
     journal.reason("adapter transport failure or unwind");
     let output = Arc::new(Mutex::new(output));
     let pending: Pending = Default::default();
-    let explorer = Arc::new(RwLock::new(None));
+    let explorer = Arc::new(RwLock::new(configured_explorer(&root)));
     let documents: live::Documents = Default::default();
     let model: Arc<Mutex<Option<Arc<ModelBuilder>>>> = Default::default();
     let progress_allowed = Arc::new(AtomicBool::new(false));
@@ -892,6 +939,7 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                             probe_offsets: syntax::probe_offsets(text).unwrap_or_default(),
                         },
                     );
+                    signal_context(&host_control, &documents)?;
                     editor_queue.recalculate(&documents, recalculation.lock().unwrap().clone())?;
                     if !pull.load(Ordering::Acquire) {
                         push_diagnostic(
@@ -938,6 +986,7 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                         doc.probe_offsets = syntax::probe_offsets(text).unwrap_or_default();
                     }
                     if semantic {
+                        signal_context(&host_control, &documents)?;
                         editor_queue
                             .recalculate(&documents, recalculation.lock().unwrap().clone())?;
                     }
@@ -964,6 +1013,7 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                     }
                     *recalculation.lock().unwrap() = Arc::new(AtomicBool::new(false));
                     documents.write().unwrap().remove(uri);
+                    signal_context(&host_control, &documents)?;
                     editor_queue.recalculate(&documents, recalculation.lock().unwrap().clone())?;
                     if !pull.load(Ordering::Acquire) {
                         protocol::write_message(

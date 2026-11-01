@@ -41,13 +41,16 @@ end
  const access=(url:string,init:RequestInit={})=>{const headers=new Headers(init.headers);headers.set('X-TypeQL-Token',token);return fetch(url,{...init,headers});};
  const child=spawn(join(repository,'bin/typeql'+(process.platform==='win32'?'.exe':'')),['--stdio'],{cwd:root,env:{...process.env,TYPEQL_ROOT:root,TYPEQL_EXPLORER_AUTOSTART:'0',TYPEQL_EXPLORER_URL:base,TYPEQL_EXPLORER_TOKEN:token},stdio:['pipe','pipe','pipe']});
  t.after(async()=>{child.kill();await app.close();await rm(root,{recursive:true,force:true});});
- let bytes=Buffer.alloc(0),seq=0;const pending=new Map<number,(v:any)=>void>();
- child.stdout.on('data',chunk=>{bytes=Buffer.concat([bytes,chunk]);while(true){const end=bytes.indexOf('\r\n\r\n');if(end<0)break;const length=Number(bytes.subarray(0,end).toString().match(/Content-Length: (\d+)/i)?.[1]);if(bytes.length<end+4+length)break;const message=JSON.parse(bytes.subarray(end+4,end+4+length).toString());bytes=bytes.subarray(end+4+length);pending.get(message.id)?.(message);pending.delete(message.id);}});
+ let lspErrors='';child.stderr.on('data',chunk=>lspErrors+=chunk);
+ let bytes=Buffer.alloc(0),seq=0;const pending=new Map<number,(v:any)=>void>();const diagnosticVersions=new Set<number>();const diagnosticWaiters=new Map<number,()=>void>();
+ child.stdout.on('data',chunk=>{bytes=Buffer.concat([bytes,chunk]);while(true){const end=bytes.indexOf('\r\n\r\n');if(end<0)break;const length=Number(bytes.subarray(0,end).toString().match(/Content-Length: (\d+)/i)?.[1]);if(bytes.length<end+4+length)break;const message=JSON.parse(bytes.subarray(end+4,end+4+length).toString());bytes=bytes.subarray(end+4+length);if(message.method==='textDocument/publishDiagnostics'&&message.params.uri===uri){diagnosticVersions.add(message.params.version);diagnosticWaiters.get(message.params.version)?.();diagnosticWaiters.delete(message.params.version);}pending.get(message.id)?.(message);pending.delete(message.id);}});
+ // Syntax requests may finish before the semantic change wave is published.
+ const ready=(version:number)=>diagnosticVersions.has(version)?Promise.resolve():new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>{diagnosticWaiters.delete(version);reject(new Error('semantic diagnostics not published for version '+version+'; '+lspErrors));},30000);diagnosticWaiters.set(version,()=>{clearTimeout(timer);resolve();});});
  const send=(method:string,params:any,id?:number)=>{const body=JSON.stringify({jsonrpc:'2.0',method,params,...(id?{id}:{})});child.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);};
  const rpc=(method:string,params:any)=>new Promise<any>(resolve=>{const id=++seq;pending.set(id,resolve);send(method,params,id);});
  const post=(path:string,body:any)=>access(base+path,{method:'POST',headers:{'Content-Type':'application/json','X-TypeQL-Token':token},body:JSON.stringify(body)});
- const hover=async(line:number)=>{const r=await rpc('textDocument/hover',{textDocument:{uri},position:{line,character:15}});assert.ok(r.result?.contents?.value,JSON.stringify(r));return selectorFromUrl(r.result.contents.value.match(/\[Открыть SQL и результат ↗\]\(([^)]+)\)/)[1]);};
- await rpc('initialize',{});send('textDocument/didOpen',{textDocument:{uri,text:source,version:1}});
+ const hover=async(line:number)=>{const r=await rpc('textDocument/hover',{textDocument:{uri},position:{line,character:15}});assert.ok(r.result?.contents?.value,JSON.stringify(r));const link=r.result.contents.value.match(/\[Открыть SQL и результат ↗\]\(([^)]+)\)/);assert.ok(link,JSON.stringify(r));return selectorFromUrl(link[1]);};
+ await rpc('initialize',{});send('textDocument/didOpen',{textDocument:{uri,text:source,version:1}});await ready(1);
  const warm=await(await access(base+'/api/explorer/resource')).json() as any;
  const first=await hover(4),second=await hover(9);
  assert.notDeepEqual(first.locator,second.locator);
@@ -62,15 +65,15 @@ end
  // The current buffer bridge remains readable while Lua evaluates a request.
  const slow="os.execute('sleep 1')\n"+source;send('textDocument/didChange',{textDocument:{uri,version:2},contentChanges:[{text:slow}]});
  const busy=rpc('textDocument/hover',{textDocument:{uri},position:{line:5,character:15}});await new Promise(resolve=>setTimeout(resolve,100));
- const liveDuringEvaluation=await(await fetch(first.locator!.provider!,{signal:AbortSignal.timeout(500)})).json() as any;assert.equal(liveDuringEvaluation.buffers.find((b:any)=>b.uri===uri).source,slow);await busy;
- send('textDocument/didChange',{textDocument:{uri,version:3},contentChanges:[{text:source}]});await rpc('textDocument/completion',{textDocument:{uri},position:{line:4,character:15}});
- const changed=source.replace("{'id'}","{'value'}");send('textDocument/didChange',{textDocument:{uri,version:4},contentChanges:[{text:changed}]});await rpc('textDocument/completion',{textDocument:{uri},position:{line:4,character:15}});
+ const liveDuringEvaluation=await(await fetch(first.locator!.provider!,{signal:AbortSignal.timeout(500)})).json() as any;assert.equal(liveDuringEvaluation.buffers.find((b:any)=>b.uri===uri).source,slow);await busy;await ready(2);
+ send('textDocument/didChange',{textDocument:{uri,version:3},contentChanges:[{text:source}]});await ready(3);await rpc('textDocument/completion',{textDocument:{uri},position:{line:4,character:15}});
+ const changed=source.replace("{'id'}","{'value'}");send('textDocument/didChange',{textDocument:{uri,version:4},contentChanges:[{text:changed}]});await ready(4);await rpc('textDocument/completion',{textDocument:{uri},position:{line:4,character:15}});
  const updated=await compile(first);assert.notEqual(updated.sql,a.sql);assert.notEqual(updated.generation,a.generation);
  const code=await(await access(base+'/api/code/file?'+new URLSearchParams({path:'consumer.lua',context:Buffer.from(JSON.stringify(first.locator)).toString('hex')}))).json() as any;
  assert.equal(code.source,changed);
  assert.equal((await post('/api/execute',{selector:first,generation:a.generation,parameters:{}})).status,409);
  assert.equal((await post('/api/execute',{selector:first,generation:updated.generation,parameters:{},database:'FIXTURE_DB'})).status,200);
- send('textDocument/didChange',{textDocument:{uri,version:5},contentChanges:[{text:changed.replace(' local result=selected\n','\n')}]});await rpc('textDocument/completion',{textDocument:{uri},position:{line:4,character:0}});
+ send('textDocument/didChange',{textDocument:{uri,version:5},contentChanges:[{text:changed.replace(' local result=selected\n','\n')}]});await ready(5);await rpc('textDocument/completion',{textDocument:{uri},position:{line:4,character:0}});
  assert.equal((await post('/api/compile',{selector:first})).status,422,'deleted expression cannot resolve to second equally named local');
  // Current callable invocation, SQL parameters and a description with no SQL.
  const extra=source+`do
@@ -85,7 +88,7 @@ do
 end
 `;
  send('textDocument/didChange',{textDocument:{uri,version:6},contentChanges:[{text:extra}]});
- const parameterized=await hover(13);const parameterQuery=await compile(parameterized);assert.equal(parameterQuery.parameters[0].name,'minimum');
+ await ready(6);const parameterized=await hover(13);const parameterQuery=await compile(parameterized);assert.equal(parameterQuery.parameters[0].name,'minimum');
  const callable=await hover(16);
  const callResponse=await post('/api/compile',{selector:callable,arguments:{options:{fields:['id']}}});assert.equal(callResponse.status,200,await callResponse.clone().text());
  const call=await callResponse.json() as any;assert.equal(call.configuration.signature.kind,'function');assert.deepEqual(call.configuration.arguments.options.fields,['id']);

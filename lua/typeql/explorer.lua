@@ -22,6 +22,8 @@ local function description(value,options)
 end
 function M.run(registry, args, request)
   if args[1] == "--warmup" then
+    -- Ordinary SDK modules can return values without an Explorer project.
+    if type(registry) ~= "table" or not registry.project then return { ready = false } end
     -- The worker loads the project before dispatching here. Prepare Explorer's
     -- graph in the same generation so the first open can reuse it.
     require('typeql.relationship_graph').ensure(registry)
@@ -46,7 +48,7 @@ if name == '--compile' then
   local value,context,title=M.resolve(registry,resolved,request)
   local document=query_document.document(value,title,{context=context,name=title})
   require('typeql.relationship_graph').ensure(registry)
-  document.generation=require('typeql.native').request({operation='explorer',method='resource'}).version
+  document.generation=require('typeql.native').request({operation='storage',method='model_generation'})
   if signature then signature.typeLabel=document.inspection.typeLabel;signature.types=document.inspection.types end
   document.inspection=nil
   document.configuration={path=(packet.selector or {}).path,arguments=arguments or json.object(),signature=signature}

@@ -48,19 +48,22 @@ impl Store {
         if let Some(version) = self.result_versions.borrow().get(&id) {
             return Ok(Some(*version));
         }
-        read!(self, tx, {
-            #[derive(Deserialize)]
-            struct Header {
-                semantic_hash: Option<[u8; 32]>,
-            }
+        if let Some(version) = self.semantic_versions.borrow().get(&id) {
+            return Ok(*version);
+        }
+        let version = read!(self, tx, {
             let objects = tx
                 .open_table(OBJECTS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            if let Some(row) = objects
-                .get(id)
+            if let Some(hash) = objects
+                .inspect(id, |bytes, _| {
+                    record_field::<Option<[u8; 32]>>(bytes, "semantic_hash")
+                        .map(|field| field.and_then(|(value, _, _)| value))
+                        .map_err(|e| redb::StorageError::Corrupted(e.to_string()))
+                })
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
             {
-                return Ok(decode::<Header>(row.value())?.semantic_hash);
+                return Ok(hash);
             }
             let files = tx
                 .open_table(FILES)
@@ -73,7 +76,9 @@ impl Store {
                 .and_then(|f| f.semantic_hash)
                 .map(|s| Sha256::digest(s.as_bytes()).into());
             Ok(result)
-        })
+        })?;
+        self.semantic_versions.borrow_mut().insert(id, version);
+        Ok(version)
     }
     pub(super) fn type_hashes(
         &self,
@@ -570,6 +575,7 @@ impl Store {
                 .semantic_revision += 1;
         }
         self.check_cache.borrow_mut().clear();
+        self.semantic_versions.borrow_mut().clear();
         self.seal_output_checks(&publication)
     }
     pub(super) fn seal_checks(&self, id: u64, inputs: &[u64]) -> Result<()> {
@@ -601,32 +607,27 @@ impl Store {
             Ok(())
         })
     }
-    pub(super) fn check_current(&self, id: u64) -> Result<bool> {
-        if let Some(value) = self.check_cache.borrow().get(&id) {
+    pub(super) fn check_current(&self, root: u64) -> Result<bool> {
+        if let Some(value) = self.check_cache.borrow().get(&root) {
             return Ok(*value);
         }
-        let root = id;
-        let blocked = |id| {
-            self.check_cache
-                .borrow_mut()
-                .extend([(root, false), (id, false)]);
-            Ok(false)
-        };
-        // Validate the reachable dirty component before reviving any row.
-        // Cyclic project/declaration links are common; a back edge is not a
-        // changed input and must not force an otherwise unchanged SCC to run.
+        // Check a reachable component once, then propagate failed proofs back
+        // through its dependency edges. An early return caches only the root
+        // and repeats the same large SCC for every other dirty record.
         let mut seen = HashSet::new();
-        let mut todo = vec![id];
-        let mut revive = Vec::new();
+        let mut todo = vec![root];
+        let mut reverse = std::collections::HashMap::<u64, Vec<u64>>::new();
+        let mut invalid = HashSet::new();
+        let mut stale = Vec::new();
         while let Some(id) = todo.pop() {
             if !seen.insert(id) {
                 continue;
             }
-            let cached = self.check_cache.borrow().get(&id).copied();
-            match cached {
-                Some(true) => continue,
-                Some(false) => return blocked(id),
-                None => {}
+            if let Some(current) = self.check_cache.borrow().get(&id).copied() {
+                if !current {
+                    invalid.insert(id);
+                }
+                continue;
             }
             #[derive(Deserialize)]
             struct Header {
@@ -653,16 +654,21 @@ impl Store {
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                         .is_some())
                 })?;
-                if file {
-                    continue;
+                if !file {
+                    invalid.insert(id);
                 }
-                return blocked(id);
+                continue;
             };
             let header: Header = decode(&bytes)?;
             if header.deleted {
-                return blocked(id);
+                invalid.insert(id);
+                continue;
             }
             if header.state == State::Current {
+                continue;
+            }
+            if self.overlay.is_some() && !self.is_private_object(id) {
+                invalid.insert(id);
                 continue;
             }
             if header.role == Role::Definition {
@@ -672,7 +678,8 @@ impl Store {
                         .as_array()
                         .is_some_and(|v| !v.is_empty())
                 {
-                    return blocked(id);
+                    invalid.insert(id);
+                    continue;
                 }
             }
             let versions = read!(self, tx, {
@@ -688,25 +695,40 @@ impl Store {
                     .transpose()?)
             })?;
             let Some(versions) = versions else {
-                return blocked(id);
+                invalid.insert(id);
+                continue;
             };
+            stale.push((id, bytes));
             for (input, expected) in versions {
                 if self.semantic_version(input)? != expected {
                     if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
                         eprintln!("typeql-proof: object {id}, changed input {input}");
                     }
-                    return blocked(id);
+                    invalid.insert(id);
+                } else {
+                    reverse.entry(input).or_default().push(id);
+                    todo.push(input);
                 }
-                todo.push(input);
             }
-            revive.push((id, bytes));
         }
-        if !revive.is_empty() && !self.read_only {
-            self.write(|tx| {
+        let mut failures = invalid.iter().copied().collect::<Vec<_>>();
+        while let Some(input) = failures.pop() {
+            for &parent in reverse.get(&input).into_iter().flatten() {
+                if invalid.insert(parent) {
+                    failures.push(parent);
+                }
+            }
+        }
+        stale.retain(|(id, _)| !invalid.contains(id));
+        if !stale.is_empty() && !self.read_only {
+            // Publishing flags changes no semantic versions or proof verdicts.
+            let proofs = self.check_cache.take();
+            let versions = self.semantic_versions.take();
+            let published = self.write(|tx| {
                 let mut table = tx
                     .open_table(OBJECTS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                for (id, bytes) in &revive {
+                for (id, bytes) in &stale {
                     if let Some(bytes) = record_state(bytes, State::Current)? {
                         table
                             .insert(*id, bytes.as_slice())
@@ -714,14 +736,17 @@ impl Store {
                     }
                 }
                 Ok(())
-            })?;
-            self.checked.set(self.checked.get() + revive.len() as u64);
+            });
+            *self.check_cache.borrow_mut() = proofs;
+            *self.semantic_versions.borrow_mut() = versions;
+            published?;
+            self.checked.set(self.checked.get() + stale.len() as u64);
             self.changed.set(true);
         }
         self.check_cache
             .borrow_mut()
-            .extend(seen.into_iter().map(|id| (id, true)));
-        Ok(true)
+            .extend(seen.into_iter().map(|id| (id, !invalid.contains(&id))));
+        Ok(!invalid.contains(&root))
     }
 }
 

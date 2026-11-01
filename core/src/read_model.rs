@@ -12,25 +12,50 @@ pub struct PublishedModel(
     pub(crate) u64,
     pub(crate) u64,
     pub(crate) Option<crate::storage::overlay::Backend>,
+    pub(crate) bool,
 );
 impl PublishedModel {
-    /// A writer can invalidate its graph while readers retain the previous
-    /// complete graph until its replacement is published.
+    pub fn shares_saved_inputs(&self) -> bool {
+        self.6
+    }
+    pub fn preparing() -> Value {
+        json!({"freshness":{"state":"preparing","source":"published snapshot"}})
+    }
+    /// Reuse a derived graph only while its semantic revision remains current.
     pub fn preserve_explorer(&mut self, previous: &Self) {
-        if self.2.is_none() {
+        if self.2.is_none() && self.3 == previous.3 && self.4 == previous.4 {
             self.2 = previous.2.clone();
             self.3 = previous.3;
             self.4 = previous.4;
         }
     }
+    /// Called on editor input changes, before queued recomputation. Readers
+    /// subsequently inspect Current flags without comparing source digests.
+    pub fn signal_buffers(
+        &mut self,
+        buffers: std::collections::HashMap<String, Option<String>>,
+    ) -> Result<(), CoreError> {
+        let store = Store::signal_reader(self)?;
+        if store.signal_buffers(&buffers)? {
+            self.1 = store.published()?.1;
+            self.5 = None;
+            self.6 = false;
+            self.2 = None;
+        }
+        Ok(())
+    }
     pub fn query(&self, request: &Value) -> Result<Value, CoreError> {
+        match self.query_current(request) {
+            Err(CoreError::Invalid(message))
+                if message.starts_with("missing current SDK definition") =>
+            {
+                Ok(Self::preparing())
+            }
+            result => result,
+        }
+    }
+    fn query_current(&self, request: &Value) -> Result<Value, CoreError> {
         let store = Store::reader(self)?;
-        let base_changed = self.5.as_ref().is_some_and(|live| {
-            self.1
-                .as_ref()
-                .is_some_and(|pinned| live.semantic_base_epoch() != pinned.semantic_base_epoch())
-        });
-        let live_changed = store.publication_changed(self)? || base_changed;
         let mut inputs = crate::EngineInputs::default();
         for buffer in request["buffers"].as_array().into_iter().flatten() {
             if let Some(path) = buffer["path"].as_str() {
@@ -42,23 +67,12 @@ impl PublishedModel {
         if let (Some(path), Some(source)) = (request["path"].as_str(), request["source"].as_str()) {
             inputs.overlays.insert(path.into(), Some(source.into()));
         }
-        let mut changed_buffers = false;
-        for (path, source) in &inputs.overlays {
-            let previous = store.source_fingerprint(path)?;
-            let fingerprint = source.as_deref().map(typeql_protocol::lua::fingerprint);
-            changed_buffers |= previous != fingerprint;
-        }
         *store.explicit_inputs.borrow_mut() = Some(inputs);
-        let missing = || json!({"descriptor":null,"freshness":{"state":if changed_buffers || live_changed {"preparing"} else {"current"},"source":"published snapshot"}});
+        let missing = || json!({"descriptor":null,"freshness":{"state":"current","source":"published snapshot"}});
         let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
             store.clone(),
         )));
         if request["kind"] == "explorer" {
-            let Some(snapshot) = &self.2 else {
-                return Ok(Value::Null);
-            };
-            *engine.0.explorer.borrow_mut() =
-                crate::explorer::State::from_snapshot(snapshot.clone());
             let packet = match request["args"][0].as_str() {
                 Some("--graph") => json!({"operation":"explorer","method":"graph"}),
                 Some("--explorer") => serde_json::from_str::<Value>(
@@ -94,14 +108,22 @@ impl PublishedModel {
             ) {
                 return Ok(Value::Null);
             }
-            let mut packet = packet;
-            packet["operation"] = json!("explorer");
-            let mut result = engine.request(packet)?;
+            let Some(snapshot) = &self.2 else {
+                return Ok(Self::preparing());
+            };
+            *engine.0.explorer.borrow_mut() =
+                crate::explorer::State::from_snapshot(snapshot.clone());
             let base_changed = self
                 .5
                 .as_ref()
                 .is_some_and(|backend| backend.semantic_base_epoch() != self.4);
-            let freshness = json!({"state":if changed_buffers||live_changed||base_changed||self.3!=store.semantic_revision(){"stale"}else{"current"},"revision":store.read_revision(),"source":"published snapshot"});
+            if base_changed || self.3 != store.semantic_revision() {
+                return Ok(Self::preparing());
+            }
+            let mut packet = packet;
+            packet["operation"] = json!("explorer");
+            let mut result = engine.request(packet)?;
+            let freshness = json!({"state":"current","revision":store.read_revision(),"source":"published snapshot"});
             if let Some(object) = result.as_object_mut() {
                 object.insert("freshness".into(), freshness.clone());
             }
@@ -120,19 +142,22 @@ impl PublishedModel {
             return Ok(missing());
         }
         let Some(mut id) = store.lexical_object(path, offset, parts[0])? else {
-            return Ok(missing());
+            return Ok(Self::preparing());
         };
-        let mut stale = changed_buffers || live_changed;
         for part in &parts[1..] {
-            stale |= store.read_stale(id)?;
+            if store.read_stale(id)? {
+                return Ok(Self::preparing());
+            }
             let object = store.read_definition(id)?;
             let Some(child) = member(&store, &object, part)? else {
                 return Ok(missing());
             };
             id = child;
         }
+        if store.read_stale(id)? {
+            return Ok(Self::preparing());
+        }
         let object = store.read_definition(id)?;
-        stale |= store.read_stale(id)?;
         let mut seen = HashSet::new();
         let mut descriptor = describe(
             &store,
@@ -183,7 +208,7 @@ impl PublishedModel {
             });
         }
         Ok(
-            json!({"id":id,"object":object,"descriptor":descriptor,"freshness":{"state":if stale{"stale"}else{"current"},"revision":store.read_revision()}}),
+            json!({"id":id,"object":object,"descriptor":descriptor,"freshness":{"state":"current","revision":store.read_revision()}}),
         )
     }
 }

@@ -293,6 +293,12 @@ fn generated_large_model_serves_snapshots_during_edits_and_recalculation() {
         );
         std::thread::sleep(Duration::from_millis(300));
     }
+    let host = typeql_lsp::engine_host::Host::start(
+        typeql_lsp::workspace::Workspace::load(&fixture.0).unwrap(),
+    )
+    .unwrap();
+    let stats = host.stats().unwrap();
+    eprintln!("responsiveness: context layers {}", stats["contexts"]);
     eprintln!(
         "responsiveness: {count} modules, {} metric declarations; trivia={trivia:?}, hover_max={hover_max:?}, completion={completion_time:?}, definition={definition_time:?}; final unsaved edit current",
         count * 100,

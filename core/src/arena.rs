@@ -227,7 +227,13 @@ impl Arena {
             self.get(id as usize)?;
             return Ok(id as usize);
         }
-        let id = self.add(node)?;
+        let id = match self.store.formula_identity(&key)? {
+            Some(id) => {
+                self.nodes.insert(id as usize, node)?;
+                id as usize
+            }
+            None => self.add(node)?,
+        };
         self.store.bind_formula(&key, id as u64)?;
         Ok(id)
     }
@@ -570,8 +576,12 @@ pub fn finish(mut result: Value) -> Result<Value, crate::CoreError> {
             if let Some(existing) = arena.store.find_formula(&key)? {
                 remapped.insert(*id, existing as usize);
             } else {
-                arena.store.bind_formula(&key, *id as u64)?;
-                arena.nodes.insert(*id, typed)?;
+                let target = arena.store.formula_identity(&key)?.unwrap_or(*id as u64) as usize;
+                arena.store.bind_formula(&key, target as u64)?;
+                arena.nodes.insert(target, typed)?;
+                if target != *id {
+                    remapped.insert(*id, target);
+                }
             }
         }
         result.as_object_mut().unwrap().remove("expressions");

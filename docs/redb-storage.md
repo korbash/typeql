@@ -102,22 +102,32 @@ page cache between commands. Startup/lifetime locks prevent two owners. No SDK
 read/write-owner, waiter or generation-restart protocol remains. redb rejects a
 second writer handle and recovers its last commit after a crash.
 
-Host-owned contexts use row deltas and tombstones in memory over a pinned redb
-read transaction. They create no foundation or private database files. Each
-client retains its Engine and stale recipes through edits and cancellation.
-Idle contexts adopt new common snapshots without discarding private source
-text. Disposable computed payloads have a 64 MiB LRU budget per context;
-source text, declarations and rebuild recipes are retained. Closing a client's
-pool releases its contexts. Startup also cleans abandoned legacy snapshot files
-while preserving files with a live lock.
-The LRU eviction is being replaced: see [context-layer.md](context-layer.md).
+Only the saved builder writes the common model. Host-owned contexts use row
+and readiness deltas plus deletion tombstones over a pinned redb read transaction;
+they create no foundation or private database files. Invalidating a common
+object stores its readiness flag without copying its payload. Readers trust the
+published object's Current flag; they do not validate inputs or recalculate.
+Missing or noncurrent objects return an explicit preparing state.
+
+A context without edits reads the common snapshot directly. Matching sets of
+unsaved texts share immutable layers with copy-on-write; the host caps active
+layers. A draft waits for the saved builder's publication before calculating its
+own affected objects. Saved dependencies discovered by a client are requested
+from that builder instead of being privately rebuilt. Idle contexts adopt new
+common snapshots and compact records that became common, retaining tombstones
+and private source text. See [context-layer.md](context-layer.md).
+
+The default 64 MiB context limit is a guard, not an eviction budget. Exceeding it
+reports a limit error with counters and never discards declarations or marks
+other records stale to reclaim memory. Host statistics expose context bytes,
+record counts, preparing replies and builder waits. Closing a client's pool
+releases its layers. Startup also cleans abandoned legacy snapshot files while
+preserving files with a live lock.
 
 Open buffers travel in framed worker messages, never in process environment
 variables or command arguments. Explicit EngineInputs belong to the Rust host;
-there is no worker-side input manifest. Independent static document imports can
-execute before the saved builder completes; unknown dynamic imports wait
-conservatively. Interactive LSP work has an 1800 ms budget with a marked
-snapshot/preparing response. Other Lua requests and individual recalculation
+there is no worker-side input manifest. Interactive LSP work has an 1800 ms
+budget with a preparing response. Other Lua requests and individual recalculation
 units have their own deadlines; the complete model build has no total timeout.
 
 Opening a durable file validates format/semantics, project identity and input

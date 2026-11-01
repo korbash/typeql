@@ -142,17 +142,11 @@ impl App {
             .map_err(|e| ApiError::internal(e.to_string()))?
             .map_err(ApiError::internal)?;
             if !packet.is_null() {
-                if packet["freshness"]["state"] == "stale" {
-                    let queue = self.queue.clone();
-                    let arguments = args.clone();
-                    let refresh_key = key.clone();
-                    tokio::spawn(async move {
-                        let _ = queue
-                            .run(refresh_key, move |contexts| {
-                                contexts.explore(arguments, None)
-                            })
-                            .await;
-                    });
+                if packet["freshness"]["state"] == "preparing" {
+                    return Ok(response_freshness(
+                        packet.clone(),
+                        packet["freshness"].clone(),
+                    ));
                 }
                 return Ok(response_freshness(
                     address::decorate(packet["result"].clone(), None),
@@ -551,6 +545,9 @@ async fn route(
             let preview = app
                 .packet_context("--compile", packet, address::locator_context(&selector))
                 .await?;
+            if preview["freshness"]["state"] == "preparing" {
+                return Ok(json_response(202, preview));
+            }
             if path == "/api/compile" {
                 let arguments = if preview["configuration"]["signature"]["kind"] == "function" {
                     preview["configuration"]["arguments"].clone()
@@ -659,6 +656,9 @@ async fn route(
             return Ok(response(200, &format!("{mime}; charset=utf-8"), bytes));
         }
     };
+    if result["freshness"]["state"] == "preparing" {
+        return Ok(json_response(202, result));
+    }
     let contract = match path {
         "/api/catalog" => Some("Catalog"),
         "/api/databases" => Some("Databases"),

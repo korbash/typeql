@@ -19,6 +19,10 @@ struct Status {
     error: Option<String>,
     building: bool,
     builds: u64,
+    modules: std::collections::BTreeSet<String>,
+    completed_modules: std::collections::BTreeSet<String>,
+    available_modules: std::collections::BTreeSet<String>,
+    module_failures: std::collections::BTreeMap<String, String>,
     listeners: HashMap<u64, Listener>,
 }
 struct Shared {
@@ -182,11 +186,42 @@ impl ModelBuilder {
             remote: None,
         }
     }
+    /// A new client input can reveal a saved dependency outside the project
+    /// entrypoint. It is still evaluated by the saved builder, never a client.
+    pub(crate) fn require_modules(&self, modules: Vec<String>) -> Result<(), String> {
+        if let Some(remote) = &self.remote {
+            return remote.call("require_modules", json!(modules)).map(|_| ());
+        }
+        let mut status = self.shared.status.lock().unwrap();
+        let before = status.modules.len();
+        for module in modules {
+            if module == self.workspace.entrypoint
+                || module == "typeql"
+                || module.starts_with("typeql.")
+                || status.available_modules.contains(&module)
+            {
+                continue;
+            }
+            if crate::scheduler::module_path(&self.workspace, &module).is_some() {
+                status.modules.insert(module);
+            }
+        }
+        if status.modules.len() > 4096 {
+            return Err("Saved dependency module limit exceeded (4096)".into());
+        }
+        if status.modules.len() != before {
+            status.ready = false;
+            self.shared.events.fetch_add(1, Ordering::Release);
+            self.shared.wake.notify_all();
+        }
+        Ok(())
+    }
     pub fn wait(&self, cancel: impl Fn() -> bool) -> Result<(), String> {
         if let Some(remote) = &self.remote {
             return remote.wait(cancel);
         }
         let mut status = self.shared.status.lock().unwrap();
+        let mut counted = false;
         loop {
             if cancel() || self.shared.stop.load(Ordering::Acquire) {
                 return Err(crate::worker::REQUEST_CANCELLED.into());
@@ -205,6 +240,10 @@ impl ModelBuilder {
             if stale {
                 self.shared.wake.notify_all();
             }
+            if !counted {
+                self.host.record_builder_wait();
+                counted = true;
+            }
             status = self
                 .shared
                 .wake
@@ -213,6 +252,15 @@ impl ModelBuilder {
                 .0;
         }
     }
+    pub(crate) fn module_failures(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, String>, String> {
+        if let Some(remote) = &self.remote {
+            return serde_json::from_value(remote.call("module_failures", Value::Null)?)
+                .map_err(|e| e.to_string());
+        }
+        Ok(self.shared.status.lock().unwrap().module_failures.clone())
+    }
     pub(crate) fn ready_hint(&self) -> bool {
         if let Some(remote) = &self.remote {
             return remote
@@ -220,21 +268,12 @@ impl ModelBuilder {
                 .ok()
                 .is_some_and(|v| v["ready"] == true);
         }
+        // The watcher owns input validation. Readers only inspect the state
+        // published by its build wave, without walking saved input files.
         let status = self.shared.status.lock().unwrap();
-        let ready = status.ready
-            && !status.building
-            && self
-                .shared
-                .inputs
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|(path, stamp)| Stamp::at(path) == *stamp);
-        if status.ready && !ready {
-            self.shared.wake.notify_all();
-        }
-        ready
+        status.ready && !status.building
     }
+
     pub fn did_save(&self, _path: &Path) {
         if let Some(remote) = &self.remote {
             let _ = remote.call("saved", Value::Null);
@@ -510,6 +549,11 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, model_inputs: O
         )
         .map(|snapshot| snapshot.layout_hash)
         .unwrap_or_default();
+        let modules = {
+            let status = shared.status.lock().unwrap();
+            needs_build |= status.modules != status.completed_modules;
+            status.modules.clone()
+        };
         needs_build |= changed(&mut files) || current_tree != input_tree;
         input_tree = current_tree;
         if !needs_build {
@@ -585,6 +629,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, model_inputs: O
             }
         });
         let mut worker = Worker::builder(host.clone());
+        worker.saved_modules = modules.clone();
         worker.track_units(units);
         let reporting = shared.clone();
         worker.progress(Arc::new(move |n, m| {
@@ -680,9 +725,26 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, model_inputs: O
         let listeners = {
             let mut status = shared.status.lock().unwrap();
             status.building = false;
-            status.ready = true;
+            status.completed_modules = modules.clone();
+            status.ready = status.modules == modules;
             status.error = failure.clone();
+            status.module_failures = result
+                .as_ref()
+                .ok()
+                .and_then(|response| {
+                    serde_json::from_value(response["module_failures"].clone()).ok()
+                })
+                .unwrap_or_default();
             if failure.is_none() {
+                if let Ok(response) = &result {
+                    status.available_modules = response["saved_modules"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect();
+                }
                 status.builds += 1;
             }
             status.listeners.values().cloned().collect::<Vec<_>>()

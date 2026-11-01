@@ -606,6 +606,7 @@ function M.load(module,loader)
     end
     if supported then ready_registries[current_registry]=true;return current_registry end
   end
+  N.request{operation="storage",method="context_compute",selector=module}
   M.built=true
   -- A calling document consumes the registry result. Its own observations
   -- must not become inputs of the factory's construction scopes.
@@ -630,15 +631,15 @@ function M.is_restored(registry) return ready_registries[registry]==true end
 bind_callable=function(spec)
   if spec.bound then return spec.bound end
   local binding=clean(spec.binding)
-  if not binding then return nil end
+  if not binding then return nil,'no source binding' end
   local scopes=M.load_scope(spec.path,binding.offset)
   -- Multiple executions of a declaration need an occurrence discriminator.
   -- Fall back rather than bind a closure to another loop iteration's values.
-  if #scopes~=1 then return nil end
+  if #scopes~=1 then return nil,'lexical scopes: '..#scopes end
   local environment=scopes[1]
   local present=environment.__typeql_locals
   for _,name in ipairs(spec.upvalues or {}) do
-    if name~='_ENV' and rawget(environment,name)==nil and not present[name] then return nil end
+    if name~='_ENV' and rawget(environment,name)==nil and not present[name] then return nil,'missing upvalue '..name end
   end
   environment.require=function(name)
     if name==registry_module then return function(options)
@@ -676,7 +677,9 @@ function M.invoke(fn,...)
   local spec=assert(functions[fn],'missing exported callable definition')
   local args=table.pack(...)
   if spec.module_callable then
-    local target=spec.restored and assert(bind_callable(spec),'saved module callable environment is unavailable') or fn
+    local target,reason=fn
+    if spec.restored then target,reason=bind_callable(spec) end
+    assert(target,'saved module callable environment is unavailable: '..spec.path..': '..tostring(reason))
     return with_inputs(function(...) return D.scope.with_bound(target,...) end,table.unpack(args,1,args.n))
   end
   local arguments=J.array()

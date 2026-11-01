@@ -302,7 +302,11 @@ fn edits_and_explicit_cancellation_do_not_wait_for_unrelated_explorer_work() {
             .replies
             .recv_timeout(Duration::from_secs(1))
             .expect("didChange blocked");
-        assert_eq!(reply["error"]["code"], -32800, "{reply}");
+        assert!(
+            reply["error"]["code"] == -32800
+                || reply["result"]["freshness"]["state"] == "preparing",
+            "{reply}"
+        );
     }
     lsp.send(json!({"id":4,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///missing.lua"},"position":{"line":0,"character":0}}}));
     let reply = lsp
@@ -355,7 +359,8 @@ fn a_full_queue_keeps_edits_and_cancellation_responsive() {
             break;
         }
         assert!(
-            matches!(reply["error"]["code"].as_i64(), Some(-32800 | -32000)),
+            matches!(reply["error"]["code"].as_i64(), Some(-32800 | -32000))
+                || reply["result"]["freshness"]["state"] == "preparing",
             "{reply}"
         );
         cancelled += 1;
