@@ -173,9 +173,7 @@ impl Engine {
         self.0.store.reset_request();
         *self.0.store.explicit_inputs.borrow_mut() = Some(inputs);
         let result = (|| {
-            if !same_inputs {
-                self.0.store.discard_matched_context()?;
-            }
+            self.0.store.discard_matched_context(!same_inputs)?;
             self.0.store.start_command()?;
             if let Some(snapshot) = snapshot {
                 self.0.store.configure_snapshot(&root, &hash, snapshot)?;

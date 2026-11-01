@@ -606,7 +606,7 @@ impl Store {
                 // It must not prevent a reverted saved dependency from falling
                 // back to the common graph. Observed missing module candidates
                 // already have file IDs and still participate below.
-                if allow_new_documents {
+                if allow_new_documents && !Path::new(path).starts_with(&inputs.root) {
                     continue;
                 }
                 return Ok(false);
@@ -645,7 +645,7 @@ impl Store {
         }
         Ok(true)
     }
-    pub(crate) fn discard_matched_context(&self) -> Result<()> {
+    pub(crate) fn discard_matched_context(&self, allow_new_documents: bool) -> Result<()> {
         let Some(backend) = &self.overlay else {
             return Ok(());
         };
@@ -653,7 +653,7 @@ impl Store {
             return Err("cannot discard an active context unit".into());
         }
         let view = backend.view.read().unwrap().clone();
-        if view.1.records() == 0 || !self.matches_saved_inputs(true)? {
+        if view.1.records() == 0 || !self.matches_saved_inputs(allow_new_documents)? {
             return Ok(());
         }
         self.read_transaction.borrow_mut().take();
