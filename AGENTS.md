@@ -113,7 +113,7 @@ Do not add private consumer models, credentials, reports or tests to this public
 repository. Do not add Python. Database introspection/code generation is outside
 this migration. Tangled is the publication target; do not push to GitHub.
 
-Build with cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- build. Lua source edits
+Build with cargo run --manifest-path tools/typeql-dev/Cargo.toml -- build. Lua source edits
 are read directly. Rebuild Rust explicitly. Run the same tool with check for
 Rust/Lua/SQL checks; npm --prefix web test and test:e2e for frontend work.
 External consumer regressions are explicitly selected, never normal test inputs.

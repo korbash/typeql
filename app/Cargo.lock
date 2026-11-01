@@ -1751,6 +1751,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "typeql-frontend-assets"
+version = "0.3.0"
+dependencies = [
+ "regex",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "typeql-lsp"
 version = "0.3.0"
 dependencies = [
@@ -1779,6 +1788,7 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-lua",
  "typeql-core",
+ "typeql-frontend-assets",
  "typeql-protocol",
  "uuid",
  "windows-sys 0.61.2",

@@ -13,7 +13,7 @@ Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
   Explorer wire schema.
 - `lua/typeql/`: public Lua API and adapters ([boundary](docs/lua-rust-boundary.md)).
 - `app/`: Rust CLI, language server and HTTP server. Its descriptor parser is
-  also compiled into the WASM Zed extension. `src/bin/typeql-dev.rs` owns SDK
+  also compiled into the WASM Zed extension. `tools/typeql-dev` owns SDK
   build, check and packaging commands.
 - `web/`: Angular Explorer and frontend tooling.
   `src/` is the application, `shared/` holds generated TypeScript transport types and
@@ -153,16 +153,16 @@ modules are unsupported; pure Lua libraries still load through package.path.
 From this repository root, on every supported source platform:
 
 ```sh
-cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- build
+cargo run --manifest-path tools/typeql-dev/Cargo.toml -- build
 npm --prefix web ci
 npm --prefix web run build
-cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- check
+cargo run --manifest-path tools/typeql-dev/Cargo.toml -- check
 ```
 
 Executables are `bin/typeql` and the optional development SQL runner
 `bin/typeql-check` (`.exe` on Windows). Add this SDK's bin directory to PATH.
-The build utility `typeql-dev` is enabled by Cargo feature `dev` and stays in
-`app/target/`; it is not installed into `bin/` or included in SDK packages.
+The build utility `typeql-dev` is a standalone package and stays in
+`tools/typeql-dev/target/`; it is not installed into `bin/` or included in SDK packages.
 Development and test builds use limited debug information (`debug = 1`) and
 retain incremental compilation; third-party dependencies omit debug information.
 For local variable/type inspection, explicitly
@@ -181,7 +181,7 @@ checks. See [verification and temporary artifact retention](docs/merge-gate.md).
 For Zed also install Rust target wasm32-wasip2 and run:
 
 ```sh
-cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- zed
+cargo run --manifest-path tools/typeql-dev/Cargo.toml -- zed
 ```
 
 Install the development extension from `editors/zed`. Open a consumer directory
@@ -277,7 +277,7 @@ The complete SDK is a relocatable directory containing the typeql executable wit
 embedded Lua, Lua SDK sources, prebuilt Angular and editor artifacts. CLI scripts,
 LSP and HTTP all execute Lua in a separate typeql worker process; Rust EngineHost
 owns the database. Set TYPEQL_SOURCE_REVISION to the exact source commit, then run
-cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- package.
+cargo run --manifest-path tools/typeql-dev/Cargo.toml -- package.
 Output: dist/typeql-OS-ARCH, with version metadata and SHA-256 checksums.
 Users of a built package need the binary's platform libraries, but no Lua, Cargo,
 Node or Python. Build and verify each package on its target host. External Lua
@@ -310,7 +310,7 @@ commit ID). With Jujutsu, for example:
 jj git clone https://tangled.org/korbash.tngl.sh/typeql SDK_DIRECTORY
 cd SDK_DIRECTORY
 jj new EXACT_COMMIT_ID
-cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- build
+cargo run --manifest-path tools/typeql-dev/Cargo.toml -- build
 npm --prefix web ci
 npm --prefix web run build
 ```

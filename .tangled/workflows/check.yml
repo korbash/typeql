@@ -26,7 +26,7 @@ steps:
   - name: Rust, embedded Lua and SQL without a system interpreter
     command: |
       for name in lua lua5.4 lua54; do if command -v "$name" >/dev/null 2>&1; then echo "Unexpected system interpreter: $name"; exit 1; fi; done
-      cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- check
+      cargo run --manifest-path tools/typeql-dev/Cargo.toml -- check
   - name: SDK and Zed artifacts
     command: make zed-check
   - name: Wire contract, Angular and browser tests
@@ -40,5 +40,5 @@ steps:
     command: cargo test --manifest-path app/Cargo.toml --test project_layout -- --ignored --nocapture
   - name: Verify generated SDK package
     command: |
-      cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- package
+      cargo run --manifest-path tools/typeql-dev/Cargo.toml -- package
       TYPEQL_TEST_PACKAGE="$PWD/dist/typeql-linux-$(uname -m)" cargo test --manifest-path app/Cargo.toml --test packaging --test project_layout -- --ignored --nocapture

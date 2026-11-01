@@ -1,4 +1,4 @@
-#[path = "../src/bin/typeql-dev/cache.rs"]
+#[path = "../../tools/typeql-dev/src/cache.rs"]
 #[allow(dead_code)]
 mod cache;
 

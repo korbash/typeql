@@ -165,7 +165,7 @@ these counts together with unit durations and explicit fallback reasons.
 Run the full checks with:
 
 ```sh
-cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- check
+cargo run --manifest-path tools/typeql-dev/Cargo.toml -- check
 ```
 
 Run the strict latency target separately:

@@ -13,7 +13,7 @@ Lua собран внутрь бинарника; устанавливать е�
 
 ```sh
 rustup target add wasm32-wasip2
-cargo run --manifest-path app/Cargo.toml --features dev --bin typeql-dev -- zed
+cargo run --manifest-path tools/typeql-dev/Cargo.toml -- zed
 npm --prefix web ci
 npm --prefix web run build
 ```

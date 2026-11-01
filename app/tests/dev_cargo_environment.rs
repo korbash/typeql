@@ -1,4 +1,4 @@
-#[path = "../src/bin/typeql-dev/command.rs"]
+#[path = "../../tools/typeql-dev/src/command.rs"]
 mod command;
 use std::{fs, process::Command};
 

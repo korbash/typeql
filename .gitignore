@@ -46,3 +46,5 @@ agent-handoff.json
 
 # Verification lock
 /target/
+
+/tools/*/target/

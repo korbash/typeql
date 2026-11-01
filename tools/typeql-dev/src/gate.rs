@@ -8,7 +8,7 @@ use std::{
 };
 
 fn frontend(sdk: &Path) -> Result<()> {
-    if typeql_lsp::web::frontend_is_current(sdk)? {
+    if typeql_frontend_assets::frontend_is_current(sdk)? {
         return Ok(());
     }
     let lock = fs::read(sdk.join("web/package-lock.json"))?;
@@ -94,7 +94,10 @@ fn rust(sdk: &Path, project: &str, production: bool, diagnostics: &mut Vec<Strin
     // release LSP directly. Keep their dependency explicit when ordering stages.
     let production_suites = "binary(=engine_host_lsp) | binary(=persistent_model) | binary(=workspace_owner) | binary(=lsp_security)";
     let filter = if project == "app" {
-        format!("not test(cold_start_tests) & {}({production_suites})", if production { "" } else { "not " })
+        format!(
+            "not test(cold_start_tests) & {}({production_suites})",
+            if production { "" } else { "not " }
+        )
     } else {
         "not test(cold_start_tests)".to_owned()
     };
@@ -172,7 +175,11 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
                 details.push(format!("{}: {error}", $name));
                 failed = true;
             }
-            rows.push(($name.to_string(), timer.elapsed(), if ok { "PASS" } else { "FAIL" }));
+            rows.push((
+                $name.to_string(),
+                timer.elapsed(),
+                if ok { "PASS" } else { "FAIL" },
+            ));
             ok
         }};
     }
@@ -183,9 +190,18 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
         );
     if ready {
         let mut rust_ok = true;
-        for project in ["protocol", "core", "app"] {
-            rust_ok &= step!(format!("Rust {project}"), rust(sdk, project, false, &mut details));
-            if full {
+        for project in [
+            "protocol",
+            "core",
+            "app",
+            "tools/typeql-dev",
+            "tools/frontend-assets",
+        ] {
+            rust_ok &= step!(
+                format!("Rust {project}"),
+                rust(sdk, project, false, &mut details)
+            );
+            if full && project != "tools/typeql-dev" {
                 step!(
                     format!("Rust doctests {project}"),
                     cargo(sdk, project, "test", &["--doc"])
@@ -194,17 +210,35 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
         }
         if full || rust_ok {
             if step!("release binaries", build(sdk, true)) {
-                step!("Rust app production", rust(sdk, "app", true, &mut details));
-                step!("Lua syntax", lua(sdk));
-                step!("Lua and SQL suites", sql_and_lua(sdk));
-                step!("Zed", zed(sdk));
+                let production_ok =
+                    step!("Rust app production", rust(sdk, "app", true, &mut details));
+                if full || production_ok {
+                    step!("Lua syntax", lua(sdk));
+                    step!("Lua and SQL suites", sql_and_lua(sdk));
+                    step!("Zed", zed(sdk));
+                } else {
+                    for name in ["Lua syntax", "Lua and SQL suites", "Zed"] {
+                        rows.push((name.to_string(), std::time::Duration::ZERO, "SKIP"));
+                    }
+                }
             } else {
-                for name in ["Rust app production", "Lua syntax", "Lua and SQL suites", "Zed"] {
+                for name in [
+                    "Rust app production",
+                    "Lua syntax",
+                    "Lua and SQL suites",
+                    "Zed",
+                ] {
                     rows.push((name.to_string(), std::time::Duration::ZERO, "SKIP"));
                 }
             }
         } else {
-            for name in ["release binaries", "Rust app production", "Lua syntax", "Lua and SQL suites", "Zed"] {
+            for name in [
+                "release binaries",
+                "Rust app production",
+                "Lua syntax",
+                "Lua and SQL suites",
+                "Zed",
+            ] {
                 rows.push((name.to_string(), std::time::Duration::ZERO, "SKIP"));
             }
         }
@@ -279,12 +313,7 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
     }
     eprintln!("\nGate summary ({:.2}s)", started.elapsed().as_secs_f64());
     for (name, elapsed, status) in rows {
-        eprintln!(
-            "{} | {:.2}s | {}",
-            name,
-            elapsed.as_secs_f64(),
-            status
-        );
+        eprintln!("{} | {:.2}s | {}", name, elapsed.as_secs_f64(), status);
     }
     for detail in details {
         eprintln!("{detail}");

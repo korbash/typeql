@@ -1,4 +1,4 @@
-#[path = "../src/bin/typeql-dev/diagnostics.rs"]
+#[path = "../../tools/typeql-dev/src/diagnostics.rs"]
 #[allow(dead_code)]
 mod diagnostics;
 use std::{
