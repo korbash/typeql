@@ -2318,10 +2318,13 @@ end
         }
         assert_eq!(fixture.builds(), 2);
         let result = fixture.hover(&mut worker, SOURCE, json!([]));
-        assert!(result["contents"]["value"]
-            .as_str()
-            .unwrap()
-            .contains("String"));
+        assert!(
+            result["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("String"),
+            "{result}"
+        );
         // Discarding a draft updates this retained context; it never replaces
         // the saved owner's model or discards that context's pending recipes.
         assert_eq!(worker.runtime.as_ref().unwrap().builds(), 1);

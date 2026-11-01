@@ -576,6 +576,9 @@ impl Store {
         )
     }
     pub(crate) fn matches_base_inputs(&self) -> Result<bool> {
+        self.matches_saved_inputs(false)
+    }
+    fn matches_saved_inputs(&self, allow_new_documents: bool) -> Result<bool> {
         let Some(backend) = &self.overlay else {
             return Ok(true);
         };
@@ -599,6 +602,13 @@ impl Store {
                 .get(path.as_str())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
             else {
+                // A new calling document is rebuilt from its supplied text.
+                // It must not prevent a reverted saved dependency from falling
+                // back to the common graph. Observed missing module candidates
+                // already have file IDs and still participate below.
+                if allow_new_documents {
+                    continue;
+                }
                 return Ok(false);
             };
             let saved = files
@@ -643,7 +653,7 @@ impl Store {
             return Err("cannot discard an active context unit".into());
         }
         let view = backend.view.read().unwrap().clone();
-        if view.1.records() == 0 || !self.matches_base_inputs()? {
+        if view.1.records() == 0 || !self.matches_saved_inputs(true)? {
             return Ok(());
         }
         self.read_transaction.borrow_mut().take();
