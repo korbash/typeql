@@ -204,6 +204,40 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
                 )
             );
             step!(
+                "change propagation 20k",
+                cargo(
+                    sdk,
+                    "app",
+                    "test",
+                    &[
+                        "--release",
+                        "--lib",
+                        "change_propagation_full_twenty_thousand_declarations",
+                        "--",
+                        "--ignored",
+                        "--test-threads=1",
+                        "--nocapture"
+                    ]
+                )
+            );
+            step!(
+                "one-record commit scaling",
+                cargo(
+                    sdk,
+                    "core",
+                    "test",
+                    &[
+                        "--release",
+                        "--lib",
+                        "one_record_commit_scaling_stays_within_twenty_percent",
+                        "--",
+                        "--ignored",
+                        "--test-threads=1",
+                        "--nocapture"
+                    ]
+                )
+            );
+            step!(
                 "responsiveness",
                 cargo(
                     sdk,

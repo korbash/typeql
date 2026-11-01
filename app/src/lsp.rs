@@ -83,12 +83,37 @@ struct Job {
     params: Value,
     documents: HashMap<String, Document>,
     control: Arc<Control>,
+    input_revision: u64,
+}
+#[derive(Default)]
+struct InputRevisions {
+    revision: std::sync::atomic::AtomicU64,
+    applied: std::sync::atomic::AtomicU64,
+}
+impl InputRevisions {
+    fn changed(&self) {
+        self.revision.fetch_add(1, Ordering::Release);
+    }
+    fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+    fn acknowledge(&self, revision: u64) {
+        self.applied.fetch_max(revision, Ordering::Release);
+    }
+    fn current(&self, revision: u64) -> bool {
+        self.applied.load(Ordering::Acquire) >= revision && self.revision() == revision
+    }
+}
+struct Recalculation {
+    documents: HashMap<String, Document>,
+    cancel: Arc<AtomicBool>,
+    input_revision: u64,
 }
 enum Work {
     Prepare,
     Wake,
     Request(Box<Job>),
-    Recalculate(HashMap<String, Document>, Arc<AtomicBool>),
+    Recalculate(Recalculation),
 }
 struct Queue {
     due: Arc<Mutex<std::time::Instant>>,
@@ -96,7 +121,8 @@ struct Queue {
     thread: Option<std::thread::JoinHandle<()>>,
     stopping: Arc<AtomicBool>,
     active_cancellation: Arc<Mutex<Option<Arc<AtomicBool>>>>,
-    recalculation: Arc<Mutex<Option<(HashMap<String, Document>, Arc<AtomicBool>)>>>,
+    recalculation: Arc<Mutex<Option<Recalculation>>>,
+    inputs: Arc<InputRevisions>,
 }
 #[derive(Clone, Default)]
 struct HostControl {
@@ -113,18 +139,7 @@ struct HostControl {
     refresh: Arc<AtomicBool>,
     context: Arc<String>,
     fatal: Option<Arc<dyn Fn(&str) + Send + Sync>>,
-}
-fn signal_context(control: &HostControl, documents: &live::Documents) -> Result<(), String> {
-    if let Some(model) = control.model.lock().unwrap().clone() {
-        let buffers = documents
-            .read()
-            .unwrap()
-            .iter()
-            .map(|(uri, doc)| json!({"uri":uri,"source":doc.text}))
-            .collect::<Vec<_>>();
-        model.host.signal_buffers(control.pool, json!(buffers))?;
-    }
-    Ok(())
+    inputs: Arc<InputRevisions>,
 }
 impl Queue {
     fn start<W: Write + Send + 'static>(
@@ -150,22 +165,22 @@ impl Queue {
             refresh,
             context,
             fatal,
+            inputs,
         } = host_control;
         // Bound outstanding work even if a client sends requests faster than Lua.
         let (sender, receiver) = mpsc::sync_channel::<Work>(64);
         let sender = Arc::new(sender);
         let weak_sender = Arc::downgrade(&sender);
-        let recalculation = Arc::new(Mutex::new(
-            None::<(HashMap<String, Document>, Arc<AtomicBool>)>,
-        ));
+        let recalculation = Arc::new(Mutex::new(None::<Recalculation>));
         let background = recalculation.clone();
         let due = Arc::new(Mutex::new(std::time::Instant::now()));
         if !interactive {
-            let (latest, documents, deadline, sender) = (
+            let (latest, documents, deadline, sender, inputs) = (
                 recalculation.clone(),
                 documents.clone(),
                 due.clone(),
                 weak_sender.clone(),
+                inputs.clone(),
             );
             units.on_priority(Arc::new(move || {
                 let mut latest = latest.lock().unwrap();
@@ -173,10 +188,12 @@ impl Queue {
                     // A priority read can wake an idle queue, but must not
                     // shorten the debounce of a pending document change.
                     *deadline.lock().unwrap() = std::time::Instant::now();
-                    *latest = Some((
-                        documents.read().unwrap().clone(),
-                        Arc::new(AtomicBool::new(false)),
-                    ));
+                    let input_revision = inputs.revision();
+                    *latest = Some(Recalculation {
+                        documents: documents.read().unwrap().clone(),
+                        cancel: Arc::new(AtomicBool::new(false)),
+                        input_revision,
+                    });
                 }
                 drop(latest);
                 if let Some(sender) = sender.upgrade() {
@@ -188,6 +205,7 @@ impl Queue {
         let active_cancellation = Arc::new(Mutex::new(None::<Arc<AtomicBool>>));
         let active_cancel = active_cancellation.clone();
         let queue_stopping = stopping.clone();
+        let queue_inputs = inputs.clone();
         let thread = std::thread::spawn(move || {
             let install_cancellation = |worker: &mut Worker, flag: Arc<AtomicBool>| {
                 let mut active = active_cancel.lock().unwrap();
@@ -232,14 +250,14 @@ impl Queue {
                             Err(mpsc::TryRecvError::Empty) => {
                                 let pending = latest.take();
                                 drop(latest);
-                                if let Some((documents, cancel)) = pending {
+                                if let Some(pending) = pending {
                                     let due = *deadline.lock().unwrap();
                                     if let Some(delay) =
                                         due.checked_duration_since(std::time::Instant::now())
                                     {
                                         let mut latest = background.lock().unwrap();
                                         if latest.is_none() {
-                                            *latest = Some((documents, cancel));
+                                            *latest = Some(pending);
                                         }
                                         drop(latest);
                                         match receiver.recv_timeout(delay) {
@@ -248,7 +266,7 @@ impl Queue {
                                             Err(_) => break,
                                         }
                                     } else {
-                                        Work::Recalculate(documents, cancel)
+                                        Work::Recalculate(pending)
                                     }
                                 } else {
                                     match receiver.recv_timeout(std::time::Duration::from_secs(1)) {
@@ -259,10 +277,12 @@ impl Queue {
                                                 && worker.runtime_missing()
                                                 && !documents.read().unwrap().is_empty() =>
                                         {
-                                            Work::Recalculate(
-                                                documents.read().unwrap().clone(),
-                                                Arc::new(AtomicBool::new(false)),
-                                            )
+                                            let input_revision = inputs.revision();
+                                            Work::Recalculate(Recalculation {
+                                                documents: documents.read().unwrap().clone(),
+                                                cancel: Arc::new(AtomicBool::new(false)),
+                                                input_revision,
+                                            })
                                         }
                                         Err(mpsc::RecvTimeoutError::Timeout) => Work::Wake,
                                         Err(_) => break,
@@ -277,7 +297,12 @@ impl Queue {
                     Work::Request(ref job) if job.control.cancel.load(Ordering::Acquire) => {
                         continue
                     }
-                    Work::Recalculate(_, ref cancel) if cancel.load(Ordering::Acquire) => continue,
+                    Work::Recalculate(ref work)
+                        if work.cancel.load(Ordering::Acquire)
+                            || work.input_revision != inputs.revision() =>
+                    {
+                        continue
+                    }
                     work => work,
                 };
                 if stopping.load(Ordering::Acquire) {
@@ -403,7 +428,11 @@ impl Queue {
                     }
                     Work::Request(job) => job,
                     Work::Wake => unreachable!(),
-                    Work::Recalculate(snapshot, cancel) => {
+                    Work::Recalculate(Recalculation {
+                        documents: snapshot,
+                        cancel,
+                        input_revision,
+                    }) => {
                         install_cancellation(&mut worker, cancel);
                         let target = output.clone();
                         let allowed = progress_allowed.clone();
@@ -424,7 +453,20 @@ impl Queue {
                                 &json!({"jsonrpc":"2.0","method":"$/progress","params":{"token":token,"value":{"kind":"begin","title":"Пересчёт контекста"}}}),
                             );
                         }
-                        let result = worker.recalculate(&root, &snapshot);
+                        let signal_started = std::time::Instant::now();
+                        let signal = worker.signal_inputs(&root, &snapshot);
+                        crate::journal::event(
+                            &root,
+                            "input.signal",
+                            json!({"revision":input_revision,"elapsed_ms":signal_started.elapsed().as_millis(),"success":signal.is_ok()}),
+                        );
+                        let result = signal.and_then(|()| {
+                            inputs.acknowledge(input_revision);
+                            if input_revision != inputs.revision() {
+                                return Err(REQUEST_CANCELLED.into());
+                            }
+                            worker.recalculate(&root, &snapshot)
+                        });
                         if progress_allowed.load(Ordering::Acquire) {
                             let _ = protocol::write_message(
                                 &mut *output.lock().unwrap(),
@@ -450,7 +492,9 @@ impl Queue {
                 install_cancellation(&mut worker, job.control.cancel.clone());
                 let result = if job.control.cancel.load(Ordering::Acquire) {
                     Err(REQUEST_CANCELLED.into())
-                } else if interactive && worker.runtime_missing() {
+                } else if interactive
+                    && (!inputs.current(job.input_revision) || worker.runtime_missing())
+                {
                     requests::preparing_request(
                         &job.documents,
                         job.method.rsplit('/').next().unwrap(),
@@ -518,6 +562,15 @@ impl Queue {
                             explorer.as_ref(),
                         )
                     }
+                };
+                let result = if interactive && !inputs.current(job.input_revision) {
+                    requests::preparing_request(
+                        &job.documents,
+                        job.method.rsplit('/').next().unwrap(),
+                        &job.params,
+                    )
+                } else {
+                    result
                 };
                 crate::journal::event(
                     &root,
@@ -591,6 +644,7 @@ impl Queue {
             stopping: queue_stopping,
             active_cancellation,
             recalculation,
+            inputs: queue_inputs,
         }
     }
     fn prepare(&self) {
@@ -607,7 +661,11 @@ impl Queue {
         *self.due.lock().unwrap() =
             std::time::Instant::now() + std::time::Duration::from_millis(300);
         let first = pending
-            .replace((documents.read().unwrap().clone(), cancel))
+            .replace(Recalculation {
+                input_revision: self.inputs.revision(),
+                documents: documents.read().unwrap().clone(),
+                cancel,
+            })
             .is_none();
         drop(pending);
         if first {
@@ -661,6 +719,7 @@ fn push_diagnostic(
             params,
             documents: snapshot,
             control,
+            input_revision: 0,
         })))
         .is_err()
     {
@@ -764,6 +823,7 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
         refresh: refresh.clone(),
         context: Arc::new(uuid::Uuid::new_v4().to_string()),
         fatal,
+        inputs: Default::default(),
     };
     let bridge = if std::env::var("TYPEQL_EDITOR_BRIDGE").as_deref() != Ok("0") {
         Some(live::serve(&root, documents.clone())?)
@@ -929,7 +989,8 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                         host_control.units.changed_source(&path, Some(text));
                     }
                     *recalculation.lock().unwrap() = Arc::new(AtomicBool::new(false));
-                    documents.write().unwrap().insert(
+                    let mut changed_documents = documents.write().unwrap();
+                    changed_documents.insert(
                         uri.into(),
                         Document {
                             text: text.into(),
@@ -939,7 +1000,8 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                             probe_offsets: syntax::probe_offsets(text).unwrap_or_default(),
                         },
                     );
-                    signal_context(&host_control, &documents)?;
+                    host_control.inputs.changed();
+                    drop(changed_documents);
                     editor_queue.recalculate(&documents, recalculation.lock().unwrap().clone())?;
                     if !pull.load(Ordering::Acquire) {
                         push_diagnostic(
@@ -980,13 +1042,17 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                         }
                     }
                     *recalculation.lock().unwrap() = Arc::new(AtomicBool::new(false));
-                    if let Some(doc) = documents.write().unwrap().get_mut(uri) {
+                    let mut changed_documents = documents.write().unwrap();
+                    if let Some(doc) = changed_documents.get_mut(uri) {
                         doc.text = text.into();
                         doc.version = version;
                         doc.probe_offsets = syntax::probe_offsets(text).unwrap_or_default();
+                        if semantic {
+                            host_control.inputs.changed();
+                        }
                     }
+                    drop(changed_documents);
                     if semantic {
-                        signal_context(&host_control, &documents)?;
                         editor_queue
                             .recalculate(&documents, recalculation.lock().unwrap().clone())?;
                     }
@@ -1012,8 +1078,10 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                         host_control.units.changed(&path);
                     }
                     *recalculation.lock().unwrap() = Arc::new(AtomicBool::new(false));
-                    documents.write().unwrap().remove(uri);
-                    signal_context(&host_control, &documents)?;
+                    let mut changed_documents = documents.write().unwrap();
+                    changed_documents.remove(uri);
+                    host_control.inputs.changed();
+                    drop(changed_documents);
                     editor_queue.recalculate(&documents, recalculation.lock().unwrap().clone())?;
                     if !pull.load(Ordering::Acquire) {
                         protocol::write_message(
@@ -1120,6 +1188,7 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                             params,
                             documents: snapshot,
                             control,
+                            input_revision: host_control.inputs.revision(),
                         }) {
                             active.remove(&key);
                             reply = Some(error(id, -32000, "Too many pending requests"));
@@ -1161,4 +1230,25 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
         "stdin EOF"
     });
     Ok(if shutdown { 0 } else { 1 })
+}
+
+#[cfg(test)]
+mod input_revision_tests {
+    use super::InputRevisions;
+    #[test]
+    fn acknowledging_an_older_signal_cannot_expose_a_newer_edit_or_request() {
+        let inputs = InputRevisions::default();
+        inputs.changed();
+        let old = inputs.revision();
+        inputs.changed();
+        let current = inputs.revision();
+        inputs.acknowledge(old);
+        assert!(!inputs.current(old));
+        assert!(!inputs.current(current));
+        inputs.acknowledge(current);
+        assert!(!inputs.current(old));
+        assert!(inputs.current(current));
+        inputs.acknowledge(old);
+        assert!(inputs.current(current));
+    }
 }

@@ -34,9 +34,76 @@ struct Unit {
     inventory: Arc<Vec<File>>,
     inputs: Arc<Inputs>,
 }
+#[derive(Clone)]
+pub(crate) struct ParsedModule {
+    stamp: Option<crate::inputs::Stamp>,
+    overlay: bool,
+    hash: Option<String>,
+    policy: Option<typeql_protocol::lua::ModulePolicy>,
+}
+pub(crate) type ModuleCache = Arc<Mutex<BTreeMap<PathBuf, ParsedModule>>>;
+pub(crate) fn seed(cache: &ModuleCache, inventory: &serde_json::Value) {
+    use sha2::{Digest, Sha256};
+    for row in inventory["modules"].as_array().into_iter().flatten() {
+        let Some(path) = row["path"].as_str().map(PathBuf::from) else {
+            continue;
+        };
+        let Some(expected) = row["source_hash"].as_str() else {
+            continue;
+        };
+        let Some(fingerprint) = row["source_fingerprint"].as_str() else {
+            continue;
+        };
+        let stamp = crate::inputs::Stamp::at(&path);
+        if cache
+            .lock()
+            .unwrap()
+            .get(&path)
+            .is_some_and(|old| !old.overlay && stamp.is_some() && old.stamp == stamp)
+        {
+            continue;
+        }
+        let Ok(source) = std::fs::read(&path) else {
+            continue;
+        };
+        if format!("{:x}", Sha256::digest(&source)) != expected
+            || crate::inputs::Stamp::at(&path) != stamp
+        {
+            continue;
+        }
+        let policy = typeql_protocol::lua::ModulePolicy {
+            imports: row["requires"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            conservative: row["conservative"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+        };
+        // A saved descriptor can seed parsing only while its actual byte
+        // digest matches. Changed files follow the ordinary parser path.
+        cache.lock().unwrap().insert(
+            path,
+            ParsedModule {
+                stamp,
+                overlay: false,
+                hash: Some(fingerprint.to_owned()),
+                policy: Some(policy),
+            },
+        );
+    }
+}
 /// Files and import closures are loaded at most once in this wave. Recipe calls
 /// share integer-indexed closures rather than copying source trees or paths.
 pub(crate) struct Wave {
+    cache: ModuleCache,
     files: Arc<Vec<File>>,
     paths: BTreeMap<PathBuf, usize>,
     buffers: BTreeMap<PathBuf, String>,
@@ -45,7 +112,11 @@ pub(crate) struct Wave {
     validated: BTreeMap<PathBuf, (u64, bool)>,
 }
 impl Wave {
+    #[cfg(test)]
     pub(crate) fn new(overlays: &serde_json::Value) -> Self {
+        Self::cached(overlays, Default::default())
+    }
+    pub(crate) fn cached(overlays: &serde_json::Value, cache: ModuleCache) -> Self {
         let buffers: BTreeMap<_, _> = overlays
             .as_array()
             .into_iter()
@@ -62,6 +133,7 @@ impl Wave {
             .map(|(p, s)| (p.clone(), typeql_protocol::lua::fingerprint(s)))
             .collect();
         Self {
+            cache,
             files: Arc::new(Vec::new()),
             paths: BTreeMap::new(),
             buffers,
@@ -98,17 +170,49 @@ impl Wave {
         let mut pending = if fresh { vec![root] } else { Vec::new() };
         while let Some(id) = pending.pop() {
             let path = self.files[id].path.clone();
-            let source = self
-                .buffers
+            let overlay = self.buffers.contains_key(&path);
+            let stamp = (!overlay)
+                .then(|| crate::inputs::Stamp::at(&path))
+                .flatten();
+            let cached = self
+                .cache
+                .lock()
+                .unwrap()
                 .get(&path)
-                .cloned()
-                .or_else(|| std::fs::read_to_string(&path).ok());
-            let hash = self
-                .buffer_hashes
-                .get(&path)
-                .cloned()
-                .or_else(|| source.as_deref().map(typeql_protocol::lua::fingerprint));
-            let policy = source.as_deref().map(typeql_protocol::lua::module_policy);
+                .filter(|old| {
+                    if overlay {
+                        old.hash.as_ref() == self.buffer_hashes.get(&path)
+                    } else {
+                        !old.overlay && stamp.is_some() && old.stamp == stamp
+                    }
+                })
+                .cloned();
+            let parsed = cached.unwrap_or_else(|| {
+                let source = self
+                    .buffers
+                    .get(&path)
+                    .cloned()
+                    .or_else(|| std::fs::read_to_string(&path).ok());
+                let parsed = ParsedModule {
+                    stamp: stamp.clone(),
+                    overlay,
+                    hash: self
+                        .buffer_hashes
+                        .get(&path)
+                        .cloned()
+                        .or_else(|| source.as_deref().map(typeql_protocol::lua::fingerprint)),
+                    policy: source.as_deref().map(typeql_protocol::lua::module_policy),
+                };
+                if overlay || crate::inputs::Stamp::at(&path) == stamp {
+                    self.cache
+                        .lock()
+                        .unwrap()
+                        .insert(path.clone(), parsed.clone());
+                }
+                parsed
+            });
+            let hash = parsed.hash;
+            let policy = parsed.policy;
             let mut conservative = policy.as_ref().is_none_or(|p| !p.conservative.is_empty());
             let mut imports = Vec::new();
             let requires = policy.map(|p| p.imports).unwrap_or_default();
@@ -156,6 +260,11 @@ impl Wave {
         inputs
     }
     pub(crate) fn modules(&mut self, workspace: &Workspace) -> Vec<serde_json::Value> {
+        // SDK bridges are loaded directly by the request VM. They do not
+        // publish user Module recipes, including when requested as a root.
+        if workspace.entrypoint == "typeql" || workspace.entrypoint.starts_with("typeql.") {
+            return Vec::new();
+        }
         let Some(path) = self.resolve(workspace, &workspace.entrypoint) else {
             return Vec::new();
         };
@@ -396,6 +505,39 @@ mod tests {
             next.files[next.paths[&b]].hash,
             Some(typeql_protocol::lua::fingerprint("return 5\n"))
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn parsed_module_cache_observes_disk_edits_overlays_and_buffer_close() {
+        let root =
+            std::env::temp_dir().join(format!("typeql-module-cache-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("lua")).unwrap();
+        let path = root.join("lua/a.lua");
+        std::fs::write(&path, "return 1").unwrap();
+        let workspace = Workspace {
+            root: root.clone(),
+            library: root.clone(),
+            entrypoint: "a".into(),
+        };
+        let cache = ModuleCache::default();
+        let mut first = Wave::cached(&serde_json::json!([]), cache.clone());
+        first.modules(&workspace);
+        std::fs::write(&path, "return 2").unwrap();
+        let mut next = Wave::cached(&serde_json::json!([]), cache.clone());
+        next.modules(&workspace);
+        assert_ne!(first.files[0].hash, next.files[0].hash);
+        let mut overlay = Wave::cached(
+            &serde_json::json!([{"uri":crate::platform::file_uri(&path),"source":"return 3"}]),
+            cache.clone(),
+        );
+        overlay.modules(&workspace);
+        assert_eq!(
+            overlay.files[0].hash,
+            Some(typeql_protocol::lua::fingerprint("return 3"))
+        );
+        let mut closed = Wave::cached(&serde_json::json!([]), cache);
+        closed.modules(&workspace);
+        assert_eq!(closed.files[0].hash, next.files[0].hash);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

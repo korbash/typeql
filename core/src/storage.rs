@@ -14,7 +14,10 @@ mod checks;
 mod codec;
 mod facade;
 mod modules;
+mod names;
+mod ordered;
 pub(crate) mod overlay;
+mod project_members;
 mod recalculation;
 mod source;
 mod transaction;
@@ -84,10 +87,13 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 8;
+const SCHEMA_VERSION: u32 = 11;
 /// Bump when inference semantics change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 1;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
+const DIRTY: TableDefinition<u64, u8> = TableDefinition::new("objects.dirty_index");
+const REFERENCES: TableDefinition<u64, u8> = TableDefinition::new("objects.reference_containers");
+const READINESS: TableDefinition<u64, u64> = TableDefinition::new("objects.readiness");
 const OBJECTS: TableDefinition<u64, &[u8]> = TableDefinition::new("objects");
 const FILE_INPUTS: TableDefinition<u64, &[u8]> = TableDefinition::new("files.inputs");
 const FILES: TableDefinition<u64, &[u8]> = TableDefinition::new("files");
@@ -178,7 +184,6 @@ struct Record<T> {
     id: u64,
     kind: ObjectKind,
     role: Role,
-    state: State,
     #[serde(default)]
     deleted: bool,
     built_revision: u64,
@@ -234,6 +239,10 @@ struct FileRecord {
 struct FileInput {
     path: String,
     semantic_hash: Option<String>,
+    #[serde(default)]
+    disk_hash: Option<String>,
+    #[serde(default)]
+    active_hash: Option<String>,
     overlay: bool,
 }
 impl From<&FileRecord> for FileInput {
@@ -241,6 +250,8 @@ impl From<&FileRecord> for FileInput {
         Self {
             path: file.path.clone(),
             semantic_hash: file.semantic_hash.clone(),
+            disk_hash: file.disk_hash.clone(),
+            active_hash: file.active_hash.clone(),
             overlay: file.overlay.is_some(),
         }
     }
@@ -309,11 +320,6 @@ fn codec_hash() -> String {
         env!("TYPEQL_STORAGE_FORMAT_HASH")
     )
 }
-/// Replace only the state field. Bodies contain arbitrary MessagePack values
-/// (including nonfinite floats); invalidation must never round-trip them via JSON.
-fn dirty_record(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
-    record_state(bytes, State::Stale)
-}
 /// Read a map field without walking the payload that follows the header.
 fn record_field<T: DeserializeOwned>(
     bytes: &[u8],
@@ -361,16 +367,7 @@ fn record_field<T: DeserializeOwned>(
     }
     Ok(None)
 }
-fn record_state(bytes: &[u8], target: State) -> Result<Option<Vec<u8>>> {
-    let (state, begin, end) =
-        record_field::<State>(bytes, "state")?.ok_or("object record has no state")?;
-    if state == target {
-        return Ok(None);
-    }
-    let mut result = bytes.to_vec();
-    result.splice(begin..end, encode(&target)?);
-    Ok(Some(result))
-}
+
 /// Canonical inputs use typed fields, ordered tuples and BTreeMap collections.
 /// Literal/transport JSON maps are ordered by the core's serde_json contract.
 pub(crate) fn canonical_key<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
@@ -432,6 +429,8 @@ pub(crate) struct Store {
     marked: std::cell::Cell<u64>,
     checked: std::cell::Cell<u64>,
     check_cache: RefCell<std::collections::HashMap<u64, bool>>,
+    dirty_checked_epoch: std::cell::Cell<Option<(u64, u64)>>,
+    proofs_signal_epoch: std::cell::Cell<Option<u64>>,
     result_versions: RefCell<std::collections::HashMap<u64, [u8; 32]>>,
     semantic_versions: RefCell<std::collections::HashMap<u64, Option<[u8; 32]>>>,
     produced: RefCell<HashSet<u64>>,
@@ -442,6 +441,9 @@ pub(crate) struct Store {
     native_publication: std::cell::Cell<bool>,
     publication_rows: RefCell<HashSet<u64>>,
     row_writes: std::cell::Cell<u64>,
+    model_writes: std::cell::Cell<u64>,
+    models_recomputed: std::cell::Cell<u64>,
+    models_checked: std::cell::Cell<u64>,
     row_write_bytes: std::cell::Cell<u64>,
     scratch_next: std::cell::Cell<u64>,
     input_group: RefCell<Vec<HashSet<u64>>>,
@@ -452,6 +454,8 @@ pub(crate) struct Store {
     command_environment: RefCell<HashSet<String>>,
     command_bytes: RefCell<std::collections::BTreeMap<String, Option<String>>>,
     loaded_sources: RefCell<std::collections::HashMap<String, String>>,
+    file_cache: RefCell<std::collections::HashMap<String, u64>>,
+    source_analysis: RefCell<std::collections::HashMap<String, std::sync::Arc<source::Analysis>>>,
     position_cache:
         RefCell<std::collections::HashMap<String, Option<std::sync::Arc<source::PositionMap>>>>,
     write_transactions: std::cell::Cell<u64>,
@@ -690,7 +694,12 @@ impl Store {
         // Private IDs use a disjoint range. Keep private source/recipe rows,
         // and check their old input proofs against the new common snapshot.
         let mut layer = (*previous.1).clone();
-        transaction::compact_layer(&mut layer, &next.transaction)?;
+        let changed_roots = transaction::refresh_layer(
+            &mut layer,
+            &next.transaction,
+            previous.0.revision,
+            next.revision,
+        )?;
         if let Some(meta) = layer.normal.get_mut("meta") {
             let key = b"project".to_vec();
             if let Some(Some(bytes)) = meta.rows.get(&key) {
@@ -715,16 +724,6 @@ impl Store {
         }
         if next.semantic_revision != previous.0.semantic_revision {
             layer.semantic_base_epoch = layer.semantic_base_epoch.wrapping_add(1);
-            if let Some(objects) = layer.normal.get_mut("objects") {
-                let objects = std::sync::Arc::make_mut(objects);
-                objects
-                    .stale
-                    .extend(objects.rows.iter().filter_map(|(key, value)| {
-                        value
-                            .as_ref()
-                            .map(|_| <u64 as redb::Value>::from_bytes(key))
-                    }));
-            }
         }
         self.read_transaction.borrow_mut().take();
         self.project.borrow_mut().take();
@@ -733,6 +732,7 @@ impl Store {
         self.check_cache.borrow_mut().clear();
         self.semantic_versions.borrow_mut().clear();
         self.begin()?;
+        self.invalidate(&changed_roots)?;
         self.check_dirty()?;
         if let Some(tx) = self.transaction.borrow_mut().take() {
             tx.commit()
@@ -911,19 +911,15 @@ impl Store {
         if let Some(tx) = self.transaction.borrow().as_ref() {
             return tx.is_private_object(id);
         }
-        backend
-            .view
-            .read()
-            .unwrap()
-            .1
-            .normal
-            .get("objects")
-            .is_some_and(|t| {
-                t.stale.contains(&id)
-                    || t.rows
-                        .contains_key(<u64 as redb::Value>::as_bytes(&id).as_ref())
+        let view = backend.view.read().unwrap();
+        ["objects", "objects.readiness"].iter().any(|name| {
+            view.1.normal.get(*name).is_some_and(|t| {
+                t.rows
+                    .contains_key(<u64 as redb::Value>::as_bytes(&id).as_ref())
             })
+        })
     }
+
     fn note_pending_scope(&self, id: u64, bytes: &[u8]) -> Result<bool> {
         if record_field::<Role>(bytes, "role")?.is_some_and(|(role, _, _)| role == Role::Definition)
         {
@@ -939,66 +935,29 @@ impl Store {
         }
         Ok(false)
     }
-    pub(super) fn check_dirty(&self) -> Result<()> {
-        let private = self.overlay.as_ref().map(|backend| {
-            if let Some(tx) = self.transaction.borrow().as_ref() {
-                return tx.private_object_ids();
-            }
-            backend
-                .view
-                .read()
-                .unwrap()
-                .1
-                .normal
-                .get("objects")
-                .into_iter()
-                .flat_map(|t| {
-                    t.rows
-                        .keys()
-                        .map(|key| <u64 as redb::Value>::from_bytes(key))
-                        .chain(t.stale.iter().copied())
-                })
-                .collect::<HashSet<_>>()
-        });
-        let ids = read!(self, tx, {
-            let table = tx
-                .open_table(OBJECTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let mut ids = Vec::new();
-            #[derive(Deserialize)]
-            struct Header {
-                state: State,
-            }
-            if let Some(private) = private {
-                for id in private {
-                    if let Some(bytes) = table
-                        .get(id)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    {
-                        if decode::<Header>(bytes.value())?.state == State::Stale {
-                            self.note_pending_scope(id, bytes.value())?;
-                            ids.push(id);
-                        }
-                    }
-                }
-            } else {
-                for row in table
-                    .iter()
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                {
-                    let (id, bytes) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    if decode::<Header>(bytes.value())?.state == State::Stale {
-                        self.note_pending_scope(id.value(), bytes.value())?;
-                        ids.push(id.value());
-                    }
-                }
-            }
-            Ok(ids)
-        })?;
-        for id in ids {
-            self.check_current(id)?;
-        }
-        Ok(())
+    fn proof_signal_epoch(&self) -> Option<u64> {
+        self.transaction
+            .borrow()
+            .as_ref()
+            .map(WriteTransaction::read_signal_epoch)
+            .or_else(|| {
+                self.read_transaction
+                    .borrow()
+                    .as_ref()
+                    .map(ReadTransaction::read_signal_epoch)
+            })
+    }
+    fn proof_write_epoch(&self) -> Option<u64> {
+        self.transaction
+            .borrow()
+            .as_ref()
+            .and_then(WriteTransaction::proof_write_epoch)
+            .or_else(|| {
+                self.read_transaction
+                    .borrow()
+                    .as_ref()
+                    .and_then(ReadTransaction::proof_write_epoch)
+            })
     }
     pub(crate) fn reset_request(&self) {
         self.input_group.borrow_mut().clear();
@@ -1009,9 +968,11 @@ impl Store {
         self.command_environment.borrow_mut().clear();
         self.command_bytes.borrow_mut().clear();
         self.loaded_sources.borrow_mut().clear();
+        self.file_cache.borrow_mut().clear();
         self.position_cache.borrow_mut().clear();
-        self.check_cache.borrow_mut().clear();
-        self.semantic_versions.borrow_mut().clear();
+        self.source_analysis.borrow_mut().clear();
+        // Proofs belong to the native graph, not to a disposable Lua request.
+        // Graph writes invalidate them; begin() checks the signal publication.
         self.produced.borrow_mut().clear();
         self.published_definitions.borrow_mut().clear();
         self.captured_scopes.borrow_mut().clear();
@@ -1023,6 +984,9 @@ impl Store {
         self.reads.set(0);
         self.decoded_bytes.set(0);
         self.row_writes.set(0);
+        self.model_writes.set(0);
+        self.models_recomputed.set(0);
+        self.models_checked.set(0);
         self.row_write_bytes.set(0);
         self.commits.set(0);
         self.commit_ns.set(0);
@@ -1073,31 +1037,32 @@ impl Store {
     }
     pub(crate) fn published(&self) -> Result<crate::PublishedModel> {
         self.ensure_project()?;
-        Ok(crate::PublishedModel(
-            self.database
+        Ok(crate::PublishedModel {
+            database: self
+                .database
                 .borrow()
                 .as_ref()
                 .ok_or("database closed")?
                 .clone(),
-            Some(match &self.overlay {
+            snapshot: Some(match &self.overlay {
                 Some(overlay) => overlay.pinned(),
                 None => overlay::Backend::new(self.snapshot()?),
             }),
-            None,
-            self.semantic_revision(),
-            self.overlay.as_ref().map_or(0, |backend| {
+            explorer: None,
+            semantic_revision: self.semantic_revision(),
+            base_epoch: self.overlay.as_ref().map_or(0, |backend| {
                 backend.view.read().unwrap().1.semantic_base_epoch
             }),
-            self.overlay.clone(),
-            self.matches_base_inputs()?,
-        ))
+            live_backend: self.overlay.clone(),
+            saved_inputs: self.matches_base_inputs()?,
+        })
     }
     pub(crate) fn reader(model: &crate::PublishedModel) -> Result<Rc<Self>> {
-        let mut store = Self::state(model.0.clone(), None, true);
+        let mut store = Self::state(model.database.clone(), None, true);
         Rc::get_mut(&mut store).unwrap().overlay = model
-            .5
+            .live_backend
             .as_ref()
-            .or(model.1.as_ref())
+            .or(model.snapshot.as_ref())
             .map(overlay::Backend::pinned);
         store.begin()?;
         store.ensure_project()?;
@@ -1117,15 +1082,22 @@ impl Store {
             }
             let fingerprint = source.as_deref().map(typeql_protocol::lua::fingerprint);
             if file.semantic_hash != fingerprint {
-                changed.push(file.id);
+                changed.extend(self.source_changes(&file, source.as_deref(), false)?);
             }
         }
         if changed.is_empty() {
             return Ok(false);
         }
-        self.invalidate(&changed)?;
+        let generation = self.overlay.as_ref().map_or(1, |b| {
+            b.signal_sequence
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        });
+        self.invalidate_generation(&changed, &HashSet::new(), false, Some(generation))?;
+        if let Some(tx) = self.transaction.borrow().as_ref() {
+            tx.signal_epoch(1);
+        }
         // Publish flags only. No evaluation, input validation or disk writer is
-        // involved; this is a detached private publication for the client.
+        // involved. The shared layer also protects against an older writer.
         if let Some(tx) = self.transaction.borrow_mut().take() {
             tx.commit()
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
@@ -1135,12 +1107,12 @@ impl Store {
         Ok(true)
     }
     pub(crate) fn signal_reader(model: &crate::PublishedModel) -> Result<Rc<Self>> {
-        let mut store = Self::state(model.0.clone(), None, false);
+        let mut store = Self::state(model.database.clone(), None, false);
         Rc::get_mut(&mut store).unwrap().overlay = model
-            .5
+            .live_backend
             .as_ref()
-            .or(model.1.as_ref())
-            .map(overlay::Backend::pinned);
+            .or(model.snapshot.as_ref())
+            .cloned();
         store.begin()?;
         store.ensure_project()?;
         Ok(store)
@@ -1175,6 +1147,8 @@ impl Store {
             marked: Default::default(),
             checked: Default::default(),
             check_cache: Default::default(),
+            dirty_checked_epoch: Default::default(),
+            proofs_signal_epoch: Default::default(),
             result_versions: Default::default(),
             semantic_versions: Default::default(),
             produced: Default::default(),
@@ -1185,6 +1159,9 @@ impl Store {
             native_publication: Default::default(),
             publication_rows: Default::default(),
             row_writes: Default::default(),
+            model_writes: Default::default(),
+            models_recomputed: Default::default(),
+            models_checked: Default::default(),
             row_write_bytes: Default::default(),
             scratch_next: std::cell::Cell::new(usize::MAX as u64),
             input_group: RefCell::new(Vec::new()),
@@ -1195,6 +1172,8 @@ impl Store {
             command_environment: Default::default(),
             command_bytes: Default::default(),
             loaded_sources: Default::default(),
+            file_cache: Default::default(),
+            source_analysis: Default::default(),
             position_cache: Default::default(),
             write_transactions: Default::default(),
             volatile_input: Default::default(),
@@ -1259,7 +1238,41 @@ impl Store {
             }
             tx.open_table(OBJECTS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_table(READINESS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_table(DIRTY)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_multimap_table(recalculation::OUTPUTS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_table(facade::PROJECT_DECLARATIONS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_multimap_table(project_members::OUTPUTS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_table(project_members::MEMBERS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_table(names::INPUTS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_table(names::VERSIONS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_table(codec::POSITIONS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_table(codec::CARRIERS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_table(source::SYMBOLS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_table(REFERENCES)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             tx.open_table(FILE_INPUTS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_table(source::REGIONS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_table(source::REGION_IDS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_multimap_table(source::FILE_OBJECTS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_multimap_table(source::REGION_FILES)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_multimap_table(source::MODULE_FILES)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             tx.open_table(FILES)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
@@ -1316,6 +1329,12 @@ impl Store {
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
             )
         });
+        let signal = self.proof_signal_epoch();
+        if self.proofs_signal_epoch.replace(signal) != signal {
+            self.dirty_checked_epoch.set(None);
+            self.check_cache.borrow_mut().clear();
+            self.cache_epoch.set(self.cache_epoch.get().wrapping_add(1));
+        }
         Ok(())
     }
     fn promote_write(&self) -> Result<()> {
@@ -1328,7 +1347,7 @@ impl Store {
         let mut transaction = if let Some(overlay) = &self.overlay {
             WriteTransaction::memory(overlay)
         } else {
-            WriteTransaction::Disk(
+            transaction::disk(
                 self.database
                     .borrow()
                     .as_ref()
@@ -1340,6 +1359,8 @@ impl Store {
         transaction
             .set_durability(redb::Durability::Immediate)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        self.proofs_signal_epoch
+            .set(Some(transaction.read_signal_epoch()));
         *self.transaction.borrow_mut() = Some(transaction);
         self.write_transactions
             .set(self.write_transactions.get() + 1);
@@ -1432,18 +1453,21 @@ impl Store {
         Ok(())
     }
     fn scope_output_hash<T: Serialize>(&self, body: &T, inputs: &[u64]) -> Result<[u8; 32]> {
-        let mut hash = Sha256::new();
-        hash.update(self.result_hash(Role::Scope, body, None)?);
-        // Construction scopes also represent the lexical inputs used to build
-        // their declarations. Otherwise a changed imported builtin can revive
-        // an old declaration just because the scope's name stayed the same.
-        // Fold stable external inputs, never provisional parent scopes or the
-        // registry currently being assembled (which would introduce cycles).
-        let mut external = BTreeSet::new();
+        let value =
+            serde_json::to_value(body).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        let hash = self.result_hash(Role::Scope, body, None)?;
+        if value["selector"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("project:") || s.starts_with("namespace:"))
+        {
+            return Ok(hash);
+        }
+        let mut digest = Sha256::new();
+        digest.update(hash);
         for &id in inputs {
             let stable = read!(self, tx, {
                 if tx
-                    .open_table(FILES)
+                    .open_table(FILE_INPUTS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .get(id)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -1451,31 +1475,28 @@ impl Store {
                 {
                     return Ok(true);
                 }
-                let objects = tx
+                let table = tx
                     .open_table(OBJECTS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                Ok(objects
+                Ok(table
                     .get(id)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .map(|row| decode::<Record<serde_json::Value>>(row.value()))
+                    .map(|r| decode::<Record<serde_json::Value>>(r.value()))
                     .transpose()?
-                    .is_some_and(|row| {
-                        row.role == Role::Definition
+                    .is_some_and(|r| {
+                        r.role == Role::Definition
                             && matches!(
-                                row.body["kind"].as_str(),
+                                r.body["kind"].as_str(),
                                 Some("Module" | "Environment" | "FileBytes")
                             )
                     }))
             })?;
             if stable {
-                external.insert(id);
+                digest.update(id.to_le_bytes());
+                digest.update(encode(&self.semantic_version(id)?)?);
             }
         }
-        for id in external {
-            hash.update(id.to_le_bytes());
-            hash.update(encode(&self.semantic_version(id)?)?);
-        }
-        Ok(hash.finalize().into())
+        Ok(digest.finalize().into())
     }
     fn finish_scope_inputs(&self, outputs: &HashSet<u64>, inputs: &[u64]) -> Result<()> {
         let mut updates = Vec::new();
@@ -1504,11 +1525,14 @@ impl Store {
                     .copied()
                     .filter(|&input| input != id)
                     .collect::<Vec<_>>();
-                self.extend_dependencies(id, &dependencies)?;
+                if !row.body.selector.starts_with("project:")
+                    && !row.body.selector.starts_with("namespace:")
+                {
+                    self.extend_dependencies(id, &dependencies)?;
+                }
                 let hash = self.scope_output_hash(&row.body, &self.dependencies_of(id)?)?;
                 if row.semantic_hash != Some(hash) {
                     row.semantic_hash = Some(hash);
-                    row.state = State::Current;
                     updates.push((id, encode(&row)?));
                 }
             }
@@ -1548,7 +1572,9 @@ impl Store {
         Ok(())
     }
     pub(crate) fn commit(&self) -> Result<()> {
+        let started = std::time::Instant::now();
         self.validate_inputs()?;
+        let validated = started.elapsed();
         if self.input_conflict.get() {
             return Err(crate::CoreError::InputConflict(format!(
                 "source changed during a semantic command; restart its owner ({})",
@@ -1559,6 +1585,7 @@ impl Store {
             )));
         }
         self.seal_output_checks(&self.produced.borrow().iter().copied().collect::<Vec<_>>())?;
+        let sealed = started.elapsed();
         // Captured bindings can be invalidated by the final graph flush in the
         // same wave. Their proofs now describe that completed graph; publish
         // their flags here instead of reviving them during the next read.
@@ -1586,6 +1613,7 @@ impl Store {
         }
 
         self.new_outputs.borrow_mut().clear();
+        let scoped = started.elapsed();
         if !self.changed.get() {
             if let Some(tx) = self.transaction.borrow_mut().take() {
                 tx.abort()
@@ -1599,6 +1627,11 @@ impl Store {
             project.storage_revision += 1;
         }
         if let Some(project) = self.project.borrow().as_ref() {
+            let checked = self.dirty_checked_epoch.get().filter(|&(epoch, signal)| {
+                epoch == self.cache_epoch.get() && Some(signal) == self.proof_signal_epoch()
+            });
+            let proofs = checked.map(|_| self.check_cache.take());
+            let versions = checked.map(|_| self.semantic_versions.take());
             self.write(|tx| {
                 tx.open_table(META)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -1606,6 +1639,13 @@ impl Store {
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 Ok(())
             })?;
+            if let Some((_, signal)) = checked {
+                // Updating the publication counter changes no input proofs.
+                self.dirty_checked_epoch
+                    .set(Some((self.cache_epoch.get(), signal)));
+                *self.check_cache.borrow_mut() = proofs.unwrap();
+                *self.semantic_versions.borrow_mut() = versions.unwrap();
+            }
         }
         // Canonical comparison belongs to the writer publication, after all
         // flags settle. Change signals publish stale flags promptly without
@@ -1614,6 +1654,15 @@ impl Store {
             tx.compact()?;
         }
         self.check_context_budget()?;
+        if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+            eprintln!(
+                "typeql-commit: validate {:?}, outputs {:?}, scopes {:?}, compact {:?}",
+                validated,
+                sealed - validated,
+                scoped - sealed,
+                started.elapsed() - scoped
+            );
+        }
 
         let begin = std::time::Instant::now();
         self.transaction
@@ -1630,6 +1679,7 @@ impl Store {
         Ok(())
     }
     pub(crate) fn abort(&self) -> Result<()> {
+        self.dirty_checked_epoch.set(None);
         self.check_cache.borrow_mut().clear();
         self.semantic_versions.borrow_mut().clear();
         self.new_outputs.borrow_mut().clear();
@@ -1648,15 +1698,59 @@ impl Store {
         if self.read_only {
             return Err("published model is read-only".into());
         }
-        self.failure_checks.borrow_mut().clear();
-        self.check_cache.borrow_mut().clear();
-        self.semantic_versions.borrow_mut().clear();
+        let failure_checks = self.failure_checks.take();
+        let proofs = self.check_cache.take();
+        let mut versions = self.semantic_versions.take();
+        let epoch = self.cache_epoch.get();
+        let signal = self.proof_signal_epoch();
+        let checked = self.dirty_checked_epoch.get() == signal.map(|signal| (epoch, signal));
         self.cache_epoch.set(self.cache_epoch.get().wrapping_add(1));
         self.promote_write()?;
         let transaction = self.transaction.borrow();
-        f(transaction
+        let transaction = transaction
             .as_ref()
-            .ok_or("graph access outside a storage command")?)
+            .ok_or("graph access outside a storage command")?;
+        let before = transaction.write_epoch();
+        let before_proofs = transaction.proof_write_epoch();
+        let before_versions = transaction.version_write_epoch();
+        let version_snapshot = transaction.version_snapshot();
+        let result = f(transaction);
+        if let Some(snapshot) = version_snapshot {
+            let changed = if before_versions == transaction.version_write_epoch() {
+                Vec::new()
+            } else {
+                transaction.changed_versions(&snapshot)
+            };
+            if !changed.contains(&0) {
+                for id in changed {
+                    versions.remove(&id);
+                }
+                // Every version is a column keyed by its own input/object ID.
+                // Flags and unrelated rows cannot invalidate these cached hashes.
+                *self.semantic_versions.borrow_mut() = versions;
+            }
+        }
+        if before_proofs.is_some()
+            && before_proofs == transaction.proof_write_epoch()
+            && signal == Some(transaction.read_signal_epoch())
+        {
+            // Identity, position and inventory metadata change no input
+            // version, readiness flag, dependency edge or saved input proof.
+            *self.check_cache.borrow_mut() = proofs;
+            if checked {
+                self.dirty_checked_epoch
+                    .set(signal.map(|signal| (self.cache_epoch.get(), signal)));
+            }
+            if before == transaction.write_epoch() {
+                *self.failure_checks.borrow_mut() = failure_checks;
+                self.cache_epoch.set(epoch);
+                if checked {
+                    self.dirty_checked_epoch
+                        .set(signal.map(|signal| (epoch, signal)));
+                }
+            }
+        }
+        result
     }
     pub(crate) fn next_id(&self) -> Result<u64> {
         self.ensure_project()?;
@@ -1705,21 +1799,7 @@ impl Store {
         id
     }
     fn invalidated(&self, id: u64) -> Result<bool> {
-        read!(self, tx, {
-            let objects = tx
-                .open_table(OBJECTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let tombstone = objects.tombstone(id);
-            let result = objects
-                .inspect(id, |bytes, stale| {
-                    record_field::<State>(bytes, "state")
-                        .map(|row| stale || row.is_none_or(|(state, _, _)| state != State::Current))
-                        .map_err(|e| redb::StorageError::Corrupted(e.to_string()))
-                })
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))
-                .map(|v| v.unwrap_or(tombstone));
-            result
-        })
+        read!(self, tx, { Ok(tx.readiness(id)? == Some(State::Stale)) })
     }
     fn invalidate(&self, files: &[u64]) -> Result<usize> {
         self.invalidate_except(files, &HashSet::new(), false)
@@ -1730,14 +1810,20 @@ impl Store {
         produced: &HashSet<u64>,
         publishing: bool,
     ) -> Result<usize> {
+        self.invalidate_generation(files, produced, publishing, None)
+    }
+    fn invalidate_generation(
+        &self,
+        files: &[u64],
+        produced: &HashSet<u64>,
+        publishing: bool,
+        generation: Option<u64>,
+    ) -> Result<usize> {
         self.write(|tx| {
             let reverse = tx
                 .open_multimap_table(DEPENDENTS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             let mut affected = HashSet::new();
-            let mut objects = tx
-                .open_table(OBJECTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             let mut todo = files.to_vec();
             while let Some(id) = todo.pop() {
                 if !affected.insert(id) {
@@ -1766,16 +1852,23 @@ impl Store {
                 }
                 self.produced.borrow_mut().remove(&id);
                 self.published_definitions.borrow_mut().remove(&id);
-                if objects
-                    .mark_stale(id, |bytes| {
-                        self.note_pending_scope(id, bytes)
-                            .map(|_| ())
-                            .map_err(|e| redb::StorageError::Corrupted(e.to_string()))
-                    })
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                {
+                if tx.readiness(id)? == Some(State::Current) {
+                    // Readiness changes never touch immutable model payloads.
+                    tx.set_readiness(id, State::Stale)?;
                     self.marked.set(self.marked.get() + 1);
                     count += 1;
+                }
+                if let Some(generation) = generation {
+                    if tx.readiness(id)?.is_some() {
+                        tx.open_table(READINESS)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                            .insert(id, generation)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                        tx.open_table(DIRTY)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                            .insert(id, 1)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    }
                 }
             }
             if count > 0 {
@@ -1862,7 +1955,18 @@ impl Store {
         parts: &T,
         distinct: bool,
     ) -> Result<u64> {
-        let key = encode(&(kind, parts))?;
+        let normalized = if kind == "plan" && distinct {
+            let parts = serde_json::to_value(parts)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            (parts["plan"]["tag"]=="model" && parts["plan"]["name"].as_str().is_some_and(|s|!s.is_empty())).then(||serde_json::json!({"project":parts["project"],"plan":{"tag":"model","name":parts["plan"]["name"],"identity":parts["plan"]["identity"]}}))
+        } else {
+            None
+        };
+        let key = if let Some(normalized) = normalized {
+            encode(&(kind, normalized))?
+        } else {
+            encode(&(kind, parts))?
+        };
         let ordinal = if distinct {
             let hash: [u8; 32] = Sha256::digest(&key).into();
             let mut counts = self.occurrences.borrow_mut();
@@ -1889,7 +1993,19 @@ impl Store {
         if let Some(id) = existing {
             return Ok(id);
         }
-        let id = self.allocate()?;
+        let id = if matches!(kind, "declaration" | "nominal-dimension") {
+            match self.source_identity(
+                kind,
+                &serde_json::to_value(parts)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
+                ordinal,
+            )? {
+                Some(id) => id,
+                None => self.allocate()?,
+            }
+        } else {
+            self.allocate()?
+        };
         self.write(|tx| {
             tx.open_table(LOOKUP)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -2018,7 +2134,7 @@ impl Store {
                 "object {id} codec/identity mismatch"
             )));
         }
-        if record.deleted || record.state != State::Current {
+        if record.deleted || self.invalidated(id)? {
             if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some()
                 && matches!(
                     role,
@@ -2031,7 +2147,7 @@ impl Store {
             {
                 eprintln!(
                     "typeql-load: {role:?} {id} {:?}, produced={}, inputs={:?}",
-                    record.state,
+                    self.invalidated(id)?,
                     self.produced.borrow().contains(&id),
                     self.dependencies_of(id)?
                 );
@@ -2065,6 +2181,14 @@ impl Store {
         self.save_batch(role, &[(key, value)])
     }
     fn save_batch<K: Serialize, V: Codec>(&self, role: Role, rows: &[(K, &V)]) -> Result<()> {
+        self.save_batch_with_inputs(role, rows, &[])
+    }
+    fn save_batch_with_inputs<K: Serialize, V: Codec>(
+        &self,
+        role: Role,
+        rows: &[(K, &V)],
+        retained_inputs: &[u64],
+    ) -> Result<()> {
         if rows.is_empty() {
             return Ok(());
         }
@@ -2103,11 +2227,37 @@ impl Store {
                 } else {
                     value.dependencies(self, role, &key)?
                 };
-            if role == Role::Scope {
+            dependencies.extend(retained_inputs.iter().copied());
+            if role == Role::Declaration {
                 if let Some(inputs) = self.input_group.borrow().last() {
                     dependencies.extend(inputs.iter().copied().filter(|&input| input != id));
-                    dependencies.sort_unstable();
-                    dependencies.dedup();
+                }
+            }
+            if matches!(
+                role,
+                Role::Definition | Role::Declaration | Role::Binding | Role::Function
+            ) {
+                let mut json = if role == Role::Declaration {
+                    serde_json::to_value(value)
+                } else {
+                    serde_json::to_value(&body)
+                }
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                if role == Role::Declaration {
+                    self.position_definition(&mut json, true)?;
+                }
+                self.region_input(id, role, &json, &mut dependencies)?;
+            }
+            if role == Role::Scope {
+                let body = serde_json::to_value(&body)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                if !body["selector"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("project:") || s.starts_with("namespace:"))
+                {
+                    if let Some(inputs) = self.input_group.borrow().last() {
+                        dependencies.extend(inputs.iter().copied().filter(|&i| i != id));
+                    }
                 }
             }
             let semantic_key = read!(self, tx, {
@@ -2123,13 +2273,12 @@ impl Store {
             let semantic_hash = Some(match type_hashes.get(&id) {
                 Some(hash) => *hash,
                 None if role == Role::Scope => self.scope_output_hash(&body, &dependencies)?,
-                None => self.result_hash(role, &body, semantic_key.as_ref())?,
+                None => self.result_hash_for_id(role, id, &body, semantic_key.as_ref())?,
             });
             let data = encode(&Record {
                 id,
                 kind: role.kind(),
                 role,
-                state: State::Current,
                 deleted: false,
                 built_revision,
                 semantic_key,
@@ -2192,10 +2341,9 @@ impl Store {
                             // Revalidation changes proofs, not the value's
                             // build revision. This can fall through to the
                             // common row rather than retaining a full copy.
-                            data = record_state(bytes, State::Current)?
-                                .unwrap_or_else(|| bytes.to_vec());
+                            data = bytes.to_vec();
                         }
-                        old.state == State::Current && same
+                        same
                     }
                     None => {
                         introduced.push(id);
@@ -2209,11 +2357,21 @@ impl Store {
                 next.sort_unstable();
                 next.dedup();
                 if !unchanged || previous != next {
-                    changed.push((id, data, dependencies));
+                    changed.push((id, data, dependencies, !unchanged));
                 }
             }
             Ok((changed, changed_outputs, introduced))
         })?;
+        for (id, _) in &proofs {
+            let readiness = read!(self, tx, { tx.readiness(*id) })?;
+            if role == Role::Declaration && readiness == Some(State::Stale) {
+                self.models_recomputed.set(self.models_recomputed.get() + 1);
+            }
+            if readiness != Some(State::Current) {
+                self.write(|tx| tx.set_readiness(*id, State::Current))?;
+                self.changed.set(true);
+            }
+        }
         self.new_outputs
             .borrow_mut()
             .extend(introduced.iter().copied());
@@ -2280,7 +2438,7 @@ impl Store {
             struct Header {
                 role: Role,
             }
-            for (id, data, dependencies) in prepared {
+            for (id, data, dependencies, payload_changed) in prepared {
                 if let Some(old) = table
                     .get(id)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -2291,13 +2449,18 @@ impl Store {
                         );
                     }
                 }
-                table
-                    .insert(id, data.as_slice())
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                if payload_changed {
+                    table
+                        .insert(id, data.as_slice())
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    self.row_writes.set(self.row_writes.get() + 1);
+                    if role == Role::Declaration {
+                        self.model_writes.set(self.model_writes.get() + 1);
+                    }
+                    self.row_write_bytes
+                        .set(self.row_write_bytes.get() + data.len() as u64);
+                }
                 self.changed.set(true);
-                self.row_writes.set(self.row_writes.get() + 1);
-                self.row_write_bytes
-                    .set(self.row_write_bytes.get() + data.len() as u64);
                 let old = forward
                     .get(id)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -2736,8 +2899,7 @@ impl Store {
                 .get(id)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .map(|row| -> Result<bool> {
-                    let current = record_field::<State>(row.value(), "state")?
-                        .is_some_and(|(state, _, _)| state == State::Current);
+                    let current = tx.readiness(id)? == Some(State::Current);
                     let deleted = record_field::<bool>(row.value(), "deleted")?
                         .is_some_and(|(deleted, _, _)| deleted);
                     Ok(current && !deleted)
@@ -2816,7 +2978,7 @@ impl Store {
         Ok(id)
     }
     pub(crate) fn stats(&self) -> serde_json::Value {
-        serde_json::json!({"marked":self.marked.replace(0),"checked_without_execution":self.checked.replace(0),"object_reads":self.reads.get(),"decoded_bytes":self.decoded_bytes.get(),"record_read_bytes":self.decoded_bytes.get(),"record_write_bytes":self.row_write_bytes.get(),"object_writes":self.row_writes.get(),"commits":self.commits.get(),"write_transactions":self.write_transactions.get(),"durable_commit_ns":self.commit_ns.get()})
+        serde_json::json!({"marked":self.marked.replace(0),"checked_without_execution":self.checked.replace(0),"object_reads":self.reads.get(),"decoded_bytes":self.decoded_bytes.get(),"record_read_bytes":self.decoded_bytes.get(),"record_write_bytes":self.row_write_bytes.get(),"object_writes":self.row_writes.get(),"model_writes":self.model_writes.get(),"models_recomputed":self.models_recomputed.get(),"models_checked_without_execution":self.models_checked.get(),"commits":self.commits.get(),"write_transactions":self.write_transactions.get(),"durable_commit_ns":self.commit_ns.get()})
     }
     fn audit(&self) -> Result<serde_json::Value> {
         use serde_json::json;
@@ -2858,6 +3020,31 @@ impl Store {
             let reverse = tx
                 .open_multimap_table(DEPENDENTS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let mut input_ids = file_ids.clone();
+            for row in tx
+                .open_table(source::REGIONS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .iter()
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            {
+                input_ids.insert(
+                    row.map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                        .0
+                        .value(),
+                );
+            }
+            for row in tx
+                .open_table(names::VERSIONS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .iter()
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            {
+                input_ids.insert(
+                    row.map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                        .0
+                        .value(),
+                );
+            }
             let mut edges = HashSet::new();
             for entry in forward
                 .iter()
@@ -2876,7 +3063,7 @@ impl Store {
                 if !ids.contains(dependent) {
                     errors.push(format!("missing dependent {dependent}"));
                 }
-                if !ids.contains(dependency) && !file_ids.contains(dependency) {
+                if !ids.contains(dependency) && !input_ids.contains(dependency) {
                     errors.push(format!("missing dependency {dependency} of {dependent}"));
                 }
             }
@@ -2924,13 +3111,27 @@ impl Store {
     }
     fn input_files(&self) -> Result<Vec<FileRecord>> {
         read!(self, tx, {
-            tx.open_table(FILES)
+            tx.open_table(FILE_INPUTS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .iter()
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .map(|entry| {
-                    let (_, value) = entry.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    decode(value.value())
+                    let (id, value) =
+                        entry.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    let input: FileInput = decode(value.value())?;
+                    // Inventory readers need hashes and paths only. Load the
+                    // source row separately when its active bytes changed.
+                    Ok(FileRecord {
+                        id: id.value(),
+                        path: input.path,
+                        disk_hash: input.disk_hash,
+                        active_hash: input.active_hash,
+                        semantic_hash: input.semantic_hash,
+                        source: None,
+                        locations_source: None,
+                        overlay: None,
+                        revision: 0,
+                    })
                 })
                 .collect()
         })
@@ -3299,16 +3500,15 @@ impl Store {
         let mut changed_files = Vec::new();
         let mut file_updates = Vec::new();
         let mut current = Vec::new();
-        for mut file in files {
-            let before = file.clone();
+        for header in files {
             // A new overlay can shadow another candidate for the same module.
             // Unrelated new consumers do not invalidate the saved registry.
-            if module_name(&file.path).is_some_and(|name| introduced.contains(&name)) {
-                changed_files.push(file.id);
+            if module_name(&header.path).is_some_and(|name| introduced.contains(&name)) {
+                changed_files.push(header.id);
             }
-            let hash = snapshot.hash(Path::new(&file.path)).map(str::to_owned);
+            let hash = snapshot.hash(Path::new(&header.path)).map(str::to_owned);
             let overlay = inputs
-                .get(&file.path)
+                .get(&header.path)
                 .cloned()
                 .flatten()
                 .filter(|text| Some(format!("{:x}", Sha256::digest(text.as_bytes()))) != hash);
@@ -3316,6 +3516,14 @@ impl Store {
                 .as_ref()
                 .map(|text| format!("{:x}", Sha256::digest(text.as_bytes())))
                 .or_else(|| hash.clone());
+            if active_hash == header.active_hash && hash == header.disk_hash {
+                current.push(header);
+                continue;
+            }
+            let mut file = self
+                .source_record(&header.path)?
+                .ok_or("missing changed source row")?;
+            let before = file.clone();
             let source = if Path::new(&file.path)
                 .extension()
                 .is_some_and(|e| e == "lua")
@@ -3353,7 +3561,7 @@ impl Store {
                     .into_iter()
                     .any(|file| Path::new(&file) == path);
                 if !descriptor && !sdk_source && !artifact {
-                    changed_files.push(file.id);
+                    changed_files.extend(self.source_changes(&file, source.as_deref(), true)?);
                 } else if !artifact {
                     changed = true;
                 }
@@ -3364,7 +3572,10 @@ impl Store {
             file.semantic_hash = semantic_hash;
             file.source = source;
             file.overlay = overlay;
-            if file != before {
+            if file != before
+                || header.active_hash != file.active_hash
+                || header.disk_hash != file.disk_hash
+            {
                 file_updates.push(file.clone());
             }
             current.push(file);
@@ -3424,11 +3635,55 @@ impl Store {
             self.bound_scopes.borrow_mut().clear();
             if hard_reset {
                 self.write(|tx| {
+                    macro_rules! clear {
+                        ($($table:expr),* $(,)?)=>{$(tx.delete_table($table).map_err(|e|crate::CoreError::Storage(e.to_string()))?;tx.open_table($table).map_err(|e|crate::CoreError::Storage(e.to_string()))?;)*};
+                    }
+                    clear!(codec::CARRIERS,codec::POSITIONS,source::SYMBOLS,names::INPUTS,names::VERSIONS,facade::PROJECT_DECLARATIONS,project_members::MEMBERS);
+                    tx.delete_multimap_table(source::FILE_OBJECTS).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
+                    tx.open_multimap_table(source::FILE_OBJECTS).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_multimap_table(project_members::OUTPUTS).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
+                    tx.open_multimap_table(project_members::OUTPUTS).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
                     tx.delete_table(modules::MODULES)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_table(modules::MODULE_SOURCES)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_table(modules::SOURCE_VERSIONS)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     tx.delete_table(checks::CHECKS)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     tx.delete_table(recalculation::ERRORS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_table(DIRTY)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.open_table(DIRTY)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_table(REFERENCES)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.open_table(REFERENCES)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_table(source::REGIONS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.open_table(source::REGIONS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_table(source::REGION_IDS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.open_table(source::REGION_IDS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_multimap_table(source::REGION_FILES)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.open_multimap_table(source::REGION_FILES)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_multimap_table(source::MODULE_FILES)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.open_multimap_table(source::MODULE_FILES)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_multimap_table(recalculation::OUTPUTS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.open_multimap_table(recalculation::OUTPUTS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.delete_table(READINESS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    tx.open_table(READINESS)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     tx.delete_table(OBJECTS)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
@@ -3469,7 +3724,7 @@ impl Store {
                     let mut table = tx
                         .open_table(FILES)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    for file in &current {
+                    for file in &file_updates {
                         tx.open_table(FILE_INPUTS)
                             .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                             .insert(file.id, encode(&FileInput::from(file))?.as_slice())
@@ -3497,7 +3752,7 @@ impl Store {
                     let mut table = tx
                         .open_table(FILES)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    for file in &current {
+                    for file in &file_updates {
                         tx.open_table(FILE_INPUTS)
                             .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                             .insert(file.id, encode(&FileInput::from(file))?.as_slice())
@@ -3589,16 +3844,39 @@ impl Store {
                 self.file(&Path::new(root).join(name).to_string_lossy(), None)?;
             }
         }
-        if self.changed.get() {
-            self.check_dirty()?;
-        }
+        // Input preparation publishes invalidation. The writer's requested
+        // units check proofs after their changed module inputs are rebuilt.
         Ok(())
+    }
+    fn observe_file(&self, id: u64) {
+        for group in self
+            .input_group
+            .borrow_mut()
+            .iter_mut()
+            .skip(self.input_isolation.borrow().last().copied().unwrap_or(0))
+        {
+            group.insert(id);
+        }
+        self.command_inputs.borrow_mut().insert(id);
     }
     fn file(&self, path: &str, overlay: Option<Option<String>>) -> Result<u64> {
         let path = std::path::absolute(path)
             .unwrap_or_else(|_| Path::new(path).to_owned())
             .to_string_lossy()
             .into_owned();
+        if overlay.is_none() {
+            let cached = self.file_cache.borrow().get(&path).copied();
+            let unchanged = self
+                .input_snapshot
+                .borrow()
+                .as_ref()
+                .and_then(|snapshot| snapshot.files.get(Path::new(&path)))
+                .is_some_and(|file| file.unchanged(Path::new(&path)));
+            if let Some(id) = cached.filter(|_| unchanged) {
+                self.observe_file(id);
+                return Ok(id);
+            }
+        }
         let existing = read!(self, tx, {
             Ok(tx
                 .open_table(FILE_PATHS)
@@ -3611,15 +3889,7 @@ impl Store {
             Some(id) => id,
             None => self.allocate()?,
         };
-        for group in self
-            .input_group
-            .borrow_mut()
-            .iter_mut()
-            .skip(self.input_isolation.borrow().last().copied().unwrap_or(0))
-        {
-            group.insert(id);
-        }
-        self.command_inputs.borrow_mut().insert(id);
+        self.observe_file(id);
         let old: Option<FileRecord> = read!(self, tx, {
             let table = tx
                 .open_table(FILES)
@@ -3687,7 +3957,10 @@ impl Store {
                 "source changed during a semantic command; restart its owner ({path})"
             )));
         }
-        let revision = self.project.borrow().as_ref().unwrap().model_revision;
+        let revision = old.as_ref().map_or_else(
+            || self.project.borrow().as_ref().unwrap().model_revision,
+            |file| file.revision,
+        );
         let file = FileRecord {
             id,
             path: path.clone(),
@@ -3703,6 +3976,7 @@ impl Store {
             revision,
         };
         if old.as_ref() == Some(&file) {
+            self.file_cache.borrow_mut().insert(path, id);
             return Ok(id);
         }
         self.changed.set(true);
@@ -3721,6 +3995,7 @@ impl Store {
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             Ok(())
         })?;
+        self.file_cache.borrow_mut().insert(path, id);
         Ok(id)
     }
     pub(crate) fn find_selected_id(&self, role: Role, selector: &str) -> Result<Option<u64>> {
@@ -3767,6 +4042,9 @@ impl Store {
                 .ok_or_else(|| crate::CoreError::Storage(format!("missing storage {name}")))
         };
         match request["method"].as_str().unwrap_or("") {
+            "project_member_get" | "project_member_reserve" | "project_member_put" => {
+                project_members::evaluate(self, request)
+            }
             "module_get" | "module_put" | "module_work" => modules::evaluate(self, request),
             "definitions_seal" => {
                 let ids = request["ids"]
@@ -3794,7 +4072,20 @@ impl Store {
                 Ok(json!(true))
             }
             "reuse_allowed" => Ok(json!(!self.volatile_input.get())),
+            "check_dirty" => {
+                if let Some(roots) = request["roots"].as_array() {
+                    let roots = roots
+                        .iter()
+                        .map(|id| id.as_u64().ok_or("invalid proof root".into()))
+                        .collect::<Result<Vec<_>>>()?;
+                    self.check_roots(&roots)?;
+                } else {
+                    self.check_dirty()?;
+                }
+                Ok(json!(true))
+            }
             "stale_work" => self.stale_work(),
+            "construction_work" => self.construction_work(),
             "work_errors" => self.work_errors(),
             "work_error" => {
                 self.work_error_inputs(
@@ -3811,6 +4102,12 @@ impl Store {
                 .into_iter()
                 .map(|file| (file.path, file.active_hash))
                 .collect::<std::collections::BTreeMap<_, _>>())),
+            "input_group_outputs" => Ok(json!(self
+                .group_outputs
+                .borrow()
+                .last()
+                .map(|ids| ids.iter().copied().collect::<Vec<_>>())
+                .unwrap_or_default())),
             "input_group_peek" => Ok(json!(self
                 .input_group
                 .borrow()
@@ -3943,7 +4240,9 @@ impl Store {
             | "lexical_get"
             | "definition_put"
             | "definitions_put"
+            | "project_declarations"
             | "definition_get"
+            | "definition_handle"
             | "definition_location"
             | "registry_put"
             | "context_compute"
@@ -3953,10 +4252,22 @@ impl Store {
             | "registry_forget"
             | "application_get"
             | "application_put" => facade::evaluate(self, request),
-            "identity" => Ok(json!(self.identity(
-                request["kind"].as_str().ok_or("missing identity kind")?,
-                &request["parts"],
-                request["distinct"] != false
+            "identity" => {
+                let mut parts = request["parts"].clone();
+                self.position_definition(&mut parts, true)?;
+                Ok(json!(self.identity(
+                    request["kind"].as_str().ok_or("missing identity kind")?,
+                    &parts,
+                    request["distinct"] != false
+                )?))
+            }
+            "source_symbol" => Ok(json!(self.source_symbol(
+                request["owner"]
+                    .as_u64()
+                    .ok_or("missing source symbol owner")?,
+                request["proposed"]
+                    .as_str()
+                    .ok_or("missing proposed source symbol")?
             )?)),
             "audit" => self.audit(),
             "model_generation" => Ok(json!(self.model_generation())),
@@ -4098,7 +4409,7 @@ impl Store {
                                     .map(|v| v.value().to_vec());
                                 if let Some(bytes) = bytes {
                                     let mut record: Record<Value> = decode(&bytes)?;
-                                    record.state = State::Stale;
+                                    tx.set_readiness(id, State::Stale)?;
                                     record.deleted = true;
                                     objects
                                         .insert(id, encode(&record)?.as_slice())
@@ -4175,6 +4486,7 @@ impl Store {
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     Ok(())
                 })?;
+                self.refresh_name_input(scope_id, name)?;
                 Ok(json!(id))
             }
             "name" => {
@@ -4192,6 +4504,8 @@ impl Store {
         }
     }
     fn names(&self, scope: u64, name: &str) -> Result<Vec<(u64, Binding)>> {
+        let input = self.name_input(scope, name)?;
+        self.observe_saved_inputs(&[input])?;
         let ids: Vec<u64> = read!(self, tx, {
             tx.open_multimap_table(NAMES)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -4460,6 +4774,19 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn model_plan_identity_survives_schema_changes_and_preserves_distinct_occurrences() {
+        let db = Store::memory().unwrap();
+        let a = json!({"project":10,"plan":{"tag":"model","name":"Model","identity":"id","schema":[{"name":"field","type_key":"string"}]}});
+        let mut b = a.clone();
+        b["plan"]["schema"][0]["type_key"] = json!("bool");
+        let first = db.identity("plan", &a, true).unwrap();
+        assert_ne!(first, db.identity("plan", &a, true).unwrap());
+        db.reset_request();
+        assert_eq!(first, db.identity("plan", &b, true).unwrap());
+        assert_eq!(db.source_symbol(first, "original").unwrap(), "original");
+        assert_eq!(db.source_symbol(first, "replay").unwrap(), "original");
+    }
+    #[test]
     fn typed_map_reports_corrupt_records_without_unwinding() {
         let store = Store::memory().unwrap();
         store
@@ -4473,30 +4800,50 @@ mod tests {
         assert_eq!(error.code(), "storage");
     }
     #[test]
-    fn invalidation_preserves_nonfinite_and_binary_bodies_verbatim() {
+    fn invalidation_preserves_nonfinite_and_binary_bodies_verbatim() -> Result<()> {
         let row = Record {
             id: 1,
             kind: ObjectKind::Expression,
             role: Role::Expression,
-            state: State::Current,
             deleted: false,
             built_revision: 1,
             semantic_hash: None,
             semantic_key: None,
             body: (f64::NAN, f64::INFINITY, vec![0u8, 255]),
         };
+        let store = Store::memory().unwrap();
         let before = encode(&row).unwrap();
-        let after = dirty_record(&before).unwrap().unwrap();
+        store
+            .write(|tx| {
+                tx.open_table(OBJECTS)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .insert(1, before.as_slice())
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                tx.set_readiness(1, State::Current)
+            })
+            .unwrap();
+        assert!(record_field::<String>(&before, "state").unwrap().is_none());
+        store.invalidate(&[1]).unwrap();
+        assert!(store.invalidated(1).unwrap());
+        let after = read!(store, tx, {
+            Ok(tx
+                .open_table(OBJECTS)
+                .unwrap()
+                .get(1)
+                .unwrap()
+                .unwrap()
+                .value()
+                .to_vec())
+        })
+        .unwrap();
+        assert_eq!(after, before);
         let restored: Record<(f64, f64, Vec<u8>)> = decode(&after).unwrap();
-        assert_eq!(restored.state, State::Stale);
         assert!(restored.body.0.is_nan());
         assert_eq!(restored.body.1, f64::INFINITY);
         assert_eq!(restored.body.2, vec![0, 255]);
-        assert!(dirty_record(&after).unwrap().is_none());
-        let mut expected = row;
-        expected.state = State::Stale;
-        assert_eq!(after, encode(&expected).unwrap());
+        Ok(())
     }
+
     #[test]
     fn audit_does_not_promote_a_read_only_owner() {
         let store = Store::memory().unwrap();
@@ -5067,6 +5414,9 @@ mod tests {
         let imported = |value| Definition::Module {
             name: "kind".into(),
             path: "kind.lua".into(),
+            source_hash: None,
+            source_fingerprint: None,
+            requires: Vec::new(),
             value,
             inputs: vec![],
             declarations: vec![],
@@ -5623,7 +5973,7 @@ mod context_publication_tests {
             "no change signal means no validation on reads"
         );
         model
-            .signal_buffers([(paths[0].clone(), Some("local x=9\nreturn x".into()))].into())
+            .invalidate_inputs([(paths[0].clone(), Some("local x=9\nreturn x".into()))].into())
             .unwrap();
         assert_eq!(model.query(&x).unwrap()["freshness"]["state"], "preparing");
         assert_eq!(model.query(&y).unwrap()["object"]["value"], 2);

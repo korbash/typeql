@@ -2,6 +2,8 @@
 //! Recipes retain their last body so interruption cannot lose pending work.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
+pub(super) const OUTPUTS: MultimapTableDefinition<u64, u64> =
+    MultimapTableDefinition::new("calculation.outputs");
 pub(super) const ERRORS: TableDefinition<(u64, &str), &[u8]> =
     TableDefinition::new("calculation.errors");
 #[derive(Serialize, Deserialize)]
@@ -11,6 +13,12 @@ pub(super) struct Failure {
     #[serde(default)]
     pub(super) inputs: serde_json::Value,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkKind {
+    All,
+    Construction,
+}
+
 fn arguments(value: &serde_json::Value, ids: &mut Vec<u64>) {
     if value["kind"] == "Object" {
         if let Some(id) = value["value"].as_u64() {
@@ -57,6 +65,40 @@ mod tests {
             json!({"kind":"Function","path":path,"selector":"run","line":1,"last":1,"parameters":[],"vararg":false,"documentation":{}}),
             &[],
         )
+    }
+    #[test]
+    fn construction_selection_preserves_dependencies_from_other_work_kinds() {
+        let db = Store::memory().unwrap();
+        let ordinary = function(&db, "ordinary.lua");
+        let constructor = save(
+            &db,
+            json!({"kind":"Function","module_callable":true,"path":"constructor.lua","selector":"run","line":1,"last":1,"parameters":[],"vararg":false,"documentation":{}}),
+            &[],
+        );
+        let a = save(&db, json!({"kind":"Group","members":{}}), &[ordinary]);
+        let b = save(&db, json!({"kind":"Group","members":{}}), &[constructor]);
+        let before = application(&db, ordinary, a, ordinary);
+        let after = application(&db, constructor, b, a);
+        db.invalidate(&[ordinary, constructor]).unwrap();
+        let selected = db.select_work(WorkKind::Construction).unwrap();
+        assert_eq!(selected["applications"].as_array().unwrap().len(), 1);
+        assert_eq!(selected["applications"][0]["id"], after);
+        assert_eq!(selected["applications"][0]["requires"], json!([before]));
+    }
+    #[test]
+    fn construction_selection_leaves_ordinary_cycles_to_their_own_phase() {
+        let db = Store::memory().unwrap();
+        let f = function(&db, "cycle.lua");
+        let a = save(&db, json!({"kind":"Group","members":{}}), &[f]);
+        let b = save(&db, json!({"kind":"Group","members":{}}), &[f]);
+        let one = application(&db, f, a, b);
+        let two = application(&db, f, b, a);
+        db.invalidate(&[f]).unwrap();
+        assert_eq!(
+            db.select_work(WorkKind::Construction).unwrap()["cycles"],
+            json!([])
+        );
+        assert_eq!(db.stale_work().unwrap()["cycles"], json!([one, two]));
     }
     #[test]
     fn failed_work_and_its_dependents_stay_blocked_across_unrelated_changes() {
@@ -493,25 +535,163 @@ impl Store {
             result
         })
     }
+    pub(super) fn replace_outputs(&self, owner: u64, current: &[u64]) -> Result<()> {
+        let previous = read!(self, tx, {
+            tx.open_multimap_table(OUTPUTS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .get(owner)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .map(|r| {
+                    r.map(|r| r.value())
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))
+                })
+                .collect::<Result<Vec<_>>>()
+        })?;
+        let current = current.iter().copied().collect::<HashSet<_>>();
+        for id in previous.iter().filter(|id| !current.contains(id)) {
+            let row = read!(self, tx, {
+                Ok(tx
+                    .open_table(OBJECTS)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .get(*id)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .map(|r| decode::<Record<serde_json::Value>>(r.value()))
+                    .transpose()?)
+            })?;
+            if let Some(row) = row.filter(|r| {
+                !r.deleted && matches!(r.role, Role::Declaration | Role::Binding | Role::Function)
+            }) {
+                // Reusing an existing namespace does not execute its creation
+                // binding again. Its member directory owns that lifetime.
+                if row.role == Role::Binding
+                    && row.body["target_id"]
+                        .as_u64()
+                        .map(|target| self.is_scope(target))
+                        .transpose()?
+                        .unwrap_or(false)
+                {
+                    continue;
+                }
+                self.delete_object(*id)?;
+            }
+        }
+        self.write(|tx| {
+            let mut table = tx
+                .open_multimap_table(OUTPUTS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            for id in previous.iter().filter(|id| !current.contains(id)) {
+                table
+                    .remove(owner, *id)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            }
+            for id in current {
+                table
+                    .insert(owner, id)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            }
+            Ok(())
+        })
+    }
+    pub(super) fn delete_object(&self, id: u64) -> Result<()> {
+        let bytes = read!(self, tx, {
+            Ok(tx
+                .open_table(OBJECTS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .get(id)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .map(|r| r.value().to_vec()))
+        })?;
+        let Some(mut bytes) = bytes else {
+            return Ok(());
+        };
+        let Some((deleted, first, last)) = record_field::<bool>(&bytes, "deleted")? else {
+            return Err("missing object tombstone field".into());
+        };
+        if deleted {
+            return Ok(());
+        }
+        let role = record_field::<Role>(&bytes, "role")?.map(|v| v.0);
+        if role == Some(Role::Binding) {
+            let row: Record<Binding> = decode(&bytes)?;
+            let binding = row.body;
+            self.write(|tx| {
+                tx.open_multimap_table(NAMES)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .remove((binding.scope_id, binding.name.as_str()), id)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                Ok(())
+            })?;
+            self.refresh_name_input(binding.scope_id, &binding.name)?;
+        }
+        if role == Some(Role::Declaration) {
+            let row: Record<serde_json::Value> = decode(&bytes)?;
+            if let Some(project) = row.body["project"].as_u64() {
+                let project = self.identity("sdk-project", &project, false)?;
+                self.write(|tx| {
+                    tx.open_table(facade::PROJECT_DECLARATIONS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                        .remove((project, id))
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    Ok(())
+                })?;
+            }
+        }
+        bytes.splice(first..last, encode(&true)?);
+        self.invalidate(&[id])?;
+        self.write(|tx| {
+            tx.open_table(OBJECTS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .insert(id, bytes.as_slice())
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.set_readiness(id, State::Stale)?;
+            Ok(())
+        })?;
+        self.changed.set(true);
+        Ok(())
+    }
     pub(super) fn remove_absent_definitions(&self, files: &[FileRecord]) -> Result<()> {
-        let missing: HashSet<_> = files
+        let missing = files
             .iter()
             .filter(|file| file.active_hash.is_none() && file.path.ends_with(".lua"))
-            .map(|file| file.path.as_str())
-            .collect();
+            .map(|file| file.id)
+            .collect::<Vec<_>>();
         if missing.is_empty() {
             return Ok(());
         }
-        self.prune_definitions(|row| {
-            let body = &row.body;
-            let path = match body["kind"].as_str() {
-                Some("Function" | "LexicalScope") => body["path"].as_str(),
-                Some("Dimension") => body["definition"]["path"].as_str(),
-                Some("Expression") => body["syntax"]["definition"]["path"].as_str(),
-                _ => None,
-            };
-            path.is_some_and(|path| missing.contains(path))
-        })
+        let removed = read!(self, tx, {
+            let objects = tx
+                .open_multimap_table(source::FILE_OBJECTS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let modules = tx
+                .open_multimap_table(source::MODULE_FILES)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let mut ids = HashSet::new();
+            for file in missing {
+                for id in objects
+                    .get(file)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                {
+                    ids.insert(
+                        id.map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                            .value(),
+                    );
+                }
+                for id in modules
+                    .get(file)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                {
+                    ids.insert(
+                        id.map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                            .value(),
+                    );
+                }
+            }
+            Ok(ids)
+        })?;
+        for id in removed {
+            self.delete_object(id)?;
+        }
+        Ok(())
     }
     pub(super) fn remove_old_functions(
         &self,
@@ -519,7 +699,7 @@ impl Store {
         current: &BTreeSet<u64>,
     ) -> Result<()> {
         self.prune_definitions(|row| {
-            row.state == State::Stale
+            self.invalidated(row.id).unwrap_or(true)
                 && row.body["kind"] == "Function"
                 && !current.contains(&row.id)
                 && row.body["selector"]
@@ -579,7 +759,7 @@ impl Store {
                             .is_some_and(|id| removed.contains(&id))
                 {
                     row.deleted = true;
-                    row.state = State::Stale;
+                    tx.set_readiness(row.id, State::Stale)?;
                     table
                         .insert(row.id, encode(&row)?.as_slice())
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
@@ -613,7 +793,7 @@ impl Store {
                     continue;
                 };
                 let application: Record<Value> = decode(bytes.value())?;
-                if application.state != State::Stale || application.deleted {
+                if !self.invalidated(id)? || application.deleted {
                     continue;
                 }
                 let Some(function) = application.body["function_id"].as_u64() else {
@@ -632,12 +812,25 @@ impl Store {
         })
     }
     pub(super) fn stale_work(&self) -> Result<serde_json::Value> {
+        self.select_work(WorkKind::All)
+    }
+    pub(super) fn construction_work(&self) -> Result<serde_json::Value> {
+        let pending = self.select_work(WorkKind::Construction)?;
+        let roots = pending["applications"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|application| application["id"].as_u64())
+            .collect::<Vec<_>>();
+        self.check_roots(&roots)?;
+        self.select_work(WorkKind::Construction)
+    }
+    fn select_work(&self, kind: WorkKind) -> Result<serde_json::Value> {
         use serde_json::{json, Value};
         let (rows, stale_count) = read!(self, tx, {
             #[derive(Deserialize)]
             struct Header {
                 role: Role,
-                state: State,
                 #[serde(default)]
                 deleted: bool,
             }
@@ -646,13 +839,22 @@ impl Store {
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             let mut rows = BTreeMap::new();
             let mut stale_count = 0;
-            for row in table
+            let dirty = tx
+                .open_table(DIRTY)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            for entry in dirty
                 .iter()
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
             {
-                let (id, bytes) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                let (id, _) = entry.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                let Some(bytes) = table
+                    .get(id.value())
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                else {
+                    continue;
+                };
                 let header: Header = decode(bytes.value())?;
-                if header.state != State::Stale || header.deleted {
+                if !self.invalidated(id.value())? || header.deleted {
                     continue;
                 }
                 stale_count += 1;
@@ -665,6 +867,32 @@ impl Store {
             }
             Ok((rows, stale_count))
         })?;
+        let mut paths = BTreeMap::new();
+        let mut construction = HashSet::new();
+        for (id, recipe) in &rows {
+            if let Some(function) = recipe["function_id"].as_u64() {
+                let path = read!(self, tx, {
+                    let table = tx
+                        .open_table(OBJECTS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    let row = table
+                        .get(function)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    Ok(row
+                        .map(|bytes| decode::<Record<Value>>(bytes.value()))
+                        .transpose()?
+                        .and_then(|row| {
+                            if row.body["module_callable"] == true {
+                                construction.insert(*id);
+                            };
+                            row.body["path"].as_str().map(str::to_owned)
+                        }))
+                })?;
+                if let Some(path) = path {
+                    paths.insert(*id, path);
+                }
+            }
+        }
         let mut results: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for (id, recipe) in &rows {
             if let Some(result) = recipe["result"].as_u64() {
@@ -718,26 +946,6 @@ impl Store {
             .filter(|id| !blocked.contains(id))
             .copied()
             .collect();
-        let mut paths = BTreeMap::new();
-        for (id, recipe) in &rows {
-            if let Some(function) = recipe["function_id"].as_u64() {
-                let path = read!(self, tx, {
-                    let table = tx
-                        .open_table(OBJECTS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    let row = table
-                        .get(function)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    Ok(row
-                        .map(|bytes| decode::<Record<Value>>(bytes.value()))
-                        .transpose()?
-                        .and_then(|row| row.body["path"].as_str().map(str::to_owned)))
-                })?;
-                if let Some(path) = path {
-                    paths.insert(*id, path);
-                }
-            }
-        }
         let mut ordered = Vec::new();
         loop {
             let ready: Vec<_> = remaining
@@ -750,8 +958,15 @@ impl Store {
             }
             for id in ready {
                 remaining.remove(&id);
-                ordered.push(json!({"id":id,"function_id":rows[&id]["function_id"],"arguments":rows[&id]["arguments"],"path":paths.get(&id),"requires":dependencies[&id]}));
+                if kind == WorkKind::All || construction.contains(&id) {
+                    ordered.push(json!({"id":id,"function_id":rows[&id]["function_id"],"arguments":rows[&id]["arguments"],"path":paths.get(&id),"requires":dependencies[&id],"construction":construction.contains(&id)}));
+                }
             }
+        }
+        if kind == WorkKind::Construction {
+            remaining.retain(|id| construction.contains(id));
+            blocked.retain(|id| construction.contains(id));
+            paths.retain(|id, _| construction.contains(id));
         }
         Ok(
             json!({"applications":ordered,"cycles":remaining,"blocked":blocked,"paths":paths,"stale":stale_count}),

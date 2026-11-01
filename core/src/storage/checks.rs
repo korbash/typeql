@@ -44,6 +44,125 @@ fn semantic(value: &mut Value) {
 }
 
 impl Store {
+    pub(super) fn saved_checks(&self, id: u64) -> Result<Option<Vec<Version>>> {
+        read!(self, tx, {
+            let table = match tx.open_table(CHECKS) {
+                Ok(table) => table,
+                Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+                Err(error) => return Err(crate::CoreError::Storage(error.to_string())),
+            };
+            Ok(table
+                .get(id)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .map(|row| decode::<Vec<Version>>(row.value()))
+                .transpose()?)
+        })
+    }
+    pub(super) fn check_roots(&self, roots: &[u64]) -> Result<()> {
+        let mut seen = HashSet::new();
+        let mut todo = roots.to_vec();
+        let mut affected = Vec::new();
+        while let Some(id) = todo.pop() {
+            if !seen.insert(id) || !self.invalidated(id)? || self.check_current(id)? {
+                continue;
+            }
+            affected.push(id);
+            let inputs = self.saved_checks(id)?;
+            // Ownership edges include a recipe's output. It is not an input
+            // proof and must wait for the recipe instead of being checked first.
+            if let Some(inputs) = inputs {
+                todo.extend(inputs.into_iter().map(|(input, _)| input));
+            } else {
+                todo.extend(self.dependencies_of(id)?);
+            }
+        }
+        self.refresh_descriptors(&affected)?;
+        for &id in roots {
+            self.check_current(id)?;
+        }
+        Ok(())
+    }
+    pub(super) fn check_dirty(&self) -> Result<()> {
+        // Disposable Lua units can ask for work repeatedly without changing
+        // the graph. Remember a completed pass, not another readiness state.
+        // A signal from a separate reader also invalidates this memo.
+        let signal = self
+            .proof_signal_epoch()
+            .ok_or("graph access outside a storage command")?;
+        if self.dirty_checked_epoch.get() == Some((self.cache_epoch.get(), signal)) {
+            return Ok(());
+        }
+        self.ensure_project()?;
+        let semantic_revision = self.semantic_revision();
+        let start = std::time::Instant::now();
+        let ids = read!(self, tx, {
+            let index = tx
+                .open_table(DIRTY)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let mut ids = Vec::new();
+            for row in index
+                .iter()
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            {
+                let (id, _) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                ids.push(id.value());
+            }
+            Ok(ids)
+        })?;
+        for &id in &ids {
+            self.check_current(id)?;
+        }
+        let checked = start.elapsed();
+        let proofs_before = self.proof_write_epoch();
+        self.refresh_descriptors(&ids)?;
+        let proofs_after = self.proof_write_epoch();
+        if self.semantic_revision() == semantic_revision
+            && proofs_before.is_some()
+            && proofs_before == proofs_after
+        {
+            self.dirty_checked_epoch
+                .set(Some((self.cache_epoch.get(), signal)));
+        }
+        if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+            eprintln!(
+                "typeql-dirty: {} rows, proofs {:?}, descriptors {:?}",
+                ids.len(),
+                checked,
+                start.elapsed() - checked
+            );
+        }
+        Ok(())
+    }
+    pub(super) fn reference_only(&self, id: u64) -> Result<bool> {
+        read!(self, tx, {
+            Ok(tx
+                .open_table(REFERENCES)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .get(id)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .is_some_and(|r| r.value() != 0))
+        })
+    }
+    pub(super) fn result_hash_for_id<T: Serialize>(
+        &self,
+        role: Role,
+        id: u64,
+        body: &T,
+        key: Option<&Vec<u8>>,
+    ) -> Result<[u8; 32]> {
+        if role == Role::Definition && self.reference_only(id)? {
+            let mut value =
+                serde_json::to_value(body).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            if value["kind"] == "Application" {
+                // Construction inputs are proofs. Parents consume the stable
+                // returned SDK handle, not the recipe's changing input list.
+                value = serde_json::json!({"kind":"Application","result":value["result"]});
+            }
+            semantic(&mut value);
+            return Ok(Sha256::digest(encode(&(role, value))?).into());
+        }
+        self.result_hash(role, body, key)
+    }
     pub(super) fn semantic_version(&self, id: u64) -> Result<Option<[u8; 32]>> {
         if let Some(version) = self.result_versions.borrow().get(&id) {
             return Ok(Some(*version));
@@ -56,7 +175,7 @@ impl Store {
                 .open_table(OBJECTS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             if let Some(hash) = objects
-                .inspect(id, |bytes, _| {
+                .inspect(id, |bytes| {
                     record_field::<Option<[u8; 32]>>(bytes, "semantic_hash")
                         .map(|field| field.and_then(|(value, _, _)| value))
                         .map_err(|e| redb::StorageError::Corrupted(e.to_string()))
@@ -64,6 +183,25 @@ impl Store {
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
             {
                 return Ok(hash);
+            }
+            if let Some(row) = tx
+                .open_table(names::VERSIONS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .get(id)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            {
+                return Ok(Some(row.value().try_into().map_err(|_| {
+                    crate::CoreError::Storage("invalid name input version".into())
+                })?));
+            }
+            let regions = tx
+                .open_table(source::REGIONS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            if let Some(row) = regions
+                .get(id)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            {
+                return Ok(decode::<source::Region>(row.value())?.hash);
             }
             let files = tx
                 .open_table(FILE_INPUTS)
@@ -172,6 +310,13 @@ impl Store {
         let mut value =
             serde_json::to_value(body).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         match value["kind"].as_str() {
+            Some("Application") => {
+                if let Some(result) = value["result"].as_u64() {
+                    hash.update(result.to_le_bytes());
+                    hash.update(encode(&self.semantic_version(result)?)?);
+                    return Ok(hash.finalize().into());
+                }
+            }
             Some("Module" | "Registry") => {
                 if let Some(id) = value["value"].as_u64() {
                     hash.update(encode(&self.semantic_version(id)?)?);
@@ -382,7 +527,6 @@ impl Store {
                 #[derive(Deserialize)]
                 struct Header {
                     role: Role,
-                    state: State,
                 }
                 let header: Header = decode(row.value())?;
                 if header.role != Role::Definition {
@@ -393,7 +537,7 @@ impl Store {
                 }
                 // A partial publication can enter an existing cycle. Include
                 // its ready neighbours, without reviving unexecuted dirty work.
-                if !publication.contains(&id) && header.state != State::Current {
+                if !publication.contains(&id) && tx.readiness(id)? != Some(State::Current) {
                     continue;
                 }
                 let row: Record<Value> = decode(row.value())?;
@@ -417,32 +561,36 @@ impl Store {
                     .filter_map(Value::as_u64)
                     .collect::<Vec<_>>()
             };
-            let dependencies = match body["kind"].as_str() {
-                Some("Group" | "Namespace") => values(&body["members"]),
-                Some("Project") => ["models", "declarations", "materializations", "namespaces"]
-                    .into_iter()
-                    .flat_map(|field| values(&body[field]))
-                    .collect(),
-                Some("Module" | "Registry") => body["value"].as_u64().into_iter().collect(),
-                Some("Function") => body["captures"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_u64)
-                    .collect(),
-                Some("Dimension") => body["owner"]["catalog"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_u64)
-                    .filter(|id| {
-                        records
-                            .get(id)
-                            .is_some_and(|row| row.body["kind"] == "Expression")
-                    })
-                    .collect(),
-                Some("LexicalScope" | "LexicalMap") => self.dependencies_of(id)?,
-                _ => Vec::new(),
+            let dependencies = if self.reference_only(id)? {
+                Vec::new()
+            } else {
+                match body["kind"].as_str() {
+                    Some("Group" | "Namespace") => values(&body["members"]),
+                    Some("Project") => ["models", "declarations", "materializations", "namespaces"]
+                        .into_iter()
+                        .flat_map(|field| values(&body[field]))
+                        .collect(),
+                    Some("Module" | "Registry") => body["value"].as_u64().into_iter().collect(),
+                    Some("Function") => body["captures"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_u64)
+                        .collect(),
+                    Some("Dimension") => body["owner"]["catalog"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_u64)
+                        .filter(|id| {
+                            records
+                                .get(id)
+                                .is_some_and(|row| row.body["kind"] == "Expression")
+                        })
+                        .collect(),
+                    Some("LexicalScope" | "LexicalMap") => self.dependencies_of(id)?,
+                    _ => Vec::new(),
+                }
             };
             let dependencies = dependencies
                 .into_iter()
@@ -512,7 +660,12 @@ impl Store {
                 let row = &records[&id];
                 hashes.push((
                     id,
-                    self.result_hash(Role::Definition, &row.body, row.semantic_key.as_ref())?,
+                    self.result_hash_for_id(
+                        Role::Definition,
+                        id,
+                        &row.body,
+                        row.semantic_key.as_ref(),
+                    )?,
                 ));
             }
             if cyclic {
@@ -534,15 +687,18 @@ impl Store {
         drop(guard);
         let mut updates = Vec::new();
         let mut changed = Vec::new();
+        let mut revived = Vec::new();
         let publication = records.keys().copied().collect::<Vec<_>>();
         for (id, mut row) in records {
             let version = Some(versions[&id]);
             if row.semantic_hash != version {
                 changed.push(id);
             }
-            if row.semantic_hash != version || row.state != State::Current {
+            if self.invalidated(id)? {
+                revived.push(id);
+            }
+            if row.semantic_hash != version {
                 row.semantic_hash = version;
-                row.state = State::Current;
                 updates.push((id, encode(&row)?));
             }
         }
@@ -550,12 +706,22 @@ impl Store {
         if !changed.is_empty() {
             self.invalidate_except(&changed, &produced, true)?;
         }
+        if !revived.is_empty() {
+            self.write(|tx| {
+                for id in revived {
+                    tx.set_readiness(id, State::Current)?;
+                }
+                Ok(())
+            })?;
+            self.changed.set(true);
+        }
         if !updates.is_empty() {
             self.write(|tx| {
                 let mut table = tx
                     .open_table(OBJECTS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 for (id, bytes) in &updates {
+                    tx.set_readiness(*id, State::Current)?;
                     table
                         .insert(*id, bytes.as_slice())
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
@@ -575,7 +741,6 @@ impl Store {
                 .semantic_revision += 1;
         }
         self.check_cache.borrow_mut().clear();
-        self.semantic_versions.borrow_mut().clear();
         self.seal_output_checks(&publication)
     }
     pub(super) fn seal_checks(&self, id: u64, inputs: &[u64]) -> Result<()> {
@@ -599,13 +764,33 @@ impl Store {
         if same {
             return Ok(());
         }
-        self.write(|tx| {
+        let current = read!(self, tx, { Ok(tx.readiness(id)? == Some(State::Current)) })?;
+        let signal = self.proof_signal_epoch();
+        let proofs = current.then(|| self.check_cache.take());
+        let checked = self
+            .dirty_checked_epoch
+            .get()
+            .filter(|&(epoch, generation)| {
+                epoch == self.cache_epoch.get() && Some(generation) == signal
+            });
+        let result = self.write(|tx| {
             tx.open_table(CHECKS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .insert(id, encoded.as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             Ok(())
-        })
+        });
+        if result.is_ok() && current && signal == self.proof_signal_epoch() {
+            // The current flag already certifies this published output. A
+            // final input reseal changes neither it nor its consumers' values.
+            *self.check_cache.borrow_mut() = proofs.unwrap();
+            self.check_cache.borrow_mut().insert(id, true);
+            if let Some((_, generation)) = checked {
+                self.dirty_checked_epoch
+                    .set(Some((self.cache_epoch.get(), generation)));
+            }
+        }
+        result
     }
     pub(super) fn check_current(&self, root: u64) -> Result<bool> {
         if let Some(value) = self.check_cache.borrow().get(&root) {
@@ -629,9 +814,13 @@ impl Store {
                 }
                 continue;
             }
+            // A current flag is already the publication's proof. Do not copy
+            // a ready project's large catalogue merely to read its header.
+            if read!(self, tx, { tx.readiness(id) })? == Some(State::Current) {
+                continue;
+            }
             #[derive(Deserialize)]
             struct Header {
-                state: State,
                 deleted: bool,
                 role: Role,
             }
@@ -654,7 +843,23 @@ impl Store {
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                         .is_some())
                 })?;
-                if !file {
+                let region = read!(self, tx, {
+                    Ok(tx
+                        .open_table(source::REGIONS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                        .get(id)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                        .is_some())
+                })?;
+                let name = read!(self, tx, {
+                    Ok(tx
+                        .open_table(names::VERSIONS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                        .get(id)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                        .is_some())
+                })?;
+                if !file && !region && !name {
                     invalid.insert(id);
                 }
                 continue;
@@ -664,9 +869,10 @@ impl Store {
                 invalid.insert(id);
                 continue;
             }
-            if header.state == State::Current {
+            if !self.invalidated(id)? {
                 continue;
             }
+            self.note_pending_scope(id, &bytes)?;
             if self.overlay.is_some() && !self.is_private_object(id) {
                 invalid.insert(id);
                 continue;
@@ -682,18 +888,7 @@ impl Store {
                     continue;
                 }
             }
-            let versions = read!(self, tx, {
-                let table = match tx.open_table(CHECKS) {
-                    Ok(t) => t,
-                    Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
-                    Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
-                };
-                Ok(table
-                    .get(id)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .map(|v| decode::<Vec<Version>>(v.value()))
-                    .transpose()?)
-            })?;
+            let versions = self.saved_checks(id)?;
             let Some(versions) = versions else {
                 invalid.insert(id);
                 continue;
@@ -725,15 +920,8 @@ impl Store {
             let proofs = self.check_cache.take();
             let versions = self.semantic_versions.take();
             let published = self.write(|tx| {
-                let mut table = tx
-                    .open_table(OBJECTS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                for (id, bytes) in &stale {
-                    if let Some(bytes) = record_state(bytes, State::Current)? {
-                        table
-                            .insert(*id, bytes.as_slice())
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    }
+                for (id, _) in &stale {
+                    tx.set_readiness(*id, State::Current)?;
                 }
                 Ok(())
             });
@@ -741,6 +929,18 @@ impl Store {
             *self.semantic_versions.borrow_mut() = versions;
             published?;
             self.checked.set(self.checked.get() + stale.len() as u64);
+            self.models_checked.set(
+                self.models_checked.get()
+                    + stale
+                        .iter()
+                        .filter(|(_, bytes)| {
+                            record_field::<Role>(bytes, "role")
+                                .ok()
+                                .flatten()
+                                .is_some_and(|v| v.0 == Role::Declaration)
+                        })
+                        .count() as u64,
+            );
             self.changed.set(true);
         }
         self.check_cache
@@ -753,6 +953,164 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn absent_proofs_after_a_reset_keep_descriptors_dirty() {
+        let saved = Store::memory().unwrap();
+        saved.commit().unwrap();
+        let db = Store::overlay(saved.snapshot().unwrap(), Path::new(".")).unwrap();
+        let id = db.allocate().unwrap();
+        db.save(
+            Role::Definition,
+            &id,
+            &super::super::facade::Definition::Group {
+                members: Default::default(),
+            },
+        )
+        .unwrap();
+        db.commit().unwrap();
+        db.start_command().unwrap();
+        db.write(|tx| {
+            tx.delete_table(CHECKS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            Ok(())
+        })
+        .unwrap();
+        db.invalidate(&[id]).unwrap();
+        db.check_roots(&[id]).unwrap();
+        assert!(db.invalidated(id).unwrap());
+    }
+    #[test]
+    fn scoped_proofs_revalidate_roots_without_visiting_other_dirty_outputs() {
+        let saved = Store::memory().unwrap();
+        saved.commit().unwrap();
+        let db = Store::overlay(saved.snapshot().unwrap(), Path::new(".")).unwrap();
+        let input = db.allocate().unwrap();
+        let output = db.allocate().unwrap();
+        let independent = db.allocate().unwrap();
+        for id in [input, output, independent] {
+            db.save(Role::Metric, &id, &format!("metric {id}")).unwrap();
+        }
+        db.replace_dependencies(output, [input]).unwrap();
+        db.commit().unwrap();
+        db.start_command().unwrap();
+        db.invalidate(&[input, independent]).unwrap();
+        db.check_roots(&[output]).unwrap();
+        assert!(!db.invalidated(input).unwrap());
+        assert!(!db.invalidated(output).unwrap());
+        assert!(db.invalidated(independent).unwrap());
+        db.save(Role::Metric, &input, &"changed".to_owned())
+            .unwrap();
+        db.check_roots(&[output]).unwrap();
+        assert!(db.invalidated(output).unwrap());
+        assert!(db.invalidated(independent).unwrap());
+    }
+    #[test]
+    fn refreshed_reference_descriptors_allow_a_later_pass_to_prove_native_consumers() {
+        let saved = Store::memory().unwrap();
+        saved.commit().unwrap();
+        let db = Store::overlay(saved.snapshot().unwrap(), Path::new(".")).unwrap();
+        let input = db.allocate().unwrap();
+        let group = db.allocate().unwrap();
+        let consumer = db.allocate().unwrap();
+        db.save(
+            Role::Definition,
+            &input,
+            &serde_json::json!({"kind":"Literal","value":1}),
+        )
+        .unwrap();
+        db.write(|tx| {
+            tx.open_table(REFERENCES)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .insert(group, 1)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            Ok(())
+        })
+        .unwrap();
+        db.save(
+            Role::Definition,
+            &group,
+            &super::super::facade::Definition::Group {
+                members: [("value".into(), input)].into(),
+            },
+        )
+        .unwrap();
+        db.extend_dependencies(group, &[input]).unwrap();
+        db.save(Role::Metric, &consumer, &"consumer".to_owned())
+            .unwrap();
+        db.replace_dependencies(consumer, [group]).unwrap();
+        db.commit().unwrap();
+        db.start_command().unwrap();
+        db.reset_request();
+        db.save(
+            Role::Definition,
+            &input,
+            &serde_json::json!({"kind":"Literal","value":2}),
+        )
+        .unwrap();
+        db.check_dirty().unwrap();
+        db.check_dirty().unwrap();
+        assert!(!db.invalidated(consumer).unwrap());
+    }
+    #[test]
+    fn observed_data_is_not_a_member_reference_of_its_container() {
+        for kind in ["FileBytes", "Environment"] {
+            let db = Store::memory().unwrap();
+            let input = db.allocate().unwrap();
+            let container = db.allocate().unwrap();
+            let body =
+                |hash| serde_json::json!({"kind":kind,"path":"data.txt","name":"DATA","hash":hash});
+            db.save(Role::Definition, &input, &body("before")).unwrap();
+            db.evaluate(&serde_json::json!({"method":"definition_put","id":container,"reference_only":true,"definition":{"kind":"Group","members":{}}})).unwrap();
+            db.extend_dependencies(container, &[input]).unwrap();
+            db.commit().unwrap();
+            db.reset_request();
+            db.start_command().unwrap();
+            db.save(Role::Definition, &input, &body("after")).unwrap();
+            db.check_dirty().unwrap();
+            assert!(db.invalidated(container).unwrap(), "{kind}");
+        }
+    }
+    #[test]
+    fn a_changed_input_invalidates_proofs_retained_across_no_op_registration() {
+        let saved = Store::memory().unwrap();
+        saved.commit().unwrap();
+        let db = Store::overlay(saved.snapshot().unwrap(), Path::new(".")).unwrap();
+        let input = db.allocate().unwrap();
+        let output = db.allocate().unwrap();
+        db.save(Role::Metric, &input, &"before".to_owned()).unwrap();
+        db.save(Role::Metric, &output, &"output".to_owned())
+            .unwrap();
+        db.replace_dependencies(output, [input]).unwrap();
+        db.check_dirty().unwrap();
+        assert!(db.check_current(output).unwrap());
+        db.bind(Role::Metric, &output, output).unwrap();
+        assert!(db.check_current(output).unwrap());
+        db.save(Role::Metric, &input, &"after".to_owned()).unwrap();
+        assert!(!db.check_current(output).unwrap());
+        assert!(db.invalidated(output).unwrap());
+    }
+    #[test]
+    fn construction_result_identity_cuts_off_changed_input_proofs() {
+        let db = Store::memory().unwrap();
+        let id = db.allocate().unwrap();
+        db.write(|tx| {
+            tx.open_table(REFERENCES)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .insert(id, 1)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            Ok(())
+        })
+        .unwrap();
+        let mut body = serde_json::json!({"kind":"Application","function_id":900,"arguments":[],"inputs":[901],"result":902});
+        db.save(Role::Definition, &id, &body).unwrap();
+        let before = db.semantic_version(id).unwrap();
+        body["inputs"] = serde_json::json!([903, 904]);
+        db.save(Role::Definition, &id, &body).unwrap();
+        assert_eq!(before, db.semantic_version(id).unwrap());
+        body["result"] = serde_json::json!(905);
+        db.save(Role::Definition, &id, &body).unwrap();
+        assert_ne!(before, db.semantic_version(id).unwrap());
+    }
     #[test]
     fn first_plan_publication_seals_forward_sources_but_later_changes_invalidate_them() {
         let db = Store::memory().unwrap();

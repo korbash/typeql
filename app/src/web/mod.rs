@@ -141,18 +141,15 @@ impl App {
             .await
             .map_err(|e| ApiError::internal(e.to_string()))?
             .map_err(ApiError::internal)?;
-            if !packet.is_null() {
-                if packet["freshness"]["state"] == "preparing" {
-                    return Ok(response_freshness(
-                        packet.clone(),
-                        packet["freshness"].clone(),
-                    ));
-                }
+            if !packet.is_null() && packet["freshness"]["state"] != "preparing" {
                 return Ok(response_freshness(
                     address::decorate(packet["result"].clone(), None),
                     packet["freshness"].clone(),
                 ));
             }
+            // The derived Explorer graph can be absent after a semantic
+            // publication. The worker builds it on demand once the model is
+            // ready, or returns preparing while the semantic writer is busy.
         }
         let result = self
             .queue

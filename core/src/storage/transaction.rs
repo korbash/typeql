@@ -1,7 +1,10 @@
 //! The same typed tables over a saved redb transaction or a sparse record layer.
 //! Private writes never acquire the database writer and never copy a database.
 use super::overlay::{Backend, Layer, Multi, Normal};
-use redb::{Key, MultimapTableHandle, ReadableMultimapTable, ReadableTable, TableHandle, Value};
+use redb::{
+    Key, MultimapTableHandle, ReadableMultimapTable, ReadableTable, ReadableTableMetadata,
+    TableHandle, Value,
+};
 use std::{
     borrow::Borrow,
     cell::RefCell,
@@ -11,8 +14,128 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+const INDEXED: redb::TableDefinition<&str, u8> = redb::TableDefinition::new("multimaps.indexed");
+/// Table handles belong to an immutable transaction. Reusing them avoids a
+/// catalogue lookup and codec validation for every individual graph edge.
+pub(super) struct ReadSnapshot {
+    transaction: redb::ReadTransaction,
+    tables: std::collections::HashMap<String, Box<dyn std::any::Any + Send + Sync>>,
+}
+impl ReadSnapshot {
+    pub(super) fn new(transaction: redb::ReadTransaction) -> Result<Self, redb::TableError> {
+        let mut snapshot = Self {
+            transaction,
+            tables: Default::default(),
+        };
+        macro_rules! normal {
+            ($definition:expr) => {
+                match snapshot.transaction.open_table($definition) {
+                    Ok(table) => {
+                        snapshot
+                            .tables
+                            .insert($definition.name().into(), Box::new(Arc::new(table)));
+                    }
+                    Err(redb::TableError::TableDoesNotExist(_)) => (),
+                    Err(error) => return Err(error),
+                }
+            };
+        }
+        normal!(super::OBJECTS);
+        normal!(super::READINESS);
+        normal!(super::DIRTY);
+        normal!(super::checks::CHECKS);
+        normal!(super::LOOKUP);
+        normal!(super::FILE_INPUTS);
+        normal!(super::source::REGIONS);
+        normal!(super::names::VERSIONS);
+        normal!(super::modules::MODULE_SOURCES);
+        normal!(super::modules::SOURCE_VERSIONS);
+        normal!(INDEXED);
+        for definition in [super::DEPENDENCIES, super::DEPENDENTS] {
+            match snapshot.transaction.open_multimap_table(definition) {
+                Ok(table) => {
+                    snapshot
+                        .tables
+                        .insert(definition.name().into(), Box::new(Arc::new(table)));
+                }
+                Err(redb::TableError::TableDoesNotExist(_)) => (),
+                Err(error) => return Err(error),
+            }
+            let name = membership_name(definition.name());
+            normal!(redb::TableDefinition::<(&[u8], &[u8]), u8>::new(&name));
+        }
+        Ok(snapshot)
+    }
+    pub(super) fn open_table<K: Key + 'static, V: Value + 'static>(
+        &self,
+        definition: redb::TableDefinition<K, V>,
+    ) -> Result<Arc<redb::ReadOnlyTable<K, V>>, redb::TableError> {
+        if let Some(table) = self
+            .tables
+            .get(definition.name())
+            .and_then(|table| table.downcast_ref::<Arc<redb::ReadOnlyTable<K, V>>>())
+        {
+            return Ok(table.clone());
+        }
+        self.transaction.open_table(definition).map(Arc::new)
+    }
+    pub(super) fn open_multimap_table<K: Key + 'static, V: Key + 'static>(
+        &self,
+        definition: redb::MultimapTableDefinition<K, V>,
+    ) -> Result<Arc<redb::ReadOnlyMultimapTable<K, V>>, redb::TableError> {
+        if let Some(table) = self
+            .tables
+            .get(definition.name())
+            .and_then(|table| table.downcast_ref::<Arc<redb::ReadOnlyMultimapTable<K, V>>>())
+        {
+            return Ok(table.clone());
+        }
+        self.transaction
+            .open_multimap_table(definition)
+            .map(Arc::new)
+    }
+}
+fn membership_name(name: &str) -> String {
+    format!("multimaps.members:{name}")
+}
+fn membership_index(
+    base: &ReadSnapshot,
+    name: &str,
+) -> Result<Option<Arc<redb::ReadOnlyTable<(&'static [u8], &'static [u8]), u8>>>, redb::TableError>
+{
+    let markers = match base.open_table(INDEXED) {
+        Ok(t) => t,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if markers
+        .get(name)
+        .map_err(redb::TableError::Storage)?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    Ok(Some(base.open_table(redb::TableDefinition::new(
+        &membership_name(name),
+    ))?))
+}
+pub(super) struct IndexedMulti<'a, K: Key + 'static, V: Key + 'static> {
+    table: Tracked<redb::MultimapTable<'a, K, V>>,
+    members: redb::Table<'a, (&'static [u8], &'static [u8]), u8>,
+}
+impl<'a, K: Key + 'static, V: Key + 'static> std::ops::Deref for IndexedMulti<'a, K, V> {
+    type Target = Tracked<redb::MultimapTable<'a, K, V>>;
+    fn deref(&self) -> &Self::Target {
+        &self.table
+    }
+}
+impl<K: Key + 'static, V: Key + 'static> std::ops::DerefMut for IndexedMulti<'_, K, V> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.table
+    }
+}
 // Build stamps and MessagePack map ordering do not distinguish an object
-// from its saved counterpart. Readiness and every payload field still do.
+// from its saved counterpart. Every payload field still does.
 fn equivalent(name: &str, saved: &[u8], incoming: &[u8]) -> Result<bool, E> {
     if saved == incoming {
         return Ok(true);
@@ -23,13 +146,6 @@ fn equivalent(name: &str, saved: &[u8], incoming: &[u8]) -> Result<bool, E> {
     let field = |bytes, name| {
         super::record_field::<u64>(bytes, name).map_err(|e| E::Corrupted(e.to_string()))
     };
-    let saved_flags = super::record_field::<super::State>(saved, "state")
-        .map_err(|e| E::Corrupted(e.to_string()))?;
-    let incoming_flags = super::record_field::<super::State>(incoming, "state")
-        .map_err(|e| E::Corrupted(e.to_string()))?;
-    if saved_flags.map(|v| v.0) != incoming_flags.map(|v| v.0) {
-        return Ok(false);
-    }
     let (_, begin, end) = field(saved, "built_revision")?
         .ok_or_else(|| E::Corrupted("missing build stamp".into()))?;
     let (_, other_begin, other_end) = field(incoming, "built_revision")?
@@ -52,7 +168,6 @@ fn equivalent(name: &str, saved: &[u8], incoming: &[u8]) -> Result<bool, E> {
     Ok(saved.id == incoming.id
         && saved.kind == incoming.kind
         && saved.role == incoming.role
-        && saved.state == incoming.state
         && saved.deleted == incoming.deleted
         && saved.semantic_key == incoming.semantic_key
         && saved.semantic_hash == incoming.semantic_hash
@@ -60,20 +175,14 @@ fn equivalent(name: &str, saved: &[u8], incoming: &[u8]) -> Result<bool, E> {
 }
 /// Discard rows which became common after a builder publication. Tombstones
 /// remain when the replacement base still contains the deleted row.
-pub(super) fn compact_layer(
-    layer: &mut Layer,
-    base: &redb::ReadTransaction,
-) -> Result<(), crate::CoreError> {
-    compact_since(layer, base, None)
-}
 fn compact_since(
     layer: &mut Layer,
-    base: &redb::ReadTransaction,
+    base: &ReadSnapshot,
     previous: Option<&Layer>,
 ) -> Result<(), crate::CoreError> {
     fn compact<K: Key + 'static, V: Value + 'static>(
         layer: &mut Layer,
-        base: &redb::ReadTransaction,
+        base: &ReadSnapshot,
         definition: redb::TableDefinition<K, V>,
         previous: Option<&Layer>,
     ) -> Result<(), crate::CoreError> {
@@ -127,7 +236,7 @@ fn compact_since(
     }
     fn compact_multi<K: Key + 'static, V: Key + 'static>(
         layer: &mut Layer,
-        base: &redb::ReadTransaction,
+        base: &ReadSnapshot,
         definition: redb::MultimapTableDefinition<K, V>,
         previous: Option<&Layer>,
     ) -> Result<(), crate::CoreError> {
@@ -142,6 +251,8 @@ fn compact_since(
             Err(redb::TableError::TableDoesNotExist(_)) => None,
             Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
         };
+        let index = membership_index(base, definition.name())
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         let delta = Arc::make_mut(delta);
         let old = delta.clone();
         let keys = changed_keys(
@@ -152,6 +263,34 @@ fn compact_since(
         );
         for key in keys {
             let mut edits = delta.rows[&key].clone();
+            if !edits.cleared {
+                if let Some(index) = &index {
+                    for value in edits.add.clone() {
+                        if index
+                            .get((key.as_slice(), value.as_slice()))
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                            .is_some()
+                        {
+                            edits.add.remove(&value);
+                        }
+                    }
+                    for value in edits.remove.clone() {
+                        if index
+                            .get((key.as_slice(), value.as_slice()))
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                            .is_none()
+                        {
+                            edits.remove.remove(&value);
+                        }
+                    }
+                    if edits.add.is_empty() && edits.remove.is_empty() {
+                        delta.rows.remove(&key);
+                    } else {
+                        delta.rows.insert(key, edits);
+                    }
+                    continue;
+                }
+            }
             let mut saved = im::OrdSet::new();
             if let Some(table) = &table {
                 for value in table
@@ -189,12 +328,29 @@ fn compact_since(
         Ok(())
     }
     compact_multi(layer, base, super::NAMES, previous)?;
+    compact_multi(layer, base, super::recalculation::OUTPUTS, previous)?;
     compact_multi(layer, base, super::DEPENDENCIES, previous)?;
     compact_multi(layer, base, super::DEPENDENTS, previous)?;
     compact(layer, base, super::META, previous)?;
     compact(layer, base, super::OBJECTS, previous)?;
     compact(layer, base, super::FILES, previous)?;
     compact(layer, base, super::FILE_INPUTS, previous)?;
+    compact(layer, base, super::READINESS, previous)?;
+    compact(layer, base, super::DIRTY, previous)?;
+    compact(layer, base, super::REFERENCES, previous)?;
+    compact(layer, base, super::codec::CARRIERS, previous)?;
+    compact(layer, base, super::codec::POSITIONS, previous)?;
+    compact(layer, base, super::source::SYMBOLS, previous)?;
+    compact(layer, base, super::facade::PROJECT_DECLARATIONS, previous)?;
+    compact(layer, base, super::project_members::MEMBERS, previous)?;
+    compact_multi(layer, base, super::project_members::OUTPUTS, previous)?;
+    compact(layer, base, super::names::INPUTS, previous)?;
+    compact(layer, base, super::names::VERSIONS, previous)?;
+    compact(layer, base, super::source::REGIONS, previous)?;
+    compact(layer, base, super::source::REGION_IDS, previous)?;
+    compact_multi(layer, base, super::source::REGION_FILES, previous)?;
+    compact_multi(layer, base, super::source::FILE_OBJECTS, previous)?;
+    compact_multi(layer, base, super::source::MODULE_FILES, previous)?;
     compact(layer, base, super::FILE_PATHS, previous)?;
     compact(layer, base, super::LOOKUP, previous)?;
     compact(layer, base, super::FORMULAS, previous)?;
@@ -203,6 +359,8 @@ fn compact_since(
     compact(layer, base, super::TYPE_KEYS, previous)?;
     compact(layer, base, super::checks::CHECKS, previous)?;
     compact(layer, base, super::modules::MODULES, previous)?;
+    compact(layer, base, super::modules::MODULE_SOURCES, previous)?;
+    compact(layer, base, super::modules::SOURCE_VERSIONS, previous)?;
     compact(layer, base, super::recalculation::ERRORS, previous)?;
     Ok(())
 }
@@ -228,17 +386,16 @@ impl<V: Value + 'static> Guard<V> {
         V::from_bytes(&self.data)
     }
 }
-fn stale_value<V: Value + 'static>(value: Guard<V>) -> Result<Guard<V>, E> {
-    Ok(
-        match super::dirty_record(&value.data).map_err(|e| E::Corrupted(e.to_string()))? {
-            Some(bytes) => Guard::new(bytes),
-            None => value,
-        },
-    )
-}
 type Rows<'a, K, V> = Box<dyn Iterator<Item = Result<(Guard<K>, Guard<V>), E>> + 'a>;
 type Values<V> = std::vec::IntoIter<Result<Guard<V>, E>>;
 type MultiRows<'a, K, V> = Box<dyn Iterator<Item = Result<(Guard<K>, Values<V>), E>> + 'a>;
+const VERSION_TABLES: [&str; 4] = [
+    "objects",
+    "files.inputs",
+    "sources.regions",
+    "names.versions",
+];
+pub(super) type VersionSnapshot = [Option<Arc<Normal>>; 4];
 #[derive(Clone)]
 pub(super) enum Memory {
     Read(Arc<Layer>),
@@ -267,6 +424,28 @@ impl Memory {
                 let old = table.clone();
                 let result = f(table);
                 table.account(&old);
+                if *table != old {
+                    s.writes = s.writes.wrapping_add(1);
+                    if matches!(
+                        name,
+                        "objects" | "files.inputs" | "sources.regions" | "names.versions"
+                    ) {
+                        s.version_writes = s.version_writes.wrapping_add(1);
+                    }
+                    if matches!(
+                        name,
+                        "objects"
+                            | "objects.readiness"
+                            | "objects.input_checks"
+                            | "objects.reference_containers"
+                            | "files"
+                            | "files.inputs"
+                            | "sources.regions"
+                            | "names.versions"
+                    ) {
+                        s.proof_writes = s.proof_writes.wrapping_add(1);
+                    }
+                }
                 Ok(result)
             }
             _ => Err(E::Corrupted("read-only layer".into())),
@@ -280,28 +459,187 @@ impl Memory {
                 let old = table.clone();
                 let result = f(table);
                 table.account(&old);
+                if *table != old {
+                    s.writes = s.writes.wrapping_add(1);
+                    if matches!(
+                        name,
+                        "dependencies.by_dependent" | "dependencies.by_dependency"
+                    ) {
+                        s.proof_writes = s.proof_writes.wrapping_add(1);
+                    }
+                }
                 Ok(result)
             }
             _ => Err(E::Corrupted("read-only layer".into())),
         }
     }
 }
+type Changes = Rc<RefCell<std::collections::BTreeMap<String, std::collections::BTreeSet<Vec<u8>>>>>;
+pub(super) const PUBLICATIONS: redb::TableDefinition<(u64, &str), &[u8]> =
+    redb::TableDefinition::new("publications.keys");
+pub(super) struct Tracked<T> {
+    inner: T,
+    changes: Changes,
+    name: String,
+}
+impl<T> std::ops::Deref for Tracked<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.inner
+    }
+}
+impl<T> std::ops::DerefMut for Tracked<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.inner
+    }
+}
+impl<T> Tracked<T> {
+    fn record<K: Key>(&self, key: &K::SelfType<'_>) {
+        self.changes
+            .as_ref()
+            .borrow_mut()
+            .entry(self.name.clone())
+            .or_default()
+            .insert(K::as_bytes(key).as_ref().to_vec());
+    }
+}
+pub(super) struct Disk {
+    inner: redb::WriteTransaction,
+    changes: Changes,
+}
+impl std::ops::Deref for Disk {
+    type Target = redb::WriteTransaction;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+impl std::ops::DerefMut for Disk {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
+pub(super) fn disk(inner: redb::WriteTransaction) -> WriteTransaction {
+    WriteTransaction::Disk(Disk {
+        inner,
+        changes: Default::default(),
+    })
+}
+impl Disk {
+    fn commit(self) -> Result<(), redb::CommitError> {
+        let revision = self
+            .inner
+            .open_table(super::META)
+            .map_err(|e| E::Corrupted(e.to_string()))?
+            .get("project")?
+            .and_then(|r| super::decode::<super::Project>(r.value()).ok())
+            .map_or(0, |p| p.storage_revision);
+        {
+            let mut publications = self
+                .inner
+                .open_table(PUBLICATIONS)
+                .map_err(|e| E::Corrupted(e.to_string()))?;
+            for (name, keys) in self.changes.as_ref().borrow().iter() {
+                let bytes = super::encode(keys).map_err(|e| E::Corrupted(e.to_string()))?;
+                publications.insert((revision, name.as_str()), bytes.as_slice())?;
+            }
+        }
+        self.inner.commit()
+    }
+    fn abort(self) -> Result<(), E> {
+        self.inner.abort()
+    }
+}
+/// Reconcile only keys named by publications since this context's pinned base.
+/// Return changed semantic roots for ordinary reverse-dependency invalidation.
+pub(super) fn refresh_layer(
+    layer: &mut Layer,
+    base: &ReadSnapshot,
+    from: u64,
+    to: u64,
+) -> Result<Vec<u64>, crate::CoreError> {
+    let mut previous = layer.clone();
+    let mut roots = std::collections::BTreeSet::new();
+    let publications = match base.open_table(PUBLICATIONS) {
+        Ok(t) => t,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+        Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
+    };
+    for row in publications
+        .range((from.saturating_add(1), "")..=(to, "\u{10ffff}"))
+        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+    {
+        let (key, bytes) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        let name = key.value().1;
+        let keys: Vec<Vec<u8>> = super::decode(bytes.value())?;
+        if name == "@clear" {
+            if keys.iter().any(|k| k == b"objects") {
+                *layer = Layer {
+                    semantic_base_epoch: layer.semantic_base_epoch.wrapping_add(1),
+                    ..Default::default()
+                };
+                previous = layer.clone();
+            } else {
+                for key in keys {
+                    let name = std::str::from_utf8(&key)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    layer.normal.remove(name);
+                    layer.multi.remove(name);
+                    previous.normal.remove(name);
+                    previous.multi.remove(name);
+                }
+            }
+            continue;
+        }
+        for key in keys {
+            if let Some(table) = previous.normal.get_mut(name) {
+                Arc::make_mut(table).rows.remove(&key);
+            }
+            if let Some(table) = previous.multi.get_mut(name) {
+                Arc::make_mut(table).rows.remove(&key);
+            }
+            if matches!(
+                name,
+                "objects" | "sources.regions" | "files.inputs" | "names.versions"
+            ) {
+                roots.insert(<u64 as Value>::from_bytes(&key));
+            }
+            if name == "objects.by_name" {
+                roots.insert(<(u64, &str) as Value>::from_bytes(&key).0);
+            }
+        }
+    }
+    compact_since(layer, base, Some(&previous))?;
+    Ok(roots.into_iter().collect())
+}
 pub(super) enum ReadTransaction {
     Disk(redb::ReadTransaction),
     Memory {
-        base: Arc<redb::ReadTransaction>,
+        base: Arc<ReadSnapshot>,
         state: Arc<Layer>,
     },
 }
 pub(super) enum WriteTransaction {
-    Disk(redb::WriteTransaction),
+    Disk(Disk),
     Memory {
         backend: Backend,
-        base: Arc<redb::ReadTransaction>,
+        original: Arc<Layer>,
+        base: Arc<ReadSnapshot>,
         state: Rc<RefCell<Layer>>,
     },
 }
 impl ReadTransaction {
+    pub(super) fn proof_write_epoch(&self) -> Option<u64> {
+        match self {
+            Self::Memory { state, .. } => Some(state.proof_writes),
+            Self::Disk(_) => None,
+        }
+    }
+    pub(super) fn read_signal_epoch(&self) -> u64 {
+        match self {
+            Self::Memory { state, .. } => state.semantic_base_epoch,
+            Self::Disk(_) => 0,
+        }
+    }
     pub(super) fn memory(backend: &Backend) -> Self {
         let view = backend.view.read().unwrap();
         Self::Memory {
@@ -333,6 +671,77 @@ impl ReadTransaction {
     }
 }
 impl WriteTransaction {
+    pub(super) fn version_snapshot(&self) -> Option<VersionSnapshot> {
+        match self {
+            Self::Memory { state, .. } => {
+                let state = state.as_ref().borrow();
+                Some(std::array::from_fn(|i| {
+                    state.normal.get(VERSION_TABLES[i]).cloned()
+                }))
+            }
+            Self::Disk(_) => None,
+        }
+    }
+    pub(super) fn changed_versions(&self, previous: &VersionSnapshot) -> Vec<u64> {
+        let Self::Memory { state, .. } = self else {
+            return vec![0];
+        };
+        let state = state.as_ref().borrow();
+        let mut changed = Vec::new();
+        for (i, before) in previous.iter().enumerate() {
+            let after = state.normal.get(VERSION_TABLES[i]);
+            if before
+                .as_ref()
+                .is_some_and(|table| table.cleared || table.dropped)
+                != after.is_some_and(|table| table.cleared || table.dropped)
+            {
+                return vec![0];
+            }
+            let keys = match (before, after) {
+                (Some(before), Some(after)) => {
+                    use im::ordmap::DiffItem;
+                    before
+                        .rows
+                        .diff(&after.rows)
+                        .map(|item| match item {
+                            DiffItem::Add(key, _)
+                            | DiffItem::Remove(key, _)
+                            | DiffItem::Update { new: (key, _), .. } => key,
+                        })
+                        .collect::<Vec<_>>()
+                }
+                (None, Some(after)) => after.rows.keys().collect(),
+                (Some(before), None) => before.rows.keys().collect(),
+                (None, None) => Vec::new(),
+            };
+            changed.extend(keys.into_iter().map(|key| <u64 as Value>::from_bytes(key)));
+        }
+        changed
+    }
+    pub(super) fn read_signal_epoch(&self) -> u64 {
+        match self {
+            Self::Memory { original, .. } => original.semantic_base_epoch,
+            Self::Disk(_) => 0,
+        }
+    }
+    pub(super) fn write_epoch(&self) -> Option<u64> {
+        match self {
+            Self::Memory { state, .. } => Some(state.as_ref().borrow().writes),
+            Self::Disk(_) => None,
+        }
+    }
+    pub(super) fn proof_write_epoch(&self) -> Option<u64> {
+        match self {
+            Self::Memory { state, .. } => Some(state.as_ref().borrow().proof_writes),
+            Self::Disk(_) => None,
+        }
+    }
+    pub(super) fn version_write_epoch(&self) -> Option<u64> {
+        match self {
+            Self::Memory { state, .. } => Some(state.as_ref().borrow().version_writes),
+            Self::Disk(_) => None,
+        }
+    }
     pub(super) fn private_bytes(&self) -> u64 {
         match self {
             Self::Memory { state, .. } => state.as_ref().borrow().bytes(),
@@ -341,41 +750,17 @@ impl WriteTransaction {
     }
     pub(super) fn is_private_object(&self, id: u64) -> bool {
         match self {
-            Self::Memory { state, .. } => state
-                .as_ref()
-                .borrow()
-                .normal
-                .get("objects")
-                .is_some_and(|table| {
-                    // A private readiness flag also belongs to the context.
-                    // Its unchanged common body can pass the wave proof.
-                    table.stale.contains(&id)
-                        || table
+            Self::Memory { state, .. } => {
+                state.as_ref().borrow().normal.iter().any(|(name, table)| {
+                    (name == "objects" || name == "objects.readiness")
+                        && table
                             .rows
                             .contains_key(<u64 as Value>::as_bytes(&id).as_ref())
-                }),
+                })
+            }
             _ => false,
         }
     }
-    pub(super) fn private_object_ids(&self) -> std::collections::HashSet<u64> {
-        let layer = match self {
-            Self::Memory { state, .. } => state.as_ref().borrow(),
-            _ => return Default::default(),
-        };
-        layer
-            .normal
-            .get("objects")
-            .into_iter()
-            .flat_map(|table| {
-                table
-                    .rows
-                    .keys()
-                    .map(|key| <u64 as Value>::from_bytes(key))
-                    .chain(table.stale.iter().copied())
-            })
-            .collect()
-    }
-
     pub(super) fn layer_usage(&self) -> (u64, u64) {
         match self {
             Self::Memory { state, .. } => {
@@ -389,16 +774,19 @@ impl WriteTransaction {
         let view = backend.view.read().unwrap();
         Self::Memory {
             backend: backend.clone(),
+            original: view.1.clone(),
             base: view.0.transaction.clone(),
             state: Rc::new(RefCell::new((*view.1).clone())),
         }
     }
     pub(super) fn compact(&self) -> Result<(), crate::CoreError> {
-        if let Self::Memory { base, state, .. } = self {
-            let previous = match self {
-                Self::Memory { backend, .. } => backend.view.read().unwrap().1.clone(),
-                _ => unreachable!(),
-            };
+        if let Self::Memory {
+            base,
+            state,
+            original: previous,
+            ..
+        } = self
+        {
             compact_since(&mut state.borrow_mut(), base, Some(&previous))?;
         }
         Ok(())
@@ -408,7 +796,11 @@ impl WriteTransaction {
         definition: redb::TableDefinition<K, V>,
     ) -> Result<Table<'_, K, V>, redb::TableError> {
         match self {
-            Self::Disk(tx) => Ok(Table::Write(tx.open_table(definition)?)),
+            Self::Disk(tx) => Ok(Table::Write(Tracked {
+                inner: tx.open_table(definition)?,
+                changes: tx.changes.clone(),
+                name: definition.name().into(),
+            })),
             Self::Memory { base, state, .. } => {
                 memory_table(base, Memory::Write(state.clone()), definition, true)
             }
@@ -419,7 +811,34 @@ impl WriteTransaction {
         definition: redb::MultimapTableDefinition<K, V>,
     ) -> Result<MultiTable<'_, K, V>, redb::TableError> {
         match self {
-            Self::Disk(tx) => Ok(MultiTable::Write(tx.open_multimap_table(definition)?)),
+            Self::Disk(tx) => {
+                let inner = tx.open_multimap_table(definition)?;
+                let mut members = tx.open_table(redb::TableDefinition::new(&membership_name(
+                    definition.name(),
+                )))?;
+                let mut markers = tx.open_table(INDEXED)?;
+                if inner.len().map_err(redb::TableError::Storage)? == 0
+                    && markers
+                        .get(definition.name())
+                        .map_err(redb::TableError::Storage)?
+                        .is_none()
+                {
+                    members
+                        .retain(|_, _| false)
+                        .map_err(redb::TableError::Storage)?;
+                    markers
+                        .insert(definition.name(), 1)
+                        .map_err(redb::TableError::Storage)?;
+                }
+                Ok(MultiTable::Write(IndexedMulti {
+                    table: Tracked {
+                        inner,
+                        changes: tx.changes.clone(),
+                        name: definition.name().into(),
+                    },
+                    members,
+                }))
+            }
             Self::Memory { base, state, .. } => {
                 memory_multi(base, Memory::Write(state.clone()), definition, true)
             }
@@ -430,16 +849,20 @@ impl WriteTransaction {
         definition: impl TableHandle,
     ) -> Result<bool, redb::TableError> {
         match self {
-            Self::Disk(tx) => tx.delete_table(definition),
+            Self::Disk(tx) => {
+                tx.changes
+                    .borrow_mut()
+                    .entry("@clear".into())
+                    .or_default()
+                    .insert(definition.name().as_bytes().to_vec());
+                tx.delete_table(definition)
+            }
             Self::Memory { state, .. } => {
-                Arc::make_mut(
-                    state
-                        .borrow_mut()
-                        .normal
-                        .entry(definition.name().into())
-                        .or_default(),
-                )
-                .clear();
+                let mut state = state.borrow_mut();
+                state.writes = state.writes.wrapping_add(1);
+                state.proof_writes = state.proof_writes.wrapping_add(1);
+                state.version_writes = state.version_writes.wrapping_add(1);
+                Arc::make_mut(state.normal.entry(definition.name().into()).or_default()).clear();
                 Ok(true)
             }
         }
@@ -449,16 +872,26 @@ impl WriteTransaction {
         definition: impl MultimapTableHandle,
     ) -> Result<bool, redb::TableError> {
         match self {
-            Self::Disk(tx) => tx.delete_multimap_table(definition),
+            Self::Disk(tx) => {
+                tx.delete_table(redb::TableDefinition::<(&[u8], &[u8]), u8>::new(
+                    &membership_name(definition.name()),
+                ))?;
+                tx.open_table(INDEXED)?
+                    .remove(definition.name())
+                    .map_err(redb::TableError::Storage)?;
+                tx.changes
+                    .borrow_mut()
+                    .entry("@clear".into())
+                    .or_default()
+                    .insert(definition.name().as_bytes().to_vec());
+                tx.delete_multimap_table(definition)
+            }
             Self::Memory { state, .. } => {
-                Arc::make_mut(
-                    state
-                        .borrow_mut()
-                        .multi
-                        .entry(definition.name().into())
-                        .or_default(),
-                )
-                .clear();
+                let mut state = state.borrow_mut();
+                state.writes = state.writes.wrapping_add(1);
+                state.proof_writes = state.proof_writes.wrapping_add(1);
+                state.version_writes = state.version_writes.wrapping_add(1);
+                Arc::make_mut(state.multi.entry(definition.name().into()).or_default()).clear();
                 Ok(true)
             }
         }
@@ -475,8 +908,49 @@ impl WriteTransaction {
     pub(super) fn commit(self) -> Result<(), redb::CommitError> {
         match self {
             Self::Disk(tx) => tx.commit(),
-            Self::Memory { backend, state, .. } => {
-                backend.view.write().unwrap().1 = Arc::new(state.as_ref().borrow().clone());
+            Self::Memory {
+                backend,
+                state,
+                original,
+                ..
+            } => {
+                let mut view = backend.view.write().unwrap();
+                let mut next = state.as_ref().borrow().clone();
+                if !Arc::ptr_eq(&original, &view.1) {
+                    if let Some(signals) = view.1.normal.get("objects.readiness") {
+                        let keys = changed_keys(
+                            original.normal.get("objects.readiness").map(|t| &t.rows),
+                            &signals.rows,
+                        );
+                        let target = Arc::make_mut(
+                            next.normal.entry("objects.readiness".into()).or_default(),
+                        );
+                        target.rows.order(<u64 as Key>::compare);
+                        let old = target.clone();
+                        let mut dirty_keys = Vec::new();
+                        for key in keys {
+                            if let Some(Some(marker)) = signals.rows.get(&key) {
+                                if <u64 as Value>::from_bytes(marker) >= 2 {
+                                    dirty_keys.push(key.clone());
+                                    target.rows.insert(key, Some(marker.clone()));
+                                }
+                            }
+                        }
+                        target.account(&old);
+                        let index = Arc::make_mut(
+                            next.normal.entry("objects.dirty_index".into()).or_default(),
+                        );
+                        index.rows.order(<u64 as Key>::compare);
+                        let old = index.clone();
+                        for key in dirty_keys {
+                            index.rows.insert(key, Some(Arc::new(vec![1])));
+                        }
+                        index.account(&old);
+                    }
+                    next.semantic_base_epoch =
+                        next.semantic_base_epoch.max(view.1.semantic_base_epoch);
+                }
+                view.1 = Arc::new(next);
                 Ok(())
             }
         }
@@ -489,7 +963,7 @@ impl WriteTransaction {
     }
 }
 fn memory_table<'a, K: Key + 'static, V: Value + 'static>(
-    base: &redb::ReadTransaction,
+    base: &ReadSnapshot,
     state: Memory,
     definition: redb::TableDefinition<K, V>,
     write: bool,
@@ -503,6 +977,7 @@ fn memory_table<'a, K: Key + 'static, V: Value + 'static>(
         drop(delta);
         state
             .normal_write(&name, |d| {
+                d.rows.order(K::compare);
                 d.dropped = false;
                 d.created = true;
             })
@@ -524,12 +999,13 @@ fn memory_table<'a, K: Key + 'static, V: Value + 'static>(
     Ok(Table::Memory { base, state, name })
 }
 fn memory_multi<'a, K: Key + 'static, V: Key + 'static>(
-    base: &redb::ReadTransaction,
+    base: &ReadSnapshot,
     state: Memory,
     definition: redb::MultimapTableDefinition<K, V>,
     write: bool,
 ) -> Result<MultiTable<'a, K, V>, redb::TableError> {
     let name = definition.name().to_owned();
+    let index = membership_index(base, &name)?;
     let mut delta = state.multi(&name);
     if delta.dropped && !write {
         return Err(redb::TableError::TableDoesNotExist(name));
@@ -538,6 +1014,7 @@ fn memory_multi<'a, K: Key + 'static, V: Key + 'static>(
         drop(delta);
         state
             .multi_write(&name, |d| {
+                d.rows.order(K::compare);
                 d.dropped = false;
                 d.created = true;
             })
@@ -556,28 +1033,23 @@ fn memory_multi<'a, K: Key + 'static, V: Key + 'static>(
     if base.is_none() && !write && !delta.cleared && !delta.created && delta.rows.is_empty() {
         return Err(redb::TableError::TableDoesNotExist(name));
     }
-    Ok(MultiTable::Memory { base, state, name })
+    Ok(MultiTable::Memory {
+        base,
+        state,
+        name,
+        index,
+    })
 }
 pub(super) enum Table<'a, K: Key + 'static, V: Value + 'static> {
     Read(redb::ReadOnlyTable<K, V>),
-    Write(redb::Table<'a, K, V>),
+    Write(Tracked<redb::Table<'a, K, V>>),
     Memory {
-        base: Option<redb::ReadOnlyTable<K, V>>,
+        base: Option<Arc<redb::ReadOnlyTable<K, V>>>,
         state: Memory,
         name: String,
     },
 }
 impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
-    pub(super) fn tombstone<'k>(&self, key: impl Borrow<K::SelfType<'k>>) -> bool {
-        match self {
-            Self::Memory { state, name, .. } => state
-                .normal(name)
-                .rows
-                .get(K::as_bytes(key.borrow()).as_ref())
-                .is_some_and(Option::is_none),
-            _ => false,
-        }
-    }
     pub(super) fn get<'k>(&self, key: impl Borrow<K::SelfType<'k>>) -> Result<Option<Guard<V>>, E> {
         let key = key.borrow();
         match self {
@@ -602,15 +1074,7 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
                         None => None,
                     }
                 };
-                if name == "objects"
-                    && delta
-                        .stale
-                        .contains(&<u64 as Value>::from_bytes(bytes.as_ref()))
-                {
-                    value.map(stale_value).transpose()
-                } else {
-                    Ok(value)
-                }
+                Ok(value)
             }
         }
     }
@@ -622,9 +1086,20 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
         let key = key.borrow();
         let value = value.borrow();
         match self {
-            Self::Write(t) => t
-                .insert(key, value)
-                .map(|v| v.map(|v| Guard::new(V::as_bytes(&v.value()).as_ref().to_vec()))),
+            Self::Write(t) => {
+                let old = t
+                    .get(key)?
+                    .map(|r| Guard::new(V::as_bytes(&r.value()).as_ref().to_vec()));
+                if old
+                    .as_ref()
+                    .is_some_and(|r| r.data.as_slice() == V::as_bytes(value).as_ref())
+                {
+                    return Ok(old);
+                }
+                t.record::<K>(key);
+                t.insert(key, value)?;
+                Ok(old)
+            }
             Self::Memory { .. } => {
                 let old = self.get(key)?;
                 let Self::Memory { base, state, name } = self else {
@@ -645,9 +1120,6 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
                     .unwrap_or(false);
                 state.normal_write(name, |d| {
                     let key = K::as_bytes(key);
-                    if name == "objects" {
-                        d.stale.remove(&<u64 as Value>::from_bytes(key.as_ref()));
-                    }
                     if same && !d.cleared {
                         d.rows.remove(key.as_ref());
                     } else {
@@ -668,9 +1140,15 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
     ) -> Result<Option<Guard<V>>, E> {
         let key = key.borrow();
         match self {
-            Self::Write(t) => t
-                .remove(key)
-                .map(|v| v.map(|v| Guard::new(V::as_bytes(&v.value()).as_ref().to_vec()))),
+            Self::Write(t) => {
+                let old = t
+                    .remove(key)?
+                    .map(|v| Guard::new(V::as_bytes(&v.value()).as_ref().to_vec()));
+                if old.is_some() {
+                    t.record::<K>(key);
+                }
+                Ok(old)
+            }
             Self::Memory { .. } => {
                 let old = self.get(key)?;
                 let Self::Memory { base, state, name } = self else {
@@ -684,9 +1162,6 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
                     .is_some();
                 state.normal_write(name, |d| {
                     let key = K::as_bytes(key);
-                    if name == "objects" {
-                        d.stale.remove(&<u64 as Value>::from_bytes(key.as_ref()));
-                    }
                     // Object tombstones also invalidate retained constructor
                     // indices when a private computed payload is evicted.
                     if name == "objects" || common && !d.cleared {
@@ -731,13 +1206,11 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
             Self::Write(t) => Ok(Box::new(t.range(range)?.map(cast))),
             Self::Memory { base, state, name } => {
                 let delta = state.normal(name);
-                let mut rows = delta
+                let rows = delta
                     .rows
-                    .iter()
-                    .filter(|(k, _)| in_bounds::<K>(k, &lower, &upper))
+                    .range(lower.clone(), upper.clone())
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect::<Vec<_>>();
-                rows.sort_by(|a, b| K::compare(&a.0, &b.0));
                 let base: Rows<'_, K, V> = if delta.cleared {
                     Box::new(std::iter::empty())
                 } else {
@@ -750,18 +1223,7 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
                     base: base.peekable(),
                     delta: rows.into_iter().peekable(),
                 };
-                let objects = name == "objects";
-                Ok(Box::new(rows.map(move |row| {
-                    let (key, value) = row?;
-                    let value = if objects
-                        && delta.stale.contains(&<u64 as Value>::from_bytes(&key.data))
-                    {
-                        stale_value(value)?
-                    } else {
-                        value
-                    };
-                    Ok((key, value))
-                })))
+                Ok(Box::new(rows))
             }
         }
     }
@@ -772,23 +1234,16 @@ impl Table<'_, u64, &'static [u8]> {
     pub(super) fn inspect<T>(
         &self,
         id: u64,
-        inspect: impl FnOnce(&[u8], bool) -> Result<T, E>,
+        inspect: impl FnOnce(&[u8]) -> Result<T, E>,
     ) -> Result<Option<T>, E> {
         match self {
-            Self::Read(table) => table
-                .get(id)?
-                .map(|row| inspect(row.value(), false))
-                .transpose(),
-            Self::Write(table) => table
-                .get(id)?
-                .map(|row| inspect(row.value(), false))
-                .transpose(),
+            Self::Read(table) => table.get(id)?.map(|row| inspect(row.value())).transpose(),
+            Self::Write(table) => table.get(id)?.map(|row| inspect(row.value())).transpose(),
             Self::Memory { base, state, name } => {
                 let delta = state.normal(name);
-                let stale = delta.stale.contains(&id);
                 let key = <u64 as Value>::as_bytes(&id);
                 if let Some(row) = delta.rows.get(key.as_ref()) {
-                    return row.as_ref().map(|bytes| inspect(bytes, stale)).transpose();
+                    return row.as_ref().map(|bytes| inspect(bytes)).transpose();
                 }
                 if delta.cleared {
                     return Ok(None);
@@ -797,97 +1252,13 @@ impl Table<'_, u64, &'static [u8]> {
                     .map(|t| t.get(id))
                     .transpose()?
                     .flatten()
-                    .map(|row| inspect(row.value(), stale))
+                    .map(|row| inspect(row.value()))
                     .transpose()
             }
         }
     }
-    /// Read headers in place and store only the readiness bit for private views.
-    pub(super) fn mark_stale(
-        &mut self,
-        id: u64,
-        mut inspect: impl FnMut(&[u8]) -> Result<(), E>,
-    ) -> Result<bool, E> {
-        let mut visit = |bytes: &[u8]| -> Result<bool, E> {
-            let current = super::record_field::<super::State>(bytes, "state")
-                .map_err(|e| E::Corrupted(e.to_string()))?
-                .is_some_and(|(state, _, _)| state == super::State::Current);
-            if current {
-                inspect(bytes)?;
-            }
-            Ok(current)
-        };
-        match self {
-            Self::Memory { base, state, name } => {
-                if name != "objects" {
-                    return Err(E::Corrupted(
-                        "readiness flags require the objects table".into(),
-                    ));
-                }
-                // Drop this Arc before mutating: retaining it would copy the
-                // growing flag set on every insertion instead of once per view.
-                let changed = {
-                    let delta = state.normal(name);
-                    if delta.stale.contains(&id) {
-                        return Ok(false);
-                    }
-                    let key = <u64 as Value>::as_bytes(&id);
-                    if let Some(value) = delta.rows.get(key.as_ref()) {
-                        match value {
-                            Some(bytes) => visit(bytes)?,
-                            None => false,
-                        }
-                    } else if delta.cleared {
-                        false
-                    } else {
-                        let row = base.as_ref().map(|t| t.get(id)).transpose()?.flatten();
-                        match row {
-                            Some(row) => visit(row.value())?,
-                            None => false,
-                        }
-                    }
-                };
-                if changed {
-                    state.normal_write(name, |delta| {
-                        delta.stale.insert(id);
-                    })?;
-                }
-                Ok(changed)
-            }
-            Self::Write(table) => {
-                let bytes = {
-                    let row = table.get(id)?;
-                    match row {
-                        Some(row) if visit(row.value())? => super::dirty_record(row.value())
-                            .map_err(|e| E::Corrupted(e.to_string()))?,
-                        _ => None,
-                    }
-                };
-                if let Some(bytes) = bytes {
-                    table.insert(id, bytes.as_slice())?;
-                    Ok(true)
-                } else {
-                    Ok(false)
-                }
-            }
-            Self::Read(_) => Err(E::Corrupted("read-only table".into())),
-        }
-    }
 }
 
-fn in_bounds<K: Key>(key: &[u8], lower: &Bound<Vec<u8>>, upper: &Bound<Vec<u8>>) -> bool {
-    let lower = match lower {
-        Bound::Unbounded => true,
-        Bound::Included(k) => K::compare(key, k) != Ordering::Less,
-        Bound::Excluded(k) => K::compare(key, k) == Ordering::Greater,
-    };
-    lower
-        && match upper {
-            Bound::Unbounded => true,
-            Bound::Included(k) => K::compare(key, k) != Ordering::Greater,
-            Bound::Excluded(k) => K::compare(key, k) == Ordering::Less,
-        }
-}
 struct Merge<'a, K: Key + 'static, V: Value + 'static> {
     base: std::iter::Peekable<Rows<'a, K, V>>,
     delta: std::iter::Peekable<std::vec::IntoIter<(Vec<u8>, Option<Arc<Vec<u8>>>)>>,
@@ -918,11 +1289,12 @@ impl<K: Key + 'static, V: Value + 'static> Iterator for Merge<'_, K, V> {
 }
 pub(super) enum MultiTable<'a, K: Key + 'static, V: Key + 'static> {
     Read(redb::ReadOnlyMultimapTable<K, V>),
-    Write(redb::MultimapTable<'a, K, V>),
+    Write(IndexedMulti<'a, K, V>),
     Memory {
-        base: Option<redb::ReadOnlyMultimapTable<K, V>>,
+        base: Option<Arc<redb::ReadOnlyMultimapTable<K, V>>>,
         state: Memory,
         name: String,
+        index: Option<Arc<redb::ReadOnlyTable<(&'static [u8], &'static [u8]), u8>>>,
     },
 }
 fn owned_values<'a, V: Key + 'static>(
@@ -942,7 +1314,9 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
         match self {
             Self::Read(t) => owned_values(t.get(key)?),
             Self::Write(t) => owned_values(t.get(key)?),
-            Self::Memory { base, state, name } => {
+            Self::Memory {
+                base, state, name, ..
+            } => {
                 let delta = state.multi(name);
                 let keybytes = K::as_bytes(key);
                 let values = if delta.cleared {
@@ -975,7 +1349,13 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
         }
     }
     fn contains<'k, 'v>(&self, key: &K::SelfType<'k>, value: &V::SelfType<'v>) -> Result<bool, E> {
-        if let Self::Memory { base, state, name } = self {
+        if let Self::Memory {
+            base,
+            state,
+            name,
+            index,
+        } = self
+        {
             let delta = state.multi(name);
             let keybytes = K::as_bytes(key);
             let bytes = V::as_bytes(value);
@@ -989,6 +1369,9 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
             }
             if delta.cleared {
                 return Ok(false);
+            }
+            if let Some(index) = index {
+                return Ok(index.get((keybytes.as_ref(), bytes.as_ref()))?.is_some());
             }
             let Some(base) = base else {
                 return Ok(false);
@@ -1028,14 +1411,25 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
         let key = key.borrow();
         let value = value.borrow();
         match self {
-            Self::Write(t) => t.insert(key, value),
+            Self::Write(t) => {
+                let existed = t.insert(key, value)?;
+                if !existed {
+                    t.members
+                        .insert((K::as_bytes(key).as_ref(), V::as_bytes(value).as_ref()), 1)?;
+                    t.record::<K>(key);
+                }
+                Ok(existed)
+            }
             Self::Memory { .. } => {
                 let bytes = V::as_bytes(value).as_ref().to_vec();
                 let exists = self.contains(key, value)?;
                 if exists {
                     return Ok(true);
                 }
-                let Self::Memory { base, state, name } = self else {
+                let Self::Memory {
+                    base, state, name, ..
+                } = self
+                else {
                     unreachable!()
                 };
                 state.multi_write(name, |d| -> Result<(), E> {
@@ -1087,7 +1481,15 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
         let key = key.borrow();
         let value = value.borrow();
         match self {
-            Self::Write(t) => t.remove(key, value),
+            Self::Write(t) => {
+                let removed = t.remove(key, value)?;
+                if removed {
+                    t.members
+                        .remove((K::as_bytes(key).as_ref(), V::as_bytes(value).as_ref()))?;
+                    t.record::<K>(key);
+                }
+                Ok(removed)
+            }
             Self::Memory { .. } => {
                 let bytes = V::as_bytes(value).as_ref().to_vec();
                 let exists = self.contains(key, value)?;
@@ -1118,10 +1520,25 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
     ) -> Result<Values<V>, E> {
         let key = key.borrow();
         match self {
-            Self::Write(t) => owned_values(t.remove_all(key)?),
+            Self::Write(t) => {
+                let values = owned_values(t.remove_all(key)?)?;
+                if values.len() != 0 {
+                    for value in values.as_slice() {
+                        if let Ok(value) = value {
+                            t.members
+                                .remove((K::as_bytes(key).as_ref(), value.data.as_slice()))?;
+                        }
+                    }
+                    t.record::<K>(key);
+                }
+                Ok(values)
+            }
             Self::Memory { .. } => {
                 let values = self.get(key)?;
-                let Self::Memory { base, state, name } = self else {
+                let Self::Memory {
+                    base, state, name, ..
+                } = self
+                else {
                     unreachable!()
                 };
                 let common = base
@@ -1174,25 +1591,43 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
         match self {
             Self::Read(t) => Ok(Box::new(t.range(range)?.map(cast))),
             Self::Write(t) => Ok(Box::new(t.range(range)?.map(cast))),
-            Self::Memory { base, state, name } => {
+            Self::Memory {
+                base, state, name, ..
+            } => {
                 let delta = state.multi(name);
-                let mut keys = delta
+                let keys = delta
                     .rows
-                    .keys()
-                    .filter(|k| in_bounds::<K>(k, &lower, &upper))
-                    .cloned()
+                    .range(lower, upper)
+                    .map(|(k, _)| k.clone())
                     .collect::<Vec<_>>();
-                // Only keys are materialized; record bodies and the base remain on disk.
+                let mut saved_keys = Vec::new();
+                // Only matching keys are materialized; no full-layer sort.
                 if !delta.cleared {
                     if let Some(t) = base {
                         for row in t.range(range)? {
                             let (k, _) = row?;
-                            keys.push(K::as_bytes(&k.value()).as_ref().to_vec());
+                            saved_keys.push(K::as_bytes(&k.value()).as_ref().to_vec());
                         }
                     }
                 }
-                keys.sort_by(|a, b| K::compare(a, b));
-                keys.dedup();
+                let mut private = keys.into_iter().peekable();
+                let mut saved = saved_keys.into_iter().peekable();
+                let mut keys = Vec::new();
+                while private.peek().is_some() || saved.peek().is_some() {
+                    let ordering = match (private.peek(), saved.peek()) {
+                        (Some(a), Some(b)) => K::compare(a, b),
+                        (Some(_), None) => Ordering::Less,
+                        _ => Ordering::Greater,
+                    };
+                    if ordering == Ordering::Less {
+                        keys.push(private.next().unwrap());
+                    } else {
+                        if ordering == Ordering::Equal {
+                            private.next();
+                        }
+                        keys.push(saved.next().unwrap());
+                    }
+                }
                 let mut rows = Vec::new();
                 for key in keys {
                     let values = self.get(K::from_bytes(&key))?;
@@ -1252,6 +1687,92 @@ mod tests {
                 .unwrap()
                 .value(),
             b"private"
+        );
+    }
+
+    #[test]
+    #[ignore = "isolated release timing check: typeql-dev check"]
+    fn one_record_commit_scaling_stays_within_twenty_percent() {
+        use super::super::{encode, Record, Role, OBJECTS};
+        let record = |id, value| {
+            encode(&Record {
+                id,
+                kind: Role::Definition.kind(),
+                role: Role::Definition,
+                deleted: false,
+                built_revision: 0,
+                semantic_hash: None,
+                semantic_key: None,
+                body: serde_json::json!({"kind":"Literal","value":value}),
+            })
+            .unwrap()
+        };
+        let mut layers = Vec::new();
+        for size in [2_000, 20_000] {
+            let database = Arc::new(
+                redb::Database::builder()
+                    .create_with_backend(redb::backends::InMemoryBackend::new())
+                    .unwrap(),
+            );
+            let saved = disk(database.begin_write().unwrap());
+            {
+                let mut edges = saved.open_multimap_table(super::super::DEPENDENTS).unwrap();
+                for value in 0..size {
+                    edges.insert(7, value).unwrap();
+                }
+            }
+            saved.commit().unwrap();
+            let backend = Backend::new(super::super::overlay::Snapshot::new(database).unwrap());
+            let first = WriteTransaction::memory(&backend);
+            for id in 0..size {
+                first
+                    .open_table(OBJECTS)
+                    .unwrap()
+                    .insert(id, record(id, id).as_slice())
+                    .unwrap();
+            }
+            first.commit().unwrap();
+            layers.push(backend);
+        }
+        let mut samples = [Vec::new(), Vec::new()];
+        for round in 0..9 {
+            for index in if round % 2 == 0 { [0, 1] } else { [1, 0] } {
+                let mut total = std::time::Duration::ZERO;
+                for value in 0..2_000 {
+                    let tx = WriteTransaction::memory(&layers[index]);
+                    tx.open_table(OBJECTS)
+                        .unwrap()
+                        .insert(7, record(7, value).as_slice())
+                        .unwrap();
+                    let target = if index == 0 { 1_999 } else { 19_999 };
+                    {
+                        let mut edges = tx.open_multimap_table(super::super::DEPENDENTS).unwrap();
+                        if value % 2 == 0 {
+                            edges.remove(7, target).unwrap();
+                        } else {
+                            edges.insert(7, target).unwrap();
+                        }
+                    }
+                    let started = std::time::Instant::now();
+                    tx.compact().unwrap();
+                    tx.commit().unwrap();
+                    total += started.elapsed();
+                }
+                samples[index].push(total.as_nanos() as f64 / 2_000.0);
+            }
+        }
+        for sample in &mut samples {
+            sample.sort_by(f64::total_cmp);
+        }
+        let small = samples[0][4];
+        let large = samples[1][4];
+        eprintln!(
+            "one-record commit: 2k={small:.0}ns, 20k={large:.0}ns, ratio={:.3}",
+            large / small
+        );
+        assert!(
+            large <= small * 1.20,
+            "one-record commit grew by more than 20%: {small} -> {large}"
         );
     }
 
@@ -1511,7 +2032,6 @@ mod tests {
                 id: 1,
                 kind: super::super::Role::Expression.kind(),
                 role: super::super::Role::Expression,
-                state: super::super::State::Current,
                 deleted: false,
                 built_revision: revision,
                 semantic_hash: None,
@@ -1537,7 +2057,6 @@ mod tests {
             id: 1,
             kind: Role::Definition.kind(),
             role: Role::Definition,
-            state: State::Current,
             deleted: false,
             built_revision: 1,
             semantic_hash: Some([1; 32]),
@@ -1554,6 +2073,13 @@ mod tests {
             .insert(1, bytes.as_slice())
             .unwrap();
         saved.commit().unwrap();
+        let ready = database.begin_write().unwrap();
+        ready
+            .open_table(super::super::READINESS)
+            .unwrap()
+            .insert(1, State::Current as u64)
+            .unwrap();
+        ready.commit().unwrap();
         let backend = Backend::new(super::super::overlay::Snapshot::new(database).unwrap());
         let transaction = WriteTransaction::memory(&backend);
         let mut copy: Record<serde_json::Value> = super::super::decode(&bytes).unwrap();
@@ -1567,15 +2093,16 @@ mod tests {
             .unwrap();
         transaction.compact().unwrap();
         assert_eq!(transaction.layer_usage(), (0, 0));
-        copy.state = State::Stale;
+        transaction.set_readiness(1, State::Stale).unwrap();
         transaction
             .open_table(OBJECTS)
             .unwrap()
             .insert(1, encode(&copy).unwrap().as_slice())
             .unwrap();
         transaction.compact().unwrap();
-        assert_eq!(transaction.layer_usage().1, 1);
-        copy.state = State::Current;
+        assert_eq!(transaction.layer_usage().1, 2);
+        assert_eq!(transaction.readiness(1).unwrap(), Some(State::Stale));
+        transaction.set_readiness(1, State::Current).unwrap();
         copy.body["value"]["z"] = serde_json::json!(3);
         transaction
             .open_table(OBJECTS)
@@ -1604,7 +2131,7 @@ mod tests {
                 .create_with_backend(redb::backends::InMemoryBackend::new())
                 .unwrap(),
         );
-        let saved = database.begin_write().unwrap();
+        let saved = disk(database.begin_write().unwrap());
         {
             let mut table = saved.open_multimap_table(TABLE).unwrap();
             for value in [1, 128, 256, 1000] {
@@ -1645,8 +2172,8 @@ mod tests {
 }
 
 fn changed_keys<V: Clone + PartialEq>(
-    old: Option<&im::OrdMap<Vec<u8>, V>>,
-    new: &im::OrdMap<Vec<u8>, V>,
+    old: Option<&super::ordered::Rows<V>>,
+    new: &super::ordered::Rows<V>,
 ) -> Vec<Vec<u8>> {
     use im::ordmap::DiffItem;
     match old {
@@ -1658,5 +2185,140 @@ fn changed_keys<V: Clone + PartialEq>(
                 DiffItem::Remove(..) => None,
             })
             .collect(),
+    }
+}
+
+macro_rules! readiness_reader {
+    ($tx:ty) => {
+        impl $tx {
+            pub(super) fn readiness(
+                &self,
+                id: u64,
+            ) -> Result<Option<super::State>, crate::CoreError> {
+                let table = self
+                    .open_table(super::READINESS)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                Ok(table
+                    .get(id)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .map(|v| {
+                        if v.value() == 0 {
+                            super::State::Current
+                        } else {
+                            super::State::Stale
+                        }
+                    }))
+            }
+        }
+    };
+}
+readiness_reader!(ReadTransaction);
+readiness_reader!(WriteTransaction);
+impl WriteTransaction {
+    pub(super) fn set_readiness(
+        &self,
+        id: u64,
+        state: super::State,
+    ) -> Result<(), crate::CoreError> {
+        self.open_table(super::READINESS)
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            .insert(id, state as u64)
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        let mut index = self
+            .open_table(super::DIRTY)
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        if state == super::State::Stale {
+            index
+                .insert(id, 1)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        } else {
+            index
+                .remove(id)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        }
+        Ok(())
+    }
+}
+
+impl WriteTransaction {
+    pub(super) fn signal_epoch(&self, epoch: u64) {
+        if let Self::Memory { state, .. } = self {
+            state.borrow_mut().semantic_base_epoch += epoch;
+        }
+    }
+}
+
+#[cfg(test)]
+mod signal_tests {
+    use super::*;
+    #[test]
+    fn old_units_cannot_erase_newer_dirty_generations() {
+        let database = Arc::new(
+            redb::Database::builder()
+                .create_with_backend(redb::backends::InMemoryBackend::new())
+                .unwrap(),
+        );
+        let tx = database.begin_write().unwrap();
+        tx.open_table(super::super::READINESS)
+            .unwrap()
+            .insert(1, 0)
+            .unwrap();
+        tx.open_table(super::super::DIRTY).unwrap();
+        tx.commit().unwrap();
+        let backend = Backend::new(super::super::overlay::Snapshot::new(database).unwrap());
+        let pinned = ReadTransaction::memory(&backend);
+        for generation in 2..5 {
+            let older = WriteTransaction::memory(&backend);
+            older
+                .set_readiness(1, super::super::State::Current)
+                .unwrap();
+            let signal = WriteTransaction::memory(&backend);
+            signal.set_readiness(1, super::super::State::Stale).unwrap();
+            signal
+                .open_table(super::super::READINESS)
+                .unwrap()
+                .insert(1, generation)
+                .unwrap();
+            signal.signal_epoch(1);
+            signal.commit().unwrap();
+            assert_eq!(older.read_signal_epoch(), generation - 2);
+            older.commit().unwrap();
+            let current = ReadTransaction::memory(&backend);
+            assert_eq!(current.read_signal_epoch(), generation - 1);
+            assert_eq!(
+                current.readiness(1).unwrap(),
+                Some(super::super::State::Stale)
+            );
+            assert_eq!(
+                current
+                    .open_table(super::super::READINESS)
+                    .unwrap()
+                    .get(1)
+                    .unwrap()
+                    .unwrap()
+                    .value(),
+                generation
+            );
+            assert!(current
+                .open_table(super::super::DIRTY)
+                .unwrap()
+                .get(1)
+                .unwrap()
+                .is_some());
+        }
+        assert_eq!(
+            pinned.readiness(1).unwrap(),
+            Some(super::super::State::Current)
+        );
+        assert_eq!(pinned.read_signal_epoch(), 0);
+        let resolved = WriteTransaction::memory(&backend);
+        resolved
+            .set_readiness(1, super::super::State::Current)
+            .unwrap();
+        resolved.commit().unwrap();
+        assert_eq!(
+            ReadTransaction::memory(&backend).readiness(1).unwrap(),
+            Some(super::super::State::Current)
+        );
     }
 }

@@ -99,6 +99,16 @@ function M.with_bound(callback,...)
   if not result[1] then error(result[2],0) end
   return table.unpack(result,2,result.n)
 end
+local call_origin
+function M.with_origin(path,line,callback,...)
+  local previous=call_origin;call_origin={path=path,line=line}
+  local result=table.pack(pcall(callback,...));call_origin=previous
+  if not result[1] then error(result[2],0) end
+  return table.unpack(result,2,result.n)
+end
+function M.note_location(path,line)
+  if call_origin and call_origin.path==path and line and line>0 then call_origin.line=line end
+end
 local function external(info)
   return info and info.what~='C'
     and paths.source(info.source):sub(1,#adapter_directory)~=adapter_directory
@@ -107,12 +117,14 @@ function M.location(skip_source)
   for level=2,30 do
     local info=debug.getinfo(level,'Slf')
     if not info then break end
+    if call_origin and info.func==M.with_origin then break end
     if external(info) and paths.source(info.source)~=skip_source then
       local path=paths.source(info.source)
       return {path=path,line=info.currentline,scope=lexical(path,info.currentline),
         first=info.linedefined,last=info.lastlinedefined,fn=info.func,main=info.what=='main'}
     end
   end
+  if call_origin then return {path=call_origin.path,line=call_origin.line,scope=lexical(call_origin.path,call_origin.line)} end
   return {path='<runtime>',line=1}
 end
 function M.restore(value,entry,restore_scope)
@@ -225,6 +237,9 @@ function M.candidates(context,wanted)
     return wanted and (modules_by_name[path] or {})[wanted] or (not wanted and modules[path]) or {}
   end
   for path in pairs(imported_paths) do
+    -- A restored dimension does not eagerly load its project's declarations.
+    -- Resolve legacy module-scope metrics by the requested name as well.
+    if wanted and definitions and definitions.restore_names then definitions.restore_names(path,wanted) end
     for declared,entry in pairs(declarations_for(path)) do
       if entry.definition.main and (not entry.definition.scope or entry.definition.scope.id==0) then
         add(declared,'import')

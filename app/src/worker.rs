@@ -428,6 +428,7 @@ pub struct Worker {
     query_pending: bool,
     retry_modules: std::collections::BTreeSet<String>,
     unit_wave: Option<crate::scheduler::Wave>,
+    module_cache: crate::scheduler::ModuleCache,
     last_progress: Option<Instant>,
     reconnect_managed: bool,
     wave: std::collections::BTreeMap<String, u64>,
@@ -652,26 +653,10 @@ impl Worker {
         let result = (|| {
             let host = self.builder_host.as_ref().unwrap().clone();
             self.modules(workspace, &host, json!([]), None, true)?;
+            self.replay_construction(workspace, &host, json!([]), None, true)?;
             let mut response =
                 self.raw(workspace, &host, "model", json!({}), json!([]), None, true)?;
             let errors = self.replay(workspace, &host, json!([]), None, true, &response["work"])?;
-            if response["ok"] == true {
-                let graph = self.raw(
-                    workspace,
-                    &host,
-                    "explorer",
-                    json!({"args":["--warmup"]}),
-                    json!([]),
-                    None,
-                    true,
-                )?;
-                if graph["ok"] != true {
-                    return Err(graph["error"]
-                        .as_str()
-                        .unwrap_or("Cannot publish the saved graph")
-                        .into());
-                }
-            }
             response["calculation_errors"] = json!(errors);
             response["wave"] = json!(self.wave);
             response["saved_modules"] = json!(self.saved_modules);
@@ -694,9 +679,14 @@ impl Worker {
         explorer: Option<&Explorer>,
         builder: bool,
     ) -> Result<(), String> {
-        let wave = self
-            .unit_wave
-            .get_or_insert_with(|| crate::scheduler::Wave::new(&overlays));
+        let inventory = host.read_model(
+            if builder { 0 } else { self.pool.unwrap_or(0) },
+            json!({"kind":"module_inventory"}),
+        )?;
+        crate::scheduler::seed(&self.module_cache, &inventory);
+        let wave = self.unit_wave.get_or_insert_with(|| {
+            crate::scheduler::Wave::cached(&overlays, self.module_cache.clone())
+        });
         let mut modules = wave.modules(workspace);
         let extra_modules: std::collections::BTreeSet<String> = if builder {
             self.saved_modules.clone()
@@ -744,10 +734,13 @@ impl Worker {
                 .into());
         }
         let mut rows = work["result"].as_array().cloned().unwrap_or_default();
-        let total = rows.len();
+        let mut total = rows.len();
         let mut failed = std::collections::BTreeMap::<u64, String>::new();
+        let mut completed = std::collections::BTreeSet::new();
         while !rows.is_empty() {
-            self.report(total - rows.len(), total);
+            let done = completed.len() + failed.len();
+            total = total.max(done + rows.len());
+            self.report(done, total);
             let mut selected = rows
                 .iter()
                 .position(|row| {
@@ -816,33 +809,78 @@ impl Worker {
                     "module.failed",
                     json!({"name":name,"reason":error}),
                 );
-            } else if !rows.is_empty() && rows.iter().all(|row| row["exists"] == true) {
-                // A child can have the same exports after execution. Recheck the
-                // remaining warm units before paying for another Lua process.
-                // Cold units retain their planned import order until published.
-                let work = self.raw(
-                    workspace,
-                    host,
-                    "module_work",
-                    json!({"modules":rows}),
-                    overlays.clone(),
-                    explorer,
-                    builder,
-                )?;
-                if work["ok"] != true {
-                    return Err(if work["code"] == "input-conflict" {
-                        INPUTS_CHANGED.to_owned()
-                    } else {
-                        work["error"]
-                            .as_str()
-                            .unwrap_or("Cannot revalidate module work")
-                            .to_owned()
-                    });
+            } else {
+                completed.insert(name);
+                if rows.iter().all(|row| row["exists"] == true) {
+                    // Replan from the committed graph. A new name can wake a
+                    // module which was current in the first plan. Completed and
+                    // failed units remain closed for this wave; cold units keep
+                    // their initial import order until their exports exist.
+                    let candidates = modules
+                        .iter()
+                        .filter(|row| {
+                            !row["name"].as_str().is_some_and(|name| {
+                                completed.contains(name) || self.module_failures.contains_key(name)
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    let work = self.raw(
+                        workspace,
+                        host,
+                        "module_work",
+                        json!({"modules":candidates}),
+                        overlays.clone(),
+                        explorer,
+                        builder,
+                    )?;
+                    if work["ok"] != true {
+                        return Err(if work["code"] == "input-conflict" {
+                            INPUTS_CHANGED.to_owned()
+                        } else {
+                            work["error"]
+                                .as_str()
+                                .unwrap_or("Cannot revalidate module work")
+                                .to_owned()
+                        });
+                    }
+                    rows = work["result"].as_array().cloned().unwrap_or_default();
                 }
-                rows = work["result"].as_array().cloned().unwrap_or_default();
             }
         }
         self.report(total, total);
+        Ok(())
+    }
+    fn replay_construction(
+        &mut self,
+        workspace: &Workspace,
+        host: &Host,
+        overlays: Value,
+        explorer: Option<&Explorer>,
+        builder: bool,
+    ) -> Result<(), String> {
+        let response = self.raw(
+            workspace,
+            host,
+            "recalculation_work",
+            json!({}),
+            overlays.clone(),
+            explorer,
+            builder,
+        )?;
+        if response["ok"] != true {
+            return Err(response["error"]
+                .as_str()
+                .unwrap_or("Cannot select construction work")
+                .to_owned());
+        }
+        self.replay(
+            workspace,
+            host,
+            overlays,
+            explorer,
+            builder,
+            &response["result"],
+        )?;
         Ok(())
     }
     fn replay(
@@ -944,6 +982,22 @@ impl Worker {
         }
         Ok(errors)
     }
+    /// Apply input invalidation on the background worker. Protocol readers
+    /// keep their revision barrier until this phase has acknowledged the edit.
+    pub(crate) fn signal_inputs(
+        &mut self,
+        root: &Path,
+        documents: &std::collections::HashMap<String, crate::requests::Document>,
+    ) -> Result<(), String> {
+        let workspace = Workspace::load(root)?;
+        workspace.verify()?;
+        let runtime = self.runtime(&workspace)?;
+        let buffers = json!(documents
+            .iter()
+            .map(|(uri, doc)| json!({"uri":uri,"source":doc.text}))
+            .collect::<Vec<_>>());
+        runtime.host.signal_buffers(self.pool.unwrap_or(0), buffers)
+    }
     pub fn recalculate(
         &mut self,
         root: &Path,
@@ -988,6 +1042,7 @@ impl Worker {
                 }
             }
             self.modules(&workspace, &runtime.host, overlays.clone(), None, false)?;
+            self.replay_construction(&workspace, &runtime.host, overlays.clone(), None, false)?;
             let response = self.raw(
                 &workspace,
                 &runtime.host,
@@ -1027,21 +1082,9 @@ impl Worker {
                     .unwrap_or("Project recalculation failed")
                     .to_owned());
             }
-            let graph = self.raw(
-                &workspace,
-                &runtime.host,
-                "explorer",
-                json!({"args":["--warmup"]}),
-                overlays,
-                None,
-                false,
-            )?;
-            if graph["ok"] != true {
-                return Err(graph["error"]
-                    .as_str()
-                    .unwrap_or("Cannot publish the context graph")
-                    .into());
-            }
+            // Explorer derives its graph on demand. A semantic publication
+            // already invalidates the previous graph; enumerating every
+            // declaration here makes a leaf edit proportional to the project.
             Ok(())
         })();
         self.wave_end(&workspace);
@@ -1184,7 +1227,9 @@ impl Worker {
                 dependency.entrypoint = name.clone();
                 let private = self
                     .unit_wave
-                    .get_or_insert_with(|| crate::scheduler::Wave::new(&overlays))
+                    .get_or_insert_with(|| {
+                        crate::scheduler::Wave::cached(&overlays, self.module_cache.clone())
+                    })
                     .modules(&dependency)
                     .iter()
                     .any(|module| {
@@ -1420,9 +1465,9 @@ impl Worker {
                     })
                     .or_else(|| crate::scheduler::module_path(workspace, &workspace.entrypoint))
                     .unwrap_or_else(|| workspace.root.clone());
-                let wave = self
-                    .unit_wave
-                    .get_or_insert_with(|| crate::scheduler::Wave::new(&overlays));
+                let wave = self.unit_wave.get_or_insert_with(|| {
+                    crate::scheduler::Wave::cached(&overlays, self.module_cache.clone())
+                });
                 units.begin(wave, workspace, path, cancel)
             });
         if self.cancelled() {
@@ -1540,6 +1585,9 @@ impl Worker {
             "marked",
             "checked_without_execution",
             "object_writes",
+            "model_writes",
+            "models_recomputed",
+            "models_checked_without_execution",
             "record_read_bytes",
             "record_write_bytes",
         ] {
@@ -1552,11 +1600,19 @@ impl Worker {
             .flatten()
             .filter(|row| row["executed"] == true)
             .count() as u64;
+        if value["factory_fallback"].is_object() {
+            crate::journal::event(
+                &workspace.root,
+                "factory.fallback",
+                value["factory_fallback"].clone(),
+            );
+        }
         if value["model_built"] == true {
             *self.wave.entry("factories_executed".into()).or_default() += 1;
         }
-        if operation == "recalculate" && value["ok"] == true {
-            *self.wave.entry("recipes_executed".into()).or_default() += 1;
+        if value["ok"] == true {
+            *self.wave.entry("recipes_executed".into()).or_default() +=
+                value["recipes_executed"].as_u64().unwrap_or(0);
         }
         trace(operation, &value, Duration::ZERO);
         Ok(value)
@@ -1685,6 +1741,10 @@ end
 
     impl Drop for Fixture {
         fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!("worker fixture retained at {}", self.root.display());
+                return;
+            }
             let _ = fs::remove_dir_all(&self.root);
         }
     }
@@ -2574,6 +2634,338 @@ end
                 .unwrap()
                 .contains("substring()")
         );
+    }
+
+    fn generated_change_propagation(modules: usize) -> Duration {
+        let fixture = Fixture::new();
+        let mut factory = String::from("local tq=require('typeql')\nlocal modules={\n");
+        for module in 0..modules {
+            factory.push_str(&format!("require('sample.m{module}'),\n"));
+        }
+        factory.push_str("}\nreturn function() local p=tq.project();local base={}\n");
+        for module in 0..modules {
+            factory.push_str(&format!("base.Model{module}=modules[{}](p)\n", module + 1));
+            let mut source=format!("local tq=require('typeql')\nlocal helper=tq.String\nreturn function(p)\n local Model=p:dimension('M{module}')\n");
+            for field in 0..100 {
+                let kind = if field < 2 { "helper" } else { "tq.String" };
+                source.push_str(&format!(
+                    " p:metrics(Model,{{field{field}=tq.returns({kind})}})\n"
+                ));
+            }
+            source.push_str(" return Model\nend\n");
+            fs::write(
+                fixture.root.join(format!("lua/sample/m{module}.lua")),
+                source,
+            )
+            .unwrap();
+        }
+        factory.push_str("return {project=p,base=base} end\n");
+        fs::write(fixture.root.join("lua/sample/project.lua"), factory).unwrap();
+        let source = SOURCE.replace("Model.field", &format!("Model{}.field99", modules - 1));
+        let mut worker = Worker::default();
+        let initial = fixture.hover(&mut worker, &source, json!([]));
+        assert!(
+            initial["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains("String"),
+            "{initial}"
+        );
+        let path = fixture
+            .root
+            .join(format!("lua/sample/m{}.lua", modules - 1));
+        let before = fs::read_to_string(&path).unwrap();
+        let edited = before.replace(
+            "field99=tq.returns(tq.String)",
+            "field99=tq.returns(tq.Bool)",
+        );
+        let documents = std::collections::HashMap::from([(
+            file_uri(&path),
+            crate::requests::Document {
+                text: edited.clone(),
+                version: Some(1),
+                probe_offsets: syntax::probe_offsets(&edited).unwrap(),
+            },
+        )]);
+        let started = Instant::now();
+        worker.recalculate(&fixture.root, &documents).unwrap();
+        let elapsed = started.elapsed();
+        eprintln!(
+            "change propagation: {modules} modules, {} declarations, {:?}, {:?}",
+            modules * 100,
+            elapsed,
+            worker.wave
+        );
+        assert_eq!(
+            worker.wave.get("factories_executed").copied().unwrap_or(0),
+            0,
+            "{:?}",
+            worker.wave
+        );
+        assert_eq!(
+            worker.wave.get("modules_executed").copied().unwrap_or(0),
+            1,
+            "{:?}",
+            worker.wave
+        );
+        let result=fixture.hover(&mut worker,&source,json!([{"uri":file_uri(&path),"source":edited,"probe_offsets":syntax::probe_offsets(&edited).unwrap()}]));
+        assert!(
+            result["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains("not_()"),
+            "{result}"
+        );
+        assert_eq!(
+            worker.wave.get("model_writes").copied().unwrap_or(0),
+            1,
+            "{:?}",
+            worker.wave
+        );
+        let apply = |worker: &mut Worker, text: &str, version: i64| {
+            let documents = std::collections::HashMap::from([(
+                file_uri(&path),
+                crate::requests::Document {
+                    text: text.into(),
+                    version: Some(version),
+                    probe_offsets: syntax::probe_offsets(text).unwrap(),
+                },
+            )]);
+            worker.recalculate(&fixture.root, &documents).unwrap();
+        };
+        let trivia = format!("-- presentation only\n{edited}");
+        apply(&mut worker, &trivia, 2);
+        assert_eq!(
+            worker.wave.get("modules_executed").copied().unwrap_or(0),
+            0,
+            "{:?}",
+            worker.wave
+        );
+        assert_eq!(
+            worker.wave.get("models_recomputed").copied().unwrap_or(0),
+            0,
+            "{:?}",
+            worker.wave
+        );
+        assert_eq!(
+            worker.wave.get("model_writes").copied().unwrap_or(0),
+            0,
+            "{:?}",
+            worker.wave
+        );
+        let noop = trivia.replace(
+            "field98=tq.returns(tq.String)",
+            "field98=tq.returns(tq['String'])",
+        );
+        apply(&mut worker, &noop, 3);
+        assert_eq!(
+            worker.wave.get("model_writes").copied().unwrap_or(0),
+            0,
+            "semantic no-op: {:?}",
+            worker.wave
+        );
+        assert_eq!(
+            worker.wave.get("factories_executed").copied().unwrap_or(0),
+            0,
+            "{:?}",
+            worker.wave
+        );
+        let helper = noop.replace("local helper=tq.String", "local helper=tq.Bool");
+        apply(&mut worker, &helper, 4);
+        assert_eq!(
+            worker.wave.get("model_writes").copied().unwrap_or(0),
+            2,
+            "helper affects two of one hundred declarations: {:?}",
+            worker.wave
+        );
+        assert_eq!(
+            worker.wave.get("factories_executed").copied().unwrap_or(0),
+            0,
+            "{:?}",
+            worker.wave
+        );
+        let deleted = helper
+            .lines()
+            .filter(|line| !line.contains("field97="))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        apply(&mut worker, &deleted, 5);
+        let missing = source.replace("field99", "field97");
+        let uri = "file:///tmp/deleted-consumer.lua";
+        let documents = std::collections::HashMap::from([
+            (
+                file_uri(&path),
+                crate::requests::Document {
+                    text: deleted.clone(),
+                    version: Some(5),
+                    probe_offsets: syntax::probe_offsets(&deleted).unwrap(),
+                },
+            ),
+            (
+                uri.into(),
+                crate::requests::Document {
+                    text: missing.clone(),
+                    version: Some(1),
+                    probe_offsets: syntax::probe_offsets(&missing).unwrap(),
+                },
+            ),
+        ]);
+        let diagnostics = crate::requests::evaluate_diagnostic(
+            &mut worker,
+            &fixture.root,
+            &documents,
+            &json!({"textDocument":{"uri":uri}}),
+        )
+        .unwrap();
+        assert!(
+            diagnostics.as_array().is_some_and(|rows| !rows.is_empty()),
+            "deleted declaration must diagnose its consumers: {diagnostics}"
+        );
+        apply(&mut worker, &helper, 6);
+        let restored=fixture.hover(&mut worker,&missing,json!([{"uri":file_uri(&path),"source":helper,"probe_offsets":syntax::probe_offsets(&helper).unwrap()}]));
+        assert!(
+            restored["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains("String"),
+            "{restored}"
+        );
+        elapsed
+    }
+    #[test]
+    fn change_propagation_one_module() {
+        generated_change_propagation(1);
+    }
+
+    #[test]
+    fn change_propagation_gate_twenty_modules() {
+        generated_change_propagation(20);
+    }
+    #[test]
+    #[ignore = "isolated release load check: typeql-dev check"]
+    fn change_propagation_full_twenty_thousand_declarations() {
+        generated_change_propagation(200);
+    }
+    #[test]
+    #[ignore = "strict latency target; run separately from correctness checks"]
+    fn change_propagation_latency_target() {
+        let elapsed = generated_change_propagation(200);
+        assert!(
+            elapsed <= Duration::from_secs(1),
+            "leaf change exceeded one second: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn imported_sdk_values_refresh_dependent_calls_without_the_factory() {
+        let fixture = Fixture::new();
+        let path = fixture.root.join("lua/sample/kind.lua");
+        fs::write(&path, "return require('typeql').String").unwrap();
+        fs::write(fixture.root.join("lua/sample/model.lua"),"local tq=require('typeql')\nlocal kind=require('sample.kind')\nreturn function(p) return p:dimension{name='Fixture',identity=tq.Number,metrics={field=tq.returns(kind)}} end\n").unwrap();
+        fs::write(fixture.root.join("lua/sample/project.lua"),"local tq=require('typeql')\nlocal model=require('sample.model')\nreturn function() local p=tq.project();return {project=p,base={Model=model(p)}} end\n").unwrap();
+        let mut worker = Worker::default();
+        let initial = fixture.hover(&mut worker, SOURCE, json!([]));
+        assert!(
+            initial["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains("String"),
+            "{initial}"
+        );
+        let edited = "return require('typeql').Bool";
+        let documents = std::collections::HashMap::from([(
+            file_uri(&path),
+            crate::requests::Document {
+                text: edited.into(),
+                version: Some(1),
+                probe_offsets: syntax::probe_offsets(edited).unwrap(),
+            },
+        )]);
+        worker.recalculate(&fixture.root, &documents).unwrap();
+        assert_eq!(
+            worker.wave.get("factories_executed").copied().unwrap_or(0),
+            0,
+            "{:?}",
+            worker.wave
+        );
+        let updated=fixture.hover(&mut worker,SOURCE,json!([{"uri":file_uri(&path),"source":edited,"probe_offsets":syntax::probe_offsets(edited).unwrap()}]));
+        assert!(
+            updated["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains("not_()"),
+            "{updated}"
+        );
+    }
+
+    #[test]
+    fn module_change_replays_without_restarting_the_project_factory() {
+        let fixture = Fixture::new();
+        let model = "local tq=require('typeql')\nreturn function(p)\n local Model=p:dimension{name='First',identity=tq.Number,metrics={field=tq.returns(tq.String)}}\n p:export{base={Model=Model}}\n return Model\nend\n";
+        let path = fixture.root.join("lua/sample/first.lua");
+        fs::write(&path, model).unwrap();
+        fs::write(fixture.root.join("lua/sample/project.lua"),"local tq=require('typeql')\nlocal first=require('sample.first')\nreturn function() local p=tq.project();local Model=first(p);return {project=p,base={Model=Model}} end\n").unwrap();
+        let mut worker = Worker::default();
+        let first = fixture.hover(&mut worker, SOURCE, json!([]));
+        assert!(
+            first["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains("String"),
+            "{first}"
+        );
+        let edited = model.replace("tq.String", "tq.Bool");
+        let documents = std::collections::HashMap::from([(
+            file_uri(&path),
+            crate::requests::Document {
+                text: edited.clone(),
+                version: Some(1),
+                probe_offsets: syntax::probe_offsets(&edited).unwrap(),
+            },
+        )]);
+        worker.recalculate(&fixture.root, &documents).unwrap();
+        assert_eq!(
+            worker.wave.get("factories_executed").copied().unwrap_or(0),
+            0,
+            "{:?}",
+            worker.wave
+        );
+        let result=fixture.hover(&mut worker,SOURCE,json!([{"uri":file_uri(&path),"source":edited,"probe_offsets":syntax::probe_offsets(&edited).unwrap()}]));
+        assert!(
+            result["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains("not_()"),
+            "{result}"
+        );
+        let trivia = format!("-- moved declaration\n{edited}");
+        for (version, text) in [
+            (2, trivia.clone()),
+            (3, trivia.replace("tq.Bool", "tq['Bool']")),
+        ] {
+            let documents = std::collections::HashMap::from([(
+                file_uri(&path),
+                crate::requests::Document {
+                    probe_offsets: syntax::probe_offsets(&text).unwrap(),
+                    text,
+                    version: Some(version),
+                },
+            )]);
+            worker.recalculate(&fixture.root, &documents).unwrap();
+            assert_eq!(
+                worker.wave.get("model_writes").copied().unwrap_or(0),
+                0,
+                "{:?}",
+                worker.wave
+            );
+            assert_eq!(
+                worker.wave.get("factories_executed").copied().unwrap_or(0),
+                0,
+                "{:?}",
+                worker.wave
+            );
+        }
     }
 
     #[test]

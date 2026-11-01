@@ -2,6 +2,63 @@
 #[cfg(unix)]
 pub use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
 
+/// Keep the owner's idle checks bounded while waking immediately for a client.
+#[cfg(unix)]
+pub fn wait_for_connection(
+    listener: &Listener,
+    timeout: std::time::Duration,
+) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    let mut descriptor = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ready = unsafe {
+        libc::poll(
+            &mut descriptor,
+            1,
+            timeout.as_millis().min(i32::MAX as u128) as i32,
+        )
+    };
+    if ready < 0 {
+        let error = std::io::Error::last_os_error();
+        return if error.kind() == std::io::ErrorKind::Interrupted {
+            Ok(false)
+        } else {
+            Err(error)
+        };
+    }
+    if descriptor.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+        return Err(std::io::Error::other("Local listener is unavailable"));
+    }
+    Ok(descriptor.revents & libc::POLLIN != 0)
+}
+
+#[cfg(windows)]
+pub fn wait_for_connection(_: &Listener, timeout: std::time::Duration) -> std::io::Result<bool> {
+    std::thread::sleep(timeout);
+    Ok(false)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    #[test]
+    fn listener_wait_observes_queued_connections_and_timeouts() {
+        let path = std::env::temp_dir().join(format!("typeql-listener-{}", uuid::Uuid::new_v4()));
+        let listener = Listener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert!(!wait_for_connection(&listener, std::time::Duration::ZERO).unwrap());
+        let client = Stream::connect(&path).unwrap();
+        assert!(wait_for_connection(&listener, std::time::Duration::from_secs(1)).unwrap());
+        let (server, _) = listener.accept().unwrap();
+        assert!(!wait_for_connection(&listener, std::time::Duration::ZERO).unwrap());
+        drop((client, server, listener));
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
 #[cfg(unix)]
 pub fn peek(stream: &Stream, bytes: &mut [u8]) -> std::io::Result<usize> {
     use std::os::fd::AsRawFd;

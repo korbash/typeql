@@ -11,9 +11,11 @@ local function state(x) return assert(states[x], 'expected a dimension') end
 M.state = state
 function M.canonical(value) return cache[state(value).key] end
 function M.canonical_snapshot()
-  local values={};for key,value in pairs(cache) do values[key]=value end;return values
+  local previous=cache
+  cache=setmetatable({}, {__mode="v",__index=previous})
+  return previous
 end
-function M.restore_canonical_snapshot(values) cache=setmetatable(values,{__mode='v'}) end
+function M.restore_canonical_snapshot(values) cache=values end
 function M.restore_canonical(value,canonical)
   local s=state(value)
   if canonical and canonical~=value then s.canonical_of=canonical

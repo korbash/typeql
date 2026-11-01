@@ -70,6 +70,11 @@ function M.project_state(p)
   projects[p]=projects[p] or {id=require('typeql.project').state(p).native_id,declarations={},pending={},dimensions={},by_key={},revision=0}
   return projects[p]
 end
+local function record_declaration(p,decl)
+  local ps=M.project_state(p)
+  if ps.append_declaration then ps.append_declaration(decl)
+  else ps.declarations[#ps.declarations+1]=decl end
+end
 local backing,wrap,apply,resolve,lookup,finite_backing
 local project_receiver
 local function nonnull(t) return sets.nonnull(t) end
@@ -162,6 +167,7 @@ function M.declaration_changed(decl)
   end
   st.graph_revision=(st.graph_revision or 0)+1
   ps.pending[decl]=true;ps.revision=ps.revision+1
+  local definitions=package.loaded["typeql.runtime.definitions"];if definitions and definitions.replaying then definitions.model_changed(decl) end
   local N=package.loaded['typeql.namespaces'];if N then N.model_changed(st.project,decl) end
 end
 function M.sync_declarations(project)
@@ -274,6 +280,9 @@ backing=function(t,p)
   if not ds[t] then attach(t,p) end
   serial=serial+1
   local name=sets.name(t):gsub('[^%w_]','_')..'_d'..serial
+  local native=require('typeql.native')
+  local owner=native.identity('dimension-source-symbol',{project=M.project_state(p).id,key=sets.state(t).key},false)
+  name=native.request{operation='storage',method='source_symbol',owner=owner,proposed=name}
   local row=p:_base {name=name,dimension=t,identity=ds[t].representation or types.string,identity_name='__fact'}
   ds[t].value=row
   require('typeql.native').request{operation='catalog',method='source',project=M.project_state(p).id,
@@ -413,8 +422,8 @@ function M.attach_declaration(p,domain,name,returns,raw,options)
   es[decl]={declaration=true,domain=domain,type=returns,source=domain,project=p,
     name=name,internal=name,value=raw,identity=options.identity,inverse=options.unique,formula=options.formula,
     definition=options.definition or scope.location(),doc=options.doc,imported=true}
-  M.project_state(p).declarations[#M.project_state(p).declarations+1]=decl
   M.declaration_changed(decl)
+  record_declaration(p,decl)
   scope.register(decl,{kind='metric',name=name,domain=domain,definition=es[decl].definition})
   return decl
 end
@@ -437,6 +446,10 @@ function M.declare(p,domain,name,returns,options)
   serial=serial+1
   local internal='m'..serial..'_'..name
   local definition=scope.location()
+  local native=require('typeql.native')
+  local native_id=native.identity('declaration',{project=ps.id,name=name,domain=sets.state(M.type_of(domain)).key,
+    path=definition and definition.path,line=definition and definition.line})
+  internal=native.request{operation='storage',method='source_symbol',owner=native_id,proposed=internal}
   local decl=setmetatable({},decl_mt)
   local value
   if options.formula then
@@ -461,11 +474,11 @@ function M.declare(p,domain,name,returns,options)
       semantics.declare(rt,{unique=options.inverse,doc=options.doc})))
   end
   if options.inverse and nullable(returns) then error('invertible metric cannot return null on its domain',2) end
-  es[decl]={declaration=true,domain=domain,type=returns,source=domain,project=p,
+  es[decl]={native_id=native_id,declaration=true,domain=domain,type=returns,source=domain,project=p,
     name=name,internal=internal,value=value,inverse=options.inverse==true,
     definition=definition,formula=options.formula,implementation=options.implementation,doc=options.doc}
-  ps.declarations[#ps.declarations+1]=decl
   M.declaration_changed(decl)
+  record_declaration(p,decl)
   scope.register(decl,{kind='metric',name=name,domain=domain,definition=definition})
   return decl
 end

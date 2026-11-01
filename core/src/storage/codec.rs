@@ -1,6 +1,12 @@
 //! Typed row codecs. JSON values occur only as actual literals/transport data.
 use super::*;
 use crate::{catalog, formula, sets, sources, types};
+// The current application carrier is evaluation metadata, separate from a
+// declaration's formula and logical domain. Rebasing it must not rewrite the model.
+pub(super) const POSITIONS: TableDefinition<u64, &[u8]> =
+    TableDefinition::new("declarations.positions");
+pub(super) const CARRIERS: TableDefinition<u64, u64> =
+    TableDefinition::new("declarations.carriers");
 
 pub(crate) trait Codec: Serialize + DeserializeOwned + Sized {
     type Body: Serialize + DeserializeOwned;
@@ -551,6 +557,53 @@ impl Codec for serde_json::Value {
     type Body = Self;
     fn stored(&self, s: &Store, r: Role, k: &[u8]) -> Result<Self> {
         let mut body = self.clone();
+        if r == Role::Declaration {
+            if body["definition"].is_object() {
+                let id: u64 = decode(k)?;
+                let mut location = body["definition"].clone();
+                s.position_definition(&mut location, true)?;
+                let bytes = encode(&location)?;
+                s.write(|tx| {
+                    let mut positions = tx
+                        .open_table(POSITIONS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    if positions
+                        .get(id)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                        .is_none_or(|old| old.value() != bytes.as_slice())
+                    {
+                        positions
+                            .insert(id, bytes.as_slice())
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                        s.changed.set(true);
+                    }
+                    Ok(())
+                })?;
+                body.as_object_mut().unwrap().remove("definition");
+            }
+            if let Some(domain) = body["application"]["domain"].as_u64() {
+                let id: u64 = decode(k)?;
+                s.write(|tx| {
+                    let mut carriers = tx
+                        .open_table(CARRIERS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    if carriers
+                        .get(id)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                        .is_none_or(|old| old.value() != domain)
+                    {
+                        carriers
+                            .insert(id, domain)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                        s.changed.set(true);
+                    }
+                    Ok(())
+                })?;
+                if let Some(application) = body["application"].as_object_mut() {
+                    application.remove("domain");
+                }
+            }
+        }
         let key = decode(k)?;
         Store::dehydrate(r, &key, &mut body, |key| s.lookup(Role::Set, key))?;
         if has_runtime(r, &body) {
@@ -558,7 +611,34 @@ impl Codec for serde_json::Value {
         }
         Ok(body)
     }
-    fn restored(mut b: Self, s: &Store, r: Role, _: u64, k: &[u8]) -> Result<Self> {
+    fn restored(mut b: Self, s: &Store, r: Role, id: u64, k: &[u8]) -> Result<Self> {
+        if r == Role::Declaration {
+            let location = read!(s, tx, {
+                Ok(tx
+                    .open_table(POSITIONS)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .get(id)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .map(|r| decode::<serde_json::Value>(r.value()))
+                    .transpose()?)
+            })?;
+            if let Some(mut location) = location {
+                s.position_owner_line(id, &mut location)?;
+                s.position_definition(&mut location, false)?;
+                b["definition"] = location;
+            }
+            let carrier = read!(s, tx, {
+                Ok(tx
+                    .open_table(CARRIERS)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .get(id)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .map(|r| r.value()))
+            })?;
+            if let Some(carrier) = carrier {
+                b["application"]["domain"] = serde_json::json!(carrier);
+            }
+        }
         let key: serde_json::Value = decode(k)?;
         s.hydrate(r, &key, &mut b)?;
         Ok(b)
@@ -597,27 +677,47 @@ plain!(String, |_: &String, _: &Store, _: Role, _: &[u8]| Ok(
 plain!(Scope, |v: &Scope, _: &Store, _: Role, _: &[u8]| Ok(v
     .parent_id
     .into_iter()
-    .chain(v.owner_file_id)
     .chain(v.imports.iter().copied())
     .collect()));
 // Local bindings keep their explicit target when namespace imports change.
 // Lookup computations depend on the scope; the binding itself depends only on
 // its target and source. Rebuilding a scope explicitly removes its old names.
-plain!(Binding, |v: &Binding, _: &Store, _: Role, _: &[u8]| Ok([
-    Some(v.target_id),
-    v.file_id
-]
-.into_iter()
-.flatten()
-.collect()));
-plain!(Function, |v: &Function, _: &Store, _: Role, _: &[u8]| Ok([
-    Some(v.scope_id),
-    v.file_id,
-    v.returns_id
-]
-.into_iter()
-.flatten()
-.collect()));
+impl Codec for Binding {
+    type Body = Self;
+    fn stored(&self, s: &Store, _: Role, _: &[u8]) -> Result<Self> {
+        let mut row = self.clone();
+        s.position_native_binding(&mut row, true)?;
+        Ok(row)
+    }
+    fn restored(mut row: Self, s: &Store, _: Role, _: u64, _: &[u8]) -> Result<Self> {
+        s.position_native_binding(&mut row, false)?;
+        Ok(row)
+    }
+    fn dependencies(&self, _: &Store, _: Role, _: &[u8]) -> Result<Vec<u64>> {
+        Ok([Some(self.target_id), self.file_id]
+            .into_iter()
+            .flatten()
+            .collect())
+    }
+}
+impl Codec for Function {
+    type Body = Self;
+    fn stored(&self, s: &Store, _: Role, _: &[u8]) -> Result<Self> {
+        let mut row = self.clone();
+        s.position_native_function(&mut row, true)?;
+        Ok(row)
+    }
+    fn restored(mut row: Self, s: &Store, _: Role, _: u64, _: &[u8]) -> Result<Self> {
+        s.position_native_function(&mut row, false)?;
+        Ok(row)
+    }
+    fn dependencies(&self, _: &Store, _: Role, _: &[u8]) -> Result<Vec<u64>> {
+        Ok([Some(self.scope_id), self.file_id, self.returns_id]
+            .into_iter()
+            .flatten()
+            .collect())
+    }
+}
 plain!(
     catalog::DimensionSource,
     |v: &catalog::DimensionSource, s: &Store, _: Role, k: &[u8]| {
@@ -660,5 +760,29 @@ impl Codec for sources::Record {
             .chain(self.data.dimension_metrics.iter().copied())
             .chain(self.data.conditions.iter().copied())
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod propagation_metadata_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn rebasing_a_declaration_carrier_keeps_its_payload_and_version() {
+        let db = Store::memory().unwrap();
+        let id = db.allocate().unwrap();
+        let mut value = json!({"name":"field","project":900,"domain":"1","result":"1","application":{"domain":700,"value":800}});
+        db.save(Role::Declaration, &id, &value).unwrap();
+        let before = db.record_bytes(Role::Declaration, &id).unwrap();
+        db.stats();
+        db.reset_request();
+        value["application"]["domain"] = json!(701);
+        db.save(Role::Declaration, &id, &value).unwrap();
+        assert_eq!(before, db.record_bytes(Role::Declaration, &id).unwrap());
+        let restored: serde_json::Value = db.load(Role::Declaration, &id).unwrap().unwrap();
+        assert_eq!(restored["application"]["domain"], 701);
+        assert_eq!(db.stats()["model_writes"], 0);
+        assert!(!db.dependencies_of(id).unwrap().contains(&700));
+        assert!(db.dependencies_of(id).unwrap().contains(&701));
     }
 }

@@ -55,7 +55,7 @@ impl Engine {
     }
     pub fn published(&self) -> Result<PublishedModel, CoreError> {
         let mut model = self.0.store.published()?;
-        model.2 = self.0.explorer.borrow().snapshot();
+        model.explorer = self.0.explorer.borrow().snapshot();
         Ok(model)
     }
     pub fn environment_names(&self) -> Result<Vec<String>, CoreError> {

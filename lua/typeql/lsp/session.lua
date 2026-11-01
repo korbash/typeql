@@ -112,6 +112,7 @@ function M.new(overlays,failures,retry_modules)
   end
 
   function self.capture(path,offset)
+    require('typeql.dimensions.scope').note_location(path,debug.getinfo(3,'l').currentline)
     local snapshots=self.snapshots[path] or {};self.snapshots[path]=snapshots;self.pending[path]=snapshots
     local entries=snapshots[offset] or {};snapshots[offset]=entries
     if #entries<8 then entries[#entries+1]=environment_at(4,debug.getinfo(3,'f')) end
@@ -166,7 +167,7 @@ function M.new(overlays,failures,retry_modules)
         native.request{operation='storage',method='input_group_end'}
         native.request{operation='storage',method='input_group_merge',inputs={info.id}}
         self.modules[name]=value;self.module_ids[name]=info.id;self.module_inputs[name]=info.inputs
-        definitions.remember_module(value,info.id);return value
+        definitions.remember_module(value,info.id,name);return value
       end
     end
     self.loading[name]=true
@@ -191,20 +192,21 @@ function M.new(overlays,failures,retry_modules)
     if result==nil then result=true end
     self.module_inputs[name]=native.request{operation='storage',method='input_group_peek'}
     definitions.mark_module(result)
-    local cacheable,value=pcall(definitions.publish,result,'@module:'..name)
+    local cacheable,value=pcall(definitions.publish,result,'@module:'..name,true)
     local declarations=M.flush(self,path) or {}
     local inputs=native.request{operation='storage',method='input_group_end'}
     self.module_inputs[name]=inputs
     self.module_events[#self.module_events+1]={name=name,path=path,executed=true,conservative=info.policy.conservative}
     if cacheable and native.request{operation='storage',method='reuse_allowed'} then
-      local id=native.request{operation='storage',method='module_put',name=name,path=path,value=value,inputs=inputs,declarations=declarations,conservative=info.policy.conservative}
-      self.module_ids[name]=id;definitions.remember_module(result,id)
+      local id=native.request{operation='storage',method='module_put',name=name,path=path,value=value,inputs=inputs,declarations=declarations,conservative=info.policy.conservative,requires=info.policy.imports}
+      self.module_ids[name]=id;definitions.remember_module(result,id,name)
       native.request{operation='storage',method='input_group_merge',inputs={id}}
     else
       native.request{operation='storage',method='input_group_merge',inputs=inputs}
       native.request{operation='storage',method='observe_effect',event='module.opaque'}
       self.module_events[#self.module_events].conservative={'unsupported module result'}
     end
+    if cacheable then result=definitions.wrap_module(result) end
     self.modules[name]=result;return result
   end
 
@@ -229,7 +231,7 @@ function M.new(overlays,failures,retry_modules)
   local function project_factory(options)
     -- Option tables can contain mixin functions and mutable values. They
     -- deliberately use a fresh project instead of an unsafe cache key.
-    if options ~= nil then return load_module(entrypoint)(options) end
+    if options ~= nil then return require("typeql.runtime.definitions").fresh_call(load_module(entrypoint),options) end
     -- Registry tables are ordinary mutable Lua tables. A consumer may rename
     -- or replace their entries without changing another buffer's namespace;
     -- only immutable metrics and the project graph are shared.
@@ -291,7 +293,8 @@ function M.flush(self,only_path)
     if not only_path or path==only_path then
       local name=module_name(path) or '__typeql_buffer_'..path
       for offset,entries in pairs(snapshots) do for ordinal,snapshot in ipairs(entries) do
-        declarations[#declarations+1]=definitions.save_scope(path,offset,ordinal,snapshot,self.module_inputs[name])
+        local id=definitions.save_scope(path,offset,ordinal,snapshot,self.module_inputs[name],only_path~=nil)
+        if only_path then declarations[#declarations+1]=id end
       end end
       -- The disposable VM still needs its live observations for the current
       -- request. Publishing a scope must not force a second execution just to

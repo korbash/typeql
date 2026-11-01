@@ -336,7 +336,10 @@ print(require('typeql.json').encode{project=require('typeql.project').state(p).n
     let source = fs::read_to_string(dir.join("model.lua")).unwrap();
     fs::write(dir.join("model.lua"), format!("-- changed input\n{source}")).unwrap();
     let changed = run("model.lua");
-    assert_ne!(first["project"], changed["project"]);
+    assert_eq!(
+        first["project"], changed["project"],
+        "trivia preserves constructor identity"
+    );
     assert_eq!(first["sql"], changed["sql"]);
     fs::remove_dir_all(dir).unwrap();
 }

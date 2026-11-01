@@ -57,7 +57,7 @@ function M.restore(id,spec)
   if restored[id] then return restored[id] end
   assert(spec,'missing persisted project metadata '..tostring(id))
   local object=setmetatable({},metatable)
-  put_state(object,{native_id=id,name=spec.name,dialect=spec.dialect,models={},materializations={},reverse_bindings={}})
+  put_state(object,{native_id=id,name=spec.name,dialect=spec.dialect,models={},materializations={},reverse_bindings={},restored=true})
   restored[id]=object
   return object
 end
@@ -123,11 +123,46 @@ function methods:table(name, columns, storage)
 end
 
 
+local replay_path,replay_names,replay_owner
+local last_members={}
+function M.replay_members() return last_members end
+function M.reserve_export(scope,name,definition)
+  if not replay_owner then return false end
+  local key='exports:'..name
+  local member_key=scope..':'..key
+  assert(not replay_names[member_key],'duplicate namespace export '..name)
+  require('typeql.native').request{operation='storage',method='project_member_reserve',project=scope,kind='exports',name=name,path=replay_path or definition.path,owner=replay_owner,replay=true}
+  replay_names[member_key]={project=scope,key=key}
+  return true
+end
+function M.replay(path,owner,callback,...)
+  local previous,names,previous_owner=replay_path,replay_names,replay_owner;replay_path,replay_names,replay_owner=path,{},owner
+  local result=table.pack(pcall(callback,...))
+  last_members={};for _,member in pairs(replay_names) do last_members[#last_members+1]=member end
+  replay_path,replay_names,replay_owner=previous,names,previous_owner
+  if not result[1] then error(result[2],0) end
+  return table.unpack(result,2,result.n)
+end
+local function reserve_member(project,kind,name,definition)
+  definition=definition or require("typeql.dimensions.scope").location() or {}
+  local state=get_state(project)
+  local key=kind..':'..name
+  local member_key=state.native_id..':'..key
+  if not state.restored then assert(state[kind][name]==nil,'duplicate TypeQL '..kind..' '..name) end
+  assert(not (replay_names and replay_names[member_key]),'duplicate TypeQL '..kind..' '..name)
+  require('typeql.native').request{operation='storage',method='project_member_reserve',project=state.native_id,kind=kind,name=name,path=replay_path or definition.path,owner=replay_owner,replay=not state.restored or replay_path~=nil}
+  if replay_names then replay_names[member_key]={project=state.native_id,key=key} end
+end
+local function member_changed(project,kind,name,value,definition)
+  local definitions=package.loaded['typeql.runtime.definitions']
+  if definitions then definitions.project_member_changed(project,kind,name,value,definition) end
+end
 function methods:_model(spec)
   local row=metric.model(self,spec)
   local state=get_state(self)
-  assert(state.models[spec.name]==nil,'duplicate TypeQL model '..spec.name)
+  reserve_member(self,'models',spec.name,spec.definition)
   state.models[spec.name]=row
+  member_changed(self,'models',spec.name,row,spec.definition)
   return row
 end
 -- Build source plans using the declared dimension itself as the identity type.
@@ -187,17 +222,18 @@ function methods:_base(spec)
     row=metric.model(self,{name=spec.name,identity=identity,metrics=metrics,doc=spec.doc,definition=spec.definition})
   end
   metric.register_base_model(row,dimension)
-  assert(state.models[spec.name]==nil,'duplicate TypeQL dimension '..spec.name)
+  reserve_member(self,'models',spec.name,spec.definition)
   state.models[spec.name]=row
+  member_changed(self,'models',spec.name,row,spec.definition)
   return row
 end
 
 function methods:_register_materialization(name, value)
   local state = get_state(self)
-  if state.materializations[name] ~= nil then
-    error("duplicate TypeQL materialization " .. name, 2)
-  end
+  local definition=declaration_location() or {}
+  reserve_member(self,"materializations",name,definition)
   state.materializations[name] = value
+  member_changed(self,"materializations",name,value,definition)
   local definitions=package.loaded['typeql.runtime.definitions'];if definitions then definitions.model_changed() end
 end
 

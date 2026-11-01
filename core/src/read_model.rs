@@ -5,42 +5,41 @@ use serde_json::{json, Value};
 use std::{collections::HashSet, sync::Arc};
 
 #[derive(Clone)]
-pub struct PublishedModel(
-    pub(crate) Arc<redb::Database>,
-    pub(crate) Option<crate::storage::overlay::Backend>,
-    pub(crate) Option<Arc<crate::explorer::Store>>,
-    pub(crate) u64,
-    pub(crate) u64,
-    pub(crate) Option<crate::storage::overlay::Backend>,
-    pub(crate) bool,
-);
+pub struct PublishedModel {
+    pub(crate) database: Arc<redb::Database>,
+    pub(crate) snapshot: Option<crate::storage::overlay::Backend>,
+    pub(crate) explorer: Option<Arc<crate::explorer::Store>>,
+    pub(crate) semantic_revision: u64,
+    pub(crate) base_epoch: u64,
+    pub(crate) live_backend: Option<crate::storage::overlay::Backend>,
+    pub(crate) saved_inputs: bool,
+}
 impl PublishedModel {
     pub fn shares_saved_inputs(&self) -> bool {
-        self.6
+        self.saved_inputs
     }
     pub fn preparing() -> Value {
         json!({"freshness":{"state":"preparing","source":"published snapshot"}})
     }
     /// Reuse a derived graph only while its semantic revision remains current.
     pub fn preserve_explorer(&mut self, previous: &Self) {
-        if self.2.is_none() && self.3 == previous.3 && self.4 == previous.4 {
-            self.2 = previous.2.clone();
-            self.3 = previous.3;
-            self.4 = previous.4;
+        if self.explorer.is_none()
+            && self.semantic_revision == previous.semantic_revision
+            && self.base_epoch == previous.base_epoch
+        {
+            self.explorer = previous.explorer.clone();
         }
     }
     /// Called on editor input changes, before queued recomputation. Readers
     /// subsequently inspect Current flags without comparing source digests.
-    pub fn signal_buffers(
+    pub fn invalidate_inputs(
         &mut self,
         buffers: std::collections::HashMap<String, Option<String>>,
     ) -> Result<(), CoreError> {
         let store = Store::signal_reader(self)?;
         if store.signal_buffers(&buffers)? {
-            self.1 = store.published()?.1;
-            self.5 = None;
-            self.6 = false;
-            self.2 = None;
+            self.saved_inputs = false;
+            self.explorer = None;
         }
         Ok(())
     }
@@ -56,6 +55,9 @@ impl PublishedModel {
     }
     fn query_current(&self, request: &Value) -> Result<Value, CoreError> {
         let store = Store::reader(self)?;
+        if request["kind"] == "module_inventory" {
+            return store.module_inventory();
+        }
         let mut inputs = crate::EngineInputs::default();
         for buffer in request["buffers"].as_array().into_iter().flatten() {
             if let Some(path) = buffer["path"].as_str() {
@@ -108,16 +110,16 @@ impl PublishedModel {
             ) {
                 return Ok(Value::Null);
             }
-            let Some(snapshot) = &self.2 else {
+            let Some(snapshot) = &self.explorer else {
                 return Ok(Self::preparing());
             };
             *engine.0.explorer.borrow_mut() =
                 crate::explorer::State::from_snapshot(snapshot.clone());
             let base_changed = self
-                .5
+                .live_backend
                 .as_ref()
-                .is_some_and(|backend| backend.semantic_base_epoch() != self.4);
-            if base_changed || self.3 != store.semantic_revision() {
+                .is_some_and(|backend| backend.semantic_base_epoch() != self.base_epoch);
+            if base_changed || self.semantic_revision != store.semantic_revision() {
                 return Ok(Self::preparing());
             }
             let mut packet = packet;

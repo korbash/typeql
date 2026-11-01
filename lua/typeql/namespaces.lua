@@ -47,10 +47,10 @@ function M.project(project)
 end
 function M.revision(project) return M.project(project).revision end
 function M.model_revision(project) return M.project(project).model_revision or 0 end
-local function changed(ps)
+local function changed(ps,value)
   ps.persisted=nil
   ps.revision=ps.revision+1;ps.index=nil;ps.import_indexes=nil;ps.import_index_count=0
-  local definitions=package.loaded['typeql.runtime.definitions'];if definitions then definitions.model_changed() end
+  local definitions=package.loaded['typeql.runtime.definitions'];if definitions then definitions.model_changed(value) end
 end
 -- A temporary formula cannot alter the published namespace catalogue. Only
 -- exported owners, their shared catalogues and indexed declarations invalidate it.
@@ -59,7 +59,7 @@ function M.model_changed(project,value,catalog)
   if ps and (ps.members[value] or ps.index_members and ps.index_members[value]
     or catalog and ps.catalogues and ps.catalogues[catalog]) then
     ps.model_revision=(ps.model_revision or 0)+1;ps.index=nil;ps.import_indexes=nil;ps.persisted=nil
-    local definitions=package.loaded['typeql.runtime.definitions'];if definitions then definitions.model_changed() end
+    local definitions=package.loaded['typeql.runtime.definitions'];if definitions then definitions.model_changed(value) end
   end
 end
 function M.get(project,name)
@@ -145,7 +145,11 @@ end
 register=function(namespace,key,value,location)
   identifier(key)
   local ns=spaces[namespace]
-  local previous=ns.values[key]
+  local previous
+  if require('typeql.project').reserve_export(ns.id,key,location) then
+    -- Replaying the owner replaces its export without loading the stale value.
+    ns.values[key]=nil
+  else previous=ns.values[key] end
   if previous~=nil then
     if rawequal(previous,value) then return end
     local definition=ns.definitions[key]
@@ -154,6 +158,8 @@ register=function(namespace,key,value,location)
   assert(D().is(value) or type(value)=='function','namespace exports must be dimensions, metrics or functions')
   local ps=M.project(ns.project)
   ns.values[key]=value;ns.definitions[key]=location
+  local definitions=package.loaded['typeql.runtime.definitions']
+  if definitions then definitions.namespace_member_changed(namespace,key,value,location) end
   local entries=ps.members[value] or {};ps.members[value]=entries
   entries[#entries+1]={namespace=ns.name,name=key,path='namespaces.'..ns.name..'.'..key,
     definition={path=location.path,line=location.line}}
@@ -180,7 +186,7 @@ register=function(namespace,key,value,location)
     local bindings=require('typeql.native').request{operation='storage',method='name',scope_id=ns.id,name=key}
     function_ids[value]=assert(bindings[1]).binding.target_id
   end
-  changed(ps)
+  changed(ps,namespace)
 end
 function M.namespace(project,name)
   identifier(name)
@@ -202,7 +208,9 @@ function M.namespace(project,name)
   })
   spaces[value]={id=scope_id,name=name,project=project,values={},definitions={},imports={}}
   require('typeql.native').request{operation='storage',method='bind',scope_id=parent,name=name,target_id=scope_id,path=location.path,line=location.line}
-  ps.spaces[name]=value;ps.order[#ps.order+1]=name;changed(ps)
+  ps.spaces[name]=value;ps.order[#ps.order+1]=name
+  local definitions=package.loaded["typeql.runtime.definitions"];if definitions then definitions.project_member_changed(project,"namespaces",name,value,location) end
+  changed(ps)
   return value
 end
 function M.export(project,spec)
@@ -294,6 +302,7 @@ function M.import_namespaces(project,spec)
     local ids=json.array();for i,dependency in ipairs(ns.imports) do ids[i]=spaces[M.get(project,dependency)].id end
     require('typeql.native').request{operation='storage',method='scope',id=ns.id,selector='namespace:'..name,parent_id=D().project_state(project).id,imports=ids}
   end
+  local definitions=package.loaded["typeql.runtime.definitions"];if definitions then for name in pairs(spec) do definitions.model_changed(ps.spaces[name]) end end
   changed(ps)
 end
 local function expand(list)

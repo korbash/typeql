@@ -7,9 +7,8 @@ use std::{
 };
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Normal {
-    pub rows: im::OrdMap<Vec<u8>, Option<Arc<Vec<u8>>>>,
+    pub rows: super::ordered::Rows<Option<Arc<Vec<u8>>>>,
     // Object readiness is a column of the delta, not a copy of common payloads.
-    pub stale: im::OrdSet<u64>,
     pub cleared: bool,
     pub dropped: bool,
     pub created: bool,
@@ -19,7 +18,6 @@ impl Normal {
     pub fn clear(&mut self) {
         self.rows.clear();
         self.row_bytes = 0;
-        self.stale.clear();
         self.cleared = true;
         self.dropped = true;
     }
@@ -39,7 +37,7 @@ impl PartialEq for Edits {
 }
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Multi {
-    pub rows: im::OrdMap<Vec<u8>, Edits>,
+    pub rows: super::ordered::Rows<Edits>,
     pub cleared: bool,
     pub dropped: bool,
     pub created: bool,
@@ -55,6 +53,9 @@ impl Multi {
 }
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Layer {
+    pub writes: u64,
+    pub proof_writes: u64,
+    pub version_writes: u64,
     pub semantic_base_epoch: u64,
     pub normal: BTreeMap<String, Arc<Normal>>,
     pub multi: BTreeMap<String, Arc<Multi>>,
@@ -63,7 +64,7 @@ impl Layer {
     pub fn records(&self) -> u64 {
         self.normal
             .values()
-            .map(|t| (t.rows.len() + t.stale.len()) as u64)
+            .map(|t| t.rows.len() as u64)
             .sum::<u64>()
             + self
                 .multi
@@ -72,25 +73,25 @@ impl Layer {
                 .sum::<u64>()
     }
     pub fn bytes(&self) -> u64 {
-        self.normal
-            .values()
-            .map(|t| t.row_bytes + t.stale.len() as u64 * 40)
-            .sum::<u64>()
+        self.normal.values().map(|t| t.row_bytes).sum::<u64>()
             + self.multi.values().map(|t| t.row_bytes).sum::<u64>()
     }
 }
 pub struct Snapshot {
     pub(super) database: Arc<redb::Database>,
-    pub(super) transaction: Arc<redb::ReadTransaction>,
+    pub(super) transaction: Arc<super::transaction::ReadSnapshot>,
     pub(super) revision: u64,
     pub(super) semantic_revision: u64,
 }
 impl Snapshot {
     pub(super) fn new(database: Arc<redb::Database>) -> Result<Arc<Self>, crate::CoreError> {
         let transaction = Arc::new(
-            database
-                .begin_read()
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
+            super::transaction::ReadSnapshot::new(
+                database
+                    .begin_read()
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
+            )
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
         );
         let (revision, semantic_revision) = transaction
             .open_table(super::META)
@@ -120,6 +121,7 @@ pub(crate) struct Backend {
     // The base and its delta are one publication. A reader must never mix a
     // replacement base with the preceding delta while contexts adopt commits.
     pub(super) view: Arc<RwLock<(Arc<Snapshot>, Arc<Layer>)>>,
+    pub(super) signal_sequence: Arc<std::sync::atomic::AtomicU64>,
     pub(super) limit: Arc<std::sync::atomic::AtomicU64>,
 }
 impl Backend {
@@ -127,6 +129,7 @@ impl Backend {
         Self {
             view: Arc::new(RwLock::new(self.view.read().unwrap().clone())),
             limit: self.limit.clone(),
+            signal_sequence: self.signal_sequence.clone(),
         }
     }
     pub(crate) fn semantic_base_epoch(&self) -> u64 {
@@ -135,6 +138,7 @@ impl Backend {
     pub(super) fn new(base: Arc<Snapshot>) -> Self {
         Self {
             view: Arc::new(RwLock::new((base, Arc::new(Layer::default())))),
+            signal_sequence: Arc::new(std::sync::atomic::AtomicU64::new(2)),
             limit: Arc::new(std::sync::atomic::AtomicU64::new(64 * 1024 * 1024)),
         }
     }
@@ -146,8 +150,8 @@ impl Backend {
 /// Persistent-map differences skip shared subtrees. Accounting touches only
 /// keys changed by the unit, even while older readers retain their snapshots.
 pub(super) fn changed_bytes<V: Clone + PartialEq>(
-    old: &im::OrdMap<Vec<u8>, V>,
-    new: &im::OrdMap<Vec<u8>, V>,
+    old: &super::ordered::Rows<V>,
+    new: &super::ordered::Rows<V>,
     size: impl Fn(&[u8], &V) -> u64,
 ) -> i64 {
     use im::ordmap::DiffItem;

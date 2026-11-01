@@ -94,7 +94,7 @@ local function same_source(left,right)
 end
 
 local scalar_packets=setmetatable({}, {__mode='k'})
-local function new_metric(state)
+local function new_metric(state,object)
   state.syntax=nil
   state.source=state.source or unit_source
   state.parents=state.parents or {}
@@ -174,7 +174,7 @@ local function new_metric(state)
     end
   end
   state._builder=nil;state._checks=nil
-  local object = setmetatable({}, metric_metatable)
+  object = object or setmetatable({}, metric_metatable)
   put_state(object, state)
   remember_metric(object,state)
   return object
@@ -1208,17 +1208,22 @@ function M.declare_field(record, name, returns, options)
   assert(state.field_map[name] == nil, "duplicate lowered metric " .. name)
   options = options or {}
   local scalar = result_type.scalar(returns)
-  state.plan.schema[#state.plan.schema + 1] = {
+  local definition={
     name = name, type = scalar.type, returns = scalar.returns,
     nullable = scalar.nullable, unique = options.unique == true,
     doc = options.doc, formula = options.formula,unused=options.unused==true,
   }
+  state.plan.schema[#state.plan.schema + 1] = definition
   require("typeql.ast").update_plan(state.plan)
-  local refreshed = get_state(record_from_plan(state.project, state.plan, {
-    name = state.name, doc = state.doc, definition = state.definition,
-  }))
-  for key, value in pairs(refreshed) do state[key] = value end
-  remember_metric(record,state)
+  -- Existing field handles already point at this plan. Appending a column
+  -- changes neither their expression nor their scalar type.
+  definition.source_definition=state.definition
+  local field=field_metric(state.project,state.plan,definition)
+  state.fields_ordered[#state.fields_ordered+1]=field
+  state.field_map[name]=field
+  -- The row descriptor also owns its field directory. Republish that small
+  -- descriptor while keeping the existing field expressions and Lua handle.
+  new_metric(state,record)
   return state.field_map[name]
 end
 

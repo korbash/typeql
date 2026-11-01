@@ -34,7 +34,7 @@ impl std::ops::Deref for Publications {
 impl Publications {
     fn insert(&mut self, pool: u64, mut model: typeql_core::PublishedModel) {
         if let Some(buffers) = self.buffers.get(&pool) {
-            if let Err(error) = model.signal_buffers(buffers.clone()) {
+            if let Err(error) = model.invalidate_inputs(buffers.clone()) {
                 eprintln!("typeql: publication rejected after input signal: {error}");
                 return;
             }
@@ -272,7 +272,7 @@ impl Host {
         let mut model = models.get(&pool).or_else(|| models.get(&0)).cloned();
         if let Some(model) = model.as_mut() {
             model
-                .signal_buffers(inputs.clone())
+                .invalidate_inputs(inputs.clone())
                 .map_err(|e| e.to_string())?;
         }
         models.buffers.insert(pool, inputs);
@@ -286,19 +286,38 @@ impl Host {
             request["pool"] = json!(pool);
             return remote.call("read_model", request);
         }
-        let model = {
-            let models = self.published.read().unwrap();
+        let (model, fallback) = {
+            // Applying an input signal can walk a large reverse graph while
+            // holding the publication lock. Readers report preparing instead
+            // of waiting for that writer and exhausting an RPC deadline.
+            let models = match self.published.try_read() {
+                Ok(models) => models,
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    self.read_preparing
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return Ok(typeql_core::PublishedModel::preparing());
+                }
+                Err(error) => return Err(error.to_string()),
+            };
             let model = models.get(&pool).or_else(|| models.get(&0));
             if request["kind"] == "explorer" && model.is_some_and(|m| m.shares_saved_inputs()) {
-                models.get(&0).or(model).cloned()
+                (model.cloned(), models.get(&0).cloned())
             } else {
-                model.cloned()
+                (model.cloned(), None)
             }
         };
-        let result = match model {
+        let mut result = match model {
             Some(model) => model.query(&request).map_err(|e| e.to_string()),
             None => Ok(typeql_core::PublishedModel::preparing()),
         };
+        if result
+            .as_ref()
+            .is_ok_and(|v| v["freshness"]["state"] == "preparing")
+        {
+            if let Some(model) = fallback {
+                result = model.query(&request).map_err(|e| e.to_string());
+            }
+        }
         if result
             .as_ref()
             .is_ok_and(|v| v["freshness"]["state"] == "preparing")
@@ -616,7 +635,6 @@ struct Session {
     cancel: Arc<std::sync::atomic::AtomicBool>,
     files: BTreeMap<String, Option<String>>,
     file_modes: BTreeMap<String, String>,
-    file_content: BTreeMap<String, Option<String>>,
     environment: BTreeMap<String, Option<String>>,
     recipe_entered: bool,
     publish: bool,
@@ -648,6 +666,7 @@ struct State {
     builder_waits: u64,
     commits: u64,
     methods: BTreeMap<String, (u64, u64)>,
+    source_digests: BTreeMap<(String, bool), (Option<String>, Option<String>)>,
     observed: Arc<Mutex<BTreeMap<PathBuf, Option<crate::inputs::Stamp>>>>,
     context_inputs: Arc<Mutex<BTreeMap<String, std::collections::BTreeSet<PathBuf>>>>,
     engine_hash: String,
@@ -867,6 +886,7 @@ impl State {
             builder_waits: 0,
             commits: 0,
             methods: BTreeMap::new(),
+            source_digests: BTreeMap::new(),
             observed,
             context_inputs: Default::default(),
             engine_hash,
@@ -909,7 +929,6 @@ impl State {
                 cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 files: BTreeMap::new(),
                 file_modes: BTreeMap::new(),
-                file_content: BTreeMap::new(),
                 environment: BTreeMap::new(),
                 recipe_entered: false,
                 publish: true,
@@ -1525,13 +1544,13 @@ impl State {
                     let raw = content
                         .as_ref()
                         .map(|content| format!("{:x}", Sha256::digest(content)));
-                    let hash = if entry.file_content.get(path) == Some(&raw)
-                        && entry
-                            .file_modes
-                            .get(path)
-                            .is_some_and(|previous| previous == mode)
+                    let digest_key = (path.to_owned(), bytes);
+                    let hash = if let Some((_, hash)) = self
+                        .source_digests
+                        .get(&digest_key)
+                        .filter(|(previous, _)| previous == &raw)
                     {
-                        entry.files.get(path).cloned().flatten()
+                        hash.clone()
                     } else {
                         content.map(|content| {
                             if !bytes && path.ends_with(".lua") {
@@ -1543,7 +1562,7 @@ impl State {
                             }
                         })
                     };
-                    entry.file_content.insert(path.into(), raw);
+                    self.source_digests.insert(digest_key, (raw, hash.clone()));
                     entry.files.insert(path.into(), hash);
                     entry.file_modes.insert(path.into(), mode.into());
                 }
@@ -2180,6 +2199,23 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
             .unwrap()
             .unwrap();
         client
+    }
+    #[test]
+    fn snapshot_reads_do_not_wait_for_an_input_signal_publication() {
+        let (root, host) = fixture();
+        let publication = host.published.write().unwrap();
+        let reader = host.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        let task = std::thread::spawn(move || {
+            send.send(reader.read_model(0, json!({"kind":"module_inventory"})))
+                .unwrap();
+        });
+        let answer = receive.recv_timeout(Duration::from_secs(1));
+        drop(publication);
+        task.join().unwrap();
+        assert_eq!(answer.unwrap().unwrap()["freshness"]["state"], "preparing");
+        drop(host);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn a_late_publication_cannot_erase_a_newer_buffer_signal() {
