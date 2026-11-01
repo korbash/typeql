@@ -117,7 +117,7 @@ impl Store {
                             } else {
                                 (&map.from, &map.to, &map.a, &map.b)
                             };
-                            for key in ["line", "last", "first"] {
+                            for key in ["line", "last", "first", "start_line", "end_line"] {
                                 if let Some(line) = object.get(key).and_then(Value::as_u64) {
                                     object
                                         .insert(key.into(), map_line(from, to, a, b, line).into());
@@ -134,7 +134,14 @@ impl Store {
                             if let Some(binding) =
                                 object.get_mut("binding").and_then(Value::as_object_mut)
                             {
-                                for key in ["start", "end", "offset"] {
+                                for key in [
+                                    "start",
+                                    "end",
+                                    "offset",
+                                    "body_start",
+                                    "start_byte",
+                                    "end_byte",
+                                ] {
                                     if let Some(byte) = binding.get(key).and_then(Value::as_u64) {
                                         binding.insert(
                                             key.into(),

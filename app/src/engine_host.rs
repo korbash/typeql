@@ -17,7 +17,38 @@ use typeql_protocol::engine::{Call, Codec, Reply, VERSION};
 
 type InputListener = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
 type Answer<T> = mpsc::Sender<Result<T, String>>;
-type Published = Arc<RwLock<BTreeMap<u64, typeql_core::PublishedModel>>>;
+type Published = Arc<RwLock<Publications>>;
+#[derive(Default)]
+struct Publications {
+    models: BTreeMap<u64, typeql_core::PublishedModel>,
+    // Input signals survive every publication, including an older wave that
+    // finishes after a newer edit. The publication lock orders both operations.
+    buffers: BTreeMap<u64, std::collections::HashMap<String, Option<String>>>,
+}
+impl std::ops::Deref for Publications {
+    type Target = BTreeMap<u64, typeql_core::PublishedModel>;
+    fn deref(&self) -> &Self::Target {
+        &self.models
+    }
+}
+impl Publications {
+    fn insert(&mut self, pool: u64, mut model: typeql_core::PublishedModel) {
+        if let Some(buffers) = self.buffers.get(&pool) {
+            if let Err(error) = model.signal_buffers(buffers.clone()) {
+                eprintln!("typeql: publication rejected after input signal: {error}");
+                return;
+            }
+        }
+        self.models.insert(pool, model);
+    }
+    fn remove(&mut self, pool: &u64) {
+        self.models.remove(pool);
+        self.buffers.remove(pool);
+    }
+    fn clear(&mut self) {
+        self.models.clear();
+    }
+}
 fn normalized_workspace(mut workspace: Workspace) -> Workspace {
     workspace.root = PathBuf::from(crate::platform::normalized(&workspace.root));
     workspace.library = PathBuf::from(crate::platform::normalized(&workspace.library));
@@ -217,26 +248,36 @@ impl Host {
                 .map(|_| ());
         }
         let mut models = self.published.write().unwrap();
+        let mut inputs: std::collections::HashMap<String, Option<String>> = buffers
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|buffer| {
+                let path = buffer["uri"]
+                    .as_str()
+                    .and_then(|uri| crate::platform::uri_path(uri).ok())?;
+                Some((
+                    crate::platform::normalized(&path),
+                    buffer["source"].as_str().map(str::to_owned),
+                ))
+            })
+            .collect();
+        if let Some(previous) = models.buffers.get(&pool) {
+            for path in previous.keys() {
+                if !inputs.contains_key(path) {
+                    inputs.insert(path.clone(), std::fs::read_to_string(path).ok());
+                }
+            }
+        }
         let mut model = models.get(&pool).or_else(|| models.get(&0)).cloned();
         if let Some(model) = model.as_mut() {
-            let inputs = buffers
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|buffer| {
-                    let path = buffer["uri"]
-                        .as_str()
-                        .and_then(|uri| crate::platform::uri_path(uri).ok())?;
-                    Some((
-                        crate::platform::normalized(&path),
-                        buffer["source"].as_str().map(str::to_owned),
-                    ))
-                })
-                .collect();
-            model.signal_buffers(inputs).map_err(|e| e.to_string())?;
+            model
+                .signal_buffers(inputs.clone())
+                .map_err(|e| e.to_string())?;
         }
+        models.buffers.insert(pool, inputs);
         if let Some(model) = model {
-            models.insert(pool, model);
+            models.models.insert(pool, model);
         }
         Ok(())
     }
@@ -2139,6 +2180,35 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
             .unwrap()
             .unwrap();
         client
+    }
+    #[test]
+    fn a_late_publication_cannot_erase_a_newer_buffer_signal() {
+        let (root, host) = fixture();
+        let path = root.join("model.lua");
+        std::fs::write(&path, "local x=1\nreturn x\n").unwrap();
+        let mut writer = Client::new(&host);
+        writer.command("begin");
+        let id = writer.call(json!({"operation":"allocate"})).value;
+        assert!(writer.call(json!({"operation":"storage","method":"definition_put","id":id,"definition":{"kind":"Literal","value":1}})).ok);
+        assert!(writer.call(json!({"operation":"storage","method":"lexical_put","path":path,"offset":10,"ordinal":1,"bindings":{"x":{"local":true,"value":{"kind":"Object","value":id}}}})).ok);
+        writer.command("commit");
+        let old = host.published.read().unwrap().get(&0).unwrap().clone();
+        let request = json!({"path":path,"offset":10,"expression":"x"});
+        host.signal_buffers(
+            42,
+            json!([{"uri":crate::platform::file_uri(&path),"source":"local x=2\nreturn x\n"}]),
+        )
+        .unwrap();
+        assert_eq!(
+            host.read_model(42, request.clone()).unwrap()["freshness"]["state"],
+            "preparing"
+        );
+        host.published.write().unwrap().insert(42, old);
+        let result = host.read_model(42, request).unwrap();
+        assert_eq!(result["freshness"]["state"], "preparing");
+        assert!(result["object"].is_null());
+        drop((writer, host));
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn module_commits_hide_stale_bindings_until_the_builder_republishes_them() {

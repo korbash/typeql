@@ -64,10 +64,18 @@ pub(super) fn compact_layer(
     layer: &mut Layer,
     base: &redb::ReadTransaction,
 ) -> Result<(), crate::CoreError> {
+    compact_since(layer, base, None)
+}
+fn compact_since(
+    layer: &mut Layer,
+    base: &redb::ReadTransaction,
+    previous: Option<&Layer>,
+) -> Result<(), crate::CoreError> {
     fn compact<K: Key + 'static, V: Value + 'static>(
         layer: &mut Layer,
         base: &redb::ReadTransaction,
         definition: redb::TableDefinition<K, V>,
+        previous: Option<&Layer>,
     ) -> Result<(), crate::CoreError> {
         let Some(delta) = layer.normal.get_mut(definition.name()) else {
             return Ok(());
@@ -81,7 +89,15 @@ pub(super) fn compact_layer(
             Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
         };
         let mut common = Vec::new();
-        for (key, value) in &delta.rows {
+        let old = delta.as_ref().clone();
+        let keys = changed_keys(
+            previous
+                .and_then(|p| p.normal.get(definition.name()))
+                .map(|p| &p.rows),
+            &delta.rows,
+        );
+        for key in &keys {
+            let value = &delta.rows[key];
             let saved = table
                 .as_ref()
                 .map(|t| t.get(K::from_bytes(key)))
@@ -106,12 +122,14 @@ pub(super) fn compact_layer(
         for key in common {
             delta.rows.remove(&key);
         }
+        delta.account(&old);
         Ok(())
     }
     fn compact_multi<K: Key + 'static, V: Key + 'static>(
         layer: &mut Layer,
         base: &redb::ReadTransaction,
         definition: redb::MultimapTableDefinition<K, V>,
+        previous: Option<&Layer>,
     ) -> Result<(), crate::CoreError> {
         let Some(delta) = layer.multi.get_mut(definition.name()) else {
             return Ok(());
@@ -125,11 +143,19 @@ pub(super) fn compact_layer(
             Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
         };
         let delta = Arc::make_mut(delta);
-        for (key, edits) in &mut delta.rows {
-            let mut saved = std::collections::BTreeSet::new();
+        let old = delta.clone();
+        let keys = changed_keys(
+            previous
+                .and_then(|p| p.multi.get(definition.name()))
+                .map(|p| &p.rows),
+            &delta.rows,
+        );
+        for key in keys {
+            let mut edits = delta.rows[&key].clone();
+            let mut saved = im::OrdSet::new();
             if let Some(table) = &table {
                 for value in table
-                    .get(K::from_bytes(key))
+                    .get(K::from_bytes(&key))
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 {
                     let value = value.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
@@ -144,31 +170,40 @@ pub(super) fn compact_layer(
                     edits.add.clear();
                     edits.remove.clear();
                 }
+                if !edits.cleared {
+                    delta.rows.remove(&key);
+                } else {
+                    delta.rows.insert(key, edits);
+                }
                 continue;
             }
-            edits.add.retain(|value| !saved.contains(value));
-            edits.remove.retain(|value| saved.contains(value));
+            edits.add = edits.add.relative_complement(saved.clone());
+            edits.remove = edits.remove.intersection(saved);
+            if edits.add.is_empty() && edits.remove.is_empty() {
+                delta.rows.remove(&key);
+            } else {
+                delta.rows.insert(key, edits);
+            }
         }
-        delta
-            .rows
-            .retain(|_, edits| edits.cleared || !edits.add.is_empty() || !edits.remove.is_empty());
+        delta.account(&old);
         Ok(())
     }
-    compact_multi(layer, base, super::NAMES)?;
-    compact_multi(layer, base, super::DEPENDENCIES)?;
-    compact_multi(layer, base, super::DEPENDENTS)?;
-    compact(layer, base, super::META)?;
-    compact(layer, base, super::OBJECTS)?;
-    compact(layer, base, super::FILES)?;
-    compact(layer, base, super::FILE_PATHS)?;
-    compact(layer, base, super::LOOKUP)?;
-    compact(layer, base, super::FORMULAS)?;
-    compact(layer, base, super::FORMULA_KEYS)?;
-    compact(layer, base, super::SELECTORS)?;
-    compact(layer, base, super::TYPE_KEYS)?;
-    compact(layer, base, super::checks::CHECKS)?;
-    compact(layer, base, super::modules::MODULES)?;
-    compact(layer, base, super::recalculation::ERRORS)?;
+    compact_multi(layer, base, super::NAMES, previous)?;
+    compact_multi(layer, base, super::DEPENDENCIES, previous)?;
+    compact_multi(layer, base, super::DEPENDENTS, previous)?;
+    compact(layer, base, super::META, previous)?;
+    compact(layer, base, super::OBJECTS, previous)?;
+    compact(layer, base, super::FILES, previous)?;
+    compact(layer, base, super::FILE_INPUTS, previous)?;
+    compact(layer, base, super::FILE_PATHS, previous)?;
+    compact(layer, base, super::LOOKUP, previous)?;
+    compact(layer, base, super::FORMULAS, previous)?;
+    compact(layer, base, super::FORMULA_KEYS, previous)?;
+    compact(layer, base, super::SELECTORS, previous)?;
+    compact(layer, base, super::TYPE_KEYS, previous)?;
+    compact(layer, base, super::checks::CHECKS, previous)?;
+    compact(layer, base, super::modules::MODULES, previous)?;
+    compact(layer, base, super::recalculation::ERRORS, previous)?;
     Ok(())
 }
 type E = redb::StorageError;
@@ -228,7 +263,11 @@ impl Memory {
         match self {
             Self::Write(s) => {
                 let mut s = s.borrow_mut();
-                Ok(f(Arc::make_mut(s.normal.entry(name.into()).or_default())))
+                let table = Arc::make_mut(s.normal.entry(name.into()).or_default());
+                let old = table.clone();
+                let result = f(table);
+                table.account(&old);
+                Ok(result)
             }
             _ => Err(E::Corrupted("read-only layer".into())),
         }
@@ -237,7 +276,11 @@ impl Memory {
         match self {
             Self::Write(s) => {
                 let mut s = s.borrow_mut();
-                Ok(f(Arc::make_mut(s.multi.entry(name.into()).or_default())))
+                let table = Arc::make_mut(s.multi.entry(name.into()).or_default());
+                let old = table.clone();
+                let result = f(table);
+                table.account(&old);
+                Ok(result)
             }
             _ => Err(E::Corrupted("read-only layer".into())),
         }
@@ -352,7 +395,11 @@ impl WriteTransaction {
     }
     pub(super) fn compact(&self) -> Result<(), crate::CoreError> {
         if let Self::Memory { base, state, .. } = self {
-            compact_layer(&mut state.borrow_mut(), base)?;
+            let previous = match self {
+                Self::Memory { backend, .. } => backend.view.read().unwrap().1.clone(),
+                _ => unreachable!(),
+            };
+            compact_since(&mut state.borrow_mut(), base, Some(&previous))?;
         }
         Ok(())
     }
@@ -591,7 +638,11 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
                     .flatten();
                 let same = common
                     .as_ref()
-                    .is_some_and(|entry| V::as_bytes(&entry.value()).as_ref() == bytes.as_ref());
+                    .map(|entry| {
+                        equivalent(name, V::as_bytes(&entry.value()).as_ref(), bytes.as_ref())
+                    })
+                    .transpose()?
+                    .unwrap_or(false);
                 state.normal_write(name, |d| {
                     let key = K::as_bytes(key);
                     if name == "objects" {
@@ -991,7 +1042,7 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
                     let keybytes = K::as_bytes(key);
                     let edits = d.rows.entry(keybytes.as_ref().to_vec()).or_default();
                     // A removed common member becomes a passthrough again.
-                    if !edits.remove.remove(&bytes) || edits.cleared || d.cleared {
+                    if edits.remove.remove(&bytes).is_none() || edits.cleared || d.cleared {
                         edits.add.insert(bytes);
                     }
                     // Replacing a dependency list often reconstructs exactly
@@ -1049,7 +1100,7 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
                 state.multi_write(name, |d| {
                     let keybytes = K::as_bytes(key);
                     let edits = d.rows.entry(keybytes.as_ref().to_vec()).or_default();
-                    if !edits.add.remove(&bytes) && !edits.cleared && !d.cleared {
+                    if edits.add.remove(&bytes).is_none() && !edits.cleared && !d.cleared {
                         edits.remove.insert(bytes);
                     }
                     if edits.add.is_empty() && edits.remove.is_empty() && !edits.cleared {
@@ -1158,6 +1209,112 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unit_compaction_does_not_inspect_untouched_payloads() {
+        let database = Arc::new(
+            redb::Database::builder()
+                .create_with_backend(redb::backends::InMemoryBackend::new())
+                .unwrap(),
+        );
+        let saved = database.begin_write().unwrap();
+        saved
+            .open_table(super::super::OBJECTS)
+            .unwrap()
+            .insert(1, b"saved".as_slice())
+            .unwrap();
+        saved.commit().unwrap();
+        let backend = Backend::new(super::super::overlay::Snapshot::new(database).unwrap());
+        let first = WriteTransaction::memory(&backend);
+        // A sentinel: comparing these as object records would fail decoding.
+        let WriteTransaction::Memory { state, .. } = &first else {
+            unreachable!()
+        };
+        Memory::Write(state.clone())
+            .normal_write("objects", |table| {
+                table.rows.insert(
+                    1u64.to_le_bytes().to_vec(),
+                    Some(Arc::new(b"private".to_vec())),
+                );
+            })
+            .unwrap();
+        first.commit().unwrap();
+        let next = WriteTransaction::memory(&backend);
+        next.open_table(super::super::FILE_PATHS)
+            .unwrap()
+            .insert("one.lua", 2)
+            .unwrap();
+        next.compact().unwrap();
+        assert_eq!(
+            next.open_table(super::super::OBJECTS)
+                .unwrap()
+                .get(1)
+                .unwrap()
+                .unwrap()
+                .value(),
+            b"private"
+        );
+    }
+
+    #[test]
+    fn one_record_units_keep_snapshots_and_incremental_accounting_at_both_scales() {
+        const NORMAL: redb::TableDefinition<u64, u64> = redb::TableDefinition::new("normal");
+        for size in [2_000, 20_000] {
+            let database = Arc::new(
+                redb::Database::builder()
+                    .create_with_backend(redb::backends::InMemoryBackend::new())
+                    .unwrap(),
+            );
+            let backend = Backend::new(super::super::overlay::Snapshot::new(database).unwrap());
+            let first = WriteTransaction::memory(&backend);
+            for id in 0..size {
+                first.open_table(NORMAL).unwrap().insert(id, id).unwrap();
+            }
+            assert_eq!(first.private_bytes(), size * 48);
+            first.commit().unwrap();
+            let reader = ReadTransaction::memory(&backend);
+            let old = backend.view.read().unwrap().1.clone();
+            let next = WriteTransaction::memory(&backend);
+            next.open_table(NORMAL).unwrap().insert(7, 99).unwrap();
+            let WriteTransaction::Memory { state, .. } = &next else {
+                unreachable!()
+            };
+            assert_eq!(
+                changed_keys(
+                    Some(&old.normal["normal"].rows),
+                    &state.as_ref().borrow().normal["normal"].rows
+                )
+                .len(),
+                1
+            );
+            assert_eq!(next.private_bytes(), size * 48);
+            next.commit().unwrap();
+            assert_eq!(
+                reader
+                    .open_table(NORMAL)
+                    .unwrap()
+                    .get(7)
+                    .unwrap()
+                    .unwrap()
+                    .value(),
+                7
+            );
+            assert_eq!(
+                ReadTransaction::memory(&backend)
+                    .open_table(NORMAL)
+                    .unwrap()
+                    .get(7)
+                    .unwrap()
+                    .unwrap()
+                    .value(),
+                99
+            );
+            let rollback = WriteTransaction::memory(&backend);
+            rollback.open_table(NORMAL).unwrap().remove(7).unwrap();
+            assert_eq!(rollback.private_bytes(), (size - 1) * 48);
+            rollback.abort().unwrap();
+            assert_eq!(backend.bytes(), size * 48);
+        }
+    }
     #[test]
     fn reading_open_private_tables_does_not_clone_their_record_layers() {
         const NORMAL: redb::TableDefinition<u64, u64> = redb::TableDefinition::new("normal");
@@ -1484,5 +1641,22 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![256]
         );
+    }
+}
+
+fn changed_keys<V: Clone + PartialEq>(
+    old: Option<&im::OrdMap<Vec<u8>, V>>,
+    new: &im::OrdMap<Vec<u8>, V>,
+) -> Vec<Vec<u8>> {
+    use im::ordmap::DiffItem;
+    match old {
+        None => new.keys().cloned().collect(),
+        Some(old) => old
+            .diff(new)
+            .filter_map(|item| match item {
+                DiffItem::Add(k, _) | DiffItem::Update { new: (k, _), .. } => Some(k.clone()),
+                DiffItem::Remove(..) => None,
+            })
+            .collect(),
     }
 }

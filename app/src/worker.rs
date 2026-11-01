@@ -442,18 +442,10 @@ pub struct Worker {
     builder_host: Option<Host>,
     pool: Option<u64>,
     fallback_pool: Option<u64>,
-    ready: std::collections::VecDeque<Ready>,
-    ready_bytes: usize,
     ready_hits: u64,
     failure_inputs: Value,
     module_failures: std::collections::BTreeMap<String, String>,
     recipe_entered: bool,
-}
-struct Ready {
-    key: String,
-    result: Value,
-    inputs: std::collections::BTreeMap<String, Option<String>>,
-    bytes: usize,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -546,8 +538,6 @@ impl Worker {
                     runtime.host.release_pool(pool);
                 }
             }
-            self.ready.clear();
-            self.ready_bytes = 0;
             self.environment = environment;
         }
     }
@@ -580,8 +570,6 @@ impl Worker {
             {
                 self.runtime.as_ref().unwrap().host.release_pool(pool);
             }
-            self.ready.clear();
-            self.ready_bytes = 0;
         }
         self.runtime = Some(runtime);
     }
@@ -1301,69 +1289,7 @@ impl Worker {
                 return Err(error);
             }
         }
-        use sha2::{Digest, Sha256};
         let version = runtime.input_version_cancellable(self.cancellation.as_deref())?;
-        // An interactive fallback must not ask the semantic actor for cache
-        // metadata while that actor is publishing a background unit. Explicit
-        // client environment changes already clear this worker's ready cache.
-        let environment_key = if self.snapshot_reads {
-            self.environment.clone().unwrap_or(Value::Null)
-        } else {
-            runtime.host.environment_projection(
-                &self
-                    .process
-                    .as_ref()
-                    .map(|p| p.environment.clone())
-                    .unwrap_or(Value::Null),
-            )?
-        };
-        let key = format!(
-            "{:x}",
-            Sha256::digest(
-                serde_json::to_vec(&json!([
-                    workspace.root,
-                    operation,
-                    request,
-                    overlays,
-                    explorer,
-                    version,
-                    environment_key
-                ]))
-                .map_err(|e| e.to_string())?
-            )
-        );
-        let effective: std::collections::BTreeMap<_, _> = overlays
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|overlay| {
-                let path = crate::platform::uri_path(overlay["uri"].as_str()?).ok()?;
-                Some((
-                    crate::platform::normalized(&path),
-                    overlay["source"]
-                        .as_str()
-                        .map(|source| format!("{:x}", Sha256::digest(source.as_bytes()))),
-                ))
-            })
-            .collect();
-        let ready_operation = matches!(operation, "hover" | "completion" | "definition");
-        if let Some(ready) = self.ready.iter().find(|ready| {
-            ready_operation
-                && ready.key == key
-                && ready.inputs.iter().all(|(path, expected)| {
-                    effective.get(path).cloned().unwrap_or_else(|| {
-                        crate::inputs::File::read(Path::new(path))
-                            .ok()
-                            .and_then(|file| file.hash)
-                    }) == *expected
-                })
-        }) {
-            if self.cancelled() {
-                return Err(REQUEST_CANCELLED.into());
-            }
-            self.ready_hits += 1;
-            return Ok(ready.result.clone());
-        }
         if !self.snapshot_reads
             && operation == "definition"
             && request["syntax"]["role"] == "identifier"
@@ -1455,33 +1381,6 @@ impl Worker {
         let result = response.get("result").cloned().unwrap_or(Value::Null);
         if operation == "explorer" {
             typeql_protocol::contract::explorer_response(&request, &result)?;
-        }
-        if ready_operation
-            && response["cacheable"] == true
-            && !result.is_null()
-            && version == runtime.input_version_cancellable(self.cancellation.as_deref())?
-        {
-            let bytes = serde_json::to_vec(&result)
-                .map_err(|e| e.to_string())?
-                .len();
-            if bytes <= 8 * 1024 * 1024 {
-                while self.ready.len() >= 128 || self.ready_bytes + bytes > 8 * 1024 * 1024 {
-                    if let Some(old) = self.ready.pop_front() {
-                        self.ready_bytes -= old.bytes;
-                    } else {
-                        break;
-                    }
-                }
-                let inputs = serde_json::from_value(response["inputs"].clone())
-                    .map_err(|e| e.to_string())?;
-                self.ready.push_back(Ready {
-                    key,
-                    result: result.clone(),
-                    inputs,
-                    bytes,
-                });
-                self.ready_bytes += bytes;
-            }
         }
         self.warm(&workspace, &runtime.host, explorer)?;
         Ok(result)
@@ -2208,8 +2107,6 @@ end
             )
             .unwrap();
         assert!(!expected.is_null());
-        worker.ready.clear();
-        worker.ready_bytes = 0;
         let before = worker.ready_hits();
         let direct = worker
             .evaluate(&fixture.root, "definition", request, json!([]), None)

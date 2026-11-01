@@ -115,7 +115,7 @@ struct HostControl {
     fatal: Option<Arc<dyn Fn(&str) + Send + Sync>>,
 }
 fn signal_context(control: &HostControl, documents: &live::Documents) -> Result<(), String> {
-    if let Some(model) = control.model.try_lock().ok().and_then(|slot| slot.clone()) {
+    if let Some(model) = control.model.lock().unwrap().clone() {
         let buffers = documents
             .read()
             .unwrap()

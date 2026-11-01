@@ -66,12 +66,12 @@ impl Store {
                 return Ok(hash);
             }
             let files = tx
-                .open_table(FILES)
+                .open_table(FILE_INPUTS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             let result = files
                 .get(id)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|row| decode::<FileRecord>(row.value()))
+                .map(|row| decode::<FileInput>(row.value()))
                 .transpose()?
                 .and_then(|f| f.semantic_hash)
                 .map(|s| Sha256::digest(s.as_bytes()).into());

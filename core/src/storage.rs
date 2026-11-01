@@ -84,11 +84,12 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 7;
+const SCHEMA_VERSION: u32 = 8;
 /// Bump when inference semantics change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 1;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const OBJECTS: TableDefinition<u64, &[u8]> = TableDefinition::new("objects");
+const FILE_INPUTS: TableDefinition<u64, &[u8]> = TableDefinition::new("files.inputs");
 const FILES: TableDefinition<u64, &[u8]> = TableDefinition::new("files");
 const FILE_PATHS: TableDefinition<&str, u64> = TableDefinition::new("files.by_path");
 const LOOKUP: TableDefinition<(u8, &[u8]), u64> = TableDefinition::new("objects.by_role_key");
@@ -227,6 +228,22 @@ struct FileRecord {
     locations_source: Option<String>,
     overlay: Option<String>,
     revision: u64,
+}
+/// Commit guards never decode source texts or enumerate the file inventory.
+#[derive(Serialize, Deserialize)]
+struct FileInput {
+    path: String,
+    semantic_hash: Option<String>,
+    overlay: bool,
+}
+impl From<&FileRecord> for FileInput {
+    fn from(file: &FileRecord) -> Self {
+        Self {
+            path: file.path.clone(),
+            semantic_hash: file.semantic_hash.clone(),
+            overlay: file.overlay.is_some(),
+        }
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Scope {
@@ -678,9 +695,11 @@ impl Store {
                 {
                     let mut project: Project = decode(bytes.value())?;
                     project.next_id = project.next_id.max(private.next_id);
-                    std::sync::Arc::make_mut(meta)
-                        .rows
+                    let meta = std::sync::Arc::make_mut(meta);
+                    let old = meta.clone();
+                    meta.rows
                         .insert(key, Some(std::sync::Arc::new(encode(&project)?)));
+                    meta.account(&old);
                 }
             }
         }
@@ -1079,12 +1098,13 @@ impl Store {
         buffers: &std::collections::HashMap<String, Option<String>>,
     ) -> Result<bool> {
         let mut changed = Vec::new();
-        for file in self.input_files()? {
-            let source = match buffers.get(&file.path) {
-                Some(source) => source.clone(),
-                None if file.overlay.is_some() => std::fs::read_to_string(&file.path).ok(),
-                None => continue,
+        for (path, source) in buffers {
+            let Some(file) = self.source_record(path)? else {
+                continue;
             };
+            if file.source.as_ref() == source.as_ref() {
+                continue;
+            }
             let fingerprint = source.as_deref().map(typeql_protocol::lua::fingerprint);
             if file.semantic_hash != fingerprint {
                 changed.push(file.id);
@@ -1228,6 +1248,8 @@ impl Store {
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             }
             tx.open_table(OBJECTS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_table(FILE_INPUTS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             tx.open_table(FILES)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
@@ -2975,59 +2997,66 @@ impl Store {
         std::env::var_os(name)
             .map(|value| format!("{:x}", Sha256::digest(value.as_encoded_bytes())))
     }
-    fn validate_inputs(&self) -> Result<()> {
-        self.ensure_project()?;
-        let (root, expected) = {
-            let project = self.project.borrow();
-            let project = project.as_ref().unwrap();
-            (project.root.clone(), project.input_tree_hash.clone())
-        };
-        let files = self.input_files()?;
-        let snapshot =
-            self.scan_inputs(if expected.is_empty() { "" } else { &root }, &files, None)?;
-        // New, unrelated module paths do not invalidate an in-flight unit.
-        // The next preparation checks resolution layout and marks consumers.
-        // Actual observed files and pinned SDK artifacts are checked below.
-        let tree_changed = !self
-            .project
+    fn current_input(&self, path: &Path) -> Result<crate::inputs::File> {
+        let cached = self
+            .input_snapshot
             .borrow()
             .as_ref()
-            .unwrap()
-            .sdk_semantics_hash
-            .is_empty()
-            && sdk_input_hash(&snapshot)
-                != self.project.borrow().as_ref().unwrap().sdk_semantics_hash;
-        let file_changed = files.iter().any(|file| {
-            let actual = snapshot
-                .files
-                .get(Path::new(&file.path))
-                .and_then(|f| f.semantic_hash.as_ref().or(f.hash.as_ref()));
-            let changed = self.command_inputs.borrow().contains(&file.id)
-                && file.overlay.is_none()
-                && actual != file.semantic_hash.as_ref();
-            if changed {
-                *self.conflict_reason.borrow_mut() = Some(file.path.clone());
+            .and_then(|s| s.files.get(path))
+            .filter(|f| f.unchanged(path))
+            .cloned();
+        if let Some(file) = cached {
+            return Ok(file);
+        }
+        let file = crate::inputs::File::read(path)?;
+        if let Some(snapshot) = self.input_snapshot.borrow_mut().as_mut() {
+            snapshot.files.insert(path.to_owned(), file.clone());
+        }
+        Ok(file)
+    }
+    fn validate_inputs(&self) -> Result<()> {
+        self.ensure_project()?;
+        let mut file_changed = false;
+        for &id in self.command_inputs.borrow().iter() {
+            let input: Option<FileInput> = read!(self, tx, {
+                let table = tx
+                    .open_table(FILE_INPUTS)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                table
+                    .get(id)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .map(|row| decode(row.value()))
+                    .transpose()
+            })?;
+            let Some(input) = input else { continue };
+            if input.overlay {
+                continue;
             }
-            changed
-        });
-        let bytes_changed = self.command_bytes.borrow().iter().any(|(path, expected)| {
-            snapshot
-                .files
-                .get(Path::new(path))
-                .and_then(|file| file.hash.as_ref())
-                != expected.as_ref()
-        });
-        let engine_changed = !expected.is_empty()
-            && self
+            let actual = self.current_input(Path::new(&input.path))?;
+            if actual.semantic_hash.as_ref().or(actual.hash.as_ref())
+                != input.semantic_hash.as_ref()
+            {
+                file_changed = true;
+                *self.conflict_reason.borrow_mut() = Some(input.path);
+            }
+        }
+        let mut bytes_changed = false;
+        for (path, expected) in self.command_bytes.borrow().iter() {
+            bytes_changed |=
+                self.current_input(Path::new(path))?.hash.as_ref() != expected.as_ref();
+        }
+        let mut engine_changed = false;
+        for path in self.artifacts() {
+            let previous = self
                 .input_snapshot
                 .borrow()
                 .as_ref()
-                .is_some_and(|previous| {
-                    self.artifacts().into_iter().any(|path| {
-                        previous.hash(Path::new(&path)) != snapshot.hash(Path::new(&path))
-                    })
-                });
-        *self.input_snapshot.borrow_mut() = Some(snapshot);
+                .and_then(|s| s.files.get(&path))
+                .cloned();
+            if let Some(previous) = previous {
+                engine_changed |= previous.hash != self.current_input(&path)?.hash;
+            }
+        }
         let environment_changed = self
             .project
             .borrow()
@@ -3039,10 +3068,7 @@ impl Store {
                 self.command_environment.borrow().contains(name)
                     && self.environment_hash(name) != *expected
             });
-        if tree_changed || file_changed || bytes_changed || environment_changed || engine_changed {
-            if tree_changed {
-                *self.conflict_reason.borrow_mut() = Some("SDK Lua semantics changed".into());
-            }
+        if file_changed || bytes_changed || environment_changed || engine_changed {
             if environment_changed {
                 *self.conflict_reason.borrow_mut() = Some("observed environment changed".into());
             }
@@ -3347,6 +3373,10 @@ impl Store {
                         .open_table(FILES)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     for file in &file_updates {
+                        tx.open_table(FILE_INPUTS)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                            .insert(file.id, encode(&FileInput::from(file))?.as_slice())
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                         table
                             .insert(file.id, encode(file)?.as_slice())
                             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
@@ -3430,6 +3460,10 @@ impl Store {
                         .open_table(FILES)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     for file in &current {
+                        tx.open_table(FILE_INPUTS)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                            .insert(file.id, encode(&FileInput::from(file))?.as_slice())
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                         table
                             .insert(file.id, encode(file)?.as_slice())
                             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
@@ -3454,6 +3488,10 @@ impl Store {
                         .open_table(FILES)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     for file in &current {
+                        tx.open_table(FILE_INPUTS)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                            .insert(file.id, encode(&FileInput::from(file))?.as_slice())
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                         table
                             .insert(file.id, encode(file)?.as_slice())
                             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
@@ -3662,6 +3700,10 @@ impl Store {
             tx.open_table(FILES)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .insert(id, encode(&file)?.as_slice())
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            tx.open_table(FILE_INPUTS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .insert(id, encode(&FileInput::from(&file))?.as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             tx.open_table(FILE_PATHS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
