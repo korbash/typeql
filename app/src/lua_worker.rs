@@ -1,4 +1,4 @@
-//! Vendored Lua runs only in the disposable worker process.
+//! Vendored Lua runs in a worker process which retains module implementations.
 use crate::{engine_transport::Transport, protocol};
 use mlua::{Function, Lua, LuaOptions, LuaSerdeExt, MultiValue, StdLib, Table, Value as LuaValue};
 use serde_json::{json, Value};
@@ -474,8 +474,10 @@ pub fn run(arguments: &[String]) -> Result<i32, String> {
                 &response.unwrap_or_else(|e| json!({"error":e.to_string()})),
             )?;
         }
-    } else if let Some(message) = protocol::read_message(&mut input)? {
-        protocol::write_message(&mut output, &vm.evaluate(message))?;
+    } else {
+        while let Some(message) = protocol::read_message(&mut input)? {
+            protocol::write_message(&mut output, &vm.evaluate(message))?;
+        }
     }
     Ok(0)
 }

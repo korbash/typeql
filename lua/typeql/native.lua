@@ -42,10 +42,14 @@ function M.command(fn,...)
       local path=package.searchpath(name,package.path)
       if path then M.observe(path) end
     end
-    local values=table.pack(fn(table.unpack(args,1,args.n)))
+    local values=table.pack(xpcall(fn,function(err)
+      if type(err)=='table' then err.message=debug.traceback(tostring(err),2);return err end
+      return debug.traceback(tostring(err),2)
+    end,table.unpack(args,1,args.n)))
+    if not values[1] then error(values[2],0) end
     local definitions=package.loaded['typeql.runtime.definitions']
     if definitions then definitions.flush() end
-    return table.unpack(values,1,values.n)
+    return table.unpack(values,2,values.n)
   end
   local result
   result=table.pack(native.command(body))

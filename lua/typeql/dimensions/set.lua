@@ -3,6 +3,15 @@
 local M = {}
 local states = setmetatable({}, { __mode = 'k' })
 local cache, serial = setmetatable({}, {__mode="v"}), 0
+local sdk_cache
+local transmitted={}
+function M.begin_request()
+  sdk_cache=sdk_cache or cache
+  local fresh=setmetatable({}, {__mode='v'})
+  for key,value in pairs(sdk_cache) do fresh[key]=value end
+  cache=fresh
+  transmitted={}
+end
 -- Native responses contain type keys. Keep their decoded nodes alive until
 -- the caller has converted those keys to dimensions, without retaining graphs.
 local response_types = setmetatable({}, {__mode='k'})
@@ -38,7 +47,7 @@ function M.base(name, options)
   options = options or {}
   local definition=options.definition or caller_definition() or {}
   serial=require('typeql.native').identity('nominal-dimension',{name=name,project=options.project_id,
-    primitive=options.primitive,path=definition.path,line=definition.line})
+    primitive=options.primitive,module=definition.path})
   return node { tag='atom', key='a'..serial, name=name, primitive=options.primitive,
     base_union=true, definition=definition, description=options.description }
 end
@@ -102,7 +111,6 @@ function M.literal(value,primitive)
   return assert(M.from_key(result.type,result))
 end
 -- The adapter retains syntax nodes; Rust owns all set decisions.
-local transmitted={}
 local responses={}
 function M.from_key(key,response)
   local value=response and response_types[response] and response_types[response][key] or cache[key]
@@ -148,6 +156,7 @@ local function import(nodes,preferred,root)
 end
 function M.end_command()
   responses={}
+  transmitted={}
   packet_count,packet_nodes,packet_roots=0,0,0
 end
 function M.prepare(method,a,b,options)

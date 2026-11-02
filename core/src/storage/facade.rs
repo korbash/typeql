@@ -2,8 +2,6 @@
 //! Lua closures, environments, metatables and arbitrary runtime tables do not.
 use super::*;
 use std::collections::BTreeMap;
-pub(super) const PROJECT_DECLARATIONS: TableDefinition<(u64, u64), u64> =
-    TableDefinition::new("projects.declarations");
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Location {
@@ -253,15 +251,9 @@ pub(super) enum Definition {
         name: String,
         path: String,
         #[serde(default)]
-        source_hash: Option<String>,
-        #[serde(default)]
-        source_fingerprint: Option<String>,
-        #[serde(default)]
         requires: Vec<String>,
         value: u64,
         inputs: Vec<u64>,
-        #[serde(default)]
-        declarations: Vec<u64>,
         conservative: Vec<String>,
     },
     Presentation {
@@ -315,6 +307,8 @@ pub(super) enum Definition {
     },
     Function {
         #[serde(default)]
+        module_name: Option<String>,
+        #[serde(default)]
         module_callable: bool,
         #[serde(default)]
         opaque: bool,
@@ -357,7 +351,6 @@ pub(super) enum Definition {
 pub(super) enum Argument {
     Literal(serde_json::Value),
     Object(u64),
-    Handle(u64),
     List(Vec<Argument>),
     Map(BTreeMap<String, Argument>),
 }
@@ -411,16 +404,8 @@ impl ScopeValue {
 }
 impl Codec for Definition {
     type Body = Self;
-    fn stored(&self, db: &Store, _: Role, key: &[u8]) -> Result<Self> {
-        let mut definition = self.clone();
-        if db.reference_only(decode::<u64>(key)?)? {
-            if let Self::Project { declarations, .. } = &mut definition {
-                // The per-declaration directory is authoritative for SDK
-                // projects; their metadata never carries a second full map.
-                declarations.clear();
-            }
-        }
-        Ok(definition)
+    fn stored(&self, _: &Store, _: Role, _: &[u8]) -> Result<Self> {
+        Ok(self.clone())
     }
     fn restored(body: Self, _: &Store, _: Role, _: u64, _: &[u8]) -> Result<Self> {
         Ok(body)
@@ -482,16 +467,9 @@ impl Codec for Definition {
                 ids.push(*value);
                 ids.extend(inputs);
             }
-            Self::Module {
-                value,
-                inputs,
-                declarations,
-                ..
-            } => {
-                ids.push(*value);
-                ids.extend(inputs);
-                ids.extend(declarations);
-            }
+            // A module observes its execution inputs. Its returned descriptor
+            // is a handle, whose consumers observe content when they read it.
+            Self::Module { inputs, .. } => ids.extend(inputs),
             Self::Presentation { target, .. } => ids.push(*target),
             Self::NamespaceEntry { target, .. } => ids.push(*target),
             Self::Namespace {
@@ -1151,15 +1129,6 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                             .ok_or("missing application result")?,
                     },
                 )?;
-                if request["members"].is_array() {
-                    db.replace_project_members(id, &request["members"])?;
-                }
-                if let Some(outputs) = request["outputs"].as_array() {
-                    db.replace_outputs(
-                        id,
-                        &outputs.iter().filter_map(Value::as_u64).collect::<Vec<_>>(),
-                    )?;
-                }
                 db.clear_failure(id)?;
                 Ok(if request["recipe"] == true {
                     json!({"recipe":id,"result":request["result"],"reference_result":db.reference_exports(request["result"].as_u64().ok_or("missing result")?,&mut HashSet::new())?})
@@ -1195,6 +1164,24 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 let definition: Definition = serde_json::from_value(definition).map_err(|e| {
                     crate::CoreError::Storage(format!("invalid SDK definition: {e}"))
                 })?;
+                if let Definition::Project { declarations, .. } = &definition {
+                    if let Some((_, old)) = db.record_bytes(Role::Definition, &id)? {
+                        if let Definition::Project {
+                            declarations: previous,
+                            ..
+                        } = decode::<Record<Definition>>(&old)?.body
+                        {
+                            for (native, facade) in previous {
+                                if !declarations.contains_key(&native) {
+                                    if let Ok(native) = native.parse::<u64>() {
+                                        db.delete_object(native)?;
+                                    }
+                                    db.delete_object(facade)?;
+                                }
+                            }
+                        }
+                    }
+                }
                 definitions.push((id, definition));
             }
             let rows = definitions
@@ -1304,57 +1291,39 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
         .into_iter()
         .map(|id| json!({"id":id}))
         .collect::<Vec<_>>())),
-        "project_declarations" => {
-            let project = request["project"].as_u64().ok_or("missing project")?;
-            read!(db, tx, {
-                let table = tx
-                    .open_table(PROJECT_DECLARATIONS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                if let Some(native) = request["native"].as_u64() {
-                    return Ok(table
-                        .get((project, native))
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        .map(|r| json!(r.value()))
-                        .unwrap_or(Value::Null));
-                }
-                let mut declarations = serde_json::Map::new();
-                for row in table
-                    .range((project, 0)..=(project, u64::MAX))
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                {
-                    let (key, id) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    declarations.insert(key.value().1.to_string(), json!(id.value()));
-                }
-                Ok(Value::Object(declarations))
-            })
-        }
-        "definition_get" | "definition_handle" => {
+        "definition_get" => {
             let id = request["id"].as_u64().ok_or("missing definition ID")?;
-            let definition = if request["method"] == "definition_handle" {
-                // A construction argument addresses a project, not its current
-                // catalogue. Restoring that identity must not require the
-                // recipe's own outputs to become current first.
-                let (_, bytes) = db
-                    .record_bytes(Role::Definition, &id)?
-                    .ok_or("missing SDK construction handle")?;
-                let row: Record<Definition> = decode(&bytes)?;
-                if row.deleted || !matches!(row.body, Definition::Project { .. }) {
-                    return Err("invalid SDK construction handle".into());
-                }
-                row.body
+            let current = db.load::<_, Definition>(Role::Definition, &id)?;
+            let implementation = if current.is_none() && request["implementation"] == true {
+                db.record_bytes(Role::Definition, &id)?
+                    .map(|(_, bytes)| decode::<Record<Definition>>(&bytes))
+                    .transpose()?
+                    .filter(|row| {
+                        !row.deleted
+                            && matches!(
+                                row.body,
+                                Definition::Function { .. } | Definition::Group { .. }
+                            )
+                    })
+                    .map(|row| row.body)
             } else {
-                db.load::<_, Definition>(Role::Definition, &id)?
-                    .ok_or_else(|| {
-                        crate::CoreError::Invalid(format!("missing current SDK definition {id}"))
-                    })?
+                None
             };
+            let definition = current.or(implementation).ok_or_else(|| {
+                crate::CoreError::Invalid(format!("missing current SDK definition {id}"))
+            })?;
             let mut value = serde_json::to_value(definition)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            if matches!(value["kind"].as_str(), Some("Project" | "Namespace")) {
-                db.project_members(
-                    value["native_id"].as_u64().ok_or("invalid project")?,
-                    &mut value,
-                )?;
+            if value["kind"] == "Function" {
+                if let Some(file) = value["path"]
+                    .as_str()
+                    .map(|p| db.source_record(p))
+                    .transpose()?
+                    .flatten()
+                    .filter(|f| !f.syntax.is_empty())
+                {
+                    value["compiler"] = json!({"binding":value["binding"],"line":value["line"],"source":file.last_good});
+                }
             }
             match value["kind"].as_str() {
                 Some("Expression") => {
@@ -1487,27 +1456,6 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
 mod tests {
     use super::*;
     use serde_json::json;
-    #[test]
-    fn construction_handles_restore_project_identity_without_reviving_values() {
-        let db = Store::memory().unwrap();
-        let project = db.allocate().unwrap();
-        evaluate(
-            &db,
-            &json!({"method":"definition_put","id":project,"reference_only":true,"definition":{
-                "kind":"Project","native_id":999,"name":"example","dialect":"snowflake",
-                "namespaces":{},"declarations":{},"models":{},"materializations":{},"reverse":{}
-            }}),
-        )
-        .unwrap();
-        db.invalidate(&[project]).unwrap();
-        assert!(evaluate(&db, &json!({"method":"definition_get","id":project})).is_err());
-        let handle = evaluate(&db, &json!({"method":"definition_handle","id":project})).unwrap();
-        assert_eq!(handle["native_id"], 999);
-        assert!(db.invalidated(project).unwrap());
-        let literal = db.allocate().unwrap();
-        evaluate(&db, &json!({"method":"definition_put","id":literal,"definition":{"kind":"Literal","value":1}})).unwrap();
-        assert!(evaluate(&db, &json!({"method":"definition_handle","id":literal})).is_err());
-    }
     #[test]
     fn growing_a_project_does_not_invalidate_its_unchanged_metrics() {
         let db = Store::memory().unwrap();

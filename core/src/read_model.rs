@@ -15,6 +15,35 @@ pub struct PublishedModel {
     pub(crate) saved_inputs: bool,
 }
 impl PublishedModel {
+    pub fn base_revision(&self) -> u64 {
+        self.live_backend
+            .as_ref()
+            .or(self.snapshot.as_ref())
+            .map_or(0, |b| b.base_revision())
+    }
+    pub fn shares_backend(&self, other: &Self) -> bool {
+        match (
+            self.live_backend.as_ref().or(self.snapshot.as_ref()),
+            other.live_backend.as_ref().or(other.snapshot.as_ref()),
+        ) {
+            (Some(a), Some(b)) => a.shares(b),
+            _ => false,
+        }
+    }
+    pub fn accept_signal(&mut self) {
+        self.explorer = None;
+        self.saved_inputs = false;
+    }
+    pub fn detached(&self) -> Self {
+        let mut model = self.clone();
+        model.live_backend = self
+            .live_backend
+            .as_ref()
+            .or(self.snapshot.as_ref())
+            .map(|b| b.pinned());
+        model.snapshot = model.live_backend.as_ref().map(|b| b.pinned());
+        model
+    }
     pub fn shares_saved_inputs(&self) -> bool {
         self.saved_inputs
     }
@@ -43,6 +72,14 @@ impl PublishedModel {
         }
         Ok(())
     }
+    pub fn invalidate_environment(&mut self, hashes: &Value) -> Result<(), CoreError> {
+        let store = Store::signal_reader(self)?;
+        if store.signal_environment(hashes)? {
+            self.saved_inputs = false;
+            self.explorer = None;
+        }
+        Ok(())
+    }
     pub fn query(&self, request: &Value) -> Result<Value, CoreError> {
         match self.query_current(request) {
             Err(CoreError::Invalid(message))
@@ -55,8 +92,14 @@ impl PublishedModel {
     }
     fn query_current(&self, request: &Value) -> Result<Value, CoreError> {
         let store = Store::reader(self)?;
+        if request["kind"] == "module_closure" {
+            return store.module_closure(request);
+        }
         if request["kind"] == "module_inventory" {
             return store.module_inventory();
+        }
+        if request["kind"] == "module_version" {
+            return store.evaluate(&json!({"method":"module_version","id":request["id"]}));
         }
         let mut inputs = crate::EngineInputs::default();
         for buffer in request["buffers"].as_array().into_iter().flatten() {

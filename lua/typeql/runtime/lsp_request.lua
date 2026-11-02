@@ -1,7 +1,8 @@
--- A disposable request VM. The stable transport retains only the native store.
+-- Request-local views over the native store and live module implementations.
 local M={}
 function M.evaluate(message)
   local N=require('typeql.native')
+  require('typeql.runtime.definitions').begin_request()
   local session
   local model_inputs
   local inputs,cacheable,work
@@ -18,21 +19,23 @@ function M.evaluate(message)
       local operation=message.operation
       local result
       if operation=='prepare' then result=true
-      elseif operation=='recalculation_work' then
-        result=N.request{operation='storage',method='construction_work'}
-      elseif operation=='module_work' then result=N.request{operation='storage',method='module_work',modules=request.modules}
+      elseif operation=='module_work' then result=N.request{operation='storage',method='module_work',modules=request.modules,roots=request.roots,exclude=request.exclude,project=request.project}
       elseif operation=='module' then session.module(request.name);result=true
-      elseif operation=='model' then N.request{operation='storage',method='check_dirty'};session.project();result=true
+      elseif operation=='model' then N.request{operation='storage',method='check_dirty'};session.project(message.fresh_factory);result=true
       elseif operation=='recalculate' then
-        if request.application.construction then require('typeql.runtime.definitions').resume(os.getenv('TYPEQL_PROJECT_MODULE') or 'project');N.request{operation='catalog',method='restore'}
-        elseif type(request.application.document)=='string' then session.document(request.application.document) else session.project() end
-        N.request{operation='storage',method='check_dirty',roots=request.application.construction and {request.application.id} or nil}
+        if type(request.application.document)=='string' then session.document(request.application.document) else session.project() end
+        N.request{operation='storage',method='check_dirty',roots=nil}
         N.request{operation='storage',method='recipe_enter',id=request.application.id}
         require('typeql.runtime.definitions').recalculate(request.application);result=true
       elseif operation=='calculation_error' then result=N.request{operation='storage',method='work_error',id=request.id,message=request.message,inputs=request.inputs}
       elseif operation=='diagnostic' then
         session.document(request.uri);result=require('typeql.json').array()
         local path=require('typeql.paths').from_uri(request.uri)
+        local syntax=N.request{operation='storage',method='syntax_state',path=path}
+        for _,failure in ipairs(syntax.errors or {}) do
+          local position={line=math.max(0,failure.line-1),character=0}
+          result[#result+1]={range={start=position,['end']=position},severity=1,source='TypeQL',message=failure.message}
+        end
         for _,failure in ipairs(N.request{operation='storage',method='work_errors'}) do
           if failure.path==path or session.dependencies[failure.path] then
             local position={line=failure.path==path and math.max(0,(failure.line or 1)-1) or 0,character=0}
@@ -74,8 +77,10 @@ function M.evaluate(message)
       return result
     end)
   end,debug.traceback)
+  local stats=ok and N.request{operation='storage',method='stats'}
+  if ok and session then require('typeql.lsp.session').committed(session) end
   local response=ok and {ok=true,result=result,inputs=inputs,cacheable=cacheable,model_built=require('typeql.runtime.definitions').built==true,recipes_executed=require('typeql.runtime.definitions').executed_recipes or 0,factory_fallback=require('typeql.runtime.definitions').factory_fallback,
-    storage=N.request{operation='storage',method='stats'}}
+    storage=stats}
     or {ok=false,error=tostring(result),code=not ok and require('typeql.native').error_code(result) or nil}
   response.dependencies=require('typeql.json').array()
   response.work=work

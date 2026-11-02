@@ -81,7 +81,6 @@ pub struct Snapshot {
     pub(super) database: Arc<redb::Database>,
     pub(super) transaction: Arc<super::transaction::ReadSnapshot>,
     pub(super) revision: u64,
-    pub(super) semantic_revision: u64,
 }
 impl Snapshot {
     pub(super) fn new(database: Arc<redb::Database>) -> Result<Arc<Self>, crate::CoreError> {
@@ -93,22 +92,21 @@ impl Snapshot {
             )
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
         );
-        let (revision, semantic_revision) = transaction
-            .open_table(super::META)
-            .ok()
-            .and_then(|table| {
-                table.get("project").ok().flatten().map(|v| {
-                    super::decode::<super::Project>(v.value())
-                        .map(|p| (p.storage_revision, p.semantic_revision))
+        let revision =
+            transaction
+                .open_table(super::META)
+                .ok()
+                .and_then(|table| {
+                    table.get("project").ok().flatten().map(|v| {
+                        super::decode::<super::Project>(v.value()).map(|p| p.storage_revision)
+                    })
                 })
-            })
-            .transpose()?
-            .unwrap_or_default();
+                .transpose()?
+                .unwrap_or_default();
         Ok(Arc::new(Self {
             database,
             transaction,
             revision,
-            semantic_revision,
         }))
     }
     /// Extra disk bytes owned by this snapshot: a read transaction pins pages.
@@ -121,15 +119,19 @@ pub(crate) struct Backend {
     // The base and its delta are one publication. A reader must never mix a
     // replacement base with the preceding delta while contexts adopt commits.
     pub(super) view: Arc<RwLock<(Arc<Snapshot>, Arc<Layer>)>>,
-    pub(super) signal_sequence: Arc<std::sync::atomic::AtomicU64>,
     pub(super) limit: Arc<std::sync::atomic::AtomicU64>,
 }
 impl Backend {
-    pub(super) fn pinned(&self) -> Self {
+    pub(crate) fn shares(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.view, &other.view)
+    }
+    pub(crate) fn base_revision(&self) -> u64 {
+        self.view.read().unwrap().0.revision
+    }
+    pub(crate) fn pinned(&self) -> Self {
         Self {
             view: Arc::new(RwLock::new(self.view.read().unwrap().clone())),
             limit: self.limit.clone(),
-            signal_sequence: self.signal_sequence.clone(),
         }
     }
     pub(crate) fn semantic_base_epoch(&self) -> u64 {
@@ -138,7 +140,6 @@ impl Backend {
     pub(super) fn new(base: Arc<Snapshot>) -> Self {
         Self {
             view: Arc::new(RwLock::new((base, Arc::new(Layer::default())))),
-            signal_sequence: Arc::new(std::sync::atomic::AtomicU64::new(2)),
             limit: Arc::new(std::sync::atomic::AtomicU64::new(64 * 1024 * 1024)),
         }
     }

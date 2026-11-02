@@ -255,9 +255,24 @@ fn generated_large_model_serves_snapshots_during_edits_and_recalculation() {
         );
         lsp.change(&module, &edited, version);
         let started = Instant::now();
-        let hover = lsp.hover(&path, 3, 15, Duration::from_secs(2));
+        let hover = loop {
+            let hover = lsp.hover(&path, 3, 15, Duration::from_secs(1));
+            if hover["data"]["freshness"]["state"] == "current" {
+                break hover;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "no current hover after edit: {hover}"
+            );
+        };
         hover_max = hover_max.max(started.elapsed());
-        assert!(hover["contents"]["value"].is_string());
+        assert_eq!(hover["data"]["freshness"]["state"], "current");
+        assert!(
+            hover["contents"]["value"]
+                .as_str()
+                .is_some_and(|s| s.contains(if version % 2 == 0 { "Number" } else { "not_()" })),
+            "{hover}"
+        );
         assert!(started.elapsed() < Duration::from_secs(2));
     }
     let started = Instant::now();

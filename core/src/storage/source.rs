@@ -3,6 +3,31 @@
 use super::*;
 use serde_json::Value;
 use typeql_protocol::lua::Tokens;
+fn intersects(region: &Region, range: &std::ops::Range<usize>) -> bool {
+    if range.is_empty() {
+        region.start < range.start && range.start < region.end
+    } else {
+        region.start < range.end && range.start < region.end
+    }
+}
+fn syntax_ranges(file: &FileRecord) -> Vec<std::ops::Range<usize>> {
+    if file.syntax.is_empty() {
+        return Vec::new();
+    }
+    if file.localized {
+        return file
+            .syntax
+            .iter()
+            .filter_map(|e| e.operator.clone())
+            .collect();
+    }
+    file.last_good
+        .as_deref()
+        .zip(file.source.as_deref())
+        .and_then(|(before, after)| typeql_protocol::lua::token_edits_recover(before, after))
+        .map(|edits| edits.into_iter().map(|e| e.before).collect())
+        .unwrap_or_else(|| vec![0..usize::MAX])
+}
 pub(super) struct Analysis {
     file: FileRecord,
     statements: Vec<typeql_protocol::lua::Statement>,
@@ -12,6 +37,7 @@ pub(super) struct PositionMap {
     to: String,
     a: Tokens,
     b: Tokens,
+    edits: Vec<typeql_protocol::lua::TokenEdit>,
 }
 impl Store {
     pub(super) fn source_record(&self, path: &str) -> Result<Option<FileRecord>> {
@@ -78,9 +104,19 @@ impl Store {
             Ok(file.locations_source.zip(current).filter(|(a, b)| a != b))
         })?;
         let map = sources.and_then(|(from, to)| {
-            let a = Tokens::parse(&from)?;
-            let b = Tokens::parse(&to)?;
-            (a.hash == b.hash).then(|| std::sync::Arc::new(PositionMap { from, to, a, b }))
+            let a = Tokens::recovering(&from)?;
+            let b = Tokens::recovering(&to)?;
+            {
+                let edits =
+                    typeql_protocol::lua::token_edits_recover(&from, &to).unwrap_or_default();
+                Some(std::sync::Arc::new(PositionMap {
+                    from,
+                    to,
+                    a,
+                    b,
+                    edits,
+                }))
+            }
         });
         self.position_cache.borrow_mut().insert(path, map.clone());
         Ok(map)
@@ -89,21 +125,9 @@ impl Store {
         let Some(map) = self.sources(path)? else {
             return Ok(offset);
         };
-        Ok(map.b.map_byte(&map.a, offset as usize) as u64)
+        Ok(map.offset(offset as usize, true, false) as u64)
     }
     pub(super) fn position_definition(&self, value: &mut Value, original: bool) -> Result<()> {
-        fn map_line(from: &str, to: &str, a: &Tokens, b: &Tokens, line: u64) -> u64 {
-            let offset = from
-                .split_inclusive('\n')
-                .take(line.saturating_sub(1) as usize)
-                .map(str::len)
-                .sum::<usize>();
-            to.as_bytes()[..a.map_byte(b, offset).min(to.len())]
-                .iter()
-                .filter(|&&c| c == b'\n')
-                .count() as u64
-                + 1
-        }
         fn visit(db: &Store, value: &mut Value, original: bool) -> Result<()> {
             match value {
                 Value::Object(object) => {
@@ -116,15 +140,9 @@ impl Store {
                         .map(str::to_owned)
                     {
                         if let Some(map) = db.sources(&path)? {
-                            let (from, to, a, b) = if original {
-                                (&map.to, &map.from, &map.b, &map.a)
-                            } else {
-                                (&map.from, &map.to, &map.a, &map.b)
-                            };
                             for key in ["line", "last", "first", "start_line", "end_line"] {
                                 if let Some(line) = object.get(key).and_then(Value::as_u64) {
-                                    object
-                                        .insert(key.into(), map_line(from, to, a, b, line).into());
+                                    object.insert(key.into(), map.line(line, original).into());
                                 }
                             }
                             for key in ["start_byte", "end_byte"] {
@@ -132,9 +150,9 @@ impl Store {
                                     object.insert(
                                         key.into(),
                                         (if key == "end_byte" {
-                                            a.map_end_byte(b, byte as usize)
+                                            map.offset(byte as usize, original, true)
                                         } else {
-                                            a.map_byte(b, byte as usize)
+                                            map.offset(byte as usize, original, false)
                                         } as u64)
                                             .into(),
                                     );
@@ -144,7 +162,7 @@ impl Store {
                                 if let Some(byte) = object.get("offset").and_then(Value::as_u64) {
                                     object.insert(
                                         "offset".into(),
-                                        (a.map_byte(&b, byte as usize) as u64).into(),
+                                        (map.offset(byte as usize, original, false) as u64).into(),
                                     );
                                 }
                             }
@@ -163,9 +181,9 @@ impl Store {
                                         binding.insert(
                                             key.into(),
                                             (if key == "end" || key == "end_byte" {
-                                                a.map_end_byte(b, byte as usize)
+                                                map.offset(byte as usize, original, true)
                                             } else {
-                                                a.map_byte(b, byte as usize)
+                                                map.offset(byte as usize, original, false)
                                             } as u64)
                                                 .into(),
                                         );
@@ -434,6 +452,70 @@ impl Store {
         next: Option<&str>,
         persist: bool,
     ) -> Result<Vec<u64>> {
+        if let Some(recovery) = next
+            .map(|s| {
+                typeql_protocol::lua::recover(
+                    file.last_good.as_deref().or(file.source.as_deref()),
+                    s,
+                )
+            })
+            .filter(|r| r.localized && !r.errors.is_empty())
+        {
+            let mut executable = file.clone();
+            executable.source = file.last_good.clone().or(file.source.clone());
+            executable.locations_source = executable.source.clone();
+            let roots =
+                self.source_changes(&executable, recovery.runtime_source.as_deref(), persist)?;
+            let marked = read!(self, tx, {
+                let mut owners = Vec::new();
+                let regions = tx
+                    .open_table(REGIONS)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                for entry in tx
+                    .open_multimap_table(REGION_FILES)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .get(file.id)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                {
+                    let id = entry
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                        .value();
+                    if let Some(row) = regions
+                        .get(id)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    {
+                        let region: Region = decode(row.value())?;
+                        if recovery.errors.iter().any(|e| {
+                            e.previous
+                                .as_ref()
+                                .is_some_and(|op| op.start <= region.start && region.end <= op.end)
+                        }) {
+                            owners.push(region.owner);
+                        }
+                    }
+                }
+                for entry in tx
+                    .open_multimap_table(MODULE_FILES)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .get(file.id)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                {
+                    owners.push(
+                        entry
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                            .value(),
+                    );
+                }
+                Ok(owners)
+            })?;
+            self.write(|tx| {
+                for id in marked {
+                    tx.set_readiness(id, State::Stale)?;
+                }
+                Ok(())
+            })?;
+            return Ok(roots);
+        }
         let (mut regions, mut function_intervals) = read!(self, tx, {
             let ids = tx
                 .open_multimap_table(REGION_FILES)
@@ -501,18 +583,34 @@ impl Store {
                 }
             }
         }
-        let edits = file
-            .source
-            .as_deref()
-            .zip(next)
-            .and_then(|(a, b)| typeql_protocol::lua::token_edits(a, b));
+        let edits = (if file.syntax.is_empty() {
+            file.source.as_deref()
+        } else {
+            file.last_good.as_deref()
+        })
+        .zip(next)
+        .and_then(|(a, b)| typeql_protocol::lua::token_edits_recover(a, b));
         if edits.as_ref().is_some_and(Vec::is_empty) {
             return Ok(Vec::new());
         }
+        let recovery = next.map(|s| {
+            typeql_protocol::lua::recover(file.last_good.as_deref().or(file.source.as_deref()), s)
+        });
+        let broken = recovery.as_ref().is_some_and(|r| !r.errors.is_empty());
         let mut outside = edits.is_none();
         let mut roots = HashSet::new();
         if let Some(edits) = &edits {
             for edit in edits {
+                if recovery.as_ref().is_some_and(|r| {
+                    r.localized
+                        && r.errors.iter().any(|e| {
+                            e.operator.as_ref().is_some_and(|op| {
+                                op.start <= edit.after.start && edit.after.end <= op.end
+                            })
+                        })
+                }) {
+                    continue;
+                }
                 let matched = regions.iter().filter(|(_, r)| {
                     r.start <= edit.before.start
                         && r.end >= edit.before.end
@@ -546,7 +644,8 @@ impl Store {
                 })
                 .collect::<Result<Vec<_>>>()
         })?;
-        if !modules.is_empty()
+        if !broken
+            && !modules.is_empty()
             && next.is_some_and(|source| {
                 !typeql_protocol::lua::module_policy(source)
                     .conservative
@@ -554,6 +653,25 @@ impl Store {
             })
         {
             outside = true;
+        }
+        if broken {
+            self.write(|tx| {
+                for (_, region) in &regions {
+                    if edits
+                        .as_ref()
+                        .is_none_or(|edits| edits.iter().any(|e| intersects(region, &e.before)))
+                    {
+                        tx.set_readiness(region.owner, State::Stale)?;
+                    }
+                }
+                for id in modules {
+                    tx.set_readiness(id, State::Stale)?;
+                }
+                Ok(())
+            })?;
+            // Execution keeps last-good values. A syntax-only change cannot
+            // invalidate consumers of those unchanged values.
+            return Ok(Vec::new());
         }
         roots.extend(modules);
         if outside {
@@ -809,7 +927,7 @@ mod propagation_tests {
         std::fs::remove_file(path).unwrap();
     }
     #[test]
-    fn trivia_marks_nothing_and_helper_or_invalid_syntax_marks_every_declaration() {
+    fn trivia_marks_nothing_and_semantic_helper_edits_mark_every_declaration() {
         let path = std::env::temp_dir().join(format!(
             "typeql-source-fallback-{}-{:?}.lua",
             std::process::id(),
@@ -826,11 +944,7 @@ mod propagation_tests {
             .source_changes(&record, Some(&format!("-- trivia\n{before}")), false)
             .unwrap()
             .is_empty());
-        for after in [
-            Some(before.replace("helper=1", "helper=2")),
-            Some("local helper=".into()),
-            None,
-        ] {
+        for after in [Some(before.replace("helper=1", "helper=2")), None] {
             let roots = db.source_changes(&record, after.as_deref(), false).unwrap();
             assert!(roots.contains(&file));
             db.invalidate(&roots).unwrap();
@@ -986,5 +1100,188 @@ impl Store {
             candidates.dedup();
             Ok(candidates.get(ordinal as usize).copied())
         })
+    }
+}
+
+impl Store {
+    pub(super) fn syntax_state(&self, path: &str) -> Result<Value> {
+        let Some(file) = self.source_record(path)? else {
+            return Ok(serde_json::json!({}));
+        };
+        Ok(
+            serde_json::json!({"last_good_source":file.last_good,"runtime_source": if file.syntax.is_empty() || file.localized { file.last_good.as_ref().or(file.source.as_ref()) } else { None }, "errors":file.syntax,"localized":file.localized}),
+        )
+    }
+    pub(super) fn mark_syntax(&self, path: &str) -> Result<()> {
+        let Some(file) = self.source_record(path)? else {
+            return Ok(());
+        };
+        if file.syntax.is_empty() {
+            return Ok(());
+        }
+        let failed = syntax_ranges(&file);
+        let owners = read!(self, tx, {
+            let regions = tx
+                .open_table(REGIONS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let files = tx
+                .open_multimap_table(REGION_FILES)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let mut owners = Vec::new();
+            for id in files
+                .get(file.id)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            {
+                let id = id
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .value();
+                if let Some(row) = regions
+                    .get(id)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                {
+                    let region: Region = decode(row.value())?;
+                    if failed.iter().any(|range| intersects(&region, range)) {
+                        owners.push(region.owner);
+                    }
+                }
+            }
+            Ok(owners)
+        })?;
+        self.write(|tx| {
+            for id in owners {
+                tx.set_readiness(id, State::Stale)?;
+            }
+            Ok(())
+        })
+    }
+}
+impl Store {
+    pub(super) fn syntax_failed(&self, id: u64) -> Result<bool> {
+        read!(self, tx, {
+            let index = tx
+                .open_table(REGION_IDS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let Some(region) = index
+                .get(id)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            else {
+                return Ok(false);
+            };
+            let regions = tx
+                .open_table(REGIONS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let Some(row) = regions
+                .get(region.value())
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            else {
+                return Ok(false);
+            };
+            let region: Region = decode(row.value())?;
+            let files = tx
+                .open_table(FILES)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let Some(row) = files
+                .get(region.file)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            else {
+                return Ok(false);
+            };
+            let file: FileRecord = decode(row.value())?;
+            Ok(syntax_ranges(&file)
+                .iter()
+                .any(|range| intersects(&region, range)))
+        })
+    }
+}
+
+#[cfg(test)]
+mod syntax_signal_tests {
+    use super::*;
+    #[test]
+    fn a_broken_operator_hides_its_declaration_without_marking_its_descendants() {
+        let path =
+            std::env::temp_dir().join(format!("typeql-syntax-signal-{}.lua", std::process::id()));
+        let before = "core.a=foo.value\ncore.b=1\n";
+        std::fs::write(&path, before).unwrap();
+        let db = Store::memory().unwrap();
+        db.file(&path.to_string_lossy(), None).unwrap();
+        let mut ids = Vec::new();
+        for (line, name) in [(1, "a"), (2, "b")] {
+            let id = db.allocate().unwrap();
+            db.save(Role::Declaration,&id,&serde_json::json!({"project":900,"name":name,"definition":{"path":path,"line":line},"domain":"1","result":"1"})).unwrap();
+            ids.push(id);
+        }
+        let descendant = db.allocate().unwrap();
+        db.save(Role::Metric, &descendant, &"last good".to_owned())
+            .unwrap();
+        db.extend_dependencies(descendant, &[ids[0]]).unwrap();
+        db.commit().unwrap();
+        db.start_command().unwrap();
+        db.signal_buffers(
+            &[(
+                path.to_string_lossy().into_owned(),
+                Some("core.a=foo.\ncore.b=1\n".into()),
+            )]
+            .into(),
+        )
+        .unwrap();
+        assert!(db.invalidated(ids[0]).unwrap());
+        assert!(!db.invalidated(ids[1]).unwrap());
+        assert!(!db.invalidated(descendant).unwrap());
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+impl PositionMap {
+    fn offset(&self, byte: usize, reverse: bool, end: bool) -> usize {
+        let (a, b) = if reverse {
+            (&self.b, &self.a)
+        } else {
+            (&self.a, &self.b)
+        };
+        if a.hash == b.hash {
+            return if end {
+                a.map_end_byte(b, byte)
+            } else {
+                a.map_byte(b, byte)
+            };
+        }
+        let mut delta = 0isize;
+        for edit in &self.edits {
+            let (from, to) = if reverse {
+                (&edit.after, &edit.before)
+            } else {
+                (&edit.before, &edit.after)
+            };
+            if byte < from.start {
+                break;
+            }
+            if byte <= from.end {
+                return if end || byte == from.end {
+                    to.end
+                } else {
+                    to.start
+                };
+            }
+            delta += to.len() as isize - from.len() as isize;
+        }
+        byte.saturating_add_signed(delta)
+    }
+    fn line(&self, line: u64, reverse: bool) -> u64 {
+        let (from, to) = if reverse {
+            (&self.to, &self.from)
+        } else {
+            (&self.from, &self.to)
+        };
+        let byte = from
+            .split_inclusive('\n')
+            .take(line.saturating_sub(1) as usize)
+            .map(str::len)
+            .sum();
+        to.as_bytes()[..self.offset(byte, reverse, false).min(to.len())]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count() as u64
+            + 1
     }
 }

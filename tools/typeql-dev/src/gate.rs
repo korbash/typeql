@@ -184,6 +184,7 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
         }};
     }
     let ready = step!("frontend", frontend(sdk))
+        && step!("release binaries", build(sdk, true))
         && step!(
             "debug fixtures",
             cargo(sdk, "app", "build", &["--bin", "typeql-lsp", "--examples"])
@@ -209,31 +210,35 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
             }
         }
         if full || rust_ok {
-            if step!("release binaries", build(sdk, true)) {
-                let production_ok =
-                    step!("Rust app production", rust(sdk, "app", true, &mut details));
-                if full || production_ok {
-                    step!("Lua syntax", lua(sdk));
-                    step!("Lua and SQL suites", sql_and_lua(sdk));
-                    step!("Zed", zed(sdk));
-                } else {
-                    for name in ["Lua syntax", "Lua and SQL suites", "Zed"] {
-                        rows.push((name.to_string(), std::time::Duration::ZERO, "SKIP"));
-                    }
-                }
+            step!(
+                "change propagation 2k (release)",
+                cargo(
+                    sdk,
+                    "app",
+                    "test",
+                    &[
+                        "--release",
+                        "--lib",
+                        "change_propagation_gate_twenty_modules",
+                        "--",
+                        "--test-threads=1",
+                        "--nocapture"
+                    ]
+                )
+            );
+            let production_ok = step!("Rust app production", rust(sdk, "app", true, &mut details));
+            if full || production_ok {
+                step!("Lua syntax", lua(sdk));
+                step!("Lua and SQL suites", sql_and_lua(sdk));
+                step!("Zed", zed(sdk));
             } else {
-                for name in [
-                    "Rust app production",
-                    "Lua syntax",
-                    "Lua and SQL suites",
-                    "Zed",
-                ] {
+                for name in ["Lua syntax", "Lua and SQL suites", "Zed"] {
                     rows.push((name.to_string(), std::time::Duration::ZERO, "SKIP"));
                 }
             }
         } else {
             for name in [
-                "release binaries",
+                "change propagation 2k (release)",
                 "Rust app production",
                 "Lua syntax",
                 "Lua and SQL suites",

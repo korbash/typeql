@@ -51,7 +51,7 @@ local function sum_alternative(p,d)
   core.state(d).sum_alternative=row
   return row
 end
-local function declarations(p,d,row,identity,previous,hints,reuse)
+local function declarations(p,d,row,identity,previous,hints,reuse,local_metrics)
   local inherited={}
   for _,decl in ipairs(previous and core.state(previous).catalog or {}) do
     if core.is_expr(decl) then inherited[core.state(decl).name]=decl end
@@ -66,7 +66,7 @@ local function declarations(p,d,row,identity,previous,hints,reuse)
     local existing=(reuse or {})[name] or inherited[name]
     if existing and not (reuse and reuse[name]) and core.state(existing).doc~=f.doc then existing=nil end
     catalog[#catalog+1]=existing or core.attach_declaration(p,d,name,(hints and hints[name]) or (f.returns and f.returns) or S.any,field,
-      {identity=name==identity,unique=f.unique,doc=f.doc,formula=(E.state(row).semantic_fields or {})[name]~=nil})
+      {identity=name==identity,unique=f.unique,doc=f.doc,formula=(E.state(row).semantic_fields or {})[name]~=nil,result_local=local_metrics})
   end
   core.catalog(d,catalog)
   return d
@@ -99,7 +99,7 @@ function M.inferred(row,name,dtype,previous,hints,local_metrics,reuse)
     end
   end
   core.attach_source(s.project,d,row)
-  declarations(s.project,d,row,nil,previous,hints,reuse)
+  declarations(s.project,d,row,nil,previous,hints,reuse,grouping~=nil or local_metrics)
   if previous then
     core.state(d).declared_parent=core.state(previous).declared_parent
     core.state(d).masked_fields=core.state(previous).masked_fields

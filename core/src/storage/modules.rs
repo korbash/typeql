@@ -3,10 +3,58 @@ use super::facade::Definition;
 use super::*;
 use serde_json::{json, Value};
 pub(super) const MODULES: TableDefinition<&str, u64> = TableDefinition::new("modules.by_name");
-pub(super) const MODULE_SOURCES: TableDefinition<u64, u64> =
-    TableDefinition::new("modules.sources");
-pub(super) const SOURCE_VERSIONS: TableDefinition<u64, &[u8]> =
-    TableDefinition::new("modules.source_versions");
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn changing_an_input_preserves_proofs_for_import_pruning() {
+        let root = std::env::temp_dir().join(format!(
+            "typeql-module-proofs-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let child = root.join("child.lua");
+        let parent = root.join("parent.lua");
+        std::fs::write(&child, "return 1\n").unwrap();
+        std::fs::write(&parent, "return require('child')\n").unwrap();
+        let db = Store::memory().unwrap();
+        db.prepare(root.to_str().unwrap(), "engine").unwrap();
+        let child_file = db.file(child.to_str().unwrap(), None).unwrap();
+        let parent_file = db.file(parent.to_str().unwrap(), None).unwrap();
+        let value = db.allocate().unwrap();
+        db.save(
+            Role::Definition,
+            &value,
+            &Definition::Literal { value: json!(1) },
+        )
+        .unwrap();
+        let publish = |name: &str, path: &Path, inputs: Vec<u64>| {
+            evaluate(&db, &json!({"method":"module_put","name":name,"path":path,"value":value,"inputs":inputs,"conservative":[]})).unwrap()
+        };
+        let child_id = publish("child", &child, vec![child_file]).as_u64().unwrap();
+        let parent_id = publish("parent", &parent, vec![parent_file, child_id])
+            .as_u64()
+            .unwrap();
+        db.commit().unwrap();
+        std::fs::write(&child, "local unused=2\nreturn 1\n").unwrap();
+        db.start_command().unwrap();
+        db.prepare(root.to_str().unwrap(), "engine").unwrap();
+        db.start_command().unwrap();
+        assert!(db.saved_checks(parent_id).unwrap().is_some());
+        publish("child", &child, vec![child_file]);
+        let work = evaluate(&db, &json!({"method":"module_work"})).unwrap();
+        assert_eq!(
+            work,
+            json!([]),
+            "An unchanged export must prune its importer"
+        );
+        db.commit().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
 pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
     let method = request["method"].as_str().unwrap_or("");
     if method == "module_work" {
@@ -27,7 +75,8 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 .collect::<Result<Vec<_>>>()?;
             Ok(entries)
         })?;
-        let requested = request["modules"].as_array();
+        let selection = request["modules"].as_array();
+        let requested = selection.or_else(|| request["roots"].as_array());
         let requested_ids = requested
             .into_iter()
             .flatten()
@@ -43,14 +92,34 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             .into_iter()
             .collect::<std::collections::BTreeMap<_, _>>();
         if let Some(requested) = requested {
-            candidates.retain(|name, _| requested_ids.contains_key(name));
+            if selection.is_some() {
+                candidates.retain(|name, _| requested_ids.contains_key(name));
+            }
             for row in requested {
                 if let Some(name) = row["name"].as_str() {
                     candidates.insert(name.into(), requested_ids[name]);
                 }
             }
         }
+        for name in request["exclude"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            candidates.remove(name);
+        }
         let mut pending = std::collections::BTreeMap::new();
+        let project_roots = request["project"]
+            .as_str()
+            .map(|name| {
+                let mut roots = vec![db.selected_id(Role::Definition, &format!("module:{name}"))?];
+                if let Some(registry) = db.find_selected_id(Role::Definition, name)? {
+                    roots.push(registry);
+                }
+                Ok::<_, crate::CoreError>(roots)
+            })
+            .transpose()?;
         // Conservative units invalidate their consumers before selecting work.
         for &id in candidates.values() {
             let conservative = read!(db, tx, {
@@ -92,17 +161,7 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 row.as_ref()
                     .is_none_or(|row| row.body["path"] != planned["path"])
             });
-            let mut scopes_current = true;
-            for scope in row
-                .as_ref()
-                .into_iter()
-                .flat_map(|r| r.body["declarations"].as_array())
-                .flatten()
-                .filter_map(Value::as_u64)
-            {
-                scopes_current &= !db.invalidated(scope)? || db.check_current(scope)?;
-            }
-            if !path_changed && scopes_current && (!db.invalidated(id)? || db.check_current(id)?) {
+            if !path_changed && (!db.invalidated(id)? || db.check_current(id)?) {
                 continue;
             }
             if row.as_ref().is_some_and(|row| row.deleted) {
@@ -141,10 +200,39 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                     }
                 }
             }
-            pending.insert(
-                id,
-                json!({"id":id,"name":name,"path":path,"inputs":inputs,"exists":row.is_some()}),
-            );
+            let mut work =
+                json!({"id":id,"name":name,"path":path,"inputs":inputs,"exists":row.is_some()});
+            if let Some(roots) = &project_roots {
+                work["affects_project"] = json!(read!(db, tx, {
+                    let reverse = tx
+                        .open_multimap_table(DEPENDENTS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    let mut seen = HashSet::new();
+                    let mut todo = vec![id];
+                    let mut reaches_project = false;
+                    while let Some(dependency) = todo.pop() {
+                        if roots.contains(&dependency) {
+                            reaches_project = true;
+                            break;
+                        }
+                        if !seen.insert(dependency) {
+                            continue;
+                        }
+                        for dependent in reverse
+                            .get(dependency)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                        {
+                            todo.push(
+                                dependent
+                                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                                    .value(),
+                            );
+                        }
+                    }
+                    Ok(reaches_project)
+                })?);
+            }
+            pending.insert(id, work);
         }
         let mut ordered = Vec::new();
         while !pending.is_empty() {
@@ -178,7 +266,32 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
     let id = db.selected_id(Role::Definition, &format!("module:{name}"))?;
     if method == "module_get" {
         db.file(path, None)?;
-        let source = db.source_record(path)?.and_then(|file| file.source);
+        if db
+            .source_record(path)?
+            .is_some_and(|file| !file.syntax.is_empty() && !file.localized)
+        {
+            let previous = db
+                .record_bytes(Role::Definition, &id)?
+                .map(|(_, bytes)| decode::<Record<Definition>>(&bytes))
+                .transpose()?;
+            if let Some(Record {
+                body: Definition::Module { value, inputs, .. },
+                ..
+            }) = previous
+            {
+                return Ok(
+                    json!({"id":id,"value":value,"inputs":inputs,"last_good":true,"version":db.saved_checks(id)?}),
+                );
+            }
+            return Err(format!("Syntax error cannot be localized in {path}").into());
+        }
+        let source = db.source_record(path)?.and_then(|file| {
+            if file.localized && !file.syntax.is_empty() {
+                file.last_good
+            } else {
+                file.source
+            }
+        });
         let policy = source
             .as_deref()
             .map(typeql_protocol::lua::module_policy)
@@ -191,14 +304,6 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
         } else {
             None
         };
-        if let Some(Definition::Module { declarations, .. }) = &cached {
-            for &scope in declarations {
-                if db.invalidated(scope)? {
-                    cached = None;
-                    break;
-                }
-            }
-        }
         // Export reuse does not imply that every requested lexical capture is
         // current. A change wave must publish those captures before readers run.
         for offset in request["offsets"]
@@ -219,9 +324,8 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 break;
             }
         }
-        if cached.is_none() {
-            db.context_compute(Some(id), Some(path))?;
-        }
+        // Ordinary imports can progress independently of a failed saved
+        // factory. Registry construction owns the saved-builder guard.
         return Ok(match cached {
             Some(Definition::Module {
                 value,
@@ -230,7 +334,7 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 path: cached_path,
                 ..
             }) if (db.overlay.is_some() || conservative.is_empty()) && cached_path == path => {
-                json!({"id":id,"value":value,"inputs":inputs,"policy":policy})
+                json!({"id":id,"value":value,"version":db.saved_checks(id)?,"inputs":inputs,"policy":policy})
             }
             _ => json!({"id":id,"policy":policy}),
         });
@@ -257,50 +361,26 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             .map(|policy| policy.imports)
             .unwrap_or_default()
     };
-    let source_version = (
-        source.as_ref().and_then(|file| file.active_hash.clone()),
-        source.as_ref().and_then(|file| file.semantic_hash.clone()),
-    );
-    let source_id = db.identity("module-source", &source_version, false)?;
-    let source_bytes = encode(&source_version)?;
     db.save(
         Role::Definition,
         &id,
         &Definition::Module {
             name: name.into(),
             path: path.into(),
-            // Input versions are presentation/planning metadata. Updating
-            // them must not copy an otherwise unchanged export descriptor.
-            source_hash: None,
-            source_fingerprint: None,
             requires,
             value: request["value"].as_u64().ok_or("missing module value")?,
             inputs,
-            declarations: request["declarations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_u64)
-                .collect(),
             conservative,
         },
     )?;
     db.write(|tx| {
-        tx.open_table(SOURCE_VERSIONS)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            .insert(source_id, source_bytes.as_slice())
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        tx.open_table(MODULE_SOURCES)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            .insert(id, source_id)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         tx.open_table(MODULES)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?
             .insert(name, id)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         Ok(())
     })?;
-    let file = db.file(path, None)?;
+    let file = source.as_ref().ok_or("missing module source")?.id;
     db.write(|tx| {
         tx.open_multimap_table(source::MODULE_FILES)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -318,10 +398,6 @@ impl Store {
         struct ModuleHeader {
             path: String,
             #[serde(default)]
-            source_hash: Option<String>,
-            #[serde(default)]
-            source_fingerprint: Option<String>,
-            #[serde(default)]
             requires: Vec<String>,
             #[serde(default)]
             conservative: Vec<String>,
@@ -335,11 +411,6 @@ impl Store {
             let objects = tx
                 .open_table(OBJECTS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let sources = match tx.open_table(MODULE_SOURCES) {
-                Ok(table) => Some(table),
-                Err(redb::TableError::TableDoesNotExist(_)) => None,
-                Err(error) => return Err(crate::CoreError::Storage(error.to_string())),
-            };
             let mut rows = Vec::new();
             for row in names
                 .iter()
@@ -353,24 +424,8 @@ impl Store {
                     })
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 if let Some(header) = header.filter(|header| !header.deleted) {
-                    let mut body = header.body;
-                    if let Some(sources) = &sources {
-                        if let Some(source) = sources
-                            .get(id.value())
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        {
-                            if let Some(bytes) = tx
-                                .open_table(SOURCE_VERSIONS)
-                                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                                .get(source.value())
-                                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                            {
-                                (body.source_hash, body.source_fingerprint) =
-                                    decode(bytes.value())?;
-                            }
-                        }
-                    }
-                    rows.push(json!({"name":name.value(),"path":body.path,"source_hash":body.source_hash,"source_fingerprint":body.source_fingerprint,"requires":body.requires,"conservative":body.conservative}));
+                    let body = header.body;
+                    rows.push(json!({"name":name.value(),"path":body.path,"requires":body.requires,"conservative":body.conservative}));
                 }
             }
             Ok(json!({"modules":rows}))
@@ -608,5 +663,68 @@ impl Store {
             ready.extend(waiting.remove(&id).into_iter().flatten());
         }
         Ok(())
+    }
+}
+
+impl Store {
+    /// The same observed dependency edges used by invalidation determine unit
+    /// inputs. No app-side reconstruction of the require graph is needed.
+    pub(crate) fn module_closure(&self, request: &Value) -> Result<Value> {
+        let roots = read!(self, tx, {
+            let mut roots = Vec::new();
+            if let Some(name) = request["module"].as_str() {
+                if let Some(row) = tx
+                    .open_table(MODULES)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .get(name)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                {
+                    roots.push(row.value());
+                }
+            } else if let Some(path) = request["path"].as_str() {
+                if let Some(id) = tx
+                    .open_table(FILE_PATHS)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .get(path)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                {
+                    for row in tx
+                        .open_multimap_table(source::MODULE_FILES)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                        .get(id.value())
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    {
+                        roots.push(
+                            row.map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                                .value(),
+                        );
+                    }
+                }
+            }
+            Ok(roots)
+        })?;
+        let conservative = roots.is_empty();
+        let mut todo = roots;
+        let mut seen = HashSet::new();
+        let mut files = Vec::new();
+        while let Some(id) = todo.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let input = read!(self, tx, {
+                Ok(tx
+                    .open_table(FILE_INPUTS)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .get(id)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .map(|r| decode::<FileInput>(r.value()))
+                    .transpose()?)
+            })?;
+            if let Some(input) = input {
+                files.push(json!({"path":input.path,"hash":input.semantic_hash}));
+            }
+            todo.extend(self.dependencies_of(id)?);
+        }
+        Ok(json!({"files":files,"conservative":conservative}))
     }
 }

@@ -83,29 +83,21 @@ impl Store {
         Ok(())
     }
     pub(super) fn check_dirty(&self) -> Result<()> {
-        // Disposable Lua units can ask for work repeatedly without changing
-        // the graph. Remember a completed pass, not another readiness state.
-        // A signal from a separate reader also invalidates this memo.
-        let signal = self
-            .proof_signal_epoch()
-            .ok_or("graph access outside a storage command")?;
-        if self.dirty_checked_epoch.get() == Some((self.cache_epoch.get(), signal)) {
-            return Ok(());
-        }
         self.ensure_project()?;
-        let semantic_revision = self.semantic_revision();
         let start = std::time::Instant::now();
         let ids = read!(self, tx, {
             let index = tx
-                .open_table(DIRTY)
+                .open_table(READINESS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             let mut ids = Vec::new();
             for row in index
                 .iter()
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
             {
-                let (id, _) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                ids.push(id.value());
+                let (id, flag) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                if flag.value() != 0 {
+                    ids.push(id.value());
+                }
             }
             Ok(ids)
         })?;
@@ -113,16 +105,7 @@ impl Store {
             self.check_current(id)?;
         }
         let checked = start.elapsed();
-        let proofs_before = self.proof_write_epoch();
         self.refresh_descriptors(&ids)?;
-        let proofs_after = self.proof_write_epoch();
-        if self.semantic_revision() == semantic_revision
-            && proofs_before.is_some()
-            && proofs_before == proofs_after
-        {
-            self.dirty_checked_epoch
-                .set(Some((self.cache_epoch.get(), signal)));
-        }
         if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
             eprintln!(
                 "typeql-dirty: {} rows, proofs {:?}, descriptors {:?}",
@@ -319,6 +302,19 @@ impl Store {
             }
             Some("Module" | "Registry") => {
                 if let Some(id) = value["value"].as_u64() {
+                    if value["kind"] == "Module" {
+                        let callable = self
+                            .record_bytes(Role::Definition, &id)?
+                            .map(|(_, bytes)| decode::<Record<Value>>(&bytes))
+                            .transpose()?
+                            .is_some_and(|row| row.body["kind"] == "Function");
+                        if callable {
+                            // Importers retain a callable handle. Calling it
+                            // observes its implementation separately.
+                            hash.update(id.to_le_bytes());
+                            return Ok(hash.finalize().into());
+                        }
+                    }
                     hash.update(encode(&self.semantic_version(id)?)?);
                 }
                 // Internal lexical observations serve navigation inside this
@@ -765,14 +761,7 @@ impl Store {
             return Ok(());
         }
         let current = read!(self, tx, { Ok(tx.readiness(id)? == Some(State::Current)) })?;
-        let signal = self.proof_signal_epoch();
         let proofs = current.then(|| self.check_cache.take());
-        let checked = self
-            .dirty_checked_epoch
-            .get()
-            .filter(|&(epoch, generation)| {
-                epoch == self.cache_epoch.get() && Some(generation) == signal
-            });
         let result = self.write(|tx| {
             tx.open_table(CHECKS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -780,19 +769,18 @@ impl Store {
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             Ok(())
         });
-        if result.is_ok() && current && signal == self.proof_signal_epoch() {
+        if result.is_ok() && current {
             // The current flag already certifies this published output. A
             // final input reseal changes neither it nor its consumers' values.
             *self.check_cache.borrow_mut() = proofs.unwrap();
             self.check_cache.borrow_mut().insert(id, true);
-            if let Some((_, generation)) = checked {
-                self.dirty_checked_epoch
-                    .set(Some((self.cache_epoch.get(), generation)));
-            }
         }
         result
     }
     pub(super) fn check_current(&self, root: u64) -> Result<bool> {
+        if self.syntax_failed(root)? {
+            return Ok(false);
+        }
         if let Some(value) = self.check_cache.borrow().get(&root) {
             return Ok(*value);
         }
@@ -873,10 +861,6 @@ impl Store {
                 continue;
             }
             self.note_pending_scope(id, &bytes)?;
-            if self.overlay.is_some() && !self.is_private_object(id) {
-                invalid.insert(id);
-                continue;
-            }
             if header.role == Role::Definition {
                 let row: Record<Value> = decode(&bytes)?;
                 if row.body["kind"] == "Module"
@@ -890,6 +874,9 @@ impl Store {
             }
             let versions = self.saved_checks(id)?;
             let Some(versions) = versions else {
+                if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+                    eprintln!("typeql-proof: object {id} has no saved input proof");
+                }
                 invalid.insert(id);
                 continue;
             };

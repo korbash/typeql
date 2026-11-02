@@ -106,8 +106,6 @@ mod tests {
         let db = Store::memory().unwrap();
         let request = json!({"method":"bind","scope_id":900,"name":"value","target_id":901});
         let id = db.evaluate(&request).unwrap().as_u64().unwrap();
-        let owner = db.allocate().unwrap();
-        db.replace_outputs(owner, &[id]).unwrap();
         let input = db.name_input(900, "value").unwrap();
         let consumer = db.allocate().unwrap();
         db.save(
@@ -117,13 +115,12 @@ mod tests {
         )
         .unwrap();
         db.extend_dependencies(consumer, &[input, id]).unwrap();
-        db.replace_outputs(owner, &[]).unwrap();
+        db.delete_object(id).unwrap();
         assert!(db.invalidated(consumer).unwrap());
         assert!(db.names(900, "value").unwrap().is_empty());
         let (_, bytes) = db.record_bytes(Role::Binding, &id).unwrap().unwrap();
         assert!(decode::<Record<Binding>>(&bytes).unwrap().deleted);
         assert_eq!(db.evaluate(&request).unwrap(), json!(id));
-        db.replace_outputs(owner, &[id]).unwrap();
         assert_eq!(db.names(900, "value").unwrap().len(), 1);
     }
 }

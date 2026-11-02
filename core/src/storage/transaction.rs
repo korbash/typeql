@@ -14,7 +14,8 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
-const INDEXED: redb::TableDefinition<&str, u8> = redb::TableDefinition::new("multimaps.indexed");
+pub(super) const INDEXED: redb::TableDefinition<&str, u8> =
+    redb::TableDefinition::new("multimaps.indexed");
 /// Table handles belong to an immutable transaction. Reusing them avoids a
 /// catalogue lookup and codec validation for every individual graph edge.
 pub(super) struct ReadSnapshot {
@@ -28,7 +29,7 @@ impl ReadSnapshot {
             tables: Default::default(),
         };
         macro_rules! normal {
-            ($definition:expr) => {
+            ($definition:expr $(, $effect:ident, $reset:ident)?) => {
                 match snapshot.transaction.open_table($definition) {
                     Ok(table) => {
                         snapshot
@@ -40,30 +41,22 @@ impl ReadSnapshot {
                 }
             };
         }
-        normal!(super::OBJECTS);
-        normal!(super::READINESS);
-        normal!(super::DIRTY);
-        normal!(super::checks::CHECKS);
-        normal!(super::LOOKUP);
-        normal!(super::FILE_INPUTS);
-        normal!(super::source::REGIONS);
-        normal!(super::names::VERSIONS);
-        normal!(super::modules::MODULE_SOURCES);
-        normal!(super::modules::SOURCE_VERSIONS);
-        normal!(INDEXED);
-        for definition in [super::DEPENDENCIES, super::DEPENDENTS] {
-            match snapshot.transaction.open_multimap_table(definition) {
-                Ok(table) => {
-                    snapshot
-                        .tables
-                        .insert(definition.name().into(), Box::new(Arc::new(table)));
+        macro_rules! multi {
+            ($definition:expr $(, $effect:ident, $reset:ident)?) => {
+                match snapshot.transaction.open_multimap_table($definition) {
+                    Ok(table) => {
+                        snapshot
+                            .tables
+                            .insert($definition.name().into(), Box::new(Arc::new(table)));
+                    }
+                    Err(redb::TableError::TableDoesNotExist(_)) => (),
+                    Err(error) => return Err(error),
                 }
-                Err(redb::TableError::TableDoesNotExist(_)) => (),
-                Err(error) => return Err(error),
-            }
-            let name = membership_name(definition.name());
-            normal!(redb::TableDefinition::<(&[u8], &[u8]), u8>::new(&name));
+                let name = membership_name($definition.name());
+                normal!(redb::TableDefinition::<(&[u8], &[u8]), u8>::new(&name));
+            };
         }
+        tables!(normal, multi);
         Ok(snapshot)
     }
     pub(super) fn open_table<K: Key + 'static, V: Value + 'static>(
@@ -120,11 +113,11 @@ fn membership_index(
     ))?))
 }
 pub(super) struct IndexedMulti<'a, K: Key + 'static, V: Key + 'static> {
-    table: Tracked<redb::MultimapTable<'a, K, V>>,
+    table: redb::MultimapTable<'a, K, V>,
     members: redb::Table<'a, (&'static [u8], &'static [u8]), u8>,
 }
 impl<'a, K: Key + 'static, V: Key + 'static> std::ops::Deref for IndexedMulti<'a, K, V> {
-    type Target = Tracked<redb::MultimapTable<'a, K, V>>;
+    type Target = redb::MultimapTable<'a, K, V>;
     fn deref(&self) -> &Self::Target {
         &self.table
     }
@@ -173,197 +166,6 @@ fn equivalent(name: &str, saved: &[u8], incoming: &[u8]) -> Result<bool, E> {
         && saved.semantic_hash == incoming.semantic_hash
         && saved.body == incoming.body)
 }
-/// Discard rows which became common after a builder publication. Tombstones
-/// remain when the replacement base still contains the deleted row.
-fn compact_since(
-    layer: &mut Layer,
-    base: &ReadSnapshot,
-    previous: Option<&Layer>,
-) -> Result<(), crate::CoreError> {
-    fn compact<K: Key + 'static, V: Value + 'static>(
-        layer: &mut Layer,
-        base: &ReadSnapshot,
-        definition: redb::TableDefinition<K, V>,
-        previous: Option<&Layer>,
-    ) -> Result<(), crate::CoreError> {
-        let Some(delta) = layer.normal.get_mut(definition.name()) else {
-            return Ok(());
-        };
-        if delta.cleared || delta.dropped {
-            return Ok(());
-        }
-        let table = match base.open_table(definition) {
-            Ok(table) => Some(table),
-            Err(redb::TableError::TableDoesNotExist(_)) => None,
-            Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
-        };
-        let mut common = Vec::new();
-        let old = delta.as_ref().clone();
-        let keys = changed_keys(
-            previous
-                .and_then(|p| p.normal.get(definition.name()))
-                .map(|p| &p.rows),
-            &delta.rows,
-        );
-        for key in &keys {
-            let value = &delta.rows[key];
-            let saved = table
-                .as_ref()
-                .map(|t| t.get(K::from_bytes(key)))
-                .transpose()
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .flatten();
-            let same = match (saved, value) {
-                (None, None) => true,
-                (Some(saved), Some(value)) => equivalent(
-                    definition.name(),
-                    V::as_bytes(&saved.value()).as_ref(),
-                    value,
-                )
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
-                _ => false,
-            };
-            if same {
-                common.push(key.clone());
-            }
-        }
-        let delta = Arc::make_mut(delta);
-        for key in common {
-            delta.rows.remove(&key);
-        }
-        delta.account(&old);
-        Ok(())
-    }
-    fn compact_multi<K: Key + 'static, V: Key + 'static>(
-        layer: &mut Layer,
-        base: &ReadSnapshot,
-        definition: redb::MultimapTableDefinition<K, V>,
-        previous: Option<&Layer>,
-    ) -> Result<(), crate::CoreError> {
-        let Some(delta) = layer.multi.get_mut(definition.name()) else {
-            return Ok(());
-        };
-        if delta.cleared || delta.dropped {
-            return Ok(());
-        }
-        let table = match base.open_multimap_table(definition) {
-            Ok(table) => Some(table),
-            Err(redb::TableError::TableDoesNotExist(_)) => None,
-            Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
-        };
-        let index = membership_index(base, definition.name())
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        let delta = Arc::make_mut(delta);
-        let old = delta.clone();
-        let keys = changed_keys(
-            previous
-                .and_then(|p| p.multi.get(definition.name()))
-                .map(|p| &p.rows),
-            &delta.rows,
-        );
-        for key in keys {
-            let mut edits = delta.rows[&key].clone();
-            if !edits.cleared {
-                if let Some(index) = &index {
-                    for value in edits.add.clone() {
-                        if index
-                            .get((key.as_slice(), value.as_slice()))
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                            .is_some()
-                        {
-                            edits.add.remove(&value);
-                        }
-                    }
-                    for value in edits.remove.clone() {
-                        if index
-                            .get((key.as_slice(), value.as_slice()))
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                            .is_none()
-                        {
-                            edits.remove.remove(&value);
-                        }
-                    }
-                    if edits.add.is_empty() && edits.remove.is_empty() {
-                        delta.rows.remove(&key);
-                    } else {
-                        delta.rows.insert(key, edits);
-                    }
-                    continue;
-                }
-            }
-            let mut saved = im::OrdSet::new();
-            if let Some(table) = &table {
-                for value in table
-                    .get(K::from_bytes(&key))
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                {
-                    let value = value.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    saved.insert(V::as_bytes(&value.value()).as_ref().to_vec());
-                }
-            }
-            if edits.cleared {
-                // A rebuilt scope can replace its names with the exact saved
-                // set. Keep a differing clear as a tombstone, including empty.
-                if edits.add == saved {
-                    edits.cleared = false;
-                    edits.add.clear();
-                    edits.remove.clear();
-                }
-                if !edits.cleared {
-                    delta.rows.remove(&key);
-                } else {
-                    delta.rows.insert(key, edits);
-                }
-                continue;
-            }
-            edits.add = edits.add.relative_complement(saved.clone());
-            edits.remove = edits.remove.intersection(saved);
-            if edits.add.is_empty() && edits.remove.is_empty() {
-                delta.rows.remove(&key);
-            } else {
-                delta.rows.insert(key, edits);
-            }
-        }
-        delta.account(&old);
-        Ok(())
-    }
-    compact_multi(layer, base, super::NAMES, previous)?;
-    compact_multi(layer, base, super::recalculation::OUTPUTS, previous)?;
-    compact_multi(layer, base, super::DEPENDENCIES, previous)?;
-    compact_multi(layer, base, super::DEPENDENTS, previous)?;
-    compact(layer, base, super::META, previous)?;
-    compact(layer, base, super::OBJECTS, previous)?;
-    compact(layer, base, super::FILES, previous)?;
-    compact(layer, base, super::FILE_INPUTS, previous)?;
-    compact(layer, base, super::READINESS, previous)?;
-    compact(layer, base, super::DIRTY, previous)?;
-    compact(layer, base, super::REFERENCES, previous)?;
-    compact(layer, base, super::codec::CARRIERS, previous)?;
-    compact(layer, base, super::codec::POSITIONS, previous)?;
-    compact(layer, base, super::source::SYMBOLS, previous)?;
-    compact(layer, base, super::facade::PROJECT_DECLARATIONS, previous)?;
-    compact(layer, base, super::project_members::MEMBERS, previous)?;
-    compact_multi(layer, base, super::project_members::OUTPUTS, previous)?;
-    compact(layer, base, super::names::INPUTS, previous)?;
-    compact(layer, base, super::names::VERSIONS, previous)?;
-    compact(layer, base, super::source::REGIONS, previous)?;
-    compact(layer, base, super::source::REGION_IDS, previous)?;
-    compact_multi(layer, base, super::source::REGION_FILES, previous)?;
-    compact_multi(layer, base, super::source::FILE_OBJECTS, previous)?;
-    compact_multi(layer, base, super::source::MODULE_FILES, previous)?;
-    compact(layer, base, super::FILE_PATHS, previous)?;
-    compact(layer, base, super::LOOKUP, previous)?;
-    compact(layer, base, super::FORMULAS, previous)?;
-    compact(layer, base, super::FORMULA_KEYS, previous)?;
-    compact(layer, base, super::SELECTORS, previous)?;
-    compact(layer, base, super::TYPE_KEYS, previous)?;
-    compact(layer, base, super::checks::CHECKS, previous)?;
-    compact(layer, base, super::modules::MODULES, previous)?;
-    compact(layer, base, super::modules::MODULE_SOURCES, previous)?;
-    compact(layer, base, super::modules::SOURCE_VERSIONS, previous)?;
-    compact(layer, base, super::recalculation::ERRORS, previous)?;
-    Ok(())
-}
 type E = redb::StorageError;
 pub(super) struct Guard<V: Value + 'static> {
     data: Arc<Vec<u8>>,
@@ -389,13 +191,7 @@ impl<V: Value + 'static> Guard<V> {
 type Rows<'a, K, V> = Box<dyn Iterator<Item = Result<(Guard<K>, Guard<V>), E>> + 'a>;
 type Values<V> = std::vec::IntoIter<Result<Guard<V>, E>>;
 type MultiRows<'a, K, V> = Box<dyn Iterator<Item = Result<(Guard<K>, Values<V>), E>> + 'a>;
-const VERSION_TABLES: [&str; 4] = [
-    "objects",
-    "files.inputs",
-    "sources.regions",
-    "names.versions",
-];
-pub(super) type VersionSnapshot = [Option<Arc<Normal>>; 4];
+pub(super) type VersionSnapshot = std::collections::BTreeMap<String, Arc<Normal>>;
 #[derive(Clone)]
 pub(super) enum Memory {
     Read(Arc<Layer>),
@@ -426,23 +222,10 @@ impl Memory {
                 table.account(&old);
                 if *table != old {
                     s.writes = s.writes.wrapping_add(1);
-                    if matches!(
-                        name,
-                        "objects" | "files.inputs" | "sources.regions" | "names.versions"
-                    ) {
+                    if super::tables::effect(name) == super::tables::Effect::Version {
                         s.version_writes = s.version_writes.wrapping_add(1);
                     }
-                    if matches!(
-                        name,
-                        "objects"
-                            | "objects.readiness"
-                            | "objects.input_checks"
-                            | "objects.reference_containers"
-                            | "files"
-                            | "files.inputs"
-                            | "sources.regions"
-                            | "names.versions"
-                    ) {
+                    if super::tables::effect(name) != super::tables::Effect::Other {
                         s.proof_writes = s.proof_writes.wrapping_add(1);
                     }
                 }
@@ -461,10 +244,7 @@ impl Memory {
                 table.account(&old);
                 if *table != old {
                     s.writes = s.writes.wrapping_add(1);
-                    if matches!(
-                        name,
-                        "dependencies.by_dependent" | "dependencies.by_dependency"
-                    ) {
+                    if super::tables::effect(name) != super::tables::Effect::Other {
                         s.proof_writes = s.proof_writes.wrapping_add(1);
                     }
                 }
@@ -474,142 +254,8 @@ impl Memory {
         }
     }
 }
-type Changes = Rc<RefCell<std::collections::BTreeMap<String, std::collections::BTreeSet<Vec<u8>>>>>;
-pub(super) const PUBLICATIONS: redb::TableDefinition<(u64, &str), &[u8]> =
-    redb::TableDefinition::new("publications.keys");
-pub(super) struct Tracked<T> {
-    inner: T,
-    changes: Changes,
-    name: String,
-}
-impl<T> std::ops::Deref for Tracked<T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        &self.inner
-    }
-}
-impl<T> std::ops::DerefMut for Tracked<T> {
-    fn deref_mut(&mut self) -> &mut T {
-        &mut self.inner
-    }
-}
-impl<T> Tracked<T> {
-    fn record<K: Key>(&self, key: &K::SelfType<'_>) {
-        self.changes
-            .as_ref()
-            .borrow_mut()
-            .entry(self.name.clone())
-            .or_default()
-            .insert(K::as_bytes(key).as_ref().to_vec());
-    }
-}
-pub(super) struct Disk {
-    inner: redb::WriteTransaction,
-    changes: Changes,
-}
-impl std::ops::Deref for Disk {
-    type Target = redb::WriteTransaction;
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-impl std::ops::DerefMut for Disk {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner
-    }
-}
 pub(super) fn disk(inner: redb::WriteTransaction) -> WriteTransaction {
-    WriteTransaction::Disk(Disk {
-        inner,
-        changes: Default::default(),
-    })
-}
-impl Disk {
-    fn commit(self) -> Result<(), redb::CommitError> {
-        let revision = self
-            .inner
-            .open_table(super::META)
-            .map_err(|e| E::Corrupted(e.to_string()))?
-            .get("project")?
-            .and_then(|r| super::decode::<super::Project>(r.value()).ok())
-            .map_or(0, |p| p.storage_revision);
-        {
-            let mut publications = self
-                .inner
-                .open_table(PUBLICATIONS)
-                .map_err(|e| E::Corrupted(e.to_string()))?;
-            for (name, keys) in self.changes.as_ref().borrow().iter() {
-                let bytes = super::encode(keys).map_err(|e| E::Corrupted(e.to_string()))?;
-                publications.insert((revision, name.as_str()), bytes.as_slice())?;
-            }
-        }
-        self.inner.commit()
-    }
-    fn abort(self) -> Result<(), E> {
-        self.inner.abort()
-    }
-}
-/// Reconcile only keys named by publications since this context's pinned base.
-/// Return changed semantic roots for ordinary reverse-dependency invalidation.
-pub(super) fn refresh_layer(
-    layer: &mut Layer,
-    base: &ReadSnapshot,
-    from: u64,
-    to: u64,
-) -> Result<Vec<u64>, crate::CoreError> {
-    let mut previous = layer.clone();
-    let mut roots = std::collections::BTreeSet::new();
-    let publications = match base.open_table(PUBLICATIONS) {
-        Ok(t) => t,
-        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
-        Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
-    };
-    for row in publications
-        .range((from.saturating_add(1), "")..=(to, "\u{10ffff}"))
-        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-    {
-        let (key, bytes) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        let name = key.value().1;
-        let keys: Vec<Vec<u8>> = super::decode(bytes.value())?;
-        if name == "@clear" {
-            if keys.iter().any(|k| k == b"objects") {
-                *layer = Layer {
-                    semantic_base_epoch: layer.semantic_base_epoch.wrapping_add(1),
-                    ..Default::default()
-                };
-                previous = layer.clone();
-            } else {
-                for key in keys {
-                    let name = std::str::from_utf8(&key)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    layer.normal.remove(name);
-                    layer.multi.remove(name);
-                    previous.normal.remove(name);
-                    previous.multi.remove(name);
-                }
-            }
-            continue;
-        }
-        for key in keys {
-            if let Some(table) = previous.normal.get_mut(name) {
-                Arc::make_mut(table).rows.remove(&key);
-            }
-            if let Some(table) = previous.multi.get_mut(name) {
-                Arc::make_mut(table).rows.remove(&key);
-            }
-            if matches!(
-                name,
-                "objects" | "sources.regions" | "files.inputs" | "names.versions"
-            ) {
-                roots.insert(<u64 as Value>::from_bytes(&key));
-            }
-            if name == "objects.by_name" {
-                roots.insert(<(u64, &str) as Value>::from_bytes(&key).0);
-            }
-        }
-    }
-    compact_since(layer, base, Some(&previous))?;
-    Ok(roots.into_iter().collect())
+    WriteTransaction::Disk(inner)
 }
 pub(super) enum ReadTransaction {
     Disk(redb::ReadTransaction),
@@ -619,7 +265,7 @@ pub(super) enum ReadTransaction {
     },
 }
 pub(super) enum WriteTransaction {
-    Disk(Disk),
+    Disk(redb::WriteTransaction),
     Memory {
         backend: Backend,
         original: Arc<Layer>,
@@ -628,18 +274,6 @@ pub(super) enum WriteTransaction {
     },
 }
 impl ReadTransaction {
-    pub(super) fn proof_write_epoch(&self) -> Option<u64> {
-        match self {
-            Self::Memory { state, .. } => Some(state.proof_writes),
-            Self::Disk(_) => None,
-        }
-    }
-    pub(super) fn read_signal_epoch(&self) -> u64 {
-        match self {
-            Self::Memory { state, .. } => state.semantic_base_epoch,
-            Self::Disk(_) => 0,
-        }
-    }
     pub(super) fn memory(backend: &Backend) -> Self {
         let view = backend.view.read().unwrap();
         Self::Memory {
@@ -675,9 +309,16 @@ impl WriteTransaction {
         match self {
             Self::Memory { state, .. } => {
                 let state = state.as_ref().borrow();
-                Some(std::array::from_fn(|i| {
-                    state.normal.get(VERSION_TABLES[i]).cloned()
-                }))
+                Some(
+                    state
+                        .normal
+                        .iter()
+                        .filter(|(name, _)| {
+                            super::tables::effect(name) == super::tables::Effect::Version
+                        })
+                        .map(|(name, table)| (name.clone(), table.clone()))
+                        .collect(),
+                )
             }
             Self::Disk(_) => None,
         }
@@ -688,8 +329,18 @@ impl WriteTransaction {
         };
         let state = state.as_ref().borrow();
         let mut changed = Vec::new();
-        for (i, before) in previous.iter().enumerate() {
-            let after = state.normal.get(VERSION_TABLES[i]);
+        let names = previous
+            .keys()
+            .chain(
+                state
+                    .normal
+                    .keys()
+                    .filter(|name| super::tables::effect(name) == super::tables::Effect::Version),
+            )
+            .collect::<std::collections::BTreeSet<_>>();
+        for name in names {
+            let before = previous.get(name);
+            let after = state.normal.get(name);
             if before
                 .as_ref()
                 .is_some_and(|table| table.cleared || table.dropped)
@@ -718,12 +369,6 @@ impl WriteTransaction {
         }
         changed
     }
-    pub(super) fn read_signal_epoch(&self) -> u64 {
-        match self {
-            Self::Memory { original, .. } => original.semantic_base_epoch,
-            Self::Disk(_) => 0,
-        }
-    }
     pub(super) fn write_epoch(&self) -> Option<u64> {
         match self {
             Self::Memory { state, .. } => Some(state.as_ref().borrow().writes),
@@ -748,19 +393,7 @@ impl WriteTransaction {
             _ => 0,
         }
     }
-    pub(super) fn is_private_object(&self, id: u64) -> bool {
-        match self {
-            Self::Memory { state, .. } => {
-                state.as_ref().borrow().normal.iter().any(|(name, table)| {
-                    (name == "objects" || name == "objects.readiness")
-                        && table
-                            .rows
-                            .contains_key(<u64 as Value>::as_bytes(&id).as_ref())
-                })
-            }
-            _ => false,
-        }
-    }
+
     pub(super) fn layer_usage(&self) -> (u64, u64) {
         match self {
             Self::Memory { state, .. } => {
@@ -779,28 +412,12 @@ impl WriteTransaction {
             state: Rc::new(RefCell::new((*view.1).clone())),
         }
     }
-    pub(super) fn compact(&self) -> Result<(), crate::CoreError> {
-        if let Self::Memory {
-            base,
-            state,
-            original: previous,
-            ..
-        } = self
-        {
-            compact_since(&mut state.borrow_mut(), base, Some(&previous))?;
-        }
-        Ok(())
-    }
     pub(super) fn open_table<K: Key + 'static, V: Value + 'static>(
         &self,
         definition: redb::TableDefinition<K, V>,
     ) -> Result<Table<'_, K, V>, redb::TableError> {
         match self {
-            Self::Disk(tx) => Ok(Table::Write(Tracked {
-                inner: tx.open_table(definition)?,
-                changes: tx.changes.clone(),
-                name: definition.name().into(),
-            })),
+            Self::Disk(tx) => Ok(Table::Write(tx.open_table(definition)?)),
             Self::Memory { base, state, .. } => {
                 memory_table(base, Memory::Write(state.clone()), definition, true)
             }
@@ -831,11 +448,7 @@ impl WriteTransaction {
                         .map_err(redb::TableError::Storage)?;
                 }
                 Ok(MultiTable::Write(IndexedMulti {
-                    table: Tracked {
-                        inner,
-                        changes: tx.changes.clone(),
-                        name: definition.name().into(),
-                    },
+                    table: inner,
                     members,
                 }))
             }
@@ -849,14 +462,7 @@ impl WriteTransaction {
         definition: impl TableHandle,
     ) -> Result<bool, redb::TableError> {
         match self {
-            Self::Disk(tx) => {
-                tx.changes
-                    .borrow_mut()
-                    .entry("@clear".into())
-                    .or_default()
-                    .insert(definition.name().as_bytes().to_vec());
-                tx.delete_table(definition)
-            }
+            Self::Disk(tx) => tx.delete_table(definition),
             Self::Memory { state, .. } => {
                 let mut state = state.borrow_mut();
                 state.writes = state.writes.wrapping_add(1);
@@ -879,11 +485,6 @@ impl WriteTransaction {
                 tx.open_table(INDEXED)?
                     .remove(definition.name())
                     .map_err(redb::TableError::Storage)?;
-                tx.changes
-                    .borrow_mut()
-                    .entry("@clear".into())
-                    .or_default()
-                    .insert(definition.name().as_bytes().to_vec());
                 tx.delete_multimap_table(definition)
             }
             Self::Memory { state, .. } => {
@@ -915,40 +516,12 @@ impl WriteTransaction {
                 ..
             } => {
                 let mut view = backend.view.write().unwrap();
-                let mut next = state.as_ref().borrow().clone();
+                let next = state.as_ref().borrow().clone();
                 if !Arc::ptr_eq(&original, &view.1) {
-                    if let Some(signals) = view.1.normal.get("objects.readiness") {
-                        let keys = changed_keys(
-                            original.normal.get("objects.readiness").map(|t| &t.rows),
-                            &signals.rows,
-                        );
-                        let target = Arc::make_mut(
-                            next.normal.entry("objects.readiness".into()).or_default(),
-                        );
-                        target.rows.order(<u64 as Key>::compare);
-                        let old = target.clone();
-                        let mut dirty_keys = Vec::new();
-                        for key in keys {
-                            if let Some(Some(marker)) = signals.rows.get(&key) {
-                                if <u64 as Value>::from_bytes(marker) >= 2 {
-                                    dirty_keys.push(key.clone());
-                                    target.rows.insert(key, Some(marker.clone()));
-                                }
-                            }
-                        }
-                        target.account(&old);
-                        let index = Arc::make_mut(
-                            next.normal.entry("objects.dirty_index".into()).or_default(),
-                        );
-                        index.rows.order(<u64 as Key>::compare);
-                        let old = index.clone();
-                        for key in dirty_keys {
-                            index.rows.insert(key, Some(Arc::new(vec![1])));
-                        }
-                        index.account(&old);
-                    }
-                    next.semantic_base_epoch =
-                        next.semantic_base_epoch.max(view.1.semantic_base_epoch);
+                    return Err(E::Corrupted(
+                        "Context inputs changed during evaluation; retry the unit".into(),
+                    )
+                    .into());
                 }
                 view.1 = Arc::new(next);
                 Ok(())
@@ -1042,7 +615,7 @@ fn memory_multi<'a, K: Key + 'static, V: Key + 'static>(
 }
 pub(super) enum Table<'a, K: Key + 'static, V: Value + 'static> {
     Read(redb::ReadOnlyTable<K, V>),
-    Write(Tracked<redb::Table<'a, K, V>>),
+    Write(redb::Table<'a, K, V>),
     Memory {
         base: Option<Arc<redb::ReadOnlyTable<K, V>>>,
         state: Memory,
@@ -1096,7 +669,6 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
                 {
                     return Ok(old);
                 }
-                t.record::<K>(key);
                 t.insert(key, value)?;
                 Ok(old)
             }
@@ -1144,9 +716,7 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
                 let old = t
                     .remove(key)?
                     .map(|v| Guard::new(V::as_bytes(&v.value()).as_ref().to_vec()));
-                if old.is_some() {
-                    t.record::<K>(key);
-                }
+                if old.is_some() {}
                 Ok(old)
             }
             Self::Memory { .. } => {
@@ -1416,7 +986,6 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
                 if !existed {
                     t.members
                         .insert((K::as_bytes(key).as_ref(), V::as_bytes(value).as_ref()), 1)?;
-                    t.record::<K>(key);
                 }
                 Ok(existed)
             }
@@ -1486,7 +1055,6 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
                 if removed {
                     t.members
                         .remove((K::as_bytes(key).as_ref(), V::as_bytes(value).as_ref()))?;
-                    t.record::<K>(key);
                 }
                 Ok(removed)
             }
@@ -1529,7 +1097,6 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
                                 .remove((K::as_bytes(key).as_ref(), value.data.as_slice()))?;
                         }
                     }
-                    t.record::<K>(key);
                 }
                 Ok(values)
             }
@@ -1645,7 +1212,7 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
 mod tests {
     use super::*;
     #[test]
-    fn unit_compaction_does_not_inspect_untouched_payloads() {
+    fn sparse_insert_does_not_inspect_untouched_payloads() {
         let database = Arc::new(
             redb::Database::builder()
                 .create_with_backend(redb::backends::InMemoryBackend::new())
@@ -1678,7 +1245,6 @@ mod tests {
             .unwrap()
             .insert("one.lua", 2)
             .unwrap();
-        next.compact().unwrap();
         assert_eq!(
             next.open_table(super::super::OBJECTS)
                 .unwrap()
@@ -1754,7 +1320,6 @@ mod tests {
                         }
                     }
                     let started = std::time::Instant::now();
-                    tx.compact().unwrap();
                     tx.commit().unwrap();
                     total += started.elapsed();
                 }
@@ -1800,11 +1365,10 @@ mod tests {
                 unreachable!()
             };
             assert_eq!(
-                changed_keys(
-                    Some(&old.normal["normal"].rows),
-                    &state.as_ref().borrow().normal["normal"].rows
-                )
-                .len(),
+                old.normal["normal"]
+                    .rows
+                    .diff(&state.as_ref().borrow().normal["normal"].rows)
+                    .count(),
                 1
             );
             assert_eq!(next.private_bytes(), size * 48);
@@ -2007,14 +1571,11 @@ mod tests {
         let mut names = transaction.open_multimap_table(NAMES).unwrap();
         names.remove_all((7, "field")).unwrap();
         names.insert((7, "field"), 11).unwrap();
-        transaction.compact().unwrap();
         assert_eq!(transaction.layer_usage(), (0, 0));
         names.remove_all((7, "field")).unwrap();
-        transaction.compact().unwrap();
         assert_eq!(transaction.layer_usage().1, 1);
         assert_eq!(names.get((7, "field")).unwrap().len(), 0);
         names.insert((7, "field"), 12).unwrap();
-        transaction.compact().unwrap();
         assert_eq!(transaction.layer_usage().1, 1);
         assert_eq!(
             names
@@ -2026,7 +1587,7 @@ mod tests {
         );
     }
     #[test]
-    fn native_compaction_preserves_nonfinite_payloads_without_json_conversion() {
+    fn sparse_insert_preserves_nonfinite_payloads_without_json_conversion() {
         let encode = |revision, value| {
             super::super::encode(&super::super::Record {
                 id: 1,
@@ -2077,7 +1638,7 @@ mod tests {
         ready
             .open_table(super::super::READINESS)
             .unwrap()
-            .insert(1, State::Current as u64)
+            .insert(1, State::Current as u8)
             .unwrap();
         ready.commit().unwrap();
         let backend = Backend::new(super::super::overlay::Snapshot::new(database).unwrap());
@@ -2091,7 +1652,6 @@ mod tests {
             .unwrap()
             .insert(1, normalized.as_slice())
             .unwrap();
-        transaction.compact().unwrap();
         assert_eq!(transaction.layer_usage(), (0, 0));
         transaction.set_readiness(1, State::Stale).unwrap();
         transaction
@@ -2099,8 +1659,7 @@ mod tests {
             .unwrap()
             .insert(1, encode(&copy).unwrap().as_slice())
             .unwrap();
-        transaction.compact().unwrap();
-        assert_eq!(transaction.layer_usage().1, 2);
+        assert_eq!(transaction.layer_usage().1, 1);
         assert_eq!(transaction.readiness(1).unwrap(), Some(State::Stale));
         transaction.set_readiness(1, State::Current).unwrap();
         copy.body["value"]["z"] = serde_json::json!(3);
@@ -2109,17 +1668,14 @@ mod tests {
             .unwrap()
             .insert(1, encode(&copy).unwrap().as_slice())
             .unwrap();
-        transaction.compact().unwrap();
         assert_eq!(transaction.layer_usage().1, 1);
         transaction
             .open_table(OBJECTS)
             .unwrap()
             .insert(1, normalized.as_slice())
             .unwrap();
-        transaction.compact().unwrap();
         assert_eq!(transaction.layer_usage(), (0, 0));
         transaction.open_table(OBJECTS).unwrap().remove(1).unwrap();
-        transaction.compact().unwrap();
         assert_eq!(transaction.layer_usage().1, 1);
     }
     #[test]
@@ -2171,23 +1727,6 @@ mod tests {
     }
 }
 
-fn changed_keys<V: Clone + PartialEq>(
-    old: Option<&super::ordered::Rows<V>>,
-    new: &super::ordered::Rows<V>,
-) -> Vec<Vec<u8>> {
-    use im::ordmap::DiffItem;
-    match old {
-        None => new.keys().cloned().collect(),
-        Some(old) => old
-            .diff(new)
-            .filter_map(|item| match item {
-                DiffItem::Add(k, _) | DiffItem::Update { new: (k, _), .. } => Some(k.clone()),
-                DiffItem::Remove(..) => None,
-            })
-            .collect(),
-    }
-}
-
 macro_rules! readiness_reader {
     ($tx:ty) => {
         impl $tx {
@@ -2222,29 +1761,9 @@ impl WriteTransaction {
     ) -> Result<(), crate::CoreError> {
         self.open_table(super::READINESS)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            .insert(id, state as u64)
+            .insert(id, state as u8)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        let mut index = self
-            .open_table(super::DIRTY)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        if state == super::State::Stale {
-            index
-                .insert(id, 1)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        } else {
-            index
-                .remove(id)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        }
         Ok(())
-    }
-}
-
-impl WriteTransaction {
-    pub(super) fn signal_epoch(&self, epoch: u64) {
-        if let Self::Memory { state, .. } = self {
-            state.borrow_mut().semantic_base_epoch += epoch;
-        }
     }
 }
 
@@ -2252,73 +1771,28 @@ impl WriteTransaction {
 mod signal_tests {
     use super::*;
     #[test]
-    fn old_units_cannot_erase_newer_dirty_generations() {
-        let database = Arc::new(
+    fn concurrent_signal_aborts_an_old_unit_without_losing_the_flag() {
+        let db = Arc::new(
             redb::Database::builder()
                 .create_with_backend(redb::backends::InMemoryBackend::new())
                 .unwrap(),
         );
-        let tx = database.begin_write().unwrap();
+        let tx = db.begin_write().unwrap();
         tx.open_table(super::super::READINESS)
             .unwrap()
             .insert(1, 0)
             .unwrap();
-        tx.open_table(super::super::DIRTY).unwrap();
         tx.commit().unwrap();
-        let backend = Backend::new(super::super::overlay::Snapshot::new(database).unwrap());
-        let pinned = ReadTransaction::memory(&backend);
-        for generation in 2..5 {
-            let older = WriteTransaction::memory(&backend);
-            older
-                .set_readiness(1, super::super::State::Current)
-                .unwrap();
-            let signal = WriteTransaction::memory(&backend);
-            signal.set_readiness(1, super::super::State::Stale).unwrap();
-            signal
-                .open_table(super::super::READINESS)
-                .unwrap()
-                .insert(1, generation)
-                .unwrap();
-            signal.signal_epoch(1);
-            signal.commit().unwrap();
-            assert_eq!(older.read_signal_epoch(), generation - 2);
-            older.commit().unwrap();
-            let current = ReadTransaction::memory(&backend);
-            assert_eq!(current.read_signal_epoch(), generation - 1);
-            assert_eq!(
-                current.readiness(1).unwrap(),
-                Some(super::super::State::Stale)
-            );
-            assert_eq!(
-                current
-                    .open_table(super::super::READINESS)
-                    .unwrap()
-                    .get(1)
-                    .unwrap()
-                    .unwrap()
-                    .value(),
-                generation
-            );
-            assert!(current
-                .open_table(super::super::DIRTY)
-                .unwrap()
-                .get(1)
-                .unwrap()
-                .is_some());
-        }
-        assert_eq!(
-            pinned.readiness(1).unwrap(),
-            Some(super::super::State::Current)
-        );
-        assert_eq!(pinned.read_signal_epoch(), 0);
-        let resolved = WriteTransaction::memory(&backend);
-        resolved
-            .set_readiness(1, super::super::State::Current)
-            .unwrap();
-        resolved.commit().unwrap();
+        let backend = Backend::new(super::super::overlay::Snapshot::new(db).unwrap());
+        let old = WriteTransaction::memory(&backend);
+        old.set_readiness(1, super::super::State::Current).unwrap();
+        let signal = WriteTransaction::memory(&backend);
+        signal.set_readiness(1, super::super::State::Stale).unwrap();
+        signal.commit().unwrap();
+        assert!(old.commit().is_err());
         assert_eq!(
             ReadTransaction::memory(&backend).readiness(1).unwrap(),
-            Some(super::super::State::Current)
+            Some(super::super::State::Stale)
         );
     }
 }

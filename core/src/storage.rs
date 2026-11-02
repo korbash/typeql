@@ -10,6 +10,8 @@ use std::{
     path::Path,
     rc::Rc,
 };
+#[macro_use]
+mod tables;
 mod checks;
 mod codec;
 mod facade;
@@ -17,7 +19,6 @@ mod modules;
 mod names;
 mod ordered;
 pub(crate) mod overlay;
-mod project_members;
 mod recalculation;
 mod source;
 mod transaction;
@@ -87,13 +88,12 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 11;
+const SCHEMA_VERSION: u32 = 12;
 /// Bump when inference semantics change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 1;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
-const DIRTY: TableDefinition<u64, u8> = TableDefinition::new("objects.dirty_index");
 const REFERENCES: TableDefinition<u64, u8> = TableDefinition::new("objects.reference_containers");
-const READINESS: TableDefinition<u64, u64> = TableDefinition::new("objects.readiness");
+const READINESS: TableDefinition<u64, u8> = TableDefinition::new("objects.readiness");
 const OBJECTS: TableDefinition<u64, &[u8]> = TableDefinition::new("objects");
 const FILE_INPUTS: TableDefinition<u64, &[u8]> = TableDefinition::new("files.inputs");
 const FILES: TableDefinition<u64, &[u8]> = TableDefinition::new("files");
@@ -231,6 +231,12 @@ struct FileRecord {
     source: Option<String>,
     #[serde(default)]
     locations_source: Option<String>,
+    #[serde(default)]
+    last_good: Option<String>,
+    #[serde(default)]
+    syntax: Vec<typeql_protocol::lua::SyntaxError>,
+    #[serde(default)]
+    localized: bool,
     overlay: Option<String>,
     revision: u64,
 }
@@ -429,8 +435,6 @@ pub(crate) struct Store {
     marked: std::cell::Cell<u64>,
     checked: std::cell::Cell<u64>,
     check_cache: RefCell<std::collections::HashMap<u64, bool>>,
-    dirty_checked_epoch: std::cell::Cell<Option<(u64, u64)>>,
-    proofs_signal_epoch: std::cell::Cell<Option<u64>>,
     result_versions: RefCell<std::collections::HashMap<u64, [u8; 32]>>,
     semantic_versions: RefCell<std::collections::HashMap<u64, Option<[u8; 32]>>>,
     produced: RefCell<HashSet<u64>>,
@@ -649,29 +653,6 @@ impl Store {
         }
         Ok(true)
     }
-    pub(crate) fn discard_matched_context(&self, allow_new_documents: bool) -> Result<()> {
-        let Some(backend) = &self.overlay else {
-            return Ok(());
-        };
-        if self.transaction.borrow().is_some() {
-            return Err("cannot discard an active context unit".into());
-        }
-        let view = backend.view.read().unwrap().clone();
-        if view.1.records() == 0 || !self.matches_saved_inputs(allow_new_documents)? {
-            return Ok(());
-        }
-        self.read_transaction.borrow_mut().take();
-        self.project.borrow_mut().take();
-        let layer = overlay::Layer {
-            semantic_base_epoch: view.1.semantic_base_epoch.wrapping_add(1),
-            ..Default::default()
-        };
-        *backend.view.write().unwrap() = (view.0, std::sync::Arc::new(layer));
-        self.cache_epoch.set(self.cache_epoch.get().wrapping_add(1));
-        self.check_cache.borrow_mut().clear();
-        self.semantic_versions.borrow_mut().clear();
-        self.begin()
-    }
     pub(crate) fn context_memory_limit(&self, bytes: u64) {
         if let Some(overlay) = &self.overlay {
             overlay
@@ -679,68 +660,25 @@ impl Store {
                 .store(bytes, std::sync::atomic::Ordering::Relaxed);
         }
     }
-    pub(crate) fn refresh_context_base(&self) -> Result<bool> {
+    /// A new base starts a new delta. Buffered inputs are applied by the
+    /// context worker on its next unit, never by the saved writer's commit.
+    pub(crate) fn fresh_context_base(&self) -> Result<Option<Rc<Self>>> {
         let Some(overlay) = &self.overlay else {
-            return Ok(false);
+            return Ok(None);
         };
         if self.transaction.borrow().is_some() {
-            return Err("cannot replace a context base inside a write unit".into());
+            return Err("active context unit".into());
         }
         let next = self.snapshot()?;
-        let previous = overlay.view.read().unwrap().clone();
-        if next.revision == previous.0.revision {
-            return Ok(false);
+        if next.revision == overlay.view.read().unwrap().0.revision {
+            return Ok(None);
         }
-        // Private IDs use a disjoint range. Keep private source/recipe rows,
-        // and check their old input proofs against the new common snapshot.
-        let mut layer = (*previous.1).clone();
-        let changed_roots = transaction::refresh_layer(
-            &mut layer,
-            &next.transaction,
-            previous.0.revision,
-            next.revision,
-        )?;
-        if let Some(meta) = layer.normal.get_mut("meta") {
-            let key = b"project".to_vec();
-            if let Some(Some(bytes)) = meta.rows.get(&key) {
-                let private: Project = decode(bytes)?;
-                let table = next
-                    .transaction
-                    .open_table(META)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                if let Some(bytes) = table
-                    .get("project")
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                {
-                    let mut project: Project = decode(bytes.value())?;
-                    project.next_id = project.next_id.max(private.next_id);
-                    let meta = std::sync::Arc::make_mut(meta);
-                    let old = meta.clone();
-                    meta.rows
-                        .insert(key, Some(std::sync::Arc::new(encode(&project)?)));
-                    meta.account(&old);
-                }
-            }
-        }
-        if next.semantic_revision != previous.0.semantic_revision {
-            layer.semantic_base_epoch = layer.semantic_base_epoch.wrapping_add(1);
-        }
-        self.read_transaction.borrow_mut().take();
-        self.project.borrow_mut().take();
-        *overlay.view.write().unwrap() = (next, std::sync::Arc::new(layer));
-        self.cache_epoch.set(self.cache_epoch.get().wrapping_add(1));
-        self.check_cache.borrow_mut().clear();
-        self.semantic_versions.borrow_mut().clear();
-        self.begin()?;
-        self.invalidate(&changed_roots)?;
-        self.check_dirty()?;
-        if let Some(tx) = self.transaction.borrow_mut().take() {
-            tx.commit()
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        }
-        self.read_transaction.borrow_mut().take();
-        self.begin()?;
-        Ok(true)
+        let fresh = Self::overlay(next, Path::new("."))?;
+        *fresh.configuration.borrow_mut() = self.configuration.borrow().clone();
+        *fresh.explicit_inputs.borrow_mut() = self.explicit_inputs.borrow().clone();
+        *fresh.input_snapshot.borrow_mut() = self.input_snapshot.borrow().clone();
+        fresh.context_memory_limit(overlay.limit.load(std::sync::atomic::Ordering::Relaxed));
+        Ok(Some(fresh))
     }
     fn check_context_budget(&self) -> Result<()> {
         let Some(overlay) = &self.overlay else {
@@ -904,21 +842,6 @@ impl Store {
         }
         Err(crate::CoreError::Preparing)
     }
-    pub(super) fn is_private_object(&self, id: u64) -> bool {
-        let Some(backend) = &self.overlay else {
-            return false;
-        };
-        if let Some(tx) = self.transaction.borrow().as_ref() {
-            return tx.is_private_object(id);
-        }
-        let view = backend.view.read().unwrap();
-        ["objects", "objects.readiness"].iter().any(|name| {
-            view.1.normal.get(*name).is_some_and(|t| {
-                t.rows
-                    .contains_key(<u64 as redb::Value>::as_bytes(&id).as_ref())
-            })
-        })
-    }
 
     fn note_pending_scope(&self, id: u64, bytes: &[u8]) -> Result<bool> {
         if record_field::<Role>(bytes, "role")?.is_some_and(|(role, _, _)| role == Role::Definition)
@@ -934,30 +857,6 @@ impl Store {
             }
         }
         Ok(false)
-    }
-    fn proof_signal_epoch(&self) -> Option<u64> {
-        self.transaction
-            .borrow()
-            .as_ref()
-            .map(WriteTransaction::read_signal_epoch)
-            .or_else(|| {
-                self.read_transaction
-                    .borrow()
-                    .as_ref()
-                    .map(ReadTransaction::read_signal_epoch)
-            })
-    }
-    fn proof_write_epoch(&self) -> Option<u64> {
-        self.transaction
-            .borrow()
-            .as_ref()
-            .and_then(WriteTransaction::proof_write_epoch)
-            .or_else(|| {
-                self.read_transaction
-                    .borrow()
-                    .as_ref()
-                    .and_then(ReadTransaction::proof_write_epoch)
-            })
     }
     pub(crate) fn reset_request(&self) {
         self.input_group.borrow_mut().clear();
@@ -1085,17 +984,10 @@ impl Store {
                 changed.extend(self.source_changes(&file, source.as_deref(), false)?);
             }
         }
-        if changed.is_empty() {
+        if changed.is_empty() && self.transaction.borrow().is_none() {
             return Ok(false);
         }
-        let generation = self.overlay.as_ref().map_or(1, |b| {
-            b.signal_sequence
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        });
-        self.invalidate_generation(&changed, &HashSet::new(), false, Some(generation))?;
-        if let Some(tx) = self.transaction.borrow().as_ref() {
-            tx.signal_epoch(1);
-        }
+        self.invalidate(&changed)?;
         // Publish flags only. No evaluation, input validation or disk writer is
         // involved. The shared layer also protects against an older writer.
         if let Some(tx) = self.transaction.borrow_mut().take() {
@@ -1104,6 +996,33 @@ impl Store {
         }
         self.read_transaction.borrow_mut().take();
         self.begin()?;
+        Ok(true)
+    }
+    pub(crate) fn signal_environment(&self, hashes: &serde_json::Value) -> Result<bool> {
+        let mut changed = Vec::new();
+        for (name, hash) in hashes.as_object().into_iter().flatten() {
+            let Some(id) =
+                self.find_selected_id(Role::Definition, &format!("environment:{name}"))?
+            else {
+                continue;
+            };
+            if let Some(facade::Definition::Environment { hash: previous, .. }) =
+                self.load::<_, facade::Definition>(Role::Definition, &id)?
+            {
+                if previous.as_deref() != hash.as_str() {
+                    changed.push(id);
+                }
+            }
+        }
+        if changed.is_empty() {
+            return Ok(false);
+        }
+        self.invalidate(&changed)?;
+        if let Some(tx) = self.transaction.borrow_mut().take() {
+            tx.commit()
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        }
+        self.read_transaction.borrow_mut().take();
         Ok(true)
     }
     pub(crate) fn signal_reader(model: &crate::PublishedModel) -> Result<Rc<Self>> {
@@ -1147,8 +1066,6 @@ impl Store {
             marked: Default::default(),
             checked: Default::default(),
             check_cache: Default::default(),
-            dirty_checked_epoch: Default::default(),
-            proofs_signal_epoch: Default::default(),
             result_versions: Default::default(),
             semantic_versions: Default::default(),
             produced: Default::default(),
@@ -1236,64 +1153,20 @@ impl Store {
                 meta.insert("project", bytes.as_slice())
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             }
-            tx.open_table(OBJECTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(READINESS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(DIRTY)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_multimap_table(recalculation::OUTPUTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(facade::PROJECT_DECLARATIONS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_multimap_table(project_members::OUTPUTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(project_members::MEMBERS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(names::INPUTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(names::VERSIONS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(codec::POSITIONS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(codec::CARRIERS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(source::SYMBOLS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(REFERENCES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(FILE_INPUTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(source::REGIONS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(source::REGION_IDS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_multimap_table(source::FILE_OBJECTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_multimap_table(source::REGION_FILES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_multimap_table(source::MODULE_FILES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(FILES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(FILE_PATHS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(LOOKUP)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(FORMULAS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(FORMULA_KEYS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_multimap_table(NAMES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(SELECTORS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(TYPE_KEYS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_multimap_table(DEPENDENCIES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_multimap_table(DEPENDENTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            macro_rules! normal {
+                ($table:expr, $effect:ident, $reset:ident) => {
+                    tx.open_table($table)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                };
+            }
+            macro_rules! multi {
+                ($table:expr, $effect:ident, $reset:ident) => {
+                    tx.open_multimap_table($table)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                };
+            }
+            drop(meta);
+            tables!(normal, multi);
             Ok(())
         })?;
         // Schema creation must survive aborting the first model command. No
@@ -1329,12 +1202,8 @@ impl Store {
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
             )
         });
-        let signal = self.proof_signal_epoch();
-        if self.proofs_signal_epoch.replace(signal) != signal {
-            self.dirty_checked_epoch.set(None);
-            self.check_cache.borrow_mut().clear();
-            self.cache_epoch.set(self.cache_epoch.get().wrapping_add(1));
-        }
+        self.check_cache.borrow_mut().clear();
+        self.semantic_versions.borrow_mut().clear();
         Ok(())
     }
     fn promote_write(&self) -> Result<()> {
@@ -1359,8 +1228,6 @@ impl Store {
         transaction
             .set_durability(redb::Durability::Immediate)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        self.proofs_signal_epoch
-            .set(Some(transaction.read_signal_epoch()));
         *self.transaction.borrow_mut() = Some(transaction);
         self.write_transactions
             .set(self.write_transactions.get() + 1);
@@ -1572,6 +1439,13 @@ impl Store {
         Ok(())
     }
     pub(crate) fn commit(&self) -> Result<()> {
+        let result = self.commit_unit();
+        if result.is_err() {
+            self.abort()?;
+        }
+        result
+    }
+    fn commit_unit(&self) -> Result<()> {
         let started = std::time::Instant::now();
         self.validate_inputs()?;
         let validated = started.elapsed();
@@ -1612,6 +1486,15 @@ impl Store {
             }
         }
 
+        for path in self
+            .loaded_sources
+            .borrow()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            self.mark_syntax(&path)?;
+        }
         self.new_outputs.borrow_mut().clear();
         let scoped = started.elapsed();
         if !self.changed.get() {
@@ -1627,11 +1510,6 @@ impl Store {
             project.storage_revision += 1;
         }
         if let Some(project) = self.project.borrow().as_ref() {
-            let checked = self.dirty_checked_epoch.get().filter(|&(epoch, signal)| {
-                epoch == self.cache_epoch.get() && Some(signal) == self.proof_signal_epoch()
-            });
-            let proofs = checked.map(|_| self.check_cache.take());
-            let versions = checked.map(|_| self.semantic_versions.take());
             self.write(|tx| {
                 tx.open_table(META)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -1639,19 +1517,6 @@ impl Store {
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 Ok(())
             })?;
-            if let Some((_, signal)) = checked {
-                // Updating the publication counter changes no input proofs.
-                self.dirty_checked_epoch
-                    .set(Some((self.cache_epoch.get(), signal)));
-                *self.check_cache.borrow_mut() = proofs.unwrap();
-                *self.semantic_versions.borrow_mut() = versions.unwrap();
-            }
-        }
-        // Canonical comparison belongs to the writer publication, after all
-        // flags settle. Change signals publish stale flags promptly without
-        // decoding every copied payload just to hide it from readers.
-        if let Some(tx) = self.transaction.borrow().as_ref() {
-            tx.compact()?;
         }
         self.check_context_budget()?;
         if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
@@ -1679,7 +1544,6 @@ impl Store {
         Ok(())
     }
     pub(crate) fn abort(&self) -> Result<()> {
-        self.dirty_checked_epoch.set(None);
         self.check_cache.borrow_mut().clear();
         self.semantic_versions.borrow_mut().clear();
         self.new_outputs.borrow_mut().clear();
@@ -1702,8 +1566,6 @@ impl Store {
         let proofs = self.check_cache.take();
         let mut versions = self.semantic_versions.take();
         let epoch = self.cache_epoch.get();
-        let signal = self.proof_signal_epoch();
-        let checked = self.dirty_checked_epoch.get() == signal.map(|signal| (epoch, signal));
         self.cache_epoch.set(self.cache_epoch.get().wrapping_add(1));
         self.promote_write()?;
         let transaction = self.transaction.borrow();
@@ -1730,24 +1592,13 @@ impl Store {
                 *self.semantic_versions.borrow_mut() = versions;
             }
         }
-        if before_proofs.is_some()
-            && before_proofs == transaction.proof_write_epoch()
-            && signal == Some(transaction.read_signal_epoch())
-        {
+        if before_proofs.is_some() && before_proofs == transaction.proof_write_epoch() {
             // Identity, position and inventory metadata change no input
             // version, readiness flag, dependency edge or saved input proof.
             *self.check_cache.borrow_mut() = proofs;
-            if checked {
-                self.dirty_checked_epoch
-                    .set(signal.map(|signal| (self.cache_epoch.get(), signal)));
-            }
             if before == transaction.write_epoch() {
                 *self.failure_checks.borrow_mut() = failure_checks;
                 self.cache_epoch.set(epoch);
-                if checked {
-                    self.dirty_checked_epoch
-                        .set(signal.map(|signal| (epoch, signal)));
-                }
             }
         }
         result
@@ -1810,15 +1661,6 @@ impl Store {
         produced: &HashSet<u64>,
         publishing: bool,
     ) -> Result<usize> {
-        self.invalidate_generation(files, produced, publishing, None)
-    }
-    fn invalidate_generation(
-        &self,
-        files: &[u64],
-        produced: &HashSet<u64>,
-        publishing: bool,
-        generation: Option<u64>,
-    ) -> Result<usize> {
         self.write(|tx| {
             let reverse = tx
                 .open_multimap_table(DEPENDENTS)
@@ -1857,18 +1699,6 @@ impl Store {
                     tx.set_readiness(id, State::Stale)?;
                     self.marked.set(self.marked.get() + 1);
                     count += 1;
-                }
-                if let Some(generation) = generation {
-                    if tx.readiness(id)?.is_some() {
-                        tx.open_table(READINESS)
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                            .insert(id, generation)
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                        tx.open_table(DIRTY)
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                            .insert(id, 1)
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    }
                 }
             }
             if count > 0 {
@@ -3129,6 +2959,9 @@ impl Store {
                         semantic_hash: input.semantic_hash,
                         source: None,
                         locations_source: None,
+                        last_good: None,
+                        syntax: vec![],
+                        localized: true,
                         overlay: None,
                         revision: 0,
                     })
@@ -3289,6 +3122,54 @@ impl Store {
             self.input_conflict.set(true);
         }
         Ok(())
+    }
+    pub(crate) fn validate_context_inputs(
+        &self,
+        latest: &std::collections::HashMap<String, Option<String>>,
+    ) -> Result<()> {
+        for path in self
+            .explicit_inputs
+            .borrow()
+            .iter()
+            .flat_map(|inputs| inputs.overlays.keys())
+        {
+            if !latest.contains_key(path) {
+                return Err(crate::CoreError::InputConflict(format!(
+                    "Context buffer closed before publication: {path}"
+                )));
+            }
+        }
+        read!(self, tx, {
+            let inputs = tx
+                .open_table(FILE_INPUTS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let paths = tx
+                .open_table(FILE_PATHS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            // Proof pruning can make a capture current without evaluating its
+            // module. Its configured inputs must still match the latest signal.
+            for (path, expected) in latest {
+                let Some(id) = paths
+                    .get(path.as_str())
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                else {
+                    continue;
+                };
+                if let Some(row) = inputs
+                    .get(id.value())
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                {
+                    let input: FileInput = decode(row.value())?;
+                    if expected != &input.semantic_hash {
+                        return Err(crate::CoreError::InputConflict(format!(
+                            "Context input changed before publication: {}",
+                            input.path
+                        )));
+                    }
+                }
+            }
+            Ok(())
+        })
     }
     /// A cache hit still reads its original inputs. Register them for the
     /// command's commit guard without traversing a module's exported graph.
@@ -3516,6 +3397,14 @@ impl Store {
                 .as_ref()
                 .map(|text| format!("{:x}", Sha256::digest(text.as_bytes())))
                 .or_else(|| hash.clone());
+            if inputs.contains_key(&header.path)
+                && std::env::var_os("TYPEQL_STORAGE_TRACE").is_some()
+            {
+                eprintln!(
+                    "typeql-overlay-input: {} {:?} -> {:?}",
+                    header.path, header.active_hash, active_hash
+                );
+            }
             if active_hash == header.active_hash && hash == header.disk_hash {
                 current.push(header);
                 continue;
@@ -3570,6 +3459,18 @@ impl Store {
             file.disk_hash = hash;
             file.active_hash = active_hash;
             file.semantic_hash = semantic_hash;
+            if let Some(text) = source.as_deref() {
+                let recovery = typeql_protocol::lua::recover(
+                    file.last_good.as_deref().or(file.source.as_deref()),
+                    text,
+                );
+                file.last_good = recovery.runtime_source.or(file.last_good);
+                file.syntax = recovery.errors;
+                if !file.syntax.is_empty() {
+                    file.locations_source = file.last_good.clone();
+                }
+                file.localized = recovery.localized;
+            }
             file.source = source;
             file.overlay = overlay;
             if file != before
@@ -3635,92 +3536,24 @@ impl Store {
             self.bound_scopes.borrow_mut().clear();
             if hard_reset {
                 self.write(|tx| {
-                    macro_rules! clear {
-                        ($($table:expr),* $(,)?)=>{$(tx.delete_table($table).map_err(|e|crate::CoreError::Storage(e.to_string()))?;tx.open_table($table).map_err(|e|crate::CoreError::Storage(e.to_string()))?;)*};
+                    macro_rules! normal {
+                        ($table:path, $effect:ident, retain) => {};
+                        ($table:path, $effect:ident, reset) => {
+                            tx.delete_table($table)
+                                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                            tx.open_table($table)
+                                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                        };
                     }
-                    clear!(codec::CARRIERS,codec::POSITIONS,source::SYMBOLS,names::INPUTS,names::VERSIONS,facade::PROJECT_DECLARATIONS,project_members::MEMBERS);
-                    tx.delete_multimap_table(source::FILE_OBJECTS).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_multimap_table(source::FILE_OBJECTS).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_multimap_table(project_members::OUTPUTS).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_multimap_table(project_members::OUTPUTS).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_table(modules::MODULES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_table(modules::MODULE_SOURCES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_table(modules::SOURCE_VERSIONS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_table(checks::CHECKS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_table(recalculation::ERRORS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_table(DIRTY)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_table(DIRTY)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_table(REFERENCES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_table(REFERENCES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_table(source::REGIONS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_table(source::REGIONS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_table(source::REGION_IDS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_table(source::REGION_IDS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_multimap_table(source::REGION_FILES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_multimap_table(source::REGION_FILES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_multimap_table(source::MODULE_FILES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_multimap_table(source::MODULE_FILES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_multimap_table(recalculation::OUTPUTS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_multimap_table(recalculation::OUTPUTS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_table(READINESS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_table(READINESS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_table(OBJECTS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_table(OBJECTS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_table(LOOKUP)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_table(LOOKUP)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_table(FORMULAS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_table(FORMULAS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_table(FORMULA_KEYS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_table(FORMULA_KEYS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_table(TYPE_KEYS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_table(TYPE_KEYS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_table(SELECTORS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_table(SELECTORS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_multimap_table(NAMES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_multimap_table(NAMES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_multimap_table(DEPENDENCIES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_multimap_table(DEPENDENCIES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.delete_multimap_table(DEPENDENTS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    tx.open_multimap_table(DEPENDENTS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    macro_rules! multi {
+                        ($table:path, $effect:ident, $reset:ident) => {
+                            tx.delete_multimap_table($table)
+                                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                            tx.open_multimap_table($table)
+                                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                        };
+                    }
+                    tables!(normal, multi);
                     let mut table = tx
                         .open_table(FILES)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
@@ -3971,6 +3804,30 @@ impl Store {
                 .as_ref()
                 .and_then(|file| file.locations_source.clone())
                 .or_else(|| source.clone()),
+            last_good: source
+                .as_deref()
+                .and_then(|s| {
+                    typeql_protocol::lua::recover(
+                        old.as_ref().and_then(|f| f.last_good.as_deref()),
+                        s,
+                    )
+                    .runtime_source
+                })
+                .or_else(|| old.as_ref().and_then(|f| f.last_good.clone())),
+            syntax: source
+                .as_deref()
+                .map(|s| {
+                    typeql_protocol::lua::recover(
+                        old.as_ref().and_then(|f| f.last_good.as_deref()),
+                        s,
+                    )
+                    .errors
+                })
+                .unwrap_or_default(),
+            localized: source.as_deref().is_none_or(|s| {
+                typeql_protocol::lua::recover(old.as_ref().and_then(|f| f.last_good.as_deref()), s)
+                    .localized
+            }),
             source,
             overlay,
             revision,
@@ -4042,9 +3899,6 @@ impl Store {
                 .ok_or_else(|| crate::CoreError::Storage(format!("missing storage {name}")))
         };
         match request["method"].as_str().unwrap_or("") {
-            "project_member_get" | "project_member_reserve" | "project_member_put" => {
-                project_members::evaluate(self, request)
-            }
             "module_get" | "module_put" | "module_work" => modules::evaluate(self, request),
             "definitions_seal" => {
                 let ids = request["ids"]
@@ -4084,8 +3938,28 @@ impl Store {
                 }
                 Ok(json!(true))
             }
+            "runtime_source" => {
+                self.loaded_sources.borrow_mut().insert(
+                    request["path"]
+                        .as_str()
+                        .ok_or("missing source path")?
+                        .into(),
+                    request["source"]
+                        .as_str()
+                        .ok_or("missing runtime source")?
+                        .into(),
+                );
+                self.position_cache.borrow_mut().clear();
+                Ok(json!(true))
+            }
+            "syntax_state" => {
+                self.syntax_state(request["path"].as_str().ok_or("missing source path")?)
+            }
+            "syntax_mark" => {
+                self.mark_syntax(request["path"].as_str().ok_or("missing source path")?)?;
+                Ok(json!(true))
+            }
             "stale_work" => self.stale_work(),
-            "construction_work" => self.construction_work(),
             "work_errors" => self.work_errors(),
             "work_error" => {
                 self.work_error_inputs(
@@ -4228,6 +4102,21 @@ impl Store {
                 Ok(json!(true))
             }
 
+            "module_version" => Ok(json!(
+                self.saved_checks(request["id"].as_u64().ok_or("missing module ID")?)?
+            )),
+            "definition_observe" => {
+                let id = request["id"].as_u64().ok_or("missing model ID")?;
+                for group in self
+                    .input_group
+                    .borrow_mut()
+                    .iter_mut()
+                    .skip(self.input_isolation.borrow().last().copied().unwrap_or(0))
+                {
+                    group.insert(id);
+                }
+                Ok(json!(true))
+            }
             "definition_semantic_id"
             | "namespace_index_put"
             | "namespace_index_get"
@@ -4240,9 +4129,7 @@ impl Store {
             | "lexical_get"
             | "definition_put"
             | "definitions_put"
-            | "project_declarations"
             | "definition_get"
-            | "definition_handle"
             | "definition_location"
             | "registry_put"
             | "context_compute"
@@ -4379,7 +4266,7 @@ impl Store {
                             .open_multimap_table(NAMES)
                             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                         let keys: Vec<_> = names
-                            .iter()
+                            .range((id, "")..(id + 1, ""))
                             .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                             .map(|entry| {
                                 entry
@@ -4390,7 +4277,7 @@ impl Store {
                         let mut objects = tx
                             .open_table(OBJECTS)
                             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                        for (scope, name) in keys.into_iter().filter(|(scope, _)| *scope == id) {
+                        for (scope, name) in keys {
                             let ids: Vec<_> = names
                                 .remove_all((scope, name.as_str()))
                                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -4519,7 +4406,7 @@ impl Store {
         })?;
         ids.into_iter()
             .map(|id| {
-                if self.invalidated(id)? {
+                if self.invalidated(id)? && !self.check_current(id)? {
                     return Err(crate::error::CoreError::InputConflict(
                         "Name binding is stale".into(),
                     ));
@@ -5414,12 +5301,9 @@ mod tests {
         let imported = |value| Definition::Module {
             name: "kind".into(),
             path: "kind.lua".into(),
-            source_hash: None,
-            source_fingerprint: None,
             requires: Vec::new(),
             value,
             inputs: vec![],
-            declarations: vec![],
             conservative: vec![],
         };
         store
@@ -5824,17 +5708,12 @@ mod context_layer_tests {
             .unwrap();
         client.replace_dependencies(dependent, [id]).unwrap();
         assert!(matches!(client.commit(), Err(crate::CoreError::Limit(_))));
+        client.start_command().unwrap();
         assert!(!client.invalidated(id).unwrap());
-        assert!(!client.invalidated(dependent).unwrap());
-        assert_eq!(
-            client
-                .load::<_, String>(Role::Metric, &dependent)
-                .unwrap()
-                .unwrap()
-                .len(),
-            4096
-        );
-        client.abort().unwrap();
+        assert!(client
+            .load::<_, String>(Role::Metric, &dependent)
+            .unwrap()
+            .is_none());
         assert_eq!(client.overlay_bytes(), 0);
     }
     #[test]
@@ -5866,7 +5745,7 @@ mod context_layer_tests {
         saved.start_command().unwrap();
         saved.evaluate(&json!({"method":"registry_put","selector":"project","id":registry,"inputs":[file]})).unwrap();
         saved.commit().unwrap();
-        client.refresh_context_base().unwrap();
+        let client = client.fresh_context_base().unwrap().unwrap();
         assert!(client.context_compute(None, Some(&path)).is_ok());
         assert_eq!(
             client.context_compute(None, Some("unrelated.lua")),
@@ -6042,7 +5921,7 @@ mod context_rebase_tests {
             .is_none());
         assert_eq!(client.overlay_bytes(), 0);
         saved.commit().unwrap();
-        assert!(client.refresh_context_base().unwrap());
+        let client = client.fresh_context_base().unwrap().unwrap();
         assert!(client
             .load::<_, String>(Role::Metric, &ids[255])
             .unwrap()
@@ -6065,7 +5944,7 @@ mod context_rebase_tests {
         saved.start_command().unwrap();
         saved.save(Role::Metric, &id, &"after".to_owned()).unwrap();
         saved.commit().unwrap();
-        client.refresh_context_base().unwrap();
+        let client = client.fresh_context_base().unwrap().unwrap();
         assert_eq!(
             client
                 .load::<_, String>(Role::Metric, &id)

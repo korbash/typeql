@@ -220,8 +220,18 @@ fn provider_context(
             .ok_or_else(|| ApiError::new(413, "Некорректный буфер Lua"))?;
         result.insert(path(&settings.root, &buffer["uri"])?, source.to_owned());
     }
-    let environment =
-        Some(crate::input_provider::lookup(&settings.root, provider).map_err(|_| closed())?);
+    let mut environment =
+        crate::input_provider::lookup(&settings.root, provider).map_err(|_| closed())?;
+    let workspace =
+        crate::workspace::Workspace::load(&settings.root).map_err(ApiError::internal)?;
+    let model =
+        crate::model_builder::ModelBuilder::shared(workspace).map_err(ApiError::internal)?;
+    environment["hashes"] = model
+        .host
+        .environment_projection(&environment)
+        .map_err(ApiError::internal)?["hashes"]
+        .clone();
+    let environment = Some(environment);
     Ok((result, environment))
 }
 pub fn file(settings: &Settings, value: &Value, locator: Option<&Value>) -> ApiResult<Value> {

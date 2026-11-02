@@ -17,6 +17,9 @@ local core_methods = {}
 local expression_metrics={}
 local native_metrics={}
 local metric_ids=setmetatable({}, {__mode='k'})
+function M.begin_request()
+  expression_metrics={};native_metrics={};metric_ids=setmetatable({}, {__mode='k'})
+end
 local function remember_metric(object,state)
   local id=state.native_id
   local expression=state.expression and require('typeql.ast').id(state.expression)

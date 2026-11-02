@@ -163,11 +163,11 @@ function M.declaration_changed(decl)
   if not st.native_id then
     local definition=st.definition or {}
     st.native_id=require('typeql.native').identity('declaration',{project=ps.id,name=st.name,
-      domain=sets.state(M.type_of(st.domain)).key,path=definition.path,line=definition.line})
+      domain=sets.state(M.type_of(st.domain)).key,module=definition.path,
+      interface=st.result_local and engine.state(st.value).native_id or nil})
   end
   st.graph_revision=(st.graph_revision or 0)+1
   ps.pending[decl]=true;ps.revision=ps.revision+1
-  local definitions=package.loaded["typeql.runtime.definitions"];if definitions and definitions.replaying then definitions.model_changed(decl) end
   local N=package.loaded['typeql.namespaces'];if N then N.model_changed(st.project,decl) end
 end
 function M.sync_declarations(project)
@@ -421,7 +421,7 @@ function M.attach_declaration(p,domain,name,returns,raw,options)
   end
   es[decl]={declaration=true,domain=domain,type=returns,source=domain,project=p,
     name=name,internal=name,value=raw,identity=options.identity,inverse=options.unique,formula=options.formula,
-    definition=options.definition or scope.location(),doc=options.doc,imported=true}
+    definition=options.definition or scope.location(),doc=options.doc,imported=true,result_local=options.result_local==true}
   M.declaration_changed(decl)
   record_declaration(p,decl)
   scope.register(decl,{kind='metric',name=name,domain=domain,definition=es[decl].definition})
@@ -448,7 +448,7 @@ function M.declare(p,domain,name,returns,options)
   local definition=scope.location()
   local native=require('typeql.native')
   local native_id=native.identity('declaration',{project=ps.id,name=name,domain=sets.state(M.type_of(domain)).key,
-    path=definition and definition.path,line=definition and definition.line})
+    module=definition and definition.path})
   internal=native.request{operation='storage',method='source_symbol',owner=native_id,proposed=internal}
   local decl=setmetatable({},decl_mt)
   local value
@@ -532,7 +532,7 @@ local function native_candidates(receiver,name,context,method)
     if state and state.declaration then
       if not synced[state.project] then M.sync_declarations(state.project);synced[state.project]=true end
       local domain=unview(state.domain)
-      local eligible=not project or state.project==project
+      local eligible=not project or require('typeql.project').state(state.project).native_id==require('typeql.project').state(project).native_id
       if eligible then domains[#domains+1]=domain;if combined then domains[#domains+1]=state.type end end
       declarations[#declarations+1]={id=id,declaration=state.native_id,domain=not project and sets.state(domain).key or nil,name=candidate.entry.name,
         namespace=candidate.namespace,export_path=candidate.export_path,result_local=state.result_local==true,

@@ -62,6 +62,7 @@ end
 return function(request)
  local ok,result=xpcall(function() return require("typeql.native").command(function(r)
    local result=execute(r)
+   require('typeql.runtime.definitions').flush()
    if session then require("typeql.lsp.session").flush(session) end
    return result
  end,request) end,debug.traceback)

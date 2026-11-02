@@ -1,4 +1,5 @@
 pub mod cli;
+mod deadline;
 pub use typeql_protocol::inputs;
 pub mod live;
 pub mod lsp;
@@ -25,3 +26,6 @@ mod local_transport;
 mod input_provider;
 
 pub mod journal;
+
+#[cfg(test)]
+mod syntax_propagation_tests;

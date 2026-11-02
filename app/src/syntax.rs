@@ -193,52 +193,6 @@ fn parser() -> Result<Parser, String> {
     Ok(parser)
 }
 
-/// Static imports prove that an editor request is independent of the project
-/// factory. Dynamic/aliased require stays unknown and uses the saved model.
-pub(crate) fn imports(source: &str) -> Result<Option<Vec<String>>, String> {
-    fn visit(source: &str, node: Node<'_>, imports: &mut Vec<String>) -> bool {
-        if node.kind() == "function_call"
-            && node
-                .child_by_field_name("name")
-                .is_some_and(|name| text(source, name) == "require")
-        {
-            let Some(arguments) = node.child_by_field_name("arguments") else {
-                return false;
-            };
-            let Some(argument) = arguments.named_child(0) else {
-                return false;
-            };
-            let raw = text(source, argument);
-            if arguments.named_child_count() != 1
-                || raw.len() < 2
-                || !matches!(raw.as_bytes()[0], b'\'' | b'"')
-                || raw.as_bytes()[0] != raw.as_bytes()[raw.len() - 1]
-            {
-                return false;
-            }
-            let name = &raw[1..raw.len() - 1];
-            if name.is_empty()
-                || !name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
-            {
-                return false;
-            }
-            imports.push(name.into());
-            return true;
-        }
-        if node.kind() == "identifier" && text(source, node) == "require" {
-            return false;
-        }
-        named_children(node)
-            .into_iter()
-            .all(|child| visit(source, child, imports))
-    }
-    let tree = parse(source)?;
-    let mut imports = Vec::new();
-    Ok(visit(source, tree.root_node(), &mut imports).then_some(imports))
-}
-
 fn parse(source: &str) -> Result<Tree, String> {
     thread_local! {
         static TREES:std::cell::RefCell<std::collections::VecDeque<(String,Tree)>>=const {std::cell::RefCell::new(std::collections::VecDeque::new())};

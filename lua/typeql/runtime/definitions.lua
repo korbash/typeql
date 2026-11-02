@@ -12,7 +12,10 @@ local M={}
 local runtime_environment=_G
 local runtime_require=require
 local instrument_callable
-function M.set_environment(environment,loader,instrument) runtime_environment=environment;runtime_require=loader;instrument_callable=instrument end
+local module_loader
+function M.set_environment(environment,loader,instrument,physical_loader)
+  runtime_environment=environment;runtime_require=loader;instrument_callable=instrument;module_loader=physical_loader
+end
 local decode_scope
 local scope_maps=setmetatable({}, {__mode='k'})
 local scope_aliases=setmetatable({}, {__mode='k'})
@@ -23,6 +26,8 @@ local functions=setmetatable({}, {__mode='k'})
 local module_ids=setmetatable({}, {__mode="k"})
 local module_bindings=setmetatable({}, {__mode="k"})
 local module_callables=setmetatable({}, {__mode="k"})
+local module_names=setmetatable({}, {__mode="k"})
+local module_handles={}
 function M.remember_module(value,id,name,seen,path)
   if type(value)~='table' and type(value)~='function' then return end
   local binding=path and {kind='Member',value={module=name,name=path}} or {kind='Module',value=name}
@@ -35,29 +40,40 @@ function M.remember_module(value,id,name,seen,path)
     for field,child in pairs(value) do if type(field)=='string' then M.remember_module(child,id,name,seen,path==nil and field or false) end end
   end
 end
-function M.mark_module(value,seen)
-  if type(value)=="function" then module_callables[value]=true
-  elseif require("typeql.util").is_plain(value) then seen=seen or {};if seen[value] then return end;seen[value]=true;for _,v in pairs(value) do M.mark_module(v,seen) end end
+function M.mark_module(value,name,seen)
+  if type(value)=="function" then module_callables[value]=true;module_names[value]=name
+  elseif require("typeql.util").is_plain(value) then seen=seen or {};if seen[value] then return end;seen[value]=true;for _,v in pairs(value) do M.mark_module(v,name,seen) end end
+  local namespace=NS.state(value)
+  if namespace and namespace.values then for _,child in pairs(namespace.values) do M.mark_module(child,name,seen) end end
 end
 local registry_module
 local registry_loader=require
 local current_registry
 local ready_registries=setmetatable({}, {__mode='k'})
 local dirty_values=setmetatable({}, {__mode="k"})
-local dirty_project_members=setmetatable({}, {__mode="k"})
-local dirty_namespace_members=setmetatable({}, {__mode="k"})
 local model_dirty=false
 local publishing=false
 local observing=false
 local registry_inputs
 local last_inputs
-local last_outputs
+local function traceback(err)
+  if type(err)=='table' then err.message=debug.traceback(tostring(err),2);return err end
+  return debug.traceback(tostring(err),2)
+end
+function M.begin_request()
+  current_registry=nil;registry_module=nil;registry_inputs=nil;last_inputs=nil
+  ready_registries=setmetatable({}, {__mode='k'})
+  dirty_values=setmetatable({}, {__mode='k'})
+  restored=setmetatable({}, {__mode='v'})
+  callable_indexes={};model_dirty=false;publishing=false;observing=false
+  M.built=nil;M.factory_fallback=nil;M.executed_recipes=nil
+  P.begin_request();E.begin_request();S.begin_request();T.begin_request()
+end
 local function with_inputs_mode(isolated,fn,...)
   if observing then
     N.request{operation='storage',method='input_group_begin',isolated=isolated}
-    local result=table.pack(pcall(fn,...))
+    local result=table.pack(xpcall(fn,traceback,...))
     if result[1] then N.request{operation='storage',method='flush'} end
-    last_outputs=N.request{operation='storage',method='input_group_outputs'}
     last_inputs=N.request{operation='storage',method='input_group_end'}
     if not result[1] then error(result[2],0) end
     return table.unpack(result,2,result.n)
@@ -76,12 +92,11 @@ local function with_inputs_mode(isolated,fn,...)
   os.execute=function(...) N.request{operation="storage",method="observe_effect",event="os.execute"};return execute(...) end
   io.popen=function(...) N.request{operation="storage",method="observe_effect",event="io.popen"};return popen(...) end
   N.run_process=function(...) N.request{operation="storage",method="observe_effect",event="native.run_process"};return run_process(...) end
-  local result=table.pack(pcall(fn,...))
+  local result=table.pack(xpcall(fn,traceback,...))
   io.open,io.lines,os.getenv,loadfile,os.execute,io.popen=open,lines,getenv,load,execute,popen
   dofile,N.run_process=dofile_original,run_process
   observing=false
   if result[1] then N.request{operation='storage',method='flush'} end
-  last_outputs=N.request{operation='storage',method='input_group_outputs'}
   last_inputs=N.request{operation='storage',method='input_group_end'}
   if not result[1] then error(result[2],0) end
   return table.unpack(result,2,result.n)
@@ -122,7 +137,12 @@ local function group(members,on_get,restore_value)
       local names={};for name in pairs(members) do names[unkey(name)]=true end
       for name in pairs(changed) do names[name]=values[name]~=nil or nil end
       local name
-      return function() name=next(names,name);if name then return name,lookup(name) end end
+      return function()
+        while true do
+          name=next(names,name);if name==nil then return end
+          local value=lookup(name);if value~=nil then return name,value end
+        end
+      end
     end,
     __len=function() return array_length end,
     __newindex=function(_,name,value) changed[name]=true;values[name]=value;if name==array_length+1 and value~=nil then array_length=array_length+1 end end,
@@ -220,11 +240,11 @@ local function definition_id(value,path,component_id,canonical)
     local info=debug.getinfo(value,'S')
     -- Export selectors identify logical callables across body/line edits.
     -- The file dependency still invalidates their old applications first.
-    local signature=path and {module=registry_module,path=path,source=info.source} or {native_id=assert(native_id)}
+    local signature=path and {module=path:sub(1,8)~='@module:' and registry_module or nil,path=path,source=info.source} or {native_id=assert(native_id)}
     return N.identity('sdk-function',signature,false)
   end
   if type(value)=='string' or type(value)=='number' or type(value)=='boolean' then return N.identity('sdk-literal',value,false) end
-  if require('typeql.util').is_plain(value) and path and path:sub(1,9)~='#lexical:' then return N.identity('sdk-group',{module=registry_module,path=path},false) end
+  if require('typeql.util').is_plain(value) and path and path:sub(1,9)~='#lexical:' then return N.identity('sdk-group',{module=path:sub(1,8)~='@module:' and registry_module or nil,path=path},false) end
   return ids[value] or N.request{operation='allocate'}
 end
 function M.publish(value,selector,reuse_known)
@@ -326,7 +346,7 @@ function M.publish(value,selector,reuse_known)
     elseif type(value)=='function' then
       local saved=functions[value]
       if saved and saved.restored then
-        spec={};for name,item in pairs(saved) do if name~='bound' then spec[name]=item end end
+        spec={};for name,item in pairs(saved) do if name~='bound' and name~='compiled_source' then spec[name]=item end end
       else
       local info=debug.getinfo(value,'Su')
       local parameters=J.array();for i=1,info.nparams do parameters[i]=debug.getlocal(value,i) end
@@ -335,14 +355,14 @@ function M.publish(value,selector,reuse_known)
       local metadata=require('typeql.function_metadata')
       spec.fallbacks=J.object();for _,name in ipairs(parameters) do spec.fallbacks[name]=metadata.has_fallback(value,name) end
       spec.documentation=metadata.get(value)
-      spec.upvalues=J.array();spec.captures=J.array();spec.literals=J.object();spec.module_callable=module_callables[value]==true
+      spec.upvalues=J.array();spec.captures=J.array();spec.literals=J.object();spec.module_callable=module_callables[value]==true;spec.module_name=module_names[value]
       local standard={}
       for name,loaded in pairs(package.loaded) do if name=='typeql' or name:match('^typeql%.') or name=='os' or name=='io' or name=='math' or name=='string' or name=='table' or name=='debug' or name=='coroutine' or name=='utf8' then standard[loaded]=true end end
       for i=1,info.nups do
         local name,upvalue=debug.getupvalue(value,i);spec.upvalues[#spec.upvalues+1]=name
         if name~='_ENV' then
           local kind=type(upvalue)
-          if module_ids[upvalue] then spec.captures[#spec.captures+1]=module_ids[upvalue];if module_bindings[upvalue]==false then spec.opaque=true end
+          if module_ids[upvalue] then spec.captures[#spec.captures+1]=module_ids[upvalue];if module_bindings[upvalue]==false and not spec.module_callable then spec.opaque=true end
           elseif kind=='string' or kind=='number' or kind=='boolean' or kind=='nil' then spec.literals[name]=upvalue==nil and J.null or upvalue
           elseif not standard[upvalue] then
             local ok,capture=pcall(ref,upvalue,(path or '')..'.#capture:'..name)
@@ -383,12 +403,17 @@ function M.publish(value,selector,reuse_known)
   if not ok then error(result,0) end
   return result
 end
-function M.get(id,handle)
-  if restored[id] then return restored[id] end
-  local spec=N.request{operation='storage',method=handle and 'definition_handle' or 'definition_get',id=id}
+function M.get(id,implementation)
+  if restored[id] then
+    if type(restored[id])~='function' then N.request{operation='storage',method='definition_observe',id=id} end
+    return restored[id]
+  end
+  local spec=N.request{operation='storage',method='definition_get',id=id,implementation=implementation==true}
+  -- Importing a callable retains its handle. Invocation observes the body.
+  if spec.kind~='Function' then N.request{operation='storage',method='definition_observe',id=id} end
   local function get(id) return clean(id) and M.get(id) end
   local function members(values)
-    return group(values)
+    return group(values,nil,function(id) return M.get(id,implementation) end)
   end
   local value
   if spec.kind=='LexicalMap' then value=group(spec.members,nil,function(value) return decode_scope(value) end)
@@ -400,13 +425,13 @@ function M.get(id,handle)
     local ps=D.project_state(value)
     ps.by_key=setmetatable({}, {__mode='v'})
     ps.handles=setmetatable({}, {__mode='v',__index=function(_,native_id)
-      local target=N.request{operation='storage',method='project_declarations',project=id,native=native_id}
+      local target=spec.declarations[tostring(native_id)]
       if target~=J.null then return M.get(target) end
     end})
     local declarations,indexes,appended=nil,{},{}
     local function members()
       if not declarations then
-        local catalog=N.request{operation='storage',method='project_declarations',project=id}
+        local catalog=spec.declarations
         local native_ids,seen={},{}
         for native_id in pairs(catalog) do native_id=tonumber(native_id);native_ids[#native_ids+1]=native_id;seen[native_id]=true end
         for native_id in pairs(appended) do if not seen[native_id] then native_ids[#native_ids+1]=native_id end end
@@ -509,7 +534,10 @@ function M.get(id,handle)
     for _,name in ipairs{'native_id','name','internal','doc','definition','declaration','identity','inverse','formula','imported','result_local'} do state[name]=clean(st[name]) end
     value=D.restore_expression(state);restored[id]=value
   elseif spec.kind=='Function' then
-    value=function(...) return M.invoke(value,...) end
+    value=spec.module_callable and module_handles[id] or nil
+    if value then spec.bound=functions[value].bound;spec.compiled_source=functions[value].compiled_source end
+    if not value then value=function(...) return M.invoke(value,...) end end
+    if spec.module_callable then module_handles[id]=value end
     restored[id]=value;functions[value]=spec;spec.restored=true
     NS.restore_function(value,clean(spec.native_id) or id)
     if clean(spec.documentation) then require('typeql.function_metadata').describe(value,spec.documentation) end
@@ -644,20 +672,27 @@ function M.load_scope(path,offset)
   return result
 end
 local bind_callable
-function M.resume(module) registry_module=module;registry_loader=runtime_require end
 function M.load(module,loader,force)
   if not os.getenv('TYPEQL_STORE_FILE') and not os.getenv('TYPEQL_ROOT') or os.getenv('TYPEQL_STORE_FILE')==':memory:' then return (loader or require)(module)() end
   registry_module=module
   registry_loader=loader or require
   local id=not force and N.request{operation='storage',method='registry_get',selector=module} or J.null
   if id~=J.null then
-    N.request{operation='catalog',method='restore'}
-    current_registry=M.get(id)
-    ready_registries[current_registry]=true;return current_registry
+    registry_loader(module)
+    id=N.request{operation='storage',method='registry_get',selector=module}
+    if id~=J.null then
+      N.request{operation='catalog',method='restore'}
+      current_registry=M.get(id)
+      ready_registries[current_registry]=true;return current_registry
+    end
   end
   if not force then N.request{operation="storage",method="context_compute",selector=module} end
   id=not force and N.request{operation="storage",method="registry_get",selector=module} or J.null
-  if id~=J.null then N.request{operation="catalog",method="restore"};current_registry=M.get(id);ready_registries[current_registry]=true;return current_registry end
+  if id~=J.null then
+    registry_loader(module)
+    id=N.request{operation='storage',method='registry_get',selector=module}
+    if id~=J.null then N.request{operation="catalog",method="restore"};current_registry=M.get(id);ready_registries[current_registry]=true;return current_registry end
+  end
   local previous_inputs=N.request{operation="storage",method="registry_inputs",selector=module}
   if #previous_inputs>0 then M.factory_fallback={reason="factory inputs require execution",inputs=previous_inputs} end
   M.built=true
@@ -665,14 +700,8 @@ function M.load(module,loader,force)
   -- must not become inputs of the factory's construction scopes.
   local factory_id
   current_registry=with_inputs_mode(true,function()
-    local factory=registry_loader(module,force)
+    local factory=registry_loader(module)
     factory_id=ids[factory]
-    local spec=functions[factory]
-    if spec and spec.restored then
-      local target=bind_callable(spec)
-      if not target then factory=registry_loader(module,true);factory_id=ids[factory];spec=functions[factory]
-      else return D.scope.with_bound(target) end
-    end
     return factory()
   end)
   registry_inputs=last_inputs
@@ -685,7 +714,12 @@ function M.model_inputs() return registry_inputs end
 function M.is_restored(registry) return ready_registries[registry]==true end
 bind_callable=function(spec)
   if spec.bound then return spec.bound end
-  local binding=clean(spec.binding)
+  local compiler=clean(spec.compiler)
+  local binding=compiler and clean(compiler.binding) or clean(spec.binding)
+  if compiler and type(compiler.source)=='string' then
+    D.scope.set_source(spec.path,compiler.source)
+    N.request{operation='storage',method='runtime_source',path=spec.path,source=compiler.source}
+  end
   if not binding then return nil,'no source binding' end
   local scopes=M.load_scope(spec.path,binding.offset)
   -- Multiple executions of a declaration need an occurrence discriminator.
@@ -711,65 +745,80 @@ bind_callable=function(spec)
   end
   if not expression then return nil end
   if instrument_callable and selected then expression=instrument_callable(expression,spec.path,selected,environment) end
-  local chunk=load(string.rep('\n',spec.line-1)..'return '..expression,'@'..spec.path,'t',environment)
+  local chunk=load(string.rep('\n',(compiler and compiler.line or spec.line)-1)..'return '..expression,'@'..spec.path,'t',environment)
   if not chunk then return nil end
   local ok,fn=pcall(chunk)
   if not ok or type(fn)~='function' then return nil end
   spec.bound=fn
+  NS.restore_function(fn,clean(spec.native_id))
   return fn
 end
-function M.project_member_changed(project,kind,name,value,definition)
-  if not registry_module and not ids[project] then return end
-  local members=dirty_project_members[project] or {};dirty_project_members[project]=members
-  members[kind..':'..name]={kind=kind,name=name,value=value,path=definition and definition.path}
-end
-function M.namespace_member_changed(namespace,name,value,definition)
-  if not registry_module then return end
-  local members=dirty_namespace_members[namespace] or {};dirty_namespace_members[namespace]=members
-  members[name]={value=value,path=definition.path}
-end
+function M.project_member_changed(project) M.model_changed(project) end
+function M.namespace_member_changed(namespace) M.model_changed(namespace) end
 function M.fresh_call(fn,...)
   local spec=functions[fn]
+  if spec and spec.module_callable then return M.invoke(fn,...) end
   if spec and spec.restored then return D.scope.with_bound(assert(bind_callable(spec),'saved callable environment is unavailable'),...) end
   return fn(...)
 end
 function M.model_changed(value)
   if value then dirty_values[value]=true end
-  if (current_registry or M.replaying) and not publishing then model_dirty=true end
+  if current_registry and not publishing then model_dirty=true end
 end
 local module_wrappers=setmetatable({}, {__mode='k'})
-function M.wrap_module(value,seen)
+function M.module_has_functions(id,seen)
+  seen=seen or {};if seen[id] then return false end;seen[id]=true
+  local spec=N.request{operation='storage',method='definition_get',id=id,implementation=true}
+  if spec.kind=='Function' then return true end
+  if spec.kind=='Group' or spec.kind=='Namespace' then for _,child in pairs(spec.members) do if M.module_has_functions(child,seen) then return true end end end
+  return false
+end
+-- Cold VM initialization attaches live implementations to existing descriptors.
+-- It does not republish an unchanged module or its navigation captures.
+function M.hydrate_module(value,id,source,seen)
+  seen=seen or {};if seen[id] then return value end;seen[id]=true
+  local spec=N.request{operation='storage',method='definition_get',id=id,implementation=true}
+  if spec.kind=='Function' then
+    assert(type(value)=='function','module export changed during hydration')
+    if module_handles[id]==value then return value end
+    ids[value]=id;functions[value]=spec
+    NS.restore_function(value,clean(spec.native_id) or id)
+    return M.wrap_module(value,source)
+  elseif spec.kind=='Group' or spec.kind=='Namespace' then
+    local members=spec.kind=='Namespace' and NS.state(value).values or value
+    for name,child in pairs(spec.members) do
+      local field=unkey(name);members[field]=M.hydrate_module(members[field],child,source,seen)
+      if spec.kind=='Namespace' then NS.restore_member(value,field,members[field]) end
+    end
+    ids[value]=id
+  end
+  return value
+end
+function M.wrap_module(value,source,seen)
   if type(value)=='function' then
     if module_wrappers[value] then return module_wrappers[value] end
-    local wrapper
-    wrapper=function(...) return M.invoke(wrapper,...) end
+    local id=assert(ids[value])
+    if module_handles[id]==value then return value end
+    local wrapper=module_handles[id]
+    if not wrapper then wrapper=function(...) return M.invoke(wrapper,...) end;module_handles[id]=wrapper end
     local spec={};for name,field in pairs(assert(functions[value])) do spec[name]=field end
-    spec.restored=true;spec.bound=value;functions[wrapper]=spec;ids[wrapper]=ids[value]
+    spec.restored=true;spec.bound=value;spec.compiled_source=source;functions[wrapper]=spec;ids[wrapper]=id
     module_ids[wrapper]=module_ids[value];module_bindings[wrapper]=module_bindings[value]
     module_wrappers[value]=wrapper
     return wrapper
   elseif require('typeql.util').is_plain(value) then
     seen=seen or {};if seen[value] then return value end;seen[value]=true
-    for name,child in pairs(value) do value[name]=M.wrap_module(child,seen) end
+    for name,child in pairs(value) do value[name]=M.wrap_module(child,source,seen) end
+  elseif NS.state(value) and NS.state(value).values then
+    for name,child in pairs(NS.state(value).values) do
+      local wrapped=M.wrap_module(child,source,seen)
+      NS.state(value).values[name]=wrapped;NS.restore_member(value,name,wrapped)
+    end
   end
   return value
 end
 function M.flush()
   publishing=true
-  for namespace,members in pairs(dirty_namespace_members) do
-    for name,member in pairs(members) do
-      local id=M.publish(member.value,'namespaces.'..NS.state(namespace).name..'.'..name,true)
-      N.request{operation='storage',method='project_member_put',project=NS.state(namespace).id,kind='exports',name=name,value=id,path=member.path}
-    end
-    dirty_namespace_members[namespace]=nil
-  end
-  for project,members in pairs(dirty_project_members) do
-    for _,member in pairs(members) do
-      local id=M.publish(member.value,nil,true)
-      N.request{operation="storage",method="project_member_put",project=P.state(project).native_id,kind=member.kind,name=member.name,value=id,path=member.path}
-    end
-    dirty_project_members[project]=nil
-  end
   if not model_dirty or not registry_module then publishing=false;return end
   local changed={};for value in pairs(dirty_values) do changed[#changed+1]=value end
   for _,value in ipairs(changed) do M.publish(value,nil,true) end
@@ -778,12 +827,22 @@ end
 function M.invoke(fn,...)
   local spec=assert(functions[fn],'missing exported callable definition')
   local args=table.pack(...)
-  local module_call=spec.module_callable==true
+  -- Constructors are ordinary factory calls, without saved application work.
+  if spec.module_callable then
+    local name=assert(clean(spec.module_name),'missing callable module')
+    assert(module_loader,'module loader is unavailable')(name)
+    spec=assert(functions[fn])
+    N.request{operation='storage',method='definition_observe',id=assert(ids[fn])}
+    if spec.compiled_source then
+      D.scope.set_source(spec.path,spec.compiled_source)
+      N.request{operation='storage',method='runtime_source',path=spec.path,source=spec.compiled_source}
+    end
+    return with_inputs_mode(false,D.scope.with_origin,spec.path,spec.line,assert(spec.bound,'module implementation is unavailable'),...)
+  end
   local arguments=J.array()
   local active={}
   local function argument(value)
     if type(value)=='table' and (D.is(value) or E.is_metric(value) or P.is_project(value)) then
-      if module_call and P.is_project(value) then return {kind='Handle',value=ids[value] or M.publish(value,'@project-argument',true)} end
       return {kind='Object',value=assert(ids[value],'unpublished callable argument')}
     elseif value~=J.null and type(value)=='table' then
       local mt=getmetatable(value)
@@ -800,39 +859,26 @@ function M.invoke(fn,...)
   end
   local serializable=pcall(function() for i=1,args.n do arguments[i]=argument(args[i]) end end)
   if serializable then
-    local id=N.request{operation='storage',method='application_get',function_id=assert(ids[fn]),arguments=arguments,recipe=module_call}
+    local id=N.request{operation='storage',method='application_get',function_id=assert(ids[fn]),arguments=arguments}
     if id~=J.null then
-      if module_call then
-        N.request{operation='storage',method='input_group_merge',inputs={id.recipe}}
-        id=id.result
-      end
-      local value=M.get(id);if module_call and value==J.null then return nil end;return value
+      return M.get(id)
     end
   end
   -- Compile only this callable against durable lexical SDK/literal bindings.
   -- Unsupported closure environments use the explicit fresh-owner fallback.
   local target=fn
   local result,unavailable
-  result=with_inputs_mode(module_call,function(...)
+  result=with_inputs_mode(false,function(...)
     if spec.restored then
       target,unavailable=bind_callable(spec)
       if not target then unavailable=unavailable or 'no matching source function';return end
     end
     M.executed_recipes=(M.executed_recipes or 0)+1
-    if module_call then N.observe(spec.path) end
-    if module_call then
-      M.replaying=true
-      local values=table.pack(D.scope.with_origin(spec.path,spec.last,P.replay,spec.path,ids[fn],target,...))
-      for i=1,args.n do if P.is_project(args[i]) then D.sync_declarations(args[i]) end end
-      if D.is(values[1]) or E.is_metric(values[1]) then dirty_values[values[1]]=true end
-      M.replaying=false
-      return table.unpack(values,1,values.n)
-    end
     if spec.restored then return D.scope.with_bound(target,...) end
     return target(...)
   end,table.unpack(args,1,args.n))
   if unavailable then
-    assert(registry_module and not module_call,'saved callable environment is unavailable: '..tostring(unavailable))
+    assert(registry_module,'saved callable environment is unavailable: '..tostring(unavailable))
     local registry=M.load(registry_module,registry_loader,true)
     M.factory_fallback={reason='saved callable requires a fresh owner: '..tostring(unavailable),inputs={spec.path}}
     local fresh=registry
@@ -840,7 +886,7 @@ function M.invoke(fn,...)
     assert(type(fresh)=='function' and fresh~=fn,'saved callable export is unavailable')
     return M.invoke(fresh,table.unpack(args,1,args.n))
   end
-  local outputs,inputs,members=last_outputs,last_inputs,module_call and P.replay_members() or nil
+  local inputs=last_inputs
   if not N.request{operation='storage',method='reuse_allowed'} then
     N.request{operation='storage',method='registry_forget',selector=registry_module}
     return result
@@ -853,16 +899,14 @@ function M.invoke(fn,...)
   -- inside the child unit, so they cannot flatten into the factory's inputs.
   N.request{operation='storage',method='input_group_begin',isolated=true}
   local result_id=M.publish(result,"@application:"..tostring(ids[fn]),true)
-  local application=N.request{operation='storage',method='application_put',function_id=ids[fn],arguments=arguments,result=result_id,inputs=inputs,outputs=module_call and outputs or nil,members=members,recipe=module_call}
+  N.request{operation='storage',method='application_put',function_id=ids[fn],arguments=arguments,result=result_id,inputs=inputs}
   N.request{operation='storage',method='input_group_end'}
-  if module_call then N.request{operation='storage',method='input_group_merge',inputs={application.recipe}} end
   return result
 end
 function M.recalculate(work)
   local function decode(argument)
     if argument.kind=='Literal' then return clean(argument.value)
     elseif argument.kind=='Object' then return M.get(argument.value)
-    elseif argument.kind=='Handle' then return M.get(argument.value,true)
     elseif argument.kind=='List' or argument.kind=='Map' then
       local out={};for key,value in pairs(argument.value) do out[key]=decode(value) end;return out
     end

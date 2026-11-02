@@ -73,9 +73,6 @@ impl<V: Clone> Rows<V> {
     pub fn get<Q: AsRef<[u8]> + ?Sized>(&self, key: &Q) -> Option<&V> {
         self.values.get(&self.key(key.as_ref().to_vec()))
     }
-    pub fn contains_key<Q: AsRef<[u8]> + ?Sized>(&self, key: &Q) -> bool {
-        self.get(key).is_some()
-    }
     pub fn insert(&mut self, key: Vec<u8>, value: V) -> Option<V> {
         self.values.insert(self.key(key), value)
     }

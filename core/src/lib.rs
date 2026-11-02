@@ -105,12 +105,12 @@ impl Engine {
     pub fn set_context_memory_limit(&self, bytes: u64) {
         self.0.store.context_memory_limit(bytes);
     }
-    pub fn refresh_context_base(&mut self) -> Result<bool, CoreError> {
-        let changed = self.0.store.refresh_context_base()?;
-        if changed {
-            self.0.clear_decoded();
-        }
-        Ok(changed)
+    pub fn reset_context_base(&mut self) -> Result<bool, CoreError> {
+        let Some(store) = self.0.store.fresh_context_base()? else {
+            return Ok(false);
+        };
+        self.0 = std::rc::Rc::new(context::CoreContext::new(store));
+        Ok(true)
     }
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, CoreError> {
         let store = if path.as_ref() == std::path::Path::new(":memory:") {
@@ -119,6 +119,12 @@ impl Engine {
             storage::Store::shared(path.as_ref())?
         };
         Ok(Self(std::rc::Rc::new(context::CoreContext::new(store))))
+    }
+    pub fn validate_context_inputs(
+        &self,
+        latest: &std::collections::HashMap<String, Option<String>>,
+    ) -> Result<(), CoreError> {
+        self.0.store.validate_context_inputs(latest)
     }
     pub fn configure(&mut self, inputs: EngineInputs) -> Result<(), CoreError> {
         self.configure_inputs(inputs, None)
@@ -173,7 +179,6 @@ impl Engine {
         self.0.store.reset_request();
         *self.0.store.explicit_inputs.borrow_mut() = Some(inputs);
         let result = (|| {
-            self.0.store.discard_matched_context(!same_inputs)?;
             self.0.store.start_command()?;
             if let Some(snapshot) = snapshot {
                 self.0.store.configure_snapshot(&root, &hash, snapshot)?;

@@ -145,11 +145,7 @@ end
 register=function(namespace,key,value,location)
   identifier(key)
   local ns=spaces[namespace]
-  local previous
-  if require('typeql.project').reserve_export(ns.id,key,location) then
-    -- Replaying the owner replaces its export without loading the stale value.
-    ns.values[key]=nil
-  else previous=ns.values[key] end
+  local previous=ns.values[key]
   if previous~=nil then
     if rawequal(previous,value) then return end
     local definition=ns.definitions[key]

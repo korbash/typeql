@@ -3,6 +3,9 @@
 //! retain all bytes, including long-string newlines and significant whitespace.
 use sha2::{Digest, Sha256};
 use tree_sitter::{Node, Parser};
+#[path = "lua_recovery.rs"]
+mod recovery;
+pub use recovery::{recover, Recovery, SyntaxError};
 
 #[derive(Clone, Debug)]
 pub struct Tokens {
@@ -11,12 +14,18 @@ pub struct Tokens {
 }
 impl Tokens {
     pub fn parse(source: &str) -> Option<Self> {
+        Self::parse_mode(source, false)
+    }
+    pub fn recovering(source: &str) -> Option<Self> {
+        Self::parse_mode(source, true)
+    }
+    fn parse_mode(source: &str, tolerant: bool) -> Option<Self> {
         let mut parser = Parser::new();
         parser
             .set_language(&tree_sitter_lua::LANGUAGE.into())
             .ok()?;
         let tree = parser.parse(source, None)?;
-        if tree.root_node().has_error() {
+        if !tolerant && tree.root_node().has_error() {
             return None;
         }
         fn visit(node: Node<'_>, source: &str, hash: &mut Sha256, spans: &mut Vec<(usize, usize)>) {
@@ -293,8 +302,14 @@ pub struct TokenEdit {
 /// independent edits stay independent, and a large rewrite falls back to one
 /// conservative range instead of spending quadratic time in the editor.
 pub fn token_edits(before: &str, after: &str) -> Option<Vec<TokenEdit>> {
-    let a = Tokens::parse(before)?;
-    let b = Tokens::parse(after)?;
+    token_diff(before, after, false)
+}
+pub fn token_edits_recover(before: &str, after: &str) -> Option<Vec<TokenEdit>> {
+    token_diff(before, after, true)
+}
+fn token_diff(before: &str, after: &str, tolerant: bool) -> Option<Vec<TokenEdit>> {
+    let a = Tokens::parse_mode(before, tolerant)?;
+    let b = Tokens::parse_mode(after, tolerant)?;
     if a.hash == b.hash {
         return Some(Vec::new());
     }

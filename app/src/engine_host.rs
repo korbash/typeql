@@ -24,6 +24,8 @@ struct Publications {
     // Input signals survive every publication, including an older wave that
     // finishes after a newer edit. The publication lock orders both operations.
     buffers: BTreeMap<u64, std::collections::HashMap<String, Option<String>>>,
+    environment: BTreeMap<u64, Value>,
+    versions: BTreeMap<u64, Arc<Mutex<Option<std::collections::HashMap<String, Option<String>>>>>>,
 }
 impl std::ops::Deref for Publications {
     type Target = BTreeMap<u64, typeql_core::PublishedModel>;
@@ -32,18 +34,14 @@ impl std::ops::Deref for Publications {
     }
 }
 impl Publications {
-    fn insert(&mut self, pool: u64, mut model: typeql_core::PublishedModel) {
-        if let Some(buffers) = self.buffers.get(&pool) {
-            if let Err(error) = model.invalidate_inputs(buffers.clone()) {
-                eprintln!("typeql: publication rejected after input signal: {error}");
-                return;
-            }
-        }
+    fn insert(&mut self, pool: u64, model: typeql_core::PublishedModel) {
         self.models.insert(pool, model);
     }
     fn remove(&mut self, pool: &u64) {
         self.models.remove(pool);
         self.buffers.remove(pool);
+        self.environment.remove(pool);
+        self.versions.remove(pool);
     }
     fn clear(&mut self) {
         self.models.clear();
@@ -247,37 +245,108 @@ impl Host {
                 )
                 .map(|_| ());
         }
-        let mut models = self.published.write().unwrap();
-        let mut inputs: std::collections::HashMap<String, Option<String>> = buffers
+        let provided: std::collections::HashMap<String, Option<String>> = buffers
+            .get("buffers")
+            .unwrap_or(&buffers)
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|buffer| {
-                let path = buffer["uri"]
-                    .as_str()
-                    .and_then(|uri| crate::platform::uri_path(uri).ok())?;
+                let uri = buffer["uri"].as_str()?;
+                let canonical = crate::platform::canonical_uri(uri).unwrap_or_else(|_| uri.into());
+                let path = crate::platform::uri_path(&canonical).ok()?;
                 Some((
                     crate::platform::normalized(&path),
                     buffer["source"].as_str().map(str::to_owned),
                 ))
             })
             .collect();
-        if let Some(previous) = models.buffers.get(&pool) {
-            for path in previous.keys() {
-                if !inputs.contains_key(path) {
-                    inputs.insert(path.clone(), std::fs::read_to_string(path).ok());
-                }
+        // Tokenize only supplied open buffers, outside the publication lock.
+        let versions = provided
+            .iter()
+            .filter_map(|(path, source)| {
+                source.as_deref().map(|source| {
+                    (
+                        path.clone(),
+                        Some(typeql_protocol::lua::fingerprint(source)),
+                    )
+                })
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        let input_versions = self
+            .published
+            .write()
+            .unwrap()
+            .versions
+            .entry(pool)
+            .or_default()
+            .clone();
+        let mut input_guard = input_versions.lock().unwrap();
+        let previous = self
+            .published
+            .read()
+            .unwrap()
+            .buffers
+            .get(&pool)
+            .cloned()
+            .unwrap_or_default();
+        let mut active = if buffers["changed"] == true {
+            previous.clone()
+        } else {
+            Default::default()
+        };
+        let mut changed = provided.clone();
+        for (path, source) in provided {
+            if source.is_some() {
+                active.insert(path, source);
+            } else {
+                active.remove(&path);
+                changed.insert(path.clone(), std::fs::read_to_string(&path).ok());
             }
         }
-        let mut model = models.get(&pool).or_else(|| models.get(&0)).cloned();
-        if let Some(model) = model.as_mut() {
-            model
-                .invalidate_inputs(inputs.clone())
-                .map_err(|e| e.to_string())?;
+        if buffers["changed"] != true {
+            for path in previous.keys().filter(|path| !active.contains_key(*path)) {
+                changed
+                    .entry(path.clone())
+                    .or_insert_with(|| std::fs::read_to_string(path).ok());
+            }
         }
-        models.buffers.insert(pool, inputs);
-        if let Some(model) = model {
-            models.models.insert(pool, model);
+        let current = input_guard.get_or_insert_with(Default::default);
+        current.retain(|path, _| active.contains_key(path));
+        current.extend(versions);
+        let model = {
+            let mut models = self.published.write().unwrap();
+            models.buffers.insert(pool, active);
+            if !buffers["environment"].is_null() {
+                models
+                    .environment
+                    .insert(pool, buffers["environment"].clone());
+            }
+            models
+                .get(&pool)
+                .cloned()
+                .or_else(|| models.get(&0).map(typeql_core::PublishedModel::detached))
+        };
+        drop(input_guard);
+        let mut model = model;
+        while let Some(mut signaled) = model {
+            signaled
+                .invalidate_environment(&buffers["environment"]["hashes"])
+                .map_err(|e| e.to_string())?;
+            signaled
+                .invalidate_inputs(changed.clone())
+                .map_err(|e| e.to_string())?;
+            let mut models = self.published.write().unwrap();
+            if let Some(current) = models.models.get_mut(&pool) {
+                if current.shares_backend(&signaled) {
+                    current.accept_signal();
+                    break;
+                }
+                model = Some(current.clone());
+            } else {
+                models.models.insert(pool, signaled);
+                break;
+            }
         }
         Ok(())
     }
@@ -286,7 +355,7 @@ impl Host {
             request["pool"] = json!(pool);
             return remote.call("read_model", request);
         }
-        let (model, fallback) = {
+        let (mut model, fallback, base, buffers, environment) = {
             // Applying an input signal can walk a large reverse graph while
             // holding the publication lock. Readers report preparing instead
             // of waiting for that writer and exhausting an RPC deadline.
@@ -301,11 +370,65 @@ impl Host {
             };
             let model = models.get(&pool).or_else(|| models.get(&0));
             if request["kind"] == "explorer" && model.is_some_and(|m| m.shares_saved_inputs()) {
-                (model.cloned(), models.get(&0).cloned())
+                (
+                    model.cloned(),
+                    models.get(&0).cloned(),
+                    models.get(&0).cloned(),
+                    models.buffers.get(&pool).cloned().unwrap_or_default(),
+                    models
+                        .environment
+                        .get(&pool)
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                )
             } else {
-                (model.cloned(), None)
+                (
+                    model.cloned(),
+                    None,
+                    models.get(&0).cloned(),
+                    models.buffers.get(&pool).cloned().unwrap_or_default(),
+                    models
+                        .environment
+                        .get(&pool)
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                )
             }
         };
+        if request["buffers"].is_null() {
+            request["buffers"] = json!(buffers
+                .iter()
+                .map(|(path, source)| json!({"path":path,"source":source}))
+                .collect::<Vec<_>>());
+        }
+        if pool != 0 {
+            if let Some(base) = base {
+                if model
+                    .as_ref()
+                    .is_some_and(|m| m.base_revision() != base.base_revision())
+                {
+                    // Adopt the new base in this context's reader/worker queue.
+                    // The collector only publishes its own snapshot.
+                    let mut fresh = base.detached();
+                    fresh
+                        .invalidate_environment(&environment["hashes"])
+                        .map_err(|e| e.to_string())?;
+                    fresh
+                        .invalidate_inputs(buffers)
+                        .map_err(|e| e.to_string())?;
+                    let mut models = self.published.write().unwrap();
+                    if let Some(current) = models
+                        .get(&pool)
+                        .filter(|m| m.base_revision() == base.base_revision())
+                    {
+                        model = Some(current.clone());
+                    } else {
+                        models.models.insert(pool, fresh.clone());
+                        model = Some(fresh);
+                    }
+                }
+            }
+        }
         let mut result = match model {
             Some(model) => model.query(&request).map_err(|e| e.to_string()),
             None => Ok(typeql_core::PublishedModel::preparing()),
@@ -367,7 +490,7 @@ impl Host {
     }
     pub(crate) fn environment_projection(&self, environment: &Value) -> Result<Value, String> {
         use sha2::{Digest, Sha256};
-        if environment["hashes"].is_object() {
+        if environment["hashes"].is_object() && !environment["provider"].is_object() {
             return Ok(environment.clone());
         }
         let names = self.environment_names()?;
@@ -1115,6 +1238,12 @@ impl State {
         )
         .unwrap();
         let key = json!({"pool":pool,"files":key,"environment":environment});
+        if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+            eprintln!(
+                "typeql-bind: session={session} pool={pool} files={}",
+                key["files"]
+            );
+        }
         if isolated {
             for (id, engine) in &mut self.engines {
                 if *id != 1 && engine.key["pool"] == pool {
@@ -1126,7 +1255,7 @@ impl State {
         let available = self
             .engines
             .iter()
-            .find(|(id, e)| {
+            .filter(|(id, e)| {
                 **id != 1
                     && !e.retired
                     && e.owner.is_none()
@@ -1135,15 +1264,17 @@ impl State {
                         .iter()
                         .any(|(other, s)| *other != session && s.engine == Some(**id))
                     && e.key["pool"] == key["pool"]
+                    && !self.context_reverted(&e.key, &key, &inputs)
                     && !isolated
             })
+            .max_by_key(|(id, _)| **id)
             .map(|(id, _)| *id);
         if let Some(id) = available {
             let engine = self.engines.get_mut(&id).unwrap();
             let result = (|| {
                 engine
                     .engine
-                    .refresh_context_base()
+                    .reset_context_base()
                     .map_err(|e| e.to_string())?;
                 engine
                     .engine
@@ -1187,6 +1318,28 @@ impl State {
         }
         Ok(())
     }
+    // A reverted input must discard models computed from its former draft.
+    // Ordinary edits retain the incremental context layer.
+    fn context_reverted(&self, previous: &Value, next: &Value, inputs: &EngineInputs) -> bool {
+        previous["files"].as_object().is_some_and(|files| {
+            files.iter().any(|(path, old)| {
+                next["files"].get(path).is_none_or(|value| {
+                    value != old
+                        && inputs.overlays.get(path).is_some_and(|source| {
+                            source
+                                .as_deref()
+                                .map(typeql_protocol::lua::fingerprint)
+                                .as_deref()
+                                == self
+                                    .snapshot
+                                    .files
+                                    .get(std::path::Path::new(path))
+                                    .and_then(|file| file.semantic_hash.as_deref())
+                        })
+                })
+            })
+        })
+    }
     fn finish_overlay(
         &mut self,
         session: u64,
@@ -1199,30 +1352,37 @@ impl State {
         if self.engines.len() > 64 {
             return Err("Active context layer limit exceeded (64)".into());
         }
-        let shared = self
+        let same_pool = self
             .engines
             .iter()
-            .find(|(id, owned)| {
+            .filter(|(id, owned)| {
                 **id != 1
                     && !owned.retired
                     && owned.owner.is_none()
-                    && owned.key["files"] == key["files"]
-                    && owned.key["environment"] == key["environment"]
+                    && owned.key["pool"] == key["pool"]
+                    && !self.context_reverted(&owned.key, &key, &inputs)
             })
+            .max_by_key(|(id, _)| **id)
             .map(|(id, _)| *id);
+        let shared = same_pool.or_else(|| {
+            self.engines
+                .iter()
+                .find(|(id, owned)| {
+                    **id != 1
+                        && !owned.retired
+                        && owned.owner.is_none()
+                        && owned.key["files"] == key["files"]
+                        && owned.key["environment"] == key["environment"]
+                })
+                .map(|(id, _)| *id)
+        });
         let mut engine = match shared {
             Some(id) => {
                 let owned = self.engines.get_mut(&id).unwrap();
-                if owned
+                owned
                     .engine
-                    .refresh_context_base()
-                    .map_err(|e| e.to_string())?
-                {
-                    self.published.write().unwrap().insert(
-                        owned.key["pool"].as_u64().unwrap_or(0),
-                        owned.engine.published().map_err(|e| e.to_string())?,
-                    );
-                }
+                    .reset_context_base()
+                    .map_err(|e| e.to_string())?;
                 owned.engine.fork_context()
             }
             None => Engine::overlay(
@@ -1243,10 +1403,13 @@ impl State {
         engine.command("commit").map_err(|e| e.to_string())?;
         self.sequence += 1;
         let id = self.sequence;
-        self.published.write().unwrap().insert(
-            key["pool"].as_u64().unwrap_or(0),
-            engine.published().map_err(|e| e.to_string())?,
-        );
+        let pool = key["pool"].as_u64().unwrap_or(0);
+        self.published
+            .write()
+            .unwrap()
+            .models
+            .entry(pool)
+            .or_insert(engine.published().map_err(|e| e.to_string())?);
         self.engines.insert(
             id,
             OwnedEngine {
@@ -1260,6 +1423,17 @@ impl State {
             },
         );
         self.sessions.get_mut(&session).unwrap().engine = Some(id);
+        // Bound readers retain their previous engine until disconnect.
+        for (previous, owned) in &mut self.engines {
+            if *previous != id
+                && *previous != 1
+                && owned.key["pool"] == pool
+                && owned.owner.is_none()
+            {
+                owned.retired = true;
+            }
+        }
+        self.collect();
         Ok(id)
     }
     fn refresh(
@@ -1286,15 +1460,6 @@ impl State {
             .write()
             .unwrap()
             .insert(0, self.engines[&1].engine.published()?);
-        for (id, context) in &mut self.engines {
-            if *id != 1 && context.owner.is_none() {
-                context.engine.refresh_context_base()?;
-                self.published.write().unwrap().insert(
-                    context.key["pool"].as_u64().unwrap_or(0),
-                    context.engine.published()?,
-                );
-            }
-        }
         Ok(())
     }
     fn ready_definition(
@@ -1654,9 +1819,33 @@ impl State {
                 return Ok(json!(true));
             }
             if method == "begin" && engine.owner.is_none() && packet.engine != 1 {
-                engine.engine.refresh_context_base()?;
+                engine.engine.reset_context_base()?;
             }
-            let result = engine.engine.command(method);
+            // Serialize acceptance of a context publication with delivery of
+            // new input versions. Readers have no revision barrier.
+            let input_versions = if method == "commit" && packet.engine != 1 {
+                Some(
+                    self.published
+                        .write()
+                        .unwrap()
+                        .versions
+                        .entry(engine.key["pool"].as_u64().unwrap_or(0))
+                        .or_default()
+                        .clone(),
+                )
+            } else {
+                None
+            };
+            let input_guard = input_versions.as_ref().map(|v| v.lock().unwrap());
+            let result = if let Some(latest) = input_guard.as_ref().and_then(|guard| guard.as_ref())
+            {
+                engine
+                    .engine
+                    .validate_context_inputs(latest)
+                    .and_then(|()| engine.engine.command(method))
+            } else {
+                engine.engine.command(method)
+            };
             if method == "begin" && result.is_ok() {
                 engine.owner = Some(session);
             } else if method != "begin" {
@@ -1671,25 +1860,7 @@ impl State {
                     self.aborts += 1;
                 }
             }
-            if packet.engine == 1 && method == "commit" && result.is_ok() {
-                for (id, context) in &mut self.engines {
-                    if *id != 1 && context.owner.is_none() {
-                        context.engine.refresh_context_base()?;
-                        self.published.write().unwrap().insert(
-                            context.key["pool"].as_u64().unwrap_or(0),
-                            context.engine.published()?,
-                        );
-                    }
-                }
-            }
             if method == "commit" && result.is_ok() {
-                if packet.engine != 1 {
-                    self.engines
-                        .get_mut(&packet.engine)
-                        .unwrap()
-                        .engine
-                        .refresh_context_base()?;
-                }
                 let engine = &self.engines[&packet.engine];
                 let pool = if packet.engine == 1 {
                     0
@@ -1710,9 +1881,18 @@ impl State {
         if engine.owner.is_none() && call["operation"] == "storage" && call["method"] == "stats" {
             return engine.engine.request(call);
         }
+        if engine.owner.is_none()
+            && call["operation"] == "storage"
+            && call["method"] == "module_version"
+        {
+            return engine
+                .engine
+                .published()?
+                .query(&json!({"kind":"module_version","id":call["id"]}));
+        }
         if engine.owner.is_none() {
             if packet.engine != 1 {
-                engine.engine.refresh_context_base()?;
+                engine.engine.reset_context_base()?;
             }
             engine.engine.command("begin")?;
             engine.owner = Some(session);
@@ -2095,6 +2275,31 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn reverting_buffers_does_not_accumulate_unbound_context_layers() {
+        let (root, host) = fixture();
+        let mut client = Client::new(&host);
+        let path = root.join("draft.lua");
+        for _ in 0..70 {
+            for buffers in [
+                json!([{"uri":crate::platform::file_uri(&path),"source":"return 1"}]),
+                json!([]),
+            ] {
+                client.engine = host
+                    .bind_query(client.session, buffers, false, false, 42)
+                    .recv()
+                    .unwrap()
+                    .unwrap();
+            }
+        }
+        let contexts = host.stats().unwrap()["contexts"].as_array().unwrap().len();
+        assert!(
+            contexts <= 1,
+            "Unbound predecessors must be collected: {contexts}"
+        );
+        drop((client, host));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn deferred_failure_is_reported_before_commit_and_rolls_back_the_callback() {
         let (root, host) = fixture();
         drop(host);
@@ -2228,7 +2433,13 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
         assert!(writer.call(json!({"operation":"storage","method":"definition_put","id":id,"definition":{"kind":"Literal","value":1}})).ok);
         assert!(writer.call(json!({"operation":"storage","method":"lexical_put","path":path,"offset":10,"ordinal":1,"bindings":{"x":{"local":true,"value":{"kind":"Object","value":id}}}})).ok);
         writer.command("commit");
-        let old = host.published.read().unwrap().get(&0).unwrap().clone();
+        let mut context = Client::new(&host);
+        context.engine = host
+            .bind_query(context.session, json!([]), false, false, 42)
+            .recv()
+            .unwrap()
+            .unwrap();
+        context.command("begin");
         let request = json!({"path":path,"offset":10,"expression":"x"});
         host.signal_buffers(
             42,
@@ -2239,11 +2450,64 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
             host.read_model(42, request.clone()).unwrap()["freshness"]["state"],
             "preparing"
         );
-        host.published.write().unwrap().insert(42, old);
+        // A model-only pass may prune proofs without loading the edited file.
+        assert!(
+            context
+                .call(json!({"operation":"storage","method":"check_dirty"}))
+                .ok
+        );
+        let late = context.call(json!({"operation":"storage","method":"commit"}));
+        assert!(!late.ok, "A stale context publication must be rejected");
         let result = host.read_model(42, request).unwrap();
         assert_eq!(result["freshness"]["state"], "preparing");
         assert!(result["object"].is_null());
-        drop((writer, host));
+        drop((context, writer, host));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn a_closed_buffer_does_not_pin_a_later_disk_revision() {
+        let (root, host) = fixture();
+        let path = root.join("model.lua");
+        let uri = crate::platform::file_uri(&path);
+        std::fs::write(&path, "local x=1\nreturn x\n").unwrap();
+        let mut writer = Client::new(&host);
+        writer.command("begin");
+        let id = writer.call(json!({"operation":"allocate"})).value;
+        assert!(writer.call(json!({"operation":"storage","method":"definition_put","id":id,"definition":{"kind":"Literal","value":1}})).ok);
+        assert!(writer.call(json!({"operation":"storage","method":"lexical_put","path":path,"offset":10,"ordinal":1,"bindings":{"x":{"local":true,"value":{"kind":"Object","value":id}}}})).ok);
+        writer.command("commit");
+        let buffers = json!([{"uri":uri,"source":"local x=2\nreturn x\n"}]);
+        host.signal_buffers(42, buffers.clone()).unwrap();
+        let mut context = Client::new(&host);
+        context.engine = host
+            .bind_query(context.session, buffers, false, false, 42)
+            .recv()
+            .unwrap()
+            .unwrap();
+        context.command("begin");
+        host.signal_buffers(
+            42,
+            json!({"changed":true,"buffers":[{"uri":uri,"source":null}]}),
+        )
+        .unwrap();
+        let late = context.call(json!({"operation":"storage","method":"commit"}));
+        assert!(!late.ok, "A closed buffer must reject its old context");
+        std::fs::write(&path, "local x=3\nreturn x\n").unwrap();
+        context.engine = host
+            .bind_query(context.session, json!([]), false, false, 42)
+            .recv()
+            .unwrap()
+            .unwrap();
+        context.command("begin");
+        context.command("commit");
+        assert!(host.published.read().unwrap().buffers[&42].is_empty());
+        assert!(host.published.read().unwrap().versions[&42]
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .is_empty());
+        drop((context, writer, host));
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

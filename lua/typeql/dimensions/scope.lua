@@ -101,7 +101,7 @@ function M.with_bound(callback,...)
 end
 local call_origin
 function M.with_origin(path,line,callback,...)
-  local previous=call_origin;call_origin={path=path,line=line}
+  local previous=call_origin;call_origin={path=path,line=line,fn=callback}
   local result=table.pack(pcall(callback,...));call_origin=previous
   if not result[1] then error(result[2],0) end
   return table.unpack(result,2,result.n)
@@ -124,7 +124,7 @@ function M.location(skip_source)
         first=info.linedefined,last=info.lastlinedefined,fn=info.func,main=info.what=='main'}
     end
   end
-  if call_origin then return {path=call_origin.path,line=call_origin.line,scope=lexical(call_origin.path,call_origin.line)} end
+  if call_origin then return {path=call_origin.path,line=call_origin.line,fn=call_origin.fn,scope=lexical(call_origin.path,call_origin.line)} end
   return {path='<runtime>',line=1}
 end
 function M.restore(value,entry,restore_scope)
@@ -277,9 +277,11 @@ function M.candidates(context,wanted)
   end
   local rows=require('typeql.json').array()
   local identities,next_identity={},0
+  local D=require('typeql.dimensions.core')
   for id,candidate in ipairs(out) do
-    if not identities[candidate.value] then next_identity=next_identity+1;identities[candidate.value]=next_identity end
-    rows[id]={id=id,identity=identities[candidate.value],origin=candidate.origin,scope_depth=candidate.scope_depth or 0,
+    local identity=D.is_expr(candidate.value) and D.state(candidate.value).native_id or candidate.value
+    if not identities[identity] then next_identity=next_identity+1;identities[identity]=next_identity end
+    rows[id]={id=id,identity=identities[identity],origin=candidate.origin,scope_depth=candidate.scope_depth or 0,
       declaration_path=candidate.entry.definition.path,selected_import=candidate.selected_import==true}
   end
   local ranked=require('typeql.native').request{operation='operations',method='scope_candidates',path=context.path,candidates=rows,selected_namespaces=index~=nil}

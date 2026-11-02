@@ -3,6 +3,17 @@ local expect=require('spec.native_support')
 local native=require('typeql.native')
 local json=require('typeql.json')
 describe('Rust core boundary',function()
+  it('restores Lua map iteration without nil entries and retains false values',function()
+    local id=native.request{operation='storage',method='lexical_map_put',members={
+      ['s:absent']={kind='Literal',value=json.null},['s:present']={kind='Literal',value=false}}}
+    local value=require('typeql.runtime.definitions').get(id)
+    expect.equal(value.absent,nil);expect.equal(value.present,false)
+    local count=0
+    for key,child in pairs(value) do
+      expect.equal(key,'present');expect.equal(child,false);count=count+1
+    end
+    expect.equal(count,1)
+  end)
   it('reads known example declarations directly with the same locations as Lua',function()
     local definitions=require('typeql.runtime.definitions')
     local inspection=require('typeql.inspection')

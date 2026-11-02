@@ -59,6 +59,7 @@ end
             .env_remove("TYPEQL_STORE_INPUTS_FILE");
         command
     }
+    #[track_caller]
     fn run(&self, args: &[&str]) -> Output {
         let mut child = self
             .command()

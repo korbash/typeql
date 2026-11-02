@@ -34,19 +34,9 @@ local metatable = {
 
 
 local function declaration_location()
-  local info = debug.getinfo(3, "Sl")
-  if info == nil
-    or type(info.source) ~= "string"
-    or info.source:sub(1, 1) ~= "@"
-    or type(info.currentline) ~= "number"
-    or info.currentline < 1
-  then
-    return nil
-  end
-  return {
-    path = info.source:sub(2),
-    line = info.currentline,
-  }
+  local location=require('typeql.dimensions.scope').location()
+  if location.path=='<runtime>' then return nil end
+  return {path=location.path,line=location.line,callable=location.fn and require('typeql.namespaces').function_id(location.fn)}
 end
 
 
@@ -62,6 +52,7 @@ function M.restore(id,spec)
   return object
 end
 function M.from_engine(id) return restored[id] end
+function M.begin_request() restored=setmetatable({}, {__mode='v'}) end
 
 
 function M.new(spec)
@@ -76,7 +67,7 @@ function M.new(spec)
   }
   local location=declaration_location() or {}
   local native=require('typeql.native')
-  state.native_id=native.identity('project',{name=state.name,dialect=state.dialect,path=location.path,line=location.line})
+  state.native_id=native.identity('project',{name=state.name,dialect=state.dialect,module=location.path,callable=location.callable})
   native.request{operation='storage',method='scope',id=state.native_id,selector='project:'..state.name,path=location.path}
   put_state(object, state)
   restored[state.native_id]=object
@@ -123,35 +114,8 @@ function methods:table(name, columns, storage)
 end
 
 
-local replay_path,replay_names,replay_owner
-local last_members={}
-function M.replay_members() return last_members end
-function M.reserve_export(scope,name,definition)
-  if not replay_owner then return false end
-  local key='exports:'..name
-  local member_key=scope..':'..key
-  assert(not replay_names[member_key],'duplicate namespace export '..name)
-  require('typeql.native').request{operation='storage',method='project_member_reserve',project=scope,kind='exports',name=name,path=replay_path or definition.path,owner=replay_owner,replay=true}
-  replay_names[member_key]={project=scope,key=key}
-  return true
-end
-function M.replay(path,owner,callback,...)
-  local previous,names,previous_owner=replay_path,replay_names,replay_owner;replay_path,replay_names,replay_owner=path,{},owner
-  local result=table.pack(pcall(callback,...))
-  last_members={};for _,member in pairs(replay_names) do last_members[#last_members+1]=member end
-  replay_path,replay_names,replay_owner=previous,names,previous_owner
-  if not result[1] then error(result[2],0) end
-  return table.unpack(result,2,result.n)
-end
 local function reserve_member(project,kind,name,definition)
-  definition=definition or require("typeql.dimensions.scope").location() or {}
-  local state=get_state(project)
-  local key=kind..':'..name
-  local member_key=state.native_id..':'..key
-  if not state.restored then assert(state[kind][name]==nil,'duplicate TypeQL '..kind..' '..name) end
-  assert(not (replay_names and replay_names[member_key]),'duplicate TypeQL '..kind..' '..name)
-  require('typeql.native').request{operation='storage',method='project_member_reserve',project=state.native_id,kind=kind,name=name,path=replay_path or definition.path,owner=replay_owner,replay=not state.restored or replay_path~=nil}
-  if replay_names then replay_names[member_key]={project=state.native_id,key=key} end
+  assert(get_state(project)[kind][name]==nil,'duplicate TypeQL '..kind..' '..name)
 end
 local function member_changed(project,kind,name,value,definition)
   local definitions=package.loaded['typeql.runtime.definitions']

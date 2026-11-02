@@ -83,25 +83,17 @@ struct Job {
     params: Value,
     documents: HashMap<String, Document>,
     control: Arc<Control>,
-    input_revision: u64,
 }
 #[derive(Default)]
-struct InputRevisions {
+struct EditSequence {
     revision: std::sync::atomic::AtomicU64,
-    applied: std::sync::atomic::AtomicU64,
 }
-impl InputRevisions {
+impl EditSequence {
     fn changed(&self) {
         self.revision.fetch_add(1, Ordering::Release);
     }
     fn revision(&self) -> u64 {
         self.revision.load(Ordering::Acquire)
-    }
-    fn acknowledge(&self, revision: u64) {
-        self.applied.fetch_max(revision, Ordering::Release);
-    }
-    fn current(&self, revision: u64) -> bool {
-        self.applied.load(Ordering::Acquire) >= revision && self.revision() == revision
     }
 }
 struct Recalculation {
@@ -122,7 +114,7 @@ struct Queue {
     stopping: Arc<AtomicBool>,
     active_cancellation: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     recalculation: Arc<Mutex<Option<Recalculation>>>,
-    inputs: Arc<InputRevisions>,
+    inputs: Arc<EditSequence>,
 }
 #[derive(Clone, Default)]
 struct HostControl {
@@ -139,7 +131,35 @@ struct HostControl {
     refresh: Arc<AtomicBool>,
     context: Arc<String>,
     fatal: Option<Arc<dyn Fn(&str) + Send + Sync>>,
-    inputs: Arc<InputRevisions>,
+    inputs: Arc<EditSequence>,
+    signals: Arc<Mutex<HashMap<String, Option<String>>>>,
+}
+impl HostControl {
+    fn signal(&self, uri: &str, source: Option<&str>) -> Result<(), String> {
+        self.signals
+            .lock()
+            .unwrap()
+            .insert(uri.into(), source.map(str::to_owned));
+        self.retry_signals()
+    }
+    fn retry_signals(&self) -> Result<(), String> {
+        let mut pending = self.signals.lock().unwrap();
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let Some(runtime) = self.model.lock().unwrap().clone() else {
+            return Ok(());
+        };
+        let buffers = pending
+            .iter()
+            .map(|(uri, source)| json!({"uri":uri,"source":source}))
+            .collect::<Vec<_>>();
+        runtime
+            .host
+            .signal_buffers(self.pool, json!({"changed":true,"buffers":buffers}))?;
+        pending.clear();
+        Ok(())
+    }
 }
 impl Queue {
     fn start<W: Write + Send + 'static>(
@@ -166,6 +186,7 @@ impl Queue {
             context,
             fatal,
             inputs,
+            signals: _,
         } = host_control;
         // Bound outstanding work even if a client sends requests faster than Lua.
         let (sender, receiver) = mpsc::sync_channel::<Work>(64);
@@ -329,6 +350,12 @@ impl Queue {
                             let progress_state = progress_state.clone();
                             let ready = ready.clone();
                             let reschedule = resync.clone();
+                            let initial_buffers = documents
+                                .read()
+                                .unwrap()
+                                .iter()
+                                .map(|(uri, doc)| json!({"uri":uri,"source":doc.text}))
+                                .collect::<Vec<_>>();
                             let (documents, pull, refresh, pending, weak_sender) = (
                                 documents.clone(),
                                 pull.clone(),
@@ -384,6 +411,7 @@ impl Queue {
                                 let _ =
                                     protocol::write_message(&mut *target.lock().unwrap(), &message);
                             })));
+                            runtime.host.signal_buffers(pool, json!(initial_buffers))?;
                             *slot = Some(runtime);
                         }
                         worker.attach(slot.as_ref().unwrap().clone());
@@ -453,20 +481,11 @@ impl Queue {
                                 &json!({"jsonrpc":"2.0","method":"$/progress","params":{"token":token,"value":{"kind":"begin","title":"Пересчёт контекста"}}}),
                             );
                         }
-                        let signal_started = std::time::Instant::now();
-                        let signal = worker.signal_inputs(&root, &snapshot);
-                        crate::journal::event(
-                            &root,
-                            "input.signal",
-                            json!({"revision":input_revision,"elapsed_ms":signal_started.elapsed().as_millis(),"success":signal.is_ok()}),
-                        );
-                        let result = signal.and_then(|()| {
-                            inputs.acknowledge(input_revision);
-                            if input_revision != inputs.revision() {
-                                return Err(REQUEST_CANCELLED.into());
-                            }
+                        let result = if input_revision != inputs.revision() {
+                            Err(REQUEST_CANCELLED.into())
+                        } else {
                             worker.recalculate(&root, &snapshot)
-                        });
+                        };
                         if progress_allowed.load(Ordering::Acquire) {
                             let _ = protocol::write_message(
                                 &mut *output.lock().unwrap(),
@@ -476,6 +495,9 @@ impl Queue {
                         if let Err(error) = result {
                             if error != REQUEST_CANCELLED {
                                 eprintln!("typeql: client recalculation: {error}");
+                                for uri in snapshot.keys() {
+                                    let _ = publish_signal_error(&output, uri, &error);
+                                }
                             }
                         }
                         if !pull.load(Ordering::Acquire) {
@@ -492,9 +514,7 @@ impl Queue {
                 install_cancellation(&mut worker, job.control.cancel.clone());
                 let result = if job.control.cancel.load(Ordering::Acquire) {
                     Err(REQUEST_CANCELLED.into())
-                } else if interactive
-                    && (!inputs.current(job.input_revision) || worker.runtime_missing())
-                {
+                } else if interactive && worker.runtime_missing() {
                     requests::preparing_request(
                         &job.documents,
                         job.method.rsplit('/').next().unwrap(),
@@ -562,15 +582,6 @@ impl Queue {
                             explorer.as_ref(),
                         )
                     }
-                };
-                let result = if interactive && !inputs.current(job.input_revision) {
-                    requests::preparing_request(
-                        &job.documents,
-                        job.method.rsplit('/').next().unwrap(),
-                        &job.params,
-                    )
-                } else {
-                    result
                 };
                 crate::journal::event(
                     &root,
@@ -719,7 +730,6 @@ fn push_diagnostic(
             params,
             documents: snapshot,
             control,
-            input_revision: 0,
         })))
         .is_err()
     {
@@ -824,6 +834,7 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
         context: Arc::new(uuid::Uuid::new_v4().to_string()),
         fatal,
         inputs: Default::default(),
+        signals: Default::default(),
     };
     let bridge = if std::env::var("TYPEQL_EDITOR_BRIDGE").as_deref() != Ok("0") {
         Some(live::serve(&root, documents.clone())?)
@@ -989,6 +1000,7 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                         host_control.units.changed_source(&path, Some(text));
                     }
                     *recalculation.lock().unwrap() = Arc::new(AtomicBool::new(false));
+                    let probe_offsets = syntax::probe_offsets(text).unwrap_or_default();
                     let mut changed_documents = documents.write().unwrap();
                     changed_documents.insert(
                         uri.into(),
@@ -997,11 +1009,14 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                             version: params
                                 .pointer("/textDocument/version")
                                 .and_then(Value::as_i64),
-                            probe_offsets: syntax::probe_offsets(text).unwrap_or_default(),
+                            probe_offsets,
                         },
                     );
                     host_control.inputs.changed();
                     drop(changed_documents);
+                    if let Err(reason) = host_control.signal(uri, Some(text)) {
+                        publish_signal_error(&output, uri, &reason)?;
+                    }
                     editor_queue.recalculate(&documents, recalculation.lock().unwrap().clone())?;
                     if !pull.load(Ordering::Acquire) {
                         push_diagnostic(
@@ -1031,11 +1046,15 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                         |c| c.diagnostic || c.uri.as_deref() == Some(uri),
                         -32801,
                     )?;
-                    let semantic = documents
+                    let previous = documents
                         .read()
                         .unwrap()
                         .get(uri)
-                        .is_none_or(|doc| !typeql_protocol::lua::equivalent(&doc.text, text));
+                        .map(|doc| doc.text.clone());
+                    let semantic = previous
+                        .as_deref()
+                        .is_none_or(|source| !typeql_protocol::lua::equivalent(source, text));
+                    let probe_offsets = syntax::probe_offsets(text).unwrap_or_default();
                     if semantic {
                         if let Ok(path) = crate::platform::uri_path(uri) {
                             host_control.units.changed_source(&path, Some(text));
@@ -1046,13 +1065,16 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                     if let Some(doc) = changed_documents.get_mut(uri) {
                         doc.text = text.into();
                         doc.version = version;
-                        doc.probe_offsets = syntax::probe_offsets(text).unwrap_or_default();
+                        doc.probe_offsets = probe_offsets;
                         if semantic {
                             host_control.inputs.changed();
                         }
                     }
                     drop(changed_documents);
                     if semantic {
+                        if let Err(reason) = host_control.signal(uri, Some(text)) {
+                            publish_signal_error(&output, uri, &reason)?;
+                        }
                         editor_queue
                             .recalculate(&documents, recalculation.lock().unwrap().clone())?;
                     }
@@ -1080,6 +1102,9 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                     *recalculation.lock().unwrap() = Arc::new(AtomicBool::new(false));
                     let mut changed_documents = documents.write().unwrap();
                     changed_documents.remove(uri);
+                    if let Err(reason) = host_control.signal(uri, None) {
+                        publish_signal_error(&output, uri, &reason)?;
+                    }
                     host_control.inputs.changed();
                     drop(changed_documents);
                     editor_queue.recalculate(&documents, recalculation.lock().unwrap().clone())?;
@@ -1097,7 +1122,7 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                     .and_then(Value::as_str)
                     .and_then(|uri| crate::platform::uri_path(uri).ok())
                 {
-                    if let Some(runtime) = model.try_lock().ok().and_then(|slot| slot.clone()) {
+                    if let Some(runtime) = model.lock().unwrap().clone() {
                         runtime.did_save(&path);
                     }
                 }
@@ -1106,7 +1131,7 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
             | "workspace/didDeleteFiles"
             | "workspace/didRenameFiles"
             | "workspace/didChangeWatchedFiles" => {
-                if let Some(runtime) = model.try_lock().ok().and_then(|slot| slot.clone()) {
+                if let Some(runtime) = model.lock().unwrap().clone() {
                     runtime.did_save(&root);
                 }
             }
@@ -1115,6 +1140,11 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
             | "textDocument/hover"
             | "textDocument/completion"
             | "textDocument/definition" => {
+                if let Err(reason) = host_control.retry_signals() {
+                    if let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) {
+                        publish_signal_error(&output, uri, &reason)?;
+                    }
+                }
                 if method == "textDocument/definition"
                     && !host_control.ready.load(Ordering::Acquire)
                 {
@@ -1188,7 +1218,6 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                             params,
                             documents: snapshot,
                             control,
-                            input_revision: host_control.inputs.revision(),
                         }) {
                             active.remove(&key);
                             reply = Some(error(id, -32000, "Too many pending requests"));
@@ -1232,23 +1261,13 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
     Ok(if shutdown { 0 } else { 1 })
 }
 
-#[cfg(test)]
-mod input_revision_tests {
-    use super::InputRevisions;
-    #[test]
-    fn acknowledging_an_older_signal_cannot_expose_a_newer_edit_or_request() {
-        let inputs = InputRevisions::default();
-        inputs.changed();
-        let old = inputs.revision();
-        inputs.changed();
-        let current = inputs.revision();
-        inputs.acknowledge(old);
-        assert!(!inputs.current(old));
-        assert!(!inputs.current(current));
-        inputs.acknowledge(current);
-        assert!(!inputs.current(old));
-        assert!(inputs.current(current));
-        inputs.acknowledge(old);
-        assert!(inputs.current(current));
-    }
+fn publish_signal_error<W: Write>(
+    output: &Arc<Mutex<W>>,
+    uri: &str,
+    reason: &str,
+) -> Result<(), String> {
+    protocol::write_message(
+        &mut *output.lock().unwrap(),
+        &json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":uri,"diagnostics":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"severity":1,"source":"TypeQL","message":format!("Input invalidation failed: {reason}; will retry on the next request")}]}}),
+    )
 }

@@ -300,7 +300,7 @@ fn module_output_cutoff_preserves_consumers_but_changed_output_does_not() {
 }
 
 #[test]
-fn context_adopts_a_new_base_without_id_collisions_or_losing_its_draft() {
+fn context_discards_its_delta_and_rebuilds_buffers_on_a_new_base() {
     let root = Fixture::new();
     let inputs = EngineInputs {
         root: root.0.clone(),
@@ -349,12 +349,24 @@ fn context_adopts_a_new_base_without_id_collisions_or_losing_its_draft() {
         json!({"method":"definition_put","id":common,"definition":{"kind":"Literal","value":"new common object"}}),
     );
     saved.command("commit").unwrap();
-    assert!(draft.refresh_context_base().unwrap());
+    assert!(draft.reset_context_base().unwrap());
+    assert_eq!(draft.overlay_records(), 0);
     draft.configure(draft_inputs).unwrap();
     draft.command("begin").unwrap();
     assert_eq!(
         storage(&draft, json!({"method":"definition_get","id":id}))["value"],
         "updated"
+    );
+    assert!(draft
+        .request(json!({"operation":"storage","method":"definition_get","id":own}))
+        .is_err());
+    storage(
+        &draft,
+        json!({"method":"file","path":path,"overlay":"return 'draft'"}),
+    );
+    storage(
+        &draft,
+        json!({"method":"definition_put","id":own,"definition":{"kind":"Literal","value":"draft"}}),
     );
     assert_eq!(
         storage(&draft, json!({"method":"definition_get","id":own}))["value"],
@@ -365,7 +377,7 @@ fn context_adopts_a_new_base_without_id_collisions_or_losing_its_draft() {
         "new common object"
     );
     draft.command("commit").unwrap();
-    assert!(!draft.refresh_context_base().unwrap());
+    assert!(!draft.reset_context_base().unwrap());
 }
 
 #[test]
@@ -526,7 +538,7 @@ fn cached_registry_reads_still_guard_their_original_file_inputs_at_commit() {
 }
 
 #[test]
-fn context_readers_hide_obsolete_graphs_and_follow_current_object_flags() {
+fn replacing_a_context_keeps_pinned_readers_and_discards_its_old_graph() {
     let root = Fixture::new();
     let path = root.0.join("model.lua");
     fs::write(&path, "local x=1\nreturn x\n").unwrap();
@@ -567,23 +579,17 @@ fn context_readers_hide_obsolete_graphs_and_follow_current_object_flags() {
         json!({"method":"definition_put","id":common,"definition":{"kind":"Literal","value":"new common data"}}),
     );
     saved.command("commit").unwrap();
-    context.refresh_context_base().unwrap();
-    let stale = reader.query(&request).unwrap();
-    assert!(stale["result"].is_null());
-    assert_eq!(stale["freshness"]["state"], "preparing");
+    context.reset_context_base().unwrap();
+    let pinned = reader.query(&request).unwrap();
+    assert_eq!(pinned["freshness"]["state"], "current");
     let lsp = json!({"path":path,"offset":10,"expression":"x"});
-    let stale = reader.query(&lsp).unwrap();
-    assert_eq!(stale["object"]["value"], "private metadata");
-    assert_eq!(stale["freshness"]["state"], "current");
-    assert_eq!(
-        context.published().unwrap().query(&lsp).unwrap()["freshness"]["state"],
-        "current",
-        "unchanged private inputs can be proved current against the replacement base"
-    );
+    let pinned = reader.query(&lsp).unwrap();
+    assert_eq!(pinned["object"]["value"], "private metadata", "{pinned}");
+    assert!(context.published().unwrap().query(&lsp).unwrap()["object"].is_null());
 }
 
 #[test]
-fn query_scratch_cleanup_preserves_the_unchanged_explorer_generation() {
+fn unchanged_inputs_preserve_the_context_and_explorer_until_a_new_base() {
     let root = Fixture::new();
     let mut saved = Engine::open(root.0.join("graph.redb")).unwrap();
     let inputs = EngineInputs {
@@ -611,8 +617,9 @@ fn query_scratch_cleanup_preserves_the_unchanged_explorer_generation() {
         .clone();
     context.command("commit").unwrap();
     assert!(context.overlay_bytes() > 0);
+    let bytes = context.overlay_bytes();
     context.configure(inputs).unwrap();
-    assert_eq!(context.overlay_bytes(), 0);
+    assert_eq!(context.overlay_bytes(), bytes);
     assert_eq!(
         context
             .request(json!({"operation":"explorer","method":"resource"}))
