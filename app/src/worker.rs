@@ -1019,6 +1019,13 @@ impl Worker {
                 }
             }
         }
+        let mut open = overlays.as_array().cloned().unwrap_or_default();
+        if let (Some(uri), Some(source)) = (request["uri"].as_str(), request["source"].as_str()) {
+            if !open.iter().any(|input| input["uri"] == uri) {
+                open.push(json!({"uri":uri,"source":source,"runtime_source":request["syntax"]["runtime_source"],"probe_offsets":request["syntax"].get("probe_offsets").cloned().unwrap_or(serde_json::to_value(crate::syntax::probe_offsets(source)?).map_err(|e|e.to_string())?)}));
+            }
+        }
+        let overlays = Value::Array(open);
         if let Some(environment) = &self.environment {
             if self.pool.is_none() {
                 self.pool = Some(Self::new_pool());
@@ -1122,13 +1129,6 @@ impl Worker {
             return Err("owner-reconnecting".into());
         }
         self.warm(&workspace, &runtime.host, explorer)?;
-        let mut open = overlays.as_array().cloned().unwrap_or_default();
-        if let (Some(uri), Some(source)) = (request["uri"].as_str(), request["source"].as_str()) {
-            if !open.iter().any(|input| input["uri"] == uri) {
-                open.push(json!({"uri":uri,"source":source,"runtime_source":request["syntax"]["runtime_source"],"probe_offsets":request["syntax"].get("probe_offsets").cloned().unwrap_or(serde_json::to_value(crate::syntax::probe_offsets(source)?).map_err(|e|e.to_string())?)}));
-            }
-        }
-        let overlays = Value::Array(open);
         let saved_reserved =
             !self.snapshot_reads && runtime.host.stats()?["saved_script_reserved"] == true;
         if let Err(error) = if !self.snapshot_reads
