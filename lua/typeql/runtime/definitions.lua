@@ -67,7 +67,7 @@ function M.begin_request()
   restored=setmetatable({}, {__mode='v'})
   callable_indexes={};model_dirty=false;publishing=false;observing=false
   M.built=nil;M.factory_fallback=nil;M.executed_recipes=nil
-  P.begin_request();E.begin_request();S.begin_request();T.begin_request()
+  P.begin_request();E.begin_request();S.begin_request();T.begin_request();D.scope.begin_request();require('typeql.ast').begin_request()
 end
 local function with_inputs_mode(isolated,fn,...)
   if observing then
@@ -405,12 +405,15 @@ function M.publish(value,selector,reuse_known)
 end
 function M.get(id,implementation)
   if restored[id] then
-    if type(restored[id])~='function' then N.request{operation='storage',method='definition_observe',id=id} end
+    if type(restored[id])~='function' then
+      local project=P.is_project(restored[id]) and P.state(restored[id])
+      N.request{operation='storage',method='definition_observe',id=project and project.native_id or id}
+    end
     return restored[id]
   end
   local spec=N.request{operation='storage',method='definition_get',id=id,implementation=implementation==true}
   -- Importing a callable retains its handle. Invocation observes the body.
-  if spec.kind~='Function' then N.request{operation='storage',method='definition_observe',id=id} end
+  if spec.kind~='Function' then N.request{operation='storage',method='definition_observe',id=spec.kind=='Project' and spec.native_id or id} end
   local function get(id) return clean(id) and M.get(id) end
   local function members(values)
     return group(values,nil,function(id) return M.get(id,implementation) end)
@@ -574,14 +577,15 @@ function M.visible(value,name,types)
 end
 function M.scope_alias(value,source,unchanged) scope_aliases[value]={source=source,unchanged=unchanged} end
 function M.restore_names(path,name)
-  if M.built then return end
+  local session=package.loaded['typeql.lsp.session']
+  if session and session.executing(path) then return end
   for _,id in ipairs(N.request{operation='storage',method='declarations_get',path=path,name=name}) do M.get(id) end
 end
 local scope_modules
 function M.begin_scopes() scope_maps=setmetatable({}, {__mode='k'});scope_modules=nil end
 -- Lexical bindings contain SDK references and small literal/module bindings,
 -- never a serialized VM, closure or arbitrary metatable.
-function M.save_scope(path,offset,ordinal,snapshot,inputs,return_id)
+function M.save_scope(path,offset,ordinal,snapshot,inputs,return_id,last)
   local modules=scope_modules
   if not modules then
     modules={}
@@ -600,15 +604,18 @@ function M.save_scope(path,offset,ordinal,snapshot,inputs,return_id)
   local active={}
   local function encode(value,depth)
     if value==nil or value==J.null then return {kind='Literal',value=J.null} end
+    -- Captures retain data values, not a future lookup in a module whose
+    -- constructor could replace the graph while this scope is being read.
+    if type(value)~='function' and ids[value] then return {kind='Object',value=ids[value]} end
+    if S.is(value) or D.is_expr(value) or E.is_metric(value) or P.is_project(value) or D.is_value(value) then
+      return {kind='Object',value=M.publish(value,'',true)}
+    end
     if module_bindings[value] then return module_bindings[value] end
     if ids[value] then return {kind='Object',value=ids[value]} end
     local alias=scope_aliases[value]
     if alias and alias.unchanged() and ids[alias.source] then return {kind='Object',value=ids[alias.source]} end
     if modules[value] then return modules[value] end
     if scope_maps[value] then return {kind='Map',value=scope_maps[value]} end
-    if S.is(value) or D.is_expr(value) or E.is_metric(value) or P.is_project(value) or D.is_value(value) then
-      return {kind='Object',value=M.publish(value,'',true)}
-    end
     local kind=type(value)
     if kind=='function' then
       local info=debug.getinfo(value,'S')
@@ -648,7 +655,7 @@ function M.save_scope(path,offset,ordinal,snapshot,inputs,return_id)
   for _,list in ipairs{inputs or {}} do
     for _,id in ipairs(list) do if not seen[id] then seen[id]=true;dependencies[#dependencies+1]=id end end
   end
-  return N.request{operation='storage',method='lexical_put',path=path,offset=offset,ordinal=ordinal,bindings=bindings,inputs=dependencies,return_id=return_id~=false}
+  return N.request{operation='storage',method='lexical_put',path=path,offset=offset,ordinal=ordinal,bindings=bindings,inputs=dependencies,return_id=return_id~=false,last=last==true}
 end
 decode_scope=function(value)
     if value.kind=='Object' then return M.get(value.value)
@@ -664,10 +671,27 @@ function M.load_scope(path,offset)
   for ordinal=1,8 do
     local bindings=N.request{operation='storage',method='lexical_get',path=path,offset=offset,ordinal=ordinal}
     if bindings==J.null then break end
-    local values,locals={},{}
-    for name,binding in pairs(bindings) do values[name]=decode_scope(binding.value);if binding['local'] then locals[name]=true end end
+    local values,locals,loaded={},{},{}
+    -- Imports run before aliases and outside the inspected lexical override:
+    -- their callbacks must see their actual executing Lua scope.
+    for name,binding in pairs(bindings) do
+      if binding['local'] then locals[name]=true end
+      if binding.value.kind=='Module' or binding.value.kind=='Member' then
+        values[name]=decode_scope(binding.value);loaded[name]=true
+      end
+    end
+    local function lookup(name)
+      if loaded[name] then return rawget(values,name) end
+      local binding=bindings[name]
+      if not binding then return runtime_environment[name] end
+      local value=decode_scope(binding.value);loaded[name]=true;rawset(values,name,value)
+      return value
+    end
     values.__typeql_locals=locals
-    result[#result+1]=setmetatable(values,{__index=function(_,name) if not locals[name] then return runtime_environment[name] end end})
+    result[#result+1]=setmetatable(values,{__index=function(_,name) return lookup(name) end,__pairs=function()
+      for name in pairs(bindings) do lookup(name) end
+      return next,values,nil
+    end})
   end
   return result
 end
@@ -766,33 +790,19 @@ function M.model_changed(value)
   if current_registry and not publishing then model_dirty=true end
 end
 local module_wrappers=setmetatable({}, {__mode='k'})
-function M.module_has_functions(id,seen)
-  seen=seen or {};if seen[id] then return false end;seen[id]=true
+function M.module_reuse(id,seen)
+  seen=seen or {};if seen[id] then return true end;seen[id]=true
   local spec=N.request{operation='storage',method='definition_get',id=id,implementation=true}
-  if spec.kind=='Function' then return true end
-  if spec.kind=='Group' or spec.kind=='Namespace' then for _,child in pairs(spec.members) do if M.module_has_functions(child,seen) then return true end end end
-  return false
-end
--- Cold VM initialization attaches live implementations to existing descriptors.
--- It does not republish an unchanged module or its navigation captures.
-function M.hydrate_module(value,id,source,seen)
-  seen=seen or {};if seen[id] then return value end;seen[id]=true
-  local spec=N.request{operation='storage',method='definition_get',id=id,implementation=true}
-  if spec.kind=='Function' then
-    assert(type(value)=='function','module export changed during hydration')
-    if module_handles[id]==value then return value end
-    ids[value]=id;functions[value]=spec
-    NS.restore_function(value,clean(spec.native_id) or id)
-    return M.wrap_module(value,source)
-  elseif spec.kind=='Group' or spec.kind=='Namespace' then
-    local members=spec.kind=='Namespace' and NS.state(value).values or value
-    for name,child in pairs(spec.members) do
-      local field=unkey(name);members[field]=M.hydrate_module(members[field],child,source,seen)
-      if spec.kind=='Namespace' then NS.restore_member(value,field,members[field]) end
-    end
-    ids[value]=id
-  end
-  return value
+  -- A saved mutable project is already augmented by its consumers. Replaying
+  -- another constructor module into that facade would duplicate its members.
+  if spec.kind=='Project' or spec.kind=='Namespace' or spec.kind=='Dimension' and clean(spec.owner)
+    or spec.kind=='Expression' and clean(spec.syntax.project) or spec.kind=='Metric' and clean(spec.project) then return false end
+  -- Functions bind their saved lexical environment on invocation. Restoring
+  -- their handles does not require executing the module's top-level code.
+  if spec.kind=='Group' then for _,child in pairs(spec.members) do
+    if not M.module_reuse(child,seen) then return false end
+  end end
+  return true
 end
 function M.wrap_module(value,source,seen)
   if type(value)=='function' then
@@ -832,12 +842,18 @@ function M.invoke(fn,...)
     local name=assert(clean(spec.module_name),'missing callable module')
     assert(module_loader,'module loader is unavailable')(name)
     spec=assert(functions[fn])
+    local target=spec.bound or bind_callable(spec)
+    if not target then
+      -- Opaque closure state still requires a real module execution, recorded
+      -- by the loader. Ordinary saved closures bind without this fallback.
+      module_loader(name,true);spec=assert(functions[fn]);target=assert(spec.bound,'module implementation is unavailable')
+    end
     N.request{operation='storage',method='definition_observe',id=assert(ids[fn])}
     if spec.compiled_source then
       D.scope.set_source(spec.path,spec.compiled_source)
       N.request{operation='storage',method='runtime_source',path=spec.path,source=spec.compiled_source}
     end
-    return with_inputs_mode(false,D.scope.with_origin,spec.path,spec.line,assert(spec.bound,'module implementation is unavailable'),...)
+    return with_inputs_mode(false,D.scope.with_origin,spec.path,spec.line,target,...)
   end
   local arguments=J.array()
   local active={}
@@ -920,8 +936,9 @@ function M.recalculate(work)
   if not ready then
     -- A prerequisite can still be stale (or have been removed). Keep this
     -- recipe blocked; absence of its old facade is not a new formula error.
-    if N.error_code(fn)=='invalid-request' and type(fn.message)=='string'
-      and (fn.message=='missing SDK definition' or fn.message:match('^missing current SDK definition ')) then return false end
+    local code=N.error_code(fn)
+    if code=='preparing' or code=='invalid-request' and type(fn.message)=='string'
+      and (fn.message:match('^missing SDK definition') or fn.message:match('^missing current SDK definition')) then return false end
     error(fn,0)
   end
   return M.invoke(fn,table.unpack(args,1,#work.arguments))

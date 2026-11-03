@@ -493,7 +493,12 @@ impl Queue {
                             );
                         }
                         if let Err(error) = result {
-                            if error != REQUEST_CANCELLED {
+                            // The builder's completion subscription wakes this
+                            // context again; preparation is not a signal error.
+                            if error != REQUEST_CANCELLED
+                                && error != "owner-reconnecting"
+                                && input_revision == inputs.revision()
+                            {
                                 eprintln!("typeql: client recalculation: {error}");
                                 for uri in snapshot.keys() {
                                     let _ = publish_signal_error(&output, uri, &error);

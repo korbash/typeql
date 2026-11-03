@@ -76,7 +76,10 @@ impl Engine {
         self.0
             .store
             .lexical_object(path, offset, name)
-            .map(|id| id.map(ObjectId))
+            .map(|binding| match binding {
+                storage::LexicalObject::Uncaptured | storage::LexicalObject::Stale => None,
+                storage::LexicalObject::Value(id) => id.map(ObjectId),
+            })
     }
     pub fn overlay(
         base: std::sync::Arc<EngineSnapshot>,

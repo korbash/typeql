@@ -28,6 +28,19 @@ end
 
 
 describe("Explicit model reverse bindings", function()
+  it("keeps a saved source proxy out of the plan cache", function()
+    local _, User = fixture()
+    local ast=require('typeql.ast')
+    local native=require('typeql.native')
+    local state=metric.state(D.unwrap(User))
+    local record=native.request{operation='catalog',method='metric_get',id=state.native_id}
+    local plan=ast.plan(state.plan.id)
+    local proxy=ast.source_from_id(record.source_id)
+    expect.equal(proxy.id,plan.id)
+    ast.register_plan(proxy)
+    expect.equal(ast.plan(plan.id),plan)
+    expect.equal(proxy.tag,plan.tag)
+  end)
   it("restores renamed fields without changing model identity or lineage", function()
     local project, User, Stored = fixture()
     local plan = tq.source_of(User)

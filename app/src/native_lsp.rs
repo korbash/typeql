@@ -16,6 +16,9 @@ pub(crate) fn render(
     packet: &Value,
     explorer: Option<&Explorer>,
 ) -> Option<Value> {
+    if packet["runtime_required"] == true {
+        return None;
+    }
     if packet["freshness"]["state"] == "preparing" {
         return Some(match operation {
             "completion" => {
@@ -27,6 +30,14 @@ pub(crate) fn render(
             }
             _ => return None,
         });
+    }
+    if operation == "hover"
+        && matches!(
+            packet["object"]["kind"].as_str(),
+            Some("Project" | "Group" | "Namespace")
+        )
+    {
+        return Some(Value::Null);
     }
     let doc = &packet["descriptor"];
     let kind = doc["kind"].as_str()?;

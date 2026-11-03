@@ -38,36 +38,89 @@ pub(super) fn declaration_location(db: &Store, id: u64) -> Result<Option<Locatio
                     first: None,
                     last: None,
                     main: false,
-                }))
+                }));
             }
             _ => return Ok(None),
         }
     }
     Ok(None)
 }
+pub(super) fn binding_object(db: &Store, value: &ScopeValue) -> Result<Option<u64>> {
+    let module_value = |name: &str| -> Result<Option<u64>> {
+        let Some(id) = db.find_selected_id(Role::Definition, &format!("module:{name}"))? else {
+            return Ok(None);
+        };
+        Ok(match db.load(Role::Definition, &id)? {
+            Some(Definition::Module { value, .. }) => Some(value),
+            _ => None,
+        })
+    };
+    Ok(match value {
+        ScopeValue::Object(id) => Some(*id),
+        ScopeValue::Module(name) => module_value(name)?,
+        ScopeValue::Member { module, name } => {
+            let Some(id) = module_value(module)? else {
+                return Ok(None);
+            };
+            match db.load(Role::Definition, &id)? {
+                Some(Definition::Group { members } | Definition::Namespace { members, .. }) => {
+                    members.get(&format!("s:{name}")).copied()
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    })
+}
 pub(super) fn lexical_object(
     db: &Store,
     path: &str,
     offset: u64,
     name: &str,
-) -> Result<Option<u64>> {
+) -> Result<super::LexicalObject> {
+    use super::LexicalObject;
     let offset = db.canonical_offset(path, offset)?;
     let selector = |ordinal| format!("lexical:{}:{path}:{offset}:{ordinal}", path.len());
     // Multiple observations of one probe require runtime disambiguation.
     if let Some(id) = db.find_selected_id(Role::Definition, &selector(2))? {
         if db.load::<_, Definition>(Role::Definition, &id)?.is_some() {
-            return Ok(None);
+            return Ok(LexicalObject::Value(None));
         }
     }
     let Some(id) = db.find_selected_id(Role::Definition, &selector(1))? else {
-        return Ok(None);
+        return Ok(LexicalObject::Uncaptured);
     };
+    if db.read_stale(id)? {
+        // Existing captures wait for their writer. A never-executed function
+        // body, unlike a stale capture, may be captured by the runtime.
+        return Ok(LexicalObject::Stale);
+    }
     let Some(Definition::LexicalScope { bindings, .. }) = db.load(Role::Definition, &id)? else {
-        return Ok(None);
+        return Ok(LexicalObject::Stale);
     };
-    Ok(bindings.get(name).and_then(|binding| match binding.value {
-        ScopeValue::Object(id) => Some(id),
-        _ => None,
+    Ok(LexicalObject::Value(match bindings.get(name) {
+        Some(binding) => match binding_object(db, &binding.value)? {
+            Some(id) => {
+                if db.read_stale(id)? {
+                    #[derive(Deserialize)]
+                    struct Kind {
+                        kind: String,
+                    }
+                    let kind = db
+                        .record_bytes(Role::Definition, &id)?
+                        .map(|(_, bytes)| decode::<Record<Kind>>(&bytes))
+                        .transpose()?;
+                    if kind.is_some_and(|row| {
+                        matches!(row.body.kind.as_str(), "Project" | "Group" | "Namespace")
+                    }) {
+                        return Ok(LexicalObject::Value(None));
+                    }
+                }
+                Some(id)
+            }
+            _ => None,
+        },
+        None => None,
     }))
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -438,26 +491,7 @@ impl Codec for Definition {
                     binding.value.references(&mut ids);
                 }
             }
-            Self::Project {
-                native_id,
-                namespaces,
-                declarations,
-                models,
-                materializations,
-                reverse,
-                ..
-            } => {
-                ids.push(*native_id);
-                if !reference_only {
-                    ids.extend(namespaces.values());
-                    ids.extend(declarations.values());
-                    ids.extend(models.values());
-                    ids.extend(materializations.values());
-                    for r in reverse.values() {
-                        ids.extend([r.target, r.from, r.model]);
-                    }
-                }
-            }
+            Self::Project { native_id, .. } => ids.push(*native_id),
             Self::Group { members } => {
                 if !reference_only {
                     ids.extend(members.values());
@@ -957,7 +991,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 if let Some(Definition::Presentation { target, name, path }) =
                     db.load(Role::Definition, &id)?
                 {
-                    if seen.insert((target, name.clone())) {
+                    if !db.read_stale(target)? && seen.insert((target, name.clone())) {
                         entries.push(json!({"id":target,"name":name,"path":path}));
                     }
                 }
@@ -1043,6 +1077,14 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                         })
                         .collect::<Result<Vec<_>>>()?;
                     db.extend_dependencies(id, &inputs)?;
+                }
+                if request["last"] == true {
+                    for extra in ordinal + 1..=8 {
+                        let selector = format!("lexical:{}:{path}:{offset}:{extra}", path.len());
+                        if let Some(id) = db.find_selected_id(Role::Definition, &selector)? {
+                            db.delete_object(id)?;
+                        }
+                    }
                 }
                 Ok(if request["return_id"] == true {
                     json!(id)
@@ -1293,6 +1335,9 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
         .collect::<Vec<_>>())),
         "definition_get" => {
             let id = request["id"].as_u64().ok_or("missing definition ID")?;
+            if db.invalidated(id)? {
+                db.check_current(id)?;
+            }
             let current = db.load::<_, Definition>(Role::Definition, &id)?;
             let implementation = if current.is_none() && request["implementation"] == true {
                 db.record_bytes(Role::Definition, &id)?
@@ -1309,9 +1354,19 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             } else {
                 None
             };
-            let definition = current.or(implementation).ok_or_else(|| {
-                crate::CoreError::Invalid(format!("missing current SDK definition {id}"))
-            })?;
+            let definition = match current.or(implementation) {
+                Some(definition) => definition,
+                None => {
+                    if let Some((_, bytes)) = db.record_bytes(Role::Definition, &id)? {
+                        if !decode::<Record<Definition>>(&bytes)?.deleted {
+                            return Err(crate::CoreError::Preparing);
+                        }
+                    }
+                    return Err(crate::CoreError::Invalid(format!(
+                        "missing SDK definition {id}"
+                    )));
+                }
+            };
             let mut value = serde_json::to_value(definition)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             if value["kind"] == "Function" {
@@ -1455,7 +1510,172 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replacing_a_capture_discards_iterations_that_no_longer_execute() {
+        let db = Store::memory().unwrap();
+        for ordinal in 1..=3 {
+            evaluate(&db, &json!({"method":"lexical_put","path":"/loop.lua","offset":0,"ordinal":ordinal,"bindings":{
+                "name":{"value":{"kind":"Literal","value":ordinal},"local":true}
+            }})).unwrap();
+        }
+        db.commit().unwrap();
+        db.reset_request();
+        db.begin().unwrap();
+        evaluate(&db, &json!({"method":"lexical_put","path":"/loop.lua","offset":0,"ordinal":1,"bindings":{},"last":true})).unwrap();
+        let first = evaluate(
+            &db,
+            &json!({"method":"lexical_get","path":"/loop.lua","offset":0,"ordinal":1}),
+        )
+        .unwrap();
+        assert_eq!(first, json!({}));
+        for ordinal in 2..=3 {
+            assert!(evaluate(
+                &db,
+                &json!({"method":"lexical_get","path":"/loop.lua","offset":0,"ordinal":ordinal})
+            )
+            .unwrap()
+            .is_null());
+        }
+    }
+
+    #[test]
+    fn lexical_imports_resolve_only_current_module_exports() {
+        let db = Store::memory().unwrap();
+        let member = db.allocate().unwrap();
+        let group = db.allocate().unwrap();
+        db.save(
+            Role::Definition,
+            &member,
+            &Definition::Literal { value: json!(42) },
+        )
+        .unwrap();
+        db.save(
+            Role::Definition,
+            &group,
+            &Definition::Group {
+                members: BTreeMap::from([("s:answer".into(), member)]),
+            },
+        )
+        .unwrap();
+        let module = db.selected_id(Role::Definition, "module:sample").unwrap();
+        db.save(
+            Role::Definition,
+            &module,
+            &Definition::Module {
+                name: "sample".into(),
+                path: "/sample.lua".into(),
+                requires: Vec::new(),
+                value: group,
+                inputs: Vec::new(),
+                conservative: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            binding_object(&db, &ScopeValue::Module("sample".into())).unwrap(),
+            Some(group)
+        );
+        let binding = ScopeValue::Member {
+            module: "sample".into(),
+            name: "answer".into(),
+        };
+        assert_eq!(binding_object(&db, &binding).unwrap(), Some(member));
+        db.invalidate(&[module]).unwrap();
+        assert_eq!(binding_object(&db, &binding).unwrap(), None);
+    }
+
+    #[test]
+    fn a_project_container_tracks_member_ids_without_reading_member_contents() {
+        let db = Store::memory().unwrap();
+        let member = db.allocate().unwrap();
+        let project = db.allocate().unwrap();
+        let container: Definition = serde_json::from_value(json!({
+            "kind":"Project","native_id":999,"name":"example","dialect":"snowflake",
+            "namespaces":{},"declarations":{},"models":{"s:Item":member},
+            "materializations":{},"reverse":{}
+        }))
+        .unwrap();
+        db.save(
+            Role::Definition,
+            &member,
+            &Definition::Literal { value: json!(1) },
+        )
+        .unwrap();
+        db.save(Role::Definition, &project, &container).unwrap();
+        let before = db.semantic_version(project).unwrap();
+        db.commit().unwrap();
+        db.reset_request();
+        db.begin().unwrap();
+        db.save(
+            Role::Definition,
+            &member,
+            &Definition::Literal { value: json!(2) },
+        )
+        .unwrap();
+        assert!(!db.invalidated(project).unwrap());
+        db.save(Role::Definition, &project, &container).unwrap();
+        assert_eq!(db.semantic_version(project).unwrap(), before);
+        let mut replaced = container.clone();
+        if let Definition::Project { models, .. } = &mut replaced {
+            models.insert("s:Other".into(), member);
+        }
+        db.save(Role::Definition, &project, &replaced).unwrap();
+        assert_ne!(db.semantic_version(project).unwrap(), before);
+    }
+
+    #[test]
+    fn definition_read_checks_an_unchanged_proof_before_rejecting_it() {
+        let db = Store::memory().unwrap();
+        let id = db.allocate().unwrap();
+        let body = Definition::Literal { value: json!(42) };
+        db.save(Role::Definition, &id, &body).unwrap();
+        db.commit().unwrap();
+        db.reset_request();
+        db.begin().unwrap();
+        db.invalidate(&[id]).unwrap();
+        assert!(db.invalidated(id).unwrap());
+        let result = evaluate(&db, &json!({"method":"definition_get","id":id})).unwrap();
+        assert_eq!(result["value"], 42);
+        assert!(!db.invalidated(id).unwrap());
+    }
     use serde_json::json;
+    #[test]
+    fn an_existing_stale_definition_is_preparing_not_an_unknown_object() {
+        let db = Store::memory().unwrap();
+        let input = db.allocate().unwrap();
+        let id = db.allocate().unwrap();
+        db.save(
+            Role::Definition,
+            &input,
+            &Definition::Literal { value: json!(1) },
+        )
+        .unwrap();
+        db.save(
+            Role::Definition,
+            &id,
+            &Definition::Literal { value: json!(42) },
+        )
+        .unwrap();
+        db.extend_dependencies(id, &[input]).unwrap();
+        db.commit().unwrap();
+        db.reset_request();
+        db.begin().unwrap();
+        db.save(
+            Role::Definition,
+            &input,
+            &Definition::Literal { value: json!(2) },
+        )
+        .unwrap();
+        assert!(matches!(
+            evaluate(&db, &json!({"method":"definition_get","id":id})),
+            Err(crate::CoreError::Preparing)
+        ));
+        assert!(matches!(
+            evaluate(&db, &json!({"method":"definition_get","id":id+1})),
+            Err(crate::CoreError::Invalid(_))
+        ));
+    }
+
     #[test]
     fn growing_a_project_does_not_invalidate_its_unchanged_metrics() {
         let db = Store::memory().unwrap();

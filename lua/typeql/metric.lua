@@ -1116,7 +1116,8 @@ local function derived_model_source(project, name, fields)
   for i,entry in ipairs(entries) do
     local raw=M.is_metric(entry.value) and get_state(entry.value) or nil
     descriptions[i]={name=entry.name,declared=contract.is_field(entry.value),metric=raw~=nil,
-      same_project=raw and (raw.project==nil or raw.project==project),source=raw and source_descriptor(raw.source)}
+      same_project=raw and (raw.project==nil or raw.project==project or
+        require('typeql.project').state(raw.project).native_id==require('typeql.project').state(project).native_id),source=raw and source_descriptor(raw.source)}
   end
   local analysis=require('typeql.native').request{operation='metrics',method='model_source',name=name,fields=descriptions}
   local selected=entries[analysis.source]

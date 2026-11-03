@@ -287,7 +287,20 @@ impl Store {
             if let Some(key) = key {
                 hash.update(key);
             }
-            hash.update(encode(body)?);
+            if role == Role::Plan {
+                let mut value = serde_json::to_value(body)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                if value["tag"] == "model" {
+                    // Realization binds an already declared schema to SQL.
+                    // It changes the graph revision, not the forward type.
+                    if let Some(fields) = value.as_object_mut() {
+                        fields.remove("reverse");
+                    }
+                }
+                hash.update(encode(&value)?);
+            } else {
+                hash.update(encode(body)?);
+            }
             return Ok(hash.finalize().into());
         }
         let mut value =
@@ -389,18 +402,6 @@ impl Store {
                         if let Some(id) = self.type_object_id(key)? {
                             hash.update(encode(&self.semantic_version(id)?)?);
                         }
-                    }
-                }
-            }
-            Some("Project") => {
-                for field in ["models", "declarations", "materializations", "namespaces"] {
-                    for id in value[field]
-                        .as_object()
-                        .into_iter()
-                        .flat_map(|v| v.values())
-                        .filter_map(Value::as_u64)
-                    {
-                        hash.update(encode(&self.semantic_version(id)?)?);
                     }
                 }
             }
@@ -562,10 +563,6 @@ impl Store {
             } else {
                 match body["kind"].as_str() {
                     Some("Group" | "Namespace") => values(&body["members"]),
-                    Some("Project") => ["models", "declarations", "materializations", "namespaces"]
-                        .into_iter()
-                        .flat_map(|field| values(&body[field]))
-                        .collect(),
                     Some("Module" | "Registry") => body["value"].as_u64().into_iter().collect(),
                     Some("Function") => body["captures"]
                         .as_array()
@@ -777,7 +774,7 @@ impl Store {
         }
         result
     }
-    pub(super) fn check_current(&self, root: u64) -> Result<bool> {
+    pub(crate) fn check_current(&self, root: u64) -> Result<bool> {
         if self.syntax_failed(root)? {
             return Ok(false);
         }
@@ -940,6 +937,27 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn realization_preserves_forward_type_but_variants_change_it() {
+        let db = Store::memory().unwrap();
+        let id = db.allocate().unwrap();
+        let mut plan: crate::catalog::Plan =
+            serde_json::from_value(serde_json::json!({"id":id,"tag":"model"})).unwrap();
+        db.save(Role::Plan, &id, &plan).unwrap();
+        let before = db.semantic_version(id).unwrap();
+        let revision = db.semantic_revision();
+        plan.reverse = Some(999);
+        db.save(Role::Plan, &id, &plan).unwrap();
+        assert_eq!(db.semantic_version(id).unwrap(), before);
+        assert!(db.semantic_revision() > revision);
+        plan.variants.push(std::collections::BTreeMap::from([(
+            "flag".into(),
+            "1".into(),
+        )]));
+        db.save(Role::Plan, &id, &plan).unwrap();
+        assert_ne!(db.semantic_version(id).unwrap(), before);
+    }
+
     #[test]
     fn absent_proofs_after_a_reset_keep_descriptors_dirty() {
         let saved = Store::memory().unwrap();

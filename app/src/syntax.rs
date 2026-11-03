@@ -81,7 +81,10 @@ fn statement(node: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
-fn collect_probe_offsets(node: Node<'_>, offsets: &mut BTreeSet<usize>) {
+fn collect_probe_offsets(node: Node<'_>, offsets: &mut BTreeSet<usize>, functions: bool) {
+    if !functions && matches!(node.kind(), "function_definition" | "function_declaration") {
+        return;
+    }
     if matches!(node.kind(), "block" | "chunk") {
         for child in named_children(node) {
             if matches!(child.kind(), "comment" | "hash_bang_line")
@@ -103,18 +106,24 @@ fn collect_probe_offsets(node: Node<'_>, offsets: &mut BTreeSet<usize>) {
         }
     }
     for child in named_children(node) {
-        collect_probe_offsets(child, offsets);
+        collect_probe_offsets(child, offsets, functions);
     }
 }
 
 fn tree_probe_offsets(tree: &Tree) -> Vec<usize> {
     let mut offsets = BTreeSet::new();
-    collect_probe_offsets(tree.root_node(), &mut offsets);
+    collect_probe_offsets(tree.root_node(), &mut offsets, true);
     offsets.into_iter().collect()
 }
 
 pub fn probe_offsets(source: &str) -> Result<Vec<usize>, String> {
     Ok(tree_probe_offsets(&parse(source)?))
+}
+
+pub fn module_probe_offsets(source: &str) -> Result<Vec<usize>, String> {
+    let mut offsets = BTreeSet::new();
+    collect_probe_offsets(parse(source)?.root_node(), &mut offsets, false);
+    Ok(offsets.into_iter().collect())
 }
 
 #[derive(Serialize)]
@@ -453,6 +462,22 @@ fn native_metrics_receiver(source: &str, identifier: Node<'_>) -> Option<String>
     Some(text(source, arguments.named_child(0)?))
 }
 
+fn constructed_metric(source: &str, call: Node<'_>) -> Option<String> {
+    let method = call
+        .child_by_field_name("name")?
+        .child_by_field_name("method")?;
+    let arguments = call.child_by_field_name("arguments")?;
+    let domain = arguments.named_child(0)?;
+    match text(source, method).as_str() {
+        "metric" => {
+            let name = arguments.named_child(1).filter(|n| n.kind() == "string")?;
+            Some(format!("{}[{}]", text(source, domain), text(source, name)))
+        }
+        "metrics" => Some(text(source, domain)),
+        _ => None,
+    }
+}
+
 fn constructor_hover(source: &str, tree: &Tree, offset: usize) -> Option<HoverSyntax> {
     let token = ancestor_of_kind(node_at(tree.root_node(), source.len(), offset)?, "string")?;
     let arguments = token.parent().filter(|n| n.kind() == "arguments")?;
@@ -467,6 +492,9 @@ fn constructor_hover(source: &str, tree: &Tree, offset: usize) -> Option<HoverSy
         return None;
     }
     let assignment = enclosing_value_assignment(call);
+    let runtime = assignment
+        .map(|(target, _, _)| text(source, target))
+        .or_else(|| constructed_metric(source, call));
     Some(HoverSyntax {
         lexical_scopes: tree_lexical_scopes(tree),
         identifier: Identifier {
@@ -475,15 +503,15 @@ fn constructor_hover(source: &str, tree: &Tree, offset: usize) -> Option<HoverSy
         },
         role: HoverRole::Identifier,
         line_start_offset: line_start_offset(source, call.start_byte()),
-        expression: Some(text(source, assignment.map_or(call, |(_, value, _)| value))),
+        expression: runtime.clone(),
         receiver: None,
         call: None,
-        runtime_expression: assignment.map(|(target, _, _)| text(source, target)),
+        runtime_expression: runtime,
         evaluation_line: assignment.map_or(call.end_position().row + 2, |(_, _, st)| {
             st.end_position().row + 2
         }),
         bindings: bindings(source, tree, token, token.start_byte()),
-        probe_offset: assignment.map(|(_, _, st)| st.end_byte()),
+        probe_offset: statement(call).map(|st| st.end_byte()),
         probe_offsets: tree_probe_offsets(tree),
     })
 }
@@ -710,6 +738,25 @@ pub fn hover(source: &str, position: Position) -> Result<Option<HoverSyntax>, St
                     .map(|node| text(source, node));
                 call = Some(text(source, function_call));
                 expression = None;
+                runtime_expression = enclosing_value_assignment(function_call)
+                    .map(|(target, _, _)| text(source, target))
+                    .or_else(|| constructed_metric(source, function_call));
+                if let Some(st) = statement(function_call).filter(|st| {
+                    st.kind() != "return_statement"
+                        && (runtime_expression.is_some()
+                            || matches!(
+                                name.as_str(),
+                                "from"
+                                    | "export"
+                                    | "namespace"
+                                    | "materialized_as"
+                                    | "import_namespaces"
+                                    | "describe_namespaces"
+                            ))
+                }) {
+                    probe_offset = Some(st.end_byte());
+                    evaluation_line = st.end_position().row + 2;
+                }
             }
         } else if let Some(domain) = native_metrics_receiver(source, identifier_node) {
             role = HoverRole::MetricField;
@@ -734,6 +781,18 @@ pub fn hover(source: &str, position: Position) -> Result<Option<HoverSyntax>, St
                 probe_offset = Some(statement.end_byte());
             }
         }
+    }
+
+    // Bare record keys are string literals, not reads of same-named globals.
+    // SDK schema fields above retain their semantic MetricField context.
+    if role == HoverRole::Identifier
+        && identifier_node.parent().is_some_and(|field| {
+            field.kind() == "field"
+                && field.start_byte() == identifier_node.start_byte()
+                && field.child_by_field_name("name") == Some(identifier_node)
+        })
+    {
+        return Ok(None);
     }
 
     Ok(Some(HoverSyntax {
@@ -777,6 +836,15 @@ pub fn completion(source: &str, position: Position) -> Result<Option<CompletionS
     while access > 0 && source.as_bytes()[access - 1].is_ascii_whitespace() {
         access -= 1;
     }
+    if access == 0 || !matches!(source.as_bytes()[access - 1], b'.' | b':') {
+        return Ok(None);
+    }
+    if source.as_bytes()[access - 1] == b'.'
+        && (access > 1 && source.as_bytes()[access - 2] == b'.'
+            || source.as_bytes().get(access) == Some(&b'.'))
+    {
+        return Ok(None);
+    }
     let method_access = access > 0 && source.as_bytes()[access - 1] == b':';
     let mut completed = String::with_capacity(source.len() + COMPLETION_SENTINEL.len());
     completed.push_str(&source[..offset]);
@@ -803,15 +871,25 @@ pub fn completion(source: &str, position: Position) -> Result<Option<CompletionS
     let Some(table) = index.child_by_field_name("table") else {
         return Ok(None);
     };
+    if index
+        .child_by_field_name("field")
+        .is_none_or(|field| field.id() != identifier.id())
+    {
+        return Ok(None);
+    }
     let field = text(&completed, identifier);
     let prefix = field.replace(COMPLETION_SENTINEL, "");
     let original_tree = parse(source)?;
-    let cursor_node = node_at(original_tree.root_node(), source.len(), offset)
-        .unwrap_or(original_tree.root_node());
+    let cursor_node = node_at(
+        original_tree.root_node(),
+        source.len(),
+        identifier.start_byte(),
+    )
+    .unwrap_or(original_tree.root_node());
     // An unfinished `model.` cannot be loaded as Lua. The sentinel repairs
     // only the field under completion; the probe still runs before that
     // statement, with all preceding unsaved declarations intact.
-    let needs_repair = method_access || prefix.is_empty() || original_tree.root_node().has_error();
+    let needs_repair = original_tree.root_node().has_error();
     Ok(Some(CompletionSyntax {
         method_access,
         lexical_scopes: tree_lexical_scopes(&original_tree),
@@ -907,6 +985,29 @@ local selected = union.price
     }
 
     #[test]
+    fn constructor_hovers_read_the_completed_declaration() {
+        let source =
+            "local Item = p:dimension(\"Item\", tq.String)\np:metric(Item, \"label\", tq.String)\n";
+        for token in ["dimension", "\"Item\""] {
+            let syntax = hover(source, at(source, token, 1)).unwrap().unwrap();
+            assert_eq!(syntax.runtime_expression.as_deref(), Some("Item"));
+            assert_eq!(syntax.probe_offset, Some(source.find('\n').unwrap()));
+        }
+        for token in ["metric", "\"label\""] {
+            let syntax = hover(source, at(source, token, 1)).unwrap().unwrap();
+            assert_eq!(
+                syntax.runtime_expression.as_deref(),
+                Some("Item[\"label\"]")
+            );
+            assert_eq!(syntax.probe_offset, Some(source.len() - 1));
+        }
+        let source = "local f = function(user)\n  return user.name:upper()\nend\n";
+        let syntax = hover(source, at(source, "upper", 1)).unwrap().unwrap();
+        assert_eq!(syntax.probe_offset, source.find("return"));
+        assert!(syntax.probe_offsets.contains(&syntax.probe_offset.unwrap()));
+    }
+
+    #[test]
     fn resolves_metric_fields_in_model_builders() {
         let source = r#"local goods = project:derive {
   metrics = {
@@ -982,6 +1083,71 @@ local outside = value.metric
         assert_eq!(outside_values[0].expression, "source.outer");
     }
 
+    #[test]
+    fn ordinary_record_keys_do_not_resolve_as_lua_variables() {
+        let source = "local project=source.rows\nreturn {project=project,[project]=project}\n";
+        let key = source.find("{project").unwrap() + 1;
+        assert!(hover(source, utf16_position(source, key))
+            .unwrap()
+            .is_none());
+        for offset in [
+            source.find("=project,").unwrap() + 1,
+            source.find("[project]").unwrap() + 1,
+        ] {
+            let syntax = hover(source, utf16_position(source, offset))
+                .unwrap()
+                .unwrap();
+            assert_eq!(syntax.expression.as_deref(), Some("project"));
+        }
+    }
+
+    #[test]
+    fn module_probes_include_branches_without_claiming_uncalled_function_bodies() {
+        let source = "if false then print('branch') end\nlocal function f() local n=1;return n end\nreturn function() print('body') end\n";
+        let probes = module_probe_offsets(source).unwrap();
+        assert!(probes.contains(&source.find("print('branch')").unwrap()));
+        assert!(!probes.contains(&source.find("local n").unwrap()));
+        assert!(!probes.contains(&source.find("print('body')").unwrap()));
+        let all = probe_offsets(source).unwrap();
+        assert!(probes.iter().all(|offset| all.contains(offset)));
+    }
+
+    #[test]
+    fn completion_does_not_treat_concatenation_or_varargs_as_member_access() {
+        let source = "if false then print('-- ' .. name .. '\\n') end\nreturn ...\n";
+        for offset in 0..=source.len() {
+            assert!(
+                completion(source, utf16_position(source, offset))
+                    .unwrap()
+                    .is_none(),
+                "offset {offset}"
+            );
+        }
+    }
+
+    #[test]
+    fn completion_keeps_valid_receivers_and_source_intact() {
+        let source = "local result = tq.project()\nlocal value = row.amount\nrow:round(2)\n";
+        for offset in [0, 1, 2] {
+            assert!(completion(source, at(source, "tq.project", offset))
+                .unwrap()
+                .is_none());
+        }
+        for (needle, offset, prefix, method) in [
+            ("row.amount", 5, "amount", false),
+            ("row:round", 6, "round", true),
+            ("row.amount", 4, "amount", false),
+            ("row.amount", 10, "amount", false),
+        ] {
+            let syntax = completion(source, at(source, needle, offset))
+                .unwrap()
+                .unwrap();
+            assert_eq!(syntax.receiver, "row");
+            assert_eq!(syntax.prefix, prefix);
+            assert_eq!(syntax.method_access, method);
+            assert!(syntax.runtime_source.is_none());
+        }
+    }
     #[test]
     fn completes_empty_and_partial_fields_from_the_ast() {
         let empty = "local rows = source.rows\nrows.\n";

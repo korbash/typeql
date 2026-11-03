@@ -11,8 +11,13 @@ function M.register(model, value_type)
   if type_by_model[model] ~= nil then
     error("TypeQL base model already has an identity type", 2)
   end
-  if model_by_type[value_type] ~= nil then
-    error("TypeQL identity type already belongs to a base model", 2)
+  local previous = model_by_type[value_type]
+  if previous ~= nil then
+    local engine=require('typeql.metric')
+    local before,after=engine.state(previous).plan,engine.state(model).plan
+    if not before or not after or before.id~=after.id then
+      error("TypeQL identity type already belongs to a base model", 2)
+    end
   end
   local project=require('typeql.metric').state(model).project
   sources[project]=sources[project] or setmetatable({}, {__mode='v'})

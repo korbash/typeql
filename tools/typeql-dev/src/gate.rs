@@ -73,6 +73,30 @@ fn lua(sdk: &Path) -> Result<()> {
         Err(errors.join("\n").into())
     }
 }
+fn editor(sdk: &Path) -> Result<()> {
+    run(Command::new("cargo")
+        .current_dir(sdk)
+        .args([
+            "test",
+            "--manifest-path",
+            "app/Cargo.toml",
+            "--release",
+            "--lib",
+            "worker::editor_snapshot_tests::public_examples_editor_snapshot_equivalence",
+            "--",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env_remove("TYPEQL_EDITOR_MODEL")
+        .env_remove("TYPEQL_EDITOR_FILE")
+        .env_remove("TYPEQL_EDITOR_BASELINE")
+        .env_remove("TYPEQL_EDITOR_SNAPSHOT")
+        .env_remove("TYPEQL_EDITOR_TRACE")
+        .env("TYPEQL_EXPLORER_AUTOSTART", "0")
+        .env("TYPEQL_EDITOR_BRIDGE", "0"))
+}
 // Capture nextest output and repeat useful diagnostics in the
 // final summary, so an MCP client needs only the last 200 lines.
 fn rust(sdk: &Path, project: &str, production: bool, diagnostics: &mut Vec<String>) -> Result<()> {
@@ -226,6 +250,7 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
                     ]
                 )
             );
+            step!("strict editor equivalence", editor(sdk));
             let production_ok = step!("Rust app production", rust(sdk, "app", true, &mut details));
             if full || production_ok {
                 step!("Lua syntax", lua(sdk));
@@ -239,6 +264,7 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
         } else {
             for name in [
                 "change propagation 2k (release)",
+                "strict editor equivalence",
                 "Rust app production",
                 "Lua syntax",
                 "Lua and SQL suites",

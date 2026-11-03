@@ -23,6 +23,9 @@ use std::{
 };
 pub const REQUEST_CANCELLED: &str = "TypeQL request cancelled";
 pub const INPUTS_CHANGED: &str = "TypeQL inputs changed during request";
+#[cfg(test)]
+#[path = "worker/editor_snapshot_tests.rs"]
+mod editor_snapshot_tests;
 
 fn saved_document_module(workspace: &Workspace, uri: &str) -> Option<String> {
     let path = crate::platform::uri_path(uri).ok()?;
@@ -888,11 +891,18 @@ impl Worker {
                     false,
                 )?;
             }
+            if response["code"] == "preparing" {
+                return Err("owner-reconnecting".into());
+            }
             if response["ok"] != true {
-                return Err(response["error"]
-                    .as_str()
-                    .unwrap_or("Project recalculation failed")
-                    .to_owned());
+                return Err(if response["code"] == "input-conflict" {
+                    INPUTS_CHANGED.into()
+                } else {
+                    response["error"]
+                        .as_str()
+                        .unwrap_or("Project recalculation failed")
+                        .to_owned()
+                });
             }
             // Explorer derives its graph on demand. A semantic publication
             // already invalidates the previous graph; enumerating every
@@ -1083,6 +1093,12 @@ impl Worker {
             }
         }
         if self.snapshot_reads && matches!(operation, "hover" | "completion" | "definition") {
+            // A first private context is based on the saved publication. Do
+            // not evaluate a second copy of a document while that base is
+            // still being built, even if it only imports SDK primitives.
+            if !runtime.ready_hint() {
+                return Err("owner-reconnecting".into());
+            }
             let expression = if operation == "completion" {
                 request["syntax"]["receiver"].as_str()
             } else if request["syntax"]["role"] == "identifier" {
@@ -1097,7 +1113,7 @@ impl Worker {
                 request["syntax"]["probe_offset"].as_u64(),
                 expression,
             ) {
-                let packet=runtime.host.read_model(self.pool.unwrap_or(0),json!({"path":crate::platform::normalized(&crate::platform::uri_path(uri)?),"offset":offset,"expression":expression,"source":request["source"],"buffers":overlays.as_array().into_iter().flatten().filter_map(|buffer|Some(json!({"path":crate::platform::normalized(&crate::platform::uri_path(buffer["uri"].as_str()?).ok()?),"source":buffer["source"]}))).collect::<Vec<_>>()}));
+                let packet=runtime.host.read_model(self.pool.unwrap_or(0),json!({"operation":operation,"path":crate::platform::normalized(&crate::platform::uri_path(uri)?),"offset":offset,"expression":expression,"source":request["source"],"buffers":overlays.as_array().into_iter().flatten().filter_map(|buffer|Some(json!({"path":crate::platform::normalized(&crate::platform::uri_path(buffer["uri"].as_str()?).ok()?),"source":buffer["source"]}))).collect::<Vec<_>>()}));
                 if let Ok(packet) = packet {
                     self.query_pending = matches!(
                         packet["freshness"]["state"].as_str(),

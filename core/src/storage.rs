@@ -52,6 +52,11 @@ impl Store {
             &serde_json::json!({"method":"definition_get","id":id}),
         )
     }
+    pub(crate) fn binding_object(&self, value: &serde_json::Value) -> Result<Option<u64>> {
+        let value = serde_json::from_value(value.clone())
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        facade::binding_object(self, &value)
+    }
     pub(crate) fn read_stale(&self, id: u64) -> Result<bool> {
         self.invalidated(id)
     }
@@ -83,14 +88,19 @@ impl Store {
         path: &str,
         offset: u64,
         name: &str,
-    ) -> Result<Option<u64>> {
+    ) -> Result<LexicalObject> {
         facade::lexical_object(self, path, offset, name)
     }
 }
+pub(crate) enum LexicalObject {
+    Uncaptured,
+    Stale,
+    Value(Option<u64>),
+}
 /// Bump when a persisted row codec or index meaning changes.
 const SCHEMA_VERSION: u32 = 12;
-/// Bump when inference semantics change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 1;
+/// Bump when inference or published semantic-read rules change, independently of executable builds.
+pub(crate) const SEMANTICS_VERSION: u32 = 2;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const REFERENCES: TableDefinition<u64, u8> = TableDefinition::new("objects.reference_containers");
 const READINESS: TableDefinition<u64, u8> = TableDefinition::new("objects.readiness");
@@ -1286,7 +1296,7 @@ impl Store {
         // proofs describe the final graph, not intermediate construction order.
         for &id in ids {
             let mut inputs = self.dependencies_of(id)?;
-            let application_result = read!(self, tx, {
+            let back_reference = read!(self, tx, {
                 let table = tx
                     .open_table(OBJECTS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
@@ -1299,20 +1309,25 @@ impl Store {
                             role: Role,
                         }
                         let header: Header = decode(v.value())?;
-                        if header.role != Role::Definition {
+                        if !matches!(header.role, Role::Definition | Role::Plan) {
                             return Ok(None);
                         }
                         let row: Record<serde_json::Value> = decode(v.value())?;
-                        Ok(if row.body["kind"] == "Application" {
-                            row.body["result"].as_u64()
-                        } else {
-                            None
-                        })
+                        Ok(
+                            if header.role == Role::Definition && row.body["kind"] == "Application"
+                            {
+                                row.body["result"].as_u64()
+                            } else if header.role == Role::Plan && row.body["tag"] == "model" {
+                                row.body["reverse"].as_u64()
+                            } else {
+                                None
+                            },
+                        )
                     })
                     .transpose()?
                     .flatten())
             })?;
-            if let Some(result) = application_result {
+            if let Some(result) = back_reference {
                 inputs.retain(|&id| id != result);
             }
             self.seal_checks(id, &inputs)?;
@@ -1976,8 +1991,9 @@ impl Store {
                 )
             {
                 eprintln!(
-                    "typeql-load: {role:?} {id} {:?}, produced={}, inputs={:?}",
+                    "typeql-load: {role:?} {id} {:?}, deleted={}, produced={}, inputs={:?}",
                     self.invalidated(id)?,
+                    record.deleted,
                     self.produced.borrow().contains(&id),
                     self.dependencies_of(id)?
                 );
@@ -2060,7 +2076,57 @@ impl Store {
             dependencies.extend(retained_inputs.iter().copied());
             if role == Role::Declaration {
                 if let Some(inputs) = self.input_group.borrow().last() {
-                    dependencies.extend(inputs.iter().copied().filter(|&input| input != id));
+                    dependencies.extend(read!(self, tx, {
+                        let files = tx
+                            .open_table(FILE_INPUTS)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                        let objects = tx
+                            .open_table(OBJECTS)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                        let mut observed = Vec::new();
+                        for &input in inputs {
+                            if input == id {
+                                continue;
+                            }
+                            if files
+                                .get(input)
+                                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                                .is_some()
+                            {
+                                observed.push(input);
+                                continue;
+                            }
+                            if let Some(row) = objects
+                                .get(input)
+                                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                            {
+                                #[derive(Deserialize)]
+                                struct Header {
+                                    role: Role,
+                                }
+                                let header: Header = decode(row.value())?;
+                                let external = if header.role == Role::Definition {
+                                    #[derive(Deserialize)]
+                                    struct Kind {
+                                        kind: String,
+                                    }
+                                    let row: Record<Kind> = decode(row.value())?;
+                                    matches!(
+                                        row.body.kind.as_str(),
+                                        "Module" | "Function" | "Environment" | "FileBytes"
+                                    )
+                                } else {
+                                    header.role == Role::Scope
+                                };
+                                if external {
+                                    observed.push(input);
+                                }
+                            }
+                        }
+                        // SDK facades are aliases of the declaration's typed
+                        // inputs, not additional reads of their entire graphs.
+                        Ok(observed)
+                    })?);
                 }
             }
             if matches!(
@@ -2247,7 +2313,10 @@ impl Store {
             // discard them before commit seals their final input versions.
             self.invalidate_except(&introduced, &self.new_outputs.borrow(), true)?;
         }
-        if !changed_outputs.is_empty() || !introduced.is_empty() {
+        if !changed_outputs.is_empty()
+            || !introduced.is_empty()
+            || role == Role::Plan && prepared.iter().any(|(_, _, _, changed)| *changed)
+        {
             self.project
                 .borrow_mut()
                 .as_mut()
@@ -3756,6 +3825,15 @@ impl Store {
             .as_ref()
             .map(|text| format!("{:x}", Sha256::digest(text.as_bytes())))
             .or_else(|| disk_hash.clone());
+        if old.as_ref().is_some_and(|file| {
+            file.disk_hash == disk_hash
+                && file.active_hash == active_hash
+                && file.overlay == overlay
+        }) {
+            self.ensure_project()?;
+            self.file_cache.borrow_mut().insert(path, id);
+            return Ok(id);
+        }
         let source = if Path::new(&path).extension().is_some_and(|e| e == "lua") {
             overlay.clone().or_else(|| {
                 if old
@@ -3794,6 +3872,20 @@ impl Store {
             || self.project.borrow().as_ref().unwrap().model_revision,
             |file| file.revision,
         );
+        let (runtime_source, syntax, localized) = source
+            .as_deref()
+            .map(|source| {
+                let recovered = typeql_protocol::lua::recover(
+                    old.as_ref().and_then(|file| file.last_good.as_deref()),
+                    source,
+                );
+                (
+                    recovered.runtime_source,
+                    recovered.errors,
+                    recovered.localized,
+                )
+            })
+            .unwrap_or((None, Vec::new(), true));
         let file = FileRecord {
             id,
             path: path.clone(),
@@ -3804,30 +3896,9 @@ impl Store {
                 .as_ref()
                 .and_then(|file| file.locations_source.clone())
                 .or_else(|| source.clone()),
-            last_good: source
-                .as_deref()
-                .and_then(|s| {
-                    typeql_protocol::lua::recover(
-                        old.as_ref().and_then(|f| f.last_good.as_deref()),
-                        s,
-                    )
-                    .runtime_source
-                })
-                .or_else(|| old.as_ref().and_then(|f| f.last_good.clone())),
-            syntax: source
-                .as_deref()
-                .map(|s| {
-                    typeql_protocol::lua::recover(
-                        old.as_ref().and_then(|f| f.last_good.as_deref()),
-                        s,
-                    )
-                    .errors
-                })
-                .unwrap_or_default(),
-            localized: source.as_deref().is_none_or(|s| {
-                typeql_protocol::lua::recover(old.as_ref().and_then(|f| f.last_good.as_deref()), s)
-                    .localized
-            }),
+            last_good: runtime_source.or_else(|| old.as_ref().and_then(|f| f.last_good.clone())),
+            syntax,
+            localized,
             source,
             overlay,
             revision,
@@ -4660,6 +4731,61 @@ where
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn declaration_observations_keep_external_inputs_and_typed_values_without_facade_aliases() {
+        let db = Store::memory().unwrap();
+        let alias = db.allocate().unwrap();
+        let environment = db.allocate().unwrap();
+        let value = db.allocate().unwrap();
+        let declaration = db.allocate().unwrap();
+        db.save(
+            Role::Definition,
+            &alias,
+            &facade::Definition::Literal { value: json!(1) },
+        )
+        .unwrap();
+        db.save(
+            Role::Definition,
+            &environment,
+            &facade::Definition::Environment {
+                name: "INPUT".into(),
+                hash: Some("before".into()),
+            },
+        )
+        .unwrap();
+        db.save(Role::Metric, &value, &"before".to_owned()).unwrap();
+        db.input_group
+            .borrow_mut()
+            .push(HashSet::from([alias, environment]));
+        let body = json!({"project":900,"name":"field","domain":"1","result":"1","application":{"value":value}});
+        db.save(Role::Declaration, &declaration, &body).unwrap();
+        db.input_group.borrow_mut().pop();
+        db.commit().unwrap();
+        db.reset_request();
+        db.begin().unwrap();
+        db.save(
+            Role::Definition,
+            &alias,
+            &facade::Definition::Literal { value: json!(2) },
+        )
+        .unwrap();
+        assert!(!db.invalidated(declaration).unwrap());
+        db.save(Role::Metric, &value, &"after".to_owned()).unwrap();
+        assert!(db.invalidated(declaration).unwrap());
+        db.save_batch_with_inputs(Role::Declaration, &[(declaration, &body)], &[environment])
+            .unwrap();
+        db.save(
+            Role::Definition,
+            &environment,
+            &facade::Definition::Environment {
+                name: "INPUT".into(),
+                hash: Some("after".into()),
+            },
+        )
+        .unwrap();
+        assert!(db.invalidated(declaration).unwrap());
+    }
+
     #[test]
     fn model_plan_identity_survives_schema_changes_and_preserves_distinct_occurrences() {
         let db = Store::memory().unwrap();

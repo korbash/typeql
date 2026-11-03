@@ -56,7 +56,7 @@ local function evaluate_prefix(request, expressions)
   end
   local ok, values = pcall(chunk)
   if not ok then
-    return nil, tostring(values)
+    return nil, values
   end
   return expressions_are_complete(values, expressions) and values or nil
 end
@@ -155,13 +155,13 @@ local function evaluate_runtime(request, expressions)
     if chunk ~= nil then
       local context={values=snapshot,locals=snapshot.__typeql_locals,path=path,line=evaluation_line}
       local ok,values=pcall(function() return dimension_scope.with(context,chunk) end)
-      if not ok then failure=tostring(values) end
+      if not ok then failure=values end
       if ok and expressions_are_complete(values, expressions) then
-        return values, failure
+        return values, nil, true
       end
     end
   end
-  return nil, failure
+  return nil, failure, #snapshots>0
 end
 
 
@@ -174,7 +174,7 @@ local function evaluate_static(request, expressions)
   if ok and isolated ~= nil then
     return isolated
   end
-  return nil, failure or (not ok and tostring(isolated) or nil)
+  return nil, failure or (not ok and isolated or nil)
 end
 
 
@@ -184,10 +184,10 @@ function M.evaluate(request, expressions, options)
   end
   options = options or {}
   local runtime_expressions = options.runtime_expressions or expressions
-  local values, failure, fallback, fallback_failure
+  local values, failure, captured, fallback, fallback_failure
   if options.prefer_runtime ~= false then
-    values, failure = evaluate_runtime(request, runtime_expressions)
-    if values ~= nil then
+    values, failure, captured = evaluate_runtime(request, runtime_expressions)
+    if values ~= nil or captured then
       return values, failure
     end
     fallback, fallback_failure = evaluate_static(request, expressions)

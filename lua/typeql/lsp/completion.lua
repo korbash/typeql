@@ -31,9 +31,9 @@ function M.evaluate(request)
   then
     error("completion request requires Tree-sitter syntax context", 2)
   end
-  local values = evaluator.evaluate(request, { request.syntax.receiver })
+  local values, failure = evaluator.evaluate(request, { request.syntax.receiver })
   if values == nil then
-    error("cannot evaluate completion receiver in its lexical scope", 0)
+    error(failure or "cannot evaluate completion receiver in its lexical scope", 0)
   end
   local value=values[1]
   local items=json.array()

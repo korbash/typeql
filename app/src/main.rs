@@ -194,7 +194,7 @@ fn main() {
                 .ok_or("--scope-index requires a Lua file")?;
             let source = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
             let scopes = if arguments[1] == "--binding-index" {
-                serde_json::json!({"scopes":syntax::lexical_scopes(&source)?,"offsets":syntax::probe_offsets(&source)?,"functions":syntax::callable_bindings(&source)?})
+                serde_json::json!({"scopes":syntax::lexical_scopes(&source)?,"offsets":syntax::probe_offsets(&source)?,"module_offsets":syntax::module_probe_offsets(&source)?,"functions":syntax::callable_bindings(&source)?})
             } else {
                 serde_json::to_value(syntax::lexical_scopes(&source)?).map_err(|e| e.to_string())?
             };

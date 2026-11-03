@@ -170,6 +170,11 @@ end
 function M.describe(value,options)
   options=options or {}
   local context=options.context or M.context(state(value).project,options.scope)
+  if type(value)=='function' then
+    local doc=function_description(value,options,context)
+    doc.exports=namespaces.metadata(context.project,value)
+    return doc
+  end
   if not options._reference then
     context.referenceIds={};context.referenceValues={};context.referenceable={}
     context.referenceRoot=D.is(value) and D.type_of(value) or nil
@@ -201,11 +206,6 @@ function M.describe(value,options)
   end
   if not options.detail then
     for _,v in pairs(context.scope.values or {}) do visible(v,0) end
-  end
-  if type(value)=='function' then
-    local doc=function_description(value,options,context)
-    doc.exports=namespaces.metadata(context.project,value)
-    return doc
   end
   if D.is_value(value) or rawequal(value,D.null) then
     local dtype=rawequal(value,D.null) and S.Null or D.type_of(value)

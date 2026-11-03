@@ -17,7 +17,7 @@ function M.target(request)
   local runtime=type(s.runtime_expression)=='string' and s.runtime_expression or nil
   local expression=type(s.expression)=='string' and s.expression or s.identifier.name
   if s.role=='method' then
-    local mutation=({from=true,metrics=true,dimension=true,metric=true,table=true,derive=true,materialized_as=true})[s.identifier.name]
+    local mutation=({from=true,metrics=true,dimension=true,metric=true,table=true,values=true,derive=true,materialized_as=true,export=true,namespace=true,import_namespaces=true,describe_namespaces=true})[s.identifier.name]
     if runtime then
       local values=evaluate(request,{runtime},{prefer_runtime=true,runtime_expressions={runtime}})
       if values and known(values[1]) then return values[1] end
@@ -25,6 +25,11 @@ function M.target(request)
     if mutation and receiver then
       local values=evaluate(request,{receiver},{prefer_runtime=true})
       if values and D.is(values[1]) then request._method=s.identifier.name;return values[1] end
+      if values then
+        local method=values[1][s.identifier.name]
+        if type(method)=='function' then return method end
+      end
+      return nil
     end
     if type(s.call)=='string' then
       local values=evaluate(request,{s.call})
@@ -128,9 +133,11 @@ end
 function M.evaluate(request)
   local value=M.target(request)
   if not value then
-    if request._failure and (request._failure:find('ambiguous',1,true) or request._failure:find('no metric',1,true)) then
-      return {contents={kind='markdown',value='**TypeQL error**\n\n```text\n'..request._failure..'\n```'},range=request.syntax.identifier.range}
+    local failure=request._failure and tostring(request._failure)
+    if failure and (failure:find('ambiguous',1,true) or failure:find('no metric',1,true)) then
+      return {contents={kind='markdown',value='**TypeQL error**\n\n```text\n'..failure..'\n```'},range=request.syntax.identifier.range}
     end
+    if request._failure then error(request._failure,0) end
     return json.null
   end
   request._value=value

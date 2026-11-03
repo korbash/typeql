@@ -6,6 +6,7 @@ local paths = require('typeql.paths')
 local adapter_directory=assert(paths.source(debug.getinfo(1,'S').source):match('^(.*)/dimensions/[^/]+$'))..'/'
 local declarations = setmetatable({}, {__mode='k'})
 local modules, modules_by_name = {}, {}
+function M.begin_request() modules={};modules_by_name={} end
 local exports=setmetatable({}, {__mode='k'})
 local exported_names=setmetatable({}, {__mode='k'})
 local stored_exports=setmetatable({}, {__mode='k'})
@@ -251,7 +252,7 @@ function M.candidates(context,wanted)
   for value,entry in pairs(declarations_for(context.path)) do
     local d=entry.definition
     local same_frame=entry.restored and type(d.first)=='number' and type(d.last)=='number' and d.first==context.first and d.last==context.last
-    if d.fn~=context.fn and not same_frame and d.line<=(context.line or 0)
+    if (not d.fn or d.fn~=context.fn) and not same_frame and d.line<=(context.line or 0)
       and (d.main==true or (type(d.first)=='number' and type(d.last)=='number' and d.first<=(context.first or 0) and d.last>=(context.last or 0)))
       and ancestor(context.path,d.scope,context.scope) then
       add(value,'outer')

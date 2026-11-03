@@ -82,11 +82,7 @@ impl PublishedModel {
     }
     pub fn query(&self, request: &Value) -> Result<Value, CoreError> {
         match self.query_current(request) {
-            Err(CoreError::Invalid(message))
-                if message.starts_with("missing current SDK definition") =>
-            {
-                Ok(Self::preparing())
-            }
+            Err(CoreError::Preparing) => Ok(Self::preparing()),
             result => result,
         }
     }
@@ -179,15 +175,28 @@ impl PublishedModel {
         let expression = request["expression"]
             .as_str()
             .ok_or("missing read expression")?;
+        let uncaptured = || {
+            let mut packet = Self::preparing();
+            packet["runtime_required"] = json!(true);
+            packet
+        };
         let parts: Vec<_> = expression.split('.').collect();
         if parts
             .iter()
             .any(|p| p.is_empty() || !p.chars().all(|c| c == '_' || c.is_alphanumeric()))
         {
-            return Ok(missing());
+            return Ok(match store.lexical_object(path, offset, "")? {
+                crate::storage::LexicalObject::Uncaptured => uncaptured(),
+                crate::storage::LexicalObject::Stale => Self::preparing(),
+                crate::storage::LexicalObject::Value(_) => missing(),
+            });
         }
-        let Some(mut id) = store.lexical_object(path, offset, parts[0])? else {
-            return Ok(Self::preparing());
+        let mut id = match store.lexical_object(path, offset, parts[0])? {
+            crate::storage::LexicalObject::Value(Some(id)) => id,
+            crate::storage::LexicalObject::Uncaptured => return Ok(uncaptured()),
+            // A function body may not have run yet; let the runtime capture it.
+            crate::storage::LexicalObject::Value(None) => return Ok(missing()),
+            crate::storage::LexicalObject::Stale => return Ok(Self::preparing()),
         };
         for part in &parts[1..] {
             if store.read_stale(id)? {
@@ -204,13 +213,21 @@ impl PublishedModel {
         }
         let object = store.read_definition(id)?;
         let mut seen = HashSet::new();
-        let mut descriptor = describe(
-            &store,
-            &engine,
-            id,
-            parts.last().copied().unwrap_or(""),
-            &mut seen,
-        )?;
+        let mut descriptor = if request["operation"] == "hover"
+            && matches!(
+                object["kind"].as_str(),
+                Some("Project" | "Group" | "Namespace")
+            ) {
+            Value::Null
+        } else {
+            describe(
+                &store,
+                &engine,
+                id,
+                parts.last().copied().unwrap_or(""),
+                &mut seen,
+            )?
+        };
         let bindings=engine.request(json!({"operation":"storage","method":"lexical_get","path":path,"offset":offset,"ordinal":1}))?;
         let dtype = if object["kind"] == "Dimension" {
             object.clone()
@@ -495,7 +512,7 @@ fn alias(
     }
     let mut out = Vec::new();
     for (name, binding) in bindings.as_object().into_iter().flatten() {
-        if let Some(id) = binding["value"]["value"].as_u64() {
+        if let Some(id) = store.binding_object(&binding["value"])? {
             walk(
                 engine,
                 store,

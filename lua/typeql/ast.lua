@@ -170,8 +170,18 @@ function M.plan(id)
   p.rows=spec.rows;p.projections=spec.projections
   return p
 end
-function M.register_plan(plan,dtype) plans[plan.id]=plan;if dtype then plan_types[plan.id]=dtype end end
+function M.register_plan(plan,dtype)
+  -- Saved sources delegate plan fields to this cache; caching the proxy loops.
+  if canonical_sources[plan] then plan=M.plan(plan.id) end
+  plans[plan.id]=plan
+  if dtype then plan_types[plan.id]=dtype end
+end
 local plans_by_type=setmetatable({}, {__mode='k'})
+function M.begin_request()
+  plans=setmetatable({}, {__mode='v'})
+  plan_types=setmetatable({}, {__mode='v'})
+  plans_by_type=setmetatable({}, {__mode='k'})
+end
 function M.update_plan(p)
   local E=require('typeql.metric')
   local T=require('typeql.types')

@@ -25,6 +25,9 @@ local function module_name(path)
 end
 
 function M.is_schema_uri(uri) return module_name(file_path(uri))~=nil end
+function M.executing(path)
+  return current_session and (current_session.building or current_session.loading[module_name(path) or '__typeql_buffer_'..path]) or false
+end
 
 -- Called by a probe in the original lexical scope. Injected statements add no
 -- newlines, so declaration locations and SQL snapshot links keep their lines.
@@ -154,7 +157,7 @@ function M.new(overlays,failures,retry_modules)
     if self.loading[name] then error('cyclic module dependency '..name,0) end
     local overlay=self.overlays[name]
     local path=overlay and overlay.path or package.searchpath(name,package.path)
-    if path then path=paths.normalize(path) end
+    if path then path=paths.absolute(path) end
     sandbox.allow_module(name,path)
     local standard=sandbox.standard_module(name);if standard then return standard end
     if name=='typeql' or name:match('^typeql%.') then if path then self.dependencies[path]=true end;return require(name) end
@@ -179,17 +182,26 @@ function M.new(overlays,failures,retry_modules)
       self.modules[name]=live_exports[name];self.module_ids[name]=info.id;self.module_inputs[name]=info.inputs
       return self.modules[name]
     end
-    local cached=not force and info.value and info.value~=require('typeql.json').null
-    local hydrate=info.last_good or cached and live_versions[name]~=version and definitions.module_has_functions(info.value)
-    if cached and not hydrate then
+    local cached=(info.last_good or not force) and info.value and info.value~=require('typeql.json').null
+    if cached and not info.last_good then
+      local ok,reusable=pcall(definitions.module_reuse,info.value)
+      if not ok or not reusable then cached=false end
+    end
+    if cached then
       native.request{operation='catalog',method='restore'}
-      local ok,value=pcall(definitions.get,info.value,true)
+      local ok,value=pcall(function()
+        local value=definitions.get(info.value,true)
+        definitions.remember_module(value,info.id,name)
+        return value
+      end)
       if ok then
         native.request{operation='storage',method='input_group_end'}
         native.request{operation='storage',method='input_group_merge',inputs={info.id}}
         self.modules[name]=value;live_exports[name]=value;self.module_ids[name]=info.id;self.module_inputs[name]=info.inputs
-        definitions.remember_module(value,info.id,name);return value
+        live_versions[name]=version
+        return value
       end
+      if info.last_good then native.request{operation='storage',method='input_group_end'};error(value,0) end
     end
     self.loading[name]=true
     local compiled_source
@@ -214,28 +226,32 @@ function M.new(overlays,failures,retry_modules)
         environment[probe]=function(offset) current_session.capture(path,offset) end
         source=instrument(source,offsets,probe)
       end
-      return definitions.with_inputs(assert(load(source,'@'..path,'t',environment)))
+      local value=definitions.with_inputs(assert(load(source,'@'..path,'t',environment)))
+      do
+        -- A completed module also proves which top-level branches did not
+        -- run. Replace captures from an earlier execution with empty scopes;
+        -- uncalled function bodies still acquire captures through invocation.
+        local snapshots=self.snapshots[path] or {};self.snapshots[path]=snapshots
+        local pending=self.pending[path] or {};self.pending[path]=pending
+        for _,offset in ipairs(index.module_offsets) do
+          if not snapshots[offset] then
+            local entries={setmetatable({}, {__index=environment})}
+            snapshots[offset]=entries;pending[offset]=entries
+          end
+        end
+      end
+      return value
     end)
     self.loading[name]=nil
     if not ok then native.request{operation='storage',method='input_group_end'};error(result,0) end
     if result==nil then result=true end
-    if hydrate then
-      result=definitions.hydrate_module(result,info.value,compiled_source)
-      self.pending[path]=nil
-      native.request{operation='storage',method='input_group_end'}
-      native.request{operation='storage',method='input_group_merge',inputs={info.id}}
-      self.modules[name]=result;live_exports[name]=result;self.module_ids[name]=info.id;self.module_inputs[name]=info.inputs
-      live_versions[name]=version
-      definitions.remember_module(result,info.id,name)
-      return result
-    end
+    self.module_events[#self.module_events+1]={name=name,path=path,executed=true,conservative=info.policy and info.policy.conservative or {}}
     self.module_inputs[name]=native.request{operation='storage',method='input_group_peek'}
     definitions.mark_module(result,name)
     local cacheable,value=pcall(definitions.publish,result,'@module:'..name,true)
     M.flush(self,path)
     local inputs=native.request{operation='storage',method='input_group_end'}
     self.module_inputs[name]=inputs
-    self.module_events[#self.module_events+1]={name=name,path=path,executed=true,conservative=info.policy.conservative}
     if cacheable and native.request{operation='storage',method='reuse_allowed'} then
       local id=native.request{operation='storage',method='module_put',name=name,path=path,value=value,inputs=inputs,conservative=info.policy.conservative,requires=info.policy.imports}
       self.module_ids[name]=id;definitions.remember_module(result,id,name)
@@ -263,7 +279,7 @@ function M.new(overlays,failures,retry_modules)
       self.built, self.building = true, true
       local ok, result = xpcall(function() return require('typeql.runtime.definitions').load(entrypoint,load_module,force) end,debug.traceback)
       self.building = false
-      if ok then self.value = result;self.module_inputs[entrypoint]=require("typeql.runtime.definitions").model_inputs() or self.module_inputs[entrypoint] else self.failure = tostring(result) end
+      if ok then self.value = result;self.module_inputs[entrypoint]=require("typeql.runtime.definitions").model_inputs() or self.module_inputs[entrypoint] else self.failure = result end
     end
     if self.failure then error(self.failure, 0) end
     return self.value
@@ -303,13 +319,14 @@ function M.new(overlays,failures,retry_modules)
     local function run(fn)
       if type(fn)~='function' or self.evaluated_functions[fn] then return end
       self.evaluated_functions[fn]=true
-      pcall(fn)
+      pcall(require('typeql.runtime.definitions').fresh_call,fn)
     end
     local metric_helper = false
     for _,group in ipairs{'queries','metrics'} do
       for _,fn in pairs(registry[group] or {}) do
         if type(fn)=='function' then
-          local info=debug.getinfo(fn,'S')
+          local saved=require('typeql.runtime.definitions').function_info(fn)
+          local info=saved and {source='@'..saved.path,linedefined=saved.line,lastlinedefined=saved.last} or debug.getinfo(fn,'S')
           local source=paths.source(info.source):gsub('^%./','')
           if path:sub(-#source)==source and line>=info.linedefined and line<=info.lastlinedefined then
             run(fn)
@@ -339,7 +356,7 @@ function M.flush(self,only_path)
     if not only_path or path==only_path then
       local name=module_name(path) or '__typeql_buffer_'..path
       for offset,entries in pairs(snapshots) do for ordinal,snapshot in ipairs(entries) do
-        definitions.save_scope(path,offset,ordinal,snapshot,self.module_inputs[name],false)
+        definitions.save_scope(path,offset,ordinal,snapshot,self.module_inputs[name],false,ordinal==#entries)
       end end
       -- The VM still needs its live observations for the current
       -- request. Publishing a scope must not force a second execution just to
@@ -382,7 +399,11 @@ function M.runtime(request)
   -- A module load needs its top-level captures. Only the requested probe
   -- requires a body capture; unexecuted function bodies must not force every
   -- ordinary import to execute the module again.
-  session.required_offsets[path]={request.syntax.probe_offset}
+  local in_function=false
+  for _,binding in ipairs(require('typeql.dimensions.scope').binding_index(path).functions or {}) do
+    if request.syntax.probe_offset>=(binding.body_start or binding.start) and request.syntax.probe_offset<binding['end'] then in_function=true;break end
+  end
+  session.required_offsets[path]=not in_function and {request.syntax.probe_offset} or nil
   local ok,failure
   if name == (os.getenv("TYPEQL_PROJECT_MODULE") or "project") then ok,failure=pcall(session.project)
   else
@@ -390,10 +411,11 @@ function M.runtime(request)
     if ok and not (session.snapshots[path] and session.snapshots[path][request.syntax.probe_offset]) then ok,failure=pcall(session.project) end
   end
   local snapshots = session.snapshots[path]
-  if snapshots and not snapshots[request.syntax.probe_offset] then
+  if not (snapshots and snapshots[request.syntax.probe_offset]) then
     session.capture_functions(path,request.position.line+1)
+    snapshots=session.snapshots[path]
   end
-  return snapshots and snapshots[request.syntax.probe_offset] or {}, path, not ok and tostring(failure) or nil
+  return snapshots and snapshots[request.syntax.probe_offset] or {}, path, not ok and failure or nil
 end
 
 return M
