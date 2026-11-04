@@ -662,6 +662,7 @@ fn public_examples_editor_snapshot_equivalence() {
     ));
     // Each workspace has one entrypoint. Independent example projects must
     // not be evaluated as buffers belonging to examples.project's model.
+    // Keep these names in sync with EDITOR_MODELS in tools/typeql-dev/src/gate.rs.
     let models: &[(&str, &str, Option<&str>, &[&str])] = &[
         (
             "project",
@@ -736,6 +737,17 @@ fn public_examples_editor_snapshot_equivalence() {
         )
     } else {
         serde_json::from_slice(&fs::read(baseline).unwrap()).unwrap()
+    };
+    // TYPEQL_EDITOR_MODEL/FILE select a subset (the gate compares models in
+    // parallel); compare only the captured models against their baselines.
+    let baseline = match baseline {
+        Value::Object(models) => Value::Object(
+            models
+                .into_iter()
+                .filter(|(name, _)| snapshot.get(name).is_some())
+                .collect(),
+        ),
+        other => other,
     };
     let baseline = editor_semantics(baseline);
     let actual = editor_semantics(snapshot);

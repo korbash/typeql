@@ -73,8 +73,11 @@ fn lua(sdk: &Path) -> Result<()> {
         Err(errors.join("\n").into())
     }
 }
-fn editor(sdk: &Path) -> Result<()> {
-    run(Command::new("cargo")
+// Example models compared by the strict editor snapshot; each is independent.
+const EDITOR_MODELS: [&str; 4] = ["project", "dimensions", "builtins", "reverse"];
+fn editor_command(sdk: &Path, model: Option<&str>) -> Command {
+    let mut command = Command::new("cargo");
+    command
         .current_dir(sdk)
         .args([
             "test",
@@ -83,11 +86,6 @@ fn editor(sdk: &Path) -> Result<()> {
             "--release",
             "--lib",
             "worker::editor_snapshot_tests::public_examples_editor_snapshot_equivalence",
-            "--",
-            "--exact",
-            "--ignored",
-            "--nocapture",
-            "--test-threads=1",
         ])
         .env_remove("TYPEQL_EDITOR_MODEL")
         .env_remove("TYPEQL_EDITOR_FILE")
@@ -95,7 +93,50 @@ fn editor(sdk: &Path) -> Result<()> {
         .env_remove("TYPEQL_EDITOR_SNAPSHOT")
         .env_remove("TYPEQL_EDITOR_TRACE")
         .env("TYPEQL_EXPLORER_AUTOSTART", "0")
-        .env("TYPEQL_EDITOR_BRIDGE", "0"))
+        .env("TYPEQL_EDITOR_BRIDGE", "0");
+    match model {
+        Some(model) => {
+            command
+                .args([
+                    "--",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("TYPEQL_EDITOR_MODEL", model);
+        }
+        None => {
+            command.arg("--no-run");
+        }
+    }
+    command
+}
+fn editor(sdk: &Path) -> Result<()> {
+    // Build once, then compare the example models in parallel, three at a
+    // time, like the other process-spawning suites.
+    run(&mut editor_command(sdk, None))?;
+    let next = AtomicUsize::new(0);
+    let failures = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(model) = EDITOR_MODELS.get(index) else {
+                    break;
+                };
+                if let Err(error) = run(&mut editor_command(sdk, Some(model))) {
+                    failures.lock().unwrap().push(format!("{model}: {error}"));
+                }
+            });
+        }
+    });
+    let failures = failures.into_inner().unwrap();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n").into())
+    }
 }
 // Capture nextest output and repeat useful diagnostics in the
 // final summary, so an MCP client needs only the last 200 lines.
@@ -212,18 +253,16 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
             ok
         }};
     }
-    let ready = step!("frontend", frontend(sdk))
-        && step!("release binaries", build(sdk, true))
-        && step!(
-            "debug fixtures",
-            cargo(sdk, "app", "build", &["--bin", "typeql-lsp", "--examples"])
-        );
-    if ready {
-        let mut rust_ok = true;
+    // Stage order: crates whose tests do not use the release LSP run first, so
+    // a failure there does not wait for the release build. App tests (worker
+    // fixtures, editor snapshots, production suites) copy the release
+    // typeql-lsp, so the release build must precede them; do not move it after
+    // the app stage, and do not move it back to the start.
+    let mut rust_ok = step!("frontend", frontend(sdk));
+    if rust_ok {
         for project in [
             "protocol",
             "core",
-            "app",
             "tools/typeql-dev",
             "tools/frontend-assets",
         ] {
@@ -238,23 +277,28 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
                 );
             }
         }
+    }
+    let ready = (full || rust_ok)
+        && step!("release binaries", build(sdk, true))
+        && step!(
+            "debug fixtures",
+            cargo(sdk, "app", "build", &["--bin", "typeql-lsp", "--examples"])
+        );
+    if !ready {
+        for name in ["release binaries", "debug fixtures", "Rust app"] {
+            if !rows.iter().any(|(row, _, _)| row == name) {
+                rows.push((name.to_string(), std::time::Duration::ZERO, "SKIP"));
+            }
+        }
+    }
+    if ready {
+        rust_ok &= step!("Rust app", rust(sdk, "app", false, &mut details));
+        if full {
+            step!("Rust doctests app", cargo(sdk, "app", "test", &["--doc"]));
+        }
         if full || rust_ok {
-            step!(
-                "change propagation 2k (release)",
-                cargo(
-                    sdk,
-                    "app",
-                    "test",
-                    &[
-                        "--release",
-                        "--lib",
-                        "change_propagation_gate_twenty_modules",
-                        "--",
-                        "--test-threads=1",
-                        "--nocapture"
-                    ]
-                )
-            );
+            // Propagation counters are asserted on one generated module by the
+            // ordinary app suite; 2k and 20k timing scenarios run in full check.
             step!("strict editor equivalence", editor(sdk));
             let production_ok = step!("Rust app production", rust(sdk, "app", true, &mut details));
             if full || production_ok {
@@ -268,7 +312,6 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
             }
         } else {
             for name in [
-                "change propagation 2k (release)",
                 "strict editor equivalence",
                 "Rust app production",
                 "Lua syntax",
@@ -291,6 +334,22 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
                         "--",
                         "--include-ignored",
                         "--test-threads=1"
+                    ]
+                )
+            );
+            step!(
+                "change propagation 2k (release)",
+                cargo(
+                    sdk,
+                    "app",
+                    "test",
+                    &[
+                        "--release",
+                        "--lib",
+                        "change_propagation_gate_twenty_modules",
+                        "--",
+                        "--test-threads=1",
+                        "--nocapture"
                     ]
                 )
             );
