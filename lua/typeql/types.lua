@@ -5,22 +5,21 @@ local M={}
 local metadata=setmetatable({}, {__mode='k'})
 local by_key=setmetatable({}, {__mode='v'})
 local objects=setmetatable({}, {__mode='v'})
-local transmitted={}
+local transmitted=require('typeql.native').transmissions()
 local sdk_metadata,sdk_keys,sdk_objects
 function M.begin_request()
   sdk_metadata=sdk_metadata or metadata;sdk_keys=sdk_keys or by_key;sdk_objects=sdk_objects or objects
   local function copy(values,mode) local result=setmetatable({}, {__mode=mode});for key,value in pairs(values) do result[key]=value end;return result end
   metadata=copy(sdk_metadata,'k');by_key=copy(sdk_keys,'v');objects=copy(sdk_objects,'v')
-  transmitted={}
+  transmitted=require('typeql.native').transmissions()
 end
 local methods={}
 function M.is_type(value) return sets.is(value) end
 function M.peek(value) return metadata[value] or by_key[sets.state(value).key] end
 function M.state(value)
   assert(sets.is(value),'expected a dimension')
-  if metadata[value] then return metadata[value] end
   local key=sets.state(value).key
-  local state=by_key[key]
+  local state=metadata[value] or by_key[key]
   if not state then
     local info=sets.request('storage',value)
     state={native_id=require('typeql.native').identity('dimension-metadata',key,false),native_version=1,
@@ -30,9 +29,8 @@ function M.state(value)
     state.parent=shape.tag=='refinement' and shape.parent or nil
     if shape.tag=='union' then state.alternatives=shape.parts end
     by_key[key]=state
-    objects[state.native_id]=value
   end
-  metadata[value]=state
+  metadata[value]=state;objects[state.native_id]=value
   return state
 end
 function M.configure(value,representation,options)
@@ -112,6 +110,6 @@ local literals={['nil']=M.null,boolean=M.boolean,number=M.number,string=M.string
 function M.for_literal(value)
   return assert(literals[type(value)],'unsupported TypeQL literal type '..type(value))
 end
-function M.end_command() transmitted={} end
+function M.end_command() transmitted=require('typeql.native').transmissions() end
 
 return M

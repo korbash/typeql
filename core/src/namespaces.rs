@@ -18,6 +18,8 @@ struct Space {
     imports: Vec<String>,
     #[serde(default)]
     entries: Vec<Entry>,
+    #[serde(default)]
+    exports: Vec<Value>,
 }
 #[derive(Default)]
 struct Index {
@@ -74,8 +76,178 @@ impl Index {
         Ok(all)
     }
 }
+fn definition(id: u64) -> Result<Value, crate::CoreError> {
+    crate::context::with(|c| c.store.read_definition(id))
+}
+fn handle(value: &Value) -> Result<u64, crate::CoreError> {
+    value
+        .as_u64()
+        .ok_or_else(|| "missing namespace object".into())
+}
+fn dimension_key(id: u64) -> Result<String, crate::CoreError> {
+    let value = definition(id)?;
+    let dtype = if let Some(id) = value["owner"]["dtype"].as_u64() {
+        definition(id)?
+    } else {
+        value
+    };
+    dtype["key"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "missing namespace dimension".into())
+}
+/// Namespace equivalence uses the canonical metric and formula already in the
+/// engine. Neither a Lua facade's object address nor its display name is a key.
+fn semantic_id(id: u64) -> Result<String, crate::CoreError> {
+    let value = definition(id)?;
+    if value["kind"] == "Function" {
+        return Ok(format!(
+            "function:{}",
+            value["native_id"].as_u64().unwrap_or(id)
+        ));
+    }
+    let (dtype, domain, metric, domain_object) = if value["kind"] == "Dimension" {
+        let dtype = dimension_key(id)?;
+        let Some(row) = value["owner"]["value"].as_u64() else {
+            return Ok(format!("type:{dtype}"));
+        };
+        (
+            dtype.clone(),
+            dtype,
+            handle(&definition(row)?["native_id"])?,
+            value["owner"]["dtype"].as_u64().or(Some(id)),
+        )
+    } else if value["kind"] == "Expression" {
+        let syntax = &value["syntax"];
+        let dtype = dimension_key(handle(&syntax["dtype"])?)?;
+        let domain = syntax["domain"]
+            .as_u64()
+            .or_else(|| syntax["source"].as_u64());
+        (
+            dtype.clone(),
+            domain.map(dimension_key).transpose()?.unwrap_or(dtype),
+            handle(&syntax["value"])?,
+            domain,
+        )
+    } else {
+        return Err("namespace member has no semantic value".into());
+    };
+    let metric = crate::context::with(|c| c.catalog.borrow().metrics.get(&metric))?
+        .ok_or("unknown namespace metric")?;
+    let root = metric
+        .formula
+        .or(metric.expression)
+        .ok_or("missing namespace formula")?;
+    let mut source_chain = Vec::new();
+    let mut source = Some(metric.source_id);
+    let mut seen = HashSet::new();
+    while let Some(id) = source {
+        if !seen.insert(id) {
+            break;
+        }
+        let record = crate::context::with(|c| c.catalog.borrow().sources.get(id))?;
+        source_chain.push(json!({"tag":record.data.tag,"key":record.data.key,"id":record.data.id}));
+        source = record.input;
+    }
+    let mut domain_chain = Vec::new();
+    let mut key = domain.clone();
+    let mut view = domain_object.map(definition).transpose()?;
+    let mut seen = HashSet::new();
+    while !key.is_empty() && seen.insert(key.clone()) {
+        let node = crate::context::with_sets(|e| e.node(&key))?;
+        domain_chain.push(
+            json!({"key":key,"filtered":view.as_ref().is_some_and(|v| v["filtered"] == true)}),
+        );
+        let parent = view.as_ref().and_then(|v| {
+            v["shape"]["parent"]
+                .as_u64()
+                .or_else(|| v["metadata"]["parent"].as_u64())
+        });
+        view = parent.map(definition).transpose()?;
+        key = view
+            .as_ref()
+            .and_then(|v| v["key"].as_str())
+            .unwrap_or(&node.parent)
+            .into();
+    }
+    let result = crate::execute_operation(
+        json!({"operation":"expressions","method":"semantic_id","domain":domain,"type":dtype,
+        "source_chain":source_chain,"domain_chain":domain_chain,
+        "graph":{"version":1,"arena":true,"plans":[],"expression_roots":[root],"source":{"tag":"unit"}}}),
+    )?;
+    result["values"][0]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "missing namespace semantic identity".into())
+}
+/// Consume the executor's published declarations, rather than republishing a
+/// growing Lua catalog to perform the same namespace resolution a second time.
+fn project_spaces(project: u64) -> Result<Value, crate::CoreError> {
+    let project = definition(project)?;
+    let mut spaces = Vec::new();
+    for name in project["namespace_order"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        let namespace = definition(handle(&project["namespaces"][format!("s:{name}")])?)?;
+        let mut entries = Vec::new();
+        let mut exports = Vec::new();
+        for (key, value) in namespace["members"].as_object().into_iter().flatten() {
+            let value = handle(value)?;
+            let exported = definition(value)?;
+            let path = format!("namespaces.{name}.{}", key.trim_start_matches("s:"));
+            let location = &namespace["definitions"][key.trim_start_matches("s:")];
+            exports.push(json!({"value":value,"name":key.trim_start_matches("s:"),"namespace":name,"path":path,
+                "definition":{"path":location["path"],"line":location["line"]}}));
+            let mut declarations = Vec::new();
+            if exported["syntax"]["declaration"] == true {
+                declarations.push((value, path.clone()));
+            }
+            for value in exported["owner"]["catalog"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+            {
+                let member = definition(value)?;
+                if member["syntax"]["declaration"] == true {
+                    let member_name = member["syntax"]["name"]
+                        .as_str()
+                        .ok_or("missing metric name")?;
+                    declarations.push((value, format!("{path}.{member_name}")));
+                }
+            }
+            for (value, path) in declarations {
+                entries.push(json!({"value":value,"name":path.rsplit('.').next(),"namespace":name,"path":path,"semantic_id":semantic_id(value)?}));
+            }
+        }
+        spaces.push(
+            json!({"name":name,"imports":namespace["imports"],"entries":entries,"exports":exports}),
+        );
+    }
+    Ok(json!(spaces))
+}
+
+fn semantic_value(value: &Value) -> Result<String, crate::CoreError> {
+    if let Some(key) = value.as_str() {
+        return Ok(format!("type:{key}"));
+    }
+    semantic_id(handle(value)?)
+}
 pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     match request["method"].as_str().unwrap_or("") {
+        "semantic_id" => Ok(json!(semantic_value(&request["value"])?)),
+        "semantic_ids" => Ok(json!(request["values"]
+            .as_array()
+            .ok_or("missing namespace values")?
+            .iter()
+            .map(semantic_value)
+            .collect::<Result<Vec<_>, crate::CoreError>>()?)),
+        "project_index" => evaluate(
+            &json!({"method":"index","spaces":project_spaces(handle(&request["project"])?)?}),
+        ),
         "index" | "imports" => {
             let spaces: Vec<Space> =
                 serde_json::from_value(request["spaces"].clone()).map_err(|e| {
@@ -103,7 +275,37 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                     .collect();
                 return Ok(json!(imports));
             }
-            Ok(json!({"index":index.index,"owned":index.owned,"scoped":index.scoped}))
+            let mut direct = BTreeMap::<u64, Vec<Value>>::new();
+            for space in &spaces {
+                for entry in &space.exports {
+                    let mut entry = entry.clone();
+                    let id = handle(&entry["value"])?;
+                    entry.as_object_mut().unwrap().remove("value");
+                    direct.entry(id).or_default().push(entry);
+                }
+            }
+            let mut metadata = BTreeMap::<u64, Vec<Value>>::new();
+            for (&id, entries) in &index.index {
+                metadata.insert(
+                    id as u64,
+                    serde_json::to_value(entries)
+                        .map_err(|e| crate::CoreError::Internal(e.to_string()))?
+                        .as_array()
+                        .unwrap()
+                        .clone(),
+                );
+            }
+            for (id, entries) in direct {
+                metadata.entry(id).or_insert(entries);
+            }
+            for entries in metadata.values_mut() {
+                let mut seen = HashSet::new();
+                entries
+                    .retain(|entry| seen.insert(entry["path"].as_str().unwrap_or("").to_owned()));
+            }
+            Ok(
+                json!({"index":index.index,"owned":index.owned,"scoped":index.scoped,"metadata":metadata}),
+            )
         }
         "expand" => {
             let nodes: HashMap<usize, Vec<usize>> = request["nodes"]

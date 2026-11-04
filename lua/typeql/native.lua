@@ -10,6 +10,14 @@ local function failure(message,code)
   return setmetatable({message=message,code=code},{__tostring=function(self) return tostring(self.message) end})
 end
 M.environment_digest=function(value) return native.environment_digest(value) or json.null end
+M.resource=native.resource;M.reference_generation=native.reference_generation
+M.project=native.project;M.model_factory=native.model_factory;M.project_handle=native.project_handle
+M.transmissions=native.transmissions;M.same_store=native.same_store
+M.transport_totals=native.transport_totals
+function M.emit(request)
+  local success,message,code=native.emit(request)
+  if not success then error(failure(message,code),2) end
+end
 function M.error_code(value) return type(value)=='table' and value.code or nil end
 function M.observe(path,overlay,loaded_source)
   path=paths.normalize(path)
@@ -23,6 +31,8 @@ function M.scalar(value)
   return value
 end
 function M.request(request)
+  local declarations=package.loaded['typeql.runtime.declarations']
+  if declarations then declarations.flush() end
   local response,message,code=native.request(request)
   local sets=package.loaded['typeql.dimensions.set']
   if sets and sets.transport_result then sets.transport_result(request,response~=nil) end
@@ -47,6 +57,8 @@ function M.command(fn,...)
       return debug.traceback(tostring(err),2)
     end,table.unpack(args,1,args.n)))
     if not values[1] then error(values[2],0) end
+    local declarations=package.loaded['typeql.runtime.declarations']
+    if declarations then declarations.flush() end
     local definitions=package.loaded['typeql.runtime.definitions']
     if definitions then definitions.flush() end
     return table.unpack(values,2,values.n)
@@ -64,6 +76,13 @@ local lua_searcher=package.searchers[2]
 package.searchers[2]=function(name)
   local path=package.searchpath(name,package.path)
   if path then M.observe(path) end
-  return lua_searcher(name)
+  local loader,path=lua_searcher(name)
+  if type(loader)~='function' then return loader,path end
+  return function(...)
+    local values=table.pack(loader(...))
+    local declarations=package.loaded['typeql.runtime.declarations']
+    if type(declarations)=='table' then declarations.flush() end
+    return table.unpack(values,1,values.n)
+  end,path
 end
 return M

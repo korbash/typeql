@@ -124,30 +124,6 @@ function M.inferred(row,name,dtype,previous,hints,local_metrics,reuse)
   end
   return core.row_fields(d)
 end
-function M.metrics(p,d,spec)
-  local row=core.backing(d)
-  local catalog=core.state(d).catalog or {d}
-  for _,name in ipairs(sorted(spec)) do
-    local c=spec[name];assert(C.is_field(c),'expected metric contract '..name)
-    local returns=c.returns
-    local source_type=refs.type_of(row)
-    if source_type and not T.property(source_type,name) then
-      T.add_property(source_type,name,C.new(source_type,name,c))
-    end
-    local raw=row.fields[name]
-    if not raw then
-      if E.state(row).plan.tag=='model' then raw=E.declare_field(row,name,returns,{unique=c.unique,doc=c.doc,unused=c.unused})
-      else raw=row.fields.id[name] end
-    end
-    -- A sum may already infer this metric from its alternatives.
-    for i=#catalog,1,-1 do
-      if core.is_expr(catalog[i]) and core.state(catalog[i]).name==name then table.remove(catalog,i) end
-    end
-    catalog[#catalog+1]=core.attach_declaration(p,d,name,c.returns,raw,{unique=c.unique,doc=c.doc,definition=c.definition})
-  end
-  core.catalog(d,catalog)
-  return d
-end
 -- Imports are an explicit interface over the same facts, not new nominal types.
 -- Nested lists let regular Lua modules compose reusable metric bundles.
 function M.import(d, specification)
@@ -225,16 +201,11 @@ local function variants(d, specification)
     plan=E.state(core.backing(d)).plan.id, variants=packet, nodes=semantics.nodes}
 end
 function M.dimension(p,spec)
+  if not spec.one_of then return require('typeql.runtime.declarations').schema(p,spec) end
   assert(spec.relations==nil and spec.fields==nil,'dimension declarations use metrics')
+  assert(not spec.parent,'a dimension parent requires an identity and cannot be combined with one_of')
   local d,row
-  if spec.parent then
-    assert(S.is(spec.parent) and spec.identity and not spec.one_of,
-      'a dimension parent requires an identity and cannot be combined with one_of')
-    assert(core.state(spec.parent).project==p, 'dimension parent must belong to the same project')
-    assert(T.state(spec.identity).kind==T.state(spec.parent).kind,
-      'child and parent must use the same identity representation')
-  end
-  if spec.one_of and not S.is(spec.one_of[1]) then
+  if not S.is(spec.one_of[1]) then
     assert(not spec.identity,'literal one_of infers its representation; omit identity')
     assert(not spec.metrics and not spec.relations,'literal one_of does not accept metrics or relations')
     local primitive={string=S.String,number=S.Number,boolean=S.Bool}
@@ -275,24 +246,13 @@ function M.dimension(p,spec)
     core.catalog(d,catalog)
     return M.import(d,spec.import)
   end
-  if spec.identity or spec.one_of then
-    local relations={}
-    for name,c in pairs(spec.metrics or {}) do relations[name]=c end
-    if spec.one_of then
-      d=S.empty
-      for _,part in ipairs(spec.one_of) do d=S.union(d,part) end
-      d=S.alias(d,spec.name,core.scope.location())
-    elseif spec.parent then d=S.refine(spec.name,spec.parent,{definition=core.scope.location(),description=spec.doc})
-    else d=S.base(spec.name,{definition=core.scope.location(),description=spec.doc}) end
-    local alternatives
-    if spec.one_of then
-      alternatives={}
-      for i,v in ipairs(spec.one_of) do alternatives[i]=sum_alternative(p,v) end
-    end
-    row=p:_base{name=spec.name,dimension=d,identity=spec.identity and spec.identity,
-      one_of=alternatives,metrics=relations,doc=spec.doc}
-    core.attach_source(p,d,row)
-    if spec.parent then core.state(d).declared_parent=spec.parent end
+  d=S.empty
+  for _,part in ipairs(spec.one_of) do d=S.union(d,part) end
+  d=S.alias(d,spec.name,core.scope.location())
+  local alternatives={}
+  for i,value in ipairs(spec.one_of) do alternatives[i]=sum_alternative(p,value) end
+  row=p:_sum{name=spec.name,dimension=d,one_of=alternatives,metrics=spec.metrics,doc=spec.doc}
+  core.attach_source(p,d,row)
     local reuse={}
     if spec.one_of then
       local origins={}
@@ -317,17 +277,7 @@ function M.dimension(p,spec)
     end
     declarations(p,d,row,'id',nil,nil,reuse)
     core.state(d).lifted_fields=reuse
-  else
-    d=S.base(spec.name,{definition=core.scope.location(),description=spec.doc})
-    local metrics={}
-    for name,c in pairs(spec.metrics or {}) do metrics[name]=c end
-    row=E.model(p,{name=spec.name,metrics=metrics,doc=spec.doc})
-    E.state(row).plan.fact_domain=S.state(d).key
-    require('typeql.ast').update_plan(E.state(row).plan)
-    core.attach_source(p,d,row)
-    declarations(p,d,row)
-  end
-  variants(d, spec.variants)
+  variants(d,spec.variants)
   return M.import(core.row_fields(d),spec.import)
 end
 function M.derive(p,spec)

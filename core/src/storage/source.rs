@@ -127,6 +127,24 @@ impl Store {
         };
         Ok(map.offset(offset as usize, true, false) as u64)
     }
+    pub(super) fn position_metric(
+        &self,
+        metric: &mut crate::model::Metric,
+        original: bool,
+    ) -> Result<()> {
+        for location in metric
+            .annotations
+            .definition
+            .iter_mut()
+            .chain(&mut metric.annotations.source_definition)
+            .chain(&mut metric.annotations.materialization_definition)
+        {
+            if let Some(map) = self.sources(&location.path)? {
+                location.line = map.line(location.line.max(0) as u64, original) as i64;
+            }
+        }
+        Ok(())
+    }
     pub(super) fn position_definition(&self, value: &mut Value, original: bool) -> Result<()> {
         fn visit(db: &Store, value: &mut Value, original: bool) -> Result<()> {
             match value {

@@ -12,7 +12,9 @@ use std::{
 };
 #[macro_use]
 mod tables;
+mod cells;
 mod checks;
+pub(crate) use cells::{CellId, CellResult, Formula as CellFormula, Name as CellName};
 mod codec;
 mod facade;
 mod modules;
@@ -60,6 +62,12 @@ impl Store {
     pub(crate) fn read_stale(&self, id: u64) -> Result<bool> {
         self.invalidated(id)
     }
+    pub(crate) fn recomputed_replacement(&self, previous: u64) -> Result<()> {
+        if self.invalidated(previous)? {
+            self.models_recomputed.set(self.models_recomputed.get() + 1);
+        }
+        Ok(())
+    }
     pub(crate) fn read_revision(&self) -> u64 {
         self.project
             .borrow()
@@ -93,12 +101,13 @@ impl Store {
     }
 }
 pub(crate) enum LexicalObject {
+    SdkModule,
     Uncaptured,
     Stale,
     Value(Option<u64>),
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 12;
+const SCHEMA_VERSION: u32 = 14;
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 2;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -440,6 +449,7 @@ pub(crate) struct Store {
     // Occurrence counters distinguish independent declarations with identical
     // constructor data. Only digests/counts survive between commands, not bodies.
     occurrences: RefCell<std::collections::HashMap<[u8; 32], u64>>,
+    retired_declarations: RefCell<std::collections::BTreeMap<(u64, String), u64>>,
     bound_scopes: RefCell<HashSet<u64>>,
     changed: std::cell::Cell<bool>,
     marked: std::cell::Cell<u64>,
@@ -455,11 +465,13 @@ pub(crate) struct Store {
     native_publication: std::cell::Cell<bool>,
     publication_rows: RefCell<HashSet<u64>>,
     row_writes: std::cell::Cell<u64>,
+    cell_creations: std::cell::Cell<u64>,
     model_writes: std::cell::Cell<u64>,
     models_recomputed: std::cell::Cell<u64>,
     models_checked: std::cell::Cell<u64>,
     row_write_bytes: std::cell::Cell<u64>,
     scratch_next: std::cell::Cell<u64>,
+    object_id_floor: std::cell::Cell<u64>,
     input_group: RefCell<Vec<HashSet<u64>>>,
     group_outputs: RefCell<Vec<HashSet<u64>>>,
     input_isolation: RefCell<Vec<usize>>,
@@ -889,10 +901,12 @@ impl Store {
         self.native_publication.set(false);
         self.publication_rows.borrow_mut().clear();
         self.occurrences.borrow_mut().clear();
+        self.retired_declarations.borrow_mut().clear();
         self.bound_scopes.borrow_mut().clear();
         self.reads.set(0);
         self.decoded_bytes.set(0);
         self.row_writes.set(0);
+        self.cell_creations.set(0);
         self.model_writes.set(0);
         self.models_recomputed.set(0);
         self.models_checked.set(0);
@@ -1071,6 +1085,7 @@ impl Store {
             input_conflict: Default::default(),
             conflict_reason: Default::default(),
             occurrences: Default::default(),
+            retired_declarations: Default::default(),
             bound_scopes: Default::default(),
             changed: Default::default(),
             marked: Default::default(),
@@ -1086,11 +1101,13 @@ impl Store {
             native_publication: Default::default(),
             publication_rows: Default::default(),
             row_writes: Default::default(),
+            cell_creations: Default::default(),
             model_writes: Default::default(),
             models_recomputed: Default::default(),
             models_checked: Default::default(),
             row_write_bytes: Default::default(),
             scratch_next: std::cell::Cell::new(usize::MAX as u64),
+            object_id_floor: Default::default(),
             input_group: RefCell::new(Vec::new()),
             group_outputs: Default::default(),
             input_isolation: Default::default(),
@@ -1462,6 +1479,7 @@ impl Store {
     }
     fn commit_unit(&self) -> Result<()> {
         let started = std::time::Instant::now();
+        facade::finish_projects(self)?;
         self.validate_inputs()?;
         let validated = started.elapsed();
         if self.input_conflict.get() {
@@ -1646,10 +1664,17 @@ impl Store {
         if self.overlay.is_some() {
             project.next_id = project.next_id.max(1u64 << 52);
         }
+        project.next_id = project.next_id.max(self.object_id_floor.get());
         let id = project.next_id;
         project.next_id = id.checked_add(1).ok_or("object ID space exhausted")?;
         self.changed.set(true);
         Ok(id)
+    }
+    pub(crate) fn ephemeral_ids(&self, floor: u64, parent: &Store) {
+        self.object_id_floor.set(floor);
+        *self.configuration.borrow_mut() = parent.configuration.borrow().clone();
+        *self.explicit_inputs.borrow_mut() = parent.explicit_inputs.borrow().clone();
+        *self.input_snapshot.borrow_mut() = parent.input_snapshot.borrow().clone();
     }
     pub(crate) fn identity<T: Serialize>(
         &self,
@@ -2073,6 +2098,18 @@ impl Store {
                 } else {
                     value.dependencies(self, role, &key)?
                 };
+            if matches!(
+                role,
+                Role::Expression | Role::Source | Role::Metric | Role::DimensionSource
+            ) {
+                let mut logical = Vec::with_capacity(dependencies.len());
+                for dependency in dependencies {
+                    if !self.definition_plan(dependency)? {
+                        logical.push(dependency);
+                    }
+                }
+                dependencies = logical;
+            }
             dependencies.extend(retained_inputs.iter().copied());
             if role == Role::Declaration {
                 if let Some(inputs) = self.input_group.borrow().last() {
@@ -2877,7 +2914,7 @@ impl Store {
         Ok(id)
     }
     pub(crate) fn stats(&self) -> serde_json::Value {
-        serde_json::json!({"marked":self.marked.replace(0),"checked_without_execution":self.checked.replace(0),"object_reads":self.reads.get(),"decoded_bytes":self.decoded_bytes.get(),"record_read_bytes":self.decoded_bytes.get(),"record_write_bytes":self.row_write_bytes.get(),"object_writes":self.row_writes.get(),"model_writes":self.model_writes.get(),"models_recomputed":self.models_recomputed.get(),"models_checked_without_execution":self.models_checked.get(),"commits":self.commits.get(),"write_transactions":self.write_transactions.get(),"durable_commit_ns":self.commit_ns.get()})
+        serde_json::json!({"marked":self.marked.replace(0),"checked_without_execution":self.checked.replace(0),"object_reads":self.reads.get(),"decoded_bytes":self.decoded_bytes.get(),"record_read_bytes":self.decoded_bytes.get(),"record_write_bytes":self.row_write_bytes.get(),"object_writes":self.row_writes.get(),"cells_created":self.cell_creations.get(),"model_writes":self.model_writes.get(),"models_recomputed":self.models_recomputed.get(),"models_checked_without_execution":self.models_checked.get(),"commits":self.commits.get(),"write_transactions":self.write_transactions.get(),"durable_commit_ns":self.commit_ns.get()})
     }
     fn audit(&self) -> Result<serde_json::Value> {
         use serde_json::json;
@@ -4188,10 +4225,7 @@ impl Store {
                 }
                 Ok(json!(true))
             }
-            "definition_semantic_id"
-            | "namespace_index_put"
-            | "namespace_index_get"
-            | "definition_addresses"
+            "definition_addresses"
             | "definition_catalog"
             | "definition_visible"
             | "declarations_get"
@@ -5428,7 +5462,7 @@ mod tests {
             name: "kind".into(),
             path: "kind.lua".into(),
             requires: Vec::new(),
-            value,
+            value: Some(value),
             inputs: vec![],
             conservative: vec![],
         };

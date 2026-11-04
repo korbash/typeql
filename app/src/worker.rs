@@ -1119,6 +1119,9 @@ impl Worker {
                         packet["freshness"]["state"].as_str(),
                         Some("stale" | "preparing")
                     );
+                    if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+                        eprintln!("snapshot-packet: operation={operation} expression={expression} freshness={} runtime={} descriptor={} object={}",packet["freshness"],packet["runtime_required"],packet["descriptor"]["kind"],packet["object"]["kind"]);
+                    }
                     if let Some(result) =
                         crate::native_lsp::render(operation, &request, &packet, explorer)
                     {

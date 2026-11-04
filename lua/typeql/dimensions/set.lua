@@ -4,13 +4,13 @@ local M = {}
 local states = setmetatable({}, { __mode = 'k' })
 local cache, serial = setmetatable({}, {__mode="v"}), 0
 local sdk_cache
-local transmitted={}
+local transmitted=require('typeql.native').transmissions()
 function M.begin_request()
   sdk_cache=sdk_cache or cache
   local fresh=setmetatable({}, {__mode='v'})
   for key,value in pairs(sdk_cache) do fresh[key]=value end
   cache=fresh
-  transmitted={}
+  transmitted=require('typeql.native').transmissions()
 end
 -- Native responses contain type keys. Keep their decoded nodes alive until
 -- the caller has converted those keys to dimensions, without retaining graphs.
@@ -18,6 +18,20 @@ local response_types = setmetatable({}, {__mode='k'})
 local methods, mt = {}, {}
 local function state(x) return assert(states[x], 'expected a dimension') end
 M.state = state
+function M.symbol(name,ref,definition)
+  local value=setmetatable({},mt)
+  local shape={tag='atom',name=name,definition=definition,base_union=true}
+  states[value]=setmetatable(shape,{__index=function(_,key)
+    if key=='key' then require('typeql.runtime.declarations').materialize(value);return states[value].key end
+  end})
+  return value
+end
+function M.bind_symbol(value,loaded)
+  local shape={};for key,item in pairs(states[loaded]) do shape[key]=item end
+  shape.definition=rawget(states[value],'definition') or shape.definition
+  states[value]=shape
+  if not shape.alias_of and not shape.canonical_of then cache[shape.key]=value end
+end
 function M.canonical(value) return cache[state(value).key] end
 function M.canonical_snapshot()
   local previous=cache
@@ -133,6 +147,8 @@ local function import(nodes,preferred,root)
       return preferred[key]
     end
     local existing=resolved[key] or cache[key]
+    local owner=package.loaded['typeql.dimensions.core']
+    if key==root and existing and state(existing).parts and not state(existing).name and not (owner and owner.stored_owner(existing)) then existing=nil end
     if existing then resolved[key]=existing;return existing end
     local n=assert(incoming[key],'missing Rust set node '..key)
     local s={tag=n.tag,key=n.key,base_union=n.base_union}
@@ -156,7 +172,7 @@ local function import(nodes,preferred,root)
 end
 function M.end_command()
   responses={}
-  transmitted={}
+  transmitted=require('typeql.native').transmissions()
   packet_count,packet_nodes,packet_roots=0,0,0
 end
 function M.prepare(method,a,b,options)
@@ -173,7 +189,7 @@ function M.prepare(method,a,b,options)
       seen[s.key]=true;preferred[s.key]=x
       -- Known nodes need their Lua owner map, but no new syntax descriptor.
       local n
-      if not transmitted[s.key] then
+      if method=='declaration' or not transmitted[s.key] then
         n={key=s.key,tag=s.tag,name=s.name,schema=s.schema,singleton=s.singleton,
           temporal=s.temporal,unit=s.unit,step=s.step,predicate=s.predicate,base_union=s.base_union}
         descriptions[#descriptions+1]=n
@@ -200,7 +216,7 @@ function M.prepare(method,a,b,options)
     packet={preferred=preferred,known=known,descriptions=descriptions}
   end
   local nodes=json.array()
-  for _,n in ipairs(packet.descriptions) do if not transmitted[n.key] then nodes[#nodes+1]=n end end
+  for _,n in ipairs(packet.descriptions) do if method=='declaration' or not transmitted[n.key] then nodes[#nodes+1]=n end end
   local request={known=packet.known,operation='sets',method=method,nodes=nodes,
     left=a and state(a).key,right=b and state(b).key,null=state(M.Null).key}
   for name,value in pairs(options or {}) do if name~='types' then request[name]=value end end

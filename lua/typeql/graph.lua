@@ -25,7 +25,7 @@ function M.snapshot(value,options)
       local s=metric.state(v);if not projects[s.project] then projects[s.project]=i end
       local root={name=s.name,shape=s.shape,project=projects[s.project],plan=s.plan and plan(s.plan),source=source(s.source),
         materialization=s.materialization~=nil,fields=json.array(),unused=s.unused==true}
-      for _,field in ipairs(s.fields_ordered or {v}) do
+      for _,field in ipairs(s.shape=='scalar' and {v} or s.fields_ordered or {}) do
         local f=metric.state(field);local scalar=require('typeql.result_type').scalar(f.returns or f.type)
         types[#types+1]=require('typeql.types').native_id(scalar.type)
         root.fields[#root.fields+1]={kind=require('typeql.types').state(scalar.type).kind,name=f.name,

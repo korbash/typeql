@@ -19,6 +19,18 @@ impl Drop for CommandGuard {
         self.0.set(false);
     }
 }
+struct ModelFactory {
+    active: Rc<Cell<bool>>,
+    project: Rc<RefCell<Option<Table>>>,
+    previous_active: bool,
+    previous_project: Option<Table>,
+}
+impl Drop for ModelFactory {
+    fn drop(&mut self) {
+        self.active.set(self.previous_active);
+        *self.project.borrow_mut() = self.previous_project.take();
+    }
+}
 fn external(error: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::runtime(error.to_string())
 }
@@ -190,6 +202,61 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
         }
         let module = lua.create_table()?;
         module.set("abi", ABI)?;
+        let model_factory = Rc::new(Cell::new(false));
+        let model_project = Rc::new(RefCell::<Option<Table>>::new(None));
+        let model_handles = Rc::new(RefCell::new(std::collections::HashMap::<u64, Table>::new()));
+        let handles = model_handles.clone();
+        let channel = transport.clone();
+        module.set(
+            "project_handle",
+            lua.create_function(move |_, (value, id): (Table, u64)| {
+                if (1 << 60..1 << 61).contains(&id) {
+                    return Ok(value);
+                }
+                Ok(handles
+                    .borrow_mut()
+                    .entry(channel.borrow().engine())
+                    .or_insert(value)
+                    .clone())
+            })?,
+        )?;
+        let active = model_factory.clone();
+        let project = model_project.clone();
+        module.set(
+            "model_factory",
+            lua.create_function(move |_, factory: Function| {
+                let _scope = ModelFactory {
+                    previous_active: active.replace(true),
+                    previous_project: project.borrow_mut().take(),
+                    active: active.clone(),
+                    project: project.clone(),
+                };
+                factory.call::<MultiValue>(())
+            })?,
+        )?;
+        let channel = transport.clone();
+        module.set(
+            "project",
+            lua.create_function(move |_, (spec, construct): (LuaValue, Function)| {
+                if model_factory.get() {
+                    if let Some(project) = model_project.borrow().as_ref() {
+                        return Ok(project.clone());
+                    }
+                }
+                channel.borrow_mut().project_created();
+                let engine = channel.borrow().engine();
+                let existing = model_factory
+                    .get()
+                    .then(|| model_handles.borrow().get(&engine).cloned())
+                    .flatten();
+                let value: Table = construct.call((spec, model_factory.get(), existing))?;
+                if model_factory.get() {
+                    *model_project.borrow_mut() = Some(value.clone());
+                    model_handles.borrow_mut().insert(engine, value.clone());
+                }
+                Ok(value)
+            })?,
+        )?;
         module.set(
             "environment_digest",
             lua.create_function(|_, value: Option<String>| {
@@ -207,6 +274,105 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
         null.set_metatable(Some(null_mt))?;
         lua.set_named_registry_value("typeql.null", null.clone())?;
         module.set("null", null)?;
+        let channel = transport.clone();
+        module.set(
+            "reference_generation",
+            lua.create_function(move |_, ()| Ok(channel.borrow().binding_generation))?,
+        )?;
+        let channel = transport.clone();
+        module.set(
+            "same_store",
+            lua.create_function(move |_, id: u64| {
+                let store = if (1 << 60..1 << 61).contains(&id) {
+                    ((id - (1 << 60)) >> 44) as u16
+                } else {
+                    0
+                };
+                Ok(store == channel.borrow().project_store)
+            })?,
+        )?;
+        let channel = transport.clone();
+        module.set(
+            "transmissions",
+            lua.create_function(move |lua, weak: Option<String>| {
+                // Wire inventories belong to a physical engine, not to a Lua VM.
+                // The store address is runtime metadata and never part of cell IDs.
+                let buckets = Rc::new(RefCell::new(None::<((u64, u16), Table)>));
+                let table = lua.create_table()?;
+                let mt = lua.create_table()?;
+                let read = buckets.clone();
+                let input = channel.clone();
+                mt.set(
+                    "__index",
+                    lua.create_function(move |_, (_, key): (Table, LuaValue)| {
+                        match read.borrow().as_ref() {
+                            Some((tag, bucket)) if *tag == input.borrow().inventory() => {
+                                bucket.raw_get::<LuaValue>(key)
+                            }
+                            _ => Ok(LuaValue::Nil),
+                        }
+                    })?,
+                )?;
+                let output = channel.clone();
+                mt.set(
+                    "__newindex",
+                    lua.create_function(
+                        move |lua, (_, key, value): (Table, LuaValue, LuaValue)| {
+                            let store = output.borrow().inventory();
+                            let mut buckets = buckets.borrow_mut();
+                            if buckets.as_ref().is_none_or(|(tag, _)| *tag != store) {
+                                let table = lua.create_table()?;
+                                if let Some(mode) = &weak {
+                                    let mt = lua.create_table()?;
+                                    mt.set("__mode", mode.as_str())?;
+                                    table.set_metatable(Some(mt))?;
+                                }
+                                *buckets = Some((store, table));
+                            }
+                            buckets.as_ref().unwrap().1.raw_set(key, value)
+                        },
+                    )?,
+                )?;
+                table.set_metatable(Some(mt))?;
+                Ok(table)
+            })?,
+        )?;
+        let channel = transport.clone();
+        module.set(
+            "resource",
+            lua.create_function(|_, ()| Ok(uuid::Uuid::new_v4().to_string()))?,
+        )?;
+        module.set(
+            "emit",
+            lua.create_function(move |lua, input: LuaValue| {
+                let request = from_lua(lua, input)?;
+                if request["operation"] != "module_graph" {
+                    return failure(
+                        lua,
+                        CoreError::Invalid("only module graphs support notifications".into()),
+                    );
+                }
+                let mut channel = channel.borrow_mut();
+                match channel
+                    .notify(request)
+                    .and_then(|_| channel.flush_notifications())
+                {
+                    Ok(()) => Ok(MultiValue::from_vec(vec![LuaValue::Boolean(true)])),
+                    Err(error) => failure(lua, error),
+                }
+            })?,
+        )?;
+        let channel = transport.clone();
+        module.set(
+            "transport_totals",
+            lua.create_function(move |lua, ()| {
+                to_lua(
+                    lua,
+                    &serde_json::to_value(&channel.borrow().totals)
+                        .map_err(mlua::Error::external)?,
+                )
+            })?,
+        )?;
         let channel = transport.clone();
         let heap = exhausted.clone();
         module.set(

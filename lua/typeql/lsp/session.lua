@@ -107,7 +107,7 @@ local function copy_registries(value, seen, changes)
   return result
 end
 
-function M.new(overlays,failures,retry_modules)
+function M.new(overlays,failures,retry_modules,read_only)
   local self = { modules = {}, module_ids={}, module_inputs={}, module_events={}, loading = {}, overlays = {}, snapshots = {}, pending = {}, required_offsets = {}, dependencies = {} }
   current_session=self
   local retries={};for _,name in ipairs(retry_modules or {}) do retries[name]=true end
@@ -183,7 +183,7 @@ function M.new(overlays,failures,retry_modules)
       return self.modules[name]
     end
     local cached=(info.last_good or not force) and info.value and info.value~=require('typeql.json').null
-    if cached and not info.last_good then
+    if cached and not info.last_good and not read_only then
       local ok,reusable=pcall(definitions.module_reuse,info.value)
       if not ok or not reusable then cached=false end
     end

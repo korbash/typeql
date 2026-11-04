@@ -4,6 +4,7 @@ local model_reference = require("typeql.model_reference")
 local result_type = require("typeql.result_type")
 local types = require("typeql.types")
 local util = require("typeql.util")
+local declarations=require('typeql.runtime.declarations')
 
 local M = {}
 
@@ -33,31 +34,27 @@ local metatable = {
 }
 
 
-local function declaration_location()
-  local location=require('typeql.dimensions.scope').location()
-  if location.path=='<runtime>' then return nil end
-  return {path=location.path,line=location.line,callable=location.fn and require('typeql.namespaces').function_id(location.fn)}
-end
-
-
 function M.is_project(value)
   return type(value) == "table" and maybe_state(value) ~= nil
 end
 function M.restore(id,spec)
   if restored[id] then return restored[id] end
   assert(spec,'missing persisted project metadata '..tostring(id))
-  local object=setmetatable({},metatable)
+  local object=require('typeql.native').project_handle(setmetatable({},metatable),id)
   put_state(object,{native_id=id,name=spec.name,dialect=spec.dialect,models={},materializations={},reverse_bindings={},restored=true})
   restored[id]=object
   return object
 end
 function M.from_engine(id) return restored[id] end
+function M.resolve(value,id)
+  get_state(value).native_id=id;restored[id]=value
+  require('typeql.dimensions.core').resolve_project(value,id)
+end
 function M.begin_request() restored=setmetatable({}, {__mode='v'}) end
 
 
-function M.new(spec)
-  spec = spec or {}
-  local object = setmetatable({}, metatable)
+local function construct(spec,model,object)
+  object = object or setmetatable({}, metatable)
   local state = {
     name = spec.name or "typeql",
     dialect = spec.dialect or "snowflake",
@@ -65,14 +62,15 @@ function M.new(spec)
     materializations = {},
     reverse_bindings = {},
   }
-  local location=declaration_location() or {}
-  local native=require('typeql.native')
-  state.native_id=native.identity('project',{name=state.name,dialect=state.dialect,module=location.path,callable=location.callable})
-  native.request{operation='storage',method='scope',id=state.native_id,selector='project:'..state.name,path=location.path}
   put_state(object, state)
+  state.native_id=declarations.project(object,state,model)
   restored[state.native_id]=object
 
   return object
+end
+function M.new(spec)
+  spec = spec or {}
+  return require('typeql.native').project(spec,construct)
 end
 
 function methods:export(spec) return require('typeql.namespaces').export(self,spec) end
@@ -86,9 +84,11 @@ end
 
 function methods:dimension(name, representation)
   local d = require("typeql.dimensions.core")
-  if type(name)=='table' and not d.sets.is(name) then return require('typeql.dimensions.schema').dimension(self,name) end
-  if d.sets.is(name) then return d.adopt(self, name, representation) end
-  return d.dimension(self, name, representation)
+  if type(name)=='table' and not d.sets.is(name) then
+    return require('typeql.dimensions.schema').dimension(self,name)
+  end
+  if d.sets.is(name) then return declarations.adopt(self, name, representation) end
+  return declarations.dimension(self,name,representation)
 end
 
 function methods:derive(spec)
@@ -99,9 +99,12 @@ function methods:catalog(spec)
 end
 
 function methods:metrics(domain,spec)
-  return require('typeql.dimensions.schema').metrics(self,domain,spec)
+  return declarations.metrics(self,domain,spec)
 end
 function methods:metric(domain, name, returns, options)
+  if require('typeql.dimensions.set').is(returns) and (options==nil or type(options)=='table' and not options.formula) then
+    return declarations.metric(self,domain,name,returns,options)
+  end
   return require("typeql.dimensions.core").declare(self, domain, name, returns, options)
 end
 
@@ -114,30 +117,26 @@ function methods:table(name, columns, storage)
 end
 
 
-local function reserve_member(project,kind,name,definition)
+local function reserve_member(project,kind,name)
   assert(get_state(project)[kind][name]==nil,'duplicate TypeQL '..kind..' '..name)
 end
-local function member_changed(project,kind,name,value,definition)
-  local definitions=package.loaded['typeql.runtime.definitions']
-  if definitions then definitions.project_member_changed(project,kind,name,value,definition) end
+local function member_changed(project,kind,name,value)
+  declarations.project_member(project,kind,name,value)
 end
 function methods:_model(spec)
   local row=metric.model(self,spec)
   local state=get_state(self)
-  reserve_member(self,'models',spec.name,spec.definition)
+  reserve_member(self,'models',spec.name)
   state.models[spec.name]=row
-  member_changed(self,'models',spec.name,row,spec.definition)
+  member_changed(self,'models',spec.name,row)
   return row
 end
--- Build source plans using the declared dimension itself as the identity type.
-function methods:_base(spec)
+-- Sum lowering remains with the query operators until their family is moved.
+function methods:_sum(spec)
   local dimension=assert(spec.dimension,'source plan requires its dimension')
   local state=get_state(self)
   local identity=spec.identity_name or 'id'
-  local representation=spec.identity
-  if spec.one_of then
-    representation=types.state(assert(model_reference.type_of(spec.one_of[1]))).base
-  end
+  local representation=types.state(assert(model_reference.type_of(spec.one_of[1]))).base
   types.configure(dimension,representation,{project=self})
   local declarations={}
   local sets=require('typeql.dimensions.set')
@@ -152,7 +151,7 @@ function methods:_base(spec)
     end
     branches[i]=fields
   end
-  if spec.one_of then
+  do
     local fields=sets.request('sum_fields',dimension,nil,{types=dimensions,branches=branches})
     for _,field in ipairs(fields) do
       declarations[field.name]=contract.declare(sets.from_key(field.type,fields),{unique=field.unique,unused=field.unused,doc=field.doc~=require('typeql.json').null and field.doc or nil})
@@ -162,13 +161,8 @@ function methods:_base(spec)
   for name,definition in pairs(declarations) do
     types.add_property(dimension,name,contract.new(dimension,name,definition))
   end
-  local metrics={{identity,contract.metric(dimension,{unique=true})}}
-  for _,name in ipairs(types.property_names(dimension)) do
-    local field=contract.state(types.property(dimension,name))
-    metrics[#metrics+1]={name,field.contract}
-  end
   local row
-  if spec.one_of then
+  do
     local branches={}
     for i,alternative in ipairs(spec.one_of) do
       local columns={{identity,metric.dimension_cast(alternative.fields[identity],dimension)}}
@@ -182,22 +176,19 @@ function methods:_base(spec)
     row=metric.one_of(branches,{name=spec.name,doc=spec.doc,definition=spec.definition})
     metric.state(row).plan.identity=identity
     require("typeql.ast").update_plan(metric.state(row).plan)
-  else
-    row=metric.model(self,{name=spec.name,identity=identity,metrics=metrics,doc=spec.doc,definition=spec.definition})
   end
   metric.register_base_model(row,dimension)
-  reserve_member(self,'models',spec.name,spec.definition)
+  reserve_member(self,'models',spec.name)
   state.models[spec.name]=row
-  member_changed(self,'models',spec.name,row,spec.definition)
+  member_changed(self,'models',spec.name,row)
   return row
 end
 
 function methods:_register_materialization(name, value)
   local state = get_state(self)
-  local definition=declaration_location() or {}
-  reserve_member(self,"materializations",name,definition)
+  reserve_member(self,"materializations",name)
   state.materializations[name] = value
-  member_changed(self,"materializations",name,value,definition)
+  member_changed(self,"materializations",name,value)
   local definitions=package.loaded['typeql.runtime.definitions'];if definitions then definitions.model_changed() end
 end
 
@@ -217,6 +208,7 @@ function methods:_reverse_from(model, physical, builder)
   -- Build and validate before publishing, so failures leave the project intact.
   local binding = require("typeql.reverse").build(model, physical, builder)
   state.reverse_bindings[plan] = binding
+  declarations.project_reverse(self,plan,binding)
   local definitions=package.loaded['typeql.runtime.definitions'];if definitions then definitions.model_changed() end
   require("typeql.native").request{operation="catalog",method="reverse",plan=plan.id,reverse=metric.state(binding.model).plan.id}
   return model

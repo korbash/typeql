@@ -71,7 +71,14 @@ end
 
 
 function M.raises(fragment, callback)
+  local records=package.loaded['typeql.runtime.declarations']
+  local cursor=records and records.cursor() or 0
   local ok, failure = pcall(callback)
+  if ok then
+    -- Semantic construction errors are node diagnostics. The assertion is an
+    -- explicit barrier so the same error contract covers both delivery times.
+    ok, failure = pcall(require('typeql.native').request,{operation='module_graph',method='check',after=cursor})
+  end
   if ok then
     error("expected callback to fail", 2)
   end

@@ -368,7 +368,10 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             name: name.into(),
             path: path.into(),
             requires,
-            value: request["value"].as_u64().ok_or("missing module value")?,
+            // Code observations belong to the workspace, but values of a
+            // disposable project must never become durable module exports.
+            value: Some(request["value"].as_u64().ok_or("missing module value")?)
+                .filter(|id| !crate::project_stores::temporary(*id)),
             inputs,
             conservative,
         },

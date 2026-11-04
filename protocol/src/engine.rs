@@ -1,7 +1,7 @@
 //! Versioned engine IPC. Frames contain ordered batches on a private channel.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
     Json,
@@ -53,6 +53,10 @@ impl Codec {
 pub struct Call {
     pub session: u64,
     pub engine: u64,
+    /// Ordered write without a wire reply. Its execution is still awaited by
+    /// the owner before completing the batch.
+    #[serde(default)]
+    pub notification: bool,
     pub call: Value,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -69,6 +73,8 @@ pub struct Reply {
     pub host_ns: u64,
     #[serde(default)]
     pub semantic_epoch: u64,
+    #[serde(default)]
+    pub project_store: u16,
 }
 impl Reply {
     pub fn value(value: Value, host_ns: u64) -> Self {
@@ -78,6 +84,7 @@ impl Reply {
             error: None,
             host_ns,
             semantic_epoch: 0,
+            project_store: 0,
         }
     }
     pub fn failure(code: impl Into<String>, message: impl Into<String>, host_ns: u64) -> Self {
@@ -90,6 +97,7 @@ impl Reply {
             }),
             host_ns,
             semantic_epoch: 0,
+            project_store: 0,
         }
     }
 }

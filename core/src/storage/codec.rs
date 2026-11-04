@@ -249,10 +249,14 @@ impl<T> catalog::Metric<T> {
 impl Codec for catalog::Metric {
     type Body = catalog::Metric<TypeRef>;
     fn stored(&self, s: &Store, _: Role, _: &[u8]) -> Result<Self::Body> {
-        self.clone().map_types(|k| s.type_ref(&k))
+        let mut metric = self.clone();
+        s.position_metric(&mut metric, true)?;
+        metric.map_types(|k| s.type_ref(&k))
     }
     fn restored(b: Self::Body, s: &Store, _: Role, _: u64, _: &[u8]) -> Result<Self> {
-        b.map_types(|r| s.type_name(r))
+        let mut metric = b.map_types(|r| s.type_name(r))?;
+        s.position_metric(&mut metric, false)?;
+        Ok(metric)
     }
     fn dependencies(&self, s: &Store, _: Role, _: &[u8]) -> Result<Vec<u64>> {
         let mut ids = vec![self.source_id];

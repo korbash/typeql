@@ -3,6 +3,22 @@ local tq = require('typeql')
 local fixture = require('spec.reverse_sources_fixture')
 
 describe('Named reverse sources', function()
+  it('keeps assigned identity metadata in a scalar interface outside its lexical scope', function()
+    local f = fixture(nil, false)
+    local read = f.tables.old
+    local row = f.restore(read, 'old', read.legacy_id, read.recorded_at, read.units / 100)
+    local D = require('typeql.dimensions.core')
+    local id = row.id
+    for _,entry in ipairs(id:interface({values={}}, {semantic=true}).metrics) do
+      if entry.name == 'id' then
+        expect.equal(tq.type_of(entry.metric), tq.type_of(id))
+        expect.equal(entry.definition, D.state(D.state(id).decl).definition)
+        return
+      end
+    end
+    error('assigned identity is missing from the scalar interface')
+  end)
+
   it('compiles both selected physical reads as a set union', function()
     local f = fixture()
     local sql = tq.compile_sql(f.queries.events)

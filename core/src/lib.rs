@@ -43,6 +43,8 @@ mod lookup;
 mod lowering;
 mod metric_create;
 mod metric_operation;
+mod module_graph;
+mod project_stores;
 mod rows;
 mod type_presentation;
 
@@ -77,7 +79,9 @@ impl Engine {
             .store
             .lexical_object(path, offset, name)
             .map(|binding| match binding {
-                storage::LexicalObject::Uncaptured | storage::LexicalObject::Stale => None,
+                storage::LexicalObject::Uncaptured
+                | storage::LexicalObject::Stale
+                | storage::LexicalObject::SdkModule => None,
                 storage::LexicalObject::Value(id) => id.map(ObjectId),
             })
     }
@@ -223,13 +227,17 @@ impl Engine {
         self.0 = std::rc::Rc::new(context::CoreContext::new(self.0.store.clone()));
     }
     pub fn reset_runtime(&mut self) {
+        self.0.project_stores.reset();
         self.0.catalog.borrow_mut().sources.reset_runtime();
     }
     pub fn checkpoint(&self, path: &std::path::Path) -> Result<(), CoreError> {
         self.0.store.checkpoint(path)
     }
     pub fn semantic_epoch(&self) -> u64 {
-        self.0.catalog.borrow().sources.semantic_epoch
+        self.0.catalog.borrow().sources.semantic_epoch + self.0.project_stores.semantic_epoch()
+    }
+    pub fn project_store(&self) -> u16 {
+        self.0.project_stores.active()
     }
     pub fn database_opens(&self) -> u64 {
         self.0.store.database_opens.get()
@@ -265,6 +273,16 @@ impl Engine {
         }
         result
     }
+    /// A notification has no immediate caller to receive an error. Retain it
+    /// until the command boundary so a failed write cannot be acknowledged as
+    /// a successful saved model.
+    pub fn notification(&self, request: Value) -> Result<Value, CoreError> {
+        let result = self.request(request);
+        if let Err(error) = &result {
+            self.0.notification_failed(error.clone());
+        }
+        result
+    }
     pub fn with<T>(&self, f: impl FnOnce() -> T) -> T {
         context::enter(std::rc::Rc::clone(&self.0), f)
     }
@@ -295,7 +313,13 @@ mod storage;
 pub mod temporal;
 pub mod types;
 
-pub fn dispatch(mut request: Value) -> Result<Value, crate::CoreError> {
+pub fn dispatch(request: Value) -> Result<Value, crate::CoreError> {
+    if !context::is_entered() {
+        return Err("TypeQL requires an explicit Engine context".into());
+    }
+    project_stores::dispatch(request)
+}
+fn execute_operation(mut request: Value) -> Result<Value, crate::CoreError> {
     if !context::is_entered() {
         return Err("TypeQL requires an explicit Engine context".into());
     }

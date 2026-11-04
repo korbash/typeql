@@ -91,23 +91,53 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
     reader.context_pool(worker.pool.unwrap());
     reader.snapshot_reads();
     reader.prepare(&root, None);
-    let hover = crate::requests::evaluate_request(
+    let sdk_hover = crate::requests::evaluate_request(
         &mut reader,
         &root,
         &documents,
         "hover",
-        &json!({"textDocument":{"uri":uri},"position":{"line":21,"character":34}}),
+        &json!({"textDocument":{"uri":uri},"position":{"line":8,"character":41}}),
         None,
     )
     .unwrap();
-    assert!(!hover.is_null(), "{hover}");
+    assert!(sdk_hover.is_null(), "SDK table hover: {sdk_hover}");
+    let completion = crate::requests::evaluate_request(
+        &mut reader,
+        &root,
+        &documents,
+        "completion",
+        &json!({"textDocument":{"uri":uri},"position":{"line":8,"character":34}}),
+        None,
+    )
+    .unwrap();
     assert!(
-        !matches!(
-            hover["data"]["freshness"]["state"].as_str(),
-            Some("preparing" | "stale")
-        ),
-        "{hover}"
+        completion["items"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
+        "{completion}"
     );
+    for position in [
+        json!({"line":21,"character":34}),
+        json!({"line":40,"character":72}),
+    ] {
+        let hover = crate::requests::evaluate_request(
+            &mut reader,
+            &root,
+            &documents,
+            "hover",
+            &json!({"textDocument":{"uri":uri},"position":position}),
+            None,
+        )
+        .unwrap();
+        assert!(!hover.is_null(), "{hover}");
+        assert!(
+            !matches!(
+                hover["data"]["freshness"]["state"].as_str(),
+                Some("preparing" | "stale")
+            ),
+            "{hover}"
+        );
+    }
     let hover = crate::requests::evaluate_request(
         &mut reader,
         &root,
@@ -233,6 +263,43 @@ fn first_difference(a: &Value, b: &Value, path: &str) -> Option<String> {
     }
     Some(path.to_owned())
 }
+fn canonical_sdk_function(text: &str, root: Option<&str>) -> String {
+    if !text.starts_with("**function:**") {
+        return text.to_owned();
+    }
+    // SDK code moves during the migration. Compare its callable address by
+    // exported name, while verifying that each live link still targets an
+    // actual function start. Model declaration positions remain byte-exact.
+    let links = regex::Regex::new(
+        r"Declared at \[`([^`]+)`\]\(file://\$SDK_ROOT/(lua/typeql/[^#)]+)#L(\d+)\)",
+    )
+    .unwrap();
+    let text = links.replace_all(text, |capture: &regex::Captures<'_>| {
+        if let Some(root) = root {
+            let source = fs::read_to_string(Path::new(root).join(&capture[2])).unwrap();
+            let line = capture[3].parse::<u64>().unwrap();
+            let bindings =
+                serde_json::to_value(syntax::callable_bindings(&source).unwrap()).unwrap();
+            assert!(
+                bindings
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|binding| binding["first"] == line),
+                "SDK function link is not a callable start: {capture:?}"
+            );
+        }
+        format!(
+            "Declared at [`{}`](file://$SDK_ROOT/{}#function:{})",
+            &capture[1], &capture[2], &capture[1]
+        )
+    });
+    // mlua names the embedded print wrapper after the Rust call to load().
+    let embedded = regex::Regex::new(r"(file://\$SDK_ROOT/src/lua_worker\.rs):\d+#L1").unwrap();
+    embedded
+        .replace_all(&text, "$1#embedded-function")
+        .into_owned()
+}
 fn canonical_snapshot(value: &mut Value, root: &str) {
     match value {
         Value::String(text) => {
@@ -248,6 +315,7 @@ fn canonical_snapshot(value: &mut Value, root: &str) {
                 .replace(root, "$SDK_ROOT")
                 .replace(&hex(root), &hex("$SDK_ROOT"))
                 .replace(&hex(&uri), &hex("file://$SDK_ROOT"));
+            *text = canonical_sdk_function(text, Some(root));
         }
         Value::Array(items) => {
             for item in items {
@@ -271,6 +339,15 @@ fn canonical_snapshot(value: &mut Value, root: &str) {
     }
 }
 fn editor_semantics(mut snapshot: Value) -> Value {
+    fn functions(value: &mut Value) {
+        match value {
+            Value::String(text) => *text = canonical_sdk_function(text, None),
+            Value::Array(items) => items.iter_mut().for_each(functions),
+            Value::Object(fields) => fields.values_mut().for_each(functions),
+            _ => {}
+        }
+    }
+    functions(&mut snapshot);
     for model in snapshot.as_object_mut().unwrap().values_mut() {
         model
             .as_object_mut()

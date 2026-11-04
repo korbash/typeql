@@ -14,7 +14,7 @@ function M.evaluate(message)
     return N.command(function()
       if message.operation=='model' then work=N.request{operation='storage',method='stale_work'} end
       local S=require('typeql.lsp.session')
-      session=S.new(message.overlays,message.module_failures,message.retry_modules)
+      session=S.new(message.overlays,message.module_failures,message.retry_modules,message.operation=='diagnostic')
       local request=message.request;request._session=session
       local operation=message.operation
       local result
@@ -34,6 +34,10 @@ function M.evaluate(message)
         local syntax=N.request{operation='storage',method='syntax_state',path=path}
         for _,failure in ipairs(syntax.errors or {}) do
           local position={line=math.max(0,failure.line-1),character=0}
+          result[#result+1]={range={start=position,['end']=position},severity=1,source='TypeQL',message=failure.message}
+        end
+        for _,failure in ipairs(N.request{operation='module_graph',method='diagnostics',path=path}) do
+          local position={line=math.max(0,(failure.line or 1)-1),character=0}
           result[#result+1]={range={start=position,['end']=position},severity=1,source='TypeQL',message=failure.message}
         end
         for _,failure in ipairs(N.request{operation='storage',method='work_errors'}) do

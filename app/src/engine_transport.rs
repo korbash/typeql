@@ -8,6 +8,8 @@ use typeql_protocol::{
 };
 #[derive(Default, serde::Serialize)]
 pub struct Totals {
+    synchronous_exchanges: u64,
+    notifications: u64,
     set_memo_hits: u64,
     semantic_memo_hits: u64,
     calls: u64,
@@ -33,6 +35,9 @@ pub struct Transport {
     semantic_memo: std::collections::HashMap<Vec<u8>, Value>,
     memo_bytes: usize,
     semantic_epoch: u64,
+    pub project_store: u16,
+    inventory_epoch: u64,
+    pub binding_generation: u64,
     input: BufReader<Counted>,
     output: File,
     session: u64,
@@ -41,11 +46,27 @@ pub struct Transport {
     pub totals: Totals,
     pending: Vec<Value>,
     pending_bytes: usize,
+    notifications: Vec<Value>,
+    notification_bytes: usize,
+    queued_replies: std::collections::VecDeque<Vec<String>>,
 }
 impl Transport {
     pub fn bind(&mut self, engine: u64) {
+        self.binding_generation += 1;
         self.clear_memo();
         self.engine = engine;
+        self.project_created();
+    }
+    pub fn inventory(&self) -> (u64, u16) {
+        (self.inventory_epoch, self.project_store)
+    }
+    pub fn engine(&self) -> u64 {
+        self.engine
+    }
+    pub fn project_created(&mut self) {
+        self.inventory_epoch += 1;
+        self.project_store = u16::MAX;
+        self.clear_memo();
     }
     fn clear_memo(&mut self) {
         self.set_memo.clear();
@@ -53,6 +74,7 @@ impl Transport {
         self.memo_bytes = 0;
     }
     pub fn request(&mut self, call: Value) -> Result<Value, CoreError> {
+        self.flush_notifications()?;
         if cacheable_set_query(&call) && std::env::var("TYPEQL_ENGINE_MEMO").as_deref() != Ok("0") {
             return self.immutable_set_query(call);
         }
@@ -193,6 +215,9 @@ impl Transport {
             semantic_memo: Default::default(),
             memo_bytes: 0,
             semantic_epoch: 0,
+            project_store: 0,
+            inventory_epoch: 0,
+            binding_generation: 0,
             input: BufReader::new(Counted { file, bytes: 0 }),
             output,
             session,
@@ -201,6 +226,9 @@ impl Transport {
             totals: Totals::default(),
             pending: Vec::new(),
             pending_bytes: 0,
+            notifications: Vec::new(),
+            notification_bytes: 0,
+            queued_replies: Default::default(),
         };
         let handshake=transport.exchange(
             serde_json::json!({"operation":"transport","method":"handshake","version":VERSION,"engine_hash":typeql_core::ENGINE_HASH,"encoding":if std::env::var("TYPEQL_ENGINE_ENCODING").as_deref()==Ok("json"){"json"}else{"msgpack"}}),
@@ -209,6 +237,40 @@ impl Transport {
             transport.codec = Codec::MessagePack;
         }
         Ok(transport)
+    }
+    pub fn notify(&mut self, call: Value) -> Result<(), CoreError> {
+        if call["records"]
+            .as_array()
+            .is_some_and(|records| records.iter().any(|r| r["kind"] == "project"))
+        {
+            self.clear_memo();
+        }
+        // Preserve the ordering of earlier deferred facade writes, without
+        // making a declaration wait for their replies.
+        if !self.pending.is_empty() {
+            let calls = std::mem::take(&mut self.pending);
+            self.pending_bytes = 0;
+            let keys = self.write_calls(calls, false)?;
+            self.queued_replies.push_back(keys);
+        }
+        let bytes = wire_bound(&call);
+        if self.notification_bytes.saturating_add(bytes) > 1024 * 1024 {
+            self.flush_notifications()?;
+        }
+        self.notification_bytes += bytes;
+        self.notifications.push(call);
+        if self.notifications.len() >= 64 {
+            self.flush_notifications()?;
+        }
+        Ok(())
+    }
+    pub fn flush_notifications(&mut self) -> Result<(), CoreError> {
+        if !self.notifications.is_empty() {
+            let calls = std::mem::take(&mut self.notifications);
+            self.notification_bytes = 0;
+            self.write_calls(calls, true)?;
+        }
+        Ok(())
     }
     fn defer(&mut self, call: Value) -> Result<Value, CoreError> {
         let bytes = wire_bound(&call).saturating_add(128);
@@ -236,6 +298,7 @@ impl Transport {
         self.send(calls).map(|_| ())
     }
     pub fn exchange(&mut self, call: Value) -> Result<Value, CoreError> {
+        self.flush_notifications()?;
         if call["operation"] == "storage"
             && matches!(call["method"].as_str(), Some("begin" | "commit" | "abort"))
         {
@@ -267,10 +330,11 @@ impl Transport {
             .pop()
             .ok_or_else(|| "missing engine result".into())
     }
-    fn send(&mut self, calls: Vec<Value>) -> Result<Vec<Value>, CoreError> {
-        let start = Instant::now();
-        let aborting =
-            calls.len() == 1 && calls[0]["operation"] == "storage" && calls[0]["method"] == "abort";
+    fn write_calls(
+        &mut self,
+        calls: Vec<Value>,
+        notification: bool,
+    ) -> Result<Vec<String>, CoreError> {
         let keys: Vec<_> = calls
             .iter()
             .map(|call| {
@@ -284,6 +348,7 @@ impl Transport {
         let calls: Vec<_> = calls
             .into_iter()
             .map(|call| Call {
+                notification,
                 session: self.session,
                 engine: self.engine,
                 call,
@@ -295,48 +360,70 @@ impl Transport {
         self.output
             .write_all(&frame)
             .map_err(|e| CoreError::Storage(e.to_string()))?;
-        let before = self.input.get_ref().bytes;
-        let replies: Vec<Reply> =
-            protocol::read_frame_with(&mut self.input, |body| self.codec.decode(body))?
-                .ok_or("engine disconnected")?;
         self.totals.sent_bytes += frame.len() as u64;
-        self.totals.received_bytes += self.input.get_ref().bytes - before;
-        if replies.len() != calls.len() {
-            return Err("invalid engine response count".into());
+        if notification {
+            self.totals.notifications += calls.len() as u64;
+            self.totals.calls += calls.len() as u64;
+            for key in &keys {
+                self.totals.methods.entry(key.clone()).or_default().0 += 1;
+            }
         }
-        self.totals.calls += replies.len() as u64;
-        self.totals.exchange_ns += start.elapsed().as_nanos() as u64;
-        let mut values = Vec::with_capacity(replies.len());
+        Ok(keys)
+    }
+    fn send(&mut self, calls: Vec<Value>) -> Result<Vec<Value>, CoreError> {
+        let start = Instant::now();
+        let aborting =
+            calls.len() == 1 && calls[0]["operation"] == "storage" && calls[0]["method"] == "abort";
+        let keys = self.write_calls(calls, false)?;
+        self.queued_replies.push_back(keys);
+        let mut values = Vec::new();
         let mut error = None;
         let mut failed_write = false;
-        for (key, reply) in keys.into_iter().zip(replies) {
-            if reply.semantic_epoch != self.semantic_epoch {
-                self.clear_memo();
-                self.semantic_epoch = reply.semantic_epoch;
+        while let Some(keys) = self.queued_replies.pop_front() {
+            values.clear();
+            let before = self.input.get_ref().bytes;
+            let replies: Vec<Reply> =
+                protocol::read_frame_with(&mut self.input, |body| self.codec.decode(body))?
+                    .ok_or("engine disconnected")?;
+            self.totals.received_bytes += self.input.get_ref().bytes - before;
+            if replies.len() != keys.len() {
+                return Err("invalid engine response count".into());
             }
-            self.totals.host_ns += reply.host_ns;
-            let write = matches!(
-                key.as_str(),
-                "storage:definition_put" | "storage:lexical_put"
-            );
-            let entry = self.totals.methods.entry(key).or_default();
-            entry.0 += 1;
-            entry.1 += reply.host_ns;
-            if reply.ok {
-                values.push(reply.value);
-                continue;
+            self.totals.calls += replies.len() as u64;
+            self.totals.synchronous_exchanges += 1;
+            self.totals.exchange_ns += start.elapsed().as_nanos() as u64;
+            for (key, reply) in keys.into_iter().zip(replies) {
+                if reply.semantic_epoch != self.semantic_epoch
+                    || reply.project_store != self.project_store
+                {
+                    self.clear_memo();
+                    self.semantic_epoch = reply.semantic_epoch;
+                    self.project_store = reply.project_store;
+                }
+                self.totals.host_ns += reply.host_ns;
+                let write = matches!(
+                    key.as_str(),
+                    "storage:definition_put" | "storage:lexical_put"
+                );
+                let entry = self.totals.methods.entry(key).or_default();
+                entry.0 += 1;
+                entry.1 += reply.host_ns;
+                if reply.ok {
+                    values.push(reply.value);
+                    continue;
+                }
+                failed_write |= write;
+                let failure = reply.error.ok_or("missing engine failure")?;
+                let failure = match failure.code.as_str() {
+                    "preparing" => CoreError::Preparing,
+                    "input-conflict" => CoreError::InputConflict(failure.message),
+                    "storage" => CoreError::Storage(failure.message),
+                    "resource-limit" => CoreError::Limit(failure.message),
+                    "internal" => CoreError::Internal(failure.message),
+                    _ => CoreError::Invalid(failure.message),
+                };
+                error.get_or_insert(failure);
             }
-            failed_write |= write;
-            let failure = reply.error.ok_or("missing engine failure")?;
-            let failure = match failure.code.as_str() {
-                "preparing" => CoreError::Preparing,
-                "input-conflict" => CoreError::InputConflict(failure.message),
-                "storage" => CoreError::Storage(failure.message),
-                "resource-limit" => CoreError::Limit(failure.message),
-                "internal" => CoreError::Internal(failure.message),
-                _ => CoreError::Invalid(failure.message),
-            };
-            error.get_or_insert(failure);
         }
         if let Some(error) = error {
             self.clear_memo();

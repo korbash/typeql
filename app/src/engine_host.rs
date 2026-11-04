@@ -1642,6 +1642,11 @@ impl State {
             .get(&engine)
             .map(|engine| engine.engine.semantic_epoch())
             .unwrap_or(0);
+        reply.project_store = self
+            .engines
+            .get(&engine)
+            .map(|engine| engine.engine.project_store())
+            .unwrap_or(0);
         reply
     }
     fn execute(&mut self, session: u64, packet: Call) -> Result<Value, CoreError> {
@@ -1897,7 +1902,11 @@ impl State {
             engine.engine.command("begin")?;
             engine.owner = Some(session);
         }
-        engine.engine.request(call)
+        if packet.notification {
+            engine.engine.notification(call)
+        } else {
+            engine.engine.request(call)
+        }
     }
     fn stats(&self) -> Value {
         json!({"contexts":self.engines.iter().filter(|(id,_)|**id!=1).map(|(id,e)|json!({"engine":id,"pool":e.key["pool"],"bytes":e.engine.overlay_bytes(),"records":e.engine.overlay_records()})).collect::<Vec<_>>(),"preparing_replies":self.preparing_replies,"builder_waits":self.builder_waits,"snapshot_copies":0,"read_snapshots":self.read_snapshots,"read_snapshot_ns":self.read_snapshot_ns,"snapshot_base_bytes":self.snapshot_base.as_ref().map_or(0,|s|s.bytes()),"private_bytes":self.engines.values().map(|e|e.engine.overlay_bytes()).sum::<u64>(),"calls":self.calls,"commits":self.commits,"aborts":self.aborts,"sessions":self.sessions.len(),"engines":self.engines.len(),"database_opens":self.engines.values().map(|e|e.engine.database_opens()).sum::<u64>(),"saved_database_opens":self.engines[&1].engine.database_opens(),"methods":self.methods})
@@ -2048,14 +2057,25 @@ async fn connection(
 ) {
     let (input, mut output) = tokio::io::split(stream);
     let mut input = tokio::io::BufReader::new(input);
-    let (responses, mut receive) =
-        channel::unbounded_channel::<(Codec, tokio::sync::oneshot::Receiver<Vec<Reply>>)>();
+    let (responses, mut receive) = channel::unbounded_channel::<(
+        Codec,
+        Vec<bool>,
+        tokio::sync::oneshot::Receiver<Vec<Reply>>,
+    )>();
     let (closed, mut closure) = tokio::sync::oneshot::channel();
     let writer = tokio::task::spawn_local(async move {
-        while let Some((codec, response)) = receive.recv().await {
+        while let Some((codec, notifications, response)) = receive.recv().await {
             let Ok(response) = response.await else {
                 break;
             };
+            let response: Vec<_> = response
+                .into_iter()
+                .zip(notifications)
+                .filter_map(|(reply, notification)| (!notification).then_some(reply))
+                .collect();
+            if response.is_empty() {
+                continue;
+            }
             let mut bytes = Vec::new();
             if codec.write(&mut bytes, &response).is_err() {
                 bytes.clear();
@@ -2082,8 +2102,9 @@ async fn connection(
             break;
         };
         let (answer, result) = tokio::sync::oneshot::channel();
+        let notifications = calls.iter().map(|call| call.notification).collect();
         if sender.send(Message::Batch(session, calls, answer)).is_err()
-            || responses.send((codec, result)).is_err()
+            || responses.send((codec, notifications, result)).is_err()
         {
             break;
         }
@@ -2161,6 +2182,7 @@ mod tests {
             let calls: Vec<_> = calls
                 .into_iter()
                 .map(|call| Call {
+                    notification: false,
                     session: self.session,
                     engine: self.engine,
                     call,

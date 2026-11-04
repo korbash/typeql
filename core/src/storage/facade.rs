@@ -24,7 +24,7 @@ pub(super) fn declaration_location(db: &Store, id: u64) -> Result<Option<Locatio
         }
         match db.load(Role::Definition, &id)? {
             Some(Definition::Dimension { definition, .. }) => return Ok(definition),
-            Some(Definition::Expression { syntax }) => {
+            Some(Definition::Expression { syntax, .. }) => {
                 if let Some(declaration) = syntax.decl {
                     todo = Some(declaration);
                 } else {
@@ -51,7 +51,7 @@ pub(super) fn binding_object(db: &Store, value: &ScopeValue) -> Result<Option<u6
             return Ok(None);
         };
         Ok(match db.load(Role::Definition, &id)? {
-            Some(Definition::Module { value, .. }) => Some(value),
+            Some(Definition::Module { value, .. }) => value,
             _ => None,
         })
     };
@@ -98,6 +98,13 @@ pub(super) fn lexical_object(
     let Some(Definition::LexicalScope { bindings, .. }) = db.load(Role::Definition, &id)? else {
         return Ok(LexicalObject::Stale);
     };
+    if bindings.values().any(|binding| binding.value.temporary()) {
+        return Ok(LexicalObject::Uncaptured);
+    }
+    if matches!(bindings.get(name).map(|b| &b.value), Some(ScopeValue::Module(module)) if module == "typeql")
+    {
+        return Ok(LexicalObject::SdkModule);
+    }
     Ok(LexicalObject::Value(match bindings.get(name) {
         Some(binding) => match binding_object(db, &binding.value)? {
             Some(id) => {
@@ -139,6 +146,30 @@ pub(super) struct TypeMetadata {
     base: Option<u64>,
     parent: Option<u64>,
     properties: BTreeMap<String, Property>,
+}
+/// Intermediate graph flushes expose a partial directory inside one command.
+/// Retire replaced references only after the final directory has been written.
+pub(super) fn finish_projects(db: &Store) -> Result<()> {
+    let mut projects = BTreeMap::new();
+    for ((project, native), facade) in db.retired_declarations.take() {
+        if !projects.contains_key(&project) {
+            let Some((_, bytes)) = db.record_bytes(Role::Definition, &project)? else {
+                continue;
+            };
+            let row = decode::<Record<Definition>>(&bytes)?;
+            let Definition::Project { declarations, .. } = row.body else {
+                continue;
+            };
+            projects.insert(project, declarations);
+        }
+        if !projects[&project].contains_key(&native) {
+            if let Ok(native) = native.parse::<u64>() {
+                db.delete_object(native)?;
+            }
+            db.delete_object(facade)?;
+        }
+    }
+    Ok(())
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct TypeFieldView {
@@ -305,7 +336,7 @@ pub(super) enum Definition {
         path: String,
         #[serde(default)]
         requires: Vec<String>,
-        value: u64,
+        value: Option<u64>,
         inputs: Vec<u64>,
         conservative: Vec<String>,
     },
@@ -334,6 +365,8 @@ pub(super) enum Definition {
         layer: Option<String>,
     },
     Dimension {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cell: Option<String>,
         key: String,
         #[serde(default)]
         presentation_keys: Vec<String>,
@@ -356,6 +389,8 @@ pub(super) enum Definition {
         project: Option<u64>,
     },
     Expression {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cell: Option<String>,
         syntax: Syntax,
     },
     Function {
@@ -447,6 +482,9 @@ pub(super) enum ScopeValue {
     Map(u64),
 }
 impl ScopeValue {
+    fn temporary(&self) -> bool {
+        matches!(self, Self::Object(id) | Self::Map(id) if crate::project_stores::temporary(*id))
+    }
     fn references(&self, ids: &mut Vec<u64>) {
         match self {
             Self::Object(id) => ids.push(*id),
@@ -565,7 +603,7 @@ impl Codec for Definition {
             Self::Metric { native_id, .. } => {
                 ids.push(*native_id);
             }
-            Self::Expression { syntax: s } => {
+            Self::Expression { syntax: s, .. } => {
                 if let Some(location) = &s.definition {
                     ids.push(db.file(&location.path, None)?);
                 }
@@ -750,7 +788,7 @@ fn index_registry(db: &Store, root: u64) -> Result<()> {
                     }
                     if let Some(owner) = owner {
                         for id in owner.catalog {
-                            if let Some(Definition::Expression { syntax }) =
+                            if let Some(Definition::Expression { syntax, .. }) =
                                 self.db.load(Role::Definition, &id)?
                             {
                                 if syntax.declaration {
@@ -770,7 +808,7 @@ fn index_registry(db: &Store, root: u64) -> Result<()> {
                         }
                     }
                 }
-                Definition::Expression { syntax } => {
+                Definition::Expression { syntax, .. } => {
                     self.leaf(target, path, name, None, syntax.declaration, scopes, depth)?
                 }
                 Definition::Function { .. } => {
@@ -817,131 +855,6 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             request["id"].as_u64().ok_or("missing definition id")?,
         )?)
         .map_err(|e| crate::CoreError::Storage(e.to_string())),
-        "definition_semantic_id" => {
-            let target = request["target"]
-                .as_u64()
-                .ok_or("missing semantic target")?;
-            for id in directory(db, target, "\0ns:identity")? {
-                if let Some(Definition::NamespaceEntry {
-                    semantic_id: Some(id),
-                    ..
-                }) = db.load(Role::Definition, &id)?
-                {
-                    return Ok(json!(id));
-                }
-            }
-            Ok(Value::Null)
-        }
-        "namespace_index_put" => {
-            let scope = request["scope"]
-                .as_u64()
-                .ok_or("missing namespace index scope")?;
-            let prefix = "\0ns:";
-            db.write(|tx| {
-                let mut names = tx
-                    .open_multimap_table(NAMES)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                let keys = names
-                    .range((scope, prefix)..(scope, "\0ns;"))
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .map(|row| {
-                        row.map(|(key, _)| key.value().1.to_owned())
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                for key in keys {
-                    names
-                        .remove_all((scope, key.as_str()))
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                }
-                Ok(())
-            })?;
-            for row in request["entries"]
-                .as_array()
-                .ok_or("missing namespace links")?
-            {
-                let target = row["id"].as_u64().ok_or("missing namespace link target")?;
-                let path = row["path"].as_str().ok_or("missing namespace link path")?;
-                let relation = row["relation"]
-                    .as_str()
-                    .ok_or("missing namespace link relation")?;
-                let selector = format!("namespace-link:{scope}:{relation}:{target}:{path}");
-                let id = db.selected_id(Role::Definition, &selector)?;
-                let name = row["name"].as_str().ok_or("missing namespace link name")?;
-                let namespace = row["namespace"].as_str().ok_or("missing namespace name")?;
-                db.save(
-                    Role::Definition,
-                    &id,
-                    &Definition::NamespaceEntry {
-                        target,
-                        namespace: namespace.into(),
-                        name: name.into(),
-                        path: path.into(),
-                        semantic_id: row["semantic_id"].as_str().map(str::to_owned),
-                        definition: serde_json::from_value(row["definition"].clone())
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
-                    },
-                )?;
-                directory_insert(db, scope, &format!("\0ns:{relation}"), id)?;
-                if row["semantic_id"].is_string() {
-                    directory_insert(db, target, "\0ns:identity", id)?;
-                }
-                if relation == "metadata" {
-                    directory_insert(db, scope, &format!("\0ns:metadata:{target}"), id)?;
-                } else {
-                    for key in [
-                        name.to_owned(),
-                        format!("{namespace}.{name}"),
-                        path.trim_start_matches("namespaces.").into(),
-                    ] {
-                        directory_insert(db, scope, &format!("\0ns:{relation}:name:{key}"), id)?;
-                    }
-                    if let Some(sid) = row["semantic_id"].as_str() {
-                        directory_insert(
-                            db,
-                            scope,
-                            &format!("\0ns:{relation}:semantic:{sid}"),
-                            id,
-                        )?;
-                    }
-                }
-            }
-            directory_insert(db, scope, "\0ns:ready", scope)?;
-            Ok(json!(true))
-        }
-        "namespace_index_get" => {
-            let scope = request["scope"]
-                .as_u64()
-                .ok_or("missing namespace index scope")?;
-            if directory(db, scope, "\0ns:ready")?.is_empty() {
-                return Ok(Value::Null);
-            }
-            let relation = request["relation"].as_str().unwrap_or("scoped");
-            let key = if let Some(target) = request["target"].as_u64() {
-                format!("\0ns:metadata:{target}")
-            } else if let Some(name) = request["name"].as_str() {
-                format!("\0ns:{relation}:name:{name}")
-            } else if let Some(id) = request["semantic_id"].as_str() {
-                format!("\0ns:{relation}:semantic:{id}")
-            } else {
-                format!("\0ns:{relation}")
-            };
-            let mut entries = Vec::new();
-            for id in directory(db, scope, &key)? {
-                if let Some(Definition::NamespaceEntry {
-                    target,
-                    namespace,
-                    name,
-                    path,
-                    semantic_id,
-                    definition,
-                }) = db.load(Role::Definition, &id)?
-                {
-                    entries.push(json!({"id":target,"namespace":namespace,"name":name,"path":path,"semantic_id":semantic_id,"definition":definition}));
-                }
-            }
-            Ok(json!(entries))
-        }
         "definition_addresses" => {
             let root = request["root"].as_u64().ok_or("missing registry")?;
             let target = request["target"].as_u64().ok_or("missing address target")?;
@@ -1049,6 +962,11 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                     None => return Ok(Value::Null),
                     _ => return Err("invalid lexical scope row".into()),
                 };
+                // Snapshot readers do not own the disposable project stores.
+                // Capture these bindings in the reader's current Lua context.
+                if bindings.values().any(|binding| binding.value.temporary()) {
+                    return Ok(Value::Null);
+                }
                 db.observe_saved_inputs(&[id])?;
                 serde_json::to_value(bindings).map_err(|e| crate::CoreError::Storage(e.to_string()))
             } else {
@@ -1215,6 +1133,12 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                         {
                             for (native, facade) in previous {
                                 if !declarations.contains_key(&native) {
+                                    if entry["partial"] == true {
+                                        db.retired_declarations
+                                            .borrow_mut()
+                                            .insert((id, native), facade);
+                                        continue;
+                                    }
                                     if let Ok(native) = native.parse::<u64>() {
                                         db.delete_object(native)?;
                                     }
@@ -1257,7 +1181,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                     })?;
                     for &decl in &owner.catalog {
                         directory_insert(db, id, "\0catalog", decl)?;
-                        if let Some(Definition::Expression { syntax }) =
+                        if let Some(Definition::Expression { syntax, .. }) =
                             db.load(Role::Definition, &decl)?
                         {
                             if let Some(name) = syntax.name {
@@ -1266,7 +1190,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                         }
                     }
                 }
-                if let Definition::Expression { syntax } = &definition {
+                if let Definition::Expression { syntax, .. } = &definition {
                     if syntax.declaration {
                         if let (Some(location), Some(name)) = (&syntax.definition, &syntax.name) {
                             let path = std::path::Path::new(&location.path)
@@ -1299,7 +1223,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                                         .map(|(_, bytes)| decode::<Record<Definition>>(&bytes))
                                         .transpose()?;
                                     if let Some(Record {
-                                        body: Definition::Expression { syntax: old },
+                                        body: Definition::Expression { syntax: old, .. },
                                         deleted: false,
                                         ..
                                     }) = old
@@ -1511,6 +1435,25 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
 mod tests {
     use super::*;
     #[test]
+    fn sdk_module_capture_does_not_require_a_model_declaration() {
+        let db = Store::memory().unwrap();
+        evaluate(
+            &db,
+            &json!({"method":"lexical_put","path":"/sdk.lua","offset":0,"ordinal":1,
+            "bindings":{"sdk":{"value":{"kind":"Module","value":"typeql"},"local":true},
+                "model":{"value":{"kind":"Module","value":"project"},"local":true}}}),
+        )
+        .unwrap();
+        assert!(matches!(
+            lexical_object(&db, "/sdk.lua", 0, "sdk").unwrap(),
+            super::super::LexicalObject::SdkModule
+        ));
+        assert!(matches!(
+            lexical_object(&db, "/sdk.lua", 0, "model").unwrap(),
+            super::super::LexicalObject::Value(None)
+        ));
+    }
+    #[test]
     fn replacing_a_capture_discards_iterations_that_no_longer_execute() {
         let db = Store::memory().unwrap();
         for ordinal in 1..=3 {
@@ -1565,7 +1508,7 @@ mod tests {
                 name: "sample".into(),
                 path: "/sample.lua".into(),
                 requires: Vec::new(),
-                value: group,
+                value: Some(group),
                 inputs: Vec::new(),
                 conservative: Vec::new(),
             },

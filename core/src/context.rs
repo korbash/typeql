@@ -9,6 +9,8 @@ pub(crate) struct CoreContext {
     pub types: RefCell<crate::storage::ObjectMap<usize, crate::types::Dimension>>,
     pub catalog: RefCell<crate::catalog::Catalog>,
     pub explorer: RefCell<crate::explorer::State>,
+    pub module_graph: RefCell<crate::module_graph::Graph>,
+    pub project_stores: crate::project_stores::Stores,
     command: std::cell::Cell<bool>,
     failure: RefCell<Option<crate::error::CoreError>>,
     poisoned: std::cell::Cell<bool>,
@@ -30,6 +32,8 @@ impl CoreContext {
             catalog: RefCell::new(crate::catalog::Catalog::new(Rc::clone(&store))),
             stats: crate::diagnostics::Stats::default(),
             explorer: RefCell::new(crate::explorer::State::default()),
+            module_graph: RefCell::new(crate::module_graph::Graph::default()),
+            project_stores: Default::default(),
             command: std::cell::Cell::new(false),
             failure: RefCell::new(None),
             poisoned: std::cell::Cell::new(false),
@@ -37,6 +41,8 @@ impl CoreContext {
         }
     }
     pub(crate) fn flush(&self) -> Result<(), crate::CoreError> {
+        self.module_graph.borrow_mut().flush()?;
+        self.project_stores.flush()?;
         let trace = std::env::var_os("TYPEQL_STORAGE_TRACE").is_some();
         let mut started = std::time::Instant::now();
         let mut phase = |name: &str| {
@@ -85,6 +91,7 @@ impl CoreContext {
                 self.failure.borrow_mut().take();
                 self.store.start_command()?;
                 self.command.set(true);
+                self.project_stores.begin()?;
                 Ok(())
             }
             "commit" => {
@@ -95,6 +102,7 @@ impl CoreContext {
                     return Err("no active semantic command".into());
                 }
                 self.flush()?;
+                self.project_stores.finish("commit")?;
                 self.store.commit()?;
                 self.command.set(false);
                 self.store.finish_command()
@@ -103,6 +111,7 @@ impl CoreContext {
                 self.poisoned.set(true);
                 self.clear_decoded();
                 self.command.set(false);
+                self.project_stores.finish("abort")?;
                 self.store.abort()?;
                 self.store.finish_command()
             }
@@ -111,6 +120,11 @@ impl CoreContext {
     }
     pub(crate) fn fail(&self, error: crate::error::CoreError) {
         if self.command.get() && error.invalidates_command() && self.failure.borrow().is_none() {
+            *self.failure.borrow_mut() = Some(error);
+        }
+    }
+    pub(crate) fn notification_failed(&self, error: crate::error::CoreError) {
+        if self.command.get() && self.failure.borrow().is_none() {
             *self.failure.borrow_mut() = Some(error);
         }
     }
@@ -129,10 +143,13 @@ fn initial_context() -> Option<Rc<CoreContext>> {
 }
 thread_local! {static CURRENT: RefCell<Option<Rc<CoreContext>>> = RefCell::new(initial_context());}
 pub(crate) fn with<T>(f: impl FnOnce(&CoreContext) -> T) -> T {
-    let context = CURRENT
-        .with(|c| c.borrow().clone())
-        .expect("TypeQL requires an explicit Engine context");
+    let context = current();
     f(&context)
+}
+pub(crate) fn current() -> Rc<CoreContext> {
+    CURRENT
+        .with(|c| c.borrow().clone())
+        .expect("TypeQL requires an explicit Engine context")
 }
 pub(crate) fn is_entered() -> bool {
     CURRENT.with(|c| c.borrow().is_some())

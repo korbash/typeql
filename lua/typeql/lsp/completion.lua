@@ -53,10 +53,19 @@ function M.evaluate(request)
       for _,entry in ipairs(doc[group[1]]) do if matches_prefix(entry.name,request.syntax.prefix) then items[#items+1]=function_item(entry,group[2]) end end
     end
   elseif namespaces.is(value) or require('typeql.util').is_plain(value) then
-    for name,child in pairs(namespaces.members(value) or value) do
+    local members=namespaces.members(value) or value
+    local context=request._dimension_context or dimensions.scope.capture()
+    local roots={}
+    for name,child in pairs(members) do
+      if type(name)=='string' and matches_prefix(name,request.syntax.prefix) and (dimensions.is(child) or dimensions.is_value(child)) then
+        roots[#roots+1]=dimensions.type_of(child)
+      end
+    end
+    if #roots>0 then dimensions.prepare_display_forms(context,roots) end
+    for name,child in pairs(members) do
       if type(name)=='string' and matches_prefix(name,request.syntax.prefix) and (dimensions.is(child) or type(child)=='function' or type(child)=='table') then
         items[#items+1]={label=name,kind=dimensions.sets.is(child) and 7 or type(child)=='function' and 3 or 9,
-          detail=(dimensions.is(child) or dimensions.is_value(child)) and dimensions.display_type(dimensions.type_of(child),request._dimension_context) or type(child),sortText='1_'..name}
+          detail=(dimensions.is(child) or dimensions.is_value(child)) and dimensions.display_type(dimensions.type_of(child),context) or type(child),sortText='1_'..name}
       end
     end
   end

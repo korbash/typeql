@@ -4,6 +4,188 @@ local N=require('typeql.namespaces')
 local S=D.sets
 local expect=require('spec.native_support')
 describe('Warmup caches',function()
+  it('uses one project in a model factory and independent stores outside it',function()
+    local native=require('typeql.native')
+    local records=require('typeql.runtime.declarations')
+    local model=native.model_factory(function()
+      local p=tq.project{name='ModelStore'}
+      expect.equal(p,tq.project{name='AnotherLabel'})
+      records.materialize(p)
+      return p
+    end)
+    local again=native.model_factory(function() local p=tq.project();records.materialize(p);return p end)
+    expect.equal(model,again)
+    expect.equal(require('typeql.project').state(model).native_id,require('typeql.project').state(again).native_id)
+    local first,second=tq.project(),tq.project()
+    local a=first:dimension('IndependentName',tq.Number)
+    local b=second:dimension('IndependentName',tq.Number)
+    records.materialize(a);records.materialize(b)
+    expect.truthy(S.state(a).key~=S.state(b).key)
+    expect.raises('another project',function() first:metric(a,'foreign',b);records.flush() end)
+  end)
+  it('retains anonymous type names and declared aliases when publishing member compositions',function()
+    local native=require('typeql.native')
+    local records=require('typeql.runtime.declarations')
+    local p=tq.project()
+    local Row=p:dimension('MemberPresentation',tq.String)
+    local optional=p:metric(Row,'optional',tq.String|tq.Null)
+    local date=p:metric(Row,'date',tq.Date)
+    local function saved(value)
+      records.materialize(value)
+      return native.request{operation='storage',method='definition_get',id=native.request{operation='module_graph',method='resolve',value=records.symbol(value)}}
+    end
+    local function result(value)
+      return native.request{operation='storage',method='definition_get',id=saved(value).syntax.dtype}
+    end
+    expect.equal(result(optional).name,'Null | String')
+    expect.equal(result(optional).named,false)
+    expect.equal(result(date).name,'Date')
+    local dimension=saved(Row)
+    local property=dimension.metadata.properties[D.state(date).internal]
+    expect.equal(property.returns,saved(date).syntax.dtype)
+    expect.equal(native.request{operation='storage',method='definition_get',id=property.returns}.name,'Date')
+    expect.equal(result(date).name,'Date')
+    local definitions=require('typeql.runtime.definitions')
+    local dtype=saved(optional).syntax.dtype
+    definitions.begin_request()
+    expect.equal(definitions.publish(definitions.get(dtype)),dtype)
+    local Source=p:dimension{name='MemberEnum',one_of={'first','second'}}
+    local key=tq.product{code=Source,date=tq.Date}
+    local before=native.transport_totals().synchronous_exchanges
+    local Keyed=p:dimension{name='MemberProductPresentation',identity=key}
+    records.flush()
+    expect.equal(native.transport_totals().synchronous_exchanges,before)
+    local representation=native.request{operation='storage',method='definition_get',id=saved(Keyed).owner.representation}
+    expect.equal(representation.name,'{ code: MemberEnum, date: Date }')
+    expect.equal(#representation.shape.fields,2)
+    expect.equal(native.request{operation='storage',method='definition_get',id=representation.shape.fields[2].dtype}.name,'Date')
+    local enum=definitions.get(representation.shape.fields[1].dtype)
+    expect.equal(#S.state(enum).literal_variants,2)
+    expect.equal(D.scope.entry(enum).name,'MemberEnum')
+  end)
+  it('retains formula declarations in the project directory after symbolic members are published',function()
+    local native=require('typeql.native')
+    local definitions=require('typeql.runtime.definitions')
+    local records=require('typeql.runtime.declarations')
+    local project=tq.project()
+    local Row=project:dimension('FormulaDirectoryRow',tq.String)
+    project:metric(Row,'name',tq.String)
+    local upper=project:metric(Row,'upper',tq.String,function(row) return row.name:upper() end)
+    local id=definitions.publish(upper)
+    local facade=native.request{operation='module_graph',method='resolve',value=records.symbol(project)}
+    local saved=native.request{operation='storage',method='definition_get',id=facade}
+    expect.equal(saved.declarations[tostring(D.state(upper).native_id)],id)
+  end)
+  it('holds a cached project while observing its definition across garbage collection',function()
+    local native=require('typeql.native')
+    local definitions=require('typeql.runtime.definitions')
+    local records=require('typeql.runtime.declarations')
+    local request=native.request
+    local ok,value=pcall(function()
+      collectgarbage('stop')
+      local project=tq.project()
+      records.materialize(project)
+      local id=request{operation='module_graph',method='resolve',value=records.symbol(project)}
+      project=nil
+      native.request=function(packet)
+        if packet.method=='definition_observe' then collectgarbage('collect') end
+        return request(packet)
+      end
+      return definitions.get(id)
+    end)
+    native.request=request;collectgarbage('restart')
+    expect.truthy(ok,tostring(value))
+    expect.truthy(require('typeql.project').is_project(value))
+  end)
+  it('describes a built-in interface without constructing a temporary project',function()
+    local native=require('typeql.native')
+    local before=native.request{operation='diagnostics'}.storage.cells_created
+    local doc=require('typeql.inspection').describe(tq.Bool,{scope={values={}},detail='hover'})
+    expect.equal(doc.kind,'dimension')
+    expect.equal(native.request{operation='diagnostics'}.storage.cells_created,before)
+  end)
+  it('constructs public declarations and namespace exports without synchronous exchanges',function()
+    local native=require('typeql.native')
+    local records=require('typeql.runtime.declarations')
+    local contracts={amount=tq.returns(tq.Number),label=tq.returns(tq.String)}
+    records.flush()
+    local before=native.transport_totals()
+    local p=tq.project()
+    local ns=p:namespace('declarations')
+    for i=1,100 do
+      local row=p:dimension('GraphRow'..i,tq.Number)
+      p:metrics(row,contracts)
+      ns['Row'..i]=row
+    end
+    records.flush()
+    local after=native.transport_totals()
+    expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
+    expect.equal(after.notifications-before.notifications,7) -- 402 records, batches of 64.
+    local methods={}
+    for name,counts in pairs(after.methods) do
+      local previous=before.methods[name] or {0,0}
+      if counts[1]~=previous[1] then methods[name]={counts[1]-previous[1],counts[2]-previous[2]} end
+    end
+    print('declaration transport: '..require('typeql.json').encode(methods))
+  end)
+  it('constructs parent dimensions and variants without synchronous exchanges',function()
+    local native=require('typeql.native')
+    local records=require('typeql.runtime.declarations')
+    local contract=tq.returns(tq.Bool)
+    records.flush()
+    local before=native.transport_totals()
+    local p=tq.project()
+    local Parent=p:dimension{name='SymbolParent',identity=tq.String}
+    local Child=p:dimension{name='SymbolChild',parent=Parent,identity=tq.String,
+      metrics={enabled=contract},variants={{enabled=true},{enabled=false}}}
+    records.flush()
+    expect.equal(native.transport_totals().synchronous_exchanges-before.synchronous_exchanges,0)
+    expect.equal(#native.request{operation='module_graph',method='diagnostics',path=D.scope.entry(Child).definition.path},0)
+    expect.truthy(tq.is_subtype(Child,Parent))
+    expect.truthy(Child:select{'enabled'})
+  end)
+  it('adds exactly a member cell and a composition cell',function()
+    local native=require('typeql.native')
+    local p=tq.project()
+    local Row=p:dimension('CellMembers',tq.Number)
+    local amount=p:metric(Row,'amount',tq.Number)
+    local before=native.request{operation='diagnostics'}.storage
+    p:metric(Row,'other',tq.Number)
+    local after=native.request{operation='diagnostics'}.storage
+    expect.equal(after.cells_created-before.cells_created,2)
+    expect.equal(tq.type_of(amount),tq.Number)
+  end)
+  it('shares a dimension composition across aliases without constructor order',function()
+    local native=require('typeql.native')
+    local records=require('typeql.runtime.declarations')
+    local p=tq.project()
+    local A=p:dimension('AliasPartA',tq.Number)
+    local B=p:dimension('AliasPartB',tq.Number)
+    local population=A|B
+    local First=p:dimension(population,'AliasFirst')
+    local before=native.request{operation='diagnostics'}.storage.cells_created
+    local Second=p:dimension(population,'AliasSecond')
+    expect.equal(native.request{operation='diagnostics'}.storage.cells_created,before)
+    p:metrics(First,{before=tq.returns(tq.Number)})
+    records.materialize(First);records.materialize(Second)
+    p:metrics(First,{later=tq.returns(tq.Number)})
+    expect.truthy(Second:select{'later'})
+  end)
+  it('keeps a semantic error on its node and evaluates independent declarations',function()
+    local native=require('typeql.native')
+    local p=tq.project()
+    local Row=p:dimension('NodeDiagnostic',tq.Number)
+    local nullable=tq.Number|tq.Null
+    expect.raises('cannot return null',function() p:metric(Row,'broken',nullable,{inverse=true}) end)
+    local healthy=p:metric(Row,'healthy',tq.Number)
+    expect.equal(tq.type_of(healthy),tq.Number)
+    local diagnostics=native.request{operation='module_graph',method='diagnostics',path=D.scope.entry(healthy).definition.path}
+    expect.equal(#diagnostics,1)
+    expect.truthy(diagnostics[1].message:find('cannot return null',1,true))
+    expect.equal(diagnostics[1].line,D.scope.entry(healthy).definition.line-1)
+    local accepted=pcall(expect.raises,'cannot return null',function() end)
+    expect.equal(accepted,false)
+  end)
   it('describes a function when unrelated lexical bindings are unavailable',function()
     local scope={values=setmetatable({}, {__pairs=function() error('unavailable lexical binding') end})}
     local doc=require('typeql.inspection').describe(tq.is_subtype,{name='is_subtype',scope=scope,detail='hover'})

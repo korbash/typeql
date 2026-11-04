@@ -34,7 +34,7 @@ pub(crate) fn render(
     if operation == "hover"
         && matches!(
             packet["object"]["kind"].as_str(),
-            Some("Project" | "Group" | "Namespace")
+            Some("Project" | "Group" | "Namespace" | "Module")
         )
     {
         return Some(Value::Null);

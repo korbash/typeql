@@ -9,6 +9,7 @@ local runtime=setmetatable({}, {__mode='v'})
 local runtime_ids=setmetatable({}, {__mode='k'})
 local runtime_serial=0
 local canonical_sources=setmetatable({}, {__mode='k'})
+local source_proxies=setmetatable({}, {__mode='k'})
 local plans=setmetatable({}, {__mode='v'})
 local plan_types=setmetatable({}, {__mode='v'})
 local pins=setmetatable({}, {__mode='k'})
@@ -28,10 +29,9 @@ function M.source(value)
   return id and {source_id=id} or handle(value)
 end
 function M.bind_runtime(value,id) runtime_ids[value]=id;runtime[id]=value end
-function M.restore_target(value,plan,id)
-  M.bind_runtime(value,id)
+function M.restore_target(value,plan)
   M.register_plan(plan,value)
-  native.request{operation='catalog',method='target',runtime=id,plan=plan.id}
+  M.bind_target(value,plan)
 end
 -- Source snapshots track their actual shallow declaration and child snapshots.
 -- Plans currently have a creation version, so version alone is insufficient:
@@ -40,8 +40,8 @@ local source_descriptions=setmetatable({}, {__mode='k'})
 function M.end_command()
   source_descriptions=setmetatable({}, {__mode='k'})
 end
-local sent_runtime=setmetatable({}, {__mode='k'})
-local sent_keys=setmetatable({}, {__mode='v'})
+local sent_runtime=native.transmissions('k')
+local sent_keys=native.transmissions('v')
 local source_serial=0
 local source_lists={'alternatives','branches'}
 local empty_source_items={}
@@ -52,6 +52,7 @@ local function source_key(data)
   return data.tag=='unit' and 'unit' or data.id and ('plan:'..data.id) or data.key or 'unknown'
 end
 local function source_entry(source,active,memo)
+  if source._typeql_plan and plans[source.id] then source=plans[source.id] end
   if memo[source] then return memo[source] end
   if active[source] then error('cyclic runtime source declaration',2) end
   active[source]=true
@@ -148,11 +149,12 @@ function M.source_batch()
 end
 function M.confirm_sources(entries)
   for _,entry in ipairs(entries) do
-    canonical_sources[entry.source]=nil
+    if not source_proxies[entry.source] then canonical_sources[entry.source]=nil end
     sent_runtime[entry.source]=entry;sent_keys[source_key(entry.data)]=entry
   end
 end
 function M.runtime(id) return assert(runtime[id],'missing Lua declaration reference '..id) end
+function M.forget_plan(id) plans[id]=nil end
 function M.plan(id)
   if plans[id] then return plans[id] end
   local spec=native.request{operation='catalog',method='plan_get',id=id}
@@ -172,7 +174,7 @@ function M.plan(id)
 end
 function M.register_plan(plan,dtype)
   -- Saved sources delegate plan fields to this cache; caching the proxy loops.
-  if canonical_sources[plan] then plan=M.plan(plan.id) end
+  if source_proxies[plan] then plan=M.plan(plan.id) end
   plans[plan.id]=plan
   if dtype then plan_types[plan.id]=dtype end
 end
@@ -271,6 +273,7 @@ end
 -- one row; child links stay IDs until the operation actually follows them.
 function M.source_from_id(id)
   local value={}
+  source_proxies[value]=true
   local function read()
     return native.request{operation='catalog',method='source_node',id=id}
   end
@@ -313,7 +316,7 @@ function M.source_from_id(id)
     __pairs=function() return pairs(materialize()) end,
     __newindex=function(_,key,item)
       local out=materialize()
-      setmetatable(value,nil);canonical_sources[value]=nil
+      setmetatable(value,nil);canonical_sources[value]=nil;source_proxies[value]=nil
       for name,child in pairs(out) do rawset(value,name,child) end
       rawset(value,key,item)
     end,

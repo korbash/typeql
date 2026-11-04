@@ -188,10 +188,18 @@ impl PublishedModel {
             return Ok(match store.lexical_object(path, offset, "")? {
                 crate::storage::LexicalObject::Uncaptured => uncaptured(),
                 crate::storage::LexicalObject::Stale => Self::preparing(),
-                crate::storage::LexicalObject::Value(_) => missing(),
+                crate::storage::LexicalObject::Value(_)
+                | crate::storage::LexicalObject::SdkModule => missing(),
             });
         }
         let mut id = match store.lexical_object(path, offset, parts[0])? {
+            crate::storage::LexicalObject::SdkModule => {
+                let mut packet = missing();
+                if parts.len() == 1 {
+                    packet["object"] = json!({"kind":"Module"});
+                }
+                return Ok(packet);
+            }
             crate::storage::LexicalObject::Value(Some(id)) => id,
             crate::storage::LexicalObject::Uncaptured => return Ok(uncaptured()),
             // A function body may not have run yet; let the runtime capture it.

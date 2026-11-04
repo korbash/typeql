@@ -22,6 +22,11 @@ fn semantic(value: &mut Value) {
             if object.get("kind").and_then(Value::as_str) == Some("Namespace") {
                 object.remove("definitions");
             }
+            if object.get("kind").and_then(Value::as_str) == Some("Project") {
+                // Internal query declarations are an index, not project members.
+                // Public model and namespace references remain part of its value.
+                object.remove("declarations");
+            }
             if object
                 .get("definition")
                 .is_some_and(|v| v["path"].is_string())
@@ -123,7 +128,32 @@ impl Store {
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .get(id)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .is_some_and(|r| r.value() != 0))
+                .is_some_and(|r| r.value() == 1))
+        })
+    }
+    /// A cell's source definition is immutable. Its native plan also carries
+    /// the current member/realization directory, read by row and query plans.
+    pub(crate) fn mark_definition_plan(&self, id: u64) -> Result<()> {
+        if self.definition_plan(id)? {
+            return Ok(());
+        }
+        self.write(|tx| {
+            tx.open_table(REFERENCES)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .insert(id, 2)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            self.changed.set(true);
+            Ok(())
+        })
+    }
+    pub(super) fn definition_plan(&self, id: u64) -> Result<bool> {
+        read!(self, tx, {
+            Ok(tx
+                .open_table(REFERENCES)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .get(id)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .is_some_and(|v| v.value() == 2))
         })
     }
     pub(super) fn result_hash_for_id<T: Serialize>(
@@ -286,6 +316,25 @@ impl Store {
         if role != Role::Definition {
             if let Some(key) = key {
                 hash.update(key);
+            }
+            if role == Role::Metric {
+                let mut value = serde_json::to_value(body)
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                // Locations describe a formula's spelling, not its result.
+                // Native adapters may attach them after declaration publication.
+                if let Some(annotations) =
+                    value.get_mut("annotations").and_then(Value::as_object_mut)
+                {
+                    for key in [
+                        "definition",
+                        "source_definition",
+                        "materialization_definition",
+                    ] {
+                        annotations.remove(key);
+                    }
+                }
+                hash.update(encode(&value)?);
+                return Ok(hash.finalize().into());
             }
             if role == Role::Plan {
                 let mut value = serde_json::to_value(body)
@@ -538,6 +587,11 @@ impl Store {
                     continue;
                 }
                 let row: Record<Value> = decode(row.value())?;
+                // Translated declarations already have immutable cell results.
+                // Legacy facade publication must not rehash their projections.
+                if row.body["cell"].is_string() || row.body["kind"] == "Project" {
+                    continue;
+                }
                 todo.extend(self.dependencies_of(id)?);
                 records.insert(id, row);
             }
@@ -776,6 +830,9 @@ impl Store {
     }
     pub(crate) fn check_current(&self, root: u64) -> Result<bool> {
         if self.syntax_failed(root)? {
+            if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+                eprintln!("typeql-proof: object {root}, syntax error");
+            }
             return Ok(false);
         }
         if let Some(value) = self.check_cache.borrow().get(&root) {
@@ -845,12 +902,18 @@ impl Store {
                         .is_some())
                 })?;
                 if !file && !region && !name {
+                    if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+                        eprintln!("typeql-proof: missing input {id}");
+                    }
                     invalid.insert(id);
                 }
                 continue;
             };
             let header: Header = decode(&bytes)?;
             if header.deleted {
+                if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+                    eprintln!("typeql-proof: deleted object {id}");
+                }
                 invalid.insert(id);
                 continue;
             }
@@ -865,6 +928,12 @@ impl Store {
                         .as_array()
                         .is_some_and(|v| !v.is_empty())
                 {
+                    if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+                        eprintln!(
+                            "typeql-proof: conservative module {id}: {}",
+                            row.body["conservative"]
+                        );
+                    }
                     invalid.insert(id);
                     continue;
                 }

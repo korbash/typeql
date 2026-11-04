@@ -96,7 +96,7 @@ local function same_source(left,right)
   return require('typeql.native').request{operation='metrics',method='same_source',left=source_descriptor(left),right=source_descriptor(right)}
 end
 
-local scalar_packets=setmetatable({}, {__mode='k'})
+local scalar_packets=require('typeql.native').transmissions('k')
 local function new_metric(state,object)
   state.syntax=nil
   state.source=state.source or unit_source
@@ -1203,34 +1203,6 @@ function M.model(project, spec)
   })
 end
 
--- Declaration-time lowering for the dimension API. Independent declarations
--- get distinct field names; existing expression nodes retain the same plan.
-function M.declare_field(record, name, returns, options)
-  local state = get_state(record)
-  assert(state.shape == "row" and state.plan.tag == "model",
-    "declarations require a virtual dimension")
-  assert(state.field_map[name] == nil, "duplicate lowered metric " .. name)
-  options = options or {}
-  local scalar = result_type.scalar(returns)
-  local definition={
-    name = name, type = scalar.type, returns = scalar.returns,
-    nullable = scalar.nullable, unique = options.unique == true,
-    doc = options.doc, formula = options.formula,unused=options.unused==true,
-  }
-  state.plan.schema[#state.plan.schema + 1] = definition
-  require("typeql.ast").update_plan(state.plan)
-  -- Existing field handles already point at this plan. Appending a column
-  -- changes neither their expression nor their scalar type.
-  definition.source_definition=state.definition
-  local field=field_metric(state.project,state.plan,definition)
-  state.fields_ordered[#state.fields_ordered+1]=field
-  state.field_map[name]=field
-  -- The row descriptor also owns its field directory. Republish that small
-  -- descriptor while keeping the existing field expressions and Lua handle.
-  new_metric(state,record)
-  return state.field_map[name]
-end
-
 -- The dimension frontend checks set inclusion (or inserts a membership guard)
 -- before this representation-preserving conversion.
 function M.dimension_cast(value, value_type)
@@ -2268,11 +2240,12 @@ end
 
 
 function M.builtin_interface(metric,options)
-  local state=get_state(metric)
+  local state=metric and get_state(metric) or {type=assert(options.type),shape='scalar'}
   local packet={operation='operations',method='interface',shape=state.shape,kind=types.state(state.type).kind,
     groups=types.capabilities(state.type)}
-  for key,value in pairs(options or {}) do packet[key]=value end
+  for key,value in pairs(options or {}) do if key~='type' then packet[key]=value end end
   local response=require('typeql.native').request(packet)
+  if not metric then return response end
   for _,items in ipairs{response.functions,response.common_functions} do
     for i,item in ipairs(items) do
       local implementation=item.binding and assert(bindings[item.binding].methods[item.name],'missing builtin API binding '..item.name)
