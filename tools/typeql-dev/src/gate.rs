@@ -107,7 +107,11 @@ fn rust(sdk: &Path, project: &str, production: bool, diagnostics: &mut Vec<Strin
         "--manifest-path",
         &format!("{project}/Cargo.toml"),
         "--config-file",
-        ".config/nextest.toml",
+        if project == "app" {
+            ".config/nextest-app.toml"
+        } else {
+            ".config/nextest.toml"
+        },
         "--status-level",
         "pass",
         "--final-status-level",
@@ -117,9 +121,10 @@ fn rust(sdk: &Path, project: &str, production: bool, diagnostics: &mut Vec<Strin
     // These integration suites exercise production deadlines and launch the
     // release LSP directly. Keep their dependency explicit when ordering stages.
     let production_suites = "binary(=engine_host_lsp) | binary(=persistent_model) | binary(=workspace_owner) | binary(=lsp_security)";
+    // The 2k propagation scenario runs once, in release, as its own stage.
     let filter = if project == "app" {
         format!(
-            "not test(cold_start_tests) & {}({production_suites})",
+            "not test(cold_start_tests) & not test(=worker::tests::change_propagation_gate_twenty_modules) & {}({production_suites})",
             if production { "" } else { "not " }
         )
     } else {
