@@ -216,6 +216,13 @@ impl ModelBuilder {
         }
         Ok(())
     }
+    fn inputs_current(&self) -> bool {
+        let mut inputs = self.shared.inputs.lock().unwrap();
+        // Foreground calls can discover inputs after the last build. Check
+        // their observed stamps too, without advancing the accepted version.
+        merge_observed(&self.host, &mut inputs);
+        inputs.iter().all(|(path, stamp)| Stamp::at(path) == *stamp)
+    }
     pub fn wait(&self, cancel: impl Fn() -> bool) -> Result<(), String> {
         if let Some(remote) = &self.remote {
             return remote.wait(cancel);
@@ -226,18 +233,13 @@ impl ModelBuilder {
             if cancel() || self.shared.stop.load(Ordering::Acquire) {
                 return Err(crate::worker::REQUEST_CANCELLED.into());
             }
-            let stale = status.ready
-                && self
-                    .shared
-                    .inputs
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|(path, stamp)| Stamp::at(path) != *stamp);
+            let stale = status.ready && !self.inputs_current();
             if status.ready && !stale {
                 return status.error.clone().map_or(Ok(()), Err);
             }
             if stale {
+                status.ready = false;
+                self.shared.events.fetch_add(1, Ordering::Release);
                 self.shared.wake.notify_all();
             }
             if !counted {
@@ -279,9 +281,15 @@ impl ModelBuilder {
             let _ = remote.call("saved", Value::Null);
             return;
         }
-        // The watcher compares content versions. A didSave for the version it
-        // already saw must not restart the same build a second time.
-        wake(&self.shared);
+        // Acknowledging saved must not leave an old ready flag until the next
+        // watcher poll. Keep unchanged saves ready and retain accepted stamps
+        // so the build loop still discovers the changed inputs itself.
+        let mut status = self.shared.status.lock().unwrap();
+        if status.ready && !self.inputs_current() {
+            status.ready = false;
+        }
+        self.shared.events.fetch_add(1, Ordering::Release);
+        self.shared.wake.notify_all();
     }
     pub fn shutdown(&self) {
         if self.remote.is_some() {
@@ -780,5 +788,91 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, model_inputs: O
                 json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":uri,"diagnostics":[]}}),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // No watcher/manager thread: the response must validate inputs itself.
+    fn ready_without_watcher() -> ModelBuilder {
+        let root =
+            std::env::temp_dir().join(format!("typeql-ready-stamps-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let workspace = Workspace {
+            root,
+            library: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap()
+                .to_owned(),
+            entrypoint: "project".into(),
+        };
+        ModelBuilder {
+            host: Host::start(workspace.clone()).unwrap(),
+            workspace,
+            shared: Arc::new(Shared {
+                status: Mutex::new(Status {
+                    ready: true,
+                    ..Status::default()
+                }),
+                inputs: Default::default(),
+                wake: Default::default(),
+                stop: AtomicBool::new(false),
+                events: Default::default(),
+            }),
+            thread: Mutex::new(None),
+            remote: None,
+            model_inputs: None,
+            version_snapshot: Default::default(),
+        }
+    }
+
+    #[test]
+    fn wait_checks_newly_observed_inputs_before_returning_ready() {
+        let model = ready_without_watcher();
+        let root = model.workspace.root.clone();
+        let input = root.join("late-input");
+        std::fs::write(&input, "before").unwrap();
+        let accepted = Stamp::at(&input);
+        model
+            .host
+            .observed
+            .lock()
+            .unwrap()
+            .insert(input.clone(), accepted.clone());
+        std::fs::write(&input, "changed since observation").unwrap();
+        let attempts = std::sync::atomic::AtomicUsize::new(0);
+        let result = model.wait(|| attempts.fetch_add(1, Ordering::Relaxed) > 0);
+        assert_eq!(result.unwrap_err(), crate::worker::REQUEST_CANCELLED);
+        assert!(!model.ready_hint());
+        assert_eq!(
+            model.shared.inputs.lock().unwrap().get(&input),
+            Some(&accepted)
+        );
+        drop(model);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saved_checks_stamps_synchronously_and_preserves_the_accepted_version() {
+        let model = ready_without_watcher();
+        let root = model.workspace.root.clone();
+        let input = root.join("input");
+        // A previously absent path becoming a file is an input change too.
+        model
+            .host
+            .observed
+            .lock()
+            .unwrap()
+            .insert(input.clone(), None);
+        model.did_save(&input);
+        assert!(model.ready_hint(), "unchanged saves must remain ready");
+        std::fs::write(&input, "created before the watcher can poll").unwrap();
+        model.did_save(&input);
+        assert!(!model.ready_hint(), "saved acknowledged an old ready state");
+        assert_eq!(model.shared.inputs.lock().unwrap().get(&input), Some(&None));
+        drop(model);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
