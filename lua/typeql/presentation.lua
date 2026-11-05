@@ -1,6 +1,6 @@
 local metric = require("typeql.metric")
 local model_reference = require("typeql.model_reference")
-local result_type = require("typeql.result_type")
+local sets = require('typeql.dimensions.set')
 local types = require("typeql.types")
 local paths = require('typeql.paths')
 
@@ -135,7 +135,7 @@ function M.type_markdown(value)
     value = metric.type_of(value)
   end
 
-  if result_type.is_one_of(value) then
+  if (sets.is(value) and sets.state(value).tag=='union') then
     local alternatives = {}
     for index, alternative in ipairs(types.alternatives(value)) do
       alternatives[index] = markdown_type(

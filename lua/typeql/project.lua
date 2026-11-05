@@ -1,7 +1,6 @@
 local metric = require("typeql.metric")
 local contract = require("typeql.contract")
 local model_reference = require("typeql.model_reference")
-local result_type = require("typeql.result_type")
 local types = require("typeql.types")
 local util = require("typeql.util")
 local declarations=require('typeql.runtime.declarations')

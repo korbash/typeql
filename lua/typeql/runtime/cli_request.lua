@@ -42,10 +42,10 @@ local function execute(r)
   end
   return result
  elseif r.op=='fields' then
-  local metric=require('typeql.metric');local sets=require('typeql.dimensions.set');local types=require('typeql.types');local rt=require('typeql.result_type')
+  local metric=require('typeql.metric');local sets=require('typeql.dimensions.set');local types=require('typeql.types')
   local fields=J.array();for _,entry in ipairs(v:storage_fields():entries()) do
    local s=metric.state(entry.value)
-   fields[#fields+1]={name=entry.name,column=entry.name:upper(),type=sets.name(s.type),kind=types.state(s.type).kind,returns=sets.name(s.returns),nullable=rt.is_nullable(s.returns),unique=s.unique==true,ignored=s.unused==true,doc=entry.description}
+   fields[#fields+1]={name=entry.name,column=entry.name:upper(),type=sets.name(s.type),kind=types.state(s.type).kind,returns=sets.name(s.returns),nullable=sets.scalar_result(s.returns).nullable,unique=s.unique==true,ignored=s.unused==true,doc=entry.description}
   end
   return fields
  elseif r.op=='diagnostics' then

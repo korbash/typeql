@@ -16,12 +16,9 @@ local function request(method,a,b,options)
   return S.request('temporal_'..method,a,b,options)
 end
 local function optional(value) if value==json.null then return nil end;return value end
-local info_cache=setmetatable({}, {__mode='k'})
 function M.info(t)
-  if info_cache[t] then return optional(info_cache[t]) end
   local value=request('info',t)
   if value~=json.null then value.type=S.from_key(value.type) end
-  info_cache[t]=value
   return optional(value)
 end
 function M.parts(value) return optional(native.request{operation='temporal',method='parts',value=value}) end
@@ -32,24 +29,11 @@ function M.instant(raw)
   return call=='cast' and E.dimension_cast(raw,T.datetime) or E.scalar_call(raw,call,T.datetime)
 end
 function M.install(C)
-  local function result(raw,key,a,b)
-    local t=S.from_key(key)
-    return C.wrap(E.dimension_cast(raw,t),t,C.source_of(a) or C.source_of(b))
-  end
   function M.duration(name,value)
     local plan=request('duration',nil,nil,{name=name,value=native.scalar(value)})
     local t=S.from_key(plan.type)
     return C.wrap(E.literal(nil,plan.value,nil,t),t)
   end
-  function M.method(receiver,key)
-    local plan=optional(request('method',C.type_of(receiver),nil,{name=key}))
-    if not plan then return nil end
-    return function()
-      if plan.action=='identity' then return receiver end
-      local raw=C.unwrap(receiver)
-      if plan.action=='round' then raw=E.scalar_call(M.instant(raw),plan.call,T.datetime) end
-      return result(raw,plan.type,receiver)
-    end
-  end
+
 end
 return M

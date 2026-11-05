@@ -106,13 +106,18 @@ fn render(
     boolean: &str,
     names: &Value,
     memo: &mut HashMap<String, Rc<Form>>,
+    declared_names: bool,
 ) -> Result<Rc<Form>, crate::CoreError> {
     if let Some(form) = memo.get(dtype) {
         return Ok(form.clone());
     }
-    let form = Rc::new(render_uncached(
-        engine, dtype, aliases, boolean, names, memo,
-    )?);
+    let mut form = render_uncached(engine, dtype, aliases, boolean, names, memo, declared_names)?;
+    if declared_names && form.alias_index.is_none() {
+        if let Some(name) = names[dtype].as_str() {
+            form.name = name.into();
+        }
+    }
+    let form = Rc::new(form);
     memo.insert(dtype.into(), form.clone());
     Ok(form)
 }
@@ -123,6 +128,7 @@ fn render_uncached(
     boolean: &str,
     names: &Value,
     memo: &mut HashMap<String, Rc<Form>>,
+    declared_names: bool,
 ) -> Result<Form, crate::CoreError> {
     for alias in aliases {
         if equal(engine, dtype, &alias.dtype)? {
@@ -140,7 +146,7 @@ fn render_uncached(
             for (i, part) in n.parts.iter().enumerate() {
                 choices.push((
                     vec![i],
-                    render(engine, part, aliases, boolean, names, memo)?,
+                    render(engine, part, aliases, boolean, names, memo, declared_names)?,
                 ));
             }
             for alias in aliases {
@@ -175,7 +181,7 @@ fn render_uncached(
             let parts = n
                 .parts
                 .iter()
-                .map(|p| render(engine, p, aliases, boolean, names, memo))
+                .map(|p| render(engine, p, aliases, boolean, names, memo, declared_names))
                 .collect::<Result<_, _>>()?;
             Ok(Form::joined(dtype, "intersection", parts))
         }
@@ -187,7 +193,15 @@ fn render_uncached(
                 let mut labels = Vec::new();
                 let mut field_names = Vec::new();
                 for field in &n.fields {
-                    let part = render(engine, &field.dtype, aliases, boolean, names, memo)?;
+                    let part = render(
+                        engine,
+                        &field.dtype,
+                        aliases,
+                        boolean,
+                        names,
+                        memo,
+                        declared_names,
+                    )?;
                     labels.push(format!("{}: {}", field.name, part.name));
                     field_names.push(field.name.clone());
                     parts.push(part);
@@ -196,8 +210,24 @@ fn render_uncached(
                 form.parts = Some(parts);
                 form.field_names = Some(field_names);
             } else {
-                let left = render(engine, &n.left, aliases, boolean, names, memo)?;
-                let right = render(engine, &n.right, aliases, boolean, names, memo)?;
+                let left = render(
+                    engine,
+                    &n.left,
+                    aliases,
+                    boolean,
+                    names,
+                    memo,
+                    declared_names,
+                )?;
+                let right = render(
+                    engine,
+                    &n.right,
+                    aliases,
+                    boolean,
+                    names,
+                    memo,
+                    declared_names,
+                )?;
                 let component = |f: &Form| {
                     if matches!(f.tag.as_deref(), Some("union" | "intersection")) {
                         format!("({})", f.name)
@@ -211,7 +241,15 @@ fn render_uncached(
             Ok(form)
         }
         "not" => {
-            let part = render(engine, &n.parent, aliases, boolean, names, memo)?;
+            let part = render(
+                engine,
+                &n.parent,
+                aliases,
+                boolean,
+                names,
+                memo,
+                declared_names,
+            )?;
             let mut form = Form::leaf(dtype, format!("~({})", part.name));
             form.tag = Some("not".into());
             form.parts = Some(vec![part]);
@@ -237,6 +275,26 @@ fn render_uncached(
 }
 pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
     engine.with_scratch(|engine| evaluate_inner(engine, request))
+}
+pub(crate) fn source_name(
+    engine: &mut Engine,
+    dtype: &str,
+    boolean: &str,
+    names: &Value,
+) -> Result<String, crate::CoreError> {
+    engine.with_scratch(|engine| {
+        Ok(render(
+            engine,
+            dtype,
+            &[],
+            boolean,
+            names,
+            &mut HashMap::new(),
+            true,
+        )?
+        .name
+        .clone())
+    })
 }
 fn evaluate_inner(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
     let mut aliases: Vec<Alias> = serde_json::from_value(request["aliases"].clone())
@@ -264,6 +322,7 @@ fn evaluate_inner(engine: &mut Engine, request: &Value) -> Result<Value, crate::
                     request["bool"].as_str().ok_or("missing Boolean type")?,
                     &request["names"],
                     &mut memo,
+                    false,
                 )?)
                 .map_err(|e| crate::CoreError::Invalid(e.to_string()))?,
             );
@@ -277,6 +336,47 @@ fn evaluate_inner(engine: &mut Engine, request: &Value) -> Result<Value, crate::
         request["bool"].as_str().ok_or("missing Boolean type")?,
         &request["names"],
         &mut memo,
+        false,
     )?)
     .map_err(|e| crate::CoreError::Invalid(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn explicit_composite_names_preserve_explorer_parts() {
+        let mut engine = Engine::default();
+        for (key, tag) in [
+            ("0", "empty"),
+            ("1", "any"),
+            ("a1000", "atom"),
+            ("a1001", "atom"),
+        ] {
+            engine
+                .insert(crate::sets::Node::syntax(key.into(), tag))
+                .unwrap();
+        }
+        let union = engine.combine("union", "a1000", "a1001").unwrap();
+        let names = json!({(union.clone()):"Either"});
+        let form = render(
+            &mut engine,
+            &union,
+            &[],
+            "0",
+            &names,
+            &mut HashMap::new(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(form.name, "Either");
+        assert_eq!(form.tag.as_deref(), Some("union"));
+        assert_eq!(form.parts.as_ref().unwrap().len(), 2);
+        let visible = evaluate(
+            &mut engine,
+            &json!({"left":union,"bool":"0","aliases":[],"names":names}),
+        )
+        .unwrap();
+        assert_eq!(visible["name"], "a1000 | a1001");
+    }
 }

@@ -501,29 +501,28 @@ pub(crate) fn binary(request: &Value) -> Result<Value> {
     if temporal["swap"] == true {
         std::mem::swap(&mut left, &mut right);
     }
-    let receiver = if temporal.is_object()
-        && left.source().is_object()
-        && crate::metric_operation::source(&left)?["key"] != "unit"
-    {
-        left.clone()
-    } else if temporal.is_object()
-        && right.source().is_object()
-        && crate::metric_operation::source(&right)?["key"] != "unit"
-    {
-        right.clone()
-    } else {
-        first.clone()
-    };
+    let receiver =
+        if left.source().is_object() && crate::metric_operation::source(&left)?["key"] != "unit" {
+            left.clone()
+        } else if right.source().is_object()
+            && crate::metric_operation::source(&right)?["key"] != "unit"
+        {
+            right.clone()
+        } else {
+            first.clone()
+        };
     if !request["right"]["handle"].is_null()
         && temporal.is_null()
         && !request["left"]["handle"].is_null()
     {
-        let tag = crate::arena::evaluate(
-            &json!({"method":"get","id":json!(right.expression),"field":"tag"}),
-        )?;
-        crate::metrics::evaluate(
-            &json!({"method":"ensure_source","left":{"key":crate::metric_operation::source(&right)?["key"],"tag":if crate::metric_operation::source(&right)?["key"]=="unit" {"unit"}else{"source"}},"right":{"key":crate::metric_operation::source(&left)?["key"]},"has_expected":true,"expression_tag":tag}),
-        )?;
+        for operand in [&left, &right] {
+            let tag = crate::arena::node(operand.expression.ok_or("missing binary operand")?)?
+                ["tag"]
+                .clone();
+            crate::metrics::evaluate(
+                &json!({"method":"ensure_source","left":crate::metric_operation::source(operand)?,"right":crate::metric_operation::source(&receiver)?,"has_expected":true,"expression_tag":tag}),
+            )?;
+        }
     }
     if temporal.is_null() {
         let accepted = if op == ".." { "string" } else { "number" };

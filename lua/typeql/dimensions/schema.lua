@@ -337,6 +337,7 @@ end
 function M.union(values,options)
   local raw,dtype={},S.empty
   for i,v in ipairs(values) do
+    require('typeql.runtime.declarations').materialize(v)
     assert(S.is(v),'one_of expects dimensions')
     raw[i]=core.unwrap(v)
     if not E.state(raw[i]).plan then

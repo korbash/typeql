@@ -3,7 +3,6 @@ local sets = require('typeql.dimensions.set')
 local scope = require('typeql.dimensions.scope')
 local engine = require('typeql.metric')
 local types = require('typeql.types')
-local result_type = require('typeql.result_type')
 local refs = require('typeql.model_reference')
 local semantics = require('typeql.contract')
 local fields = require('typeql.fields')
@@ -49,10 +48,30 @@ function M.symbol_declaration(state)
   scope.register(value,{kind='metric',name=state.name,domain=state.domain,definition=state.definition})
   return value
 end
+function M.symbol_expression(project,ref)
+  local value=setmetatable({},expr_mt)
+  local state=setmetatable({project=project},{__index=function(_,key)
+    if key~='value' and key~='type' and key~='native_id' and key~='internal' and key~='domain' and key~='source' and key~='decl' and key~='projection' and key~='identity_owner' and key~='component' then return nil end
+    require('typeql.runtime.declarations').materialize(value)
+    local loaded=es[value] or ds[value]
+    return loaded[key]
+  end})
+  rawset(es,value,state);engine.symbol(value,project,state)
+  return value
+end
 function M.resolve_project(project,id)
   if projects[project] then projects[project].id=id end
 end
+function M.failed_expression(project,definition,message,recorded)
+  local value=recorded or setmetatable({},expr_mt)
+  local state=setmetatable({project=project,definition=definition},{__index=function(_,key)
+    if key=='type' or key=='value' or key=='native_id' then error(message,2) end
+  end})
+  rawset(es,value,state);engine.symbol(value,project,state,message)
+  return value
+end
 function M.restore_owner(value,state,id)
+  rawset(es,value,nil);engine.detach(value)
   ds[value]=state
   if state.value then
     local plan=engine.state(state.value).plan
@@ -71,13 +90,13 @@ end
 function M.restore_expression(state,recorded)
   if recorded then
     local pending=rawget(es,recorded)
-    if pending then
-      state.domain=pending.domain;state.source=pending.source;state.implementation=pending.implementation
-      state.definition=pending.definition;state.doc=pending.doc
-      state.type=rawget(pending,'type') or result_type.scalar(pending.declared_type,true).returns
+    if pending and pending.declaration then
+      state.domain=rawget(pending,'domain') or state.domain;state.source=rawget(pending,'source') or state.source;state.implementation=rawget(pending,'implementation')
+      state.definition=rawget(pending,'definition') or state.definition;state.doc=rawget(pending,'doc') or state.doc
+      state.type=rawget(pending,'type') or state.type
     end
     rawset(es,recorded,nil);engine.attach_syntax(recorded,state)
-    M.project_state(state.project).handles[state.native_id]=recorded
+    if state.native_id then M.project_state(state.project).handles[state.native_id]=recorded end
     return recorded
   end
   if state.declaration then
@@ -110,7 +129,7 @@ local function record_declaration(p,decl)
   if ps.append_declaration then ps.append_declaration(decl)
   else ps.declarations[#ps.declarations+1]=decl end
 end
-local backing,wrap,apply,resolve,lookup,finite_backing
+local backing,wrap,apply,resolve,member
 local project_receiver
 local function nonnull(t) return sets.nonnull(t) end
 
@@ -271,6 +290,9 @@ end
 local function owned(t)
   if ds[t] then return ds[t].project end
   local s=sets.state(t)
+  if ds[t] then return ds[t].project end
+  local formula=rawget(s,'formula')
+  if formula then return formula.left and owned(formula.left) or formula.right and owned(formula.right) end
   if s.parts then for _,v in ipairs(s.parts) do local p=owned(v); if p then return p end end end
 end
 local function all_types(t)
@@ -311,10 +333,13 @@ local function identity(row,dimension)
   end
 end
 backing=function(t,p)
+  if not ds[t] then require('typeql.runtime.declarations').materialize(t) end
   if ds[t] and ds[t].value then return ds[t].value end
   if ds[t] and ds[t].operation then
-    local row=finite_backing(t)
-    if row then ds[t].value=row;return row end
+    local records=require("typeql.runtime.declarations")
+    local row=records.set_source(t,true)
+    ds[t].value=row;ds[t].enumerated=ds[t].operation~="product"
+    return row
   end
   p=p or owned(t); assert(p,'dimension has no physical or virtual source: '..tostring(t))
   if not ds[t] then attach(t,p) end
@@ -322,28 +347,12 @@ backing=function(t,p)
   ds[t].value=row
   return row
 end
-finite_backing=function(t)
-  local d=ds[t]
-  local values={sets.String}
-  for _,value in ipairs{d.left,d.right,d.element_type} do if value then values[#values+1]=M.type_of(value) end end
-  local plan=sets.request('finite_values',M.type_of(t),nil,{types=values,set_operation=d.operation,
-    candidate_left=d.left and sets.state(M.type_of(d.left)).key,candidate_right=d.right and sets.state(M.type_of(d.right)).key,
-    element_type=d.element_type and sets.state(d.element_type).key,string=sets.state(sets.String).key})
-  if plan==require('typeql.json').null then return nil end
-  if plan.action=='cross' then return engine.cross_rows(d.project,backing(d.left),backing(d.right)) end
-  local kind=sets.from_key(plan.type,plan)
-  local identity_name=d.literal_identity or 'value'
-  local rows={};for _,value in ipairs(plan.values) do rows[#rows+1]={[identity_name]=value} end
-  d.enumerated=true
-  return engine.value_rows(d.project,sets.name(t),{{name=identity_name,type=d.scalar_type or kind,unique=true}},rows,identity_name,sets.state(sets.carrier(kind)).key)
-end
 sets.on_operation=function(op,t,a,b)
   local p=owned(a) or owned(b)
   if not p then return t end
   assert(not owned(a) or not owned(b) or owned(a)==owned(b),'set operands belong to different projects')
-  local result=sets.alias(t,sets.name(t))
-  ds[result]={type=t,project=p,operation=op,left=a,right=b}
-  return result
+  ds[t]={type=t,project=p,operation=op,left=a,right=b}
+  return t
 end
 function M.product(raw_fields, options)
   local entries=sets.product_entries(raw_fields)
@@ -457,36 +466,13 @@ function M.declare(p,domain,name,returns,options)
   if type(options)=='function' then options={formula=options} end
   options=options or {}
   if not options.formula then return require('typeql.runtime.declarations').metric(p,domain,name,returns,options) end
-  if options.inverse and returns and nullable(returns) then error('invertible metric cannot return null on its domain',2) end
-  serial=serial+1
-  local internal='m'..serial..'_'..name
-  local definition=scope.location()
-  local decl=setmetatable({},decl_mt)
-  local compiled=M.expression(options.formula(domain),domain)
-  if returns then
-    assert(sets.subtype(M.type_of(compiled),returns),'metric formula has incompatible result type')
-  else
-    returns=M.type_of(compiled)
-  end
-  local value=M.unwrap(compiled)
-  if options.inverse and nullable(returns) then error('invertible metric cannot return null on its domain',2) end
-  es[decl]={declaration=true,domain=domain,type=returns,source=domain,project=p,
-    name=name,internal=internal,value=value,inverse=options.inverse==true,
-    definition=definition,formula=options.formula,implementation=options.implementation,doc=options.doc}
-  M.declaration_changed(decl)
-  es[decl].internal=require('typeql.native').request{operation='storage',method='source_symbol',owner=es[decl].native_id,project=M.project_state(p).id,proposed=internal}
-  record_declaration(p,decl)
-  scope.register(decl,{kind='metric',name=name,domain=domain,definition=definition})
-  return decl
+  return require('typeql.runtime.declarations').formula(p,domain,name,returns,options)
 end
 -- Access through products is distinct from inclusion of tuple facts. Each
 -- path records its carrier and whether it exists on every union alternative.
-local access_cache=setmetatable({}, {__mode='k'})
 function M.accessible_types(dtype)
-  if access_cache[dtype] then return access_cache[dtype] end
   local result=sets.request('accessible',dtype)
   for _,part in ipairs(result) do part.type=sets.from_key(part.type) end
-  access_cache[dtype]=result
   return result
 end
 local function decode_candidates(entries,available)
@@ -518,18 +504,15 @@ local function native_candidates(receiver,name,context,method)
   local declarations=require('typeql.json').array()
   local domains={}
   local selected=#require('typeql.namespaces').selected(context)>0
-  local combined=context and context._apply_lookup and not (es[receiver] and es[receiver].projection)
   for id,candidate in ipairs(available) do
     local state=es[candidate.value]
     if state and state.declaration and (not project or require('typeql.project').state(state.project).native_id==require('typeql.project').state(project).native_id) then
       if not synced[state.project] then M.sync_declarations(state.project);synced[state.project]=true end
       local domain=unview(state.domain)
-      domains[#domains+1]=domain;if combined then domains[#domains+1]=state.type end
+      domains[#domains+1]=domain
       declarations[#declarations+1]={id=id,declaration=state.native_id,domain=not project and sets.state(domain).key or nil,name=candidate.entry.name,
         namespace=candidate.namespace,export_path=candidate.export_path,result_local=state.result_local==true,
         rank=candidate.rank,namespace_rank=candidate.namespace_rank,
-        lifted=combined and ds[receiver] and (ds[receiver].lifted_fields or {})[state.name]==candidate.value,
-        catalog_member=combined and ds[receiver] and (ds[receiver].catalog_members or {})[candidate.value]==true,
         visibility=M.declaration_visibility(candidate.value,receiver),eligible=true}
     end
   end
@@ -541,34 +524,20 @@ local function native_candidates(receiver,name,context,method)
   end
   local options={types=domains,declarations=declarations,name=name,selected_namespaces=selected,
     receiver_metric=receiver_state and receiver_state.value and engine.state(receiver_state.value).native_id}
-  local result,preferred
-  if combined and options.receiver_metric then
-    local dtype=M.type_of(receiver)
-    local chain=require('typeql.json').array();local parent=dtype
-    repeat chain[#chain+1]=sets.state(parent).key;local shape=sets.state(parent);parent=shape.filtered and shape.parent or nil until not parent
-    local common,builtins=builtin_inputs();for _,t in ipairs(common) do domains[#domains+1]=t end
-    local raw=M.unwrap(receiver);local fact=sets.is(receiver) and identity(raw,receiver) or raw
-    options.application={dimension=sets.is(receiver),domain_chain=chain,builtins=builtins,fact=fact and engine.state(fact).native_id}
-    local request;request,preferred=sets.prepare(method or 'resolve',dtype,nil,options);request.operation='metric_lookup'
-    result=sets.decode(require('typeql.native').request(request),preferred)
-  else
-    result=sets.request(method or 'candidates',M.type_of(receiver),nil,options)
-  end
+  local result=sets.request(method or 'candidates',M.type_of(receiver),nil,options)
   if method=='catalog' or method=='interface' then
     context._engine_catalog={receiver=receiver,available=available,value=result}
     return result
   end
   local decoded=decode_candidates(result.candidates,available)
-  if result.applied and #decoded==1 then decoded[1].application={response=result.applied,preferred=preferred} end
   return decoded,result.full
 end
 local function candidates(receiver,name,context) return native_candidates(receiver,name,context,'candidates') end
-resolve=function(receiver,name,context,apply_lookup)
+resolve=function(receiver,name,context)
   local supplied=context or scope.capture()
   context={};for k,v in pairs(supplied) do context[k]=v end
   context.values={};for k,v in pairs(supplied.values or {}) do context.values[k]=v end
   context.values.__receiver=receiver
-  context._apply_lookup=apply_lookup==true
   -- Projected output columns stay local when namespaces are selected.
   -- They are part of this result, not additional imported declarations.
   local owner=ds[receiver]
@@ -671,6 +640,7 @@ end
 M.unit=setmetatable({},fact_mt)
 facts[M.unit]={type=sets.Unit,value='unit'}
 function M.contains(dimension,value)
+  require('typeql.runtime.declarations').materialize(dimension)
   assert(sets.is(dimension),'contains expects a dimension')
   if rawequal(value,M.null) or value==nil or facts[value] or not M.is(value) then local result=membership_request('contains_literal',dimension,value);return result end
   local raw=M.unwrap(value)
@@ -697,65 +667,10 @@ function M.contains(dimension,value)
     sets.Bool,source,{member_of=dimension,member=value})
 end
 
-local application_packets=setmetatable({}, {__mode='k'})
-local function application_packet(receiver,domain,result)
-  local domains=application_packets[receiver]
-  if not domains then domains=setmetatable({}, {__mode='k'});application_packets[receiver]=domains end
-  local results=domains[domain]
-  if not results then results=setmetatable({}, {__mode='k'});domains[domain]=results end
-  local packet=results[result]
-  local request,preferred
-  if packet then
-    request={};for k,v in pairs(packet.request) do request[k]=v end
-    preferred=packet.preferred
-  else
-    local common=builtin_inputs()
-    local types={domain,result};for _,t in ipairs(common) do types[#types+1]=t end
-    request,preferred=sets.prepare('application',receiver,nil,{types=types})
-    if #request.nodes==0 then
-      local base={};for k,v in pairs(request) do base[k]=v end
-      results[result]={request=base,preferred=preferred}
-    end
-  end
-  return request,preferred
-end
-apply=function(decl,receiver)
-  if rawequal(receiver,M.null) or receiver==nil then return M.null end
-  local s=assert(es[decl],'expected metric declaration')
-  if not M.is(receiver) then
-    if s.implementation then return s.implementation(receiver) end
-    error('metric application expects a symbolic fact or dimension',2)
-  end
-  local rt=M.type_of(receiver)
-  local raw=M.unwrap(receiver)
-  local root=backing(s.domain)
-  local fact=sets.is(receiver) and identity(raw,receiver) or raw
-  local projection=es[receiver] and es[receiver].projection
-  local bindings=require('typeql.json').object()
-  for name,value in pairs(projection or {}) do bindings[name]=engine.state(value).native_id end
-  local domain=M.type_of(s.domain)
-  local chain=require('typeql.json').array()
-  local parent=rt
-  repeat chain[#chain+1]=sets.state(parent).key;local shape=sets.state(parent);parent=shape.filtered and shape.parent or nil until not parent
-  local _,builtins=builtin_inputs()
-  local semantics,preferred=application_packet(rt,domain,s.type)
-  semantics.domain=sets.state(domain).key;semantics.result=sets.state(s.type).key
-  semantics.domain_chain=chain;semantics.lifted=ds[receiver] and (ds[receiver].lifted_fields or {})[s.name]==decl
-  semantics.projection=projection~=nil;semantics.formula=s.formula~=nil and s.formula~=false
-  semantics.dimension=sets.is(receiver);semantics.identity=s.identity==true
-  semantics.catalog_member=ds[receiver] and (ds[receiver].catalog_members or {})[decl]==true
-  semantics.builtins=builtins
-  local plan=engine.state(root).plan
-  local plans=require('typeql.json').array()
-  if plan then plans[1]={id=plan.id,tag=plan.tag,identity=plan.identity} end
-  local response=require('typeql.native').request{operation='metric_apply',semantics=semantics,
-    project=M.project_state(s.project).id,receiver=engine.state(raw).native_id,value=engine.state(s.value).native_id,
-    domain=engine.state(root).native_id,fact=fact and engine.state(fact).native_id,internal=s.internal,name=s.name,
-    projection=projection and bindings or nil,source_type=require('typeql.ast').source(refs.type_of(root) or domain),
-    graph={version=1,arena=true,plans=plans,source={tag='unit'}}}
-  local value=engine.materialize(response,{project=s.project,source=engine.state(raw).source,parents={s.value,raw},_pins={root,domain,raw,s.value}},preferred)
-  local public=sets.decode(response.public,preferred)
-  return wrap(value,sets.from_key(public.returns,public),source_of(receiver),{decl=decl,identity_owner=s.identity and receiver or nil})
+apply=function(declaration,receiver)
+  local records=require('typeql.runtime.declarations')
+  local value=records.call(declaration,receiver);records.materialize(value)
+  return value
 end
 M.apply=apply
 local methods={}
@@ -800,6 +715,7 @@ function M.is_identity_reference(value)
   return sets.request('identity_reference',state.type,sets.from_key(inputs.right),inputs)
 end
 function methods:import(specification)
+  require("typeql.runtime.declarations").materialize(self)
   assert(sets.is(self),'metric imports require a dimension')
   return require('typeql.dimensions.schema').import(self,specification)
 end
@@ -823,31 +739,20 @@ function M.catalog(t,catalog)
   return t
 end
 function M.row_fields(t) ds[t].row_fields=true;return t end
-function methods:asof(receiver, options)
-  local value = engine.asof(M.unwrap(self), M.unwrap(receiver), options)
-  return wrap(value, sets.union(M.type_of(self), sets.Null), source_of(receiver))
-end
-function methods:at(receiver)
-  local input=sets.is(receiver) and M.unwrap(receiver:fact()) or M.unwrap(receiver)
-  local value=engine.at(M.unwrap(self),input)
-  local result=sets.request('aligned_type',M.type_of(self),nil,{nullable=result_type.is_nullable(engine.state(value).returns)})
-  local dtype=sets.from_key(result)
-  return wrap(value,dtype,source_of(receiver))
-end
-function methods:as_type(dtype)
-  assert(sets.is(dtype),'as_type expects a dimension')
-  local raw=M.unwrap(self)
-  local result=sets.request('cast_type',M.type_of(self),dtype,{declared_parent=ds[dtype] and ds[dtype].declared_parent~=nil,target_name=sets.name(dtype)})
-  return wrap(engine.dimension_cast(raw,dtype),sets.from_key(result),source_of(self))
-end
+function methods:materialization() return engine.state(M.unwrap(self)).materialization end
+function methods:reverse_binding() local state=engine.state(M.unwrap(self));return state.project:_reverse_binding(state.plan) end
 function methods:get_matrix(context) return M.matrix(self,context) end
 function methods:interface(context,options)
   options=options or {}
+  require('typeql.runtime.declarations').materialize(self)
   context=context or scope.capture()
   local supplied=context
   context={};for k,v in pairs(supplied) do context[k]=v end
   context.values={};for k,v in pairs(supplied.values or {}) do context.values[k]=v end
   context.values.__receiver=self
+  local owner=ds[self] or (es[self] and ds[es[self].source])
+  -- Decode row declarations before ranking their lexical provenance.
+  if owner and (owner.group_result or owner.row_fields) then for _ in ipairs(owner.catalog or {}) do end end
   context._available=scope.candidates(context)
   if es[self] and es[self].value and engine.state(es[self].value).shape=='struct' then
     local original=engine.invoke(es[self].value,'interface')
@@ -855,7 +760,6 @@ function methods:interface(context,options)
     for _,entry in ipairs(original.metrics) do items[#items+1]={name=entry.name,metric=wrap(entry.metric,nil,source_of(self)),description=entry.description,rank=1} end
     return {metrics=items,functions=original.functions,common_functions=original.common_functions}
   end
-  local owner=ds[self] or (es[self] and ds[es[self].source])
   if owner and (owner.group_result or owner.row_fields) then
     -- Reuse lexical provenance, but take native handles' metadata from this row.
     local present={};for _,entry in ipairs(context._available) do local state=es[entry.value];present[state and state.native_id or entry.value]=entry end
@@ -875,7 +779,7 @@ function methods:interface(context,options)
   for _,part in ipairs(M.accessible_types(M.type_of(self))) do
     if #part.projection==1 then
       local name=part.projection[1]
-      local ok,value=pcall(function() return lookup(self,name) end)
+      local ok,value=pcall(function() return member(self,name) end)
       if ok and value then
         names[name]=nil
         items[#items+1]={name=name,metric=value,rank=1,origin='projection',projection={name}}
@@ -1053,262 +957,22 @@ function methods:in_(dimension) return M.contains(dimension,self) end
 function methods:not_in(dimension) return M.contains(dimension,self):not_() end
 function methods:returns() return M.type_of(self) end
 function methods:ir() return engine.invoke(M.unwrap(self),'ir') end
-local function operation(receiver,key)
-  local raw=M.unwrap(receiver)
-  local fn=engine.member(raw,key)
-  if type(fn)~='function' then return fn and wrap(fn,nil,source_of(receiver)) or nil end
-  return function(first,...)
-    local args=table.pack(...)
-    if not rawequal(first,receiver) then args=table.pack(first,...) end
-    local actual=raw
-    if key=='literal' and sets.is(args[2]) and (not ds[args[2]] or sets.subtype(args[2],scalar_literals)) and not rawequal(args[1],M.null) and args[1]~=nil then
-      assert(M.accepts_literal(args[2],args[1]),'literal does not belong to '..sets.name(args[2]))
-      if temporal.info(args[2]) and temporal.info(args[2]).kind=='instant' then
-        local value=engine.scalar_call(engine.invoke(raw,'literal',args[1]),'to_timestamp',types.datetime)
-        return wrap(engine.dimension_cast(value,args[2]),args[2],source_of(receiver))
-      end
-    end
-    local input={table.unpack(args,1,args.n)}
-    if key=='filter' then
-      for i,value in ipairs(input) do
-        if M.is_expr(value) and sets.subtype(M.type_of(value),sets.union(sets.Unit,sets.Null)) then
-          input[i]=engine.invoke(M.unwrap(value),'is_not_null')
-        elseif rawequal(value,M.unit) then input[i]=engine.literal(engine.state(raw).project,true,engine.state(raw).source)
-        elseif rawequal(value,M.null) then input[i]=engine.literal(engine.state(raw).project,false,engine.state(raw).source) end
-      end
-    end
-    if key=='literal' and sets.is(args[2]) then input[2]=args[2] end
-    local dimension_argument=(key=='literal' or key=='semantic_subtype') and sets.is(input[2]) and input[2] or nil
-    if dimension_argument then input[2]=nil end
-    local converted=transform(input)
-    if dimension_argument then converted[2]=dimension_argument end
-    if key=='semantic_subtype' and sets.is(args[2]) then converted[2]=args[2] end
-    if key=='literal' and sets.is(args[2]) then converted[2]=args[2] end
-    if (key=='eq' or key=='ne' or key=='lt' or key=='lte' or key=='gt' or key=='gte') and args[1]
-      and temporal.info(M.type_of(receiver)) and (M.is_expr(args[1]) or M.is_value(args[1]))
-      and temporal.info(M.type_of(args[1])) and temporal.info(M.type_of(receiver)).kind=='instant'
-      and temporal.info(M.type_of(args[1])).kind=='instant' then
-      actual=temporal.instant(raw);converted[1]=temporal.instant(converted[1])
-    end
-    if key=='select' and type(args[1])=='table' then
-      local extra={}
-      for _,name in ipairs(args[1]) do
-        if not engine.state(raw).field_map[name] then extra[name]=M.unwrap(lookup(receiver,name)) end
-      end
-      if next(extra) then actual=engine.invoke(raw,'assign',extra) end
-    end
-    local public={receiver=M.type_of(receiver),name=key,arguments={},precision=key=='round' and args[1] or nil,
-      literal_type=key=='literal' and sets.is(args[2]) and args[2] or nil,
-      literal_null=key=='literal' and (args[1]==nil or rawequal(args[1],M.null))}
-    local function public_argument(value)
-      if M.is(value) or facts[value] then public.arguments[#public.arguments+1]={type=M.type_of(value)}
-      elseif value==nil or rawequal(value,M.null) then public.arguments[#public.arguments+1]={kind='nil'}
-      elseif type(value)=='string' or type(value)=='number' or type(value)=='boolean' then
-        public.arguments[#public.arguments+1]={kind=type(value),value=require('typeql.native').scalar(value)}
-      end
-    end
-    if key=='map' then
-      for _,name in ipairs(require('typeql.util').sorted_keys(args[1])) do public_argument(args[1][name]) end
-      public_argument(args[2] and args[2].default)
-    elseif key=='literal' or key=='choose' or key=='coalesce' then
-      for i=1,args.n do if not sets.is(args[i]) then public_argument(args[i]) end end
-    end
-    local result=engine.with_public_operation(public,function() return fn(actual,table.unpack(converted,1,args.n)) end)
-    if key=='metrics' and type(result)=='table' then
-      local out={}
-      for i,entry in pairs(result) do out[i]={entry.name,lookup(receiver,entry.name),entry.description} end
-      return fields.new(out)
-    end
-    if not engine.is_metric(result) then return result end
-    if engine.state(result).shape=='row' then
-      local J=require('typeql.json')
-      local previous=engine.state(raw)
-      local public_fields,assigned=J.object(),J.object()
-      if key=='assign' or key=='alias' or key=='drop' or key=='rename' or key=='select' then
-        for name in pairs(previous.field_map or {}) do public_fields[name]=sets.state(M.type_of(lookup(receiver,name))).key end
-        for name in pairs(previous.semantic_fields or {}) do public_fields[name]=sets.state(M.type_of(lookup(receiver,name))).key end
-      end
-      if key=='assign' or key=='alias' then
-        for _,entry in ipairs(fields.new(args[1]):entries()) do
-          if M.is(entry.value) then assigned[entry.name]=sets.state(M.type_of(entry.value)).key end
-        end
-      end
-      local conditions=J.array()
-      if key=='filter' then for i,condition in ipairs(args) do
-        local predicate=es[condition]
-        conditions[i]={member_of=predicate and predicate.member_of and sets.state(unview(predicate.member_of)).key,
-          same_receiver=predicate and rawequal(predicate.member,receiver) or false}
-      end end
-      local own=ds[receiver] or {}
-      local info=require('typeql.native').request{operation='row_view',receiver=previous.native_id,result=engine.state(result).native_id,
-        name=key,receiver_type=sets.state(unview(M.type_of(receiver))).key,row_fields=own.row_fields~=nil,
-        public_fields=public_fields,assigned=assigned,rename=key=='rename' and J.object(args[1]) or J.object(),
-        drop=key=='drop' and J.array(args[1]) or J.array(),masked=J.object(own.masked_fields or {}),
-        imported=own.imported_fields and J.object(own.imported_fields),conditions=conditions}
-      local hints={};for name,t in pairs(info.hints) do hints[name]=sets.from_key(t) end
-      if info.action=='local' then
-        local output=require('typeql.dimensions.schema').inferred(result,nil,M.type_of(receiver),nil,hints,true)
-        ds[output].masked_fields=info.masked
-        if info.imported~=J.null then ds[output].imported_fields=info.imported end
-        return output
-      elseif info.action=='inherit' then
-        return require('typeql.dimensions.schema').inferred(result,nil,M.type_of(receiver),receiver,hints)
-      elseif info.action=='infer' then
-        return require('typeql.dimensions.schema').inferred(result)
-      end
-      sets.decode(info.types)
-      local dtype=sets.from_key(info.type)
-      local filtered=info.filtered
-      local output=view(dtype,result,engine.state(result).project,key=='filter' and receiver or nil)
-      if filtered then
-        local subset=sets.refine(sets.name(receiver),dtype,{definition=scope.location(),
-          identity_key=engine.state(result).native_id})
-        sets.state(subset).filtered=true
-        ds[subset]=ds[output];ds[subset].type=subset;ds[subset].declared_parent=nil
-        if ds[subset].catalog then M.catalog(subset,ds[subset].catalog) end
-        output=subset
-      end
-      ds[output].physical=ds[receiver] and ds[receiver].physical
-      return output
-    end
-    local inferred_public=engine.state(result)._operation_public
-    if inferred_public then return wrap(result,inferred_public,source_of(receiver)) end
-    return wrap(result,engine.public_type(result,public),source_of(receiver))
+local function read_fields(self,method)
+  local entries={}
+  for _,entry in ipairs(engine.invoke(M.unwrap(self),method):entries()) do
+    entries[#entries+1]={entry.name,require('typeql.runtime.declarations').member(self,entry.name),entry.description}
   end
+  return fields.new(entries)
 end
-lookup=function(receiver,key,internal)
-  if not internal then
-    local path=sets.named_path(M.type_of(receiver),key)
-    if path==require('typeql.json').null then path=nil end
-    if path then
-      local parent=engine.state(M.unwrap(receiver))
-      for _,side in ipairs(path) do receiver=lookup(receiver,side,true) end
-      local state=es[receiver]
-      local raw=engine.state(state.value)
-      local formula={}
-      for k,v in pairs(raw.formula or raw.expression) do formula[k]=v end
-      formula.field_name=key;formula.field_parent=parent.formula or parent.expression
-      local extra={};for k,v in pairs(state) do if k~='value' then extra[k]=v end end
-      return wrap(engine.with_formula(state.value,formula),state.type,state.source,extra)
-    end
+function methods:metrics() return read_fields(self,'metrics') end
+function methods:storage_fields() return read_fields(self,'storage_fields') end
+member=function(receiver,key)
+  local state=es[receiver]
+  if state and rawget(state,'member_namespace') then
+    return require('typeql.runtime.declarations').member(state.namespace_receiver,key,state.member_namespace)
   end
-  if type(key)=='string' then
-    local own=ds[receiver] or es[receiver]
-    local field=own and own.value and (engine.state(own.value).field_map or {})[key]
-    if not field then local grouped=M.group_key(receiver,key);if grouped then return grouped end end
-  end
-  if es[receiver] and engine.state(es[receiver].value).shape=='struct' then
-    local raw=engine.field(es[receiver].value,key)
-    if raw then return wrap(raw,nil,source_of(receiver)) end
-  end
-  local catalog_method=require("typeql.dimensions.schema").catalog_method(receiver,key)
-  if catalog_method then return catalog_method end
-  if es[receiver] and (key=='left' or key=='right') then
-    local selected=sets.request('component',es[receiver].type,nil,{name=key,internal=internal==true})
-    local target=selected~=require('typeql.json').null and sets.from_key(selected) or nil
-    if target then
-      local representation=target
-      local state=es[receiver]
-      local raw=state.projection and state.projection[key] or engine.scalar_call(state.value,'tuple_'..key..'_'..types.state(result_type.value_type(representation)).kind,representation)
-      local extra={}
-      if state.component and ds[state.component] and ds[state.component].operation=='product' then
-        local inner=engine.state(backing(state.component)).plan
-        extra.projection={};extra.component=ds[state.component][key]
-        for name,field in pairs(inner.projections[key]) do extra.projection[name]=state.projection[field] end
-      end
-      if nullable(state.type) then target=sets.union(target,sets.Null) end
-      return wrap(raw,target,state.source,extra)
-    end
-  end
-  local dimension=ds[receiver]
-  if dimension and dimension.row_fields then
-    if key=='fields' then
-      local out={}
-      for _,field in ipairs(engine.state(dimension.value).fields_ordered) do
-        local name=engine.state(field).name;out[name]=wrap(field,nil,receiver)
-      end
-      return out
-    end
-  end
-  if dimension and dimension.group_result and engine.state(dimension.value).source.tag=='group' and (key=='left' or key=='right') then
-    for _,part in ipairs(M.accessible_types(M.type_of(receiver))) do
-      if #part.projection==1 and part.projection[1]==key and sets.state(part.type).tag~='product' then
-        return project_receiver(receiver,{key})
-      end
-    end
-  end
-  if dimension and dimension.operation then
-    if dimension.operation=='product' and (internal or not sets.state(M.type_of(receiver)).fields) and (key=='left' or key=='right') then
-      local row=backing(receiver)
-      local projection={}
-      for name,field in pairs(engine.state(row).plan.projections[key]) do projection[name]=row.fields[field] end
-      return wrap(row.fields[key],unview(dimension[key]),receiver,{projection=projection,component=dimension[key]})
-    elseif dimension.enumerated and key=='value' and (dimension.literal_identity or 'value')=='value' then
-      local row=backing(receiver)
-      return wrap(row.fields.value,unview(receiver),receiver)
-    end
-  end
-  if ds[receiver] and ds[receiver].physical then
-    local field=ds[receiver].value.fields[key]
-    if field~=nil then return wrap(field,nil,receiver) end
-  end
-  if methods[key] and key~='at' then return methods[key] end
-  if M.is_expr(receiver) then local fn=temporal.method(receiver,key);if fn then return fn end end
-  if dimension and dimension.imported_fields and not dimension.imported_fields[key] and key~='at' then
-    if type(dimension.value[key])=='function' then return operation(receiver,key) end
-    error('metric '..tostring(key)..' is not imported in '..sets.name(M.type_of(receiver)),2)
-  end
-  local namespace_context=scope.capture()
-  local row_field=dimension and dimension.row_fields and dimension.value.fields[key]
-  for _,ns in ipairs(not row_field and require('typeql.namespaces').selected(namespace_context) or {}) do
-    if require('typeql.namespaces').state(ns).name==key then
-      return require('typeql.namespaces').bound(ns,function(name)
-        local candidate=resolve(receiver,key..'.'..name,namespace_context)
-        if candidate then return apply(candidate.value,project_receiver(receiver,candidate.path)) end
-        local exported=require('typeql.namespaces').state(ns).values[name]
-        if sets.is(exported) then
-          return require('typeql.namespaces').bound(ns,function(member)
-            local qualified=key..'.'..name..'.'..member
-            local field=assert(resolve(receiver,qualified,namespace_context),'no metric '..qualified)
-            return apply(field.value,project_receiver(receiver,field.path))
-          end,name)
-        end
-        error('no metric '..key..'.'..name,2)
-      end)
-    end
-  end
-  local candidate=resolve(receiver,key,namespace_context,true)
-  if candidate and candidate.application then
-    local s=es[candidate.value];local raw=M.unwrap(receiver);local root=backing(s.domain)
-    local response,preferred=candidate.application.response,candidate.application.preferred
-    -- Resolution sees all same-name candidates. Decode the winner with the
-    -- same alias ordering as explicit apply, including receiver/domain aliases.
-    local _,canonical=application_packet(M.type_of(receiver),unview(s.domain),s.type)
-    local resolved=preferred
-    preferred=setmetatable({}, {__index=function(_,key)return canonical[key] or resolved[key] end})
-    local value=engine.materialize(response,{project=s.project,source=engine.state(raw).source,parents={s.value,raw},_pins={root,s.domain,raw,s.value}},preferred)
-    local public=sets.decode(response.public,preferred)
-    return wrap(value,sets.from_key(public.returns,public),source_of(receiver),{decl=candidate.value,identity_owner=s.identity and receiver or nil})
-  end
-  if candidate then return apply(candidate.value,project_receiver(receiver,candidate.path)) end
-  local owner=es[receiver] and es[receiver].identity_owner
-  if owner and resolve(owner,key,namespace_context) then return lookup(owner,key,internal) end
-  if key=='at' then return methods.at end
-  if sets.is(receiver) and not ds[receiver] and not owned(receiver) then return nil end
-  if dimension and dimension.row_fields then
-    local raw=dimension.value.fields[key]
-    if raw then
-      -- Keep the concrete value when its declaration is outside the imports.
-      local dtype
-      for _,decl in ipairs(dimension.catalog or {}) do
-        if es[decl] and es[decl].name==key then dtype=es[decl].type;break end
-      end
-      return wrap(raw,dtype,receiver)
-    end
-  end
-  local result=operation(receiver,key)
-  if result==nil then error('no metric or operation '..tostring(key)..' in scope for '..sets.name(M.type_of(receiver)),2) end
-  return result
+  return methods[key] or require('typeql.dimensions.schema').catalog_method(receiver,key)
+    or require('typeql.runtime.declarations').member(receiver,key)
 end
 project_receiver=function(receiver,path)
   if #path==0 then return receiver end
@@ -1321,16 +985,21 @@ project_receiver=function(receiver,path)
     local value=engine.materialize(response,{project=engine.state(raw).project,source=engine.state(raw).source},preferred)
     return wrap(value,engine.state(value).returns,receiver)
   end
-  for _,side in ipairs(path or {}) do receiver=lookup(receiver,side) end
+  for _,side in ipairs(path or {}) do receiver=member(receiver,side) end
   return receiver
 end
-sets.lookup=lookup
+sets.lookup=member
 sets.apply=function(receiver,arg)
   if M.is_expr(arg) then return M.contains(receiver,arg) end
   return M.contains(receiver,arg)
 end
-expr_mt.__index=lookup
+expr_mt.__index=member
 expr_mt.__tostring=function(x) local s=es[x];return s and (sets.name(s.type)..'['..tostring(s.source)..']') or '<detached metric>' end
+expr_mt.__eq=function(a,b)
+  if rawequal(a,M.null) then return sets.equal(M.type_of(b),sets.Null) end
+  if rawequal(b,M.null) then return sets.equal(M.type_of(a),sets.Null) end
+  return rawequal(a,b)
+end
 expr_mt.__newindex=function() error('metrics are immutable',2) end
 decl_mt.__index=function(x,key)
   if key=='inverse' then return function(_,value)
@@ -1344,49 +1013,18 @@ decl_mt.__index=function(x,key)
     local found=engine.lookup_unique(input,s.value,identity(root))
     return wrap(found,sets.union(s.domain,sets.Null),source_of(value) or s.domain)
   end end
-  return lookup(x,key)
+  return member(x,key)
 end
 decl_mt.__call=apply
 decl_mt.__tostring=function(x) return sets.name(es[x].domain)..'.'..es[x].name end
 decl_mt.__newindex=expr_mt.__newindex
-local function bin(a,b,symbol)
-  if M.is(a) and M.is(b) then
-    local values=expressions(table.pack(a,b));a,b=values[1],values[2]
-  end
-  local types,builtins={},{}
-  for name,t in pairs(sets) do if sets.is(t) then types[#types+1]=t;builtins[name]=sets.state(t).key end end
-  local parents={}
-  local function argument(value)
-    local t=M.is(value) or M.is_value(value)
-    local dtype=t and M.type_of(value) or sets.Number
-    types[#types+1]=dtype
-    if t then
-      local raw=M.unwrap(value);parents[#parents+1]=raw
-      return {handle=engine.state(raw).native_id},dtype
-    end
-    return {kind=type(value),literal=require('typeql.native').scalar(value)},dtype
-  end
-  local left,at=argument(a);local right,bt=argument(b)
-  local semantics,preferred=sets.prepare('temporal_binary',at,bt,{types=types,builtins=builtins,operator=symbol,
-    integer=sets.state(sets.Integer).key,left_literal=type(a)=='number' and require('typeql.native').scalar(a) or nil,
-    right_literal=type(b)=='number' and require('typeql.native').scalar(b) or nil})
-  local response=require('typeql.native').request{operation='metric_binary',semantics=semantics,operator=symbol,left=left,right=right}
-  local raw=engine.materialize(response,{project=engine.state(parents[1]).project,
-    source=engine.source_from_engine(response.source_metric),parents=parents},preferred)
-  return wrap(raw,engine.state(raw).returns,source_of(M.is(a) and a or b))
-end
-
+decl_mt.__eq=expr_mt.__eq
 for _,mt in ipairs{expr_mt,decl_mt} do
-  mt.__add=function(a,b) return bin(a,b,'+') end
-  mt.__sub=function(a,b) return bin(a,b,'-') end
-  mt.__mul=function(a,b) return bin(a,b,'*') end
-  mt.__div=function(a,b) return bin(a,b,'/') end
-  mt.__concat=function(a,b) return bin(a,b,'..') end
-  mt.__unm=function(x)
-    local info=temporal.info(es[x].type)
-    assert(not info or info.kind~='instant','a timestamp cannot be negated')
-    return wrap(engine.negate(es[x].value),es[x].type,es[x].source)
+  for symbol,name in pairs{['+']='__add',['-']='__sub',['*']='__mul',['/']='__div',['..']='__concat'} do
+    mt[name]=function(a,b) return require('typeql.runtime.declarations').binary(a,b,symbol) end
   end
+  mt.__unm=function(value) return require('typeql.runtime.declarations').unary(value,'-') end
+  mt.__call=function(value,...) return require('typeql.runtime.declarations').call(value,...) end
 end
 function M.physical(p,name,columns,storage)
   local row=p:_model {name=name,metrics=transform(columns)}

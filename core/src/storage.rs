@@ -2526,7 +2526,6 @@ impl Store {
                 }
             }
             Role::Declaration => {
-                add(&value["project"]);
                 for name in ["value", "domain"] {
                     add(&value["application"][name]);
                 }
@@ -2548,7 +2547,6 @@ impl Store {
                 add(&value["file_id"]);
             }
             Role::DimensionSource => {
-                add(&key[0]);
                 add(&value["plan"]);
                 add(&value["expression"]);
                 add(&value["source_id"]);

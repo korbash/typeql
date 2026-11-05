@@ -163,14 +163,21 @@ impl Store {
         body: &T,
         key: Option<&Vec<u8>>,
     ) -> Result<[u8; 32]> {
-        if role == Role::Definition && self.reference_only(id)? {
+        if role == Role::Definition {
             let mut value =
                 serde_json::to_value(body).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            if value["kind"] == "Application" {
+            let reference_only = self.reference_only(id)?;
+            if !reference_only && !value["cell"].is_string() {
+                return self.result_hash(role, body, key);
+            }
+            if reference_only && value["kind"] == "Application" {
                 // Construction inputs are proofs. Parents consume the stable
                 // returned SDK handle, not the recipe's changing input list.
                 value = serde_json::json!({"kind":"Application","result":value["result"]});
             }
+            // Cell inputs and type hashes are already immutable results.
+            // Native projection rows may still be pending publication; folding
+            // their provisional versions would change this hash at a read barrier.
             semantic(&mut value);
             return Ok(Sha256::digest(encode(&(role, value))?).into());
         }

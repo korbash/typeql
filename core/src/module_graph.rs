@@ -8,7 +8,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, CoreError>;
+mod formula_inputs;
+mod formulas;
 mod restore;
+mod set_sources;
 
 #[derive(Default)]
 pub(crate) struct Graph {
@@ -23,6 +26,7 @@ pub(crate) struct Graph {
     type_facades: BTreeMap<String, u64>,
     failed: BTreeMap<String, CoreError>,
     pending_failures: Vec<(u64, CoreError)>,
+    expressions: BTreeMap<u64, formulas::Expression>,
 }
 struct Project {
     display_sequence: u64,
@@ -222,9 +226,32 @@ fn type_facade(
 ) -> Result<u64> {
     let node = crate::context::with_sets(|e| e.node(key))?;
     let metadata = &names[key];
+    let fallback = if node.name.is_empty() {
+        let aliases = names
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, v)| v["named"] == true)
+            .map(|(key, value)| json!({"type":key,"name":value["name"],"rank":1}))
+            .collect::<Vec<_>>();
+        let boolean = crate::context::with(|c| c.store.cell_name("@sdk", "Bool"))?
+            .map(|b| b.metadata["key"].clone())
+            .unwrap_or(json!("0"));
+        crate::context::with_sets(|e| {
+            Ok(crate::type_presentation::evaluate(
+                e,
+                &json!({"left":key,"aliases":aliases,"bool":boolean,"names":{}}),
+            )?["name"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned())
+        })?
+    } else {
+        node.name.clone()
+    };
     let name = label
         .or_else(|| metadata["name"].as_str())
-        .unwrap_or(&node.name);
+        .unwrap_or(&fallback);
     let origin = facades.get(key).copied();
     if name == node.name {
         if let Some(id) = origin {
@@ -250,16 +277,16 @@ fn type_facade(
         || json!(name != node.name && !node.name.is_empty()),
         |alias| json!(alias),
     );
-    if metadata["definition"].is_object() {
+    if metadata["named"] == true && metadata["definition"].is_object() {
         body["definition"] = metadata["definition"].clone();
     }
     if metadata["literal_variants"].is_array() {
         body["literal_variants"] = metadata["literal_variants"].clone();
     }
-    if !node.parts.is_empty() && names.is_object() {
+    if !node.parts.is_empty() {
         body["shape"] = json!({"parts":node.parts.iter().map(|key| type_facade(key,facades,named,None,names)).collect::<Result<Vec<_>>>()?});
     }
-    if node.tag == "product" && names.is_object() {
+    if node.tag == "product" {
         let mut shape = serde_json::Map::new();
         for (name, key) in [("left", &node.left), ("right", &node.right)] {
             if !key.is_empty() {
@@ -317,6 +344,11 @@ impl Graph {
                     .strip_suffix(":native")
                     .or_else(|| key.strip_suffix(":type"))
                     .unwrap_or(key);
+                if key == root {
+                    if let Some(value) = self.values.get(key) {
+                        return Ok(value.clone());
+                    }
+                }
                 if let Some(error) = self.failed.get(root) {
                     return Err(error.clone());
                 }
@@ -331,6 +363,22 @@ impl Graph {
                 .collect::<Result<Vec<_>>>()
                 .map(Value::Array),
             Value::Object(values) => {
+                if values.contains_key("$typeql_set") {
+                    crate::context::with_sets(|e| {
+                        for node in values
+                            .get("nodes")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                        {
+                            e.insert(
+                                serde_json::from_value(node.clone())
+                                    .map_err(|e| CoreError::Invalid(e.to_string()))?,
+                            )?;
+                        }
+                        Ok(())
+                    })?;
+                }
                 let mut out = serde_json::Map::new();
                 for (key, value) in values {
                     let key = if key.starts_with("@typeql:") {
@@ -340,7 +388,11 @@ impl Graph {
                     };
                     out.insert(key, self.resolve(value)?);
                 }
-                Ok(Value::Object(out))
+                if out.contains_key("$typeql_set") {
+                    crate::set_requests::type_expression(&Value::Object(out))
+                } else {
+                    Ok(Value::Object(out))
+                }
             }
             _ => Ok(value.clone()),
         }
@@ -636,7 +688,7 @@ impl Graph {
         definition(
             d.facade,
             json!({"kind":"Dimension","cell":d.cell.0,"key":d.key,"name":d.name,"named":true,"alias":d.alias,"definition":d.location,
-            "description":d.doc,"owner":{"project":p.facade,"dtype":d.facade,"value":row_facade,"representation":repr,"declared_parent":d.parent,"catalog":catalog,"lifted_fields":{},"row_fields":d.row_fields},
+            "description":d.doc,"owner":{"project":p.facade,"dtype":d.facade,"value":row_facade,"representation":repr,"declared_parent":d.parent,"catalog":catalog,"lifted_fields":{},"row_fields":d.row_fields,"declared_fields":fields.keys().map(|name|(name.clone(),true)).collect::<BTreeMap<_,_>>()},
             "metadata":{"native_id":d.metadata,"name":d.name,"kind":storage(&d.key)?["kind"],"base":repr,"parent":d.parent,"properties":properties},
             "shape":null,"canonical":null,"literal_variants":null}),
             false,
@@ -848,7 +900,7 @@ impl Graph {
             type_hash,
             value,
         )?;
-        let facade = handle("cell-field-facade", &cell)?;
+        let facade = handle("cell-field-facade", &(&cell, &record["location"]))?;
         let declaration = handle("cell-field-declaration", &cell)?;
         let internal = if identity {
             d.identity
@@ -932,26 +984,85 @@ impl Graph {
         self.pending_projects.insert(project.into());
         Ok(())
     }
-    fn append(&mut self, record: &Value) -> Result<()> {
-        if let Some(nodes) = record["sets"]
-            .as_array()
-            .or_else(|| record["sets"]["nodes"].as_array())
-        {
-            crate::context::with_sets(|e| {
-                for node in nodes {
-                    e.insert(
-                        serde_json::from_value(node.clone())
-                            .map_err(|e| CoreError::Invalid(e.to_string()))?,
-                    )?;
+    fn append(&mut self, record: &mut Value) -> Result<()> {
+        fn include_sets(record: &Value) -> Result<()> {
+            if let Some(nodes) = record["sets"]
+                .as_array()
+                .or_else(|| record["sets"]["nodes"].as_array())
+            {
+                crate::context::with_sets(|e| {
+                    for node in nodes {
+                        e.insert(
+                            serde_json::from_value(node.clone())
+                                .map_err(|e| CoreError::Invalid(e.to_string()))?,
+                        )?;
+                    }
+                    Ok(())
+                })?;
+            }
+            if let Some(values) = record.as_object() {
+                for (key, value) in values {
+                    if key != "sets" {
+                        include_sets(value)?;
+                    }
                 }
-                Ok(())
-            })?;
+            }
+            if let Some(values) = record.as_array() {
+                for value in values {
+                    include_sets(value)?;
+                }
+            }
+            Ok(())
         }
+        include_sets(record)?;
+        if record["kind"] != "project" {
+            for builtin in record["builtins"].as_array().into_iter().flatten() {
+                let cell = type_cell(text(&builtin["key"])?, &self.named_types)?;
+                crate::context::with(|c| {
+                    c.store.cell_bind(
+                        "@sdk",
+                        text(&builtin["name"])?,
+                        &CellName {
+                            cell,
+                            metadata: builtin.clone(),
+                        },
+                    )
+                })?;
+            }
+        }
+        fn names(graph: &Graph, value: &mut Value) -> Result<()> {
+            if let Some(metadata) = value["sets"]["expression_names"].as_array().cloned() {
+                for annotation in metadata {
+                    let key = graph.resolve(&annotation["value"])?;
+                    value["sets"]["names"][text(&key)?] = annotation["metadata"].clone();
+                }
+                value["sets"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("expression_names");
+            }
+            if let Some(values) = value.as_object_mut() {
+                for (key, value) in values {
+                    if key != "sets" {
+                        names(graph, value)?;
+                    }
+                }
+            }
+            if let Some(values) = value.as_array_mut() {
+                for value in values {
+                    names(graph, value)?;
+                }
+            }
+            Ok(())
+        }
+        names(self, record)?;
         match record["kind"].as_str().unwrap_or("") {
             "project" => self.project(record),
             "restore" => self.restore(record),
             "dimension" => self.dimension(record),
             "field" => self.field(record),
+            "member" | "call" | "binary" | "unary" | "formula" => self.formula(record),
+            "set_source" => self.set_source(record),
             "variants" => self.variants(record),
             "metric_view" | "reference_group" => self.reference_view(record),
             "project_member" | "project_reverse" => self.project_metadata(record),
@@ -989,27 +1100,46 @@ impl Graph {
                 inputs.push(type_cell(key, &self.named_types)?);
             }
         }
-        let cell = complete(
-            CellFormula {
+        let syntax = self
+            .rejected_syntax(record, &mut inputs)
+            .unwrap_or(Value::Null);
+        // A rejected formula has no computed result. Diagnostics belong to
+        // name metadata, so their text cannot mutate a shared formula cell.
+        let cell = crate::context::with(|c| {
+            c.store.cell_put(&CellFormula {
                 operation: format!("invalid-{}", record["kind"].as_str().unwrap_or("node")),
                 inputs,
-                literals: json!({"name":record["name"],"unique":record["unique"],"identity":record["identity"],"nullable":record["nullable"]}),
-            },
-            "error".into(),
-            json!({"error":error.to_string()}),
-        )?;
+                literals: json!({"name":record["name"],"unique":record["unique"],"identity":record["identity"],"nullable":record["nullable"],"syntax":syntax}),
+            })
+        })?;
         let mut diagnostic = record["location"].clone();
         diagnostic["message"] = json!(error.to_string());
+        let name = record["name"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .unwrap_or(format!("@error:{}:{}", cell.0, hash(&record["location"])?));
         crate::context::with(|c| {
             c.store.cell_bind(
                 &scope,
-                record["name"].as_str().unwrap_or(""),
+                &name,
                 &CellName {
-                    cell,
+                    cell: cell.clone(),
                     metadata: json!({"diagnostic":diagnostic}),
                 },
             )
-        })
+        })?;
+        let facade = handle("cell-error-facade", &(&cell, &record["location"]))?;
+        definition(
+            facade,
+            json!({"kind":"Error","cell":cell.0,"project":p.facade,
+            "definition":record["location"],"message":error.to_string()}),
+            false,
+        )?;
+        if let Some(reference) = record["ref"].as_str() {
+            self.values.insert(reference.into(), json!(facade));
+        }
+        Ok(())
     }
     fn callable(&mut self, record: &Value) -> Result<()> {
         let token = text(&record["ref"])?;
@@ -1279,7 +1409,8 @@ pub(crate) fn append(record: &Value, error: Option<CoreError>) -> Result<()> {
     }
     crate::context::with(|c| {
         let mut graph = c.module_graph.borrow_mut();
-        match error.map_or_else(|| graph.append(&record), Err) {
+        let outcome = error.map_or_else(|| graph.append(&mut record), Err);
+        match outcome {
             Err(error @ CoreError::Invalid(_)) => graph.reject(&record, error),
             result => result,
         }
@@ -1405,6 +1536,30 @@ pub(crate) fn single(request: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn anonymous_type_projection_is_identical_at_construction_and_read_barriers() {
+        let mut engine = crate::Engine::memory().unwrap();
+        engine.command("begin").unwrap();
+        engine.with(|| {
+            let key=crate::context::with_sets(|sets| {
+                sets.insert(crate::sets::Node::syntax("0".into(),"empty"))?;
+                sets.insert(crate::sets::Node::syntax("1".into(),"any"))?;
+                let mut number=crate::sets::Node::syntax("n".into(),"atom");number.name="Number".into();number.primitive="number".into();sets.insert(number)?;
+                let mut null=crate::sets::Node::syntax("z".into(),"atom");null.name="Null".into();null.primitive="null".into();sets.insert(null)?;
+                sets.combine("union","n","z")
+            }).unwrap();
+            let facades=BTreeMap::new();let named=BTreeMap::new();
+            let id=type_facade(&key,&facades,&named,None,&json!({(key.clone()):{"named":false,"definition":{"path":"/virtual/first.lua","line":1}}})).unwrap();
+            let before=crate::context::with(|c|c.store.read_definition(id)).unwrap();
+            let dependent=handle("type-projection-reader",&()).unwrap();
+            definition(dependent,json!({"kind":"Fact","dtype":id,"value":1}),false).unwrap();
+            crate::context::with(|c|c.flush()).unwrap();
+            assert_eq!(type_facade(&key,&facades,&named,None,&Value::Null).unwrap(),id);
+            assert_eq!(crate::context::with(|c|c.store.read_definition(id)).unwrap(),before);
+            crate::context::with(|c|c.store.read_definition(dependent)).unwrap();
+            assert_eq!(crate::context::with(|c|c.store.stats())["marked"],0);
+        });
+    }
     #[test]
     fn changing_realization_does_not_invalidate_a_logical_member() {
         let mut engine = crate::Engine::memory().unwrap();

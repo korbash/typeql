@@ -4,6 +4,120 @@ local N=require('typeql.namespaces')
 local S=D.sets
 local expect=require('spec.native_support')
 describe('Warmup caches',function()
+  it('includes resolved field cells in selection identity',function()
+    local native=require('typeql.native')
+    local records=require('typeql.runtime.declarations')
+    local function selected(dtype)
+      local p=tq.project()
+      local Row=p:dimension{name='SelectionInput',identity=tq.Number,metrics={value=tq.returns(dtype)}}
+      local selection=Row:select{'value'}
+      records.materialize(selection)
+      local function cell(value)
+        local id=native.request{operation='module_graph',method='resolve',value=records.symbol(value)}
+        return native.request{operation='storage',method='definition_get',id=id}.cell
+      end
+      return cell(selection),cell(Row)
+    end
+    local number,number_domain=selected(tq.Number)
+    local boolean,boolean_domain=selected(tq.Bool)
+    expect.equal(number_domain,boolean_domain)
+    expect.truthy(number~=boolean)
+  end)
+  it('captures failed expressions without aborting valid lexical bindings',function()
+    require('typeql.native').model_factory(function()
+      local p=tq.project()
+      local Row=p:dimension{name='FailedCapture',identity=tq.Number,metrics={text=tq.returns(tq.String)}}
+      local text=Row.text
+      local broken=text.sub
+      local definitions=require('typeql.runtime.definitions')
+      definitions.save_scope('/virtual/failed-capture.lua',0,1,{text=text,broken=broken,__typeql_locals={text=true,broken=true}},{},true,true)
+      local snapshot=definitions.load_scope('/virtual/failed-capture.lua',0)[1]
+      expect.equal(tq.type_of(snapshot.text),tq.String)
+      expect.raises('no metric or operation sub',function() return tq.type_of(snapshot.broken) end)
+      expect.raises('no metric or operation sub',function()
+        return require('typeql.native').request{operation='module_graph',method='resolve',value=require('typeql.runtime.declarations').symbol(snapshot.broken)..':type'}
+      end)
+      expect.equal(tq.type_of(snapshot.text),tq.String)
+    end)
+  end)
+  it('records explicit field and operation namespaces without synchronous exchanges',function()
+    local native=require('typeql.native')
+    local records=require('typeql.runtime.declarations')
+    local p=tq.project()
+    local Row=p:dimension{name='ExplicitMembers',identity=tq.Number,metrics={sum=tq.returns(tq.Number)}}
+    records.flush()
+    local before=native.transport_totals()
+    local fields,ops=Row.fields,Row.ops
+    local value=fields.sum
+    local count=ops:count()
+    records.flush()
+    local after=native.transport_totals()
+    local methods={};for name,counts in pairs(after.methods) do local previous=before.methods[name] or {0,0};if counts[1]~=previous[1] then methods[name]={counts[1]-previous[1],counts[2]-previous[2]} end end
+    print('explicit namespace transport: '..require('typeql.json').encode(methods))
+    expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
+    expect.equal(after.notifications-before.notifications,1)
+    expect.equal(tq.type_of(value),tq.Number)
+    expect.equal(tq.type_of(count),tq.Integer)
+    local definitions=require('typeql.runtime.definitions')
+    local id=native.request{operation='module_graph',method='resolve',value=records.symbol(fields)}
+    local spec=native.request{operation='storage',method='definition_get',id=id}
+    expect.equal(spec.syntax.member_namespace,'fields')
+    expect.truthy(spec.syntax.namespace_receiver)
+    local operation_id=native.request{operation='module_graph',method='resolve',value=records.symbol(ops)}
+    local operation_spec=native.request{operation='storage',method='definition_get',id=operation_id}
+    expect.truthy(spec.cell~=operation_spec.cell)
+    local restored=definitions.get(id)
+    expect.equal(tq.type_of(restored.sum),tq.Number)
+    expect.equal(Row.fields.absent,nil)
+  end)
+  it('keeps finite set identity fields inside their population',function()
+    local p=tq.project()
+    local A=p:values('FiniteIdentityA',tq.String,{'a'})
+    local B=p:values('FiniteIdentityB',tq.String,{'b'})
+    for _,population in ipairs{A|B,(A|B)&A,(A|B)&~A} do
+      expect.truthy(S.equal(tq.type_of(population.value),tq.type_of(population)))
+    end
+  end)
+  it('records set operators and product projections without synchronous exchanges',function()
+    local native=require('typeql.native')
+    local records=require('typeql.runtime.declarations')
+    records.flush()
+    local before=native.transport_totals()
+    local project=tq.project()
+    local A=project:dimension('SetSyntaxA',tq.Number)
+    local B=project:dimension('SetSyntaxB',tq.Number)
+    local Population=project:dimension(A|B,'SetSyntaxPopulation')
+    project:metrics(Population,{optional=tq.returns(tq.String|tq.Null),pair=tq.returns(tq.product{number=tq.Number,text=tq.String})})
+    local product=A*B
+    local first=product.left
+    records.flush()
+    local after=native.transport_totals()
+    local methods={};for name,counts in pairs(after.methods) do local previous=before.methods[name] or {0,0};if counts[1]~=previous[1] then methods[name]={counts[1]-previous[1],counts[2]-previous[2]} end end
+    print('set syntax transport: '..require('typeql.json').encode(methods))
+    expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
+    expect.equal(after.notifications-before.notifications,1)
+    expect.truthy(tq.is_subtype(tq.type_of(first),A))
+    expect.truthy(tq.is_subtype(A,Population))
+  end)
+  it('records formula members, calls and operators without synchronous exchanges',function()
+    local native=require('typeql.native')
+    local records=require('typeql.runtime.declarations')
+    records.flush()
+    local before=native.transport_totals()
+    local p=tq.project()
+    local Row=p:dimension('SymbolicFormula',tq.Number)
+    p:metric(Row,'amount',tq.Number)
+    local calculation=p:metric(Row,'calculation',function(row) return -(row.amount*2+1) end)
+    local applied=calculation(Row)
+    records.flush()
+    local after=native.transport_totals()
+    local methods={};for name,counts in pairs(after.methods) do local previous=before.methods[name] or {0,0};if counts[1]~=previous[1] then methods[name]={counts[1]-previous[1],counts[2]-previous[2]} end end
+    print('formula transport: '..require('typeql.json').encode(methods))
+    expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
+    expect.equal(after.notifications-before.notifications,1)
+    expect.equal(tq.type_of(applied),tq.Number)
+    expect.equal(tq.type_of(calculation),tq.Number)
+  end)
   it('uses one project in a model factory and independent stores outside it',function()
     local native=require('typeql.native')
     local records=require('typeql.runtime.declarations')
@@ -71,7 +185,7 @@ describe('Warmup caches',function()
     local Row=project:dimension('FormulaDirectoryRow',tq.String)
     project:metric(Row,'name',tq.String)
     local upper=project:metric(Row,'upper',tq.String,function(row) return row.name:upper() end)
-    local id=definitions.publish(upper)
+    local id=native.request{operation='module_graph',method='resolve',value=definitions.publish(upper)}
     local facade=native.request{operation='module_graph',method='resolve',value=records.symbol(project)}
     local saved=native.request{operation='storage',method='definition_get',id=facade}
     expect.equal(saved.declarations[tostring(D.state(upper).native_id)],id)
@@ -185,6 +299,18 @@ describe('Warmup caches',function()
     expect.equal(diagnostics[1].line,D.scope.entry(healthy).definition.line-1)
     local accepted=pcall(expect.raises,'cannot return null',function() end)
     expect.equal(accepted,false)
+  end)
+  it('keeps distinct failed calls as independent diagnostics',function()
+    local native=require('typeql.native')
+    local p=tq.project()
+    local Row=p:dimension('FailedCalls',tq.Number)
+    p:metric(Row,'amount',tq.Number)
+    expect.raises('parameter name',function() Row.amount:parameter('') end)
+    expect.raises('parameter description',function() Row.amount:parameter('valid') end)
+    local diagnostics=native.request{operation='module_graph',method='diagnostics'}
+    expect.equal(#diagnostics,2)
+    expect.truthy(diagnostics[1].line~=diagnostics[2].line)
+    expect.equal(tq.type_of(Row.amount),tq.Number)
   end)
   it('describes a function when unrelated lexical bindings are unavailable',function()
     local scope={values=setmetatable({}, {__pairs=function() error('unavailable lexical binding') end})}

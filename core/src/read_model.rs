@@ -220,6 +220,12 @@ impl PublishedModel {
             return Ok(Self::preparing());
         }
         let object = store.read_definition(id)?;
+        if object["kind"] == "Error" {
+            return Err(object["message"]
+                .as_str()
+                .unwrap_or("invalid formula")
+                .into());
+        }
         let mut seen = HashSet::new();
         let mut descriptor = if request["operation"] == "hover"
             && matches!(

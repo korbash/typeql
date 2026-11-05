@@ -26,7 +26,7 @@ function M.snapshot(value,options)
       local root={name=s.name,shape=s.shape,project=projects[s.project],plan=s.plan and plan(s.plan),source=source(s.source),
         materialization=s.materialization~=nil,fields=json.array(),unused=s.unused==true}
       for _,field in ipairs(s.shape=='scalar' and {v} or s.fields_ordered or {}) do
-        local f=metric.state(field);local scalar=require('typeql.result_type').scalar(f.returns or f.type)
+        local f=metric.state(field);local scalar=require('typeql.dimensions.set').scalar_result(f.returns or f.type)
         types[#types+1]=require('typeql.types').native_id(scalar.type)
         root.fields[#root.fields+1]={kind=require('typeql.types').state(scalar.type).kind,name=f.name,
           expression=expression(f.expression),formula=expression(f.formula or f.expression),type_id=types[#types],nullable=scalar.nullable,

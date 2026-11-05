@@ -68,6 +68,7 @@ local function lexical(path,line)
   end
   return best
 end
+function M.scopes(path) return index(path) end
 local function ancestor(path,outer,inner)
   if not outer or not inner then return true end
   local scopes=index(path)
@@ -278,9 +279,8 @@ function M.candidates(context,wanted)
   end
   local rows=require('typeql.json').array()
   local identities,next_identity={},0
-  local D=require('typeql.dimensions.core')
   for id,candidate in ipairs(out) do
-    local identity=D.is_expr(candidate.value) and D.state(candidate.value).native_id or candidate.value
+    local identity=candidate.value
     if not identities[identity] then next_identity=next_identity+1;identities[identity]=next_identity end
     rows[id]={id=id,identity=identities[identity],origin=candidate.origin,scope_depth=candidate.scope_depth or 0,
       declaration_path=candidate.entry.definition.path,selected_import=candidate.selected_import==true}

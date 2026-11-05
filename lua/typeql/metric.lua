@@ -1,7 +1,7 @@
 local fields_module = require("typeql.fields")
 local contract = require("typeql.contract")
 local model_reference = require("typeql.model_reference")
-local result_type = require("typeql.result_type")
+local sets = require('typeql.dimensions.set')
 local types = require("typeql.types")
 local util = require("typeql.util")
 
@@ -47,7 +47,7 @@ local function new_plan(spec)
   local parent=spec.input or spec.left or spec.right or spec.branches and spec.branches[1]
   spec._project_id=spec._project_id or parent and parent._project_id
   for _, definition in ipairs(spec.schema or {}) do
-    local scalar = result_type.scalar(
+    local scalar = sets.scalar_result(
       definition.returns or definition.type,
       definition.nullable == true
     )
@@ -96,7 +96,6 @@ local function same_source(left,right)
   return require('typeql.native').request{operation='metrics',method='same_source',left=source_descriptor(left),right=source_descriptor(right)}
 end
 
-local scalar_packets=require('typeql.native').transmissions('k')
 local function new_metric(state,object)
   state.syntax=nil
   state.source=state.source or unit_source
@@ -110,13 +109,7 @@ local function new_metric(state,object)
     if p then parents[#parents+1]=p.native_id end
   end
   local returns=state.returns or state.type or types.any
-  local packet=scalar_packets[returns]
-  local scalar_request,preferred
-  if packet then scalar_request,preferred=packet.request,packet.preferred
-  else
-    scalar_request,preferred=sets.prepare('scalar_result',returns)
-    if #scalar_request.nodes==0 then scalar_packets[returns]={request=scalar_request,preferred=preferred} end
-  end
+  local scalar_request,preferred=sets.prepare('scalar_result',returns)
   local expression_pins,formula_pins={},{}
   local draft={project_id=state.project and require('typeql.project').state(state.project).native_id,shape=state.shape,name=state.name,doc=state.doc,unique=state.unique==true,parents=parents,ordered_fields=json.array(),
     explicit_returns=state.returns~=nil,nullable=state.nullable,unused=state.unused==true,
@@ -214,6 +207,14 @@ end
 function M.state(metric)
   return get_state(metric)
 end
+function M.symbol(value,project,syntax,failure)
+  return put_state(value,setmetatable({project=project,syntax=syntax},{__index=function(_,key)
+    if failure then error(failure,2) end
+    require('typeql.runtime.declarations').materialize(value)
+    return get_state(value)[key]
+  end}))
+end
+function M.detach(value) put_state(value,nil) end
 function M.source_from_engine(id) return get_state(native_metric(id)).source end
 function M.from_engine(id) return native_metric(id) end
 local function metric_links(ids)
@@ -286,7 +287,7 @@ function M.attach_syntax(value, spec)
   if spec.value then for k,v in pairs(get_state(spec.value)) do state[k]=v end end
   state.project=spec.project or state.project
   if not state.returns then
-    local scalar=result_type.scalar(spec.type)
+    local scalar=sets.scalar_result(spec.type)
     state.type,state.returns,state._engine_nullable=scalar.type,scalar.returns,scalar.nullable
   end
   state.declared_returns=spec.type
@@ -374,7 +375,7 @@ local function clone(metric, changes)
   end
   if changes ~= nil and changes.type ~= nil and changes.returns == nil then
     state.returns = nil
-    state.nullable = result_type.is_nullable(original.returns or original.type)
+    state.nullable = sets.scalar_result(original.returns or original.type).nullable
   end
   return new_metric(state)
 end
@@ -398,10 +399,10 @@ end
 function M.operation(value,name) return operation(value,name) end
 function M.invoke(value,name,...) return assert(operation(value,name),'unknown operation '..name)(value,...) end
 function M.binary(operator,left,right)
-  local fn=assert(metric_metatable[({['+']='__add',['-']='__sub',['*']='__mul',['/']='__div',['..']='__concat'})[operator]])
-  return fn(left,right)
+  local D=require('typeql.dimensions.core')
+  return require('typeql.runtime.declarations').binary(M.is_metric(left) and D.wrap(left) or left,M.is_metric(right) and D.wrap(right) or right,operator)
 end
-function M.negate(value) return metric_metatable.__unm(value) end
+function M.negate(value) return require('typeql.runtime.declarations').unary(require('typeql.dimensions.core').wrap(value),'-') end
 
 local relation_marker = {}
 
@@ -434,8 +435,8 @@ end
 
 
 local function property_returns(parent_state, returns)
-  if result_type.is_nullable(parent_state.returns) then
-    return result_type.add_null(returns)
+  if sets.scalar_result(parent_state.returns).nullable then
+    return sets.union(returns,sets.Null)
   end
   return returns
 end
@@ -713,21 +714,6 @@ local function append_refinements(left, right)
 end
 
 
-local function binary(metric,other,operator_name,result_type,accepted)
-  local left=get_state(metric)
-  local right_metric=ensure_metric(other,left.project,left.source,left.type)
-  local right=get_state(right_metric)
-  local checks={{method=accepted and 'kind' or 'scalar',name=operator_name,left=metric_descriptor(metric),accepted=accepted},
-    {method='scalar',name=operator_name,left=metric_descriptor(right_metric)}}
-  if accepted then checks[#checks+1]={method='right_kind',name=operator_name,right=metric_descriptor(right_metric),accepted=accepted} end
-  local ast=require('typeql.ast')
-  return new_metric{project=left.project,type=result_type or left.type,source=left.source,
-    parents={metric,right_metric},_checks=checks,_builder={tag='binary',operator=operator_name,
-      left={expression=ast.id(left.expression),formula=ast.id(left.formula or left.expression)},
-      right={expression=ast.id(right.expression),formula=ast.id(right.formula or right.expression)}}}
-end
-
-
 local public_operation
 function M.with_public_operation(spec,callback)
   local previous=public_operation;public_operation=spec
@@ -825,38 +811,10 @@ local function call(metric,name,arguments)
   return native_operation(metric,'call',arguments or {},{call=name})
 end
 
-local function arithmetic(left, right, operator_name)
-  if not M.is_metric(left) then
-    local right_state = require_kind(right, { number = true }, operator_name)
-    left = ensure_metric(left, right_state.project, right_state.source, types.number)
-  end
-  return binary(left, right, operator_name, types.number, { number = true })
+for symbol,name in pairs{['+']='__add',['-']='__sub',['*']='__mul',['/']='__div',['..']='__concat'} do
+  metric_metatable[name]=function(left,right) return M.binary(symbol,left,right) end
 end
-
-
-metric_metatable.__add = function(left, right)
-  return arithmetic(left, right, "+")
-end
-metric_metatable.__sub = function(left, right)
-  return arithmetic(left, right, "-")
-end
-metric_metatable.__mul = function(left, right)
-  return arithmetic(left, right, "*")
-end
-metric_metatable.__div = function(left, right)
-  return arithmetic(left, right, "/")
-end
-metric_metatable.__unm = function(value)
-  return unary(value,"-")
-end
-metric_metatable.__concat = function(left, right)
-  if not M.is_metric(left) then
-    local right_state = get_state(right)
-    left = ensure_metric(left, right_state.project, right_state.source, types.string)
-  end
-  return binary(left, right, "||", types.string, { string = true })
-end
-
+metric_metatable.__unm=M.negate
 
 local function plan_schema_map(plan)
   local result = {}
@@ -872,9 +830,9 @@ local function field_metric(project, plan, definition)
   if definition.physical ~= nil and definition.physical.semantic_type ~= nil then
     value_type = definition.physical.semantic_type
   end
-  local returns = result_type.scalar(
+  local returns = sets.scalar_result(
     value_type,
-    result_type.is_nullable(definition.returns or definition.type)
+    sets.scalar_result(definition.returns or definition.type).nullable
   ).returns
   return new_metric {
     project = project,
@@ -1019,41 +977,6 @@ function M.value_rows(project, name, schema, rows, identity_name, fact_domain)
     _project_id=project and require('typeql.project').state(project).native_id}, {name=name})
 end
 
-function M.cross_rows(project, left, right)
-  local function key(row)
-    local st=get_state(row)
-    local found=st.field_map[st.plan.identity or "__fact"] or st.field_map.value
-    if found then return found end
-    if st.field_map.left and st.field_map.right then
-      return M.scalar_call(st.field_map.left,"tuple",types.any,{st.field_map.right})
-    end
-    local args={}
-    for i=2,#st.fields_ordered do args[#args+1]=st.fields_ordered[i] end
-    assert(st.fields_ordered[1],"product component needs at least one metric")
-    return M.scalar_call(st.fields_ordered[1],"tuple",types.any,args)
-  end
-  if rawequal(get_state(left).plan,get_state(right).plan) then
-    local entries={}
-    for _,field in ipairs(get_state(right).fields_ordered) do entries[#entries+1]={get_state(field).name,field} end
-    right=M.derive_model(right,fields_module.new(entries))
-  end
-  local l,r=key(left),key(right)
-  local schema={{name="left",type=get_state(l).type,metric=l},{name="right",type=get_state(r).type,metric=r}}
-  local projections={left={},right={}}
-  for _,side in ipairs{'left','right'} do
-    local row=side=='left' and left or right
-    for i,field in ipairs(get_state(row).fields_ordered) do
-      local state=get_state(field)
-      local name='__'..side..'_'..i
-      schema[#schema+1]={name=name,type=state.type,returns=state.returns,metric=field}
-      projections[side][state.name]=name
-    end
-  end
-  local plan=new_plan {tag="cross",name="CartesianProduct",left=get_state(left).plan,right=get_state(right).plan,
-    projections=projections,schema=schema}
-  return record_from_plan(project,plan,{name=plan.name})
-end
-
 -- Public frontend operations provide checked result types to the SQL IR.
 function M.anchor(value, receiver)
   local state=get_state(receiver)
@@ -1181,7 +1104,7 @@ function M.model(project, spec)
       type = declaration.type,
       returns = declaration.returns,
       doc = declaration.doc or entry.description,
-      nullable = result_type.is_nullable(declaration.returns),
+      nullable = sets.scalar_result(declaration.returns).nullable,
       unique = declaration.unique,
       unused = declaration.unused,
       unused_origins = declaration.unused
@@ -1207,8 +1130,8 @@ end
 -- before this representation-preserving conversion.
 function M.dimension_cast(value, value_type)
   local state = get_state(value)
-  return clone(value, { returns = result_type.scalar(value_type,
-    result_type.is_nullable(state.returns)).returns })
+  return clone(value, { returns = sets.scalar_result(value_type,
+    sets.scalar_result(state.returns).nullable).returns })
 end
 
 
@@ -1277,7 +1200,7 @@ function M.materialization_read(record)
         -- semantic field aliases unchanged, as the conformance checker does.
         column = state.project.dialect == "snowflake" and value.name:upper() or value.name,
         type = value.type,
-        nullable = result_type.is_nullable(value.returns),
+        nullable = sets.scalar_result(value.returns).nullable,
         unique = value.unique,
       },
     }
@@ -1336,7 +1259,7 @@ local function definitions_from_metrics(metrics, docs)
       formula = state.formula,
       unused = state.unused == true,
       unused_origins = state.unused_origins,
-      nullable = result_type.is_nullable(state.returns),
+      nullable = sets.scalar_result(state.returns).nullable,
       unique = state.unique == true,
       true_refinements = copy_refinements(state.true_refinements),
       false_refinements = copy_refinements(state.false_refinements),
@@ -1595,7 +1518,7 @@ local function normalize_field(record_state, entry, existing)
       unused_origins = declaration.unused
           and { (record_state.name or "<model>") .. "." .. entry.name }
         or nil,
-      nullable = result_type.is_nullable(declaration.returns),
+      nullable = sets.scalar_result(declaration.returns).nullable,
       unique = declaration.unique,
     }
     return {
@@ -1605,7 +1528,7 @@ local function normalize_field(record_state, entry, existing)
       returns = declaration.returns,
       doc = declaration.doc or entry.description,
       unused = declaration.unused,
-      nullable = result_type.is_nullable(declaration.returns),
+      nullable = sets.scalar_result(declaration.returns).nullable,
       unique = declaration.unique,
     }
   end
@@ -2564,7 +2487,7 @@ function M.asof(value, parent, options)
   local state = get_state(found)
   local expression = util.copy_map(state.expression)
   expression.asof = options.fallback or "none"
-  return clone(found, { returns = result_type.add_null(state.returns),
+  return clone(found, { returns = sets.union(state.returns,sets.Null),
     expression = expression, formula = expression })
 end
 
@@ -2574,7 +2497,7 @@ function M.lookup_unique(parent, key, value)
   local state = get_state(found)
   local copy = {}
   for k, v in pairs(state) do copy[k] = v end
-  copy.returns = result_type.add_null(state.returns)
+  copy.returns = sets.union(state.returns,sets.Null)
   copy.expression = util.copy_map(state.expression)
   copy.expression.inverse = true
   return new_metric(copy)

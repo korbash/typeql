@@ -3,7 +3,7 @@
 use super::*;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Location {
     pub path: String,
     pub line: u64,
@@ -11,6 +11,8 @@ pub struct Location {
     last: Option<u64>,
     #[serde(default)]
     main: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope_id: Option<u64>,
 }
 
 /// Positive canonical reads only. Missing/stale/unsupported objects fall back
@@ -38,6 +40,7 @@ pub(super) fn declaration_location(db: &Store, id: u64) -> Result<Option<Locatio
                     first: None,
                     last: None,
                     main: false,
+                    scope_id: None,
                 }));
             }
             _ => return Ok(None),
@@ -212,6 +215,7 @@ pub(super) struct DimensionView {
     physical: bool,
     masked_fields: Option<BTreeMap<String, bool>>,
     imported_fields: Option<BTreeMap<String, bool>>,
+    declared_fields: Option<BTreeMap<String, bool>>,
     #[serde(default)]
     lifted_fields: BTreeMap<String, u64>,
     #[serde(default)]
@@ -243,6 +247,8 @@ pub(super) struct Syntax {
     result_local: bool,
     decl: Option<u64>,
     identity_owner: Option<u64>,
+    member_namespace: Option<String>,
+    namespace_receiver: Option<u64>,
     component: Option<u64>,
     projection: Option<BTreeMap<String, u64>>,
     #[serde(default)]
@@ -392,6 +398,12 @@ pub(super) enum Definition {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cell: Option<String>,
         syntax: Syntax,
+    },
+    Error {
+        cell: String,
+        project: u64,
+        definition: Option<Location>,
+        message: String,
     },
     Function {
         #[serde(default)]
@@ -607,7 +619,11 @@ impl Codec for Definition {
                 if let Some(location) = &s.definition {
                     ids.push(db.file(&location.path, None)?);
                 }
-                ids.extend([s.source, s.domain, s.native_id].into_iter().flatten());
+                ids.extend(
+                    [s.source, s.domain, s.native_id, s.namespace_receiver]
+                        .into_iter()
+                        .flatten(),
+                );
                 ids.extend([s.value, s.dtype]);
                 ids.extend(
                     [s.decl, s.identity_owner, s.component]
@@ -624,6 +640,11 @@ impl Codec for Definition {
                 ids.extend(captures);
             }
             Self::Literal { .. } => {}
+            Self::Error { definition, .. } => {
+                if let Some(location) = definition {
+                    ids.push(db.file(&location.path, None)?);
+                }
+            }
             Self::Fact { dtype, .. } => ids.push(*dtype),
             Self::Application {
                 function_id,
@@ -957,6 +978,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 let Some(id) = db.find_selected_id(Role::Definition, &selector)? else {
                     return Ok(Value::Null);
                 };
+                db.check_roots(&[id])?;
                 let bindings = match db.load(Role::Definition, &id)? {
                     Some(Definition::LexicalScope { bindings, .. }) => bindings,
                     None => return Ok(Value::Null),
@@ -1230,6 +1252,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                                     {
                                         if syntax.native_id.is_some()
                                             && old.native_id == syntax.native_id
+                                            && old.definition == syntax.definition
                                         {
                                             continue;
                                         }
@@ -1434,6 +1457,36 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lexical_reads_recheck_unchanged_inputs_but_reject_changed_results() {
+        let db = Store::memory().unwrap();
+        let input = db.allocate().unwrap();
+        db.save(
+            Role::Definition,
+            &input,
+            &Definition::Literal { value: json!(1) },
+        )
+        .unwrap();
+        evaluate(
+            &db,
+            &json!({"method":"lexical_put","path":"/capture.lua","offset":0,"ordinal":1,
+            "bindings":{"input":{"value":{"kind":"Object","value":input},"local":true}}}),
+        )
+        .unwrap();
+        db.invalidate(&[input]).unwrap();
+        let request = json!({"method":"lexical_get","path":"/capture.lua","offset":0,"ordinal":1});
+        assert_eq!(
+            evaluate(&db, &request).unwrap()["input"]["value"]["value"],
+            input
+        );
+        db.save(
+            Role::Definition,
+            &input,
+            &Definition::Literal { value: json!(2) },
+        )
+        .unwrap();
+        assert!(evaluate(&db, &request).unwrap().is_null());
+    }
     #[test]
     fn sdk_module_capture_does_not_require_a_model_declaration() {
         let db = Store::memory().unwrap();

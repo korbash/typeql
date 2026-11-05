@@ -1,6 +1,5 @@
 -- One return contract, shared by declarations, schemas and navigation.
 local sets=require('typeql.dimensions.set')
-local results=require('typeql.result_type')
 local util=require('typeql.util')
 local M={}
 local contracts=setmetatable({}, {__mode='k'})
@@ -12,11 +11,9 @@ function M.metric(returns,options)
   assert(type(options)=='table','metric options must be a table')
   local data={returns=returns,nullable=options.nullable==true,unique=options.unique==true,
     doc=options.doc,unused=options.unused==true,definition=options.definition}
-  local scalar
   local function get(key)
     if key=='type' or key=='returns' and data.nullable then
-      scalar=scalar or results.scalar(returns,data.nullable)
-      return scalar[key]
+      return sets.scalar_result(returns,data.nullable)[key]
     end
     if key~='nullable' then return data[key] end
   end

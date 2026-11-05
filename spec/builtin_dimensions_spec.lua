@@ -20,13 +20,10 @@ describe('Built-in dimensions and temporal precision',function()
     }}
     local position=Event.maybe:row_number{order_by={Event.at,Event.id}}
     expect.truthy(S.equal(tq.type_of(position),tq.Integer))
-    local ok,err=pcall(function() return Event.id:row_number{} end)
-    expect.falsy(ok);expect.contains(err,'requires order_by')
-    ok,err=pcall(function() return Event.id:row_number{order_by=Event.id,offset=2} end)
-    expect.falsy(ok);expect.contains(err,'does not accept offset')
+    expect.raises('requires order_by',function() return Event.id:row_number{} end)
+    expect.raises('does not accept offset',function() return Event.id:row_number{order_by=Event.id,offset=2} end)
     local Other=p:dimension{name='OtherRow',identity=tq.Integer}
-    ok,err=pcall(function() return Event.id:row_number{order_by=Other.id} end)
-    expect.falsy(ok);expect.contains(err,'must have the metric source')
+    expect.raises('must have the metric source',function() return Event.id:row_number{order_by=Other.id} end)
   end)
   it('models refinements and overlapping calendar boundaries',function()
     expect.truthy(tq.is_subtype(tq.Year,tq.Month))

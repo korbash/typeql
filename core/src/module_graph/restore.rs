@@ -80,10 +80,13 @@ impl Graph {
                 self.values
                     .insert(format!("{token}:native"), spec["native_id"].clone());
             }
-            "Dimension" | "Expression" if spec["cell"].is_string() => {
+            "Dimension" | "Expression" | "Error" if spec["cell"].is_string() => {
                 let cell = CellId(text(&spec["cell"])?.into());
                 self.cells.insert(id, cell);
-                if spec["kind"] == "Dimension" {
+                if spec["kind"] == "Error" {
+                    self.failed
+                        .insert(token.into(), text(&spec["message"])?.into());
+                } else if spec["kind"] == "Dimension" {
                     self.values
                         .insert(format!("{token}:type"), spec["key"].clone());
                 } else {

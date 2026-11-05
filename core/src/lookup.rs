@@ -51,13 +51,13 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     for key in ["dimension", "domain_chain", "builtins"] {
         semantics[key] = request["application"][key].clone()
     }
-    semantics["projection"] = json!(false);
+    semantics["projection"] = request["application"]["projection"].clone();
     semantics["lifted"] = descriptor["lifted"].clone();
     semantics["catalog_member"] = descriptor["catalog_member"].clone();
     let applied = crate::lowering::apply(
         &json!({"semantics":semantics,"receiver":request["receiver_metric"],"fact":request["application"]["fact"],
         "project":declaration["project"],"value":application["value"],"domain":application["domain"],"internal":application["internal"],"name":declaration["name"],
-        "source_type":application["source_type"],"graph":application["graph"]}),
+        "source_type":application["source_type"],"graph":application["graph"],"projection":request["application"]["projection_fields"]}),
     )?;
     result["value"]["applied"] = applied;
     Ok(result)

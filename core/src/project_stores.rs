@@ -149,6 +149,7 @@ fn references(value: &Value, targets: &mut BTreeSet<u16>) {
                         | "location"
                         | "definition"
                         | "arguments"
+                        | "scope"
                 ) || key == "value" && literal
                 {
                     continue;
@@ -191,8 +192,10 @@ fn symbol_stores(root: &Rc<CoreContext>, value: &Value, targets: &mut BTreeSet<u
             }
         }
         Value::Object(values) => {
-            for value in values.values() {
-                symbol_stores(root, value, targets);
+            for (key, value) in values {
+                if key != "scope" {
+                    symbol_stores(root, value, targets);
+                }
             }
         }
         _ => {}

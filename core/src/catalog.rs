@@ -263,6 +263,12 @@ pub(crate) fn resolve(request: &mut Value) -> Result<(), crate::CoreError> {
             .and_then(Value::as_array_mut)
         {
             for descriptor in declarations {
+                if ["domain", "result", "name", "identity"]
+                    .iter()
+                    .all(|key| !descriptor[key].is_null())
+                {
+                    continue;
+                }
                 if let Some(id) = descriptor["declaration"].as_u64() {
                     if catalog.declarations.get(&id)?.is_none() {
                         context.store.check_current(id)?;
@@ -324,7 +330,7 @@ pub(crate) fn metric_data(id: u64) -> Result<Rc<Metric>, crate::CoreError> {
             .borrow()
             .metrics
             .get(&id)?
-            .ok_or(crate::CoreError::Invalid("unknown metric handle".into()))
+            .ok_or_else(|| crate::CoreError::Invalid("unknown metric handle".into()))
     })
 }
 

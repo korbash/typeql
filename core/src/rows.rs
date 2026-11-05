@@ -385,7 +385,7 @@ pub(crate) fn project_group(request: &Value) -> Result<Value> {
                     crate::arena::put(json!({"tag":"grouping_flag","value":node["value"]}))?;
                 let literal = crate::arena::put(json!({"tag":"literal","value":flag}))?;
                 let check = crate::arena::put(
-                    json!({"tag":"binary","operator":"=","left":grouping,"right":literal}),
+                    json!({"tag":"compare","operator":"=","left":grouping,"right":literal}),
                 )?;
                 condition = Some(if let Some(previous) = condition {
                     crate::arena::put(

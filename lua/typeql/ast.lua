@@ -25,6 +25,7 @@ local function handle(value)
   return {_runtime=id}
 end
 function M.source(value)
+  if type(value)=='table' and rawget(value,'tag')=='unit' then return {tag='unit'} end
   local id=canonical_sources[value]
   return id and {source_id=id} or handle(value)
 end
@@ -165,7 +166,7 @@ function M.plan(id)
   for i,child in ipairs(spec.branches) do p.branches=p.branches or {};p.branches[i]=M.plan(child) end
   for i,c in ipairs(spec.schema) do
     local t=require('typeql.dimensions.set').from_key(c.type_key)
-    p.schema[i]={name=c.name,type=t,returns=c.nullable and require('typeql.result_type').add_null(t) or t,
+    p.schema[i]={name=c.name,type=t,returns=c.nullable and require('typeql.dimensions.set').union(t,require('typeql.dimensions.set').Null) or t,
       unique=c.unique,nullable=c.nullable,unused=c.unused,doc=c.description~=json.null and c.description or nil,
       physical=c.physical~=json.null and c.physical or nil,formula=c.formula~=json.null and M.ref(c.formula,nil,{}) or nil}
   end
@@ -272,6 +273,9 @@ end
 -- A saved source is a row ID, not a decoded source tree. Property access reads
 -- one row; child links stay IDs until the operation actually follows them.
 function M.source_from_id(id)
+  local record=native.request{operation='catalog',method='source_node',id=id}
+  if record.data.tag=='plan' then local plan=M.plan(record.data.id);canonical_sources[plan]=id;return plan end
+  if record.data.tag=='unit' then return require('typeql.metric').unit_source() end
   local value={}
   source_proxies[value]=true
   local function read()

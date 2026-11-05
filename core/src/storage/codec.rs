@@ -269,7 +269,6 @@ impl Codec for catalog::Metric {
         {
             ids.push(s.file(&location.path, None)?);
         }
-        ids.extend(self.project_id);
         ids.extend(self.plan);
         ids.extend(self.expression.map(|n| n as u64));
         ids.extend(self.formula.map(|n| n as u64));
@@ -725,19 +724,14 @@ impl Codec for Function {
 plain!(
     catalog::DimensionSource,
     |v: &catalog::DimensionSource, s: &Store, _: Role, k: &[u8]| {
-        let (project, key): (u64, String) = decode(k)?;
+        let (_, key): (u64, String) = decode(k)?;
         refs(
             s,
             [key],
-            [
-                Some(project),
-                v.plan,
-                v.expression.map(|id| id as u64),
-                v.source_id,
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
+            [v.plan, v.expression.map(|id| id as u64), v.source_id]
+                .into_iter()
+                .flatten()
+                .collect(),
         )
     }
 );

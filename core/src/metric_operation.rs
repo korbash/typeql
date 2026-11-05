@@ -385,7 +385,7 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
                 )
                 .into());
             }
-            if let Some(result) = result {
+            if let Some(result) = result.filter(|_| !options["returns"].is_string()) {
                 returns = builtin(s, result)?;
             }
             for a in args {

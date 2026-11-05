@@ -16,7 +16,13 @@ end
 -- the caller has converted those keys to dimensions, without retaining graphs.
 local response_types = setmetatable({}, {__mode='k'})
 local methods, mt = {}, {}
-local function state(x) return assert(states[x], 'expected a dimension') end
+local function state(x)
+  if not states[x] then
+    local records=package.loaded['typeql.runtime.declarations']
+    if records and records.symbol(x) then records.materialize(x) end
+  end
+  return assert(states[x], 'expected a dimension')
+end
 M.state = state
 function M.symbol(name,ref,definition)
   local value=setmetatable({},mt)
@@ -28,17 +34,13 @@ function M.symbol(name,ref,definition)
 end
 function M.bind_symbol(value,loaded)
   local shape={};for key,item in pairs(states[loaded]) do shape[key]=item end
-  shape.definition=rawget(states[value],'definition') or shape.definition
+  if shape.alias_of==value then states[loaded].alias_of=nil;shape.alias_of=loaded~=value and loaded or nil end
+  shape.definition=states[value] and rawget(states[value],'definition') or shape.definition
   states[value]=shape
+  setmetatable(value,mt)
   if not shape.alias_of and not shape.canonical_of then cache[shape.key]=value end
 end
 function M.canonical(value) return cache[state(value).key] end
-function M.canonical_snapshot()
-  local previous=cache
-  cache=setmetatable({}, {__mode="v",__index=previous})
-  return previous
-end
-function M.restore_canonical_snapshot(values) cache=values end
 function M.restore_canonical(value,canonical)
   local s=state(value)
   if canonical and canonical~=value then s.canonical_of=canonical
@@ -86,10 +88,23 @@ local function construction(method,a,b)
 end
 M.carrier=function(x) return construction('carrier',x) end
 M.nonnull=function(x) return construction('nonnull',x) end
-M.union=function(a,b) return construction('union',a,b) end
-M.intersection=function(a,b) return construction('intersection',a,b) end
-M.negate=function(a) return construction('negate',a) end
-M.product=function(a,b) return construction('product',a,b) end
+local function expression(method,a,b,fields)
+  local value=setmetatable({},mt)
+  local shape={formula={operation=method,left=a,right=b,fields=fields},definition=caller_definition()}
+  states[value]=setmetatable(shape,{__index=function(_,key)
+    local result=M.request('union',value,M.empty)
+    local loaded=M.from_key(result.type,result)
+    local decoded={};for name,item in pairs(state(loaded)) do decoded[name]=item end
+    for _,name in ipairs{'name','definition','description','alias_of','literal_variants'} do local item=rawget(shape,name);if item~=nil then decoded[name]=item end end
+    states[value]=decoded
+    return decoded[key]
+  end})
+  return value
+end
+M.union=function(a,b) return expression('union',a,b) end
+M.intersection=function(a,b) return expression('intersection',a,b) end
+M.negate=function(a) return expression('negate',a) end
+M.product=function(a,b) return expression('product',a,b) end
 -- Named products have a canonical field order and a binary SQL representation.
 -- Names are part of set identity, not aliases for positional components.
 function M.product_entries(fields)
@@ -102,11 +117,7 @@ function M.product_entries(fields)
   return entries
 end
 function M.named_product(entries,binary)
-  local fields,values=require('typeql.json').array(),{}
-  for i,entry in ipairs(entries) do values[i]=entry.value;fields[i]={name=entry.name,type=state(entry.value).key} end
-  local result=M.request('named_product',binary,nil,{types=values,fields=fields})
-  if result.reference=='left' then return binary end
-  return assert(M.from_key(result.type))
+  return expression('named_product',binary,nil,entries)
 end
 local named_path_stats={hits=0,misses=0}
 local packet_count,packet_nodes,packet_roots=0,0,0
@@ -125,13 +136,16 @@ function M.literal(value,primitive)
   return assert(M.from_key(result.type,result))
 end
 -- The adapter retains syntax nodes; Rust owns all set decisions.
-local responses={}
 function M.from_key(key,response)
   local value=response and response_types[response] and response_types[response][key] or cache[key]
   if value or key==nil or key=='' then return value end
   local result=require('typeql.native').request{operation='sets',method='restore',left=key}
   M.decode(result,{})
   return assert(M.from_key(key,result),'missing saved dimension '..key)
+end
+function M.scalar_result(value,nullable)
+  local result=M.request('scalar_result',value,nil,{add_null=nullable==true})
+  return {type=M.from_key(result.type,result),returns=M.from_key(result.returns,result),nullable=result.nullable}
 end
 local function import(nodes,preferred,root)
   -- Reuse immutable Lua types supplied by the caller. Only new nodes need
@@ -171,7 +185,6 @@ local function import(nodes,preferred,root)
   return resolved
 end
 function M.end_command()
-  responses={}
   transmitted=require('typeql.native').transmissions()
   packet_count,packet_nodes,packet_roots=0,0,0
 end
@@ -181,16 +194,25 @@ function M.prepare(method,a,b,options)
   for _,t in ipairs(options and options.types or {}) do roots[#roots+1]=t end
   local packet
   do
-    local preferred,descriptions,seen={},json.array(),{}
+    local preferred,descriptions,seen,pending={},json.array(),{},{}
     local function remember(x)
       if not x then return end
       local s=state(x)
+      if rawget(s,'formula') and not rawget(s,'key') then
+        if seen[x] then return end;seen[x]=true;pending[#pending+1]=x
+        local f=rawget(s,'formula');remember(f.left);remember(f.right)
+        for _,field in ipairs(f.fields or {}) do remember(field.value) end
+        return
+      end
+      local R=package.loaded['typeql.runtime.declarations']
+      if R and R.symbol(x) and not rawget(s,'key') then return end
       if seen[s.key] then return end
       seen[s.key]=true;preferred[s.key]=x
       -- Known nodes need their Lua owner map, but no new syntax descriptor.
       local n
       if method=='declaration' or not transmitted[s.key] then
-        n={key=s.key,tag=s.tag,name=s.name,schema=s.schema,singleton=s.singleton,
+        local canonical=s;while rawget(canonical,'alias_of') do canonical=state(rawget(canonical,'alias_of')) end
+        n={key=s.key,tag=s.tag,name=rawget(canonical,'name') or rawget(s,'name'),schema=s.schema,singleton=s.singleton,
           temporal=s.temporal,unit=s.unit,step=s.step,predicate=s.predicate,base_union=s.base_union}
         descriptions[#descriptions+1]=n
       end
@@ -213,14 +235,31 @@ function M.prepare(method,a,b,options)
     remember(a);remember(b)
     for _,t in ipairs(options and options.types or {}) do remember(t) end
     local known=json.array();for key in pairs(preferred) do known[#known+1]=key end
-    packet={preferred=preferred,known=known,descriptions=descriptions}
+    packet={preferred=preferred,known=known,descriptions=descriptions,pending=pending}
   end
   local nodes=json.array()
   for _,n in ipairs(packet.descriptions) do if method=='declaration' or not transmitted[n.key] then nodes[#nodes+1]=n end end
-  local request={known=packet.known,operation='sets',method=method,nodes=nodes,
-    left=a and state(a).key,right=b and state(b).key,null=state(M.Null).key}
+  local function reference(value)
+    if not value then return nil end
+    local shape=state(value);local formula=rawget(shape,'formula')
+    if formula and not rawget(shape,'key') then
+      local fields
+      if formula.fields then fields=json.array();for i,entry in ipairs(formula.fields) do fields[i]={name=entry.name,type=reference(entry.value)} end end
+      return {['$typeql_set']=formula.operation,left=reference(formula.left),right=reference(formula.right),fields=fields,null=state(M.Null).key}
+    end
+    local R=package.loaded['typeql.runtime.declarations']
+    return R and R.symbol(value) and not rawget(shape,'key') and R.symbol(value)..':type' or shape.key
+  end
+  local left,right=reference(a),reference(b)
+  if type(left)=='table' then left.nodes=nodes end;if type(right)=='table' then right.nodes=nodes end
+  local request={known=packet.known,operation='sets',method=method,nodes=nodes,left=left,right=right,null=state(M.Null).key}
   for name,value in pairs(options or {}) do if name~='types' then request[name]=value end end
-  return request,packet.preferred
+  return request,packet.preferred,packet.pending
+end
+function M.syntax(value)
+  local shape=state(value)
+  if not rawget(shape,"formula") or rawget(shape,"key") then return nil end
+  return M.prepare("declaration",value).left
 end
 function M.decode(result,preferred)
   if type(result)=='table' and result.nodes then
@@ -246,13 +285,7 @@ function M.request(method,a,b,options)
   return M.decode(result,preferred)
 end
 
-local function analyze(method,a,b,value)
-  local key=method..':'..state(a).key..':'..(b and state(b).key or '')
-  if value==nil and responses[key]~=nil then return responses[key] end
-  local result=M.request(method,a,b,{value=value})
-  if value==nil then responses[key]=result end
-  return result
-end
+local function analyze(method,a,b,value) return M.request(method,a,b,{value=value}) end
 function M.is_empty(x) return analyze('empty',x) end
 function M.subtype(a,b) return analyze('subtype',a,b) end
 function M.equal(a,b) return analyze('equal',a,b) end
@@ -281,7 +314,12 @@ function M.name(x)
   return table.concat(names,s.tag=='union' and ' | ' or ' & ')
 end
 function M.alias(x,name,definition)
-  local s={}; for k,v in pairs(state(x)) do s[k]=v end
+  local original=state(x)
+  if rawget(original,'formula') and not rawget(original,'key') then
+    local f=rawget(original,'formula');local value=expression(f.operation,f.left,f.right,f.fields)
+    local shape=states[value];shape.alias_of=x;shape.name=name;shape.definition=definition or rawget(original,'definition');return value
+  end
+  local s={}; for k,v in pairs(original) do s[k]=v end
   s.alias_of=s.alias_of or x
   s.name=name; s.definition=definition or s.definition; s.key=nil
   local y=node(s); state(y).key=state(x).key
@@ -292,8 +330,7 @@ function M.restore(key,spec)
   if not spec.alias then
     while state(base).alias_of do base=state(base).alias_of end
     local s=state(base)
-    local composite=s.tag=='union' or s.tag=='intersection' or s.tag=='product' or s.tag=='not'
-    if s.name==spec.name and not (spec.isolate and composite) then
+    if s.name==spec.name and not spec.isolate then
       s.definition=spec.definition;s.description=spec.description
       cache[key]=base;return base
     end
@@ -305,7 +342,7 @@ function M.restore(key,spec)
   return value
 end
 function M.public_union(a,b)
-  local result=construction('public_union',a,b)
+  local result=expression('public_union',a,b)
   return M.on_operation and M.on_operation('union',result,a,b) or result
 end
 function methods:is_subset(other) return M.subtype(self,other) end

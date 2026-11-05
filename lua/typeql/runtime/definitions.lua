@@ -203,7 +203,7 @@ local function presentation_keys(value)
   visit(value)
   return keys
 end
-local function definition_id(value,path,component_id,canonical)
+local function definition_id(value,path,component_id)
   if value==nil then return N.identity('sdk-literal',J.null,false) end
   if rawequal(value,D.null) then return N.identity('sdk-fact',{type=S.state(S.Null).key,value=J.null},false) end
   if S.is(value) then
@@ -211,8 +211,10 @@ local function definition_id(value,path,component_id,canonical)
     local metadata=T.peek(value)
     local signature={key=st.key,name=S.name(value),named=st.name~=nil,alias=st.alias_of~=nil,definition=location(st.definition),description=st.description,filtered=st.filtered==true,literal_variants=st.literal_variants,metadata=metadata and metadata.native_id}
     signature.shape=type_shape(st,component_id)
-    signature.canonical=canonical and component_id(canonical) or nil
     local owner=D.stored_owner(value)
+    -- Reconstructed grouping types can choose another display alias. Their
+    -- fields still belong to the same native formula, independently of its label.
+    if owner and owner.group_result then return N.identity('sdk-group-dimension',{key=st.key,project=project_id(owner.project),value=E.state(owner.value).native_id},false) end
     if owner then
       local data={project=project_id(owner.project),value=owner.value and E.state(owner.value).native_id,catalog=J.array(),lifted_fields=J.object()}
       for _,name in ipairs{'type','representation','left','right','element_type','scalar_type','declared_parent'} do data[name]=reference(owner[name]) end
@@ -292,8 +294,8 @@ end
 function M.publish(value,selector,reuse_known)
   local symbol=published_reference(value,reuse_known);if symbol then return symbol end
   -- Flush pending expression types before recording legacy facade identities.
-  N.request{operation='storage',method='flush'}
-  local original_types=S.canonical_snapshot()
+  local owner=D.stored_owner(value) or D.is_expr(value) and D.state(value)
+  N.request{operation='storage',method='flush',project=owner and project_id(owner.project)}
   local seen={}
   local pending=J.array()
   local function flush_definitions()
@@ -302,14 +304,11 @@ function M.publish(value,selector,reuse_known)
     pending=J.array()
   end
   local identities={}
-  local canonical_views={}
   local function identify(value,path)
     local symbol=published_reference(value);if symbol then return symbol end
     if value==nil then return definition_id(nil,path) end
     if identities[value] then return identities[value] end
-    local primary=S.is(value) and original_types[S.state(value).key]
-    canonical_views[value]=primary~=value and primary or nil
-    local id=definition_id(value,path,identify,canonical_views[value])
+    local id=definition_id(value,path,identify)
     identities[value]=id
     return id
   end
@@ -337,10 +336,9 @@ function M.publish(value,selector,reuse_known)
       local st=S.state(value)
       -- Ensure every referenced type has a durable native row before publishing.
       S.request('restore',value)
-      spec={kind='Dimension',key=st.key,name=S.name(value),named=st.name~=nil,definition=location(st.definition),description=st.description,alias=st.alias_of~=nil,filtered=st.filtered==true,literal_variants=st.literal_variants}
+      spec={kind='Dimension',key=st.key,name=S.name(value),named=st.name~=nil,definition=st.name and location(st.definition) or nil,description=st.description,alias=st.alias_of~=nil,filtered=st.filtered==true,literal_variants=st.literal_variants}
       spec.presentation_keys=presentation_keys(value)
       spec.shape=type_shape(st,save)
-      spec.canonical=canonical_views[value] and save(canonical_views[value]) or nil
       local own=D.stored_owner(value)
       if own then
         local owner={masked_fields=own.masked_fields and bools(own.masked_fields),imported_fields=own.imported_fields and bools(own.imported_fields),lifted_fields=J.object(),catalog=links(own.catalog)}
@@ -392,7 +390,6 @@ function M.publish(value,selector,reuse_known)
     local publication=J.array();for _,id in pairs(seen) do publication[#publication+1]=id end
     N.request{operation='storage',method='definitions_seal',ids=publication}
   end
-  S.restore_canonical_snapshot(original_types)
   if not ok then error(result,0) end
   return result
 end
@@ -416,7 +413,9 @@ function M.get(id,implementation,target)
     return group(values,nil,function(id) return M.get(id,implementation) end)
   end
   local value
-  if spec.kind=='LexicalMap' then value=group(spec.members,nil,function(value) return decode_scope(value) end)
+  if spec.kind=='Error' then
+    value=D.failed_expression(get(spec.project),clean(spec.definition),spec.message,recorded)
+  elseif spec.kind=='LexicalMap' then value=group(spec.members,nil,function(value) return decode_scope(value) end)
   elseif spec.kind=='Project' then
     if recorded then P.resolve(recorded,spec.native_id);restored[id]=recorded;declarations.restore(recorded,id,spec);return recorded end
     local existing=P.from_engine(spec.native_id)
@@ -476,7 +475,8 @@ function M.get(id,implementation,target)
     st.values=group(spec.members,function(name,member) NS.restore_member(value,name,member) end)
   elseif spec.kind=='Dimension' then
     local declared=recorded and D.stored_owner(recorded)
-    value=S.restore(spec.key,{name=spec.named and spec.name or nil,definition=clean(spec.definition),description=clean(spec.description),alias=spec.alias,isolate=clean(spec.shape)~=nil})
+    value=S.restore(spec.key,{name=spec.named and spec.name or nil,definition=clean(spec.definition),description=clean(spec.description),alias=spec.alias,
+      isolate=clean(spec.shape)~=nil or clean(spec.owner)~=nil or D.stored_owner(S.from_key(spec.key))~=nil})
     if recorded then S.bind_symbol(recorded,value);value=recorded end
     restored[id]=value
     local shape=clean(spec.shape)
@@ -495,7 +495,7 @@ function M.get(id,implementation,target)
       local owner={graph_revision=declared and declared.graph_revision,contracts=declared and declared.contracts}
       for _,name in ipairs{'project','dtype','value','representation','left','right','element_type','scalar_type','declared_parent'} do owner[name=='dtype' and 'type' or name]=get(st[name]) end
       for _,name in ipairs{'operation','literal_identity','view','group_result','row_fields','enumerated','physical'} do owner[name]=clean(st[name]) end
-      owner.masked_fields=clean(st.masked_fields);owner.imported_fields=clean(st.imported_fields)
+      owner.masked_fields=clean(st.masked_fields);owner.imported_fields=clean(st.imported_fields);owner.declared_fields=clean(st.declared_fields)
       local catalog=J.object();for i,id in ipairs(st.catalog) do catalog['n:'..i]=id end
       owner.catalog=group(catalog)
       local catalog_ids={};for _,id in ipairs(st.catalog) do catalog_ids[id]=true end
@@ -532,6 +532,7 @@ function M.get(id,implementation,target)
     for _,name in ipairs{'project','dtype','source','domain'} do state[name=='dtype' and 'type' or name]=get(st[name]) end
     state.value=E.from_engine(st.value)
     state.decl=get(st.decl);state.identity_owner=get(st.identity_owner);state.component=get(st.component);state.components={}
+    state.member_namespace=clean(st.member_namespace);state.namespace_receiver=get(st.namespace_receiver)
     for i,id in ipairs(st.components) do state.components[i]=M.get(id) end
     if clean(st.projection) then state.projection={};for name,id in pairs(st.projection) do state.projection[name]=M.get(id) end end
     for _,name in ipairs{'native_id','name','internal','doc','definition','declaration','identity','inverse','formula','imported','result_local'} do state[name]=clean(st[name]) end
