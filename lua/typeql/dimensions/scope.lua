@@ -112,8 +112,12 @@ function M.note_location(path,line)
   if call_origin and call_origin.path==path and line and line>0 then call_origin.line=line end
 end
 local function external(info)
-  return info and info.what~='C'
-    and paths.source(info.source):sub(1,#adapter_directory)~=adapter_directory
+  if not info or info.what=='C' then return false end
+  local source=paths.source(info.source)
+  -- Restored SDK functions can retain another workspace's source address.
+  return source:sub(1,#adapter_directory)~=adapter_directory
+    and not source:find('/lua/typeql/',1,true) and not source:match('^lua/typeql/')
+    and not source:match('/share/lua/[^/]+/typeql/')
 end
 function M.location(skip_source)
   for level=2,30 do

@@ -59,7 +59,6 @@ struct Dimension {
     key: String,
     cell: CellId,
     facade: u64,
-    metadata: u64,
     plan: u64,
     row: u64,
     identity: Option<String>,
@@ -548,7 +547,6 @@ impl Graph {
             crate::context::with_sets(|e| e.insert(node))?;
         }
         let facade = handle("cell-dimension-facade", &cell)?;
-        let metadata = handle("cell-dimension-metadata", &cell)?;
         let plan = handle("cell-dimension-plan", &cell)?;
         crate::context::with(|c| c.store.mark_definition_plan(plan))?;
         crate::context::with(|c| {
@@ -581,7 +579,6 @@ impl Graph {
             key: key.clone(),
             cell: cell.clone(),
             facade,
-            metadata,
             plan,
             row: 0,
             identity,
@@ -607,8 +604,6 @@ impl Graph {
         self.values.insert(format!("{token}:type"), json!(key));
         self.named_types.insert(key.clone(), d.cell.clone());
         self.type_facades.insert(key.clone(), facade);
-        self.values
-            .insert(format!("{token}:native"), json!(metadata));
         let definition = d.cell.0.clone();
         p.dimensions.entry(definition.clone()).or_insert(d);
         self.pending_projects.insert(project.into());
@@ -674,10 +669,6 @@ impl Graph {
         for f in d.fields.values().filter(|f| !f.identity) {
             properties.insert(f.internal.clone(),json!({"source":d.facade,"returns":f.dtype,"unique":f.unique,"unused":f.unused,"doc":f.doc}));
         }
-        crate::types::evaluate(
-            &json!({"method":"sync","nodes":[{"id":d.metadata,"key":d.key,"name":d.name,
-            "kind":storage(&d.key)?["kind"],"properties":properties.keys().collect::<Vec<_>>()}]}),
-        )?;
         let catalog = if d.row_fields || d.fields.values().any(|f| f.imported) {
             std::iter::once(d.facade)
                 .chain(d.fields.values().filter(|f| f.imported).map(|f| f.facade))
@@ -689,7 +680,7 @@ impl Graph {
             d.facade,
             json!({"kind":"Dimension","cell":d.cell.0,"key":d.key,"name":d.name,"named":true,"alias":d.alias,"definition":d.location,
             "description":d.doc,"owner":{"project":p.facade,"dtype":d.facade,"value":row_facade,"representation":repr,"declared_parent":d.parent,"catalog":catalog,"lifted_fields":{},"row_fields":d.row_fields,"declared_fields":fields.keys().map(|name|(name.clone(),true)).collect::<BTreeMap<_,_>>()},
-            "metadata":{"native_id":d.metadata,"name":d.name,"kind":storage(&d.key)?["kind"],"base":repr,"parent":d.parent,"properties":properties},
+            "metadata":{"name":d.name,"base":repr,"parent":d.parent,"properties":properties},
             "shape":null,"canonical":null,"literal_variants":null}),
             false,
         )?;
@@ -1153,16 +1144,13 @@ impl Graph {
         Ok(())
     }
     fn reference_view(&mut self, record: &Value) -> Result<()> {
-        let p = self
-            .projects
-            .get(text(&record["project"])?)
-            .ok_or("unknown reference project")?;
+        let project = self.projects.get("").map(|p| p.facade);
         let token = text(&record["ref"])?;
         let (id, body) = if record["kind"] == "metric_view" {
             let native = self.resolve(&record["native"])?;
             (
                 handle("legacy-metric-view", &native)?,
-                json!({"kind":"Metric","native_id":native,"project":p.facade}),
+                json!({"kind":"Metric","native_id":native,"project":project}),
             )
         } else {
             let members = self.resolve(&record["members"])?;

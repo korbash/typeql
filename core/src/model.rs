@@ -35,6 +35,7 @@ impl Source {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Column<T = String> {
     pub name: String,
+    #[serde(default)]
     pub kind: String,
     #[serde(default)]
     pub nullable: bool,

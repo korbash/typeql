@@ -208,8 +208,7 @@ local function definition_id(value,path,component_id)
   if rawequal(value,D.null) then return N.identity('sdk-fact',{type=S.state(S.Null).key,value=J.null},false) end
   if S.is(value) then
     local st=S.state(value)
-    local metadata=T.peek(value)
-    local signature={key=st.key,name=S.name(value),named=st.name~=nil,alias=st.alias_of~=nil,definition=location(st.definition),description=st.description,filtered=st.filtered==true,literal_variants=st.literal_variants,metadata=metadata and metadata.native_id}
+    local signature={key=st.key,name=S.name(value),named=st.name~=nil,alias=st.alias_of~=nil,definition=location(st.definition),description=st.description,filtered=st.filtered==true,literal_variants=st.literal_variants}
     signature.shape=type_shape(st,component_id)
     local owner=D.stored_owner(value)
     -- Reconstructed grouping types can choose another display alias. Their
@@ -349,8 +348,7 @@ function M.publish(value,selector,reuse_known)
       end
       local state=T.peek(value)
       if state then
-        T.analyze('sync',value)
-        local meta={native_id=state.native_id,name=state.name,kind=state.kind,base=ref(state.base),parent=ref(state.parent),properties=J.object()}
+        local meta={name=state.name,base=ref(state.base),parent=ref(state.parent),properties=J.object()}
         for name,property in pairs(state.properties) do
           local p=require('typeql.contract').state(property)
           meta.properties[name]={source=save(p.source_type),returns=save(p.returns),unique=p.unique==true,unused=p.unused==true,doc=p.doc}
@@ -521,7 +519,7 @@ function M.get(id,implementation,target)
           local names={};for name in pairs(meta.properties) do names[name]=true end;for name in next,self do names[name]=true end
           local name;return function() name=next(names,name);if name then return name,rawget(self,name) or property(name) end end
         end})
-      T.restore_metadata(value,{native_id=meta.native_id,name=meta.name,kind=meta.kind,base=get(meta.base),parent=get(meta.parent),properties=properties})
+      T.restore_metadata(value,{name=meta.name,base=get(meta.base),parent=get(meta.parent),properties=properties})
     end
   elseif spec.kind=='Metric' then
     get(spec.project)
@@ -533,6 +531,7 @@ function M.get(id,implementation,target)
     state.value=E.from_engine(st.value)
     state.decl=get(st.decl);state.identity_owner=get(st.identity_owner);state.component=get(st.component);state.components={}
     state.member_namespace=clean(st.member_namespace);state.namespace_receiver=get(st.namespace_receiver)
+    state.raw_call=clean(st.raw_call)
     for i,id in ipairs(st.components) do state.components[i]=M.get(id) end
     if clean(st.projection) then state.projection={};for name,id in pairs(st.projection) do state.projection[name]=M.get(id) end end
     for _,name in ipairs{'native_id','name','internal','doc','definition','declaration','identity','inverse','formula','imported','result_local'} do state[name]=clean(st[name]) end

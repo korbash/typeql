@@ -20,21 +20,19 @@ function M.snapshot(value,options)
   if value then append(value) end
   if options.expressions then graph.expression_roots=json.array();for i,e in ipairs(options.expressions) do graph.expression_roots[i]=expression(e) end end
   if options.metrics then
-    graph.roots=json.array();local projects={};local types={}
+    graph.roots=json.array();local projects={}
     for i,v in ipairs(options.metrics) do
       local s=metric.state(v);if not projects[s.project] then projects[s.project]=i end
       local root={name=s.name,shape=s.shape,project=projects[s.project],plan=s.plan and plan(s.plan),source=source(s.source),
         materialization=s.materialization~=nil,fields=json.array(),unused=s.unused==true}
       for _,field in ipairs(s.shape=='scalar' and {v} or s.fields_ordered or {}) do
-        local f=metric.state(field);local scalar=require('typeql.dimensions.set').scalar_result(f.returns or f.type)
-        types[#types+1]=require('typeql.types').native_id(scalar.type)
-        root.fields[#root.fields+1]={kind=require('typeql.types').state(scalar.type).kind,name=f.name,
-          expression=expression(f.expression),formula=expression(f.formula or f.expression),type_id=types[#types],nullable=scalar.nullable,
+        local f=metric.state(field)
+        root.fields[#root.fields+1]={name=f.name,
+          expression=expression(f.expression),formula=expression(f.formula or f.expression),type_key=require('typeql.dimensions.set').state(f.type).key,nullable=f._engine_nullable==true,
           returns_name=require('typeql.dimensions.set').name(f.returns),unused=f.unused==true}
       end
       graph.roots[i]=root
     end
-    require('typeql.types').analyze('sync',nil,nil,{values=json.array(types)})
   end
   for _,p in ipairs(options.referenced_plans or {}) do graph.plan_ids[#graph.plan_ids+1]=plan(p) end
   graph.source=source(state.source)

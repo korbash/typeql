@@ -312,9 +312,18 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
             Ok(json!({"type":key}))
         }
         "configure_storage" => {
-            let kind = r["kind"].as_str().ok_or("missing storage kind")?;
+            let kind = if let Some(kind) = r["kind"].as_str() {
+                kind.to_owned()
+            } else {
+                storage_kind(
+                    e,
+                    r["right"]
+                        .as_str()
+                        .ok_or("missing storage representation")?,
+                )?
+            };
             std::rc::Rc::make_mut(e.nodes.get_mut(t)?.ok_or("unknown storage dimension")?)
-                .storage = kind.into();
+                .storage = kind;
             Ok(json!(true))
         }
         "row_union_schema" => {
@@ -489,6 +498,15 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
         )?)),
         "cast_type" => {
             let target = r["right"].as_str().ok_or("missing cast target")?;
+            let source_kind = storage_kind(e, t)?;
+            let target_kind = storage_kind(e, target)?;
+            if source_kind != "null"
+                && source_kind != "any"
+                && target_kind != "any"
+                && source_kind != target_kind
+            {
+                return Err(format!("cannot refine {source_kind} to {target_kind}").into());
+            }
             if e.node(target)?.tag == "refinement" && r["declared_parent"] != true {
                 let nonnull = clean(e, t, null)?;
                 if !e.subtype(&nonnull, target)? {
@@ -799,6 +817,24 @@ mod storage_tests {
             e.insert(node).unwrap();
         }
         e
+    }
+    #[test]
+    fn storage_representation_does_not_create_semantic_inheritance() {
+        let mut e = engine();
+        evaluate(
+            &mut e,
+            &json!({"method":"configure_storage","left":"domain","right":"number"}),
+        )
+        .unwrap();
+        assert!(!e.subtype("domain", "number").unwrap());
+        assert_eq!(
+            evaluate(
+                &mut e,
+                &json!({"method":"cast_type","left":"domain","right":"number","null":"null"})
+            )
+            .unwrap(),
+            json!("number")
+        );
     }
     #[test]
     fn nullable_storage_keeps_the_declared_scalar_kind() {

@@ -143,9 +143,7 @@ struct Property {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct TypeMetadata {
-    native_id: u64,
     name: String,
-    kind: String,
     base: Option<u64>,
     parent: Option<u64>,
     properties: BTreeMap<String, Property>,
@@ -249,6 +247,9 @@ pub(super) struct Syntax {
     identity_owner: Option<u64>,
     member_namespace: Option<String>,
     namespace_receiver: Option<u64>,
+    method_name: Option<String>,
+    method_receiver: Option<u64>,
+    raw_call: Option<bool>,
     component: Option<u64>,
     projection: Option<BTreeMap<String, u64>>,
     #[serde(default)]
@@ -391,6 +392,8 @@ pub(super) enum Definition {
         canonical: Option<u64>,
     },
     Metric {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cell: Option<String>,
         native_id: u64,
         project: Option<u64>,
     },
@@ -620,9 +623,15 @@ impl Codec for Definition {
                     ids.push(db.file(&location.path, None)?);
                 }
                 ids.extend(
-                    [s.source, s.domain, s.native_id, s.namespace_receiver]
-                        .into_iter()
-                        .flatten(),
+                    [
+                        s.source,
+                        s.domain,
+                        s.native_id,
+                        s.namespace_receiver,
+                        s.method_receiver,
+                    ]
+                    .into_iter()
+                    .flatten(),
                 );
                 ids.extend([s.value, s.dtype]);
                 ids.extend(

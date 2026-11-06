@@ -4,6 +4,99 @@ local N=require('typeql.namespaces')
 local S=D.sets
 local expect=require('spec.native_support')
 describe('Warmup caches',function()
+  it('keeps inherited metrics after narrowing and prefers the more specific declarations',function()
+    local schema=require('examples.dimensions.schema')
+    local User,Bot=schema.User,schema.Bot
+    local OnlyBots=User:filter(User:in_(Bot))
+    local expected={id=Bot,name=Bot,email=User,registration_date=User,kind=User,confirmed=User,upper_name=User}
+    local seen={}
+    local metrics=OnlyBots:interface().metrics
+    expect.equal(#metrics,7)
+    for _,entry in ipairs(metrics) do
+      expect.truthy(expected[entry.name],'unexpected metric '..entry.name)
+      expect.falsy(seen[entry.name],'duplicate metric '..entry.name)
+      expect.truthy(S.equal(entry.domain,expected[entry.name]),'wrong declaration domain for '..entry.name)
+      seen[entry.name]=true
+    end
+    for name in pairs(expected) do expect.truthy(seen[name],'missing metric '..name) end
+  end)
+  it('keeps restored SDK source addresses outside the model lexical scope',function()
+    for _,path in ipairs{'lua/typeql/dimensions/schema.lua','/saved/workspace/lua/typeql/dimensions/schema.lua','/sdk/share/lua/5.4/typeql/dimensions/schema.lua'} do
+      local helper=assert(load('return function() return scope.location(),scope.capture() end','@'..path,'t',{scope=D.scope}))()
+      local location,context=helper()
+      expect.truthy(location.path:match('spec/warmup_spec.lua$'))
+      expect.truthy(context.path:match('spec/warmup_spec.lua$'))
+    end
+  end)
+  it('keeps conversion formats and temporal method arguments in symbolic calls',function()
+    local native=require('typeql.native')
+    local records=require('typeql.runtime.declarations')
+    local p=tq.project()
+    local Row=p:dimension{name='MethodArguments',identity=tq.Number,metrics={
+      amount=tq.returns(tq.Number),text=tq.returns(tq.String),at=tq.returns(tq.Time),clock=tq.returns(tq.TimeOfDay),year=tq.returns(tq.Year),
+    }}
+    Row:from(p:table('MethodInputs',{id=Row.id,amount=Row.amount,text=Row.text,at=Row.at,clock=Row.clock,year=Row.year}))
+    records.flush()
+    local before=native.transport_totals()
+    local rounded=Row.amount:round(2)
+    local epoch=Row.amount:to_datetime{unit='millisecond'}
+    local parsed=Row.text:to_datetime{format='YYYY-MM-DD'}
+    local numeric=Row.text:to_number('999.99')
+    local contains=Row.text:contains('needle')
+    local difference=Row.at:diff(Row.at,{unit='hour'})
+    local timezone=Row.at:to_timezone('UTC')
+    local hour=Row.clock:to_hour()
+    local year=Row.year:to_number()
+    local range=Row.at:parameter('dates','Date range'):contains(Row.at)
+    records.flush()
+    local after=native.transport_totals()
+    expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
+    expect.equal(tq.type_of(rounded),tq.Number)
+    expect.equal(tq.type_of(epoch),tq.Time)
+    expect.equal(tq.type_of(parsed),tq.Time)
+    expect.equal(tq.type_of(contains),tq.Bool)
+    expect.equal(tq.type_of(difference),tq.Number)
+    expect.equal(tq.type_of(hour),tq.Number)
+    expect.equal(tq.type_of(year),tq.Number)
+    expect.equal(tq.type_of(range),tq.Bool)
+    local sql=tq.compile_sql(tq.result('Conversions',{{'epoch',epoch},{'parsed',parsed},{'numeric',numeric},{'timezone',timezone}}))
+    expect.contains(sql,'1000')
+    expect.contains(sql,'YYYY-MM-DD')
+    expect.contains(sql,'999.99')
+    expect.raises("to_datetime requires unit",function()return Row.amount:to_datetime()end)
+    expect.raises('unsupported date difference unit',function()return Row.at:diff(Row.at,'fortnight')end)
+    expect.raises('expects a parameter metric',function()return Row.at:contains(Row.at)end)
+  end)
+  it('records methods on restored metrics without synchronous exchanges',function()
+    local native=require('typeql.native')
+    local records=require('typeql.runtime.declarations')
+    local engine=require('typeql.metric')
+    local p=tq.project()
+    local Row=p:dimension{name='MetricMethodSyntax',identity=tq.Number,metrics={amount=tq.returns(tq.Number)}}
+    records.materialize(p)
+    local raw=engine.literal(p,5)
+    expect.truthy(engine.is_metric(raw) and not D.is(raw))
+    records.flush()
+    local before=native.transport_totals()
+    local rounded=raw:abs().ops:round(2):coalesce(0)
+    local scalar=engine.scalar_call(raw,'floor',tq.Number)
+    records.flush()
+    local after=native.transport_totals()
+    local methods={};for name,counts in pairs(after.methods) do local previous=before.methods[name] or {0,0};if counts[1]~=previous[1] then methods[name]={counts[1]-previous[1],counts[2]-previous[2]} end end
+    print('restored metric methods transport: '..require('typeql.json').encode(methods))
+    expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
+    expect.equal(after.notifications-before.notifications,1)
+    expect.equal(engine.type_of(rounded),tq.Number)
+    expect.equal(engine.type_of(scalar),tq.Number)
+    local method=raw.abs
+    records.materialize(method)
+    local id=native.request{operation='module_graph',method='resolve',value=records.symbol(method)}
+    local spec=native.request{operation='storage',method='definition_get',id=id}
+    expect.equal(spec.syntax.method_name,'abs')
+    expect.truthy(spec.syntax.method_receiver)
+    expect.equal(spec.syntax.raw_call,true)
+    expect.equal(engine.type_of(require('typeql.runtime.definitions').get(id)(raw)),tq.Number)
+  end)
   it('includes resolved field cells in selection identity',function()
     local native=require('typeql.native')
     local records=require('typeql.runtime.declarations')

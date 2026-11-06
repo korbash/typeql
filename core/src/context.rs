@@ -6,7 +6,6 @@ pub(crate) struct CoreContext {
     pub stats: crate::diagnostics::Stats,
     pub arena: RefCell<crate::arena::Arena>,
     pub sets: RefCell<crate::sets::Engine>,
-    pub types: RefCell<crate::storage::ObjectMap<usize, crate::types::Dimension>>,
     pub catalog: RefCell<crate::catalog::Catalog>,
     pub explorer: RefCell<crate::explorer::State>,
     pub module_graph: RefCell<crate::module_graph::Graph>,
@@ -25,10 +24,6 @@ impl CoreContext {
         Self {
             arena: RefCell::new(crate::arena::Arena::new(Rc::clone(&store))),
             sets: RefCell::new(crate::sets::Engine::new(Rc::clone(&store))),
-            types: RefCell::new(crate::storage::ObjectMap::new(
-                Rc::clone(&store),
-                crate::storage::Role::Dimension,
-            )),
             catalog: RefCell::new(crate::catalog::Catalog::new(Rc::clone(&store))),
             stats: crate::diagnostics::Stats::default(),
             explorer: RefCell::new(crate::explorer::State::default()),
@@ -60,8 +55,6 @@ impl CoreContext {
             phase("sets");
             self.arena.borrow_mut().flush()?;
             phase("arena");
-            self.types.borrow_mut().flush()?;
-            phase("dimensions");
             self.catalog.borrow_mut().flush()?;
             phase("catalog");
             Ok(())
@@ -73,7 +66,6 @@ impl CoreContext {
     pub(crate) fn clear_decoded(&self) {
         self.arena.borrow_mut().clear_decoded();
         self.sets.borrow_mut().clear_decoded();
-        self.types.borrow_mut().clear_decoded();
         self.catalog.borrow_mut().clear_decoded();
         *self.explorer.borrow_mut() = crate::explorer::State::default();
     }

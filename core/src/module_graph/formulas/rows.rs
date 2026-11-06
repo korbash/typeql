@@ -70,6 +70,12 @@ impl Graph {
                         .get(&format!("n:{index}"))
                         .ok_or("select expects an array")?["value"],
                 )?;
+                if read(receiver.facade)?["kind"] == "Metric"
+                    && !original.fields.contains_key(name)
+                    && !original.semantic_fields.contains_key(name)
+                {
+                    return Err(format!("select references absent field {name}").into());
+                }
                 let value = self.selected_field(record, receiver, name)?;
                 inputs.push(value.cell.clone());
                 let raw = crate::catalog::metric_data(value.raw)?;

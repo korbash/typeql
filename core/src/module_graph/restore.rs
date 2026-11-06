@@ -80,7 +80,7 @@ impl Graph {
                 self.values
                     .insert(format!("{token}:native"), spec["native_id"].clone());
             }
-            "Dimension" | "Expression" | "Error" if spec["cell"].is_string() => {
+            "Dimension" | "Expression" | "Metric" | "Error" if spec["cell"].is_string() => {
                 let cell = CellId(text(&spec["cell"])?.into());
                 self.cells.insert(id, cell);
                 if spec["kind"] == "Error" {
@@ -89,11 +89,14 @@ impl Graph {
                 } else if spec["kind"] == "Dimension" {
                     self.values
                         .insert(format!("{token}:type"), spec["key"].clone());
-                } else {
+                } else if spec["kind"] == "Expression" {
                     self.values.insert(
                         format!("{token}:native"),
                         spec["syntax"]["native_id"].clone(),
                     );
+                } else {
+                    self.values
+                        .insert(format!("{token}:native"), spec["native_id"].clone());
                 }
             }
             kind => return Err(format!("cannot restore module record {kind}").into()),

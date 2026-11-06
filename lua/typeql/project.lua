@@ -183,15 +183,6 @@ function methods:_sum(spec)
   return row
 end
 
-function methods:_register_materialization(name, value)
-  local state = get_state(self)
-  reserve_member(self,"materializations",name)
-  state.materializations[name] = value
-  member_changed(self,"materializations",name,value)
-  local definitions=package.loaded['typeql.runtime.definitions'];if definitions then definitions.model_changed() end
-end
-
-
 function methods:materializations()
   return util.copy_map(get_state(self).materializations)
 end

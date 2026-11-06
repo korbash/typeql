@@ -311,7 +311,6 @@ mod sources;
 pub mod sql;
 mod storage;
 pub mod temporal;
-pub mod types;
 
 pub fn dispatch(request: Value) -> Result<Value, crate::CoreError> {
     if !context::is_entered() {
@@ -381,7 +380,6 @@ fn dispatch_data(request: &Value) -> Result<Value, crate::CoreError> {
             _ => sql::compile(request["graph"].clone()),
         },
         "sets" => set_requests::evaluate(request),
-        "types" => types::evaluate(request),
         "temporal" => temporal::evaluate(request),
         "expressions" => expressions::evaluate(request),
         "reverse" => reverse::evaluate(request),
@@ -392,8 +390,6 @@ fn dispatch_data(request: &Value) -> Result<Value, crate::CoreError> {
         "arena" => arena::evaluate(request),
         "catalog" => catalog::evaluate(request),
         "metric_create" => metric_create::evaluate(request),
-        "metric_operation" => metric_operation::evaluate(request),
-        "metric_public" => metric_operation::public_type(request),
         "grouping" => rows::grouping(request),
         "group_projection" => rows::project_group(request),
         "row_members" => rows::members(request),

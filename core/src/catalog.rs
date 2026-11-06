@@ -184,6 +184,17 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                     let mut plan: Plan = serde_json::from_value(plan.clone()).map_err(|e| {
                         crate::CoreError::Invalid(format!("invalid plan declaration: {e}"))
                     })?;
+                    for field in &mut plan.schema {
+                        if field.kind.is_empty() {
+                            let key = field
+                                .type_key
+                                .as_deref()
+                                .ok_or("column requires a storage type")?;
+                            field.kind = crate::context::with_sets(|sets| {
+                                crate::semantics::storage_kind(sets, key)
+                            })?;
+                        }
+                    }
                     let already_bound = !catalog.active_plans.insert(plan.id as u64);
                     if already_bound && plan.reverse.is_none() {
                         plan.reverse = catalog

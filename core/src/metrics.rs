@@ -15,10 +15,43 @@ fn scalar(value: &Value, name: &str) -> Result<(), crate::CoreError> {
     require_scalar(shape, name)
 }
 pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
+    for field in ["left", "right"] {
+        if request[field]["kind"].is_null() {
+            if let Some(dtype) = request[field]["dtype"].as_str() {
+                let kind =
+                    crate::context::with_sets(|sets| crate::semantics::storage_kind(sets, dtype))?;
+                let mut request = request.clone();
+                request[field]["kind"] = json!(kind);
+                return evaluate(&request);
+            }
+        }
+    }
     let name = request["name"].as_str().unwrap_or("operation");
     let left = &request["left"];
     let right = &request["right"];
     match request["method"].as_str().unwrap_or("") {
+        "relation_key" => {
+            if request["same_project"] != true {
+                return Err(
+                    "computed relation metrics must belong to the same TypeQL project".into(),
+                );
+            }
+            let left = request["left_type"]
+                .as_str()
+                .ok_or("missing relation dimension")?;
+            let right = request["right_type"]
+                .as_str()
+                .ok_or("missing relation key")?;
+            crate::context::with_sets(|sets| {
+                if !sets.subtype(left, right)? && !sets.subtype(right, left)? {
+                    return Err(format!(
+                        "computed relation key {right} is incompatible with dimension {left}"
+                    )
+                    .into());
+                }
+                Ok(json!(true))
+            })
+        }
         "unique_identity" => {
             if request["shape"] != "row" {
                 return Err(format!("{name} expects a row model").into());

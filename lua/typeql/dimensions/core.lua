@@ -324,12 +324,12 @@ function M.source_dimension(row)
 end
 local function identity(row,dimension)
   local state=engine.state(row)
-  local fact=row.fields[(state.plan and state.plan.identity) or '__fact']
-    or (refs.type_of(row) and row.fields.id)
+  local fact=engine.field(row,(state.plan and state.plan.identity) or '__fact')
+    or (refs.type_of(row) and engine.field(row,'id'))
   if fact then return fact end
   for _,decl in ipairs(dimension and ds[dimension] and ds[dimension].catalog or {}) do
     local field=es[decl]
-    if field and field.identity and row.fields[field.name] then return row.fields[field.name] end
+    if field and field.identity then local value=engine.field(row,field.name);if value then return value end end
   end
 end
 backing=function(t,p)

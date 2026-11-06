@@ -190,24 +190,28 @@ impl Registry {
             let id = self.keys.get_or_allocate(key)?;
             let mut expected = Vec::new();
             if let Some(input) = input {
-                expected.push((
-                    input,
-                    update["input"]["_revision"]
-                        .as_u64()
-                        .ok_or("missing child source revision")?,
-                ));
+                if update["input"]["source_id"].is_null() {
+                    expected.push((
+                        input,
+                        update["input"]["_revision"]
+                            .as_u64()
+                            .ok_or("missing child source revision")?,
+                    ));
+                }
             }
             for (i, name) in ["alternatives", "branches"].iter().enumerate() {
                 for (child, handle) in children[i]
                     .iter()
                     .zip(update[name].as_array().into_iter().flatten())
                 {
-                    expected.push((
-                        *child,
-                        handle["_revision"]
-                            .as_u64()
-                            .ok_or("missing child source revision")?,
-                    ));
+                    if handle["source_id"].is_null() {
+                        expected.push((
+                            *child,
+                            handle["_revision"]
+                                .as_u64()
+                                .ok_or("missing child source revision")?,
+                        ));
+                    }
                 }
             }
             self.revision_inputs.insert(id, expected);
@@ -435,6 +439,25 @@ mod tests {
 #[cfg(test)]
 mod revision_tests {
     use super::*;
+    #[test]
+    fn runtime_groups_keep_native_source_links_without_lua_revisions() {
+        let mut registry = Registry::default();
+        let source = registry
+            .register(&json!({"tag":"plan","id":7,"dependency_tag":"table"}))
+            .unwrap();
+        let group = json!({"_runtime":101,"_revision":1});
+        registry.update(&json!([{"handle":group,"data":{"tag":"group","key":"native-group"},"input":{"source_id":source}}])).unwrap();
+        let id = registry.bind(&group, None).unwrap();
+        assert_eq!(registry.get(id).unwrap().input, Some(source));
+        registry
+            .register(&json!({"tag":"plan","id":7,"dependency_tag":"table","conditions":[8]}))
+            .unwrap();
+        assert_eq!(registry.bind(&group, None).unwrap(), id);
+        assert_eq!(
+            registry.expand(id).unwrap()["input"]["conditions"],
+            json!([8])
+        );
+    }
     #[test]
     fn versioned_handles_require_current_canonical_records_and_fresh_contexts() {
         let mut registry = Registry::default();

@@ -327,6 +327,15 @@ pub(crate) fn analyze(engine: &mut Engine, request: &Value) -> Result<Value, cra
     }
 }
 pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
+    if request["method"] == "instant_cast" && request["kind"].is_null() {
+        let dtype = request["dtype"]
+            .as_str()
+            .ok_or("missing instant source type")?;
+        let kind = crate::context::with_sets(|sets| crate::semantics::storage_kind(sets, dtype))?;
+        let mut request = request.clone();
+        request["kind"] = json!(kind);
+        return evaluate(&request);
+    }
     let value = request["value"].as_str().unwrap_or("");
     let parts = timestamp_parts(value);
     match request["method"].as_str().unwrap_or("") {

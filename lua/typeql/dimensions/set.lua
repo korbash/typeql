@@ -34,7 +34,7 @@ function M.symbol(name,ref,definition)
 end
 function M.bind_symbol(value,loaded)
   local shape={};for key,item in pairs(states[loaded]) do shape[key]=item end
-  if shape.alias_of==value then states[loaded].alias_of=nil;shape.alias_of=loaded~=value and loaded or nil end
+  if rawequal(shape.alias_of,value) then states[loaded].alias_of=nil;shape.alias_of=not rawequal(loaded,value) and loaded or nil end
   shape.definition=states[value] and rawget(states[value],'definition') or shape.definition
   states[value]=shape
   setmetatable(value,mt)
@@ -43,7 +43,7 @@ end
 function M.canonical(value) return cache[state(value).key] end
 function M.restore_canonical(value,canonical)
   local s=state(value)
-  if canonical and canonical~=value then s.canonical_of=canonical
+  if canonical and not rawequal(canonical,value) then s.canonical_of=canonical
   else s.canonical_of=nil;cache[s.key]=value end
 end
 function M.is(x) return type(x) == 'table' and states[x] ~= nil end

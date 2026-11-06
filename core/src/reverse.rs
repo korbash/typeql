@@ -10,7 +10,8 @@ struct Field {
     name: String,
     expression: usize,
     formula: usize,
-    type_id: usize,
+    type_key: String,
+    #[serde(default)]
     kind: String,
     nullable: bool,
     returns_name: String,
@@ -384,11 +385,8 @@ fn validate(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value, 
             return Err(format!("{label}: field {} depends on unused data", expected.name).into());
         }
         let accepts_null = value.kind == "null" && expected.nullable;
-        let is_a = crate::types::evaluate(
-            &json!({"method":"is_a","left":value.type_id,"right":expected.type_id}),
-        )?
-        .as_bool()
-        .unwrap_or(false);
+        let is_a =
+            crate::context::with_sets(|sets| sets.subtype(&value.type_key, &expected.type_key))?;
         if !accepts_null && !is_a || value.nullable && !expected.nullable {
             return Err(format!(
                 "{label}: incompatible type for {}: {}, expected {}",
@@ -422,8 +420,15 @@ fn validate(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value, 
 pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     let graph: Graph = serde_json::from_value(request["graph"].clone())
         .map_err(|e| crate::CoreError::Invalid(format!("invalid reverse graph: {e}")))?;
-    let roots: Vec<Root> = serde_json::from_value(request["graph"]["roots"].clone())
+    let mut roots: Vec<Root> = serde_json::from_value(request["graph"]["roots"].clone())
         .map_err(|e| crate::CoreError::Invalid(format!("invalid reverse roots: {e}")))?;
+    for root in &mut roots {
+        for field in &mut root.fields {
+            field.kind = crate::context::with_sets(|sets| {
+                crate::semantics::storage_kind(sets, &field.type_key)
+            })?;
+        }
+    }
     let mut f = Formulas::new(graph)?;
     if roots.is_empty() {
         return Err("reverse_from expects a virtual row model".into());

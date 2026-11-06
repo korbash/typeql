@@ -53,6 +53,8 @@ local function source_key(data)
   return data.tag=='unit' and 'unit' or data.id and ('plan:'..data.id) or data.key or 'unknown'
 end
 local function source_entry(source,active,memo)
+  local canonical=canonical_sources[source]
+  if canonical then return {canonical=canonical,source=source,handle={source_id=canonical}} end
   if source._typeql_plan and plans[source.id] then source=plans[source.id] end
   if memo[source] then return memo[source] end
   if active[source] then error('cyclic runtime source declaration',2) end
@@ -106,6 +108,7 @@ local function source_entry(source,active,memo)
   return entry
 end
 local function expanded(entry)
+  if entry.canonical then return native.request{operation='catalog',method='source_get',id=entry.canonical} end
   local out={};for k,v in pairs(entry.data) do out[k]=v end
   if entry.input then out.input=expanded(entry.input) end
   for _,name in ipairs(source_lists) do
@@ -129,6 +132,7 @@ function M.prepare_source(source,force,batch)
   local updates,entries,seen=batch and batch.updates or json.array(),batch and batch.entries or {},{}
   local current=batch and batch.current or sent_keys
   local function visit(entry)
+    if entry.canonical then return end
     if seen[entry] then return end;seen[entry]=true
     if entry.input then visit(entry.input) end
     for _,name in ipairs(source_lists) do for _,child in ipairs(entry[name]) do visit(child) end end
@@ -187,12 +191,11 @@ function M.begin_request()
 end
 function M.update_plan(p)
   local E=require('typeql.metric')
-  local T=require('typeql.types')
   local S=require('typeql.dimensions.set')
   local out={id=p.id,tag=p.tag,name=p.name,identity=p.identity,fact_domain=p.fact_domain,table=p.table,schema=json.array()}
   for _,d in ipairs(p.schema or {}) do
     local state=d.metric and E.state(d.metric)
-    local column={name=d.name,kind=T.state(d.type).kind,value_type=S.name(d.type),type_key=S.state(d.type).key,description=d.doc,
+    local column={name=d.name,value_type=S.name(d.type),type_key=S.state(d.type).key,description=d.doc,
       nullable=d.nullable==true,unique=d.unique==true,unused=d.unused or state and state.unused,
       expression=state and M.id(state.expression),formula=M.id(d.formula or state and (state.formula or state.expression))}
     if d.physical then

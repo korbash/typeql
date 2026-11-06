@@ -829,6 +829,111 @@ mod tests {
     }
 
     #[test]
+    fn published_module_table_hover_does_not_wait_for_an_unrelated_builder() {
+        let root =
+            std::env::temp_dir().join(format!("typeql-module-hover-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let workspace = Workspace {
+            root: root.clone(),
+            library: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap()
+                .to_owned(),
+            entrypoint: "project".into(),
+        };
+        std::fs::write(
+            root.join("typeql.json"),
+            serde_json::to_vec(&json!({"entrypoint":"project","library":workspace.library}))
+                .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("project.lua"),
+            "return function() return {project=require('typeql').project(),schema=require('schema')} end\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("schema.lua"),
+            "local p=require('typeql').project()\nreturn {Model=p:dimension('Thing')}\n",
+        )
+        .unwrap();
+        let path = root.join("draft.lua");
+        let source = "local schema=require('schema')\nlocal value=schema.Model\n";
+        std::fs::write(&path, source).unwrap();
+        let model = ModelBuilder::owned(workspace).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        model
+            .wait(|| std::time::Instant::now() >= deadline)
+            .unwrap();
+        let uri = crate::platform::file_uri(&path);
+        let documents = HashMap::from([(
+            uri.clone(),
+            crate::requests::Document {
+                text: source.into(),
+                version: Some(1),
+                probe_offsets: crate::syntax::probe_offsets(source).unwrap(),
+            },
+        )]);
+        let mut writer = Worker::default();
+        writer.attach(model.clone());
+        writer.context_pool(77);
+        assert_eq!(
+            crate::requests::evaluate_diagnostic(
+                &mut writer,
+                &root,
+                &documents,
+                &json!({"textDocument":{"uri":uri}})
+            )
+            .unwrap(),
+            json!([])
+        );
+        {
+            let mut status = model.shared.status.lock().unwrap();
+            status.ready = false;
+            status.building = true;
+        }
+        let mut reader = Worker::default();
+        reader.attach(model.clone());
+        reader.context_pool(77);
+        reader.snapshot_reads();
+        reader.prepare(&root, None);
+        assert!(!model.ready_hint());
+        let hover = crate::requests::evaluate_request(
+            &mut reader,
+            &root,
+            &documents,
+            "hover",
+            &json!({"textDocument":{"uri":uri},"position":{"line":0,"character":6}}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            hover,
+            Value::Null,
+            "a published module table has no declaration hover even while the collector builds"
+        );
+        let declaration = crate::requests::evaluate_request(
+            &mut reader,
+            &root,
+            &documents,
+            "hover",
+            &json!({"textDocument":{"uri":uri},"position":{"line":1,"character":6}}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            declaration["data"]["freshness"]["state"], "preparing",
+            "a declaration still waits for the saved writer: {declaration}"
+        );
+        assert!(
+            !model.ready_hint(),
+            "the collector stayed busy throughout the snapshot read"
+        );
+        drop((reader, writer, model));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn wait_checks_newly_observed_inputs_before_returning_ready() {
         let model = ready_without_watcher();
         let root = model.workspace.root.clone();

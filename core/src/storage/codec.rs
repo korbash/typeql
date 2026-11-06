@@ -1,6 +1,6 @@
 //! Typed row codecs. JSON values occur only as actual literals/transport data.
 use super::*;
-use crate::{catalog, formula, sets, sources, types};
+use crate::{catalog, formula, sets, sources};
 // The current application carrier is evaluation metadata, separate from a
 // declaration's formula and logical domain. Rebasing it must not rewrite the model.
 pub(super) const POSITIONS: TableDefinition<u64, &[u8]> =
@@ -385,37 +385,6 @@ impl Codec for catalog::Plan {
         )
     }
 }
-impl Codec for types::Dimension {
-    type Body = types::Dimension<TypeRef>;
-    fn stored(&self, s: &Store, _: Role, _: &[u8]) -> Result<Self::Body> {
-        Ok(types::Dimension {
-            id: self.id,
-            key: s.type_ref(&self.key)?,
-            name: self.name.clone(),
-            kind: self.kind.clone(),
-            base: self.base,
-            properties: self.properties.clone(),
-        })
-    }
-    fn restored(b: Self::Body, s: &Store, _: Role, _: u64, _: &[u8]) -> Result<Self> {
-        Ok(types::Dimension {
-            id: b.id,
-            key: s.type_name(b.key)?,
-            name: b.name,
-            kind: b.kind,
-            base: b.base,
-            properties: b.properties,
-        })
-    }
-    fn dependencies(&self, s: &Store, _: Role, _: &[u8]) -> Result<Vec<u64>> {
-        refs(
-            s,
-            [self.key.clone()],
-            self.base.into_iter().map(|id| id as u64).collect(),
-        )
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 pub(crate) struct StoredExpression {
     metadata: formula::Metadata,

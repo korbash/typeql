@@ -173,7 +173,7 @@ end
 
 function M.alternatives_markdown(value)
   local value_type = model_reference.resolve(value, types) or value
-  if not types.is_type(value_type) or not types.is_sum(value_type) then
+  if not types.is_type(value_type) or sets.state(value_type).tag~='union' then
     return {}
   end
   local alternatives = {}

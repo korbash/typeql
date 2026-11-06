@@ -1093,10 +1093,8 @@ impl Worker {
             }
         }
         if self.snapshot_reads && matches!(operation, "hover" | "completion" | "definition") {
-            // A first private context is based on the saved publication. Do
-            // not evaluate a second copy of a document while that base is
-            // still being built, even if it only imports SDK primitives.
-            if !runtime.ready_hint() {
+            let saved_ready = runtime.ready_hint();
+            if !saved_ready && operation != "hover" {
                 return Err("owner-reconnecting".into());
             }
             let expression = if operation == "completion" {
@@ -1115,6 +1113,17 @@ impl Worker {
             ) {
                 let packet=runtime.host.read_model(self.pool.unwrap_or(0),json!({"operation":operation,"path":crate::platform::normalized(&crate::platform::uri_path(uri)?),"offset":offset,"expression":expression,"source":request["source"],"buffers":overlays.as_array().into_iter().flatten().filter_map(|buffer|Some(json!({"path":crate::platform::normalized(&crate::platform::uri_path(buffer["uri"].as_str()?).ok()?),"source":buffer["source"]}))).collect::<Vec<_>>()}));
                 if let Ok(packet) = packet {
+                    if !saved_ready {
+                        // Container hover has no declaration payload. Keep
+                        // declaration reads behind the saved-writer barrier.
+                        if matches!(
+                            packet["object"]["kind"].as_str(),
+                            Some("Project" | "Group" | "Namespace" | "Module")
+                        ) {
+                            return Ok(Value::Null);
+                        }
+                        return Err("owner-reconnecting".into());
+                    }
                     self.query_pending = matches!(
                         packet["freshness"]["state"].as_str(),
                         Some("stale" | "preparing")
@@ -1137,6 +1146,10 @@ impl Worker {
                 if let Some(priorities) = &self.priorities {
                     priorities.prioritize(crate::platform::uri_path(uri)?);
                 }
+            }
+            // A first Lua context needs the saved base to be ready.
+            if !saved_ready {
+                return Err("owner-reconnecting".into());
             }
         }
         if self.snapshot_reads

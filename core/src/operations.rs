@@ -172,6 +172,13 @@ fn applicable(request: &Value) -> Result<Vec<&str>, crate::CoreError> {
     Ok(result)
 }
 pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
+    if request["groups"].is_null() && request["type_query"].is_object() {
+        let storage = crate::set_requests::evaluate(&request["type_query"])?["value"].clone();
+        let mut request = request.clone();
+        request["kind"] = storage["kind"].clone();
+        request["groups"] = storage["capabilities"].clone();
+        return evaluate(&request);
+    }
     if request["method"] == "filtered_source_key" {
         return Ok(json!(crate::sources::filtered_key(
             request["base"].as_str().ok_or("missing source key")?,

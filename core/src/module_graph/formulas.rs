@@ -42,6 +42,12 @@ impl Graph {
         if spec["kind"] == "Error" {
             return Err(text(&spec["message"])?.into());
         }
+        if let Some(method) = spec["syntax"]["method_name"].as_str() {
+            let mut receiver = self.expression(&spec["syntax"]["method_receiver"])?;
+            receiver.method = Some(method.into());
+            receiver.cell = CellId(text(&spec["cell"])?.into());
+            return Ok(receiver);
+        }
         if let Some(namespace) = spec["syntax"]["member_namespace"].as_str() {
             let mut receiver = self.expression(&spec["syntax"]["namespace_receiver"])?;
             receiver.namespace = Some(namespace.into());
@@ -49,6 +55,18 @@ impl Graph {
             return Ok(receiver);
         }
         let (raw, dtype, project, source, declaration, dimension) = match spec["kind"].as_str() {
+            Some("Metric") => {
+                let raw = integer(&spec["native_id"])?;
+                let metric = crate::catalog::metric_data(raw)?;
+                (
+                    raw,
+                    metric.returns.clone(),
+                    spec["project"].as_u64().unwrap_or(0),
+                    None,
+                    None,
+                    false,
+                )
+            }
             Some("Dimension") => {
                 let owner = &spec["owner"];
                 (
@@ -347,7 +365,32 @@ impl Graph {
             "call" => self.call(record),
             "formula" => self.formula_declaration(record),
             _ => unreachable!(),
+        }?;
+        if record["raw_result"] == true {
+            let value = self.expression(&record["ref"])?;
+            if value.method.is_some() || value.namespace.is_some() {
+                return Ok(());
+            }
+            let facade = handle("cell-metric-facade", &value.cell)?;
+            definition(
+                facade,
+                json!({"kind":"Metric","cell":value.cell.0,"native_id":value.raw,
+                "project":if value.project==0{None}else{Some(value.project)}}),
+                false,
+            )?;
+            self.cells.insert(facade, value.cell.clone());
+            self.expressions.insert(
+                facade,
+                Expression {
+                    facade,
+                    dimension: false,
+                    ..value
+                },
+            );
+            self.values
+                .insert(text(&record["ref"])?.into(), json!(facade));
         }
+        Ok(())
     }
     fn lexical_candidates(&self, record: &Value, receiver: &Expression) -> Result<Vec<Value>> {
         fn collect(
@@ -728,7 +771,7 @@ impl Graph {
         }
         let physical = read(receiver.facade)
             .ok()
-            .is_some_and(|v| v["owner"]["physical"] == true);
+            .is_some_and(|v| v["owner"]["physical"] == true || v["kind"] == "Metric");
         if physical
             || record["access"] == "fields"
             || raw.shape == crate::catalog::MetricShape::Struct
@@ -999,6 +1042,21 @@ impl Graph {
             type_hash,
             json!({"method":name}),
         )?;
+        let dtype = type_facade(
+            &receiver.dtype,
+            &self.type_facades,
+            &self.named_types,
+            None,
+            &Value::Null,
+        )?;
+        definition(
+            facade,
+            json!({"kind":"Expression","cell":cell.0,"syntax":{
+            "value":receiver.raw,"dtype":dtype,"project":if receiver.project==0{None}else{Some(receiver.project)},
+            "source":receiver.source,"method_name":name,"method_receiver":receiver.facade,
+            "raw_call":read(receiver.facade)?["kind"]=="Metric","components":[]}}),
+            false,
+        )?;
         let mut method = receiver;
         method.method = Some(name.into());
         method.cell = cell;
@@ -1075,6 +1133,37 @@ impl Graph {
             .ok_or("missing call arguments")?
             .clone();
         let mut inputs = vec![callee.cell.clone()];
+        if let Some(builtin) = record["builtin"].as_str() {
+            let formula = self.argument_formula(&Value::Array(arguments.clone()), &mut inputs)?;
+            let mut args = Vec::new();
+            for argument in &arguments {
+                args.push(if let Some(reference) = argument.get("reference") {
+                    json!({"handle":self.expression(reference)?.raw})
+                } else if argument.get("dtype").is_some() {
+                    json!({"handle":self.literal(argument, &callee)?.0})
+                } else {
+                    argument.clone()
+                });
+            }
+            let options = self.resolve(&record["options"])?;
+            let mut semantics = self.semantics(callee.project)?;
+            semantics["left"] = json!(callee.dtype);
+            let response =
+                crate::metric_operation::evaluate(&json!({"name":builtin,"receiver":callee.raw,
+                "arguments":args,"options":options,"semantics":semantics}))?;
+            let raw = metric_id(&response)?;
+            let dtype = crate::catalog::metric_data(raw)?.returns.clone();
+            return self.expression_result(
+                record,
+                &callee,
+                raw,
+                &dtype,
+                "call",
+                inputs,
+                json!({"builtin":builtin,"arguments":formula,"options":options}),
+                None,
+            );
+        }
         if let Some(method) = callee.method.clone() {
             let name = method.as_str();
             let first = arguments
@@ -1247,7 +1336,7 @@ impl Graph {
                     None,
                 );
             }
-            if name == "named" || name == "materialized_as" {
+            if matches!(name, "named" | "doc" | "materialized_as") {
                 return self.presentation_call(
                     record,
                     &callee,
@@ -1436,6 +1525,49 @@ impl Graph {
             }
             let mut semantics = self.semantics(callee.project)?;
             semantics["left"] = json!(callee.dtype);
+            let kind = storage(&callee.dtype)?["kind"]
+                .as_str()
+                .unwrap_or("any")
+                .to_owned();
+            if name == "contains" && kind != "string" {
+                if crate::arena::node(parent.expression.ok_or("missing parameter expression")?)?
+                    ["tag"]
+                    != "parameter"
+                {
+                    return Err("temporal :contains() expects a parameter metric".into());
+                }
+                let argument = arguments
+                    .first()
+                    .ok_or("temporal contains needs a candidate")?;
+                let raw = if let Some(reference) = argument.get("reference") {
+                    self.expression(reference)?.raw
+                } else {
+                    self.literal(argument, &callee)?.0
+                };
+                let candidate = crate::catalog::metric_data(raw)?;
+                if !matches!(
+                    storage(&candidate.dtype)?["kind"].as_str(),
+                    Some("datetime" | "date" | "time" | "month" | "year")
+                ) {
+                    return Err("temporal contains expects a temporal metric".into());
+                }
+                let dtype = text(&semantics["builtins"]["Bool"])?.to_owned();
+                let expression = json!({"tag":"range_contains","parameter":parent.expression,"value":candidate.expression});
+                let result = crate::metric_create::evaluate(
+                    &json!({"scalar":{"method":"scalar_result","left":dtype,"null":semantics["null"]},
+                    "expression":expression,"formula":expression,"metric":{"project_id":parent.project_id,"shape":"scalar","source":parent.source(),"explicit_returns":true,"parents":[parent.id,raw]}}),
+                )?;
+                return self.expression_result(
+                    record,
+                    &callee,
+                    metric_id(&result)?,
+                    &dtype,
+                    "call",
+                    inputs,
+                    json!({"method":name,"arguments":formula_arguments}),
+                    None,
+                );
+            }
             let (operation, options) = match name {
                 "eq" => ("compare", json!({"operator":"="})),
                 "ne" => ("compare", json!({"operator":"<>"})),
@@ -1454,7 +1586,13 @@ impl Graph {
                 "min" | "max" | "sum" | "avg" | "count" | "uniq" => {
                     ("aggregate", json!({"aggregate":name}))
                 }
-                "lower" | "upper" | "floor" | "ceil" | "abs" | "round" => {
+                "round" => {
+                    if args.is_empty() || args[0]["kind"] == "nil" {
+                        args = vec![json!({"kind":"number","value":0})];
+                    }
+                    ("call", json!({"call":"round"}))
+                }
+                "lower" | "upper" | "floor" | "ceil" | "abs" | "contains" => {
                     ("call", json!({"call":name}))
                 }
                 "strip" => ("call", json!({"call":"trim"})),
@@ -1465,8 +1603,111 @@ impl Graph {
                     "call",
                     json!({"call":if args.is_empty(){"cast_string"}else{"to_varchar"}}),
                 ),
-                "to_number" => ("call", json!({"call":"cast_number"})),
+                "to_number" => (
+                    "call",
+                    json!({"call":match kind.as_str(){"string"=>"to_number","year"=>"year",_=>"cast_number"}}),
+                ),
                 "to_boolean" => ("call", json!({"call":"cast_boolean"})),
+                "to_datetime" | "to_date" | "to_time" => {
+                    let call = if kind == "string" {
+                        args = arguments
+                            .first()
+                            .and_then(|a| a["entries"].get("s:format"))
+                            .filter(|v| v["kind"] != "nil")
+                            .cloned()
+                            .into_iter()
+                            .collect();
+                        match name {
+                            "to_datetime" => "to_timestamp",
+                            "to_date" => "to_date",
+                            _ => "to_time",
+                        }
+                    } else if name == "to_datetime" && kind == "number" {
+                        let option = arguments
+                            .first()
+                            .ok_or("to_datetime requires unit = 'second' or 'millisecond'")?;
+                        let unit = if option["kind"] == "table" {
+                            &option["entries"]["s:unit"]["value"]
+                        } else {
+                            &option["value"]
+                        };
+                        match unit.as_str() {
+                            Some("second") => {}
+                            Some("millisecond") => {
+                                let mut division = semantics.clone();
+                                division["right"] = semantics["builtins"]["Number"].clone();
+                                division["operator"] = json!("/");
+                                division["integer"] = semantics["builtins"]["Integer"].clone();
+                                callee.raw = metric_id(&crate::lowering::binary(
+                                    &json!({"semantics":division,"operator":"/","left":{"handle":callee.raw},"right":{"kind":"number","literal":1000}}),
+                                )?)?;
+                            }
+                            _ => {
+                                return Err(
+                                    "to_datetime unit must be 'second' or 'millisecond'".into()
+                                )
+                            }
+                        }
+                        args.clear();
+                        "to_timestamp_tz"
+                    } else {
+                        args.clear();
+                        match name {
+                            "to_datetime" => "cast_timestamp",
+                            "to_date" => "cast_date",
+                            _ => "cast_time",
+                        }
+                    };
+                    ("call", json!({"call":call}))
+                }
+                "to_hour" => ("call", json!({"call":"hour"})),
+                "to_timezone" => {
+                    if arguments
+                        .first()
+                        .and_then(|v| v["value"].as_str())
+                        .is_none_or(str::is_empty)
+                    {
+                        return Err("to_timezone expects a non-empty timezone name".into());
+                    }
+                    ("call", json!({"call":"convert_timezone"}))
+                }
+                "diff" => {
+                    let unit = match arguments.get(1) {
+                        None => "day",
+                        Some(v) if v["kind"] == "string" => text(&v["value"])?,
+                        Some(v) if v["kind"] == "table" => {
+                            v["entries"]["s:unit"]["value"].as_str().unwrap_or("day")
+                        }
+                        _ => return Err("diff options must be a unit string or table".into()),
+                    };
+                    if !matches!(
+                        unit,
+                        "second"
+                            | "minute"
+                            | "hour"
+                            | "day"
+                            | "week"
+                            | "month"
+                            | "quarter"
+                            | "year"
+                    ) {
+                        return Err(format!("unsupported date difference unit {unit}").into());
+                    }
+                    let argument = arguments.first().ok_or("diff start is missing")?;
+                    let raw = if let Some(reference) = argument.get("reference") {
+                        self.expression(reference)?.raw
+                    } else {
+                        self.literal(argument, &callee)?.0
+                    };
+                    if !matches!(
+                        storage(&crate::catalog::metric_data(raw)?.dtype)?["kind"].as_str(),
+                        Some("datetime" | "date" | "time" | "month" | "year")
+                    ) {
+                        return Err("diff start expects a temporal metric".into());
+                    }
+                    args = vec![json!({"handle":raw})];
+                    ("call", json!({"call":format!("datediff_{unit}")}))
+                }
                 "cube" => ("cube", json!({})),
                 "top" => {
                     let entries = &arguments.first().ok_or("top expects options")?["entries"];
@@ -1576,7 +1817,7 @@ impl Graph {
                 .collect::<Vec<_>>();
             let response = crate::metric_operation::evaluate(
                 &json!({"name":operation,"receiver":callee.raw,"arguments":args,"options":options,"semantics":semantics,
-                "public":{"receiver":callee.dtype,"name":name,"arguments":public_args}}),
+                "public":{"receiver":callee.dtype,"name":name,"arguments":public_args,"precision":if name=="round"{arguments.first().map(|a|a["value"].clone()).unwrap_or(json!(0))}else{Value::Null}}}),
             )?;
             let raw = integer(&response["id"])?;
             let dtype = response["public"]["value"]["returns"]

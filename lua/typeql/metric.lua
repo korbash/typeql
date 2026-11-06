@@ -12,8 +12,6 @@ local put_state, get_state, maybe_state = util.new_state_store("TypeQL Metric")
 local unit_source = { tag = "unit", id = 0 }
 
 local metric_metatable
-local namespace_metatable
-local core_methods = {}
 local expression_metrics={}
 local native_metrics={}
 local metric_ids=setmetatable({}, {__mode='k'})
@@ -209,10 +207,15 @@ function M.state(metric)
 end
 function M.symbol(value,project,syntax,failure)
   return put_state(value,setmetatable({project=project,syntax=syntax},{__index=function(_,key)
+    if key=='syntax' then return nil end
     if failure then error(failure,2) end
     require('typeql.runtime.declarations').materialize(value)
     return get_state(value)[key]
   end}))
+end
+function M.raw_reference(project) return M.symbol(setmetatable({},metric_metatable),project) end
+function M.adopt(value,id)
+  put_state(value,get_state(native_metric(id)));remember_metric(value,get_state(value))
 end
 function M.detach(value) put_state(value,nil) end
 function M.source_from_engine(id) return get_state(native_metric(id)).source end
@@ -381,28 +384,16 @@ local function clone(metric, changes)
 end
 
 
-local bindings
-local function operation_bindings(value)
-  local state=get_state(value)
-  local names=require('typeql.native').request{operation='operations',shape=state.shape,
-    groups=types.capabilities(state.type)}
-  local result={}
-  for _,name in ipairs(names) do if bindings[name] then result[#result+1]=bindings[name] end end
-  return result
+local readers={}
+function M.invoke(value,name,...)
+  if readers[name] then return readers[name](value,...) end
+  local records=require('typeql.runtime.declarations')
+  return records.call(records.member(value,name),...)
 end
-local function operation(value,name)
-  for _,item in ipairs(operation_bindings(value)) do
-    local fn=item.methods[name]
-    if fn then return fn end
-  end
-end
-function M.operation(value,name) return operation(value,name) end
-function M.invoke(value,name,...) return assert(operation(value,name),'unknown operation '..name)(value,...) end
 function M.binary(operator,left,right)
-  local D=require('typeql.dimensions.core')
-  return require('typeql.runtime.declarations').binary(M.is_metric(left) and D.wrap(left) or left,M.is_metric(right) and D.wrap(right) or right,operator)
+  return require('typeql.runtime.declarations').binary(left,right,operator)
 end
-function M.negate(value) return require('typeql.runtime.declarations').unary(require('typeql.dimensions.core').wrap(value),'-') end
+function M.negate(value) return require('typeql.runtime.declarations').unary(value,'-') end
 
 local relation_marker = {}
 
@@ -448,8 +439,8 @@ local function metric_relation_value(parent, descriptor, property_name)
   local target_state = get_state(target)
   local by = descriptor.by
   local by_state = get_state(by)
-  types.analyze('relation_key',parent_state.type,by_state.type,{same_project=parent_state.project==target_state.project and parent_state.project==by_state.project,
-    })
+  require('typeql.native').request{operation='metrics',method='relation_key',left_type=sets.state(parent_state.type).key,right_type=sets.state(by_state.type).key,
+    same_project=parent_state.project==target_state.project and parent_state.project==by_state.project}
 
   return new_metric {
     project = parent_state.project,
@@ -549,64 +540,10 @@ end
 M.field=field
 
 
-local namespace_put, namespace_get = util.new_state_store("TypeQL namespace")
-
-namespace_metatable = {
-  __index = function(self, key)
-    local state = namespace_get(self)
-    if state.kind == "fields" then
-      return field(state.owner, key)
-    end
-
-    local method = operation(state.owner, key)
-    if method == nil then
-      return nil
-    end
-    return function(first, ...)
-      if rawequal(first, self) then
-        return method(state.owner, ...)
-      end
-      return method(state.owner, first, ...)
-    end
-  end,
-  __newindex = function()
-    error("TypeQL namespace is immutable", 2)
-  end,
-  __metatable = false,
-}
-
-
-local function namespace(owner, kind)
-  return namespace_put(setmetatable({}, namespace_metatable), {
-    owner = owner,
-    kind = kind,
-  })
-end
-
-
 metric_metatable = {
-  __index = function(self, key)
-    if key == "fields" then
-      return namespace(self, "fields")
-    elseif key == "ops" then
-      return namespace(self, "ops")
-    end
-
-    local field_value = field(self, key)
-    local method = operation(self, key)
-    if field_value ~= nil and method ~= nil then
-      error(
-        "ambiguous TypeQL member "
-          .. key
-          .. "; use .fields."
-          .. key
-          .. " or .ops:"
-          .. key
-          .. "()",
-        2
-      )
-    end
-    return field_value or method
+  __call = function(value,...) return require('typeql.runtime.declarations').call(value,...) end,
+  __index = function(self,key)
+    return readers[key] or require('typeql.runtime.declarations').member(self,key)
   end,
   __newindex = function()
     error("TypeQL metrics are immutable; use assign/rename/drop", 2)
@@ -643,7 +580,7 @@ local function ensure_metric(value, project, source, expected_type)
 
   local literal_type = types.for_literal(value)
 local check={method='ensure_literal',is_null=value==nil,
-    left={kind=require('typeql.types').state(literal_type).kind,name=require('typeql.dimensions.set').name(literal_type)},right=expected_type and {kind=require('typeql.types').state(expected_type).kind,name=require('typeql.dimensions.set').name(expected_type)}}
+    left={dtype=sets.state(literal_type).key,name=sets.name(literal_type)},right=expected_type and {dtype=sets.state(expected_type).key,name=sets.name(expected_type)}}
   local value_type = expected_type or require('typeql.dimensions.set').literal(value, literal_type)
   return new_metric {
     project = project,
@@ -670,7 +607,7 @@ end
 
 local function metric_descriptor(value)
   local state=get_state(value)
-  return {shape=state.shape,kind=require('typeql.types').state(state.type).kind,type_name=require('typeql.dimensions.set').name(state.type)}
+  return {shape=state.shape,dtype=sets.state(state.type).key,type_name=sets.name(state.type)}
 end
 local function require_scalar(value,name)
   require('typeql.native').request{operation='metrics',method='scalar',name=name,left=metric_descriptor(value)}
@@ -680,28 +617,8 @@ local function require_kind(value,accepted,name)
   require('typeql.native').request{operation='metrics',method='kind',name=name,left=metric_descriptor(value),accepted=accepted}
   return get_state(value)
 end
-local function require_compatible_types(left,right,name)
-  require('typeql.native').request{operation='metrics',method='compatible',name=name,left=metric_descriptor(left),right=metric_descriptor(right)}
-end
-
-
 local function copy_refinements(values)
   return util.copy_array(values or {})
-end
-
-
-local function metric_refinement_key(value)
-  local state = get_state(value)
-  return expression_key(state.formula or state.expression)
-end
-
-
-local function type_refinement(target, subtype, preserve_null)
-  return {
-    target = metric_refinement_key(target),
-    subtype = subtype,
-    preserve_null = preserve_null ~= false,
-  }
 end
 
 
@@ -713,103 +630,6 @@ local function append_refinements(left, right)
   return result
 end
 
-
-local public_operation
-function M.with_public_operation(spec,callback)
-  local previous=public_operation;public_operation=spec
-  local ok,result=xpcall(callback,debug.traceback);public_operation=previous
-  if not ok then error(result,2) end
-  return result
-end
-local function public_packet(spec,values)
-  local S=require('typeql.dimensions.set');local J=require('typeql.json')
-  local public
-  if spec then
-    public={receiver=S.state(spec.receiver).key,name=spec.name,arguments=J.array(),precision=spec.precision}
-    values[#values+1]=spec.receiver
-    if spec.literal_type then values[#values+1]=spec.literal_type;public.literal_type=S.state(spec.literal_type).key end
-    public.literal_null=spec.literal_null
-    for i,a in ipairs(spec.arguments or {}) do
-      if a.type then values[#values+1]=a.type;public.arguments[i]={type=S.state(a.type).key}
-      else public.arguments[i]=a end
-    end
-  end
-  return public
-end
-function M.public_type(metric,spec)
-  local S=require('typeql.dimensions.set')
-  local values={get_state(metric).returns};local builtins={}
-  for name,t in pairs(S) do if S.is(t) then values[#values+1]=t;builtins[name]=S.state(t).key end end
-  local public=public_packet(spec,values)
-  local semantics,preferred=S.prepare('scalar_result',get_state(metric).returns,nil,{types=values,builtins=builtins})
-  local result=require('typeql.native').request{operation='metric_public',metric=get_state(metric).native_id,public=public,semantics=semantics}
-  local scalar=S.decode(result,preferred)
-  return S.from_key(scalar.returns,scalar)
-end
-local operation_types,operation_builtins
-local function native_operation(metric,name,arguments,options)
-  local S=require('typeql.dimensions.set');local J=require('typeql.json');local A=require('typeql.ast')
-  local state=get_state(metric);options=options or {}
-  if state.source.tag=='unit' then
-    for i=1,arguments.n or #arguments do
-      local peer=arguments[i]
-      if M.is_metric(peer) and get_state(peer).source.tag~='unit' then
-        metric=M.anchor(metric,peer);state=get_state(metric);break
-      end
-    end
-  end
-  if not operation_types then
-    operation_types,operation_builtins={},{}
-    for key,t in pairs(S) do if S.is(t) then operation_types[#operation_types+1]=t;operation_builtins[key]=S.state(t).key end end
-  end
-  local values={state.returns};for _,t in ipairs(operation_types) do values[#values+1]=t end
-  local function argument(v)
-    local st=get_state(M.is_metric(v) and v or ensure_metric(v,state.project,state.source))
-    values[#values+1]=st.returns
-    return {handle=st.native_id}
-  end
-  local args=J.array()
-  for i=1,arguments.n or #arguments do args[i]=argument(arguments[i]) end
-  local opts={};for k,v in pairs(options) do opts[k]=v end
-  if options.returns then values[#values+1]=options.returns;opts.returns=S.state(options.returns).key end
-  for _,key in ipairs{'partition','ordering'} do if options[key] then opts[key]=J.array();for i,v in ipairs(options[key]) do opts[key][i]=argument(v) end end end
-  if options.mapping then
-    opts.mapping=J.array()
-    for i,pair in ipairs(options.mapping) do opts.mapping[i]={key=argument(pair.key),value=argument(pair.value)} end
-    opts.default=argument(options.default)
-  end
-  local public=public_packet(public_operation,values)
-  local semantics,preferred=S.prepare('scalar_result',state.returns,nil,{types=values,builtins=operation_builtins})
-  local response=require('typeql.native').request{operation='metric_operation',name=name,receiver=state.native_id,arguments=args,options=opts,semantics=semantics,public=public}
-  local source=state.source
-  local source_id=require('typeql.native').request{operation='catalog',method='source_id',source=A.source(source)}
-  if response.source_id~=source_id then
-    source={tag=response.source_data.tag,key=response.source_data.key,input=state.source,dimensions={}}
-    for i,id in ipairs(response.group_refs or {}) do source.dimensions[i]=native_metric(id) end
-    if response.source_data.dimension_filter~=J.null and response.source_data.dimension_filter then source.dimension_filter=A.ref(response.source_data.dimension_filter) end
-    A.bind_runtime(source,response.source._runtime)
-  end
-  local value=M.materialize(response,{project=state.project,source=source,_pins={metric}},preferred)
-  local output=get_state(value)
-  for _,key in ipairs{'true','false'} do
-    local decoded={};for i,r in ipairs(response.refinements[key]) do decoded[i]={target=r.target,subtype=S.from_key(r.subtype),preserve_null=r.preserve_null} end
-    output[key..'_refinements']=decoded
-  end
-  if response.public then local result=S.decode(response.public,preferred);output._operation_public=S.from_key(result.returns,result) end
-  return value
-end
-
-local function compare(metric,other,operator_name)
-  return native_operation(metric,'compare',util.pack(other),{operator=operator_name})
-end
-
-local function unary(metric,operator_name)
-  return native_operation(metric,'unary',{}, {operator=operator_name})
-end
-
-local function call(metric,name,arguments)
-  return native_operation(metric,'call',arguments or {},{call=name})
-end
 
 for symbol,name in pairs{['+']='__add',['-']='__sub',['*']='__mul',['/']='__div',['..']='__concat'} do
   metric_metatable[name]=function(left,right) return M.binary(symbol,left,right) end
@@ -984,7 +804,7 @@ function M.anchor(value, receiver)
 end
 
 function M.scalar_call(value, name, returns, arguments)
-  return native_operation(value,'call',arguments or {},{call=name,returns=returns})
+  return require('typeql.runtime.declarations').builtin(value,'call',arguments or {},{call=name,returns=returns})
 end
 function M.with_formula(value, formula)
   return clone(value, {formula=formula})
@@ -1014,23 +834,6 @@ end
 
 local row_project
 local metric_named
-
-
-local function named_declaration_location()
-  local info = debug.getinfo(3, "Sl")
-  if info == nil
-    or type(info.source) ~= "string"
-    or info.source:sub(1, 1) ~= "@"
-    or type(info.currentline) ~= "number"
-    or info.currentline < 1
-  then
-    return nil
-  end
-  return {
-    path = info.source:sub(2),
-    line = info.currentline,
-  }
-end
 
 
 local function derived_model_source(project, name, fields)
@@ -1132,38 +935,6 @@ function M.dimension_cast(value, value_type)
   local state = get_state(value)
   return clone(value, { returns = sets.scalar_result(value_type,
     sets.scalar_result(state.returns).nullable).returns })
-end
-
-
-local function row_materialized_as(record, spec)
-  local state = get_state(record)
-  if state.shape ~= "row" then
-    error("materialized_as expects a model", 2)
-  end
-  spec = spec or {}
-  local database = util.assert_name(spec.database, "materialized database name")
-  local table_name = util.assert_name(spec.table, "materialized table name")
-  local name = util.assert_name(state.name, "materialized model name")
-  if spec.name ~= nil or spec.columns ~= nil then
-    error(
-      "materialized_as accepts only database and table; column names are model field names",
-      2
-    )
-  end
-  if state.materialization ~= nil then
-    error("model " .. name .. " is already materialized", 2)
-  end
-
-  local materialized = clone(record, {
-    materialization_origin = record,
-    materialization_definition = named_declaration_location(),
-    materialization = {
-      database = database,
-      table = table_name,
-    },
-  })
-  state.project:_register_materialization(name, materialized)
-  return materialized
 end
 
 
@@ -1623,19 +1394,6 @@ local function row_assign(record, ...)
 end
 
 
-local function row_unique_identity(record, operation_name)
-  local state=get_state(record)
-  local fields=require('typeql.json').array()
-  for _,value in ipairs(state.fields_ordered or {}) do
-    local field=get_state(value)
-    fields[#fields+1]={unique=field.unique==true,physical_unique=field.physical and field.physical.unique,
-      key=expression_key(field.formula or field.expression)}
-  end
-  local index=require('typeql.native').request{operation='metrics',method='unique_identity',name=operation_name,shape=state.shape,fields=fields}
-  return state.fields_ordered[index]
-end
-
-
 local function row_fields_operation(record,name,arguments)
   local J=require('typeql.json')
   local packet={operation='row_fields',receiver=get_state(record).native_id,name=name}
@@ -1693,10 +1451,6 @@ metric_named = function(metric, name, doc, definition)
   })
 end
 
-
-local function metric_named_at_callsite(metric, name, doc)
-  return metric_named(metric, name, doc, named_declaration_location())
-end
 
 
 local function row_alias(record, field_set)
@@ -1820,39 +1574,6 @@ function M.result(description, field_set)
   return result
 end
 
-
-local function flatten_dimensions(value)
-  if value == nil then
-    return {}
-  end
-  if M.is_metric(value) then
-    local state = get_state(value)
-    if state.shape == "pair" then
-      return util.copy_array(state.components)
-    end
-    return { value }
-  end
-  if type(value) == "table" then
-    local result = {}
-    for _, dimension in ipairs(value) do
-      for _, item in ipairs(flatten_dimensions(dimension)) do
-        result[#result + 1] = item
-      end
-    end
-    for key in pairs(value) do
-      if type(key) ~= "number" or key < 1 or key > #value or key % 1 ~= 0 then
-        error("aggregation dimensions must be an array", 3)
-      end
-    end
-    return result
-  end
-  error("aggregation dimension must be a metric, pair, or array", 3)
-end
-
-
-local function aggregate(metric,function_name,by)
-  return native_operation(metric,'aggregate',flatten_dimensions(by),{aggregate=function_name})
-end
 
 function M.with_dimension_filter(value, condition)
   local state = get_state(value)
@@ -2010,24 +1731,6 @@ function M.one_of(values, options)
 end
 
 
-local function metric_as_type(metric, value_type)
-  local state = get_state(metric)
-  if state.shape ~= "scalar" then
-    error("as_type expects a scalar metric", 2)
-  end
-  value_type = model_reference.resolve(value_type, types)
-  if value_type == nil then
-    error("as_type expects a TypeQL type", 2)
-  end
-  types.analyze('cast',state.type,value_type)
-  local physical = state.physical and util.copy_map(state.physical) or nil
-  if physical ~= nil then
-    physical.semantic_type = value_type
-  end
-  return clone(metric, { type = value_type, physical = physical })
-end
-
-
 function M.register_base_model(model, value_type)
   require('typeql.ast').register_plan(get_state(model).plan,value_type)
   return model_reference.register(model, value_type)
@@ -2071,17 +1774,6 @@ function M.result_model(result)
   local plan=new_plan{tag='result',name=state.name,schema=schema,input=input,result_source=state.source,
     _project_id=state.project and require('typeql.project').state(state.project).native_id}
   return record_from_plan(state.project,plan,{name=state.name,doc=state.doc})
-end
-
-
-local function metric_literal(metric, value, value_type)
-  local state = require_scalar(metric, "literal")
-  return ensure_metric(
-    value,
-    state.project,
-    state.source,
-    value_type or require('typeql.dimensions.set').literal(value, types.for_literal(value))
-  )
 end
 
 
@@ -2155,25 +1847,17 @@ local function immutable_array(values, label)
 end
 
 
-local function interface_function_call(metric, implementation)
-  return function(...)
-    return implementation(metric, ...)
-  end
-end
-
-
 function M.builtin_interface(metric,options)
   local state=metric and get_state(metric) or {type=assert(options.type),shape='scalar'}
-  local packet={operation='operations',method='interface',shape=state.shape,kind=types.state(state.type).kind,
-    groups=types.capabilities(state.type)}
+  local packet={operation='operations',method='interface',shape=state.shape,type_query=sets.prepare('storage',state.type)}
   for key,value in pairs(options or {}) do if key~='type' then packet[key]=value end end
   local response=require('typeql.native').request(packet)
   if not metric then return response end
   for _,items in ipairs{response.functions,response.common_functions} do
     for i,item in ipairs(items) do
-      local implementation=item.binding and assert(bindings[item.binding].methods[item.name],'missing builtin API binding '..item.name)
       item.binding=nil
-      if implementation then item.call=interface_function_call(metric,implementation)
+      if item.kind=='function' then
+        local name=item.name;item.call=function(...) return M.invoke(metric,name,...) end
       elseif item.kind=='operator' then
         local name=item.name
         item.call=name=='unary -' and function() return M.negate(metric) end or function(other) return M.binary(name,metric,other) end
@@ -2235,21 +1919,6 @@ local function metric_descriptions(metric)
 end
 
 
-local function coalesce(metric,...)
-  return native_operation(metric,'coalesce',util.pack(...))
-end
-local function where(metric,condition,other)
-  return native_operation(metric,'where',util.pack(condition,other))
-end
-local function choose(metric,then_value,otherwise)
-  return native_operation(metric,'choose',util.pack(then_value,otherwise))
-end
-local function map_values(metric,mapping,options)
-  local entries={}
-  for _,key in ipairs(util.sorted_keys(mapping)) do entries[#entries+1]={key=key,value=mapping[key]} end
-  return native_operation(metric,'map',{}, {mapping=entries,default=options and options.default})
-end
-
 function M.case(branches,default)
   assert(type(branches)=='table' and #branches>0,'tq.case expects an ordered non-empty array of branches')
   local arguments={n=2*#branches+1}
@@ -2262,233 +1931,7 @@ function M.case(branches,default)
   end
   assert(M.is_metric(arguments[1]),'tq.case branch #1 needs a metric condition')
   arguments[arguments.n]=default
-  return native_operation(arguments[1],'case',arguments)
-end
-
-local function isin(metric, candidates)
-  local state = require_scalar(metric, "isin")
-  local values = {}
-  local candidate_subtype = nil
-  if M.is_metric(candidates) then
-    local candidate_state = get_state(candidates)
-    if candidate_state.shape == "row" then
-      candidates = row_unique_identity(candidates, "isin row set")
-      candidate_state = get_state(candidates)
-    end
-    require_scalar(candidates, "isin candidate")
-    candidate_subtype = types.intersection(state.type, candidate_state.type)
-    local left,right=metric_descriptor(metric),metric_descriptor(candidates)
-    left.source=source_descriptor(state.source)
-    right.source=source_descriptor(candidate_state.source);right.expression_tag=candidate_state.expression.tag
-    local action=require('typeql.native').request{operation='metrics',method='isin',left=left,right=right}
-    if action=='query' then
-      return new_metric {
-        project = state.project,
-        type = types.boolean,
-        source = state.source,
-        expression = {
-          tag = "in_query",
-          value = state.expression,
-          candidate = candidate_state.expression,
-          candidate_source = candidate_state.source,
-        },
-        parents = { metric, candidates },
-        true_refinements = candidate_subtype and {
-          type_refinement(metric, candidate_subtype, false),
-        } or {},
-      }
-    end
-    values[1] = candidates
-  elseif type(candidates) == "table" and candidates._typeql_keys ~= nil then
-    values = util.copy_array(candidates._typeql_keys)
-  elseif type(candidates) == "table" then
-    values = util.copy_array(candidates)
-  else
-    error("isin expects an array, tq.keys(mapping), or parameter metric", 2)
-  end
-  local expressions = {}
-  local parents = { metric }
-  for index, value in ipairs(values) do
-    local candidate = ensure_metric(value, state.project, state.source, state.type)
-    expressions[index] = get_state(candidate).expression
-    parents[#parents + 1] = candidate
-  end
-  return new_metric {
-    project = state.project,
-    type = types.boolean,
-    source = state.source,
-    expression = {
-      tag = "in",
-      value = state.expression,
-      candidates = expressions,
-      value_kind = require('typeql.types').state(state.type).kind,
-    },
-    parents = parents,
-    true_refinements = candidate_subtype and {
-      type_refinement(metric, candidate_subtype, false),
-    } or {},
-  }
-end
-
-
-local function null_check(metric,negated)
-  return native_operation(metric,'null_check',{}, {negated=negated})
-end
-
-local function semantic_subtype(metric, target, subtype, options)
-  local state = require_kind(
-    metric,
-    { boolean = true },
-    "semantic_subtype"
-  )
-  target = ensure_metric(target, state.project, state.source)
-  local target_state = require_scalar(target, "semantic_subtype target")
-  subtype = model_reference.resolve(subtype, types) or subtype
-  if not types.is_type(subtype) then
-    error("semantic_subtype expects a TypeQL type or base model", 2)
-  end
-  local intersection = types.intersection(target_state.type, subtype)
-  if intersection == nil then
-    error(
-      "type "
-        .. require('typeql.dimensions.set').name(subtype)
-        .. " is not a semantic subtype of "
-        .. require('typeql.dimensions.set').name(target_state.type),
-      2
-    )
-  end
-  options = options or {}
-  if type(options) ~= "table" then
-    error("semantic_subtype options must be a table", 2)
-  end
-  return clone(metric, {
-    true_refinements = append_refinements(state.true_refinements, {
-      type_refinement(target, intersection, options.preserve_null ~= false),
-    }),
-  })
-end
-
-
-local function boolean_binary(metric,other,operator_name)
-  return native_operation(metric,'boolean',util.pack(other),{operator=operator_name})
-end
-
-local function parameter(metric, name, description)
-  local state = require_scalar(metric, "parameter")
-  util.assert_name(name, "parameter name")
-  if not name:match("^[A-Za-z_][A-Za-z0-9_]*$") then
-    error("parameter name must be a SQL identifier", 2)
-  end
-  if type(description) ~= "string" or description == "" then
-    error("parameter description must be a non-empty string", 2)
-  end
-  return new_metric {
-    project = state.project,
-    type = state.type,
-    source = state.source,
-    expression = {
-      tag = "parameter",
-      name = name,
-      description = description,
-      value_type = require('typeql.dimensions.set').name(state.type),
-    },
-    name = name,
-    doc = description,
-  }
-end
-
-
-local function diff(metric, start, options)
-  local unit = "day"
-  if type(options) == "string" then
-    unit = options
-  elseif type(options) == "table" and options.unit ~= nil then
-    unit = options.unit
-  elseif options ~= nil then
-    error("diff options must be a unit string or table", 2)
-  end
-  local valid_units = {
-    second = true,
-    minute = true,
-    hour = true,
-    day = true,
-    week = true,
-    month = true,
-    quarter = true,
-    year = true,
-  }
-  if not valid_units[unit] then
-    error("unsupported date difference unit " .. tostring(unit), 2)
-  end
-  local state = get_state(metric)
-  local start_metric = ensure_metric(start, state.project, state.source)
-  require_kind(
-    start_metric,
-    { datetime = true, date = true, time = true, month = true, year = true },
-    "diff start"
-  )
-  return call(metric, "datediff_" .. unit, { start_metric })
-end
-
-
-local function temporal_contains(metric, value)
-  local state = require_scalar(metric, "contains")
-  if state.expression.tag ~= "parameter" then
-    error("temporal :contains() expects a parameter metric", 2)
-  end
-  local candidate = ensure_metric(value, state.project, state.source)
-  require_kind(
-    candidate,
-    { datetime = true, date = true, time = true, month = true, year = true },
-    "temporal contains"
-  )
-  return new_metric {
-    project = state.project,
-    type = types.boolean,
-    source = state.source,
-    expression = {
-      tag = "range_contains",
-      parameter = state.expression,
-      value = get_state(candidate).expression,
-    },
-    parents = { metric, candidate },
-  }
-end
-
-
-local function ordered_window(metric,options,name)
-  options=options or {}
-  return native_operation(metric,'window',{}, {window=name,partition=flatten_dimensions(options.partition_by),ordering=flatten_dimensions(options.order_by),offset=require('typeql.native').scalar(options.offset)})
-end
-
-local function lag(metric, options) return ordered_window(metric, options, "lag") end
-local function row_number(metric, options) return ordered_window(metric, options, "row_number") end
-
-local function cube(metric) return native_operation(metric,'cube',{}) end
-local function top(metric,options)
-  options=options or {}
-  return native_operation(metric,'top',util.pack(options.by,options.other),{limit=options.limit or 10})
-end
-
-
-
--- A unique non-null key has at most one fact in its image. Grouping gives the
--- existing relation compiler a keyed lookup and preserves missing keys as NULL.
-function M.at(value,parent)
-  return metric_relation_value(parent,M.relation(value),'at')
-end
-
--- Look up an aggregated mapping at its last defined key <= the receiver.
--- Optionally extend the first defined value backwards as well.
-function M.asof(value, parent, options)
-  options = options or {}
-  assert(options.fallback == nil or options.fallback == "next", "asof fallback must be 'next'")
-  local found = M.at(value, parent)
-  local state = get_state(found)
-  local expression = util.copy_map(state.expression)
-  expression.asof = options.fallback or "none"
-  return clone(found, { returns = sets.union(state.returns,sets.Null),
-    expression = expression, formula = expression })
+  return require('typeql.runtime.declarations').builtin(arguments[1],'case',arguments)
 end
 
 function M.lookup_unique(parent, key, value)
@@ -2504,367 +1947,9 @@ function M.lookup_unique(parent, key, value)
 end
 
 
-bindings = (function()
-  local result = {}
-  for _,item in ipairs {
-    {
-      name = "typeql.symbol",
-      methods = {
-        operations = metric_operations,
-        metrics = metric_metrics,
-        storage_fields = metric_storage_fields,
-        members = metric_members,
-        interface = metric_interface,
-        descriptions = metric_descriptions,
-        ir = function(metric)
-          return require("typeql.ir").metric(metric)
-        end,
-        doc = function(metric, description)
-          return clone(metric, { doc = description })
-        end,
-        named = metric_named_at_callsite,
-        parameter = parameter,
-        as_type = metric_as_type,
-        literal = metric_literal,
-      },
-    },
-    {
-      name = "typeql.comparable",
-      methods = {
-        eq = function(metric, other)
-          return compare(metric, other, "=")
-        end,
-        ne = function(metric, other)
-          return compare(metric, other, "<>")
-        end,
-        isin = isin,
-        is_null = function(metric)
-          return null_check(metric, false)
-        end,
-        is_not_null = function(metric)
-          return null_check(metric, true)
-        end,
-      },
-    },
-    {
-      name = "typeql.ordered",
-      methods = {
-        lt = function(metric, other)
-          return compare(metric, other, "<")
-        end,
-        lte = function(metric, other)
-          return compare(metric, other, "<=")
-        end,
-        gt = function(metric, other)
-          return compare(metric, other, ">")
-        end,
-        gte = function(metric, other)
-          return compare(metric, other, ">=")
-        end,
-        min = function(metric, options)
-          return aggregate(metric, "min", options and options.by)
-        end,
-        max = function(metric, options)
-          return aggregate(metric, "max", options and options.by)
-        end,
-      },
-    },
-    {
-      name = "typeql.nullable",
-      methods = {
-        coalesce = coalesce,
-        where = where,
-        map = map_values,
-      },
-    },
-    {
-      name = "typeql.boolean",
-      methods = {
-        semantic_subtype = semantic_subtype,
-        and_ = function(metric, other)
-          return boolean_binary(metric, other, "AND")
-        end,
-        or_ = function(metric, other)
-          return boolean_binary(metric, other, "OR")
-        end,
-        not_ = function(metric)
-          return unary(metric,"NOT")
-        end,
-        choose = choose,
-        to_string = function(metric)
-          return call(metric, "cast_string")
-        end,
-        to_number = function(metric)
-          return call(metric, "cast_number")
-        end,
-      },
-    },
-    {
-      name = "typeql.number",
-      methods = {
-        to_string = function(metric, format)
-          if format ~= nil then
-            return call(metric, "to_varchar", { format })
-          end
-          return call(metric, "cast_string")
-        end,
-        to_datetime = function(metric, options)
-          local unit = type(options) == "table" and options.unit or options
-          if unit == nil then
-            error("to_datetime requires unit = 'second' or 'millisecond'", 2)
-          end
-          local seconds
-          if unit == "second" then
-            seconds = metric
-          elseif unit == "millisecond" then
-            seconds = metric / 1000
-          else
-            error("to_datetime unit must be 'second' or 'millisecond'", 2)
-          end
-          return call(seconds, "to_timestamp_tz")
-        end,
-        round = function(metric, precision)
-          return call(metric, "round", { precision or 0 })
-        end,
-        floor = function(metric)
-          return call(metric, "floor")
-        end,
-        ceil = function(metric)
-          return call(metric, "ceil")
-        end,
-        abs = function(metric)
-          return call(metric, "abs")
-        end,
-      },
-    },
-    {
-      name = "typeql.string",
-      methods = {
-        lower = function(metric)
-          return call(metric, "lower")
-        end,
-        upper = function(metric)
-          return call(metric, "upper")
-        end,
-        strip = function(metric)
-          return call(metric, "trim")
-        end,
-        substring = function(metric, start, length)
-          local args = { start }
-          if length ~= nil then
-            args[2] = length
-          end
-          return call(metric, "substring", args)
-        end,
-        regexp_like = function(metric, pattern)
-          return call(metric, "regexp_like", { pattern })
-        end,
-        contains = function(metric, candidate)
-          return call(metric, "contains", { candidate })
-        end,
-        split_part = function(metric, delimiter, part)
-          return call(metric, "split_part", { delimiter, part })
-        end,
-        to_number = function(metric, format)
-          local arguments = format ~= nil and { format } or nil
-          return call(metric, "to_number", arguments)
-        end,
-        to_boolean = function(metric)
-          return call(metric, "cast_boolean")
-        end,
-        to_date = function(metric, options)
-          local args = options and options.format and { options.format } or {}
-          return call(metric, "to_date", args)
-        end,
-        to_datetime = function(metric, options)
-          local args = options and options.format and { options.format } or {}
-          return call(metric, "to_timestamp", args)
-        end,
-        to_time = function(metric, options)
-          local args = options and options.format and { options.format } or {}
-          return call(metric, "to_time", args)
-        end,
-      },
-    },
-    {
-      name = "typeql.datetime",
-      methods = {
-        to_string = function(metric, format)
-          if format ~= nil then
-            return call(metric, "to_varchar", { format })
-          end
-          return call(metric, "cast_string")
-        end,
-        to_timezone = function(metric, timezone)
-          if type(timezone) ~= "string" or timezone == "" then
-            error("to_timezone expects a non-empty timezone name", 2)
-          end
-          return call(metric, "convert_timezone", { timezone })
-        end,
-        to_second = function(metric)
-          return call(metric, "period_second")
-        end,
-        to_minute = function(metric)
-          return call(metric, "period_minute")
-        end,
-        to_hour = function(metric)
-          return call(metric, "period_hour")
-        end,
-        to_day = function(metric)
-          return call(metric, "period_day")
-        end,
-        to_week = function(metric)
-          return call(metric, "period_week")
-        end,
-        to_date = function(metric)
-          return call(metric, "cast_date")
-        end,
-        to_time = function(metric)
-          return call(metric, "cast_time")
-        end,
-        to_month = function(metric)
-          return call(metric, "period_month")
-        end,
-        to_quarter = function(metric)
-          return call(metric, "period_quarter")
-        end,
-        to_year = function(metric)
-          return call(metric, "period_year")
-        end,
-        diff = diff,
-        contains = temporal_contains,
-        lag = lag,
-      },
-    },
-    {
-      name = "typeql.date",
-      methods = {
-        to_string = function(metric, format)
-          if format ~= nil then
-            return call(metric, "to_varchar", { format })
-          end
-          return call(metric, "cast_string")
-        end,
-        to_day = function(metric)
-          return call(metric, "period_day")
-        end,
-        to_week = function(metric)
-          return call(metric, "period_week")
-        end,
-        to_month = function(metric)
-          return call(metric, "period_month")
-        end,
-        to_quarter = function(metric)
-          return call(metric, "period_quarter")
-        end,
-        to_year = function(metric)
-          return call(metric, "period_year")
-        end,
-        to_datetime = function(metric)
-          return call(metric, "cast_timestamp")
-        end,
-        diff = diff,
-        contains = temporal_contains,
-        lag = lag,
-      },
-    },
-    {
-      name = "typeql.time",
-      methods = {
-        to_string = function(metric, format)
-          if format ~= nil then
-            return call(metric, "to_varchar", { format })
-          end
-          return call(metric, "cast_string")
-        end,
-        to_hour = function(metric)
-          return call(metric, "hour")
-        end,
-      },
-    },
-    {
-      name = "typeql.year",
-      methods = {
-        to_number = function(metric)
-          return call(metric, "year")
-        end,
-      },
-    },
-    {
-      name = "typeql.aggregate_any",
-      methods = {
-        count = function(metric, options)
-          return aggregate(metric, "count", options and options.by)
-        end,
-        uniq = function(metric, options)
-          return aggregate(metric, "uniq", options and options.by)
-        end,
-      },
-    },
-    {
-      name = "typeql.aggregate_number",
-      methods = {
-        sum = function(metric, options)
-          return aggregate(metric, "sum", options and options.by)
-        end,
-        avg = function(metric, options)
-          return aggregate(metric, "avg", options and options.by)
-        end,
-      },
-    },
-    {
-      name = "typeql.aggregate_boolean",
-      methods = {
-        sum = function(metric, options)
-          return aggregate(metric, "sum", options and options.by)
-        end,
-      },
-    },
-    {
-      name = "typeql.dimension",
-      methods = {
-        cube = cube,
-        top = top,
-      },
-    },
-    {
-      name = "typeql.window",
-      methods = { lag = lag, row_number = row_number },
-    },
-    {
-      name = "typeql.record",
-      methods = {
-        metrics = metric_metrics,
-        members = metric_members,
-        descriptions = metric_descriptions,
-        count = function(record, options)
-          local state = get_state(record)
-          local one = ensure_metric(1, state.project, state.source, types.number)
-          return aggregate(one, "count", options and options.by)
-        end,
-        alias = row_alias,
-        nest = row_nest,
-      },
-    },
-    {
-      name = "typeql.row_transform",
-      methods = {
-        filter = row_filter,
-        assign = row_assign,
-        rename = row_rename,
-        drop = row_drop,
-        select = row_select,
-        describe = row_describe,
-        materialized_as = row_materialized_as,
-        materialization = row_materialization,
-        reverse_binding = function(record)
-          return get_state(record).project:_reverse_binding(get_state(record).plan)
-        end,
-        named = metric_named_at_callsite,
-      },
-    },
-  } do result[item.name]=item end
-  return result
-end)()
+readers={operations=metric_operations,metrics=metric_metrics,storage_fields=metric_storage_fields,
+  members=metric_members,interface=metric_interface,descriptions=metric_descriptions,
+  materialization=row_materialization,ir=function(value) return require('typeql.ir').metric(value) end,
+  reverse_binding=function(value) local state=get_state(value);return state.project:_reverse_binding(state.plan) end}
 
 return M

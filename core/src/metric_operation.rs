@@ -746,14 +746,6 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
     Ok(result)
 }
 
-/// Shared public result inference for every scalar operation, including builders.
-pub(crate) fn public_type(r: &Value) -> Result<Value> {
-    crate::set_requests::evaluate(&r["semantics"])?;
-    public_result(
-        r,
-        crate::catalog::metric_data(r["metric"].as_u64().ok_or("missing public metric")?)?.as_ref(),
-    )
-}
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
 enum PublicArgument {
