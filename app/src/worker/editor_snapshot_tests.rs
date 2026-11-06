@@ -141,17 +141,39 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
     }
     for character in [22, 34] {
         let hover = crate::requests::evaluate_request(
-            &mut reader, &root, &documents, "hover",
+            &mut reader,
+            &root,
+            &documents,
+            "hover",
             &json!({"textDocument":{"uri":uri},"position":{"line":38,"character":character}}),
             None,
-        ).unwrap();
+        )
+        .unwrap();
         let markdown = hover["contents"]["value"].as_str().unwrap();
-        let metrics = markdown.split("**Metrics**\n").nth(1).unwrap()
-            .split("\n\n").next().unwrap();
+        let metrics = markdown
+            .split("**Metrics**\n")
+            .nth(1)
+            .unwrap()
+            .split("\n\n")
+            .next()
+            .unwrap();
         assert_eq!(metrics.lines().count(), 7, "{hover}");
-        for (name, line) in [("id",15),("name",16),("email",11),("registration_date",12),
-            ("kind",13),("confirmed",14),("upper_name",17)] {
-            assert!(metrics.contains(&format!("[`{name}`](file://{}#L{line})", crate::platform::normalized(&root.join("examples/dimensions/schema.lua")))), "{hover}");
+        for (name, line) in [
+            ("id", 15),
+            ("name", 16),
+            ("email", 11),
+            ("registration_date", 12),
+            ("kind", 13),
+            ("confirmed", 14),
+            ("upper_name", 17),
+        ] {
+            assert!(
+                metrics.contains(&format!(
+                    "[`{name}`](file://{}#L{line})",
+                    crate::platform::normalized(&root.join("examples/dimensions/schema.lua"))
+                )),
+                "{hover}"
+            );
         }
     }
     let hover = crate::requests::evaluate_request(

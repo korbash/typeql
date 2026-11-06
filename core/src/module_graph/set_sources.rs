@@ -20,9 +20,14 @@ impl Graph {
             let name = text(&column["name"])?;
             let dtype = text(&column["type_key"])?;
             let expression = json!({"tag":"field","plan":plan,"name":name});
+            let formula = column
+                .get("formula")
+                .filter(|value| !value.is_null())
+                .unwrap_or(&expression);
             let value = crate::metric_create::evaluate(
-                &json!({"scalar":{"method":"scalar_result","left":dtype,"null":(null)},"expression":expression,"formula":expression,
-                "metric":{"project_id":native,"shape":"scalar","source":source,"name":name,"doc":column["description"],"explicit_returns":true,"unique":column["unique"]==true}}),
+                &json!({"scalar":{"method":"scalar_result","left":dtype,"null":(null)},"expression":expression,"formula":formula,
+                "metric":{"project_id":native,"shape":"scalar","source":source,"name":name,"doc":column["description"],"explicit_returns":true,"unique":column["unique"]==true,
+                    "nullable":column["nullable"],"unused":column["unused"]==true,"unused_origins":column["unused_origins"],"annotations":{"physical":column["physical"]}}}),
             )?;
             let id = integer(&value["id"])?;
             fields.insert(name, id);

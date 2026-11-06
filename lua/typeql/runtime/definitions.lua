@@ -412,7 +412,7 @@ function M.get(id,implementation,target)
   end
   local value
   if spec.kind=='Error' then
-    value=D.failed_expression(get(spec.project),clean(spec.definition),spec.message,recorded)
+    value=D.failed_expression(spec.project~=0 and get(spec.project) or nil,clean(spec.definition),spec.message,recorded)
   elseif spec.kind=='LexicalMap' then value=group(spec.members,nil,function(value) return decode_scope(value) end)
   elseif spec.kind=='Project' then
     if recorded then P.resolve(recorded,spec.native_id);restored[id]=recorded;declarations.restore(recorded,id,spec);return recorded end
@@ -447,15 +447,7 @@ function M.get(id,implementation,target)
     end
     ps.declarations=setmetatable({}, {__index=function(_,key) return members()[key] end,__newindex=function(_,key,value) members()[key]=value end,__len=function() return #members() end,__pairs=function() return pairs(members()) end})
     local project_state=P.state(value)
-    project_state.models=group(spec.models);project_state.materializations=group(spec.materializations)
-    local function reverse(plan)
-      local binding=spec.reverse[tostring(plan.id)]
-      if binding then return {mode=binding.mode,target=M.get(binding.target),from=M.get(binding.from),model=M.get(binding.model)} end
-    end
-    project_state.reverse_bindings=setmetatable({}, {__index=function(_,plan) return reverse(plan) end,__pairs=function()
-      local id
-      return function() id=next(spec.reverse,id);if id then local plan=require('typeql.ast').plan(tonumber(id));return plan,reverse(plan) end end
-    end})
+    project_state.models=group(spec.models)
     local namespaces=NS.project(value)
     namespaces.spaces=group(spec.namespaces)
     namespaces.order={}
@@ -490,7 +482,7 @@ function M.get(id,implementation,target)
     S.state(value).filtered=spec.filtered;S.state(value).literal_variants=clean(spec.literal_variants)
     local st=clean(spec.owner)
     if st then
-      local owner={graph_revision=declared and declared.graph_revision,contracts=declared and declared.contracts}
+      local owner={graph_revision=declared and declared.graph_revision,contracts=declared and declared.contracts,definition=st.physical==true and clean(spec.definition) or nil}
       for _,name in ipairs{'project','dtype','value','representation','left','right','element_type','scalar_type','declared_parent'} do owner[name=='dtype' and 'type' or name]=get(st[name]) end
       for _,name in ipairs{'operation','literal_identity','view','group_result','row_fields','enumerated','physical'} do owner[name]=clean(st[name]) end
       owner.masked_fields=clean(st.masked_fields);owner.imported_fields=clean(st.imported_fields);owner.declared_fields=clean(st.declared_fields)

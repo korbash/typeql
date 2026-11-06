@@ -1,6 +1,117 @@
 use serde_json::json;
 use std::{fs, path::Path, process::Command};
 #[test]
+fn repaired_module_removes_committed_semantic_diagnostics() {
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "typeql repaired diagnostics {}",
+        uuid::Uuid::new_v4()
+    ));
+    fs::create_dir_all(dir.join("lua/demo")).unwrap();
+    fs::write(
+        dir.join("typeql.json"),
+        json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
+    )
+    .unwrap();
+    let model = dir.join("lua/demo/model.lua");
+    let source = r#"local tq=require('typeql')
+return function()
+ local p=tq.project()
+ local Rows=p:catalog{name='Rows',metrics={amount=tq.returns(tq.Number)},rows={{amount=5}}}
+ local ignored=Rows.amount.not_a_metric
+ return {project=p,dimensions={Rows=Rows}}
+end
+"#;
+    fs::write(&model, source).unwrap();
+    fs::write(dir.join("diagnostics.lua"), r#"
+local session=require('typeql.lsp.session').new()
+session.project()
+require('typeql.lsp.session').flush(session)
+local diagnostics=require('typeql.native').request{operation='module_graph',method='diagnostics',all=true}
+print(require('typeql.json').encode(diagnostics))
+"#).unwrap();
+    let run = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
+            .args(["--run", "diagnostics.lua"])
+            .current_dir(&dir)
+            .env("TYPEQL_SELECTED_LAUNCHER", "test")
+            .env_remove("TYPEQL_ROOT")
+            .env("TYPEQL_STORE_FILE", dir.join("model.redb"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let before = run();
+    assert_eq!(before.as_array().unwrap().len(), 1, "{before}");
+    assert!(before[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("not_a_metric"));
+    fs::write(
+        model,
+        source.replace(" local ignored=Rows.amount.not_a_metric\n", ""),
+    )
+    .unwrap();
+    assert_eq!(run(), json!([]));
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn sql_rejects_an_unused_model_error_and_succeeds_after_repair() {
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let dir = std::env::temp_dir().join(format!("typeql model error {}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(dir.join("lua/demo")).unwrap();
+    fs::write(
+        dir.join("typeql.json"),
+        json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
+    )
+    .unwrap();
+    let source = r#"local tq=require('typeql')
+return function()
+ local p=tq.project()
+ local Rows=p:catalog{name='Rows',metrics={amount=tq.returns(tq.Number)},rows={{amount=5}}}
+ local ignored=Rows.amount.not_a_metric
+ return {project=p,dimensions={Rows=Rows},queries={rows=function() return Rows:select{'amount'} end}}
+end
+"#;
+    let model = dir.join("lua/demo/model.lua");
+    fs::write(&model, source).unwrap();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
+            .args(["sql", "rows"])
+            .current_dir(&dir)
+            .env("TYPEQL_SELECTED_LAUNCHER", "test")
+            .env_remove("TYPEQL_ROOT")
+            .env("TYPEQL_STORE_FILE", dir.join("model.redb"))
+            .output()
+            .unwrap()
+    };
+    let failed = run();
+    assert!(!failed.status.success());
+    assert!(
+        String::from_utf8_lossy(&failed.stderr).contains("not_a_metric"),
+        "{}",
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    fs::write(
+        &model,
+        source.replace(" local ignored=Rows.amount.not_a_metric\n", ""),
+    )
+    .unwrap();
+    let repaired = run();
+    assert!(
+        repaired.status.success(),
+        "{}",
+        String::from_utf8_lossy(&repaired.stderr)
+    );
+    assert!(String::from_utf8_lossy(&repaired.stdout).contains("SELECT"));
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
 fn ready_query_survives_process_restart_without_running_model_modules() {
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let dir = std::env::temp_dir().join(format!("typeql ready query {}", uuid::Uuid::new_v4()));

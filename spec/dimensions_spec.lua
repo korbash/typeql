@@ -392,6 +392,7 @@ describe('Dimension and independent metric core', function()
     assert.contains(sql,'LEFT JOIN')
     assert.contains(sql,'buyer_email')
     assert.equal(email:inverse(tq.null),tq.null)
+    assert.equal(tq.source_of(email:inverse(tq.null)),nil)
     assert.raises('no metric or operation missing', function() return User.missing end)
   end)
 

@@ -40,11 +40,11 @@ end
 function M.symbol_declaration(state)
   local value=setmetatable({},decl_mt)
   rawset(es,value,setmetatable(state,{__index=function(_,key)
-    if key=='value' or key=='type' or key=='internal' then require('typeql.runtime.declarations').materialize(value);return es[value][key] end
+    if key=='value' or key=='type' or key=='internal' or key=='native_id' then require('typeql.runtime.declarations').materialize(value);return es[value][key] end
   end}))
   local ps=M.project_state(state.project)
   ps.declarations[#ps.declarations+1]=value
-  ps.handles=ps.handles or {};ps.handles[state.native_id]=value;ps.symbolic=true
+  ps.handles=ps.handles or {};if rawget(state,'native_id') then ps.handles[state.native_id]=value end;ps.symbolic=true
   scope.register(value,{kind='metric',name=state.name,domain=state.domain,definition=state.definition})
   return value
 end
@@ -125,16 +125,8 @@ function M.project_state(p)
   projects[p]=projects[p] or {state=state,id=state.native_id,declarations={},pending={},dimensions={},by_key={},handles={},revision=0}
   return projects[p]
 end
-local function record_declaration(p,decl)
-  local ps=M.project_state(p)
-  if ps.append_declaration then ps.append_declaration(decl)
-  else ps.declarations[#ps.declarations+1]=decl end
-end
 local backing,wrap,apply,resolve,member
 local project_receiver
-local function nonnull(t) return sets.nonnull(t) end
-
-local function nullable(t) return not sets.disjoint(t,sets.Null) end
 local function unview(t) return ds[t] and ds[t].type or t end
 function M.type_of(x)
   if facts[x] then return facts[x].type end
@@ -401,20 +393,6 @@ wrap=function(raw,dtype,source,extra)
   es[x]=s; return x
 end
 M.wrap=wrap
-function M.attach_declaration(p,domain,name,returns,raw,options)
-  options=options or {}
-  local decl=setmetatable({},decl_mt)
-  if options.identity then
-    returns=types.state(engine.state(raw).type).base or returns
-  end
-  es[decl]={declaration=true,domain=domain,type=returns,source=domain,project=p,
-    name=name,internal=name,value=raw,identity=options.identity,inverse=options.unique,formula=options.formula,
-    definition=options.definition or scope.location(),doc=options.doc,imported=true,result_local=options.result_local==true}
-  M.declaration_changed(decl)
-  record_declaration(p,decl)
-  scope.register(decl,{kind='metric',name=name,domain=domain,definition=es[decl].definition})
-  return decl
-end
 function M.declare(p,domain,name,returns,options)
   assert(sets.is(domain),'metric domain must be a dimension')
   if type(returns)=='function' then
@@ -822,66 +800,7 @@ function methods:defined()
   return require('typeql.runtime.declarations').support('defined',self)
 end
 function methods:from(physical,builder)
-  local target=backing(self)
-  local p=ds[self].project
-  local named=type(physical)=='table' and not M.is(physical)
-  local sources=physical
-  if named then
-    sources={}
-    for name,source in pairs(physical) do
-      assert(type(name)=='string' and name~='', 'from sources require nonempty string names')
-      assert(M.is(source), 'from source '..name..' must be a materialized model or finite catalog')
-      sources[name]=M.unwrap(source)
-    end
-    assert(next(sources), 'from expects at least one explicitly selected source')
-    assert(type(builder)=='function', 'from with named sources requires a builder function')
-  else sources=M.unwrap(physical) end
-  local read_builder
-  if type(builder)=='function' then read_builder=function(read)
-    local function physical_view(source,raw)
-      local result=view(M.type_of(source),raw,p)
-      ds[result].physical=true
-      return result
-    end
-    local input
-    if named then
-      input={}
-      for name,raw in pairs(read) do input[name]=physical_view(physical[name],raw) end
-    else input=physical_view(physical,read) end
-    local values=builder(input)
-    if M.is(values) then
-      local raw=M.unwrap(values)
-      local candidate=resolve(self,'id',scope.capture())
-      local declaration=candidate and es[candidate.value]
-      local field=engine.state(raw).field_map.id
-      -- A reverse binding assigns a carrier key to this target entity, just
-      -- as the field-map form below does for its internal identity field.
-      if declaration and (declaration.identity or declaration.internal=='__fact') and field
-        and sets.subtype(engine.state(field).returns,declaration.type) then
-        raw=engine.invoke(raw,'assign',{id=engine.dimension_cast(field,refs.type_of(target))})
-      end
-      return raw
-    end
-    local out={}
-    for key,value in pairs(values) do
-      local internal=type(key)=='table' and es[key] and es[key].internal or key
-      local is_identity=internal=='__fact'
-      local identity_type
-      if type(internal)=='string' then
-        local candidate=resolve(self,internal,scope.capture())
-        if candidate then
-          local declaration=es[candidate.value]
-          internal=declaration.internal;is_identity=declaration.identity or internal=='__fact'
-          identity_type=declaration.type
-        end
-      end
-      out[internal]=M.unwrap(value)
-      if is_identity and (not identity_type or sets.subtype(M.type_of(value),identity_type)) then out[internal]=engine.dimension_cast(out[internal],refs.type_of(target)) end
-    end
-    return engine.model(p,{name='reverse_'..sets.name(self):gsub('[^%w_]','_'),metrics=out})
-  end else read_builder=builder end
-  p:_reverse_from(target,sources,read_builder)
-  return self
+  return require("typeql.runtime.declarations").reverse(self,physical,builder)
 end
 function methods:in_(dimension) return M.contains(dimension,self) end
 function methods:not_in(dimension) return M.contains(dimension,self):not_() end
@@ -931,20 +850,7 @@ expr_mt.__eq=function(a,b)
   return rawequal(a,b)
 end
 expr_mt.__newindex=function() error('metrics are immutable',2) end
-decl_mt.__index=function(x,key)
-  if key=='inverse' then return function(_,value)
-    assert(es[x].inverse,'metric is not invertible')
-    if rawequal(value,M.null) or value==nil then return M.null end
-    local s=es[x]
-    local root=backing(s.domain)
-    assert(s.project:_reverse_binding(engine.state(root).plan),
-      'inverse application requires an explicitly selected physical source')
-    local input=M.is(value) and M.unwrap(value) or engine.invoke(s.value,'literal',value)
-    local found=engine.lookup_unique(input,s.value,identity(root))
-    return wrap(found,sets.union(s.domain,sets.Null),source_of(value) or s.domain)
-  end end
-  return member(x,key)
-end
+decl_mt.__index=member
 decl_mt.__call=apply
 decl_mt.__tostring=function(x) return sets.name(es[x].domain)..'.'..es[x].name end
 decl_mt.__newindex=expr_mt.__newindex
@@ -957,31 +863,10 @@ for _,mt in ipairs{expr_mt,decl_mt} do
   mt.__call=function(value,...) return require('typeql.runtime.declarations').call(value,...) end
 end
 function M.physical(p,name,columns,storage)
-  local row=p:_model {name=name,metrics=transform(columns)}
-  storage=storage or {}; storage.database=storage.database or 'DEFAULT'; storage.table=storage.table or name
-  row=row:materialized_as(storage)
-  local dtype
-  for _,v in pairs(columns) do if es[v] then dtype=unview(es[v].source);break end end
-  assert(dtype,'physical table needs at least one semantic metric')
-  local result=view(dtype,row,p); ds[result].physical=true
-  return result
+  return require('typeql.runtime.declarations').physical(p,name,columns,storage)
 end
 function M.pair(...) return require("typeql.runtime.declarations").product("pair",...) end
 function M.tuple(left,right) return require("typeql.runtime.declarations").product("tuple",left,right) end
--- Automatic physical recovery can peel an invertible metric off a stored
--- composition. The explicit source of its domain must already be selected.
-function M.inverse_catalog(project)
-  local out={}
-  for _,decl in ipairs((projects[project] or {}).declarations or {}) do
-    local state=es[decl]
-    if state.inverse then
-      local root=backing(state.domain)
-      out[#out+1]={name=state.internal,key=state.value,value=identity(root)}
-    end
-  end
-  return out
-end
-
 -- Names are a presentation choice over the same semantic set. Prefer a visible
 -- alias; otherwise expand compound dimensions without inventing new refinements.
 -- Presentation preserves exact sets while finding short visible names for

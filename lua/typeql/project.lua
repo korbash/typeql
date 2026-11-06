@@ -37,7 +37,7 @@ function M.restore(id,spec)
   if restored[id] then return restored[id] end
   assert(spec,'missing persisted project metadata '..tostring(id))
   local object=require('typeql.native').project_handle(setmetatable({},metatable),id)
-  put_state(object,{native_id=id,name=spec.name,dialect=spec.dialect,models={},materializations={},reverse_bindings={},restored=true})
+  put_state(object,{native_id=id,name=spec.name,dialect=spec.dialect,models={},restored=true})
   restored[id]=object
   return object
 end
@@ -55,8 +55,6 @@ local function construct(spec,model,object)
     name = spec.name or "typeql",
     dialect = spec.dialect or "snowflake",
     models = {},
-    materializations = {},
-    reverse_bindings = {},
   }
   put_state(object, state)
   state.native_id=declarations.project(object,state,model)
@@ -128,29 +126,21 @@ function methods:_model(spec)
   return row
 end
 function methods:materializations()
-  return util.copy_map(get_state(self).materializations)
+  local values={}
+  for name,id in pairs(declarations.project_data(self).materializations) do values[name:sub(3)]=require('typeql.runtime.definitions').get(id) end
+  return values
 end
-function methods:_materialization(name) return get_state(self).materializations[name] end
-
-
-function methods:_reverse_from(model, physical, builder)
-  local state = get_state(self)
-  local plan = metric.state(model).plan
-  if state.reverse_bindings[plan] ~= nil then
-    error("reverse_from is already registered for " .. metric.state(model).name, 2)
-  end
-  -- Build and validate before publishing, so failures leave the project intact.
-  local binding = require("typeql.reverse").build(model, physical, builder)
-  state.reverse_bindings[plan] = binding
-  declarations.project_reverse(self,plan,binding)
-  local definitions=package.loaded['typeql.runtime.definitions'];if definitions then definitions.model_changed() end
-  require("typeql.native").request{operation="catalog",method="reverse",plan=plan.id,reverse=metric.state(binding.model).plan.id}
-  return model
+function methods:_materialization(name)
+  local id=declarations.project_data(self).materializations['s:'..name]
+  return id and require('typeql.runtime.definitions').get(id)
 end
-
 
 function methods:_reverse_binding(plan)
-  local binding = get_state(self).reverse_bindings[plan]
+  local data=declarations.project_data(self)
+  local saved=data.reverse[tostring(plan.id)]
+  if not saved then return nil end
+  local definitions=require("typeql.runtime.definitions")
+  local binding={mode=saved.mode,target=definitions.get(saved.target),from=definitions.get(saved.from),model=definitions.get(saved.model)}
   if not binding then return nil end
   local copy = util.copy_map(binding)
   if not metric.is_metric(copy.from) then copy.from = util.copy_map(copy.from) end
@@ -160,8 +150,8 @@ end
 
 function methods:reverse_bindings()
   local bindings = {}
-  for _, binding in pairs(get_state(self).reverse_bindings) do
-    bindings[#bindings + 1] = self:_reverse_binding(metric.state(binding.target).plan)
+  for plan in pairs(declarations.project_data(self).reverse) do
+    bindings[#bindings+1]=self:_reverse_binding(require("typeql.ast").plan(tonumber(plan)))
   end
   table.sort(bindings, function(left, right)
     return metric.state(left.target).name < metric.state(right.target).name

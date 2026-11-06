@@ -955,14 +955,20 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                     .collect::<Vec<_>>()
             } else {
                 read!(db, tx, {
-                    let table = tx.open_table(SELECTORS)
+                    let table = tx
+                        .open_table(SELECTORS)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     let mut ids = Vec::new();
-                    for row in table.range((Role::Definition as u8, prefix.as_str())..)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))? {
-                        let (key, value) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    for row in table
+                        .range((Role::Definition as u8, prefix.as_str())..)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    {
+                        let (key, value) =
+                            row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                         let (role, key) = key.value();
-                        if role != Role::Definition as u8 || !key.starts_with(&prefix) { break; }
+                        if role != Role::Definition as u8 || !key.starts_with(&prefix) {
+                            break;
+                        }
                         ids.push(value.value());
                     }
                     Ok(ids)

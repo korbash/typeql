@@ -137,6 +137,31 @@ impl Store {
             Ok(())
         })
     }
+    pub(crate) fn cell_clear_errors(&self, path: &str) -> Result<()> {
+        self.write(|tx| {
+            let mut table = tx
+                .open_table(CELL_NAMES)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let mut keys = Vec::new();
+            for entry in table
+                .iter()
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            {
+                let (key, data) = entry.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                let name: Name = decode(data.value())?;
+                if name.metadata["diagnostic"]["path"] == path {
+                    keys.push(key.value().to_owned());
+                }
+            }
+            for key in keys {
+                table
+                    .remove(key.as_str())
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                self.changed.set(true);
+            }
+            Ok(())
+        })
+    }
     pub(crate) fn cell_errors(&self, path: Option<&str>) -> Result<Value> {
         read!(self, tx, {
             let table = tx

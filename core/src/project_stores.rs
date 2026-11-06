@@ -228,6 +228,88 @@ fn intrinsic(request: &Value, targets: &BTreeSet<u16>) -> bool {
 }
 pub(crate) fn dispatch(request: Value) -> Result<Value> {
     let root = context::current();
+    if request["operation"] == "module_graph"
+        && request["method"] == "diagnostics"
+        && request["all"] == true
+    {
+        root.flush()?;
+        let path = request["path"].as_str();
+        let mut diagnostics = root
+            .store
+            .cell_errors(path)?
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for child in root.project_stores.children.borrow().values() {
+            diagnostics.extend(
+                child
+                    .store
+                    .cell_errors(path)?
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+        }
+        return Ok(json!(diagnostics));
+    }
+    if request["operation"] == "module_graph" && request["method"] == "validate" {
+        root.flush()?;
+        let mut diagnostics = root
+            .store
+            .cell_errors(None)?
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for child in root.project_stores.children.borrow().values() {
+            diagnostics.extend(
+                child
+                    .store
+                    .cell_errors(None)?
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+        }
+        if !diagnostics.is_empty() {
+            return Err(diagnostics
+                .iter()
+                .map(|d| {
+                    format!(
+                        "{}:{}: {}",
+                        d["path"].as_str().unwrap_or("<model>"),
+                        d["line"].as_u64().unwrap_or(1),
+                        d["message"].as_str().unwrap_or("invalid declaration")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+                .into());
+        }
+        return Ok(json!(true));
+    }
+    if request["operation"] == "module_graph" && request["method"] == "check" {
+        if let Some(references) = request["references"].as_array() {
+            context::enter(root.clone(), || {
+                crate::module_graph::check_references(references)
+            })?;
+            for child in root.project_stores.children.borrow().values() {
+                context::enter(child.clone(), || {
+                    crate::module_graph::check_references(references)
+                })?;
+            }
+            return Ok(json!(true));
+        }
+    }
+    if request["operation"] == "module_graph" && request["method"] == "clear_diagnostics" {
+        let path = request["path"]
+            .as_str()
+            .ok_or("missing diagnostic source")?;
+        root.store.cell_clear_errors(path)?;
+        for child in root.project_stores.children.borrow().values() {
+            child.store.cell_clear_errors(path)?;
+        }
+        return Ok(json!(true));
+    }
     if request["operation"] == "module_graph" && request["method"] == "append" {
         for record in request["records"]
             .as_array()

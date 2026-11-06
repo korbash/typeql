@@ -19,7 +19,11 @@ local session
 local function execute(r)
  local v=unpack_value(r.object)
  local args={};for i,a in ipairs(r.args or {}) do args[i]=unpack_value(a) end
- if r.op=='load' then session=session or require('typeql.lsp.session').new();registry=session.project();return pack(registry)
+ if r.op=='load' then
+  session=session or require('typeql.lsp.session').new();registry=session.project()
+  require('typeql.native').request{operation='module_graph',method='validate'}
+  return pack(registry)
+ elseif r.op=='validate' then return require('typeql.native').request{operation='module_graph',method='validate'}
  elseif r.op=='module' then return pack(require(r.name))
  elseif r.op=='invoke' then
   local result=require('typeql.runtime.definitions').call(require(r.module)[r.name],table.unpack(args,1,#(r.args or {})))

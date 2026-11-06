@@ -17,6 +17,7 @@ local function definition(v)
     local s=debug.getinfo(v,'S');return {path=s.source:gsub('^@',''),line=s.linedefined}
   end
   if not D.is(v) then return nil end
+  require('typeql.runtime.declarations').materialize(v)
   local s=state(v)
   if s.decl then return state(s.decl).definition end
   return s.definition or (S.is(v) and S.state(v).definition) or (s.value and E.state(s.value).definition)

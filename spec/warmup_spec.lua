@@ -4,6 +4,75 @@ local N=require('typeql.namespaces')
 local S=D.sets
 local expect=require('spec.native_support')
 describe('Warmup caches',function()
+  it('matches construction errors only inside the asserted callback',function()
+    local p=tq.project()
+    local Row=p:dimension{name='ErrorScopeRow',identity=tq.Number,metrics={text=tq.returns(tq.String)}}
+    expect.raises('no metric or operation missing_one',function() return Row.text.missing_one end)
+    expect.raises('expected callback to fail',function()
+      expect.raises(nil,function() return Row.text end)
+    end)
+    expect.raises('no metric or operation missing_two',function() return Row.text.missing_two end)
+    expect.raises('expected callback to fail',function()
+      expect.raises(nil,function()
+        expect.raises('no metric or operation missing_three',function() return Row.text.missing_three end)
+      end)
+    end)
+    expect.equal(tq.type_of(Row.text),tq.String)
+  end)
+  it('changes the reverse cell when an inverse declaration changes',function()
+    local native=require('typeql.native')
+    local records=require('typeql.runtime.declarations')
+    local function build(inverse)
+      local p=tq.project()
+      local Row=p:dimension('InverseDependency',tq.Number)
+      p:metric(Row,'id',tq.Number,{inverse=true})
+      p:metric(Row,'double',tq.Number,{formula=function(r) return r.id*2 end,inverse=inverse})
+      Row:from(p:table('InverseDependencyTable',{id=Row.id}))
+      local _,binding=next(records.project_data(p).reverse)
+      return native.request{operation='storage',method='definition_get',id=binding.model}.cell
+    end
+    expect.truthy(build(false)~=build(true))
+  end)
+  it('records derive, physical sources and reverse builders without synchronous exchanges',function()
+    local native=require('typeql.native')
+    local records=require('typeql.runtime.declarations')
+    local before=native.transport_totals()
+    local p=tq.project()
+    local Item=p:dimension{name='NativeReverseItem',identity=tq.String,metrics={amount=tq.returns(tq.Number)}}
+    local derived=p:derive{name='NativeReverseDerived',metrics={key=Item.id,amount=Item.amount}}
+    local derived_key=derived.fields.key
+    derived=derived:materialized_as{database='TEST',table='DERIVED'}
+    Item:from(derived)
+    local key=p:metric(Item,'key',tq.String,{inverse=true})
+    local selected=key:inverse(Item.id)
+    local Other=p:dimension{name='NativeReverseOther',identity=tq.String,metrics={amount=tq.returns(tq.Number)}}
+    local stored=p:table('NativeReverseStored',{public_id=Other.id,amount_cents=Other.amount*100})
+    local invoked=0
+    Other:from({stored=stored},function(reads)
+      invoked=invoked+1
+      return {id=reads.stored.public_id,amount=reads.stored.amount_cents/100}
+    end)
+    local Link=p:dimension{name='NativeReverseLink',identity=tq.String,metrics={other=tq.returns(Other|tq.Null)}}
+    local links=p:table('NativeReverseLinks',{foreign_key=Link.other.id})
+    records.flush()
+    local after=native.transport_totals()
+    local methods={}
+    for name,counts in pairs(after.methods) do
+      local old=before.methods[name] or {0,0}
+      if counts[1]~=old[1] then methods[name]={counts[1]-old[1],counts[2]-old[2]} end
+    end
+    print('Reverse builder transport: '..require('typeql.json').encode(methods))
+    expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
+    expect.equal(invoked,1)
+    expect.equal(tq.type_of(stored.public_id),Other)
+    expect.equal(tq.type_of(derived_key),Item)
+    expect.equal(tq.type_of(links.foreign_key),tq.String|tq.Null)
+    expect.equal(tq.type_of(selected),Item|tq.Null)
+    expect.contains(tq.compile_sql(Item),'"TEST"."DERIVED"')
+    expect.contains(tq.compile_sql(Other),'"DEFAULT"."NativeReverseStored"')
+    expect.contains(tq.compile_sql(Other),' / 100')
+    expect.equal(Other:reverse_binding().mode,'manual')
+  end)
   it('keeps copied physical type metadata on the original declaration cells',function()
     local records=require('typeql.runtime.declarations')
     local definitions=require('typeql.runtime.definitions')

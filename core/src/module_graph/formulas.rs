@@ -2,8 +2,10 @@
 //! Lua supplies lexical references and never chooses a field or an overload.
 use super::*;
 mod finite;
+mod models;
 mod presentation;
 mod products;
+mod reverse;
 mod rows;
 mod sdk;
 mod support;
@@ -410,7 +412,11 @@ impl Graph {
         }
         Ok(())
     }
-    pub(super) fn lexical_candidates(&self, record: &Value, receiver: &Expression) -> Result<Vec<Value>> {
+    pub(super) fn lexical_candidates(
+        &self,
+        record: &Value,
+        receiver: &Expression,
+    ) -> Result<Vec<Value>> {
         fn collect(
             id: u64,
             origin: &str,
@@ -465,7 +471,9 @@ impl Graph {
             }
             Ok(())
         }
-        let wanted = record["name"].as_str().map(|name| name.rsplit('.').next().unwrap());
+        let wanted = record["name"]
+            .as_str()
+            .map(|name| name.rsplit('.').next().unwrap());
         let mut candidates = BTreeMap::new();
         let mut visited = std::collections::BTreeSet::new();
         let mut imported_paths = std::collections::BTreeSet::new();
@@ -518,7 +526,13 @@ impl Graph {
                     .is_some_and(|formula| formula.operation == "identity-representation");
                 if identity_alias {
                     if let Some(facade) = binding.metadata["facade"].as_u64() {
-                        collect(facade, "import", Some(wanted), &mut candidates, &mut visited)?;
+                        collect(
+                            facade,
+                            "import",
+                            Some(wanted),
+                            &mut candidates,
+                            &mut visited,
+                        )?;
                     }
                 }
             }
@@ -653,8 +667,12 @@ impl Graph {
         for (index, value) in inventory.into_iter().enumerate() {
             let syntax = &value["syntax"];
             let lifted = owner["owner"]["lifted_fields"][text(&syntax["name"])?]
-                .as_u64().map(read).transpose()?;
-            let lifted_native = lifted.as_ref().and_then(|v| v["syntax"]["native_id"].as_u64());
+                .as_u64()
+                .map(read)
+                .transpose()?;
+            let lifted_native = lifted
+                .as_ref()
+                .and_then(|v| v["syntax"]["native_id"].as_u64());
             let definition = &syntax["definition"];
             let origin = value["origin"].as_str().unwrap_or("import");
             let mut scope = definition["scope_id"].as_u64();
@@ -707,6 +725,9 @@ impl Graph {
             return self.member(&record);
         }
         let name = text(&record["name"])?;
+        if name == "inverse" && receiver.declaration.is_some() {
+            return self.method(record, receiver, name, false);
+        }
         if record["access"].is_null() && matches!(name, "fields" | "ops") {
             let receiver_type = crate::context::with(|c| c.store.cell_result(&receiver.cell))?
                 .ok_or(CoreError::Preparing)?
@@ -1033,10 +1054,15 @@ impl Graph {
             &json!({"method":"interface","groups":storage["capabilities"],"shape":raw.shape,
             "dimension_kind":if receiver.dimension{"dimension"}else{"expression"},"temporal_kind":temporal["kind"]}),
         )?;
-        if !["functions", "common_functions"]
-            .iter()
-            .flat_map(|key| available[key].as_array().into_iter().flatten())
-            .any(|v| v["name"] == name)
+        let inverse = name == "inverse" && receiver.declaration.is_some();
+        if inverse && read(receiver.declaration.unwrap())?["syntax"]["inverse"] != true {
+            return Err("metric is not invertible".into());
+        }
+        if !inverse
+            && !["functions", "common_functions"]
+                .iter()
+                .flat_map(|key| available[key].as_array().into_iter().flatten())
+                .any(|v| v["name"] == name)
         {
             return Err(if hidden {
                 format!("metric {name} is not imported")
@@ -1196,6 +1222,9 @@ impl Graph {
             }
             let formula_arguments =
                 self.argument_formula(&Value::Array(arguments.clone()), &mut inputs)?;
+            if name == "inverse" {
+                return self.inverse_call(record, &callee, &arguments, inputs, formula_arguments);
+            }
             if name == "keys" {
                 return self.keys_call(record, &callee, &arguments, inputs, formula_arguments);
             }

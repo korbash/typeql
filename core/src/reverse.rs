@@ -417,7 +417,7 @@ fn validate(f: &mut Formulas, roots: &[Root], request: &Value) -> Result<Value, 
     }
     Ok(json!({"fields":fields}))
 }
-pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
+pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     let graph: Graph = serde_json::from_value(request["graph"].clone())
         .map_err(|e| crate::CoreError::Invalid(format!("invalid reverse graph: {e}")))?;
     let mut roots: Vec<Root> = serde_json::from_value(request["graph"]["roots"].clone())

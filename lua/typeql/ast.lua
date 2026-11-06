@@ -29,7 +29,6 @@ function M.source(value)
   local id=canonical_sources[value]
   return id and {source_id=id} or handle(value)
 end
-function M.bind_runtime(value,id) runtime_ids[value]=id;runtime[id]=value end
 function M.restore_target(value,plan)
   M.register_plan(plan,value)
   M.bind_target(value,plan)

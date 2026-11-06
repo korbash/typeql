@@ -297,7 +297,8 @@ fn member(store: &Store, object: &Value, name: &str) -> Result<Option<u64>, Core
     }
     // Inherited declarations still require application to the view's source;
     // their catalog entry is not a ready value of this member.
-    let catalog = object["owner"]["catalog"].as_array()
+    let catalog = object["owner"]["catalog"]
+        .as_array()
         .filter(|_| object["owner"]["view"] != true || object["owner"]["row_fields"] == true);
     let mut result = None;
     for id in catalog.into_iter().flatten().filter_map(Value::as_u64) {

@@ -5,7 +5,11 @@ local J=require('typeql.json')
 local M={}
 local records=J.array()
 local sequence=0
-function M.cursor() return sequence end
+local error_scopes={}
+function M.error_scope()
+  local references=J.array();error_scopes[#error_scopes+1]=references
+  return function() assert(error_scopes[#error_scopes]==references);table.remove(error_scopes);return references end
+end
 local symbols=setmetatable({}, {__mode='k'})
 local objects=setmetatable({}, {__mode='v'})
 local function remember(value,ref) symbols[value]=ref;objects[ref]=value end
@@ -20,6 +24,8 @@ local function location(value)
   return {path=value.path,line=value.line,first=value.first,last=value.last,main=value.main,scope_id=value.scope and value.scope.id}
 end
 local function append(record)
+  local references=error_scopes[#error_scopes]
+  if record.ref and references then references[#references+1]=record.ref end
   sequence=sequence+1;record.sequence=sequence
   records[#records+1]=record
   if #records>=64 then M.flush() end
@@ -128,11 +134,6 @@ function M.project_member(project,kind,name,value)
   if not symbols[project] then return end
   append{kind='project_member',project=symbols[project],slot=kind,name=name,value=metric_reference(value,project)}
 end
-function M.project_reverse(project,plan,binding)
-  if not symbols[project] then return end
-  append{kind='project_reverse',project=symbols[project],plan=plan.id,binding={mode=binding.mode,
-    target=metric_reference(binding.target,project),from=metric_reference(binding.from,project),model=metric_reference(binding.model,project)}}
-end
 function M.dimension(project,name,representation,options)
   local D=require('typeql.dimensions.core')
   local S=D.sets
@@ -205,7 +206,7 @@ function M.metric(project,domain,name,returns,options)
   options=options or {}
   changed_dimension(domain)
   local ref=token();local loc=options.definition or D.scope.location()
-  local value=D.symbol_declaration{native_id=ref..':native',declaration=true,domain=domain,type=not options.nullable and returns or nil,
+  local value=D.symbol_declaration{declaration=true,domain=domain,type=not options.nullable and returns or nil,
     declared_type=returns,nullable=options.nullable==true,implementation=options.implementation,
     source=domain,project=project,name=name,definition=loc,doc=options.doc,inverse=options.inverse==true}
   if options.lowered==false or options.identity then
@@ -326,6 +327,79 @@ function M.result(description,columns)
   end
   return node('sdk',project,{name='result',fields=argument(fields),description=description,
     dimension_result=true,declared_fields=names,scope=lexical(project)})
+end
+function M.model(project,spec,dimension)
+  local D=require('typeql.dimensions.core')
+  local metrics=spec.relation or spec.metrics or {}
+  local fields=D.is(metrics) or require('typeql.metric').is_metric(metrics) and metrics
+  fields=fields and metrics or require('typeql.fields').new(metrics)
+  local names=D.stored_owner(fields) and D.stored_owner(fields).declared_fields
+  if require('typeql.fields').is_fields(fields) then names={};for _,entry in ipairs(fields:entries()) do names[entry.name]=true end end
+  return node('sdk',project,{name='model',label=spec.name,description=spec.doc,fields=argument(fields),
+    source=spec.source and M.reference(spec.source),identity=spec.identity,dimension_result=dimension==true,
+    raw_result=dimension~=true,declared_fields=names,scope=lexical(project)})
+end
+function M.physical(project,name,columns,storage)
+  local state=require('typeql.project').state(project)
+  assert(state.models[name]==nil,'duplicate TypeQL models '..name)
+  local fields=require('typeql.fields').new(columns)
+  local names={};for _,entry in ipairs(fields:entries()) do names[entry.name]=true end
+  local value=node('sdk',project,{name='physical',label=name,fields=argument(fields),declared_fields=names,
+    storage=storage or {},dimension_result=true,scope=lexical(project)})
+  local raw=require('typeql.metric').raw_reference(project)
+  remember(raw,symbols[value]..':value');raw_results[raw]=true
+  state.models[name]=raw
+  return value
+end
+function M.reverse_read(project,target,source,raw)
+  local owner=require('typeql.dimensions.core').stored_owner(source)
+  return node('sdk',project,{name='reverse_read',target=target and M.reference(target),source=M.reference(source),
+    dimension_result=not raw,raw_result=raw,declared_fields=owner and owner.declared_fields,scope=lexical(project)})
+end
+function M.reverse(target,physical,builder)
+  local D=require('typeql.dimensions.core')
+  local E=require('typeql.metric')
+  local project=(D.is(target) and D.state(target) or E.state(target)).project
+  local named=require('typeql.util').is_plain(physical)
+  local sources,reads,input,names=J.array(),J.array(),{},{}
+  if named then
+    for name,source in pairs(physical) do
+      assert(type(name)=='string' and name~='', 'from sources require nonempty string names')
+      assert(D.is(source) or E.is_metric(source),'from source '..name..' must be a materialized model or finite catalog')
+      names[#names+1]=name
+    end
+    assert(#names>0,'from expects at least one explicitly selected source')
+    assert(type(builder)=='function','from with named sources requires a builder function')
+    table.sort(names)
+  else
+    assert(D.is(physical) or E.is_metric(physical),'from expects an explicitly selected materialized model or finite catalog')
+    assert(builder==nil or type(builder)=='function','from expects a builder function')
+    names[1]=false
+  end
+  for i,name in ipairs(names) do
+    local source=named and physical[name] or physical
+    sources[i]={name=name or nil,value=M.reference(source)}
+    local read=M.reverse_read(project,target,source)
+    reads[i]=M.reference(read);input[name or 1]=read
+  end
+  local result
+  if builder then
+    local value=builder(named and input or input[1])
+    if D.is(value) or E.is_metric(value) then result={reference=M.reference(value)}
+    elseif type(value)=='table' then
+      local entries=J.array()
+      for name,child in pairs(value) do
+        entries[#entries+1]={name=type(name)=='string' and name or nil,
+          target=type(name)~='string' and M.reference(name) or nil,value=argument(child)}
+      end
+      table.sort(entries,function(a,b)return (a.name or a.target)<(b.name or b.target) end)
+      result={entries=entries}
+    else result={}
+    end
+  end
+  node('sdk',project,{name='reverse',target=M.reference(target),sources=sources,reads=reads,
+    named=named,manual=builder~=nil,result=result,scope=lexical(project)})
+  return target
 end
 function M.catalog(project,spec)
   local C=require('typeql.contract')
@@ -572,5 +646,11 @@ function M.materialize(value)
   end)
   materializing[value]=nil
   if not ok then error(failure,0) end
+end
+function M.project_data(value)
+  M.materialize(value)
+  local id=materialized[value] or require('typeql.runtime.definitions').known_id(value)
+  assert(type(id)=='number','project has no persisted facade')
+  return N.request{operation='storage',method='definition_get',id=id}
 end
 return M

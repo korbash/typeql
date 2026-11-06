@@ -267,6 +267,13 @@ impl Graph {
             changes["annotations"]["materialization"] = json!({"database":database,"table":table});
             changes["annotations"]["materialization_definition"] = record["location"].clone();
             changes["annotations"]["materialization_origin"] = json!(receiver.raw);
+            let mut inputs = inputs;
+            if let Some(domain) = read(receiver.facade)?["cell"].as_str() {
+                if let Some(composition) = crate::context::with(|c| c.store.cell_name(domain, "*"))?
+                {
+                    inputs.push(composition.cell);
+                }
+            }
             let type_cell = type_cell(&receiver.dtype, &self.named_types)?;
             let type_hash = crate::context::with(|c| c.store.cell_result(&type_cell))?
                 .ok_or(CoreError::Preparing)?

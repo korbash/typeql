@@ -547,7 +547,8 @@ impl Graph {
             json!({"kind":"Metric","native_id":raw,"project":receiver.project}),
             false,
         )?;
-        let inherited = info["action"] == "view" && owner["row_fields"] != true;
+        let inherited = info["inherit_catalog"] == true
+            || info["action"] == "view" && owner["row_fields"] != true;
         let mut catalog = if inherited {
             owner["catalog"]
                 .as_array()
@@ -569,15 +570,29 @@ impl Graph {
             request["left"] = json!(dtype);
             request["declarations"] = json!(candidates);
             request["selected_namespaces"] = json!(record["scope"]["values"]
-                .as_array().into_iter().flatten().any(|v| v.get("namespace_rank").is_some()));
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|v| v.get("namespace_rank").is_some()));
             let resolved = crate::lookup::evaluate(&request)?;
-            let facades = candidates.iter().map(|candidate| Ok((integer(&candidate["id"])?, integer(&candidate["facade"])?)))
+            let facades = candidates
+                .iter()
+                .map(|candidate| Ok((integer(&candidate["id"])?, integer(&candidate["facade"])?)))
                 .collect::<Result<BTreeMap<_, _>>>()?;
-            let mut known = catalog.iter().copied().collect::<std::collections::BTreeSet<_>>();
-            for entry in resolved["value"]["entries"].as_object().into_iter().flat_map(|entries| entries.values()) {
+            let mut known = catalog
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>();
+            for entry in resolved["value"]["entries"]
+                .as_object()
+                .into_iter()
+                .flat_map(|entries| entries.values())
+            {
                 for winner in entry["best"].as_array().into_iter().flatten() {
                     if let Some(&facade) = facades.get(&integer(&winner["id"])?) {
-                        if known.insert(facade) { catalog.push(facade); }
+                        if known.insert(facade) {
+                            catalog.push(facade);
+                        }
                     }
                 }
             }
@@ -718,7 +733,7 @@ impl Graph {
             json!({"kind":"Dimension","cell":cell.0,"key":dtype,"name":public_name,"named":true,"alias":true,"filtered":filtered,"definition":location,
             "description":record["description"],"owner":{"project":receiver.project,"dtype":dtype_facade,"value":metric_facade,"catalog":catalog,"group_result":info["group_result"]==true,
                 "lifted_fields":if inherited{owner["lifted_fields"].as_object().cloned().unwrap_or_default()}else{info["reuse"].as_object().cloned().unwrap_or_default()},
-                "row_fields":if inherited{owner["row_fields"]==true}else{info["row_fields"]!=false},"view":inherited,"physical":info["action"]=="view" && owner["physical"]==true,
+                "row_fields":if inherited{owner["row_fields"]==true}else{info["row_fields"]!=false},"view":inherited,"physical":info["physical"]==true || info["action"]=="view" && owner["physical"]==true,
                 "masked_fields":info["masked"],"imported_fields":info["imported"],
                 "declared_fields":row.fields.keys().chain(row.semantic_fields.keys()).map(|name|(name,true)).collect::<BTreeMap<_,_>>()},"metadata":null,"shape":info["shape"],"canonical":null,"literal_variants":info["literal_variants"]}),
             false,
@@ -746,6 +761,10 @@ impl Graph {
         );
         self.values
             .insert(text(&record["ref"])?.into(), json!(facade));
+        self.values.insert(
+            format!("{}:value", text(&record["ref"])?),
+            json!(metric_facade),
+        );
         self.projections
             .insert(facade, text(&record["ref"])?.into());
         Ok(())

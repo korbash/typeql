@@ -34,11 +34,6 @@ function M.configure(value,representation,options)
   local ast=package.loaded['typeql.ast'];if ast then ast.update_type(value) end
   return value
 end
-function M.add_property(value,name,descriptor)
-  local state=M.state(value)
-  assert(state.properties[name]==nil,'duplicate property '..name..' on dimension '..state.name)
-  state.properties[name]=descriptor
-end
 function M.restore_metadata(value,state)
   local shape=sets.state(value)
   state.key=shape.key;state.alternatives=shape.parts or {}

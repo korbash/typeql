@@ -301,7 +301,7 @@ mod model;
 pub mod namespaces;
 mod operations;
 mod presentation;
-pub mod reverse;
+mod reverse;
 mod scope;
 mod semantics;
 mod set_ops;
@@ -382,7 +382,6 @@ fn dispatch_data(request: &Value) -> Result<Value, crate::CoreError> {
         "sets" => set_requests::evaluate(request),
         "temporal" => temporal::evaluate(request),
         "expressions" => expressions::evaluate(request),
-        "reverse" => reverse::evaluate(request),
         "conformance" => conformance::evaluate(request),
         "finite" => finite::evaluate(request),
         "metrics" => metrics::evaluate(request),

@@ -84,6 +84,9 @@ impl Graph {
             "result" => self
                 .sdk_result(record)
                 .map_err(|error| format!("result {}: {error}", record["description"]).into()),
+            "model" | "physical" => self.model(record),
+            "reverse_read" => self.reverse_read(record),
+            "reverse" => self.reverse_bind(record),
             "one_of" => self.sdk_union(record),
             "catalog" => self
                 .sdk_catalog(record)
@@ -429,7 +432,7 @@ impl Graph {
             info:json!({"type":dtype,"name":name,"action":"infer","masked":{},"imported":null})})
     }
 
-    fn result_plan(&self, value: &Expression) -> Result<u64> {
+    pub(super) fn result_plan(&self, value: &Expression) -> Result<u64> {
         let row = crate::catalog::metric_data(value.raw)?;
         if row.plan.is_some() {
             return Ok(value.raw);

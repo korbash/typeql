@@ -204,6 +204,7 @@ function M.new(overlays,failures,retry_modules,read_only)
       if info.last_good then native.request{operation='storage',method='input_group_end'};error(value,0) end
     end
     self.loading[name]=true
+    native.module_begin(path)
     local compiled_source
     local ok,result=pcall(function()
       local source=overlay and (type(overlay.runtime_source)=='string' and overlay.runtime_source or overlay.source)

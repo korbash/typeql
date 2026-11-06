@@ -39,7 +39,7 @@ function M.evaluate(message)
           local position={line=math.max(0,failure.line-1),character=0}
           result[#result+1]={range={start=position,['end']=position},severity=1,source='TypeQL',message=failure.message}
         end
-        for _,failure in ipairs(N.request{operation='module_graph',method='diagnostics',path=path}) do
+        for _,failure in ipairs(N.request{operation='module_graph',method='diagnostics',path=path,all=true}) do
           local position={line=math.max(0,(failure.line or 1)-1),character=0}
           result[#result+1]={range={start=position,['end']=position},severity=1,source='TypeQL',message=failure.message}
         end

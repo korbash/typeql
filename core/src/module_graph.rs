@@ -25,7 +25,6 @@ pub(crate) struct Graph {
     named_types: BTreeMap<String, CellId>,
     type_facades: BTreeMap<String, u64>,
     failed: BTreeMap<String, CoreError>,
-    pending_failures: Vec<(u64, CoreError)>,
     expressions: BTreeMap<u64, formulas::Expression>,
 }
 struct Project {
@@ -667,8 +666,15 @@ impl Graph {
             schema.push(json!({"name":field.internal,"kind":storage(text(&scalar["type"])?)?["kind"],
                 "nullable":scalar["nullable"],"unique":field.unique,"type_key":field.returns,"description":field.doc,"unused":field.unused}));
         }
+        let reverse = if p.reverse.contains_key(&d.plan.to_string()) {
+            crate::context::with(|c| c.store.cell_name(&d.cell.0, "@reverse"))?
+                .and_then(|binding| binding.metadata["plan"].as_u64())
+                .map(|id| id as usize)
+        } else {
+            None
+        };
         crate::catalog::evaluate(
-            &json!({"method":"register","plans":[{"id":d.plan,"tag":"model","name":d.source_name,"identity":d.identity,"variants":d.variants,"fact_domain":if d.identity.is_none(){Some(&d.key)}else{None},"schema":schema}]}),
+            &json!({"method":"register","plans":[{"id":d.plan,"tag":"model","name":d.source_name,"identity":d.identity,"variants":d.variants,"reverse":reverse,"fact_domain":if d.identity.is_none(){Some(&d.key)}else{None},"schema":schema}]}),
         )?;
         let mut fields = BTreeMap::new();
         if let Some(name) = &d.identity {
@@ -1100,7 +1106,7 @@ impl Graph {
             "set_source" => self.set_source(record),
             "variants" => self.variants(record),
             "metric_view" | "reference_group" => self.reference_view(record),
-            "project_member" | "project_reverse" => self.project_metadata(record),
+            "project_member" => self.project_metadata(record),
             "namespace" => self.namespace(record),
             "callable" => self.callable(record),
             "namespace_metadata" => self.namespace_metadata(record),
@@ -1109,23 +1115,31 @@ impl Graph {
         }
     }
     fn reject(&mut self, record: &Value, error: CoreError) -> Result<()> {
+        if std::env::var("TYPEQL_STORAGE_TRACE").as_deref() == Ok("1") {
+            eprintln!(
+                "module graph rejected {} {} {} at {}:{}: {}",
+                record["kind"],
+                record["name"],
+                record["ref"],
+                record["location"]["path"],
+                record["location"]["line"],
+                error
+            );
+        }
         if let Some(reference) = record["ref"].as_str() {
             self.failed.insert(reference.into(), error.clone());
         }
-        self.pending_failures
-            .push((record["sequence"].as_u64().unwrap_or(0), error.clone()));
-        let Some(p) = record["project"]
+        let project = record["project"]
             .as_str()
             .and_then(|id| self.projects.get(id))
-        else {
-            return Ok(());
-        };
+            .map(|p| p.facade)
+            .unwrap_or(0);
         let mut inputs = Vec::new();
         let mut scope = String::new();
         if let Some(domain) = record["domain"]
             .as_str()
             .and_then(|id| self.dimension_reference(id).ok())
-            .and_then(|id| p.dimensions.get(&id))
+            .and_then(|id| self.projects.values().find_map(|p| p.dimensions.get(&id)))
         {
             inputs.push(domain.cell.clone());
             scope = domain.cell.0.clone();
@@ -1149,11 +1163,7 @@ impl Graph {
         })?;
         let mut diagnostic = record["location"].clone();
         diagnostic["message"] = json!(error.to_string());
-        let name = record["name"]
-            .as_str()
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .unwrap_or(format!("@error:{}:{}", cell.0, hash(&record["location"])?));
+        let name = format!("@error:{}:{}", cell.0, hash(&record["location"])?);
         crate::context::with(|c| {
             c.store.cell_bind(
                 &scope,
@@ -1167,7 +1177,7 @@ impl Graph {
         let facade = handle("cell-error-facade", &(&cell, &record["location"]))?;
         definition(
             facade,
-            json!({"kind":"Error","cell":cell.0,"project":p.facade,
+            json!({"kind":"Error","cell":cell.0,"project":project,
             "definition":record["location"],"message":error.to_string()}),
             false,
         )?;
@@ -1208,27 +1218,18 @@ impl Graph {
         Ok(())
     }
     fn project_metadata(&mut self, record: &Value) -> Result<()> {
-        let value = self.resolve(if record["kind"] == "project_reverse" {
-            &record["binding"]
-        } else {
-            &record["value"]
-        })?;
+        let value = self.resolve(&record["value"])?;
         let project = text(&record["project"])?;
         let p = self
             .projects
             .get_mut(project)
             .ok_or("unknown metadata project")?;
-        if record["kind"] == "project_reverse" {
-            p.reverse
-                .insert(integer(&record["plan"])?.to_string(), value);
-        } else {
-            let map = match record["slot"].as_str() {
-                Some("models") => &mut p.external_models,
-                Some("materializations") => &mut p.materializations,
-                _ => return Err("unknown project reference slot".into()),
-            };
-            map.insert(format!("s:{}", text(&record["name"])?), integer(&value)?);
-        }
+        let map = match record["slot"].as_str() {
+            Some("models") => &mut p.external_models,
+            Some("materializations") => &mut p.materializations,
+            _ => return Err("unknown project reference slot".into()),
+        };
+        map.insert(format!("s:{}", text(&record["name"])?), integer(&value)?);
         self.pending_projects.insert(project.into());
         Ok(())
     }
@@ -1434,6 +1435,18 @@ pub(crate) fn resolve(value: &Value) -> Result<Value> {
         c.module_graph.borrow().resolve(value)
     })
 }
+pub(crate) fn check_references(references: &[Value]) -> Result<()> {
+    crate::context::with(|c| {
+        let mut graph = c.module_graph.borrow_mut();
+        graph.flush()?;
+        for reference in references.iter().filter_map(Value::as_str) {
+            if let Some(error) = graph.failed.get(reference) {
+                return Err(error.clone());
+            }
+        }
+        Ok(())
+    })
+}
 pub(crate) fn append(record: &Value, error: Option<CoreError>) -> Result<()> {
     let mut record = record.clone();
     if record.get("project").is_some() {
@@ -1461,17 +1474,6 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
     crate::context::with(|c| {
         let mut graph = c.module_graph.borrow_mut();
         match request["method"].as_str().unwrap_or("") {
-            "check" => {
-                graph.flush()?;
-                if let Some((_, error)) = graph
-                    .pending_failures
-                    .iter()
-                    .find(|(sequence, _)| *sequence > request["after"].as_u64().unwrap_or(0))
-                {
-                    return Err(error.clone());
-                }
-                Ok(Value::Null)
-            }
             "diagnostics" => {
                 graph.flush()?;
                 c.store.cell_errors(request["path"].as_str())
@@ -1612,6 +1614,49 @@ pub(crate) fn single(request: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejected_records_without_project_keep_the_cause_and_clear_after_repair() {
+        let mut engine = crate::Engine::memory().unwrap();
+        engine.command("begin").unwrap();
+        engine.request(json!({"operation":"module_graph","method":"append","records":[
+            {"kind":"not-an-operation","ref":"@typeql:bad","location":{"path":"/model.lua","line":1}},
+            {"kind":"member","ref":"@typeql:dependent","receiver":"@typeql:bad","name":"x","location":{"path":"/model.lua","line":2}}
+        ]})).unwrap();
+        for reference in ["@typeql:bad", "@typeql:dependent"] {
+            let error = engine
+                .request(
+                    json!({"operation":"module_graph","method":"check","references":[reference]}),
+                )
+                .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("unknown module declaration not-an-operation"),
+                "{error}"
+            );
+        }
+        // A successful callback must not inherit a preceding callback's error.
+        engine
+            .request(json!({"operation":"module_graph","method":"check","references":[]}))
+            .unwrap();
+        assert!(engine
+            .request(json!({"operation":"module_graph","method":"validate"}))
+            .is_err());
+        engine.command("commit").unwrap();
+        engine.command("begin").unwrap();
+        engine.request(json!({"operation":"module_graph","method":"clear_diagnostics","path":"/model.lua"})).unwrap();
+        assert_eq!(
+            engine
+                .request(
+                    json!({"operation":"module_graph","method":"diagnostics","path":"/model.lua"})
+                )
+                .unwrap(),
+            json!([])
+        );
+        engine
+            .request(json!({"operation":"module_graph","method":"validate"}))
+            .unwrap();
+    }
     #[test]
     fn cold_type_metadata_copy_uses_the_saved_declaration_cell() {
         let mut engine = crate::Engine::memory().unwrap();

@@ -236,6 +236,7 @@ pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
             .map_err(|error| format!("fixture group {name}: {error}"))?;
         result.insert(name, exported);
     }
+    b.request(json!({"op":"validate"}))?;
     Ok(json!(result))
 }
 fn schema(b: &mut Bridge, r: &Value) -> Result<Value> {

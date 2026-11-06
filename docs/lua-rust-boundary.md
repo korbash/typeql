@@ -18,15 +18,15 @@ query dependencies; the semantic decisions and records belong to Rust.
 
 | Modules | Reason for Lua | Rust boundary |
 | --- | --- | --- |
-| `init`, `project` | Public constructors, module registries, invoking user formula callbacks and associating Lua declarations with a project. | Metric creation, schema inference, storage validation and reverse binding use native requests. |
+| `init`, `project`, `runtime/declarations` | Public constructors, symbolic references, declared field names, lexical candidates and invoking user callbacks with symbolic arguments. Records are emitted in batches without waiting for inferred state. | `module_graph` resolves declarations, member/call/operator nodes, SDK combinators, derive, physical sources and reverse bindings through the existing native semantic functions. |
 | `metric`, `dimensions/core`, `dimensions/schema` | Metatables, overloaded Lua syntax, argument tables, formula composition, declaration callbacks, handles and lexical import interfaces. Folding a user list into symbolic union/product/formula nodes constructs a declaration; the Rust engine performs each set operation. | Types, narrowing, applicability, row operations, public members, grouping, identity references and catalog lookup/validation are native. |
 | `dimensions/scope`, `function_metadata` | Only the executing Lua program can supply locals, upvalues, closure identity, function parameters and declaration positions. | Scope supplies declaration IDs, local/outer/import provenance and lexical depth; `scope.rs` ranks and selects candidates. |
-| `dimensions/set`, `dimensions/builtins`, `dimensions/temporal`, `types`, `result_type` | Lua dimension handles, builtin names, aliases, operator overloads and conversion of native type keys back to handles. | Set inclusion/equality/emptiness, literal predicates, temporal precision, storage capabilities and result inference are Rust operations. |
+| `dimensions/set`, `dimensions/builtins`, `dimensions/temporal`, `types` | Lua dimension handles, declared builtin metadata, aliases, operator overloads and conversion of native type keys back to handles. | Set inclusion/equality/emptiness, literal predicates, temporal precision, storage capabilities and result inference are Rust operations. |
 | `ast`, `graph`, `model_reference` | Stable native IDs must be associated with actual Lua objects. The adapter pins referenced callbacks/handles, marshals tables and supplies exported result names. | Typed formula nodes live in the Rust arena; Rust closes dependencies and registered plans. |
 | `fields`, `contract`, `util` | Normalize the supported Lua table forms, capture declaration metadata, freeze public tables, pack varargs and keep weak object state. | These helpers do not infer types, resolve dependencies or render SQL. |
 | `namespaces` | Lua module exports, namespace handles, ordinary import tables, closures and declaration provenance. | Namespace applicability and candidate precedence are calculated in Rust. Lua discovers exports and supplies their declared namespace order. |
 | `native`, `json` | Load the preloaded `typeql._host` module, marshal Lua tables and serialize external JSON. | Rust implements `request`, protected `command`, local `scope_index`, `run_process` and ABI checking. Rust also owns process framing and all engine transport IO. |
-| `compiler`, `conformance`, `ir`, `reverse` | Wrap native results in the public Lua API and translate IDs to handles. Reverse recovery may invoke an explicitly supplied Lua builder. | Compilation, storage comparisons, IR structure and inverse analysis are native. |
+| `compiler`, `conformance`, `ir` | Wrap query results in the public Lua API and translate IDs to handles. | Compilation, storage comparisons and IR structure are native. Reverse builders run during construction with symbolic physical reads; preparation, inverse recovery, coverage/type validation and publication run inside `module_graph`, with no external `reverse` request. |
 | `inspection`, `inspection_expression`, `inspection_graph`, `inspection_registry`, `relationship_graph`, `presentation` | Describe original Lua declarations, format their symbolic source notation, attach links/comments and map exported paths to UI cards. Bounded structure/lineage walks describe existing objects for display; they do not drive compilation or query dependency resolution. | Compact type presentation, equivalent graph nodes, set closure, lattice reduction, applicability and nearest types are calculated in Rust. |
 | `interaction`, `explorer`, `query_document` | Invoke ordinary Lua functions, normalize interactive arguments, generate Lua examples and write/share preview artifacts. | SQL and semantic inspection are obtained from the native engine; Lua does not evaluate the query. |
 | `lsp/session`, `lsp/evaluator`, `lsp/sandbox` | Load drafts in a private require graph, instrument lexical probes and invoke Lua chunks/closures at the actual source location. Local projects use normal Lua; the optional restricted policy exposes read access with a Lua heap limit. | Rust owns parsing, worker generation invalidation, process deadlines and semantic queries. |
@@ -60,9 +60,9 @@ facade and durable restart limitations are listed there explicitly.
   or are presentation metadata.
 - Builtin method descriptions and applicability live in `operations.rs`. It also
   defines scalar-call arities/result carriers; aggregation and unary result rules
-  run in Rust. Lua stores executable wrappers. Tuple construction/projection can
-  carry an explicit semantic target type, which inference checks. Some arithmetic
-  draft construction and public-method normalization still live in Lua.
+  run in Rust. Lua records method calls and arguments; native capability selection
+  resolves them. Tuple construction/projection can carry an explicit semantic
+  target type, which inference checks.
 - JSON-like `Value` requests and responses still exist at serialization and
   dispatch boundaries. Lowering builders can construct transport nodes before
   interning them; persistent formula storage validates and types them.
