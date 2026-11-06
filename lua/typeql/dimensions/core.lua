@@ -67,6 +67,7 @@ function M.failed_expression(project,definition,message,recorded)
   local state=setmetatable({project=project,definition=definition},{__index=function(_,key)
     if key=='type' or key=='value' or key=='native_id' then error(message,2) end
   end})
+  if ds[value] then ds[value]=state end
   rawset(es,value,state);engine.symbol(value,project,state,message)
   return value
 end
@@ -121,7 +122,7 @@ function M.is(x) return sets.is(x) or M.is_expr(x) end
 function M.project_state(p)
   local state=require('typeql.project').state(p)
   if projects[p] and projects[p].state~=state then projects[p]=nil end
-  projects[p]=projects[p] or {state=state,id=state.native_id,declarations={},pending={},dimensions={},by_key={},revision=0}
+  projects[p]=projects[p] or {state=state,id=state.native_id,declarations={},pending={},dimensions={},by_key={},handles={},revision=0}
   return projects[p]
 end
 local function record_declaration(p,decl)
@@ -164,23 +165,7 @@ function M.expression(value, anchor)
   if anchor then raw=engine.anchor(raw,M.unwrap(anchor)) end
   return wrap(raw,engine.state(raw).returns,anchor and M.source_of(anchor) or M.source_of(value))
 end
-local function expressions(values)
-  local anchor
-  for i=1,values.n or #values do
-    values[i]=M.expression(values[i])
-    if engine.state(M.unwrap(values[i])).source.tag~='unit' then anchor=anchor or values[i] end
-  end
-  if anchor then
-    for i=1,values.n or #values do
-      local raw=M.unwrap(values[i])
-      assert(engine.state(raw).source.tag=='unit' or engine.compatible_source(raw,M.unwrap(anchor)),
-        'components must have the same source')
-      values[i]=M.expression(values[i],anchor)
-    end
-  end
-  return values
-end
--- A grouping's semantic domain depends only on its keys. Its populated rows
+ -- A grouping's semantic domain depends only on its keys. Its populated rows
 -- and null-key filtering belong to execution, not to set identity.
 local function grouping(source)
   local builtin_types,builtins=builtin_inputs()
@@ -371,29 +356,7 @@ function M.product(raw_fields, options)
   return named
 end
 function M.values(p,name,dtype,values,identity_name)
-  assert(sets.is(dtype),'values expects an element dimension')
-  assert(sets.state(sets.carrier(dtype)).tag=='atom','values expects one scalar carrier; construct tuples with *')
-  local t=sets.empty
-  for _,value in ipairs(values) do
-    if not rawequal(value,M.null) then
-      if facts[value] then
-        assert(M.contains(dtype,value),'value has an incompatible dimension');value=facts[value].value
-      end
-      assert(M.accepts_literal(dtype,value),'value does not belong to '..sets.name(dtype)..': '..tostring(value))
-      if temporal.info(dtype) and temporal.info(dtype).kind=='instant' then value=temporal.normalize(value) end
-      if type(value)=='number' then assert(value==value and math.abs(value)<math.huge,'set values must be finite') end
-      t=sets.union(t,sets.literal(value,sets.carrier(dtype)))
-    end
-  end
-  t=sets.alias(t,name,scope.location())
-  ds[t]={project=p,type=t,operation='union',element_type=dtype,literal_identity=identity_name}
-  ds[t].scalar_type=t
-  local ps=M.project_state(p)
-  ps.finite_dimensions=ps.finite_dimensions or {}
-  ps.finite_dimensions[#ps.finite_dimensions+1]=t
-  backing(t,p)
-  scope.register(t,{kind='dimension',name=name,dimension=t,definition=scope.location()})
-  return t
+  return require("typeql.runtime.declarations").values(p,name,dtype,values,identity_name)
 end
 M.backing=backing
 local function view(dtype,row,p,origin)
@@ -640,31 +603,13 @@ end
 M.unit=setmetatable({},fact_mt)
 facts[M.unit]={type=sets.Unit,value='unit'}
 function M.contains(dimension,value)
-  require('typeql.runtime.declarations').materialize(dimension)
-  assert(sets.is(dimension),'contains expects a dimension')
-  if rawequal(value,M.null) or value==nil or facts[value] or not M.is(value) then local result=membership_request('contains_literal',dimension,value);return result end
-  local raw=M.unwrap(value)
-  if sets.is(value) then raw=assert(identity(raw),'dimension needs an identity') end
-  local source=source_of(value)
-  local packet,handles=membership_request('membership',dimension,nil,M.type_of(value),true)
-  local project=engine.state(raw).project
-  packet.project=project and M.project_state(project).id
-  for _,target in pairs(handles) do
-    local st=ds[target]
-    if st and st.project then
-      local root=backing(target,project)
-      local key=identity(root,target)
-      if key then
-        local ast=require('typeql.ast')
-        require('typeql.native').request{operation='catalog',method='source',project=M.project_state(st.project).id,
-          type=sets.state(target).key,source={expression=ast.id(engine.state(key).expression),source=ast.source(engine.state(key).source)}}
-      end
-    end
+  assert(sets.is(dimension) or M.is_expr(dimension),"contains expects a dimension")
+  if rawequal(value,M.null) or value==nil or facts[value] or not M.is(value) then
+    require("typeql.runtime.declarations").materialize(dimension)
+    assert(sets.is(dimension),'contains expects a dimension')
+    return membership_request("contains_literal",dimension,value)
   end
-  local rs=engine.state(raw)
-  return wrap(engine.build{project=rs.project,source=rs.source,returns=sets.Bool,parents={raw},
-    _builder={tag='membership',semantics=packet,expression=require('typeql.ast').id(rs.expression),formula=require('typeql.ast').id(rs.formula or rs.expression)}},
-    sets.Bool,source,{member_of=dimension,member=value})
+  return require("typeql.runtime.declarations").contains(dimension,value)
 end
 
 apply=function(declaration,receiver)
@@ -677,8 +622,8 @@ local methods={}
 function methods:keys(names)
   assert(type(names)=='table','keys expects a map of names to 1-based group key positions')
   for name in pairs(names) do assert(not methods[name],'group key conflicts with operation '..name) end
-  local raw=engine.name_group_keys(M.unwrap(self),names)
-  return wrap(raw,sets.is(self) and nil or M.type_of(self),source_of(self))
+  local records=require('typeql.runtime.declarations')
+  return records.call(records.member(self,'keys'),names)
 end
 function M.group_key(receiver,name)
   local owner=ds[receiver] or es[receiver]
@@ -693,7 +638,7 @@ function M.group_key(receiver,name)
   return wrap(aligned,engine.state(aligned).returns,sets.is(receiver) and receiver or source_of(receiver))
 end
 function methods:fact()
-  return wrap(assert(identity(backing(self),self),'dimension has no scalar identity'),M.type_of(self),self)
+  return require('typeql.runtime.declarations').support('fact',self)
 end
 -- Identity aliases and a single grouping key return the current fact. They
 -- are useful in formulas, but are not relationships to another entity.
@@ -857,39 +802,24 @@ end
 function M.witness(value)
   if rawequal(value,M.null) or value==nil then return M.null end
   if not M.is(value) then return M.unit end
-  local s=assert(es[value],'membership witness expects a scalar metric')
-  local condition=engine.invoke(s.value,'is_not_null')
-  local unit=engine.literal(s.project,'unit',s.value and engine.state(s.value).source,sets.Unit)
-  local raw=engine.invoke(condition,'choose',unit,nil)
-  local result=sets.request('defined_type',s.type,nil,{types={sets.Unit},unit=sets.state(sets.Unit).key})
-  local dtype=sets.from_key(result)
-  return wrap(raw,dtype,s.source)
+  return require('typeql.runtime.declarations').support('witness',value)
 end
 function M.membership(dimension,...)
-  assert(sets.is(dimension),'membership expects a dimension')
+  assert(sets.is(dimension) or M.is_expr(dimension),'membership expects a dimension')
   if select('#',...)==0 then return function(x) return M.membership(dimension,x) end end
   local value=...
   if value==nil or rawequal(value,M.null) then return M.null end
-  local condition=M.contains(dimension,value)
-  if not M.is(condition) then return condition and M.unit or M.null end
-  local raw=M.unwrap(condition)
-  -- contains can inspect Null; a membership metric remains strict.
-  local input=sets.is(value) and M.unwrap(value:fact()) or M.unwrap(value)
-  raw=engine.invoke(raw,'and_',engine.invoke(input,'is_not_null'))
-  return wrap(engine.invoke(raw,'choose',engine.literal(engine.state(raw).project,'unit',engine.state(raw).source,sets.Unit),nil),
-    sets.union(sets.Unit,sets.Null),source_of(value),{member_of=dimension,member=value})
+  if not M.is(value) then return M.contains(dimension,value) and M.unit or M.null end
+  return require('typeql.runtime.declarations').support('membership',value,dimension)
 end
 function methods:membership(...)
   if sets.is(self) then return M.membership(self,...) end
   local value=...
-  if select('#',...)>0 then return M.witness(apply(self,value)) end
+  if select('#',...)>0 then return M.witness(require('typeql.runtime.declarations').call(self,value)) end
   return M.witness(self)
 end
 function methods:defined()
-  local s=assert(es[self],'defined expects a metric')
-  local row=backing(assert(s.source,'metric has no source'))
-  local filtered=engine.invoke(row,'filter',engine.invoke(M.unwrap(M.witness(self)),'is_not_null'))
-  return view(unview(s.source),filtered,s.project)
+  return require('typeql.runtime.declarations').support('defined',self)
 end
 function methods:from(physical,builder)
   local target=backing(self)
@@ -1036,50 +966,8 @@ function M.physical(p,name,columns,storage)
   local result=view(dtype,row,p); ds[result].physical=true
   return result
 end
-function M.pair(...)
-  local components=expressions(table.pack(...))
-  local raw=engine.pair(table.unpack(transform(components),1,components.n))
-  local dtype=M.type_of(components[1])
-  for i=2,components.n do dtype=sets.product(dtype,M.type_of(components[i])) end
-  return wrap(raw,dtype,source_of(components[1]),{components=components})
-end
--- A tuple is a product-valued metric; unlike a grouping-key pair it can be
--- stored, projected, returned by a formula and lifted through row unions.
-function M.tuple(left,right)
-  if right==nil and not M.is(left) then
-    local entries={}
-    for i,entry in ipairs(sets.product_entries(left)) do entries[i]={name=entry.name,value=entry.value} end
-    local type_fields={}
-    local values={}
-    for i,entry in ipairs(entries) do values[i]=entry.value end
-    expressions(values)
-    for i,entry in ipairs(entries) do
-      entry.value=values[i]
-      type_fields[entry.name]=M.type_of(entry.value)
-    end
-    local dtype=M.product(type_fields)
-    local value=entries[1].value
-    for i=2,#entries-1 do value=M.tuple(value,entries[i].value) end
-    right=entries[#entries].value
-    assert(engine.compatible_source(M.unwrap(value),M.unwrap(right)), 'tuple components must have the same source')
-    local p=engine.state(M.unwrap(value)).project
-    local raw=engine.scalar_call(M.unwrap(value),'tuple',dtype,{M.unwrap(right)})
-    local formula=require('typeql.util').copy_map(engine.state(raw).formula)
-    formula.named_fields={}
-    for _,entry in ipairs(entries) do
-      local state=engine.state(M.unwrap(entry.value))
-      formula.named_fields[#formula.named_fields+1]={name=entry.name,value=state.formula or state.expression}
-    end
-    return wrap(engine.with_formula(raw,formula),dtype,source_of(value),{projection={left=M.unwrap(value),right=M.unwrap(right)}})
-  end
-  local values=expressions(table.pack(left,right))
-  left,right=values[1],values[2]
-  assert(engine.compatible_source(M.unwrap(left),M.unwrap(right)), 'tuple components must have the same source')
-  local dtype=sets.product(M.type_of(left),M.type_of(right))
-  local p=engine.state(M.unwrap(left)).project
-  local raw=engine.scalar_call(M.unwrap(left),'tuple',dtype,{M.unwrap(right)})
-  return wrap(raw,dtype,source_of(left),{projection={left=M.unwrap(left),right=M.unwrap(right)}})
-end
+function M.pair(...) return require("typeql.runtime.declarations").product("pair",...) end
+function M.tuple(left,right) return require("typeql.runtime.declarations").product("tuple",left,right) end
 -- Automatic physical recovery can peel an invertible metric off a stored
 -- composition. The explicit source of its domain must already be selected.
 function M.inverse_catalog(project)

@@ -2,7 +2,13 @@
 use super::formulas::read;
 use super::*;
 impl Graph {
-    fn set_row(&self, project: u64, plan: u64, dtype: &str, schema: &[Value]) -> Result<u64> {
+    pub(super) fn set_row(
+        &self,
+        project: u64,
+        plan: u64,
+        dtype: &str,
+        schema: &[Value],
+    ) -> Result<u64> {
         let null = self.semantics(project)?["null"].clone();
         let native = integer(&read(project)?["native_id"])?;
         let source_plan = crate::context::with(|c| c.catalog.borrow().plans.get(&plan))?
@@ -16,7 +22,7 @@ impl Graph {
             let expression = json!({"tag":"field","plan":plan,"name":name});
             let value = crate::metric_create::evaluate(
                 &json!({"scalar":{"method":"scalar_result","left":dtype,"null":(null)},"expression":expression,"formula":expression,
-                "metric":{"project_id":native,"shape":"scalar","source":source,"name":name,"explicit_returns":true,"unique":column["unique"]==true}}),
+                "metric":{"project_id":native,"shape":"scalar","source":source,"name":name,"doc":column["description"],"explicit_returns":true,"unique":column["unique"]==true}}),
             )?;
             let id = integer(&value["id"])?;
             fields.insert(name, id);

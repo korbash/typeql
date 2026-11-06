@@ -653,7 +653,7 @@ impl Worker {
                     workspace,
                     host,
                     "module",
-                    json!({"name":name,"path":module["path"]}),
+                    json!({"name":name,"path":module["path"],"model":module["affects_project"]!=false}),
                     overlays.clone(),
                     explorer,
                     builder,
@@ -1514,7 +1514,7 @@ fn trace(operation: &str, response: &Value, elapsed: Duration) {
         .collect();
     eprintln!(
         "typeql-engine: {}",
-        json!({"operation":operation,"model_built":response["model_built"],"calls":t["calls"],"semantic_memo_hits":t["semantic_memo_hits"],"set_memo_hits":t["set_memo_hits"],"sent_bytes":t["sent_bytes"],"received_bytes":t["received_bytes"],"host_ns":host,"transport_ns":exchange.saturating_sub(host),"lua_ns":wall.saturating_sub(exchange),"wall_ns":wall,"top_count":top_count,"top_time":top_time,"modules":response["module_events"]})
+        json!({"operation":operation,"error":response["error"],"model_built":response["model_built"],"calls":t["calls"],"semantic_memo_hits":t["semantic_memo_hits"],"set_memo_hits":t["set_memo_hits"],"sent_bytes":t["sent_bytes"],"received_bytes":t["received_bytes"],"host_ns":host,"transport_ns":exchange.saturating_sub(host),"lua_ns":wall.saturating_sub(exchange),"wall_ns":wall,"top_count":top_count,"top_time":top_time,"modules":response["module_events"]})
     );
 }
 

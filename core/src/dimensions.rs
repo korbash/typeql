@@ -546,7 +546,7 @@ pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, cr
         }
         "candidates" | "resolve" | "catalog" | "interface" => resolve(engine, request)?,
         "group_branches" => group_branches(engine, request)?,
-        "configure_storage" | "sum_fields" | "row_union_schema" | "storage" | "scalar_result"
+        "configure_storage" | "row_union_schema" | "storage" | "scalar_result"
         | "refine_metrics" | "merge_metric" | "finite_values" | "literal" | "application"
         | "application_result" | "fact_equal" | "operation_type" | "binary_type" | "named_path"
         | "component" | "catalog_validate" | "defined_type" | "aligned_type" | "group_key_type"

@@ -430,62 +430,6 @@ pub(crate) fn project_group(request: &Value) -> Result<Value> {
     result["parents"] = json!(parents);
     Ok(result)
 }
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum FieldOperation {
-    Rename,
-    Drop,
-    Select,
-}
-#[derive(serde::Deserialize)]
-struct FieldSelection {
-    receiver: u64,
-    name: FieldOperation,
-    #[serde(default)]
-    mapping: std::collections::BTreeMap<String, String>,
-    #[serde(default)]
-    names: Vec<String>,
-}
-pub(crate) fn select_fields(request: &Value) -> Result<Value> {
-    let r: FieldSelection = serde_json::from_value(request.clone())
-        .map_err(|e| crate::CoreError::Invalid(format!("invalid field selection: {e}")))?;
-    let receiver = crate::catalog::metric_data(r.receiver)?;
-    let mut out = Vec::new();
-    match r.name {
-        FieldOperation::Select => {
-            for name in r.names {
-                let id = receiver.fields.get(&name).ok_or_else(|| {
-                    crate::CoreError::Invalid(format!("select references absent field {name}"))
-                })?;
-                let field = crate::catalog::metric_data(*id)?;
-                out.push(json!({"name":name,"handle":id,"doc":field.doc}));
-            }
-        }
-        FieldOperation::Rename | FieldOperation::Drop => {
-            let removed: HashSet<_> = r.names.into_iter().collect();
-            let mut seen = HashSet::new();
-            for id in receiver.ordered_fields.clone() {
-                let field = crate::catalog::metric_data(id)?;
-                let old = field.name.clone().ok_or("row field has no name")?;
-                if matches!(r.name, FieldOperation::Drop) && removed.contains(&old) {
-                    continue;
-                }
-                let name = if matches!(r.name, FieldOperation::Rename) {
-                    r.mapping.get(&old).unwrap_or(&old).clone()
-                } else {
-                    old
-                };
-                if !seen.insert(name.clone()) {
-                    return Err(format!("rename creates duplicate field {name}").into());
-                }
-                out.push(json!({"name":name,"handle":id,"doc":field.doc}));
-            }
-        }
-    }
-    Ok(json!(out))
-}
-
 /// Public row fields exclude storage columns already owned by a semantic member.
 pub(crate) fn members(request: &Value) -> Result<Value> {
     let receiver = crate::catalog::metric_data(

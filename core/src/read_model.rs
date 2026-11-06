@@ -295,7 +295,10 @@ fn member(store: &Store, object: &Value, name: &str) -> Result<Option<u64>, Core
     {
         return Ok(Some(id));
     }
-    let catalog = object["owner"]["catalog"].as_array();
+    // Inherited declarations still require application to the view's source;
+    // their catalog entry is not a ready value of this member.
+    let catalog = object["owner"]["catalog"].as_array()
+        .filter(|_| object["owner"]["view"] != true || object["owner"]["row_fields"] == true);
     let mut result = None;
     for id in catalog.into_iter().flatten().filter_map(Value::as_u64) {
         let entry = store.read_definition(id)?;
@@ -362,6 +365,7 @@ fn describe(
         .as_array()
         .into_iter()
         .flatten()
+        .filter(|_| dtype["owner"]["view"] != true || dtype["owner"]["row_fields"] == true)
         .filter_map(Value::as_u64)
     {
         let child = store.read_definition(id)?;

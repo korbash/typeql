@@ -370,47 +370,6 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
             }
             Ok(json!(out))
         }
-        "sum_fields" => {
-            let branches = r["branches"]
-                .as_array()
-                .ok_or("missing dimension alternatives")?;
-            let mut fields = std::collections::BTreeMap::<String, Vec<&Value>>::new();
-            for branch in branches {
-                for field in branch.as_array().into_iter().flatten() {
-                    fields
-                        .entry(
-                            field["name"]
-                                .as_str()
-                                .ok_or("missing sum field name")?
-                                .into(),
-                        )
-                        .or_default()
-                        .push(field);
-                }
-            }
-            let mut out = Vec::new();
-            for (name, fields) in fields {
-                let mut result = "0".to_owned();
-                let mut unique = fields.len() == branches.len();
-                let mut unused = true;
-                for field in &fields {
-                    result = e.combine(
-                        "union",
-                        &result,
-                        field["returns"]
-                            .as_str()
-                            .ok_or("missing sum field dimension")?,
-                    )?;
-                    unique &= field["unique"] == true;
-                    unused &= field["unused"] == true;
-                }
-                if fields.len() < branches.len() {
-                    result = e.combine("union", &result, null)?;
-                }
-                out.push(json!({"name":name,"type":result,"unique":unique,"unused":unused,"doc":fields[0]["doc"]}));
-            }
-            Ok(json!(out))
-        }
         "storage" => {
             let kind = storage_kind(e, t)?;
             Ok(json!({"kind":kind,"capabilities":storage_capabilities(e,t,&kind)?}))
@@ -862,13 +821,13 @@ mod storage_tests {
         let mut e = engine();
         let result = evaluate(
             &mut e,
-            &json!({"method":"sum_fields","null":"null","branches":[
-                [{"name":"amount","returns":"number","unique":true}],[]
+            &json!({"method":"row_union_schema","null":"null","branches":[
+                [{"name":"amount","type":"number","unique":true}],[]
             ]}),
         )
         .unwrap();
-        let key = result[0]["type"].as_str().unwrap();
-        assert!(!e.disjoint(key, "null").unwrap());
+        assert_eq!(result[0]["type"], json!("number"));
+        assert_eq!(result[0]["nullable"], json!(true));
         assert_eq!(result[0]["unique"], json!(false));
     }
 }

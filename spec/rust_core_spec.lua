@@ -286,7 +286,8 @@ describe('Rust core boundary',function()
     local A=p:catalog{name='UnionA',metrics={id=tq.returns(tq.Number),amount=tq.returns(tq.Number)},rows={{id=1,amount=5}}}
     local B=p:catalog{name='UnionB',metrics={id=tq.returns(tq.Number)},rows={{id=2}}}
     local union,requests=trace(function() return tq.one_of{A,B} end)
-    expect.equal(count(requests,'row_union_schema'),1)
+    expect.equal(#requests,0)
+    expect.equal(count(requests,'row_union_schema'),0)
     expect.equal(count(requests,'metrics','union_properties'),0)
     expect.one_of(tq.type_of(union.amount),{tq.Number,tq.Null})
     expect.contains(tq.compile_sql(union),'CAST(NULL AS NUMBER)')

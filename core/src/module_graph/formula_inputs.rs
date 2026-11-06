@@ -92,7 +92,14 @@ impl Inputs<'_> {
             if let Some(values) = value[field].as_array() {
                 let mut out = Vec::new();
                 for item in values {
-                    inputs.push(self.expression(integer(item)? as usize)?);
+                    let id = if field == "conditions" {
+                        crate::catalog::metric_data(integer(item)?)?
+                            .expression
+                            .ok_or("filter condition has no formula")?
+                    } else {
+                        integer(item)? as usize
+                    };
+                    inputs.push(self.expression(id)?);
                     out.push(json!(inputs.len() - 1));
                 }
                 value[field] = json!(out);

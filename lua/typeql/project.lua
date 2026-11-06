@@ -1,7 +1,4 @@
 local metric = require("typeql.metric")
-local contract = require("typeql.contract")
-local model_reference = require("typeql.model_reference")
-local types = require("typeql.types")
 local util = require("typeql.util")
 local declarations=require('typeql.runtime.declarations')
 
@@ -130,59 +127,6 @@ function methods:_model(spec)
   member_changed(self,'models',spec.name,row)
   return row
 end
--- Sum lowering remains with the query operators until their family is moved.
-function methods:_sum(spec)
-  local dimension=assert(spec.dimension,'source plan requires its dimension')
-  local state=get_state(self)
-  local identity=spec.identity_name or 'id'
-  local representation=types.state(assert(model_reference.type_of(spec.one_of[1]))).base
-  types.configure(dimension,representation,{project=self})
-  local declarations={}
-  local sets=require('typeql.dimensions.set')
-  local branches,dimensions=require('typeql.json').array(),{}
-  for i,alternative in ipairs(spec.one_of or {}) do
-    local dtype=assert(model_reference.type_of(alternative),'sum alternative requires a dimension')
-    local fields=require('typeql.json').array()
-    for _,name in ipairs(types.property_names(dtype)) do
-      local field=contract.state(types.property(dtype,name))
-      dimensions[#dimensions+1]=field.returns
-      fields[#fields+1]={name=name,returns=sets.state(field.returns).key,unique=field.unique,unused=field.unused,doc=field.doc}
-    end
-    branches[i]=fields
-  end
-  do
-    local fields=sets.request('sum_fields',dimension,nil,{types=dimensions,branches=branches})
-    for _,field in ipairs(fields) do
-      declarations[field.name]=contract.declare(sets.from_key(field.type,fields),{unique=field.unique,unused=field.unused,doc=field.doc~=require('typeql.json').null and field.doc or nil})
-    end
-  end
-  for name,contract in pairs(spec.metrics or {}) do declarations[name]=contract end
-  for name,definition in pairs(declarations) do
-    types.add_property(dimension,name,contract.new(dimension,name,definition))
-  end
-  local row
-  do
-    local branches={}
-    for i,alternative in ipairs(spec.one_of) do
-      local columns={{identity,metric.dimension_cast(alternative.fields[identity],dimension)}}
-      local fields=metric.state(alternative).field_map
-      for _,name in ipairs(types.property_names(dimension)) do
-        local field=contract.state(types.property(dimension,name))
-        columns[#columns+1]={name,fields[name] or alternative.fields[identity]:literal(nil,field.type)}
-      end
-      branches[i]=metric.derive_model(alternative,columns)
-    end
-    row=metric.one_of(branches,{name=spec.name,doc=spec.doc,definition=spec.definition})
-    metric.state(row).plan.identity=identity
-    require("typeql.ast").update_plan(metric.state(row).plan)
-  end
-  metric.register_base_model(row,dimension)
-  reserve_member(self,'models',spec.name)
-  state.models[spec.name]=row
-  member_changed(self,'models',spec.name,row)
-  return row
-end
-
 function methods:materializations()
   return util.copy_map(get_state(self).materializations)
 end

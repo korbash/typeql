@@ -225,17 +225,61 @@ fn type_facade(
 ) -> Result<u64> {
     let node = crate::context::with_sets(|e| e.node(key))?;
     let metadata = &names[key];
+    if node.name.is_empty() && label.is_none() && metadata["name"].is_null() {
+        if let Some(id) = facades.get(key) {
+            let body = crate::context::with(|c| c.store.read_definition(*id))?;
+            if body["name"].as_str().is_some_and(|name| !name.is_empty()) {
+                return Ok(*id);
+            }
+        }
+    }
     let fallback = if node.name.is_empty() {
-        let aliases = names
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(_, v)| v["named"] == true)
-            .map(|(key, value)| json!({"type":key,"name":value["name"],"rank":1}))
-            .collect::<Vec<_>>();
+        let mut labels = BTreeMap::new();
+        let mut pending = vec![key.to_owned()];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(key) = pending.pop() {
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            if let Some(id) = facades.get(&key) {
+                let body = crate::context::with(|c| c.store.read_definition(*id))?;
+                if body["named"] == true
+                    && body["name"].as_str().is_some_and(|name| !name.is_empty())
+                {
+                    labels.insert(key.clone(), body["name"].clone());
+                }
+            }
+            let node = crate::context::with_sets(|engine| engine.node(&key))?;
+            pending.extend(
+                [&node.left, &node.right, &node.parent]
+                    .into_iter()
+                    .filter(|key| !key.is_empty())
+                    .cloned(),
+            );
+            if node.tag == "literal" && !node.primitive.is_empty() {
+                pending.push(node.primitive.clone());
+            }
+            pending.extend(node.parts.iter().cloned());
+            pending.extend(node.fields.iter().map(|field| field.dtype.clone()));
+        }
+        labels.extend(
+            names
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(_, v)| v["named"] == true)
+                .map(|(key, value)| (key.clone(), value["name"].clone())),
+        );
         let boolean = crate::context::with(|c| c.store.cell_name("@sdk", "Bool"))?
             .map(|b| b.metadata["key"].clone())
             .unwrap_or(json!("0"));
+        if let Some(boolean) = boolean.as_str().filter(|key| *key != "0") {
+            labels.entry(boolean.into()).or_insert(json!("Bool"));
+        }
+        let aliases = labels
+            .into_iter()
+            .map(|(key, name)| json!({"type":key,"name":name,"rank":1}))
+            .collect::<Vec<_>>();
         crate::context::with_sets(|e| {
             Ok(crate::type_presentation::evaluate(
                 e,
@@ -1052,7 +1096,7 @@ impl Graph {
             "restore" => self.restore(record),
             "dimension" => self.dimension(record),
             "field" => self.field(record),
-            "member" | "call" | "binary" | "unary" | "formula" => self.formula(record),
+            "member" | "call" | "binary" | "unary" | "formula" | "sdk" => self.formula(record),
             "set_source" => self.set_source(record),
             "variants" => self.variants(record),
             "metric_view" | "reference_group" => self.reference_view(record),
@@ -1450,6 +1494,50 @@ pub(crate) fn single(request: Value) -> Result<Value> {
             .borrow_mut()
             .legacy_symbol(proposed, &request["project"])));
     }
+    // Type-only copies keep their declaration cell instead of re-entering
+    // legacy publication hashing through the mutable native type projection.
+    if request["operation"] == "storage"
+        && matches!(
+            request["method"].as_str(),
+            Some("definition_put" | "definitions_put")
+        )
+    {
+        let method = request["method"].as_str().unwrap_or("").to_owned();
+        crate::context::with(|c| {
+            let graph = c.module_graph.borrow();
+            let attach = |packet: &mut Value| -> Result<()> {
+                let body = &mut packet["definition"];
+                if body["kind"] == "Dimension" && body["owner"].is_null() && body["cell"].is_null()
+                {
+                    let mut cell = body["key"]
+                        .as_str()
+                        .and_then(|key| graph.named_types.get(key))
+                        .cloned();
+                    if cell.is_none() {
+                        if let Some(name) = body["name"].as_str() {
+                            if let Some(binding) = c.store.cell_name("", name)? {
+                                if binding.metadata["type"] == body["key"] {
+                                    cell = Some(binding.cell);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(cell) = cell {
+                        body["cell"] = json!(cell.0);
+                    }
+                }
+                Ok(())
+            };
+            if method == "definition_put" {
+                attach(&mut request)?;
+            } else if method == "definitions_put" {
+                for packet in request["definitions"].as_array_mut().into_iter().flatten() {
+                    attach(packet)?;
+                }
+            }
+            Ok::<(), CoreError>(())
+        })?;
+    }
     let mut result = crate::execute_operation(request.clone())?;
     // Formula lowering still publishes its facade through the definition
     // adapter. Keep that reference in the executor's single project directory
@@ -1524,6 +1612,61 @@ pub(crate) fn single(request: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cold_type_metadata_copy_uses_the_saved_declaration_cell() {
+        let mut engine = crate::Engine::memory().unwrap();
+        engine.command("begin").unwrap();
+        engine.request(json!({"operation":"module_graph","method":"append","records":[
+            {"kind":"project","ref":"@typeql:p","model":true,"sets":[
+                {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
+                {"key":"number","tag":"atom","name":"Number"},
+                {"key":"null","tag":"atom","name":"Null"},
+                {"key":"record","tag":"atom","name":"Record","primitive":"record"}]},
+            {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"Row","representation":"number","record_type":"record","null":"null","location":{"path":"/virtual/cold-type.lua","line":1}}
+        ]})).unwrap();
+        let id = engine
+            .request(json!({"operation":"module_graph","method":"resolve","value":"@typeql:d"}))
+            .unwrap();
+        let original = engine
+            .request(json!({"operation":"storage","method":"definition_get","id":id}))
+            .unwrap();
+        engine.command("commit").unwrap();
+        let mut reader = crate::Engine::overlay(
+            engine.snapshot().unwrap(),
+            std::path::Path::new("cold-type-copy"),
+        )
+        .unwrap();
+        reader.command("begin").unwrap();
+        let id = reader.request(json!({"operation":"allocate"})).unwrap();
+        let mut projection = json!({
+            "kind":"Dimension","key":original["key"],"name":"Row","named":true,"alias":false,"filtered":false,"owner":null,"definition":original["definition"]
+        });
+        reader.request(json!({"operation":"storage","method":"definition_put","id":id,"definition":projection})).unwrap();
+        let copied = reader
+            .request(json!({"operation":"storage","method":"definition_get","id":id}))
+            .unwrap();
+        assert_eq!(copied["cell"], original["cell"]);
+        assert!(copied["cell"].is_string());
+        let dependent = reader.request(json!({"operation":"allocate"})).unwrap();
+        reader
+            .request(
+                json!({"operation":"storage","method":"definition_put","id":dependent,
+            "definition":{"kind":"Fact","dtype":id,"value":1}}),
+            )
+            .unwrap();
+        reader.command("commit").unwrap();
+        reader.command("begin").unwrap();
+        projection["metadata"] =
+            json!({"name":"Row","base":original["owner"]["representation"],"properties":{}});
+        projection["definition"] = Value::Null;
+        reader.request(json!({"operation":"storage","method":"definition_put","id":id,"definition":projection})).unwrap();
+        assert_eq!(
+            reader
+                .request(json!({"operation":"storage","method":"definition_get","id":dependent}))
+                .unwrap()["dtype"],
+            id
+        );
+    }
     #[test]
     fn anonymous_type_projection_is_identical_at_construction_and_read_barriers() {
         let mut engine = crate::Engine::memory().unwrap();

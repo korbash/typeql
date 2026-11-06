@@ -4,11 +4,114 @@ local N=require('typeql.namespaces')
 local S=D.sets
 local expect=require('spec.native_support')
 describe('Warmup caches',function()
+  it('keeps copied physical type metadata on the original declaration cells',function()
+    local records=require('typeql.runtime.declarations')
+    local definitions=require('typeql.runtime.definitions')
+    local native=require('typeql.native')
+    local schema=require('examples.dimensions.schema')
+    local tables=require('examples.dimensions.storage')
+    local function saved(value)
+      local id=definitions.publish(value)
+      id=native.request{operation='module_graph',method='resolve',value=id}
+      return native.request{operation='storage',method='definition_get',id=id}
+    end
+    local expected={}
+    for _,value in ipairs{schema.Human,schema.Bot} do
+      records.materialize(value)
+      local body=saved(value);expected[body.key]=assert(body.cell)
+    end
+    local count=0
+    for _,id in ipairs(saved(tables.Users).shape.parts) do
+      local part=native.request{operation='storage',method='definition_get',id=id}
+      expect.equal(part.cell,expected[part.key]);count=count+1
+    end
+    expect.equal(count,2)
+  end)
+  it('records SDK rows, imports, grouping keys and results without synchronous exchanges',function()
+    local native=require('typeql.native')
+    local records=require('typeql.runtime.declarations')
+    local before=native.transport_totals()
+    local p=tq.project()
+    local Other=p:dimension{name='SdkOther',identity=tq.String,metrics={title=tq.returns(tq.String)}}
+    local Code=p:dimension{name='SdkCode',one_of={{id='code',title='Code'}}}
+    local Codes=p:values('SdkCodes',tq.String,{'first','second'})
+    local Sum=p:dimension{name='SdkSum',one_of={Other,Code}}
+    local is_code=p:metric(Sum,'is_code',tq.Bool,{formula=function(value)return value:in_(Code)end})
+    local Row=p:catalog{name='SdkRows',metrics={id=tq.returns(tq.Number),amount=tq.returns(tq.Number),flag=tq.returns(tq.Bool|tq.Null)},rows={{id=1,amount=4,flag=false}}}
+    local present=tq.defined(Row.flag)
+    local witness=Row.flag:membership()
+    local member=tq.membership(tq.Bool,Row.flag)
+    local fact=Code:fact()
+    local positive=Row:filter(Row.amount:gt(0))
+    local filtered=positive:assign{double=positive.amount*2}:rename{double='total'}:select{'id','total'}
+    local imported=tq.one_of({filtered,filtered},{import={'id','total'}})
+    local cartesian=tq.product{row=Row,code=Codes}
+    local cartesian_union=tq.one_of{cartesian,cartesian}
+    local pair=tq.pair(Row.id,Row.amount)
+    local tuple=tq.tuple{id=Row.id,amount=Row.amount}
+    local total=Row.amount:sum{by=pair}:keys{row=1}
+    local nested=tq.result('Nested key',{{'id',Row.id}})
+    local result=tq.result('SDK report',{{'row',total.row},{'total',total},{'key',nested}})
+    records.flush()
+    local after=native.transport_totals()
+    local methods={}
+    for name,counts in pairs(after.methods) do
+      local old=before.methods[name] or {0,0}
+      if counts[1]~=old[1] then methods[name]={counts[1]-old[1],counts[2]-old[2]} end
+    end
+    print('SDK row transport: '..require('typeql.json').encode(methods))
+    expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
+    expect.equal(tq.type_of(witness),tq.Unit|tq.Null)
+    expect.equal(tq.type_of(member),tq.Unit|tq.Null)
+    expect.truthy(tq.is_subtype(tq.type_of(fact),Code))
+    expect.contains(tq.compile_sql(present),'IS NOT NULL')
+    expect.equal(tq.type_of(is_code(Code)),tq.Bool)
+    expect.equal(tq.type_of(tuple.amount),tq.Number)
+    expect.truthy(tq.contains(Codes,'first'))
+    expect.equal(tq.type_of(imported.total),tq.Number)
+    expect.equal(tq.type_of(result.total),tq.Number)
+    expect.contains(tq.compile_sql(result),'GROUP BY')
+    expect.contains(tq.compile_sql(imported),'total')
+    expect.contains(tq.compile_sql(cartesian_union:count()),'CROSS JOIN')
+  end)
+  it('resolves projected contract types before hashing and keeps unused fields out of selected data',function()
+    local native=require('typeql.native')
+    local records=require('typeql.runtime.declarations')
+    local p=tq.project()
+    local Row=p:catalog{name='ContractHashRows',metrics={id=tq.returns(tq.Number)},rows={{id=1}}}
+    local function projected()
+      local dtype=p:dimension('ContractHashType',tq.String)
+      return Row:assign{draft=tq.returns(dtype,{unused=true})}
+    end
+    local before=native.transport_totals().synchronous_exchanges
+    local first,second=projected(),projected()
+    records.flush()
+    expect.equal(native.transport_totals().synchronous_exchanges,before)
+    local function cell(value)
+      records.materialize(value)
+      local id=native.request{operation='module_graph',method='resolve',value=records.symbol(value)}
+      return native.request{operation='storage',method='definition_get',id=id}.cell
+    end
+    expect.equal(cell(first),cell(second))
+    expect.truthy(tq.compile_sql(first:select{'id'}))
+    expect.raises('unused',function()return tq.compile_sql(first.draft)end)
+  end)
   it('keeps inherited metrics after narrowing and prefers the more specific declarations',function()
     local schema=require('examples.dimensions.schema')
     local User,Bot=schema.User,schema.Bot
     local OnlyBots=User:filter(User:in_(Bot))
     local expected={id=Bot,name=Bot,email=User,registration_date=User,kind=User,confirmed=User,upper_name=User}
+    require('typeql.runtime.declarations').materialize(OnlyBots)
+    local published={}
+    for _,decl in ipairs(D.state(OnlyBots).catalog) do
+      local state=D.is_expr(decl) and D.state(decl)
+      if state then
+        expect.falsy(published[state.name],'duplicate published metric '..state.name)
+        expect.truthy(expected[state.name] and S.equal(state.domain,expected[state.name]))
+        published[state.name]=true
+      end
+    end
+    for name in pairs(expected) do expect.truthy(published[name],'missing published metric '..name) end
     local seen={}
     local metrics=OnlyBots:interface().metrics
     expect.equal(#metrics,7)

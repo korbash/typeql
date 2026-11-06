@@ -1,8 +1,12 @@
 //! Expression syntax is resolved here, after names have become cell inputs.
 //! Lua supplies lexical references and never chooses a field or an overload.
 use super::*;
+mod finite;
 mod presentation;
+mod products;
 mod rows;
+mod sdk;
+mod support;
 
 #[derive(Clone)]
 pub(super) struct Expression {
@@ -245,11 +249,24 @@ impl Graph {
                 json!({"value":{"reference":record["value"]},"operator":record["operator"]})
             }
             Some("formula") => record["formula"].clone(),
+            Some("sdk") => record["fields"].clone(),
             _ => Value::Null,
         };
         self.argument_formula(&syntax, inputs)
     }
     fn argument_formula(&self, argument: &Value, inputs: &mut Vec<CellId>) -> Result<Value> {
+        if let Some(dtype) = argument.get("dtype") {
+            let key = self.resolve(dtype)?;
+            inputs.push(type_cell(text(&key)?, &self.named_types)?);
+            let mut value = argument
+                .as_object()
+                .cloned()
+                .ok_or("invalid typed argument")?;
+            value.insert("dtype".into(), json!({"input":inputs.len()-1}));
+            value.remove("sets");
+            value.remove("doc");
+            return Ok(Value::Object(value));
+        }
         if let Some(dimension) = argument.get("dimension") {
             let key = self.resolve(dimension)?;
             inputs.push(type_cell(text(&key)?, &self.named_types)?);
@@ -279,6 +296,7 @@ impl Graph {
     pub(super) fn formula(&mut self, record: &Value) -> Result<()> {
         self.flush()?;
         match text(&record["kind"])? {
+            "sdk" => self.sdk(record),
             "binary" => {
                 let operands = [&record["left"], &record["right"]];
                 let anchor = operands
@@ -392,11 +410,11 @@ impl Graph {
         }
         Ok(())
     }
-    fn lexical_candidates(&self, record: &Value, receiver: &Expression) -> Result<Vec<Value>> {
+    pub(super) fn lexical_candidates(&self, record: &Value, receiver: &Expression) -> Result<Vec<Value>> {
         fn collect(
             id: u64,
             origin: &str,
-            wanted: &str,
+            wanted: Option<&str>,
             out: &mut BTreeMap<u64, Value>,
             visited: &mut std::collections::BTreeSet<u64>,
         ) -> Result<()> {
@@ -409,7 +427,7 @@ impl Graph {
             match value["kind"].as_str() {
                 Some("Expression")
                     if value["syntax"]["declaration"] == true
-                        && value["syntax"]["name"] == wanted =>
+                        && wanted.is_none_or(|name| value["syntax"]["name"] == name) =>
                 {
                     out.insert(
                         id,
@@ -447,8 +465,7 @@ impl Graph {
             }
             Ok(())
         }
-        let wanted = text(&record["name"])?;
-        let wanted = wanted.rsplit('.').next().unwrap();
+        let wanted = record["name"].as_str().map(|name| name.rsplit('.').next().unwrap());
         let mut candidates = BTreeMap::new();
         let mut visited = std::collections::BTreeSet::new();
         let mut imported_paths = std::collections::BTreeSet::new();
@@ -493,7 +510,7 @@ impl Graph {
             &mut candidates,
             &mut visited,
         )?;
-        if receiver.dimension {
+        if let Some(wanted) = wanted.filter(|_| receiver.dimension) {
             if let Some(binding) =
                 crate::context::with(|c| c.store.cell_name(&receiver.cell.0, wanted))?
             {
@@ -501,7 +518,7 @@ impl Graph {
                     .is_some_and(|formula| formula.operation == "identity-representation");
                 if identity_alias {
                     if let Some(facade) = binding.metadata["facade"].as_u64() {
-                        collect(facade, "import", wanted, &mut candidates, &mut visited)?;
+                        collect(facade, "import", Some(wanted), &mut candidates, &mut visited)?;
                     }
                 }
             }
@@ -616,7 +633,7 @@ impl Graph {
                 }
             }
         }
-        inventory.retain(|row| row["syntax"]["name"] == wanted);
+        inventory.retain(|row| wanted.is_none_or(|name| row["syntax"]["name"] == name));
         let mut out = Vec::new();
         let owner = if receiver.dimension {
             Some(receiver.facade)
@@ -630,17 +647,14 @@ impl Graph {
             .as_array()
             .into_iter()
             .flatten()
+            .filter(|_| owner["owner"]["view"] != true || owner["owner"]["row_fields"] == true)
             .filter_map(Value::as_u64)
             .collect::<std::collections::BTreeSet<_>>();
-        let lifted = owner["owner"]["lifted_fields"][wanted]
-            .as_u64()
-            .map(read)
-            .transpose()?;
-        let lifted_native = lifted
-            .as_ref()
-            .and_then(|v| v["syntax"]["native_id"].as_u64());
         for (index, value) in inventory.into_iter().enumerate() {
             let syntax = &value["syntax"];
+            let lifted = owner["owner"]["lifted_fields"][text(&syntax["name"])?]
+                .as_u64().map(read).transpose()?;
+            let lifted_native = lifted.as_ref().and_then(|v| v["syntax"]["native_id"].as_u64());
             let definition = &syntax["definition"];
             let origin = value["origin"].as_str().unwrap_or("import");
             let mut scope = definition["scope_id"].as_u64();
@@ -1182,6 +1196,9 @@ impl Graph {
             }
             let formula_arguments =
                 self.argument_formula(&Value::Array(arguments.clone()), &mut inputs)?;
+            if name == "keys" {
+                return self.keys_call(record, &callee, &arguments, inputs, formula_arguments);
+            }
             if name == "isin" {
                 let argument = arguments.first().ok_or("isin expects a candidate set")?;
                 let parent = crate::catalog::metric_data(callee.raw)?;

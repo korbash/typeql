@@ -72,7 +72,10 @@ pub(crate) fn membership(request: &Value, raw: Value) -> Result<Value> {
                     .as_u64()
                     .ok_or("missing membership project")?;
                 let target = node["target"].as_str().ok_or("missing membership target")?;
-                let source = crate::catalog::source(project, target)?;
+                let source = match request["sources"].get(target) {
+                    Some(source) => source.clone(),
+                    None => crate::catalog::source(project, target)?,
+                };
                 let kind = crate::set_requests::evaluate(
                     &json!({"method":"storage","left":target,"null":request["null"]}),
                 )?["value"]["kind"]

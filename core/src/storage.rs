@@ -2025,8 +2025,10 @@ impl Store {
                 if role == Role::Definition {
                     let row: Record<serde_json::Value> = decode(&bytes)?;
                     eprintln!(
-                        "typeql-facade: kind={}, type={}, native={}",
+                        "typeql-facade: kind={}, name={}, cell={}, type={}, native={}",
                         row.body["kind"],
+                        row.body["name"],
+                        row.body["cell"],
                         row.body["syntax"]["dtype"],
                         row.body["syntax"]["native_id"]
                     );

@@ -29,7 +29,7 @@ fn semantic(value: &mut Value) {
             }
             if object
                 .get("definition")
-                .is_some_and(|v| v["path"].is_string())
+                .is_some_and(|v| v.is_null() || v["path"].is_string())
             {
                 object.remove("definition");
             }
@@ -174,6 +174,12 @@ impl Store {
                 // Construction inputs are proofs. Parents consume the stable
                 // returned SDK handle, not the recipe's changing input list.
                 value = serde_json::json!({"kind":"Application","result":value["result"]});
+            }
+            if value["cell"].is_string() && value["kind"] == "Dimension" && value["owner"].is_null()
+            {
+                // Type-only copies describe the immutable definition cell.
+                // Filling a lazy Lua metadata view is not a new type result.
+                value.as_object_mut().unwrap().remove("metadata");
             }
             // Cell inputs and type hashes are already immutable results.
             // Native projection rows may still be pending publication; folding
@@ -955,9 +961,14 @@ impl Store {
             };
             stale.push((id, bytes));
             for (input, expected) in versions {
-                if self.semantic_version(input)? != expected {
+                let actual = self.semantic_version(input)?;
+                if actual != expected {
                     if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
-                        eprintln!("typeql-proof: object {id}, changed input {input}");
+                        let body = self
+                            .record_bytes(Role::Definition, &input)?
+                            .and_then(|(_, bytes)| decode::<Record<Value>>(&bytes).ok())
+                            .map(|row| row.body);
+                        eprintln!("typeql-proof: object {id}, changed input {input}; expected={expected:?}, actual={actual:?}, body={}",serde_json::json!(body));
                     }
                     invalid.insert(id);
                 } else {

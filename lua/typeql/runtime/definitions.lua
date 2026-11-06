@@ -394,7 +394,7 @@ end
 function M.forget(value) local id=ids[value];if id then restored[id]=nil end end
 function M.get(id,implementation,target)
   local cached=restored[id]
-  if cached and (not target or target==cached) then
+  if cached and (not target or rawequal(target,cached)) then
     if type(cached)~='function' then
       local project=P.is_project(cached) and P.state(cached)
       N.request{operation='storage',method='definition_observe',id=project and project.native_id or id}
@@ -497,7 +497,7 @@ function M.get(id,implementation,target)
       local catalog=J.object();for i,id in ipairs(st.catalog) do catalog['n:'..i]=id end
       owner.catalog=group(catalog)
       local catalog_ids={};for _,id in ipairs(st.catalog) do catalog_ids[id]=true end
-      owner.catalog_members=setmetatable({}, {__index=function(_,decl) return catalog_ids[ids[decl]] or false end})
+      owner.catalog_members=setmetatable({}, {__index=function(_,decl) return (not owner.view or owner.row_fields) and catalog_ids[ids[decl]] or false end})
       local lifted=J.object();for name,id in pairs(st.lifted_fields) do lifted['s:'..name]=id end
       owner.lifted_fields=group(lifted)
       D.restore_owner(value,owner,id)

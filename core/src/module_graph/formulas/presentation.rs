@@ -150,6 +150,22 @@ impl Graph {
                     ..receiver.clone()
                 });
             }
+            if raw.shape == crate::catalog::MetricShape::Scalar
+                && raw.annotations.components.len() == 2
+            {
+                let component = raw.annotations.components[usize::from(side == "right")];
+                if crate::catalog::metric_data(component)?.source_id == raw.source_id {
+                    return Ok(Expression {
+                        raw: component,
+                        dtype,
+                        dimension: false,
+                        declaration: None,
+                        method: None,
+                        projection: None,
+                        ..receiver.clone()
+                    });
+                }
+            }
             let kind = storage(&dtype)?["kind"]
                 .as_str()
                 .ok_or("missing component kind")?

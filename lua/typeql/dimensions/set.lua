@@ -28,7 +28,12 @@ function M.symbol(name,ref,definition)
   local value=setmetatable({},mt)
   local shape={tag='atom',name=name,definition=definition,base_union=true}
   states[value]=setmetatable(shape,{__index=function(_,key)
-    if key=='key' then require('typeql.runtime.declarations').materialize(value);return states[value].key end
+    if key=='key' then
+      require('typeql.runtime.declarations').materialize(value)
+      local D=require('typeql.dimensions.core')
+      if not rawget(states[value],'key') and D.is_expr(value) then return D.state(value).type end
+      return states[value].key
+    end
   end})
   return value
 end
@@ -205,7 +210,10 @@ function M.prepare(method,a,b,options)
         return
       end
       local R=package.loaded['typeql.runtime.declarations']
-      if R and R.symbol(x) and not rawget(s,'key') then return end
+      if R and R.symbol(x) and not rawget(s,'key') then
+        if not seen[x] then seen[x]=true;pending[#pending+1]=x end
+        return
+      end
       if seen[s.key] then return end
       seen[s.key]=true;preferred[s.key]=x
       -- Known nodes need their Lua owner map, but no new syntax descriptor.

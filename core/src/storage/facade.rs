@@ -948,20 +948,37 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 .unwrap_or_else(|_| path.into())
                 .to_string_lossy()
                 .into_owned();
-            let name = request["name"].as_str().ok_or("missing declaration name")?;
-            let selector = format!("declarations:{}:{path}:{name}", path.len());
-            let Some(id) = db.find_selected_id(Role::Definition, &selector)? else {
-                return Ok(json!([]));
-            };
-            let members = match db.load(Role::Definition, &id)? {
-                Some(Definition::Group { members }) => members,
-                None => return Ok(json!([])),
-                _ => return Err("invalid declaration directory".into()),
+            let prefix = format!("declarations:{}:{path}:", path.len());
+            let directories = if let Some(name) = request["name"].as_str() {
+                db.find_selected_id(Role::Definition, &format!("{prefix}{name}"))?
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            } else {
+                read!(db, tx, {
+                    let table = tx.open_table(SELECTORS)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    let mut ids = Vec::new();
+                    for row in table.range((Role::Definition as u8, prefix.as_str())..)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))? {
+                        let (key, value) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                        let (role, key) = key.value();
+                        if role != Role::Definition as u8 || !key.starts_with(&prefix) { break; }
+                        ids.push(value.value());
+                    }
+                    Ok(ids)
+                })?
             };
             let mut current = Vec::new();
-            for id in members.values() {
-                if db.load::<_, Definition>(Role::Definition, id)?.is_some() {
-                    current.push(*id);
+            for directory in directories {
+                let members = match db.load(Role::Definition, &directory)? {
+                    Some(Definition::Group { members }) => members,
+                    None => continue,
+                    _ => return Err("invalid declaration directory".into()),
+                };
+                for id in members.values() {
+                    if db.load::<_, Definition>(Role::Definition, id)?.is_some() {
+                        current.push(*id);
+                    }
                 }
             }
             Ok(json!(current))

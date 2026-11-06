@@ -157,32 +157,6 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             }
             Ok(json!({"formula":formula,"source":selected}))
         }
-        "result_source" => {
-            let fields = request["fields"]
-                .as_array()
-                .ok_or("missing result fields")?;
-            if fields.is_empty() {
-                return Err("result expects at least one metric".into());
-            }
-            let mut project = None;
-            let mut selected = None;
-            for (i, field) in fields.iter().enumerate() {
-                if field["metric"] != true {
-                    continue;
-                }
-                if project.is_none() && !field["project"].is_null() {
-                    project = Some(field["project"].clone());
-                }
-                if selected.is_none() || field["source"]["tag"] == "group" {
-                    selected = Some(i + 1);
-                }
-            }
-            if project.is_none() {
-                return Err("a result needs at least one metric to determine its project".into());
-            }
-            Ok(json!({"project":project,"source":selected}))
-        }
-
         "nullable" => {
             let policy = request["policy"].as_str().unwrap_or("any");
             let values: Vec<_> = request["values"]
@@ -205,16 +179,6 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 values.into_iter().any(|v| v)
             }))
         }
-        "union_properties" => {
-            let mut nullable = false;
-            let mut unique = true;
-            for field in request["fields"].as_array().into_iter().flatten() {
-                nullable |= field.is_null() || field["nullable"] == true;
-                unique &= field["unique"] == true;
-            }
-            Ok(json!({"nullable":nullable,"unique":unique}))
-        }
-
         "group_keys" => {
             if left["tag"] != "group" {
                 return Err("keys requires an aggregated result".into());

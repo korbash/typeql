@@ -51,9 +51,6 @@ pub fn evaluate(r: &Value) -> Result<Value, crate::CoreError> {
         return evaluate(&request);
     }
     let method = r["method"].as_str().unwrap_or("");
-    if method == "enumeration" {
-        return enumeration(r);
-    }
     let rows = r["rows"]
         .as_array()
         .ok_or("finite relation rows must be an array")?;
@@ -191,7 +188,7 @@ pub fn evaluate(r: &Value) -> Result<Value, crate::CoreError> {
     Err(format!("unknown finite relation operation {method}").into())
 }
 
-fn enumeration(r: &Value) -> Result<Value, crate::CoreError> {
+pub(crate) fn enumeration(r: &Value) -> Result<Value, crate::CoreError> {
     let entries = r["entries"]
         .as_array()
         .ok_or("literal one_of expects a list")?;

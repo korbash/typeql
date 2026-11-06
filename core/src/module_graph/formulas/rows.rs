@@ -2,6 +2,16 @@
 use super::*;
 use crate::catalog::MetricShape;
 
+pub(super) type RowField = (String, u64, String, Value);
+pub(super) struct RowOutput {
+    pub raw: u64,
+    pub fields: Vec<RowField>,
+    pub formula: CellFormula,
+    pub cell: CellId,
+    pub owner: Value,
+    pub info: Value,
+}
+
 impl Graph {
     pub(super) fn clone_formula(&self, raw: u64, dtype: &str, changes: &Value) -> Result<u64> {
         let original = crate::catalog::metric_data(raw)?;
@@ -19,7 +29,7 @@ impl Graph {
         )?;
         metric_id(&result)
     }
-    fn selected_field(
+    pub(super) fn selected_field(
         &mut self,
         record: &Value,
         receiver: &Expression,
@@ -29,7 +39,7 @@ impl Graph {
         self.member(&json!({"kind":"member","ref":reference,"receiver":receiver.facade,"name":name,"scope":record["scope"],"location":record["location"]}))?;
         self.expression(&json!(reference))
     }
-    fn row_fields(
+    pub(super) fn row_fields(
         &mut self,
         record: &Value,
         receiver: &Expression,
@@ -156,10 +166,40 @@ impl Graph {
                     ));
                 }
             }
-            for (name, mut value, doc) in entries {
+            for (name, mut value, mut doc) in entries {
                 let (raw, dtype) = if let Some(reference) = value.get("reference") {
                     let expression = self.expression(reference)?;
                     (expression.raw, expression.dtype)
+                } else if value["kind"] == "declaration" {
+                    let dtype = text(&self.resolve(&value["dtype"])?)?.to_owned();
+                    let parent = crate::catalog::metric_data(receiver.raw)?;
+                    if !value["doc"].is_null() {
+                        doc = value["doc"].clone();
+                    }
+                    let expression = json!({"tag":if value["unused"]==true{"unused"}else{"field"},"plan":parent.plan,"name":name});
+                    let result = crate::metric_create::create(
+                        &json!({"scalar":{"method":"scalar_result","left":dtype,"null":self.semantics(receiver.project)?["null"]},
+                        "expression":expression,"formula":expression}),
+                        crate::metric_create::Draft {
+                            project_id: parent.project_id,
+                            shape: MetricShape::Scalar,
+                            source: parent.source(),
+                            source_id: Some(parent.source_id),
+                            name: Some(name.clone()),
+                            doc: doc.as_str().map(str::to_owned),
+                            explicit_returns: true,
+                            unique: value["unique"] == true,
+                            unused: value["unused"] == true,
+                            unused_origins: (value["unused"] == true).then(|| {
+                                vec![format!(
+                                    "{}.{name}",
+                                    parent.name.as_deref().unwrap_or("<model>")
+                                )]
+                            }),
+                            ..Default::default()
+                        },
+                    )?;
+                    (metric_id(&result)?, dtype)
                 } else {
                     if let Some((_, old, _, _)) =
                         fields.iter().find(|(field, _, _, _)| field == &name)
@@ -180,7 +220,7 @@ impl Graph {
         }
         Ok(fields)
     }
-    fn plan_rows(
+    pub(super) fn plan_rows(
         &self,
         receiver: &Expression,
         plan: u64,
@@ -416,10 +456,38 @@ impl Graph {
         } else {
             Vec::new()
         };
-        let info = crate::rows::view(
+        let mut info = crate::rows::view(
             &json!({"receiver":receiver.raw,"result":raw,"name":name,"receiver_type":receiver.dtype,
             "row_fields":owner["row_fields"]==true,"public_fields":public,"assigned":public,"rename":rename,"drop":drop,"masked":owner["masked_fields"].as_object().cloned().unwrap_or_default(),"imported":owner["imported_fields"],"conditions":condition_types}),
         )?;
+        info["reuse"] = record["reuse"].clone();
+        self.row_output(
+            record,
+            receiver,
+            RowOutput {
+                raw,
+                fields,
+                formula,
+                cell,
+                owner,
+                info,
+            },
+        )
+    }
+    pub(super) fn row_output(
+        &mut self,
+        record: &Value,
+        receiver: &Expression,
+        output: RowOutput,
+    ) -> Result<()> {
+        let RowOutput {
+            raw,
+            fields,
+            formula,
+            cell,
+            owner,
+            info,
+        } = output;
         let mut dtype = text(&info["type"])?.to_owned();
         let field_types = fields
             .iter()
@@ -451,13 +519,28 @@ impl Graph {
             dtype = target;
             self.named_types.insert(dtype.clone(), cell.clone());
         }
-        let dtype_facade = type_facade(
+        let mut dtype_facade = type_facade(
             &dtype,
             &self.type_facades,
             &self.named_types,
             None,
             &Value::Null,
         )?;
+        if info["name"].is_string() || info["shape"].is_object() {
+            let mut body = read(dtype_facade)?;
+            if info["name"].is_string() {
+                body["name"] = info["name"].clone();
+                body["named"] = json!(true);
+                body["alias"] = json!(true);
+            }
+            if info["shape"].is_object() {
+                body["shape"] = info["shape"].clone();
+            }
+            body["literal_variants"] = info["literal_variants"].clone();
+            body["definition"] = record["location"].clone();
+            dtype_facade = handle("cell-row-public-type", &(&cell, &body["name"]))?;
+            definition(dtype_facade, body, false)?;
+        }
         let metric_facade = handle("cell-row-value", &cell)?;
         definition(
             metric_facade,
@@ -475,6 +558,30 @@ impl Graph {
         } else {
             vec![facade]
         };
+        if inherited && !filtered && owner["physical"] != true && dtype != receiver.dtype {
+            // A narrowed view retains its lexical declarations. Resolve the
+            // complete interface once, with the same precedence as member access.
+            let mut scope = record.clone();
+            scope["name"] = Value::Null;
+            let candidates = self.lexical_candidates(&scope, receiver)?;
+            let mut request = self.semantics(receiver.project)?;
+            request["method"] = json!("catalog");
+            request["left"] = json!(dtype);
+            request["declarations"] = json!(candidates);
+            request["selected_namespaces"] = json!(record["scope"]["values"]
+                .as_array().into_iter().flatten().any(|v| v.get("namespace_rank").is_some()));
+            let resolved = crate::lookup::evaluate(&request)?;
+            let facades = candidates.iter().map(|candidate| Ok((integer(&candidate["id"])?, integer(&candidate["facade"])?)))
+                .collect::<Result<BTreeMap<_, _>>>()?;
+            let mut known = catalog.iter().copied().collect::<std::collections::BTreeSet<_>>();
+            for entry in resolved["value"]["entries"].as_object().into_iter().flat_map(|entries| entries.values()) {
+                for winner in entry["best"].as_array().into_iter().flatten() {
+                    if let Some(&facade) = facades.get(&integer(&winner["id"])?) {
+                        if known.insert(facade) { catalog.push(facade); }
+                    }
+                }
+            }
+        }
         let mut members = Vec::new();
         let row = crate::catalog::metric_data(raw)?;
         if filtered {
@@ -492,6 +599,12 @@ impl Graph {
             )?;
         }
         for (name, _, field_type, doc) in fields.iter().filter(|_| !inherited) {
+            let identity = info["identity"].as_str() == Some(name.as_str());
+            if let Some(reused) = info["reuse"][name].as_u64() {
+                catalog.push(reused);
+                members.push(self.expression(&json!(reused))?.cell);
+                continue;
+            }
             let result = type_cell(field_type, &self.named_types)?;
             let type_hash = crate::context::with(|c| c.store.cell_result(&result))?
                 .ok_or(CoreError::Preparing)?
@@ -513,26 +626,40 @@ impl Graph {
                 .or_else(|| row.semantic_fields.get(name))
                 .ok_or("missing projected field")?;
             let computed = row.semantic_fields.contains_key(name);
-            let dtype_facade = type_facade(
-                field_type,
-                &self.type_facades,
-                &self.named_types,
-                None,
-                &Value::Null,
-            )?;
+            let preferred = info["public_types"][name]
+                .as_u64()
+                .filter(|id| key(*id).is_ok_and(|key| key == *field_type));
+            let dtype_facade = match preferred {
+                Some(id) => id,
+                None => type_facade(
+                    field_type,
+                    &self.type_facades,
+                    &self.named_types,
+                    None,
+                    &Value::Null,
+                )?,
+            };
             definition(
                 member_facade,
                 json!({"kind":"Expression","cell":member.0,"syntax":{"value":native,"dtype":dtype_facade,"project":receiver.project,
                 "source":facade,"domain":facade,"native_id":declaration,"name":name,"internal":name,"doc":doc,"definition":record["location"],
-                "declaration":true,"identity":false,"inverse":false,"formula":computed,"imported":true,"result_local":true,"components":[]}}),
+                "declaration":true,"identity":identity,"inverse":identity,"formula":computed,"imported":true,"result_local":info["result_local"]!=false,"components":[]}}),
                 false,
             )?;
             crate::catalog::evaluate(
                 &json!({"method":"register","declarations":[{"id":declaration,"project":read(receiver.project)?["native_id"],"name":name,"domain":dtype,"result":field_type,
-                "definition":record["location"],"identity":false,"application":{"value":native,"domain":raw,"internal":name,"formula":computed,"identity":false,
+                "definition":record["location"],"identity":identity,"application":{"value":native,"domain":raw,"internal":name,"formula":computed,"identity":identity,
                 "source_type":row.source(),"graph":{"version":1,"arena":true,"plans":[],"source":{"tag":"unit"}}}}]}),
             )?;
             self.cells.insert(member_facade, member.clone());
+            if info["result_local"] == false {
+                self.projects
+                    .get_mut("")
+                    .ok_or("unknown row declaration project")?
+                    .inherited_declarations
+                    .insert(declaration.to_string(), member_facade);
+                self.pending_projects.insert(String::new());
+            }
             catalog.push(member_facade);
             members.push(member);
         }
@@ -577,7 +704,10 @@ impl Graph {
                 },
             )
         })?;
-        let public_name = read(dtype_facade)?["name"].clone();
+        let public_name = info
+            .get("name")
+            .cloned()
+            .unwrap_or(read(dtype_facade)?["name"].clone());
         let location = if info["action"] == "view" && !filtered {
             read(dtype_facade)?["definition"].clone()
         } else {
@@ -586,10 +716,11 @@ impl Graph {
         definition(
             facade,
             json!({"kind":"Dimension","cell":cell.0,"key":dtype,"name":public_name,"named":true,"alias":true,"filtered":filtered,"definition":location,
-            "owner":{"project":receiver.project,"dtype":dtype_facade,"value":metric_facade,"catalog":catalog,
-                "lifted_fields":if inherited{owner["lifted_fields"].as_object().cloned().unwrap_or_default()}else{Default::default()},
-                "row_fields":if inherited{owner["row_fields"]==true}else{true},"view":inherited,"physical":info["action"]=="view" && owner["physical"]==true,
-                "masked_fields":info["masked"],"imported_fields":info["imported"]},"metadata":null,"shape":null,"canonical":null,"literal_variants":null}),
+            "description":record["description"],"owner":{"project":receiver.project,"dtype":dtype_facade,"value":metric_facade,"catalog":catalog,"group_result":info["group_result"]==true,
+                "lifted_fields":if inherited{owner["lifted_fields"].as_object().cloned().unwrap_or_default()}else{info["reuse"].as_object().cloned().unwrap_or_default()},
+                "row_fields":if inherited{owner["row_fields"]==true}else{info["row_fields"]!=false},"view":inherited,"physical":info["action"]=="view" && owner["physical"]==true,
+                "masked_fields":info["masked"],"imported_fields":info["imported"],
+                "declared_fields":row.fields.keys().chain(row.semantic_fields.keys()).map(|name|(name,true)).collect::<BTreeMap<_,_>>()},"metadata":null,"shape":info["shape"],"canonical":null,"literal_variants":info["literal_variants"]}),
             false,
         )?;
         self.cells.insert(facade, cell.clone());
