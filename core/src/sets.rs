@@ -14,6 +14,8 @@ pub(crate) struct Node<T = String> {
     #[serde(default)]
     pub(crate) name: String,
     #[serde(default)]
+    pub(crate) namespace: String,
+    #[serde(default)]
     pub(crate) parts: Vec<T>,
     #[serde(default)]
     pub(crate) parent: T,
@@ -57,6 +59,7 @@ impl Node {
             key,
             tag: tag.into(),
             name: String::new(),
+            namespace: String::new(),
             parts: Vec::new(),
             parent: String::new(),
             left: String::new(),
@@ -76,6 +79,7 @@ impl Node {
     }
 }
 pub(crate) struct Engine {
+    store: Rc<crate::storage::Store>,
     pub(crate) nodes: crate::storage::ObjectMap<String, Rc<Node>>,
     relation_hits: std::cell::Cell<u64>,
     relation_misses: std::cell::Cell<u64>,
@@ -95,6 +99,7 @@ impl Engine {
     pub(crate) fn new(store: Rc<crate::storage::Store>) -> Self {
         use crate::storage::{ObjectMap, Role};
         Self {
+            store: Rc::clone(&store),
             nodes: ObjectMap::new(Rc::clone(&store), Role::Set),
             empty: ObjectMap::new(Rc::clone(&store), Role::EmptyFact),
             subtypes: ObjectMap::new(Rc::clone(&store), Role::SubtypeFact),
@@ -123,7 +128,10 @@ impl Engine {
             .get(key)?
             .ok_or_else(|| crate::CoreError::Invalid(format!("unknown set node {key}")))
     }
-    pub(crate) fn insert(&mut self, node: Node) -> Result<String, crate::CoreError> {
+    pub(crate) fn insert(&mut self, mut node: Node) -> Result<String, crate::CoreError> {
+        if !node.namespace.is_empty() {
+            node.namespace = self.store.module_namespace(&node.namespace);
+        }
         let key = node.key.clone();
         if !self.nodes.contains_key(&key)? {
             if self.scratch {

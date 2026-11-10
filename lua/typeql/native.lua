@@ -10,7 +10,7 @@ local function failure(message,code)
   return setmetatable({message=message,code=code},{__tostring=function(self) return tostring(self.message) end})
 end
 M.environment_digest=function(value) return native.environment_digest(value) or json.null end
-M.resource=native.resource;M.reference_generation=native.reference_generation
+M.node_reference=native.node_reference;M.reference_generation=native.reference_generation
 M.project=native.project;M.model_factory=native.model_factory;M.project_handle=native.project_handle
 M.transmissions=native.transmissions;M.same_store=native.same_store
 M.transport_totals=native.transport_totals

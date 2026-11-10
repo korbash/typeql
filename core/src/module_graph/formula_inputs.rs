@@ -23,10 +23,25 @@ impl Inputs<'_> {
         if let Some(cell) = self.saved.get(&key) {
             return Ok(cell.clone());
         }
+        let mut node = crate::arena::typed(id)?;
+        if let crate::formula::Expression::Field { plan, name, .. } = &node {
+            if let Some(cell) = self
+                .graph
+                .projects
+                .values()
+                .flat_map(|p| p.dimensions.values())
+                .filter(|dimension| dimension.plan == *plan as u64)
+                .flat_map(|dimension| dimension.fields.values())
+                .find(|field| field.internal == *name)
+                .map(|field| field.cell.clone())
+            {
+                self.saved.insert(key, cell.clone());
+                return Ok(cell);
+            }
+        }
         if !self.active.insert(key) {
             return Err("recursive definition".into());
         }
-        let mut node = crate::arena::typed(id)?;
         let mut inputs = Vec::new();
         node.map_links(false, &mut |child, _| {
             inputs.push(self.expression(child)?);
@@ -170,6 +185,10 @@ impl Inputs<'_> {
             *item = json!(inputs.len() - 1);
         }
         for column in body["schema"].as_array_mut().into_iter().flatten() {
+            if let Some(dtype) = column["type_key"].as_str() {
+                inputs.push(type_cell(dtype, &self.graph.named_types)?);
+                column["type_key"] = json!({"input":inputs.len() - 1});
+            }
             for field in ["expression", "formula"] {
                 if let Some(id) = column[field].as_u64() {
                     inputs.push(self.expression(id as usize)?);
@@ -177,6 +196,10 @@ impl Inputs<'_> {
                 }
             }
             column.as_object_mut().unwrap().remove("description");
+        }
+        if let Some(dtype) = body["fact_domain"].as_str() {
+            inputs.push(type_cell(dtype, &self.graph.named_types)?);
+            body["fact_domain"] = json!({"input":inputs.len() - 1});
         }
         if body["result_source"].is_object() {
             body["result_source"] = self.source(&body["result_source"], &mut inputs)?;

@@ -44,13 +44,20 @@ impl Graph {
                         });
                     }
                 }
-                for (scope, key) in [("", "type"), ("@sdk", "key")] {
-                    for (_, name) in crate::context::with(|c| c.store.cell_members(scope))? {
-                        if let Some(key) = name.metadata[key].as_str() {
-                            self.named_types.insert(key.into(), name.cell);
-                            if let Some(facade) = name.metadata["facade"].as_u64() {
-                                self.type_facades.insert(key.into(), facade);
-                            }
+                for (scope, _, name) in crate::context::with(|c| c.store.cell_names())? {
+                    if let (Some(facade), Some(bindings)) = (
+                        name.metadata["facade"].as_u64(),
+                        name.metadata["bindings"].as_array(),
+                    ) {
+                        self.declaration_bindings
+                            .entry(facade)
+                            .or_insert_with(|| bindings.clone());
+                    }
+                    let key = if scope == "@sdk" { "key" } else { "type" };
+                    if let Some(key) = name.metadata[key].as_str() {
+                        self.named_types.insert(key.into(), name.cell);
+                        if let Some(facade) = name.metadata["facade"].as_u64() {
+                            self.type_facades.insert(key.into(), facade);
                         }
                     }
                 }

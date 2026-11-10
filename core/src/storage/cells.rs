@@ -205,6 +205,25 @@ impl Store {
             Ok(members)
         })
     }
+    pub(crate) fn cell_names(&self) -> Result<Vec<(String, String, Name)>> {
+        read!(self, tx, {
+            let table = tx
+                .open_table(CELL_NAMES)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let names = table
+                .iter()
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .map(|entry| {
+                    let (key, value) =
+                        entry.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    let (scope, name): (String, String) = serde_json::from_str(key.value())
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    Ok((scope, name, decode(value.value())?))
+                })
+                .collect();
+            names
+        })
+    }
     pub(crate) fn cell_name(&self, scope: &str, name: &str) -> Result<Option<Name>> {
         let key = serde_json::to_string(&(scope, name))
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;

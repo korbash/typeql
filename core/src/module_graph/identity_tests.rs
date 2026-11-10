@@ -1,0 +1,217 @@
+use super::*;
+
+fn declarations(engine: &mut crate::Engine, line: u32, reversed: bool) -> Vec<Value> {
+    let mut records = vec![
+        json!({"kind":"project","ref":"@typeql:p","model":true,"sets":[
+        {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
+        {"key":"number","tag":"atom","name":"Number"},
+        {"key":"null","tag":"atom","name":"Null"},
+        {"key":"record","tag":"atom","name":"Record","primitive":"record"}]}),
+    ];
+    let modules = if reversed { ["b", "a"] } else { ["a", "b"] };
+    for module in modules {
+        records.push(
+            json!({"kind":"dimension","ref":format!("@typeql:{module}"),"project":"@typeql:p",
+            "name":"Status","representation":"number","record_type":"record","null":"null",
+            "location":{"path":format!("models/{module}.lua"),"line":line}}),
+        );
+        records.push(
+            json!({"kind":"field","ref":format!("@typeql:{module}:field"),"project":"@typeql:p",
+            "domain":format!("@typeql:{module}"),"name":"value","returns":"number","null":"null",
+            "location":{"path":format!("models/{module}.lua"),"line":line+1}}),
+        );
+    }
+    engine
+        .request(json!({"operation":"module_graph","method":"append","records":records}))
+        .unwrap();
+    ["a", "a:field", "b", "b:field"].into_iter().map(|reference| {
+        let id = engine.request(json!({"operation":"module_graph","method":"resolve","value":format!("@typeql:{reference}")})).unwrap();
+        let body = engine.request(json!({"operation":"storage","method":"definition_get","id":id})).unwrap();
+        json!({"id":id,"cell":body["cell"],"key":body["key"]})
+    }).collect()
+}
+fn imported_field(engine: &mut crate::Engine, facade: &Value) -> CellId {
+    engine.with(|| {
+        crate::context::with(|c| {
+            let definition = c.store.read_definition(facade.as_u64().unwrap()).unwrap();
+            let dtype = c
+                .store
+                .read_definition(definition["syntax"]["dtype"].as_u64().unwrap())
+                .unwrap();
+            c.module_graph
+                .borrow()
+                .formula_input(
+                    definition["syntax"]["value"].as_u64().unwrap(),
+                    dtype["key"].as_str().unwrap(),
+                )
+                .unwrap()
+        })
+    })
+}
+
+#[test]
+fn module_names_and_cells_survive_reordering_and_moving_declarations() {
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command("begin").unwrap();
+    let before = declarations(&mut engine, 1, false);
+    let original_field = imported_field(&mut engine, &before[1]["id"]);
+    assert_ne!(before[0]["cell"], before[2]["cell"]);
+    assert_ne!(before[0]["key"], before[2]["key"]);
+    let after = declarations(&mut engine, 40, true);
+    assert_eq!(before, after);
+    engine.with(|| {
+        crate::context::with(|c| {
+            for (namespace, index) in [("models.a", 0), ("models.b", 2)] {
+                let binding = c.store.cell_name(namespace, "Status").unwrap().unwrap();
+                assert_eq!(binding.cell.0, before[index]["cell"].as_str().unwrap());
+                assert_eq!(binding.metadata["definition"]["line"], 40);
+            }
+        })
+    });
+    // Fresh stores can assign different presentation handles. Cell identity
+    // and its name binding must be independent of that allocation order.
+    let mut other = crate::Engine::memory().unwrap();
+    other.command("begin").unwrap();
+    let fresh = declarations(&mut other, 100, true);
+    assert_eq!(original_field, imported_field(&mut other, &fresh[1]["id"]));
+    for (old, new) in before.iter().zip(fresh) {
+        assert_eq!(old["cell"], new["cell"]);
+    }
+}
+
+#[test]
+fn nominal_type_hash_uses_namespace_and_not_a_native_key() {
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command("begin").unwrap();
+    engine.with(|| {
+        crate::context::with_sets(|sets| {
+            for (key, namespace) in [
+                ("native-1", "models.a"),
+                ("native-2", "models.b"),
+                ("native-99", "models.a"),
+            ] {
+                let mut node = crate::sets::Node::syntax(key.into(), "atom");
+                node.name = "Status".into();
+                node.namespace = namespace.into();
+                sets.insert(node).unwrap();
+            }
+            Ok(())
+        })
+        .unwrap();
+        let named = BTreeMap::new();
+        let a = type_cell("native-1", &named).unwrap();
+        let b = type_cell("native-2", &named).unwrap();
+        let rebuilt = type_cell("native-99", &named).unwrap();
+        assert_eq!(a, rebuilt);
+        assert_ne!(a, b);
+        assert_eq!(
+            cell_type_hash(&a).unwrap(),
+            cell_type_hash(&rebuilt).unwrap()
+        );
+        assert_ne!(cell_type_hash(&a).unwrap(), cell_type_hash(&b).unwrap());
+    });
+}
+
+#[test]
+fn inference_shape_reuses_input_types_after_formula_changes() {
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command("begin").unwrap();
+    engine.with(|| {
+        let literal = |value| {
+            complete(
+                CellFormula {
+                    operation: "literal".into(),
+                    inputs: vec![],
+                    literals: json!(value),
+                },
+                "Number".into(),
+                json!({"type":"Number"}),
+            )
+            .unwrap()
+        };
+        let two = literal(2);
+        let three = literal(3);
+        let shape = |input| CellFormula {
+            operation: "result-domain".into(),
+            inputs: vec![input],
+            literals: json!(["amount"]),
+        };
+        let old = shape(two);
+        let new = shape(three);
+        assert_ne!(old.id().unwrap(), new.id().unwrap());
+        assert_eq!(
+            shape_type_hash(&old).unwrap(),
+            shape_type_hash(&new).unwrap()
+        );
+    });
+}
+
+#[test]
+fn shared_error_cells_preserve_each_references_original_cause() {
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command("begin").unwrap();
+    engine.request(json!({"operation":"module_graph","method":"append","records":[
+        {"kind":"missing-first","ref":"@typeql:first","location":{"path":"errors.lua","line":1}},
+        {"kind":"missing-second","ref":"@typeql:second","location":{"path":"errors.lua","line":2}},
+        {"kind":"member","ref":"@typeql:first-member","receiver":"@typeql:first","name":"value","location":{"path":"errors.lua","line":3}},
+        {"kind":"member","ref":"@typeql:second-member","receiver":"@typeql:second","name":"value","location":{"path":"errors.lua","line":4}},
+        {"kind":"member","ref":"@typeql:first-dependent","receiver":"@typeql:first-member","name":"next","location":{"path":"errors.lua","line":5}},
+        {"kind":"member","ref":"@typeql:second-dependent","receiver":"@typeql:second-member","name":"next","location":{"path":"errors.lua","line":6}}
+    ]})).unwrap();
+    for (reference, cause) in [
+        ("first-dependent", "missing-first"),
+        ("second-dependent", "missing-second"),
+    ] {
+        let failure = engine.request(json!({"operation":"module_graph","method":"check","references":[format!("@typeql:{reference}")]})).unwrap_err();
+        assert!(failure.to_string().contains(cause), "{failure}");
+    }
+}
+
+#[test]
+fn live_scopes_retain_disposable_projects_without_publishing_them() {
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command("begin").unwrap();
+    engine.request(json!({"operation":"module_graph","method":"append","records":[
+        {"kind":"project","ref":"@typeql:private","model":false,"sets":[
+            {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
+            {"key":"number","tag":"atom","name":"Number"},
+            {"key":"null","tag":"atom","name":"Null"},
+            {"key":"record","tag":"atom","name":"Record","primitive":"record"}]},
+        {"kind":"dimension","ref":"@typeql:private-row","project":"@typeql:private","name":"Private",
+            "representation":"number","record_type":"record","null":"null","location":{"path":"private.lua","line":1}}
+    ]})).unwrap();
+    let row = engine
+        .request(
+            json!({"operation":"module_graph","method":"resolve","value":"@typeql:private-row"}),
+        )
+        .unwrap();
+    let bindings = json!({"Private":{"value":{"kind":"Object","value":row},"local":true}});
+    engine.request(json!({"operation":"storage","method":"lexical_put","path":"private.lua","offset":1,"ordinal":1,"bindings":bindings})).unwrap();
+    engine.command("commit").unwrap();
+    let request = json!({"operation":"storage","method":"lexical_get","path":"private.lua","offset":1,"ordinal":1});
+    engine.command("begin").unwrap();
+    let restored = engine.request(request.clone()).unwrap();
+    assert_eq!(restored["Private"]["value"], bindings["Private"]["value"]);
+    assert_eq!(restored["Private"]["local"], true);
+    assert!(restored["Private"]["temporary_store"].is_string());
+    engine.command("commit").unwrap();
+    let published = engine.published().unwrap();
+    assert_eq!(
+        published
+            .query(&json!({"path":"private.lua","offset":1,"expression":"Private"}))
+            .unwrap()["runtime_required"],
+        true
+    );
+    engine.reset_runtime();
+    engine.command("begin").unwrap();
+    assert_eq!(engine.request(request.clone()).unwrap(), Value::Null);
+    engine
+        .request(
+            json!({"operation":"module_graph","method":"append","records":[
+                {"kind":"project","ref":"@typeql:replacement","model":false}
+            ]}),
+        )
+        .unwrap();
+    // The same numeric route now names a different disposable database.
+    assert_eq!(engine.request(request).unwrap(), Value::Null);
+}

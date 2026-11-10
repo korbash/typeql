@@ -151,11 +151,8 @@ impl Graph {
         } else {
             let domain_formula = CellFormula {
                 operation: "model-domain".into(),
-                inputs: anchor
-                    .as_ref()
-                    .map(|v| vec![v.cell.clone()])
-                    .unwrap_or_default(),
-                literals: json!(name),
+                inputs: vec![],
+                literals: json!({"namespace":crate::context::with(|c| c.store.module_namespace(record["location"]["path"].as_str().unwrap_or(""))),"name":name}),
             };
             let domain = complete(domain_formula.clone(), hash(&domain_formula)?, json!({}))?;
             let key = format!("r{}", handle("cell-model-type", &domain)?);

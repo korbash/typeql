@@ -185,14 +185,35 @@ impl Graph {
         crate::catalog::evaluate(
             &json!({"method":"variants","plan":row.plan,"variants":variants}),
         )?;
+        let variant_cells = variants
+            .iter()
+            .map(|fields| {
+                fields
+                    .iter()
+                    .map(|(name, dtype)| Ok((name.clone(), type_cell(dtype, &self.named_types)?)))
+                    .collect::<Result<BTreeMap<_, _>>>()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let variant_types = variants
+            .iter()
+            .map(|fields| {
+                fields
+                    .iter()
+                    .map(|(name, dtype)| {
+                        Ok((name.clone(), inferred_type_hash(dtype, &self.named_types)?))
+                    })
+                    .collect::<Result<BTreeMap<_, _>>>()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let type_hash = hash(&variant_types)?;
         let constraint = complete(
             CellFormula {
                 operation: "sum-variants".into(),
                 inputs,
-                literals: json!(variants),
+                literals: json!(variant_cells),
             },
-            hash(&variants)?,
-            json!(variants),
+            type_hash.clone(),
+            json!(variant_types),
         )?;
         let previous = crate::context::with(|c| c.store.cell_name(&result.cell.0, "*"))?
             .ok_or("sum has no composition")?;
@@ -202,8 +223,8 @@ impl Graph {
                 inputs: vec![previous.cell, constraint],
                 literals: Value::Null,
             },
-            hash(&variants)?,
-            json!({"variants":variants}),
+            type_hash,
+            json!({"variants":variant_types}),
         )?;
         crate::context::with(|c| {
             c.store.cell_bind(

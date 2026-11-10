@@ -107,7 +107,7 @@ pub(crate) enum LexicalObject {
     Value(Option<u64>),
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 14;
+const SCHEMA_VERSION: u32 = 15;
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 2;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -1265,6 +1265,28 @@ impl Store {
         *self.configuration.borrow_mut() = Some((root.into(), engine.into()));
         Ok(())
     }
+    /// Module namespaces are relative to the model, independent of checkout and
+    /// source positions. The call site's module owns its nominal declarations.
+    pub(crate) fn module_namespace(&self, path: &str) -> String {
+        let normalized = path.replace('\\', "/");
+        let normalized = normalized
+            .split_once("/lua/typeql/")
+            .map(|(_, suffix)| format!("typeql/{suffix}"))
+            .unwrap_or(normalized);
+        let configuration = self.configuration.borrow();
+        let relative = configuration
+            .as_ref()
+            .and_then(|(root, _)| Path::new(&normalized).strip_prefix(root).ok())
+            .unwrap_or_else(|| Path::new(&normalized));
+        let relative = relative.to_string_lossy();
+        let relative = relative.strip_prefix("./").unwrap_or(&relative);
+        let relative = relative.strip_prefix("lua/").unwrap_or(relative);
+        let relative = relative.strip_suffix(".lua").unwrap_or(relative);
+        relative
+            .strip_suffix("/init")
+            .unwrap_or(relative)
+            .replace('/', ".")
+    }
     pub(crate) fn checkpoint(&self, path: &Path) -> Result<()> {
         self.start_command()?;
         // Publish prepare() changes before copying, while retaining our OS lock.
@@ -1639,6 +1661,10 @@ impl Store {
     pub(crate) fn next_id(&self) -> Result<u64> {
         self.ensure_project()?;
         Ok(self.project.borrow().as_ref().unwrap().next_id)
+    }
+    pub(crate) fn database_id(&self) -> Result<String> {
+        self.ensure_project()?;
+        Ok(self.project.borrow().as_ref().unwrap().database_id.clone())
     }
     fn ensure_project(&self) -> Result<()> {
         if self.project.borrow().is_some() {

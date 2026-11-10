@@ -521,7 +521,7 @@ function M.get(id,implementation,target)
     local state={}
     for _,name in ipairs{'project','dtype','source','domain'} do state[name=='dtype' and 'type' or name]=get(st[name]) end
     state.value=E.from_engine(st.value)
-    state.decl=get(st.decl);state.identity_owner=get(st.identity_owner);state.component=get(st.component);state.components={}
+    state.decl=declarations and declarations.record(clean(st.decl_reference)) or get(st.decl);state.identity_owner=get(st.identity_owner);state.component=get(st.component);state.components={}
     state.member_namespace=clean(st.member_namespace);state.namespace_receiver=get(st.namespace_receiver)
     state.raw_call=clean(st.raw_call)
     for i,id in ipairs(st.components) do state.components[i]=M.get(id) end

@@ -170,7 +170,7 @@ local function import(nodes,preferred,root)
     if key==root and existing and state(existing).parts and not state(existing).name and not (owner and owner.stored_owner(existing)) then existing=nil end
     if existing then resolved[key]=existing;return existing end
     local n=assert(incoming[key],'missing Rust set node '..key)
-    local s={tag=n.tag,key=n.key,base_union=n.base_union}
+    local s={tag=n.tag,key=n.key,namespace=n.namespace,base_union=n.base_union}
     local value
     if key==root then s.key=nil;value=node(s);s.key=key;cache[key]=value else value=node(s) end
     resolved[key]=value;transmitted[key]=true
@@ -220,7 +220,7 @@ function M.prepare(method,a,b,options)
       local n
       if method=='declaration' or not transmitted[s.key] then
         local canonical=s;while rawget(canonical,'alias_of') do canonical=state(rawget(canonical,'alias_of')) end
-        n={key=s.key,tag=s.tag,name=rawget(canonical,'name') or rawget(s,'name'),schema=s.schema,singleton=s.singleton,
+        n={key=s.key,tag=s.tag,name=rawget(canonical,'name') or rawget(s,'name'),namespace=canonical.namespace or (canonical.definition and canonical.definition.path),schema=s.schema,singleton=s.singleton,
           temporal=s.temporal,unit=s.unit,step=s.step,predicate=s.predicate,base_union=s.base_union}
         descriptions[#descriptions+1]=n
       end

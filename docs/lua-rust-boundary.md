@@ -41,6 +41,13 @@ Canonical Rust records now use the transactional redb object tables described
 in [redb storage](redb-storage.md). Decoded records live for one command. The Lua
 facade and durable restart limitations are listed there explicitly.
 
+Record references are transport-local node addresses, not UUIDs or identities.
+The workspace project has a stable symbolic reference. Nominal declaration
+cells include the call module's namespace and name; facade keys exclude source
+positions. Lexical aliases share a cell while retaining distinct binding
+metadata for precedence, ambiguity and declaration links. Inference hashes use
+the inferred type, independently of the formula cell and native numeric keys.
+
 - `catalog::Metric` is the only persistent metric record. Dependency traversal
   reads its current parents, fields, source and unused origins; it has no second
   metric registry. Creation accepts one draft with parent IDs; Rust derives

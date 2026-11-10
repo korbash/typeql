@@ -18,7 +18,7 @@ local materialized=setmetatable({}, {__mode='k'})
 local raw_results=setmetatable({}, {__mode='k'})
 local generation=N.reference_generation()
 function M.begin_request() local current=N.reference_generation();if current~=generation then generation=current;symbols=setmetatable({}, {__mode='k'});materialized=setmetatable({}, {__mode='k'}) end end
-local function token() return '@typeql:'..N.resource() end
+local token=N.node_reference
 local function location(value)
   value=value or require('typeql.dimensions.scope').location()
   return {path=value.path,line=value.line,first=value.first,last=value.last,main=value.main,scope_id=value.scope and value.scope.id}
@@ -83,7 +83,7 @@ local function sets(value,options,source_names)
   return {nodes=packet.nodes,names=names,expression_names=expressions}
 end
 function M.project(value,spec,model)
-  local ref=token();remember(value,ref)
+  local ref=model and '@typeql:model-project' or token();remember(value,ref)
   local S=require('typeql.dimensions.set')
   local roots,keys={},J.array()
   for _,value in pairs(S) do if S.is(value) then roots[#roots+1]=value end end
@@ -249,7 +249,10 @@ local function lexical(project)
       return
     end
     local ref=symbols[value] or definitions and definitions.known_id(value)
-    if ref and owner and rawequal(owner.project,project) then values[#values+1]={reference=ref,origin=origin};return end
+    if ref and owner and rawequal(owner.project,project) then
+      local entry=D.scope.entry(value)
+      values[#values+1]={reference=ref,origin=origin,definition=entry and entry.definition and location(entry.definition)};return
+    end
     if D.is(value) or owner then return end
     if type(ref)=='number' and N.same_store(ref) then values[#values+1]={reference=ref,origin=origin};return end
     if depth<3 and require('typeql.util').is_plain(value) and not seen[value] then
@@ -609,7 +612,7 @@ function M.formula(project,domain,name,returns,options)
   local formula=options.formula(domain)
   local value=node('formula',project,{domain=M.reference(domain),name=name,returns=returns and M.reference(returns,'type'),formula=argument(formula),unique=options.inverse==true,doc=options.doc})
   local state=D.state(value)
-  rawset(state,'declaration',true);rawset(state,'name',name);rawset(state,'definition',loc);rawset(state,'implementation',options.implementation)
+  rawset(state,'declaration',true);rawset(state,'name',name);rawset(state,'definition',loc);rawset(state,'doc',options.doc);rawset(state,'implementation',options.implementation)
   D.project_state(project).declarations[#D.project_state(project).declarations+1]=value
   D.scope.register(value,{kind='metric',name=name,domain=domain,definition=loc})
   return value

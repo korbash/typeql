@@ -479,6 +479,8 @@ impl Argument {
 pub(super) struct ScopeBinding {
     value: ScopeValue,
     local: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    temporary_store: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct CallableBinding {
@@ -1016,18 +1018,34 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                     None => return Ok(Value::Null),
                     _ => return Err("invalid lexical scope row".into()),
                 };
-                // Snapshot readers do not own the disposable project stores.
-                // Capture these bindings in the reader's current Lua context.
-                if bindings.values().any(|binding| binding.value.temporary()) {
-                    return Ok(Value::Null);
+                // A published/cold reader must capture disposable bindings,
+                // but a live reader can retain its own already captured scope.
+                for binding in bindings.values().filter(|b| b.value.temporary()) {
+                    let id = match binding.value {
+                        ScopeValue::Object(id) | ScopeValue::Map(id) => id,
+                        _ => unreachable!(),
+                    };
+                    if binding.temporary_store.is_none()
+                        || crate::project_stores::reference_store(id)? != binding.temporary_store
+                    {
+                        return Ok(Value::Null);
+                    }
                 }
                 db.observe_saved_inputs(&[id])?;
                 serde_json::to_value(bindings).map_err(|e| crate::CoreError::Storage(e.to_string()))
             } else {
-                let bindings =
+                let mut bindings: BTreeMap<String, ScopeBinding> =
                     serde_json::from_value(request["bindings"].clone()).map_err(|e| {
                         crate::CoreError::Storage(format!("invalid lexical bindings: {e}"))
                     })?;
+                for binding in bindings.values_mut() {
+                    binding.temporary_store = match binding.value {
+                        ScopeValue::Object(id) | ScopeValue::Map(id) => {
+                            crate::project_stores::reference_store(id)?
+                        }
+                        _ => None,
+                    };
+                }
                 let id = db.selected_id(Role::Definition, &selector)?;
                 db.save(
                     Role::Definition,

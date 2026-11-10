@@ -2,6 +2,7 @@
 //! Lua supplies lexical references and never chooses a field or an overload.
 use super::*;
 mod finite;
+mod lexical;
 mod models;
 mod presentation;
 mod products;
@@ -40,6 +41,12 @@ fn metric_id(value: &Value) -> Result<u64> {
 }
 impl Graph {
     pub(super) fn expression(&self, reference: &Value) -> Result<Expression> {
+        if let Some(error) = reference
+            .as_str()
+            .and_then(|reference| self.failed.get(reference))
+        {
+            return Err(error.clone());
+        }
         let id = integer(&self.resolve(reference)?)?;
         if let Some(value) = self.expressions.get(&id) {
             return Ok(value.clone());
@@ -230,6 +237,10 @@ impl Graph {
             .insert(text(&record["ref"])?.into(), json!(facade));
         self.projections
             .insert(facade, text(&record["ref"])?.into());
+        if let Some(reference) = record["decl_reference"].as_str() {
+            self.projection_declarations
+                .insert(text(&record["ref"])?.into(), reference.into());
+        }
         Ok(())
     }
     pub(super) fn rejected_syntax(
@@ -411,306 +422,6 @@ impl Graph {
                 .insert(text(&record["ref"])?.into(), json!(facade));
         }
         Ok(())
-    }
-    pub(super) fn lexical_candidates(
-        &self,
-        record: &Value,
-        receiver: &Expression,
-    ) -> Result<Vec<Value>> {
-        fn collect(
-            id: u64,
-            origin: &str,
-            wanted: Option<&str>,
-            out: &mut BTreeMap<u64, Value>,
-            visited: &mut std::collections::BTreeSet<u64>,
-        ) -> Result<()> {
-            if !visited.insert(id) {
-                return Ok(());
-            }
-            let Ok(value) = read(id) else {
-                return Ok(());
-            };
-            match value["kind"].as_str() {
-                Some("Expression")
-                    if value["syntax"]["declaration"] == true
-                        && wanted.is_none_or(|name| value["syntax"]["name"] == name) =>
-                {
-                    out.insert(
-                        id,
-                        json!({"facade":id,"origin":origin,"syntax":value["syntax"]}),
-                    );
-                }
-                Some("Dimension") => {
-                    let members = crate::context::with(|c| {
-                        c.store.evaluate(
-                            &json!({"method":"definition_catalog","scope":id,"name":wanted}),
-                        )
-                    })?;
-                    for member in members
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_u64)
-                    {
-                        if member != id {
-                            collect(member, "import", wanted, out, visited)?;
-                        }
-                    }
-                }
-                Some("Group" | "Namespace") => {
-                    for member in value["members"]
-                        .as_object()
-                        .into_iter()
-                        .flat_map(|m| m.values())
-                        .filter_map(Value::as_u64)
-                    {
-                        collect(member, "import", wanted, out, visited)?;
-                    }
-                }
-                _ => (),
-            }
-            Ok(())
-        }
-        let wanted = record["name"]
-            .as_str()
-            .map(|name| name.rsplit('.').next().unwrap());
-        let mut candidates = BTreeMap::new();
-        let mut visited = std::collections::BTreeSet::new();
-        let mut imported_paths = std::collections::BTreeSet::new();
-        for entry in record["scope"]["values"].as_array().into_iter().flatten() {
-            if entry.get("namespace_rank").is_some() {
-                continue;
-            }
-            let Ok(reference) = self.resolve(&entry["reference"]) else {
-                continue;
-            };
-            let id = integer(&reference)?;
-            if self
-                .expressions
-                .get(&id)
-                .is_some_and(|value| value.method.is_some() || value.namespace.is_some())
-            {
-                continue;
-            }
-            let Ok(value) = read(id) else {
-                continue;
-            };
-            if let Some(path) = value["definition"]["path"]
-                .as_str()
-                .or_else(|| value["syntax"]["definition"]["path"].as_str())
-            {
-                if record["scope"]["path"] != path {
-                    imported_paths.insert(path.to_owned());
-                }
-            }
-            collect(
-                id,
-                entry["origin"].as_str().unwrap_or("outer"),
-                wanted,
-                &mut candidates,
-                &mut visited,
-            )?;
-        }
-        collect(
-            receiver.facade,
-            "import",
-            wanted,
-            &mut candidates,
-            &mut visited,
-        )?;
-        if let Some(wanted) = wanted.filter(|_| receiver.dimension) {
-            if let Some(binding) =
-                crate::context::with(|c| c.store.cell_name(&receiver.cell.0, wanted))?
-            {
-                let identity_alias = crate::context::with(|c| c.store.cell_formula(&binding.cell))?
-                    .is_some_and(|formula| formula.operation == "identity-representation");
-                if identity_alias {
-                    if let Some(facade) = binding.metadata["facade"].as_u64() {
-                        collect(
-                            facade,
-                            "import",
-                            Some(wanted),
-                            &mut candidates,
-                            &mut visited,
-                        )?;
-                    }
-                }
-            }
-        }
-        for path in imported_paths {
-            let rows = crate::context::with(|c| {
-                c.store.evaluate(
-                    &json!({"method":"declarations_get","path":path,"name":record["name"]}),
-                )
-            })?;
-            for facade in rows
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_u64)
-            {
-                let value = read(facade)?;
-                let syntax = &value["syntax"];
-                if syntax["definition"]["main"] == true
-                    && syntax["definition"]["scope_id"]
-                        .as_u64()
-                        .is_none_or(|id| id == 0)
-                {
-                    candidates.entry(facade).or_insert_with(
-                        || json!({"facade":facade,"origin":"import","syntax":syntax}),
-                    );
-                }
-            }
-        }
-        let indexed = if record["scope"]["path"].is_string() {
-            crate::context::with(|c| {
-                c.store.evaluate(&json!({"method":"declarations_get","path":record["scope"]["path"],"name":record["name"]}))
-            })?
-        } else {
-            json!([])
-        };
-        let mut ancestors = std::collections::BTreeSet::new();
-        let mut scope = record["scope"]["scope_id"].as_u64().or_else(|| {
-            let line = record["scope"]["line"].as_u64()?;
-            record["scope"]["scopes"]
-                .as_array()?
-                .iter()
-                .filter(|scope| {
-                    scope["start_line"]
-                        .as_u64()
-                        .is_some_and(|start| start <= line)
-                        && scope["end_line"].as_u64().is_some_and(|end| line <= end)
-                })
-                .min_by_key(|scope| {
-                    scope["end_byte"]
-                        .as_u64()
-                        .unwrap_or(u64::MAX)
-                        .saturating_sub(scope["start_byte"].as_u64().unwrap_or(0))
-                })
-                .and_then(|scope| scope["id"].as_u64())
-        });
-        while let Some(id) = scope {
-            if !ancestors.insert(id) {
-                break;
-            }
-            scope = record["scope"]["scopes"][id as usize]["parent"].as_u64();
-        }
-        for facade in indexed
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_u64)
-        {
-            let value = read(facade)?;
-            let syntax = &value["syntax"];
-            let d = &syntax["definition"];
-            let scope = &record["scope"];
-            if (d["scope_id"]
-                .as_u64()
-                .is_none_or(|id| ancestors.contains(&id)))
-                && d["path"] == scope["path"]
-                && d["line"].as_u64().unwrap_or(0) <= scope["line"].as_u64().unwrap_or(0)
-                && (d["main"] == true
-                    || scope["first"].is_null()
-                    || d["first"].as_u64().unwrap_or(0) <= scope["first"].as_u64().unwrap_or(0)
-                        && d["last"].as_u64().unwrap_or(0) >= scope["last"].as_u64().unwrap_or(0))
-            {
-                candidates
-                    .entry(facade)
-                    .or_insert_with(|| json!({"facade":facade,"origin":"outer","syntax":syntax}));
-            }
-        }
-        let mut inventory = candidates.into_values().collect::<Vec<_>>();
-        let selected = record["scope"]["values"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|entry| entry.get("namespace_rank").is_some())
-            .collect::<Vec<_>>();
-        if !selected.is_empty() {
-            inventory.retain(|row| row["selected_import"] != true);
-            let index = crate::namespaces::evaluate(
-                &json!({"method":"project_index","project":receiver.project}),
-            )?;
-            for entry in selected {
-                let namespace = read(integer(&self.resolve(&entry["reference"])?)?)?;
-                let namespace = text(&namespace["name"])?;
-                for imported in index["scoped"][namespace].as_array().into_iter().flatten() {
-                    let facade = integer(&imported["value"])?;
-                    let mut syntax = read(facade)?["syntax"].clone();
-                    if syntax["declaration"] != true {
-                        continue;
-                    }
-                    syntax["name"] = imported["name"].clone();
-                    inventory.push(json!({"facade":facade,"syntax":syntax,"origin":"import","selected_import":true,"namespace":namespace,
-                        "namespace_rank":entry["namespace_rank"],"export_path":imported["path"],"semantic_id":imported["semantic_id"]}));
-                }
-            }
-        }
-        inventory.retain(|row| wanted.is_none_or(|name| row["syntax"]["name"] == name));
-        let mut out = Vec::new();
-        let owner = if receiver.dimension {
-            Some(receiver.facade)
-        } else {
-            receiver.source
-        }
-        .map(read)
-        .transpose()?
-        .unwrap_or(Value::Null);
-        let local_members = owner["owner"]["catalog"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|_| owner["owner"]["view"] != true || owner["owner"]["row_fields"] == true)
-            .filter_map(Value::as_u64)
-            .collect::<std::collections::BTreeSet<_>>();
-        for (index, value) in inventory.into_iter().enumerate() {
-            let syntax = &value["syntax"];
-            let lifted = owner["owner"]["lifted_fields"][text(&syntax["name"])?]
-                .as_u64()
-                .map(read)
-                .transpose()?;
-            let lifted_native = lifted
-                .as_ref()
-                .and_then(|v| v["syntax"]["native_id"].as_u64());
-            let definition = &syntax["definition"];
-            let origin = value["origin"].as_str().unwrap_or("import");
-            let mut scope = definition["scope_id"].as_u64();
-            let mut depth = 0;
-            while let Some(current) = scope {
-                scope = record["scope"]["scopes"][current as usize]["parent"].as_u64();
-                if scope.is_some() {
-                    depth += 1;
-                }
-            }
-            out.push(json!({"id":index+1,"facade":value["facade"],"declaration":syntax["native_id"],"name":syntax["name"],"origin":origin,
-                "namespace_rank":value["namespace_rank"].as_u64().unwrap_or(0),"selected_import":value["selected_import"]==true,
-                "namespace":value["namespace"].as_str().unwrap_or(""),"export_path":value["export_path"].as_str().unwrap_or(""),"semantic_id":value["semantic_id"].as_str().unwrap_or(""),
-                "scope_identity":value["facade"],"declaration_path":definition["path"],"scope_depth":depth,
-                "domain":key(integer(&syntax["domain"])?)?,"result":key(integer(&syntax["dtype"])?)?,"identity":syntax["identity"],"result_local":syntax["result_local"]==true,
-                "catalog_member":local_members.contains(&integer(&value["facade"])?),"lifted":lifted_native.is_some() && lifted_native==syntax["native_id"].as_u64(),
-                "visibility":{"name":syntax["name"],"imported":owner["owner"]["imported_fields"],"masked":owner["owner"]["masked_fields"],"result_local":syntax["result_local"]==true,"catalog_members":local_members.contains(&integer(&value["facade"])? )},"eligible":true}));
-        }
-        let scope_rows=out.iter().map(|v|json!({"id":v["id"],"identity":v["scope_identity"],"origin":v["origin"],"declaration_path":v["declaration_path"],"scope_depth":v["scope_depth"],"selected_import":v["selected_import"]})).collect::<Vec<_>>();
-        let selected = record["scope"]["values"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|entry| entry.get("namespace_rank").is_some());
-        let ranked = crate::scope::candidates(
-            &json!({"path":record["scope"]["path"],"candidates":scope_rows,"selected_namespaces":selected}),
-        )?;
-        ranked
-            .as_array()
-            .ok_or("invalid ranked candidates")?
-            .iter()
-            .map(|ranked| {
-                let mut row = out[integer(&ranked["id"])? as usize - 1].clone();
-                row["rank"] = ranked["rank"].clone();
-                row["origin"] = ranked["origin"].clone();
-                Ok(row)
-            })
-            .collect()
     }
     fn member(&mut self, record: &Value) -> Result<()> {
         let receiver = self.expression(&record["receiver"])?;
@@ -926,8 +637,10 @@ impl Graph {
                     .unwrap_or_else(|| declaration["result"].as_str().unwrap());
                 let facade = integer(&declaration["facade"])?;
                 let cell = self.expression(&json!(facade))?.cell;
+                let mut record = record.clone();
+                record["decl_reference"] = declaration["reference"].clone();
                 return self.expression_result(
-                    record,
+                    &record,
                     &receiver,
                     native,
                     dtype,
@@ -1072,7 +785,9 @@ impl Graph {
             .into());
         }
         let facade = handle("cell-method-reference", &(receiver.cell.clone(), name))?;
-        let type_hash = hash(&json!({"method":name,"receiver":receiver.dtype}))?;
+        let type_hash = hash(
+            &json!({"method":name,"receiver":inferred_type_hash(&receiver.dtype, &self.named_types)?}),
+        )?;
         let cell = complete(
             CellFormula {
                 operation: "method".into(),
@@ -1161,7 +876,7 @@ impl Graph {
                 inputs: vec![input.clone()],
                 literals: argument["value"].clone(),
             },
-            hash(&dtype)?,
+            cell_type_hash(&input)?,
             json!({"type":input}),
         )?;
         Ok((integer(&response["id"])?, dtype, cell))
@@ -1984,7 +1699,7 @@ impl Graph {
             json!({"type":result}),
         )?;
         let name = text(&record["name"])?;
-        let facade = handle("cell-formula-facade", &(&cell, name, &record["location"]))?;
+        let facade = handle("cell-formula-facade", &(&cell, name))?;
         let native = handle("cell-formula-declaration", &(&cell, name))?;
         let project = integer(&read(domain.project)?["native_id"])?;
         let proposed = self.legacy_symbol(&format!("m0_{name}"), &json!(project));
@@ -2009,9 +1724,15 @@ impl Graph {
             "definition":record["location"],"doc":record["doc"],"identity":false,"application":{"value":body.raw,"domain":domain.raw,"internal":internal,"formula":true,"identity":false,
             "source_type":raw_domain.source(),"graph":{"version":1,"arena":true,"plans":[],"source":{"tag":"unit"}}}}]}),
         )?;
-        crate::context::with(|c| {
-            c.store.cell_bind(&domain.cell.0,name,&CellName{cell:cell.clone(),metadata:json!({"facade":facade,"definition":record["location"],"doc":record["doc"],"returns":dtype})})
-        })?;
+        bind_declaration(
+            &mut self.declaration_bindings,
+            &domain.cell.0,
+            name,
+            &cell,
+            facade,
+            record,
+            dtype,
+        )?;
         let owner = self.projects.get_mut("").ok_or("unknown formula project")?;
         owner
             .inherited_declarations

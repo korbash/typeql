@@ -339,9 +339,10 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
         )?;
         let channel = transport.clone();
         module.set(
-            "resource",
-            lua.create_function(|_, ()| Ok(uuid::Uuid::new_v4().to_string()))?,
+            "node_reference",
+            lua.create_function(move |_, ()| Ok(channel.borrow_mut().node_reference()))?,
         )?;
+        let channel = transport.clone();
         module.set(
             "emit",
             lua.create_function(move |lua, input: LuaValue| {

@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, CoreError>;
 mod formula_inputs;
 mod formulas;
+#[cfg(test)]
+mod identity_tests;
 mod restore;
 mod set_sources;
 
@@ -22,6 +24,8 @@ pub(crate) struct Graph {
     cells: BTreeMap<u64, CellId>,
     // Compiler references only; never persisted or included in cell identities.
     projections: BTreeMap<u64, String>,
+    projection_declarations: BTreeMap<String, String>,
+    declaration_bindings: BTreeMap<u64, Vec<Value>>,
     named_types: BTreeMap<String, CellId>,
     type_facades: BTreeMap<String, u64>,
     failed: BTreeMap<String, CoreError>,
@@ -162,6 +166,45 @@ fn complete(formula: CellFormula, type_hash: String, value: Value) -> Result<Cel
         Ok(id)
     })
 }
+fn cell_type_hash(cell: &CellId) -> Result<String> {
+    crate::context::with(|c| c.store.cell_result(cell))?
+        .map(|result| result.type_hash)
+        .ok_or(CoreError::Preparing)
+}
+fn inferred_type_hash(key: &str, named: &BTreeMap<String, CellId>) -> Result<String> {
+    cell_type_hash(&type_cell(key, named)?)
+}
+fn bind_declaration(
+    bindings: &mut BTreeMap<u64, Vec<Value>>,
+    scope: &str,
+    name: &str,
+    cell: &CellId,
+    facade: u64,
+    record: &Value,
+    returns: &str,
+) -> Result<()> {
+    let declarations = bindings.entry(facade).or_default();
+    declarations.push(
+        json!({"reference":record["ref"],"definition":record["location"],"doc":record["doc"]}),
+    );
+    let metadata = declarations
+        .iter()
+        .map(|binding| json!({"definition":binding["definition"],"doc":binding["doc"]}))
+        .collect::<Vec<_>>();
+    crate::context::with(|c| {
+        c.store.cell_bind(scope, name, &CellName {
+        cell:cell.clone(), metadata:json!({"facade":facade,"definition":record["location"],"doc":record["doc"],"returns":returns,"bindings":metadata})
+    })
+    })
+}
+fn shape_type_hash(formula: &CellFormula) -> Result<String> {
+    let inputs = formula
+        .inputs
+        .iter()
+        .map(cell_type_hash)
+        .collect::<Result<Vec<_>>>()?;
+    hash(&(&formula.operation, inputs, &formula.literals))
+}
 /// Primitive and composite sets are formula inputs, rather than native numeric
 /// type IDs. Their formula keys therefore survive another project's store.
 fn type_cell(key: &str, named: &BTreeMap<String, CellId>) -> Result<CellId> {
@@ -174,6 +217,7 @@ fn type_cell(key: &str, named: &BTreeMap<String, CellId>) -> Result<CellId> {
     data.as_object_mut().unwrap().remove("key");
     if node.tag != "atom" {
         data.as_object_mut().unwrap().remove("name");
+        data.as_object_mut().unwrap().remove("namespace");
     }
     let mut inputs = Vec::new();
     for name in ["parent", "left", "right", "primitive"] {
@@ -300,7 +344,7 @@ fn type_facade(
             return Ok(id);
         }
     }
-    let id = handle("cell-type-facade", &(key, name))?;
+    let id = handle("cell-type-facade", &(type_cell(key, named)?, name))?;
     let mut body = if let Some(origin) = origin {
         crate::context::with(|c| c.store.read_definition(origin))?
     } else {
@@ -440,6 +484,7 @@ impl Graph {
         }
     }
     fn project(&mut self, record: &Value) -> Result<()> {
+        self.declaration_bindings.clear();
         let token = text(&record["ref"])?;
         let native = handle("store-project", &())?;
         crate::context::with(|c| {
@@ -487,6 +532,10 @@ impl Graph {
     fn dimension(&mut self, record: &Value) -> Result<()> {
         let project = text(&record["project"])?;
         let token = text(&record["ref"])?;
+        let namespace = crate::context::with(|c| {
+            c.store
+                .module_namespace(record["location"]["path"].as_str().unwrap_or(""))
+        });
         let representation = self.resolve(&record["representation"])?;
         let view = record
             .get("view")
@@ -552,7 +601,13 @@ impl Graph {
                     })
                 })
                 .transpose()?;
-            hash(&("nominal", name, &representation_hash, &parent_type))?
+            hash(&(
+                "nominal",
+                &namespace,
+                name,
+                &representation_hash,
+                &parent_type,
+            ))?
         };
         let cell = if let Some(cell) = view_input {
             cell
@@ -561,7 +616,7 @@ impl Graph {
                 CellFormula {
                     operation: "dimension".into(),
                     inputs: std::iter::once(input).chain(parent_cell).collect(),
-                    literals: json!({"source":name,"identity":identity}),
+                    literals: json!({"namespace":namespace,"source":name,"identity":identity}),
                 },
                 type_hash.clone(),
                 json!({"nominal":name,"representation":representation_hash}),
@@ -594,7 +649,7 @@ impl Graph {
         crate::context::with(|c| c.store.mark_definition_plan(plan))?;
         crate::context::with(|c| {
             c.store.cell_bind(
-                "",
+                &namespace,
                 name,
                 &CellName {
                     cell: cell.clone(),
@@ -941,7 +996,7 @@ impl Graph {
             type_hash,
             value,
         )?;
-        let facade = handle("cell-field-facade", &(&cell, &record["location"]))?;
+        let facade = handle("cell-field-facade", &cell)?;
         let declaration = handle("cell-field-declaration", &cell)?;
         let internal = if identity {
             d.identity
@@ -1012,8 +1067,17 @@ impl Graph {
                 let previous = handle("cell-field-declaration", &previous.cell)?;
                 c.store.recomputed_replacement(previous)?;
             }
-            c.store.cell_bind(&d.cell.0,name,&CellName{cell:cell.clone(),metadata:json!({"facade":facade,"definition":field.location,"doc":field.doc,"returns":returns})})
+            Ok::<(), CoreError>(())
         })?;
+        bind_declaration(
+            &mut self.declaration_bindings,
+            &d.cell.0,
+            name,
+            &cell,
+            facade,
+            record,
+            &returns,
+        )?;
         d.fields.insert(format!("{name}:{}", cell.0), field);
         self.cells.insert(facade, cell);
         self.values.insert(token.into(), json!(facade));
@@ -1174,7 +1238,7 @@ impl Graph {
                 },
             )
         })?;
-        let facade = handle("cell-error-facade", &(&cell, &record["location"]))?;
+        let facade = handle("cell-error-facade", &cell)?;
         definition(
             facade,
             json!({"kind":"Error","cell":cell.0,"project":project,
@@ -1431,8 +1495,13 @@ impl Project {
 }
 pub(crate) fn resolve(value: &Value) -> Result<Value> {
     crate::context::with(|c| {
-        c.module_graph.borrow_mut().flush()?;
-        c.module_graph.borrow().resolve(value)
+        let mut graph = c.module_graph.borrow_mut();
+        graph.flush()?;
+        let result = graph.resolve(value)?;
+        if let (Some(reference), Some(id)) = (value.as_str(), result.as_u64()) {
+            graph.projections.insert(id, reference.into());
+        }
+        Ok(result)
     })
 }
 pub(crate) fn check_references(references: &[Value]) -> Result<()> {
@@ -1517,10 +1586,12 @@ pub(crate) fn single(request: Value) -> Result<Value> {
                         .cloned();
                     if cell.is_none() {
                         if let Some(name) = body["name"].as_str() {
-                            if let Some(binding) = c.store.cell_name("", name)? {
-                                if binding.metadata["type"] == body["key"] {
-                                    cell = Some(binding.cell);
-                                }
+                            if let Some((_, _, binding)) =
+                                c.store.cell_names()?.into_iter().find(|(_, key, binding)| {
+                                    key == name && binding.metadata["type"] == body["key"]
+                                })
+                            {
+                                cell = Some(binding.cell);
                             }
                         }
                     }
@@ -1590,6 +1661,15 @@ pub(crate) fn single(request: Value) -> Result<Value> {
                 .get(&request["id"].as_u64().unwrap_or(0))
                 .cloned()
         }) {
+            if let Some(declaration) = crate::context::with(|c| {
+                c.module_graph
+                    .borrow()
+                    .projection_declarations
+                    .get(&record)
+                    .cloned()
+            }) {
+                result["syntax"]["decl_reference"] = json!(declaration);
+            }
             result["_record"] = json!(record);
         }
     }

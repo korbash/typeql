@@ -127,6 +127,7 @@ impl<T> sets::Node<T> {
             key: self.key,
             tag: self.tag,
             name: self.name,
+            namespace: self.namespace,
             parts: self.parts.into_iter().map(&mut f).collect::<Result<_>>()?,
             parent: f(self.parent)?,
             left: f(self.left)?,

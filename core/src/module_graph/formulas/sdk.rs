@@ -741,7 +741,7 @@ impl Graph {
                 inputs: types,
                 literals: json!(fields.iter().map(|f| &f.0).collect::<Vec<_>>()),
             };
-            let type_hash = hash(&shape)?;
+            let type_hash = shape_type_hash(&shape)?;
             let domain = complete(shape, type_hash, json!({}))?;
             let key = format!("r{}", handle("cell-result-type", &domain)?);
             let mut node = crate::sets::Node::syntax(key.clone(), "atom");

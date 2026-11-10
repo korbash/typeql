@@ -488,15 +488,16 @@ impl Graph {
             owner,
             info,
         } = output;
+        debug_assert_eq!(cell, formula.id()?);
         let mut dtype = text(&info["type"])?.to_owned();
         let field_types = fields
             .iter()
             .map(|(name, _, dtype, _)| {
-                Ok(json!({"name":name,"type":type_cell(dtype,&self.named_types)?}))
+                Ok(json!({"name":name,"type":inferred_type_hash(dtype,&self.named_types)?}))
             })
             .collect::<Result<Vec<_>>>()?;
         let type_hash = hash(
-            &json!({"base":type_cell(&dtype,&self.named_types)?,"fields":field_types,"refinement":if info["filtered"]==true{Some(&cell)}else{None}}),
+            &json!({"base":inferred_type_hash(&dtype,&self.named_types)?,"fields":field_types,"refinement":info["filtered"]==true}),
         )?;
         let cell = complete(formula, type_hash, json!({"fields":field_types}))?;
         let facade = handle("cell-row-view-facade", &cell)?;

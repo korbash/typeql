@@ -38,6 +38,7 @@ pub struct Transport {
     pub project_store: u16,
     inventory_epoch: u64,
     pub binding_generation: u64,
+    node_sequence: u64,
     input: BufReader<Counted>,
     output: File,
     session: u64,
@@ -51,6 +52,11 @@ pub struct Transport {
     queued_replies: std::collections::VecDeque<Vec<String>>,
 }
 impl Transport {
+    /// A transport-local node address, never a semantic identity or a memo key.
+    pub fn node_reference(&mut self) -> String {
+        self.node_sequence += 1;
+        format!("@typeql:{}:{}", self.session, self.node_sequence)
+    }
     pub fn bind(&mut self, engine: u64) {
         self.binding_generation += 1;
         self.clear_memo();
@@ -218,6 +224,7 @@ impl Transport {
             project_store: 0,
             inventory_epoch: 0,
             binding_generation: 0,
+            node_sequence: 0,
             input: BufReader::new(Counted { file, bytes: 0 }),
             output,
             session,

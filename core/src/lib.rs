@@ -319,9 +319,6 @@ pub fn dispatch(request: Value) -> Result<Value, crate::CoreError> {
     project_stores::dispatch(request)
 }
 fn execute_operation(mut request: Value) -> Result<Value, crate::CoreError> {
-    if !context::is_entered() {
-        return Err("TypeQL requires an explicit Engine context".into());
-    }
     if request["graph"]["arena"] == true {
         if request["operation"] == "expressions" && request["method"] == "pullback" {
             let mut handles = vec![request["parent"].clone()];

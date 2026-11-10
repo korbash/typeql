@@ -27,6 +27,21 @@ fn address(id: u64) -> Option<u16> {
 pub(crate) fn temporary(id: u64) -> bool {
     address(id).is_some()
 }
+/// Numeric routes can be reused after a runtime is discarded. A captured
+/// reference belongs to the actual database instance, not to that route.
+pub(crate) fn reference_store(id: u64) -> Result<Option<String>> {
+    let Some(address) = address(id) else {
+        return Ok(None);
+    };
+    context::with(|c| {
+        c.project_stores
+            .children
+            .borrow()
+            .get(&address)
+            .map(|child| child.store.database_id())
+            .transpose()
+    })
+}
 impl Stores {
     pub(crate) fn active(&self) -> u16 {
         self.active.get()
