@@ -9,7 +9,7 @@ impl Graph {
         dtype: &str,
         schema: &[Value],
     ) -> Result<u64> {
-        let null = self.semantics(project)?["null"].clone();
+        let null = self.semantics()?["null"].clone();
         let native = integer(&read(project)?["native_id"])?;
         let source_plan = crate::context::with(|c| c.catalog.borrow().plans.get(&plan))?
             .ok_or("missing set source plan")?;
@@ -89,8 +89,13 @@ impl Graph {
             })?;
             semantics["null"] = semantics["builtins"]["Null"].clone();
             integer(
-                &crate::metric_operation::evaluate(
-                    &json!({"name":"call","receiver":first,"arguments":inputs,"options":{"call":"tuple"},"semantics":semantics}),
+                &crate::metric_operation::apply(
+                    crate::metric_operation::Operation::Call,
+                    first,
+                    &inputs,
+                    &json!({"call":"tuple"}),
+                    &semantics,
+                    None,
                 )?["id"],
             )
         }
@@ -128,7 +133,7 @@ impl Graph {
         crate::catalog::evaluate(
             &json!({"method":"register","plans":[{"id":plan,"tag":"cross","name":"CartesianProduct","left":left.plan,"right":right.plan,"schema":schema,"projections":projections}]}),
         )?;
-        let record = self.semantics(project)?["builtins"]["Record"]
+        let record = self.semantics()?["builtins"]["Record"]
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| left.dtype.clone());
@@ -163,7 +168,7 @@ impl Graph {
         if let Some(right) = &right {
             inputs.push(right.cell.clone());
         }
-        let semantics = self.semantics(project)?;
+        let semantics = self.semantics()?;
         let identity = record["identity"].as_str().unwrap_or("value");
         let finite = if source == "product" {
             Value::Null

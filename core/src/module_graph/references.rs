@@ -1,0 +1,136 @@
+//! Transient syntax addresses and persistent facade references.
+use super::*;
+pub(crate) fn resolve(value: &Value) -> Result<Value> {
+    crate::context::with(|c| {
+        let mut graph = c.module_graph.borrow_mut();
+        graph.flush()?;
+        let result = graph.resolve(value)?;
+        if let (Some(reference), Some(id)) = (value.as_str(), result.as_u64()) {
+            graph.projections.insert(id, reference.into());
+        }
+        Ok(result)
+    })
+}
+pub(crate) fn check_references(references: &[Value]) -> Result<()> {
+    crate::context::with(|c| {
+        let mut graph = c.module_graph.borrow_mut();
+        graph.flush()?;
+        for reference in references.iter().filter_map(Value::as_str) {
+            if let Some(id) = graph.values.get(reference).and_then(Value::as_u64) {
+                if let Some(message) = c.store.error_message(id)? {
+                    return Err(message.into());
+                }
+            }
+        }
+        Ok(())
+    })
+}
+impl Graph {
+    pub(super) fn legacy_symbol(&mut self, proposed: &str, project: &Value) -> String {
+        // SQL spelling is a retained presentation choice. The counter is never
+        // an input of a formula cell, type hash, name binding or cache key.
+        let Some(p) = self
+            .projects
+            .values_mut()
+            .find(|p| Some(p.native) == project.as_u64())
+        else {
+            return proposed.into();
+        };
+        if let Some((head, tail)) = proposed.split_once('_') {
+            if head
+                .strip_prefix('m')
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            {
+                p.display_sequence += 1;
+                return format!("m{}_{}", p.display_sequence, tail);
+            }
+        }
+        if let Some((head, tail)) = proposed.rsplit_once("_d") {
+            if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
+                p.display_sequence += 1;
+                return format!("{head}_d{}", p.display_sequence);
+            }
+        }
+        proposed.into()
+    }
+    pub(super) fn resolve(&self, value: &Value) -> Result<Value> {
+        match value {
+            Value::String(key) if key.starts_with("@typeql:") => {
+                let root = key
+                    .strip_suffix(":native")
+                    .or_else(|| key.strip_suffix(":type"))
+                    .unwrap_or(key);
+                if let Some(value) = self.values.get(key) {
+                    return Ok(value.clone());
+                }
+                if let Some(id) = self.values.get(root).and_then(Value::as_u64) {
+                    if let Some(message) = crate::context::with(|c| c.store.error_message(id))? {
+                        return Err(message.into());
+                    }
+                }
+                self.values
+                    .get(key)
+                    .cloned()
+                    .ok_or_else(|| format!("unresolved graph reference {key}").into())
+            }
+            Value::Array(values) => values
+                .iter()
+                .map(|v| self.resolve(v))
+                .collect::<Result<Vec<_>>>()
+                .map(Value::Array),
+            Value::Object(values) => {
+                if values.contains_key("$typeql_set") {
+                    crate::context::with_sets(|e| {
+                        for node in values
+                            .get("nodes")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                        {
+                            e.insert(
+                                serde_json::from_value(node.clone())
+                                    .map_err(|e| CoreError::Invalid(e.to_string()))?,
+                            )?;
+                        }
+                        Ok(())
+                    })?;
+                }
+                let mut out = serde_json::Map::new();
+                for (key, value) in values {
+                    let key = if key.starts_with("@typeql:") {
+                        self.resolve(&json!(key))?.to_string()
+                    } else {
+                        key.clone()
+                    };
+                    out.insert(key, self.resolve(value)?);
+                }
+                if out.contains_key("$typeql_set") {
+                    crate::set_requests::type_expression(&Value::Object(out))
+                } else {
+                    Ok(Value::Object(out))
+                }
+            }
+            _ => Ok(value.clone()),
+        }
+    }
+    pub(super) fn reference_view(&mut self, record: &Value) -> Result<()> {
+        let project = self.projects.get("").map(|p| p.facade);
+        let token = text(&record["ref"])?;
+        let (id, body) = if record["kind"] == "metric_view" {
+            let native = self.resolve(&record["native"])?;
+            (
+                handle("legacy-metric-view", &native)?,
+                json!({"kind":"Metric","native_id":native,"project":project}),
+            )
+        } else {
+            let members = self.resolve(&record["members"])?;
+            (
+                handle("reference-group", &members)?,
+                json!({"kind":"Group","members":members}),
+            )
+        };
+        definition(id, body, record["kind"] == "reference_group")?;
+        self.values.insert(token.into(), json!(id));
+        Ok(())
+    }
+}

@@ -168,6 +168,40 @@ fn shared_error_cells_preserve_each_references_original_cause() {
 }
 
 #[test]
+fn identical_rejected_formulas_retain_distinct_reference_causes_without_runtime_error_lists() {
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command("begin").unwrap();
+    engine
+        .with(|| {
+            crate::context::with(|c| {
+                let mut graph = c.module_graph.borrow_mut();
+                for (reference, message, line) in [
+                    ("@typeql:a", "first cause", 1),
+                    ("@typeql:b", "second cause", 2),
+                ] {
+                    graph.reject(
+                        &json!({"kind":"member","name":"value","ref":reference,
+                    "location":{"path":"errors.lua","line":line}}),
+                        message.into(),
+                    )?;
+                }
+                let a = graph.values["@typeql:a"].as_u64().unwrap();
+                let b = graph.values["@typeql:b"].as_u64().unwrap();
+                assert_eq!(graph.cells[&a], graph.cells[&b]);
+                assert_ne!(a, b);
+                Ok::<_, CoreError>(())
+            })
+        })
+        .unwrap();
+    for (reference, message) in [("@typeql:a", "first cause"), ("@typeql:b", "second cause")] {
+        let error = engine
+            .request(json!({"operation":"module_graph","method":"check","references":[reference]}))
+            .unwrap_err();
+        assert_eq!(error.to_string(), message);
+    }
+}
+
+#[test]
 fn live_scopes_retain_disposable_projects_without_publishing_them() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();

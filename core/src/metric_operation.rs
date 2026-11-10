@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 type Result<T> = std::result::Result<T, crate::CoreError>;
 #[derive(serde::Deserialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
-enum Operation {
+pub(crate) enum Operation {
     Compare,
     Unary,
     Boolean,
@@ -18,6 +18,31 @@ enum Operation {
     Window,
     Cube,
     Top,
+}
+impl Operation {
+    pub(crate) fn parse(name: &str) -> Result<Self> {
+        use serde::Deserialize;
+        Self::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(name))
+            .map_err(|e| crate::CoreError::Invalid(format!("invalid builtin operation: {e}")))
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Compare => "compare",
+            Self::Unary => "unary",
+            Self::Boolean => "boolean",
+            Self::NullCheck => "null_check",
+            Self::Call => "call",
+            Self::Coalesce => "coalesce",
+            Self::Where => "where",
+            Self::Choose => "choose",
+            Self::Case => "case",
+            Self::Map => "map",
+            Self::Aggregate => "aggregate",
+            Self::Window => "window",
+            Self::Cube => "cube",
+            Self::Top => "top",
+        }
+    }
 }
 #[derive(Clone)]
 pub(crate) struct Operand {
@@ -38,7 +63,10 @@ impl Operand {
         self.source.clone()
     }
     pub(crate) fn metric(id: &Value) -> Result<Self> {
-        let m = crate::catalog::metric_data(id.as_u64().ok_or("missing metric handle")?)?;
+        Self::from_id(id.as_u64().ok_or("missing metric handle")?)
+    }
+    fn from_id(id: u64) -> Result<Self> {
+        let m = crate::catalog::metric_data(id)?;
         Ok(Self {
             id: Some(m.id),
             shape: m.shape,
@@ -225,16 +253,18 @@ fn group_dimension(m: &Operand, r: &Operand) -> Result<bool> {
     }
     Ok(false)
 }
-pub(crate) fn evaluate(r: &Value) -> Result<Value> {
-    let s = &r["semantics"];
+pub(crate) fn apply(
+    operation: Operation,
+    receiver: u64,
+    args: &[Value],
+    options: &Value,
+    s: &Value,
+    public: Option<PublicOperation>,
+) -> Result<Value> {
     crate::set_requests::evaluate(s)?;
-    let receiver = Operand::metric(&r["receiver"])?;
-    let name = r["name"].as_str().ok_or("missing builtin operation")?;
-    let options = &r["options"];
+    let receiver = Operand::from_id(receiver)?;
+    let name = operation.name();
     scalar(&receiver, name)?;
-    let args = r["arguments"]
-        .as_array()
-        .ok_or("missing operation arguments")?;
     let mut parents = vec![receiver.clone()];
     let mut returns = options["returns"]
         .as_str()
@@ -250,8 +280,6 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
     let mut group_refs = Value::Null;
     let mut partition = Vec::new();
     let mut ordering = Vec::new();
-    let operation: Operation = serde_json::from_value(r["name"].clone())
-        .map_err(|e| crate::CoreError::Invalid(format!("invalid builtin operation: {e}")))?;
     match operation {
         Operation::Compare => {
             let b = argument(
@@ -739,40 +767,30 @@ pub(crate) fn evaluate(r: &Value) -> Result<Value> {
     }
     result["group_refs"] = group_refs;
     result["refinements"] = refinements;
-    if r["public"].is_object() {
+    if let Some(public) = public {
         let metric = crate::catalog::metric_data(result["id"].as_u64().unwrap())?;
-        result["public"] = public_result(r, &metric)?;
+        result["public"] = public_result(public, s, &metric)?;
     }
     Ok(result)
 }
 
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum PublicArgument {
-    Typed {
-        #[serde(rename = "type")]
-        dtype: String,
-    },
-    Literal {
-        kind: String,
-        #[serde(default)]
-        value: Value,
-    },
+pub(crate) enum PublicArgument {
+    Typed { dtype: String },
+    Literal { kind: String, value: Value },
 }
-#[derive(serde::Deserialize)]
-struct PublicOperation {
-    receiver: String,
-    name: String,
-    #[serde(default)]
-    arguments: Vec<PublicArgument>,
-    precision: Option<Value>,
-    literal_type: Option<String>,
-    literal_null: Option<bool>,
+pub(crate) struct PublicOperation {
+    pub receiver: String,
+    pub name: String,
+    pub arguments: Vec<PublicArgument>,
+    pub precision: Option<Value>,
+    pub literal_type: Option<String>,
+    pub literal_null: Option<bool>,
 }
-fn public_result(r: &Value, metric: &crate::catalog::Metric) -> Result<Value> {
-    let operation: PublicOperation = serde_json::from_value(r["public"].clone())
-        .map_err(|e| crate::CoreError::Invalid(format!("invalid public operation: {e}")))?;
-    let s = &r["semantics"];
+fn public_result(
+    operation: PublicOperation,
+    s: &Value,
+    metric: &crate::catalog::Metric,
+) -> Result<Value> {
     let mut public = s.clone();
     public["left"] = json!(operation.receiver);
     public["name"] = json!(operation.name);

@@ -511,18 +511,6 @@ function methods:keys(names)
   local records=require('typeql.runtime.declarations')
   return records.call(records.member(self,'keys'),names)
 end
-function M.group_key(receiver,name)
-  local owner=ds[receiver] or es[receiver]
-  local raw=owner and owner.value
-  local source=raw and engine.state(raw).source
-  if not source or source.tag~='group' then return nil end
-  local index=(source.key_names or {})[name] or tonumber(name:match('^_(%d+)$'))
-  if not index then return nil end
-  local key=source.dimensions[index]
-  assert(key,'group key index out of range: '..name)
-  local aligned=engine.group_key(key,source)
-  return wrap(aligned,engine.state(aligned).returns,sets.is(receiver) and receiver or source_of(receiver))
-end
 function methods:fact()
   return require('typeql.runtime.declarations').support('fact',self)
 end

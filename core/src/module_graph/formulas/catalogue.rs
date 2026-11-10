@@ -7,7 +7,7 @@ impl Graph {
         }
         let dtype = text(&self.resolve(&request["receiver_type"])?)?.to_owned();
         let project = integer(&request["project"])?;
-        let semantics = self.semantics(project)?;
+        let semantics = self.semantics()?;
         let formula = json!({"tag":"parameter","name":"inspection"});
         let metric = crate::metric_create::create(
             &json!({"scalar":{"method":"scalar_result","left":dtype,"null":semantics["null"]},
@@ -101,7 +101,7 @@ impl Graph {
                 }
             }
         }
-        let mut accessible = self.semantics(receiver.project)?;
+        let mut accessible = self.semantics()?;
         accessible["method"] = json!("accessible");
         accessible["left"] = json!(receiver.dtype);
         for part in crate::set_requests::evaluate(&accessible)?["value"]

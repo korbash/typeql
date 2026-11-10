@@ -22,7 +22,7 @@ impl Graph {
         for (key, value) in changes.as_object().into_iter().flatten() {
             draft[key] = value.clone();
         }
-        let null_type = self.semantics(0)?["null"].clone();
+        let null_type = self.semantics()?["null"].clone();
         let result = crate::metric_create::evaluate(
             &json!({"metric":draft,"scalar":{"method":"scalar_result","left":dtype,"null":null_type},
             "expression":changes.get("expression").unwrap_or(&json!(original.expression)),"formula":changes.get("formula").unwrap_or(&json!(original.formula))}),
@@ -178,7 +178,7 @@ impl Graph {
                     }
                     let expression = json!({"tag":if value["unused"]==true{"unused"}else{"field"},"plan":parent.plan,"name":name});
                     let result = crate::metric_create::create(
-                        &json!({"scalar":{"method":"scalar_result","left":dtype,"null":self.semantics(receiver.project)?["null"]},
+                        &json!({"scalar":{"method":"scalar_result","left":dtype,"null":self.semantics()?["null"]},
                         "expression":expression,"formula":expression}),
                         crate::metric_create::Draft {
                             project_id: parent.project_id,
@@ -228,7 +228,7 @@ impl Graph {
         filter: &[u64],
     ) -> Result<u64> {
         let previous = crate::catalog::metric_data(receiver.raw)?;
-        let semantics = self.semantics(receiver.project)?;
+        let semantics = self.semantics()?;
         let mut schema = Vec::new();
         for (name, id, _, doc) in fields {
             let raw = crate::catalog::metric_data(*id)?;
@@ -352,7 +352,7 @@ impl Graph {
                         .map(|v| self.expression(v).map(|e| e.dtype))
                         .transpose()?
                         .unwrap_or(value.returns.clone());
-                    let semantics = self.semantics(receiver.project)?;
+                    let semantics = self.semantics()?;
                     let unit = text(&semantics["builtins"]["Unit"])?;
                     let optional = crate::context::with_sets(|e| {
                         e.combine("union", unit, text(&semantics["null"])?)
@@ -366,8 +366,13 @@ impl Graph {
                         self.literal(&json!({"kind":"boolean","value":true}), receiver)?
                             .0
                     } else {
-                        metric_id(&crate::metric_operation::evaluate(
-                            &json!({"name":"null_check","receiver":raw,"arguments":[],"options":{"negated":true},"semantics":semantics}),
+                        metric_id(&crate::metric_operation::apply(
+                            crate::metric_operation::Operation::NullCheck,
+                            raw,
+                            &[],
+                            &json!({"negated":true}),
+                            &semantics,
+                            None,
                         )?)?
                     };
                 }
@@ -386,7 +391,7 @@ impl Graph {
                 )
                 .collect::<Vec<_>>();
             if !refinements.is_empty() {
-                let mut semantics = self.semantics(receiver.project)?;
+                let mut semantics = self.semantics()?;
                 semantics["method"] = json!("refine_metrics");
                 let result = crate::rows::refine(
                     &json!({"metric":receiver.raw,"semantics":semantics,"refinements":refinements}),
@@ -566,7 +571,7 @@ impl Graph {
             let mut scope = record.clone();
             scope["name"] = Value::Null;
             let candidates = self.lexical_candidates(&scope, receiver)?;
-            let mut request = self.semantics(receiver.project)?;
+            let mut request = self.semantics()?;
             request["method"] = json!("catalog");
             request["left"] = json!(dtype);
             request["declarations"] = json!(candidates);

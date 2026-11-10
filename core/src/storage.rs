@@ -54,6 +54,18 @@ impl Store {
             &serde_json::json!({"method":"definition_get","id":id}),
         )
     }
+    /// An error reference keeps its original cause even without a ready result.
+    /// The immutable saved error is the source of truth, not a runtime error list.
+    pub(crate) fn error_message(&self, id: u64) -> Result<Option<String>> {
+        let Some((_, bytes)) = self.record_bytes(Role::Definition, &id)? else {
+            return Ok(None);
+        };
+        let record: Record<facade::Definition> = decode(&bytes)?;
+        Ok(match record.body {
+            facade::Definition::Error { message, .. } => Some(message),
+            _ => None,
+        })
+    }
     pub(crate) fn binding_object(&self, value: &serde_json::Value) -> Result<Option<u64>> {
         let value = serde_json::from_value(value.clone())
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;

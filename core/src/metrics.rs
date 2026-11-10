@@ -1,5 +1,7 @@
 //! Source compatibility and operator validation.
 use serde_json::{json, Value};
+mod construction;
+pub(crate) use construction::*;
 fn source(value: &Value) -> String {
     if value.is_null() || value["tag"] == "unit" {
         "unit".into()
@@ -64,55 +66,16 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     let right = &request["right"];
     match request["method"].as_str().unwrap_or("") {
         "relation_key" => {
-            if request["same_project"] != true {
-                return Err(
-                    "computed relation metrics must belong to the same TypeQL project".into(),
-                );
-            }
-            let left = request["left_type"]
-                .as_str()
-                .ok_or("missing relation dimension")?;
-            let right = request["right_type"]
-                .as_str()
-                .ok_or("missing relation key")?;
-            crate::context::with_sets(|sets| {
-                if !sets.subtype(left, right)? && !sets.subtype(right, left)? {
-                    return Err(format!(
-                        "computed relation key {right} is incompatible with dimension {left}"
-                    )
-                    .into());
-                }
-                Ok(json!(true))
-            })
-        }
-        "unique_identity" => {
-            if request["shape"] != "row" {
-                return Err(format!("{name} expects a row model").into());
-            }
-            let mut selected = None;
-            let mut key = Value::Null;
-            for (index, field) in request["fields"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .enumerate()
-            {
-                if field["unique"] != true && field["physical_unique"] != true {
-                    continue;
-                }
-                if selected.is_some() && key != field["key"] {
-                    return Err(
-                        format!("{name} model has more than one unique identity field").into(),
-                    );
-                }
-                if selected.is_none() {
-                    selected = Some(index + 1);
-                    key = field["key"].clone();
-                }
-            }
-            Ok(json!(selected.ok_or_else(|| crate::CoreError::Invalid(
-                format!("{name} model needs one unique identity field")
-            ))?))
+            relation_key(
+                request["left_type"]
+                    .as_str()
+                    .ok_or("missing relation dimension")?,
+                request["right_type"]
+                    .as_str()
+                    .ok_or("missing relation key")?,
+                request["same_project"] == true,
+            )?;
+            Ok(json!(true))
         }
         "relation" => {
             if left["shape"] != "scalar" || left["source"]["tag"] != "group" {
@@ -175,82 +138,14 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 values.into_iter().any(|v| v)
             }))
         }
-        "group_keys" => {
-            if left["tag"] != "group" {
-                return Err("keys requires an aggregated result".into());
-            }
-            let dimensions = request["dimensions"]
+        "group_dimension" => Ok(json!(group_dimension(
+            left,
+            request["dimensions"]
                 .as_array()
-                .ok_or("missing group dimensions")?;
-            let dimension_keys = crate::arena::keys(dimensions)?;
-            let mut names = request["existing"].as_object().cloned().unwrap_or_default();
-            for entry in request["names"]
-                .as_array()
-                .ok_or("missing group key names")?
-            {
-                let name = entry["name"].as_str().ok_or("invalid group key name")?;
-                let mut chars = name.chars();
-                if !chars
-                    .next()
-                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                    || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-                {
-                    return Err("invalid group key name".into());
-                }
-                let index = entry["index"]
-                    .as_f64()
-                    .filter(|i| i.fract() == 0. && *i >= 1. && *i <= dimensions.len() as f64)
-                    .ok_or("group key index out of range")? as u64;
-                if let Some(position) = name
-                    .strip_prefix('_')
-                    .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
-                {
-                    if position.parse::<u64>().ok() != Some(index) {
-                        return Err(format!("reserved positional group key {name}").into());
-                    }
-                }
-                if let Some(field) = request["fields"].get(name).filter(|v| !v.is_null()) {
-                    if crate::arena::keys(std::slice::from_ref(field))?[0]
-                        != dimension_keys[index as usize - 1]
-                    {
-                        return Err(format!("group key conflicts with result field {name}").into());
-                    }
-                }
-                if names.get(name).is_some_and(|v| v != &json!(index)) {
-                    return Err(format!("group key name already bound: {name}").into());
-                }
-                names.insert(name.into(), json!(index));
-            }
-            Ok(json!(names))
-        }
-        "group_dimension" => Ok(json!(
-            left["tag"] == "group"
-                && request["dimensions"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|v| v["key"] == request["key"] || v["inner_key"] == request["key"])
-        )),
-        "align" => {
-            if source(left) == source(right) {
-                return Ok(json!("source"));
-            }
-            if request["shape"] == "scalar" {
-                if left["tag"] == "unit"
-                    || request["expression_tag"] == "parameter"
-                    || request["group_dimension"] == true
-                {
-                    return Ok(json!("source"));
-                }
-                return Err(format!(
-                    "result metric source mismatch: {} vs {}",
-                    source(left),
-                    source(right)
-                )
-                .into());
-            }
-            Ok(json!("children"))
-        }
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+            &request["key"]
+        ))),
         "window" => {
             let ordering = request["ordering"]
                 .as_array()
@@ -371,7 +266,7 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
         "visible" => Ok(json!(visible(request))),
 
         "source_key" => Ok(json!(source(left))),
-        "same_source" => Ok(json!(source(left) == source(right))),
+        "same_source" => Ok(json!(same_source(left, right))),
         "ensure_source" => {
             let from = source(left);
             let to = source(right);

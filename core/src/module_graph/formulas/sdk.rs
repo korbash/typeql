@@ -14,8 +14,21 @@ impl Graph {
         let parent = crate::catalog::metric_data(receiver.raw)?;
         let mut source =
             crate::context::with(|c| c.catalog.borrow().sources.expand(parent.source_id))?;
-        let names=arguments.first().and_then(|v|v["entries"].as_object()).ok_or("keys expects a map of names to 1-based group key positions")?
-            .iter().map(|(name,value)|Ok(json!({"name":name.strip_prefix("s:").ok_or("invalid group key name")?,"index":value["value"]}))).collect::<Result<Vec<_>>>()?;
+        let names = arguments
+            .first()
+            .and_then(|v| v["entries"].as_object())
+            .ok_or("keys expects a map of names to 1-based group key positions")?
+            .iter()
+            .map(|(name, value)| {
+                Ok(crate::metrics::GroupKeyName {
+                    name: name
+                        .strip_prefix("s:")
+                        .ok_or("invalid group key name")?
+                        .into(),
+                    index: value["value"].as_f64().unwrap_or(f64::NAN),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         let fields = parent
             .fields
             .iter()
@@ -25,12 +38,17 @@ impl Graph {
                     json!(crate::catalog::metric_data(*id)?.expression),
                 ))
             })
-            .collect::<Result<BTreeMap<_, _>>>()?;
-        let key_names = crate::metrics::evaluate(
-            &json!({"method":"group_keys","left":source,"dimensions":source["dimensions"],
-            "names":names,"fields":fields,"existing":source["key_names"].as_object().cloned().unwrap_or_default()}),
+            .collect::<Result<serde_json::Map<_, _>>>()?;
+        let key_names = crate::metrics::group_keys(
+            &source,
+            source["dimensions"]
+                .as_array()
+                .ok_or("missing group dimensions")?,
+            &names,
+            &fields,
+            source["key_names"].as_object().cloned().unwrap_or_default(),
         )?;
-        source["key_names"] = key_names;
+        source["key_names"] = json!(key_names);
         let source_id = crate::context::with(|c| c.catalog.borrow_mut().sources.register(&source))?;
         let mut changes = json!({"source":{"source_id":source_id}});
         let mut fields = Vec::new();
@@ -127,10 +145,14 @@ impl Graph {
             inputs.push(cell);
             operands.push(json!({"handle":raw}));
         }
-        let raw = metric_id(&crate::metric_operation::evaluate(&json!({
-            "name":"case", "receiver":anchor.raw, "arguments":operands,
-            "options":{}, "semantics":self.semantics(anchor.project)?
-        }))?)?;
+        let raw = metric_id(&crate::metric_operation::apply(
+            crate::metric_operation::Operation::Case,
+            anchor.raw,
+            &operands,
+            &json!({}),
+            &self.semantics()?,
+            None,
+        )?)?;
         let dtype = crate::catalog::metric_data(raw)?.returns.clone();
         self.expression_result(
             record,
@@ -167,7 +189,7 @@ impl Graph {
                     .ok_or("dimension needs an identity")?,
             )?;
         }
-        let mut semantics = self.semantics(value.project)?;
+        let mut semantics = self.semantics()?;
         semantics["left"] = json!(target);
         semantics["right"] = json!(value.dtype);
         semantics["project"] = read(value.project)?["native_id"].clone();
@@ -229,7 +251,7 @@ impl Graph {
         if crate::context::with_sets(|sets| Ok(sets.node(&carrier)?.tag != "atom"))? {
             return Err("values expects one scalar carrier; construct tuples with *".into());
         }
-        let semantics = self.semantics(0)?;
+        let semantics = self.semantics()?;
         let instant = crate::set_requests::evaluate(
             &json!({"method":"temporal_info","left":expected,"builtins":semantics["builtins"],"null":semantics["null"]}),
         )?["value"]["kind"]
@@ -382,7 +404,7 @@ impl Graph {
             .ok_or("missing catalog project")?
             .facade;
         let name = text(&record["label"])?;
-        let mut semantics = self.semantics(project)?;
+        let mut semantics = self.semantics()?;
         let mut schema = Vec::new();
         let mut inputs = Vec::new();
         for field in record["columns"]
@@ -535,7 +557,7 @@ impl Graph {
             literals: Value::Null,
         };
         let cell = crate::context::with(|c| c.store.cell_put(&formula))?;
-        let mut semantics = self.semantics(first.project)?;
+        let mut semantics = self.semantics()?;
         semantics["method"] = json!("row_union_schema");
         let response = crate::rows::union_schema(&json!({"metrics":rows,"semantics":semantics}))?;
         let mut schema = Vec::new();
@@ -629,17 +651,23 @@ impl Graph {
             .transpose()?
             .unwrap_or(Value::Null);
         let grouped = if metric.shape == crate::catalog::MetricShape::Scalar {
-            crate::metrics::evaluate(
-                &json!({"method":"group_dimension","left":source,"dimensions":dimensions,"key":crate::arena::keys(&[json!(metric.expression)])?[0]}),
-            )?
+            crate::metrics::group_dimension(
+                source,
+                dimensions,
+                &json!(crate::arena::keys(&[json!(metric.expression)])?[0]),
+            )
         } else {
-            json!(false)
+            false
         };
-        let action = crate::metrics::evaluate(
-            &json!({"method":"align","left":from,"right":source,"shape":metric.shape,"expression_tag":expression["tag"],"group_dimension":grouped}),
+        let action = crate::metrics::align(
+            &from,
+            source,
+            metric.shape,
+            expression["tag"].as_str(),
+            grouped,
         )?;
         let mut changes = json!({"source":target.source()});
-        if action == "row" {
+        if action == crate::metrics::Alignment::Children {
             let mut fields = BTreeMap::new();
             let mut semantic = BTreeMap::new();
             let mut ordered = Vec::new();
@@ -692,7 +720,7 @@ impl Graph {
         let anchor = anchor.ok_or("a result needs at least one metric to determine its project")?;
         let parent = crate::catalog::metric_data(anchor.raw)?;
         let source = crate::context::with(|c| c.catalog.borrow().sources.expand(parent.source_id))?;
-        let semantics = self.semantics(anchor.project)?;
+        let semantics = self.semantics()?;
         let project = integer(&read(anchor.project)?["native_id"])?;
         let mut inputs = Vec::new();
         let mut fields: Vec<RowField> = Vec::new();

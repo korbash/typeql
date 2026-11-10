@@ -4,6 +4,34 @@ local N=require('typeql.namespaces')
 local S=D.sets
 local expect=require('spec.native_support')
 describe('Warmup caches',function()
+  it('sends builtin metadata once per unowned formula packet',function()
+    local native=require('typeql.native')
+    local records=require('typeql.runtime.declarations')
+    records.flush()
+    local send=native.emit
+    local packets,count,last=0,0
+    native.emit=function(packet)
+      if packet.operation=='module_graph' and packet.method=='append' then
+        packets=packets+1
+        expect.truthy(packet.builtin_context and #packet.builtin_context.builtins>0)
+        for _,record in ipairs(packet.records) do
+          expect.truthy(record.builtin_context)
+          expect.equal(record.builtins,nil)
+          count=count+1
+        end
+      end
+      return send(packet)
+    end
+    local ok,failure=pcall(function()
+      for i=1,80 do last=tq.tuple(i,i+1) end
+      records.flush()
+    end)
+    native.emit=send
+    expect.truthy(ok,tostring(failure))
+    expect.equal(packets,2)
+    expect.equal(count,80)
+    expect.truthy(S.subtype(tq.type_of(last),tq.Number*tq.Number))
+  end)
   it('matches construction errors only inside the asserted callback',function()
     local p=tq.project()
     local Row=p:dimension{name='ErrorScopeRow',identity=tq.Number,metrics={text=tq.returns(tq.String)}}

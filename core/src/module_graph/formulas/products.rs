@@ -24,7 +24,7 @@ impl Graph {
         Ok(match anchor {
             Some(value) => value,
             None => {
-                let semantics = self.semantics(0)?;
+                let semantics = self.semantics()?;
                 let dtype = text(&semantics["builtins"]["Null"])?;
                 let raw = metric_id(&crate::metric_create::create(
                     &json!({"scalar":{"method":"scalar_result","left":dtype,"null":semantics["null"]},"expression":{"tag":"null"}}),
@@ -88,10 +88,7 @@ impl Graph {
             }
             let source =
                 crate::context::with(|c| c.catalog.borrow().sources.expand(metric.source_id))?;
-            let same = crate::metrics::evaluate(
-                &json!({"method":"same_source","left":source,"right":target}),
-            )?;
-            if same != true {
+            if !crate::metrics::same_source(&source, &target) {
                 if source["tag"] != "unit" {
                     return Err("product components must have the same source".into());
                 }
@@ -122,7 +119,7 @@ impl Graph {
             )?
             .into();
         }
-        let semantics = self.semantics(anchor.project)?;
+        let semantics = self.semantics()?;
         let pair = record["name"] == "pair";
         let raw = if pair {
             let expressions = values
@@ -159,9 +156,13 @@ impl Graph {
                 if index + 1 == values.len() {
                     left_type = dtype.clone();
                 }
-                let result = crate::metric_operation::evaluate(
-                    &json!({"name":"call","receiver":left,"arguments":[{"handle":right}],
-                    "options":{"call":"tuple","returns":left_type},"semantics":semantics}),
+                let result = crate::metric_operation::apply(
+                    crate::metric_operation::Operation::Call,
+                    left,
+                    &[json!({"handle":right})],
+                    &json!({"call":"tuple","returns":left_type}),
+                    &semantics,
+                    None,
                 )?;
                 let raw = metric_id(&result)?;
                 left = self.clone_formula(

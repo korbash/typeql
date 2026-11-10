@@ -4,6 +4,8 @@ local N=require('typeql.native')
 local J=require('typeql.json')
 local M={}
 local records=J.array()
+local builtin_context=false
+local builtins
 local sequence=0
 local error_scopes={}
 function M.error_scope()
@@ -33,7 +35,8 @@ end
 function M.flush()
   if #records==0 then return end
   local batch=records;records=J.array()
-  N.emit{operation='module_graph',method='append',records=batch}
+  local sdk=builtin_context and builtins(true) or nil;builtin_context=false
+  N.emit{operation='module_graph',method='append',records=batch,builtin_context=sdk}
 end
 function M.symbol(value) return symbols[value] end
 function M.record(ref) return objects[ref] end
@@ -82,18 +85,22 @@ local function sets(value,options,source_names)
   end
   return {nodes=packet.nodes,names=names,expression_names=expressions}
 end
+builtins=function(export_names)
+  local S=require('typeql.dimensions.set')
+  local T=require('typeql.types');local entries,roots,keys={},{},J.array()
+  for name,value in pairs(S) do if S.is(value) then entries[#entries+1]={name=name,value=value} end end
+  for name,value in pairs{Record=T.record,Pair=T.pair} do entries[#entries+1]={name=name,value=value} end
+  table.sort(entries,function(a,b)local x,y=S.state(a.value).key,S.state(b.value).key;return x==y and a.name<b.name or x<y end)
+  for i,entry in ipairs(entries) do
+    local state=S.state(entry.value);roots[i]=entry.value
+    keys[i]={key=state.key,name=export_names and entry.name or state.name or '',definition=state.definition and location(state.definition),description=state.description}
+  end
+  return {sets=S.prepare('declaration',nil,nil,{types=roots}).nodes,builtins=keys}
+end
 function M.project(value,spec,model)
   local ref=model and '@typeql:model-project' or token();remember(value,ref)
-  local S=require('typeql.dimensions.set')
-  local roots,keys={},J.array()
-  for _,value in pairs(S) do if S.is(value) then roots[#roots+1]=value end end
-  local T=require('typeql.types');roots[#roots+1]=T.record;roots[#roots+1]=T.pair
-  table.sort(roots,function(a,b)return S.state(a).key<S.state(b).key end)
-  for i,value in ipairs(roots) do
-    local state=S.state(value)
-    keys[i]={key=state.key,name=state.name or '',definition=state.definition and location(state.definition),description=state.description}
-  end
-  append{kind='project',ref=ref,model=model,name=spec.name,dialect=spec.dialect,sets=S.prepare('declaration',nil,nil,{types=roots}).nodes,builtins=keys}
+  local record=builtins();record.kind='project';record.ref=ref;record.model=model;record.name=spec.name;record.dialect=spec.dialect
+  append(record)
   return ref..':native'
 end
 function M.restore(value,id,spec,project)
@@ -314,18 +321,7 @@ local function node(kind,project,fields)
   local ref=token()
   fields.kind=kind;fields.ref=ref;fields.project=M.reference(project);fields.location=location()
   if not project then
-    local S=require('typeql.dimensions.set')
-    local roots,builtins={},J.array()
-    for name,value in pairs(S) do if S.is(value) then
-      local state=S.state(value)
-      roots[#roots+1]=value;builtins[#builtins+1]={name=name,key=state.key,definition=state.definition and location(state.definition),description=state.description}
-    end end
-    local T=require('typeql.types')
-    for name,value in pairs{Record=T.record,Pair=T.pair} do
-      local state=S.state(value)
-      roots[#roots+1]=value;builtins[#builtins+1]={name=name,key=state.key,definition=state.definition and location(state.definition),description=state.description}
-    end
-    fields.sets={nodes=S.prepare('declaration',nil,nil,{types=roots}).nodes};fields.builtins=builtins
+    fields.builtin_context=true;builtin_context=true
   end
   local value
   if fields.dimension_result then

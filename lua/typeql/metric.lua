@@ -636,43 +636,7 @@ local function metric_is_group_dimension(value, group_source)
 end
 
 
-local align_metric_to_source
-
-
-align_metric_to_source = function(value, target_source)
-  local state = get_state(value)
-  local action=require('typeql.native').request{operation='metrics',method='align',left=source_descriptor(state.source),right=source_descriptor(target_source),
-    shape=state.shape,expression_tag=state.expression and state.expression.tag,group_dimension=metric_is_group_dimension(value,target_source)}
-  if action=='source' then return rawequal(state.source,target_source) and value or clone(value,{source=target_source}) end
-
-  local ordered = {}
-  local value_map = {}
-  for index, child in ipairs(state.fields_ordered or {}) do
-    local aligned = align_metric_to_source(child, target_source)
-    ordered[index] = aligned
-    value_map[get_state(aligned).name] = aligned
-  end
-  local semantic = {}
-  for name, child in pairs(state.semantic_fields or {}) do
-    semantic[name] = align_metric_to_source(child, target_source)
-  end
-  return clone(value, {
-    source = target_source,
-    fields_ordered = ordered,
-    field_map = value_map,
-    semantic_fields = semantic,
-  })
-end
-
-
 function M.is_group_key(value) return metric_is_group_dimension(value,get_state(value).source) end
-function M.group_key(value,source)
-  local aligned=align_metric_to_source(value,source)
-  local sets=require('typeql.dimensions.set')
-  local result=sets.request('group_key_type',get_state(aligned).returns,nil,{expression=require('typeql.ast').id(get_state(value).expression)})
-  local returns=sets.from_key(result,result)
-  return returns==get_state(aligned).returns and aligned or clone(aligned,{returns=returns})
-end
 local function metric_operations(metric)
   local builtin=M.builtin_interface(metric)
   local names={}

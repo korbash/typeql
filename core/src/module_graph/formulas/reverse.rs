@@ -22,7 +22,7 @@ impl Graph {
     fn reverse_identity(&self, raw: u64, target: &Expression) -> Result<u64> {
         let value = crate::catalog::metric_data(raw)?;
         let dtype = if value.nullable {
-            let semantics = self.semantics(target.project)?;
+            let semantics = self.semantics()?;
             crate::context::with_sets(|sets| {
                 sets.combine("union", &target.dtype, text(&semantics["null"])?)
             })?
@@ -72,7 +72,7 @@ impl Graph {
             .get(plan.identity.as_deref().unwrap_or("__fact"))
             .or_else(|| row.fields.get("id"))
             .ok_or("inverse domain needs an identity")?;
-        let semantics = self.semantics(domain.project)?;
+        let semantics = self.semantics()?;
         let identity_key = declaration["identity"] == true || declaration["internal"] == "__fact";
         let key = crate::catalog::metric_data(callee.raw)?;
         let (raw, receiver) = if let Some(reference) = argument.get("reference") {
@@ -107,12 +107,19 @@ impl Graph {
             (self.literal(&literal, callee)?.0, callee.clone())
         };
         let parent = crate::catalog::metric_data(raw)?;
-        let target = metric_id(&crate::metric_operation::evaluate(
-            &json!({"name":"aggregate","receiver":identity,"arguments":[{"handle":key.id}],"options":{"aggregate":"min"},"semantics":semantics}),
+        let target = metric_id(&crate::metric_operation::apply(
+            crate::metric_operation::Operation::Aggregate,
+            identity,
+            &[json!({"handle":key.id})],
+            &json!({"aggregate":"min"}),
+            &semantics,
+            None,
         )?)?;
         let target = crate::catalog::metric_data(target)?;
-        crate::metrics::evaluate(
-            &json!({"method":"relation_key","left_type":parent.dtype,"right_type":key.dtype,"same_project":parent.project_id==key.project_id}),
+        crate::metrics::relation_key(
+            &parent.dtype,
+            &key.dtype,
+            parent.project_id == key.project_id,
         )?;
         let dtype = crate::context::with_sets(|s| {
             s.combine("union", &domain.dtype, text(&semantics["null"])?)
@@ -198,7 +205,7 @@ impl Graph {
                 &json!({"method":"register","plans":[{"id":plan,"tag":"table","name":original.name,
                 "table":format!("{}.{}",storage.database,storage.table),"schema":schema}]}),
             )?;
-            let record_type = self.semantics(source.project)?["builtins"]["Record"].clone();
+            let record_type = self.semantics()?["builtins"]["Record"].clone();
             self.set_row(source.project, plan, text(&record_type)?, &schema)?
         };
         let row = crate::catalog::metric_data(raw)?;
@@ -281,7 +288,7 @@ impl Graph {
         let mut scope = record.clone();
         scope["name"] = json!(name);
         let candidates = self.lexical_candidates(&scope, target)?;
-        let mut request = self.semantics(target.project)?;
+        let mut request = self.semantics()?;
         request["method"] = json!("resolve");
         request["left"] = json!(target.dtype);
         request["name"] = json!(name);

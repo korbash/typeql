@@ -66,9 +66,14 @@ impl Graph {
         if metric.shape != crate::catalog::MetricShape::Scalar {
             return Err("membership witness expects a scalar metric".into());
         }
-        let semantics = self.semantics(value.project)?;
-        let condition = metric_id(&crate::metric_operation::evaluate(
-            &json!({"name":"null_check","receiver":operand,"arguments":[],"options":{"negated":true},"semantics":semantics}),
+        let semantics = self.semantics()?;
+        let condition = metric_id(&crate::metric_operation::apply(
+            crate::metric_operation::Operation::NullCheck,
+            operand,
+            &[],
+            &json!({"negated":true}),
+            &semantics,
+            None,
         )?)?;
         let mut condition = condition;
         let mut inputs = vec![value.cell.clone()];
@@ -79,8 +84,13 @@ impl Graph {
             self.sdk_contains(&contains)?;
             let member = self.expression(&contains["ref"])?;
             inputs.push(member.cell);
-            condition = metric_id(&crate::metric_operation::evaluate(
-                &json!({"name":"boolean","receiver":member.raw,"arguments":[{"handle":condition}],"options":{"operator":"AND"},"semantics":semantics}),
+            condition = metric_id(&crate::metric_operation::apply(
+                crate::metric_operation::Operation::Boolean,
+                member.raw,
+                &[json!({"handle":condition})],
+                &json!({"operator":"AND"}),
+                &semantics,
+                None,
             )?)?;
         }
         let unit = self
@@ -89,12 +99,22 @@ impl Graph {
                 &value,
             )?
             .0;
-        let result = metric_id(&crate::metric_operation::evaluate(
-            &json!({"name":"choose","receiver":condition,"arguments":[{"handle":unit},{"kind":"nil"}],"options":{},"semantics":semantics}),
+        let result = metric_id(&crate::metric_operation::apply(
+            crate::metric_operation::Operation::Choose,
+            condition,
+            &[json!({"handle":unit}), json!({"kind":"nil"})],
+            &json!({}),
+            &semantics,
+            None,
         )?)?;
         if name == "defined" {
-            let condition = metric_id(&crate::metric_operation::evaluate(
-                &json!({"name":"null_check","receiver":result,"arguments":[],"options":{"negated":true},"semantics":semantics}),
+            let condition = metric_id(&crate::metric_operation::apply(
+                crate::metric_operation::Operation::NullCheck,
+                result,
+                &[],
+                &json!({"negated":true}),
+                &semantics,
+                None,
             )?)?;
             return self.defined_view(record, &value, condition);
         }
@@ -127,7 +147,7 @@ impl Graph {
         let conditions=crate::catalog::metric_data(condition)?.true_refinements.iter().map(|refinement|json!({"target":refinement.target,"type":refinement.subtype,"preserve_null":refinement.preserve_null})).collect::<Vec<_>>();
         let mut narrowed = source.clone();
         if !conditions.is_empty() {
-            let mut semantics = self.semantics(value.project)?;
+            let mut semantics = self.semantics()?;
             semantics["method"] = json!("refine_metrics");
             narrowed.raw = integer(
                 &crate::rows::refine(

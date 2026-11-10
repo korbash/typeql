@@ -22,7 +22,7 @@ impl Graph {
                     return Ok(raw.id);
                 }
                 let dtype = if raw.nullable {
-                    let semantics = self.semantics(value.project)?;
+                    let semantics = self.semantics()?;
                     crate::context::with_sets(|sets| {
                         sets.combine("union", &domain.dtype, text(&semantics["null"])?)
                     })?
@@ -38,7 +38,7 @@ impl Graph {
         let name = text(&record["label"])?;
         let physical = record["name"] == "physical";
         let project = self.projects.get("").ok_or("missing model project")?.facade;
-        let semantics = self.semantics(project)?;
+        let semantics = self.semantics()?;
         let explicit = record
             .get("source")
             .filter(|v| !v.is_null())

@@ -42,7 +42,7 @@ impl Graph {
         }
         let mut dtype = callee.dtype.clone();
         if parent.nullable || method == "asof" {
-            let null = self.semantics(receiver.project)?["null"].clone();
+            let null = self.semantics()?["null"].clone();
             dtype = crate::context::with_sets(|e| e.combine("union", &dtype, text(&null)?))?;
         }
         let fallback = arguments
@@ -54,7 +54,7 @@ impl Graph {
         }
         let expression = json!({"tag":"metric_relation","name":method,"parent":parent.expression,"key":by.expression,"value":target.expression,"value_source":source,"asof":if method=="asof"{json!(fallback)}else{Value::Null}});
         let result = crate::metric_create::evaluate(
-            &json!({"scalar":{"method":"scalar_result","left":dtype,"null":self.semantics(receiver.project)?["null"]},
+            &json!({"scalar":{"method":"scalar_result","left":dtype,"null":self.semantics()?["null"]},
             "expression":expression,"formula":expression,"metric":{"project_id":parent.project_id,"shape":"scalar","source":parent.source(),"explicit_returns":true,"parents":[parent.id,by.id,target.id]}}),
         )?;
         self.expression_result(
@@ -76,7 +76,7 @@ impl Graph {
     ) -> Result<Expression> {
         let raw = crate::catalog::metric_data(receiver.raw)?;
         if side != "left" && side != "right" {
-            let mut semantics = self.semantics(receiver.project)?;
+            let mut semantics = self.semantics()?;
             semantics["method"] = json!("named_path");
             semantics["left"] = json!(receiver.dtype);
             semantics["name"] = json!(side);
@@ -89,7 +89,7 @@ impl Graph {
                 return Ok(value);
             }
         }
-        let mut semantics = self.semantics(receiver.project)?;
+        let mut semantics = self.semantics()?;
         semantics["left"] = json!(receiver.dtype);
         let grouped = crate::rows::project_group(
             &json!({"receiver":receiver.raw,"path":[side],"semantics":semantics}),
@@ -170,9 +170,13 @@ impl Graph {
                 .as_str()
                 .ok_or("missing component kind")?
                 .to_owned();
-            let result = crate::metric_operation::evaluate(
-                &json!({"name":"call","receiver":receiver.raw,"arguments":[],
-                "options":{"call":format!("tuple_{side}_{kind}"),"returns":dtype},"semantics":semantics}),
+            let result = crate::metric_operation::apply(
+                crate::metric_operation::Operation::Call,
+                receiver.raw,
+                &[],
+                &json!({"call":format!("tuple_{side}_{kind}"),"returns":dtype}),
+                &semantics,
+                None,
             )?;
             (metric_id(&result)?, dtype)
         };

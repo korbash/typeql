@@ -66,7 +66,7 @@ impl Graph {
         }
         let raw = crate::catalog::metric_data(receiver.raw)?;
         let body = read(receiver.facade).unwrap_or(Value::Null);
-        let semantics = self.semantics(receiver.project)?;
+        let semantics = self.semantics()?;
         let namespaces = record["scope"]["values"]
             .as_array()
             .into_iter()
@@ -102,7 +102,7 @@ impl Graph {
             Member::GroupKey { index, metric } => {
                 let key = crate::catalog::metric_data(metric)?;
                 let parent = crate::catalog::metric_data(receiver.raw)?;
-                let mut semantics = self.semantics(receiver.project)?;
+                let mut semantics = self.semantics()?;
                 semantics["method"] = json!("group_key_type");
                 semantics["left"] = json!(key.returns);
                 semantics["expression"] = json!(key.expression);
@@ -248,7 +248,7 @@ impl Graph {
     }
     fn apply_member_declaration(&self, receiver: &Expression, descriptor: &Value) -> Result<Value> {
         let raw = crate::catalog::metric_data(receiver.raw)?;
-        let mut request = self.semantics(receiver.project)?;
+        let mut request = self.semantics()?;
         request["left"] = json!(self.member_receiver_type(receiver)?);
         request["receiver_metric"] = json!(receiver.raw);
         let fact = if receiver.dimension {
@@ -338,7 +338,7 @@ impl Graph {
                 }
             }
         }
-        let mut temporal = self.semantics(receiver.project)?;
+        let mut temporal = self.semantics()?;
         temporal["method"] = json!("temporal_info");
         temporal["left"] = json!(receiver.dtype);
         let temporal = crate::set_requests::evaluate(&temporal)?["value"].clone();
@@ -365,7 +365,7 @@ impl Graph {
         receiver: &Expression,
         method: &str,
     ) -> Result<(Value, Vec<Value>)> {
-        let mut semantics = self.semantics(receiver.project)?;
+        let mut semantics = self.semantics()?;
         let candidates = self.lexical_candidates(record, receiver)?;
         let raw = crate::catalog::metric_data(receiver.raw)?;
         let lookup_type = self.member_receiver_type(receiver)?;

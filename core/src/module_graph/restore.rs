@@ -91,8 +91,8 @@ impl Graph {
                 let cell = CellId(text(&spec["cell"])?.into());
                 self.cells.insert(id, cell);
                 if spec["kind"] == "Error" {
-                    self.failed
-                        .insert(token.into(), text(&spec["message"])?.into());
+                    self.values.remove(&format!("{token}:native"));
+                    self.values.remove(&format!("{token}:type"));
                 } else if spec["kind"] == "Dimension" {
                     self.values
                         .insert(format!("{token}:type"), spec["key"].clone());

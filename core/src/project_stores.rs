@@ -332,6 +332,7 @@ pub(crate) fn dispatch(request: Value) -> Result<Value> {
         return Ok(json!(true));
     }
     if request["operation"] == "module_graph" && request["method"] == "append" {
+        let mut seeded = BTreeSet::new();
         for record in request["records"]
             .as_array()
             .ok_or("missing module records")?
@@ -364,7 +365,14 @@ pub(crate) fn dispatch(request: Value) -> Result<Value> {
             references(record, &mut targets);
             let error = (targets.len() > 1)
                 .then(|| CoreError::Invalid("value belongs to another project".into()));
-            context::enter(target, || crate::module_graph::append(record, error))?;
+            let builtin_context = if record["builtin_context"] == true && seeded.insert(address) {
+                &request["builtin_context"]
+            } else {
+                &Value::Null
+            };
+            context::enter(target, || {
+                crate::module_graph::append(record, error, builtin_context)
+            })?;
         }
         return Ok(json!(true));
     }

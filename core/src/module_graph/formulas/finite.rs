@@ -79,7 +79,7 @@ impl Graph {
                     let returns = contracts
                         .get(name)
                         .cloned()
-                        .unwrap_or(text(&self.semantics(first.project)?["null"])?.into());
+                        .unwrap_or(text(&self.semantics()?["null"])?.into());
                     let (raw, returns, cell) =
                         self.literal(&json!({"kind":"nil","value":null,"dtype":returns}), value)?;
                     inputs.push(cell);
@@ -147,7 +147,7 @@ impl Graph {
         if alternatives.is_empty() {
             return Err("dimension variants must be non-empty".into());
         }
-        let semantics = self.semantics(result.project)?;
+        let semantics = self.semantics()?;
         let mut variants = Vec::new();
         let mut inputs = Vec::new();
         for alternative in alternatives {
@@ -239,7 +239,7 @@ impl Graph {
     }
     pub(super) fn enumeration(&mut self, record: &Value) -> Result<()> {
         let enumeration = crate::finite::enumeration(&json!({"entries":record["entries"]}))?;
-        let semantics = self.semantics(0)?;
+        let semantics = self.semantics()?;
         let primitive = match text(&enumeration["kind"])? {
             "string" => "String",
             "number" => "Number",
