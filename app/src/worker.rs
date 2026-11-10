@@ -1454,6 +1454,10 @@ impl Worker {
             }
         }
         let value = result?;
+        *self.wave.entry("construction_barriers".into()).or_default() += value["transport"]
+            ["construction_barriers"]
+            .as_u64()
+            .unwrap_or(0);
         for key in [
             "marked",
             "checked_without_execution",
@@ -1514,7 +1518,7 @@ fn trace(operation: &str, response: &Value, elapsed: Duration) {
         .collect();
     eprintln!(
         "typeql-engine: {}",
-        json!({"operation":operation,"error":response["error"],"model_built":response["model_built"],"calls":t["calls"],"semantic_memo_hits":t["semantic_memo_hits"],"set_memo_hits":t["set_memo_hits"],"sent_bytes":t["sent_bytes"],"received_bytes":t["received_bytes"],"host_ns":host,"transport_ns":exchange.saturating_sub(host),"lua_ns":wall.saturating_sub(exchange),"wall_ns":wall,"top_count":top_count,"top_time":top_time,"modules":response["module_events"]})
+        json!({"operation":operation,"error":response["error"],"model_built":response["model_built"],"calls":t["calls"],"construction_barriers":t["construction_barriers"],"construction_methods":t["construction_methods"],"semantic_memo_hits":t["semantic_memo_hits"],"set_memo_hits":t["set_memo_hits"],"sent_bytes":t["sent_bytes"],"received_bytes":t["received_bytes"],"host_ns":host,"transport_ns":exchange.saturating_sub(host),"lua_ns":wall.saturating_sub(exchange),"wall_ns":wall,"top_count":top_count,"top_time":top_time,"modules":response["module_events"]})
     );
 }
 

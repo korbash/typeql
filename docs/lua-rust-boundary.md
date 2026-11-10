@@ -73,6 +73,9 @@ the inferred type, independently of the formula cell and native numeric keys.
 - `tq.case` sends ordered condition/result references and literals in one SDK
   node. Rust selects the source and uses the existing `Case` operation; Lua
   neither creates per-branch metrics nor queries inferred types.
+- Duration constructors also emit literal syntax. Rust validates the integral
+  count, applies the unit and creates the typed literal. This syntax can be used
+  in independent projects without sharing their native metric handles.
 - JSON-like `Value` requests and responses still exist at serialization and
   dispatch boundaries. Lowering builders can construct transport nodes before
   interning them; persistent formula storage validates and types them.
@@ -81,6 +84,15 @@ New semantic algorithms belong in Rust. Lua additions should be justified by a
 Lua runtime object, declaration/formula construction, table serialization,
 lexical scope, or presentation of Lua source/provenance. Arbitrary Lua execution
 must stay on the adapter side of this boundary.
+
+Model execution and publication count semantic queries as
+`construction_barriers`, including queries answered by transport memoization.
+Transport totals expose the methods responsible; request totals and wave counts
+are deltas, rather than process lifetime totals. Metadata/control operations are
+still included in the ordinary transport counters. The normal gate builds each
+public example in a fresh process and requires exactly zero construction barriers.
+The executable dimension examples run their assertions and SQL checks separately
+from require-time construction, in `examples/dimensions/verify.lua`.
 
 ## Native failures and Lua memory errors
 

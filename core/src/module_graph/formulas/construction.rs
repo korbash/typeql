@@ -7,11 +7,7 @@ impl Graph {
             "sdk" => self.sdk(record),
             "binary" => {
                 let operands = [&record["left"], &record["right"]];
-                let anchor = operands
-                    .iter()
-                    .find_map(|arg| arg.get("reference"))
-                    .ok_or("binary operation requires a metric")?;
-                let anchor = self.expression(anchor)?;
+                let anchor = self.value_anchor(operands)?;
                 let mut inputs = Vec::new();
                 let mut arguments = Vec::new();
                 let mut literals = Vec::new();
@@ -22,6 +18,12 @@ impl Graph {
                         inputs.push(value.cell);
                         arguments.push(json!({"handle":value.raw}));
                         types.push(json!(value.dtype));
+                        literals.push(Value::Null);
+                    } else if argument.get("duration_unit").is_some() {
+                        let (raw, dtype, cell) = self.literal(argument, &anchor)?;
+                        inputs.push(cell);
+                        arguments.push(json!({"handle":raw}));
+                        types.push(json!(dtype));
                         literals.push(Value::Null);
                     } else {
                         arguments
@@ -129,6 +131,17 @@ impl Graph {
         receiver: &Expression,
     ) -> Result<(u64, String, CellId)> {
         let semantics = self.semantics()?;
+        let normalized;
+        let argument = if let Some(unit) = argument.get("duration_unit") {
+            let dtype = text(&semantics["builtins"][text(unit)?])?;
+            let value = crate::context::with_sets(|engine| {
+                crate::temporal::duration_value(engine, dtype, &argument["value"])
+            })?;
+            normalized = json!({"kind":"number","dtype":dtype,"value":value});
+            &normalized
+        } else {
+            argument
+        };
         let carrier = match argument["kind"].as_str().unwrap_or("") {
             "nil" => "Null",
             "boolean" => "Bool",

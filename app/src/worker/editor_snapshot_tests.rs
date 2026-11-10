@@ -49,6 +49,20 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
             .as_nanos()
     ));
     example_workspace(&root);
+    let path = root.join("examples/dimensions/main.lua");
+    let mut source = fs::read_to_string(&path).unwrap();
+    // Keep branch/loop inspection coverage independent of the example's
+    // separate executable verification phase.
+    let branch = "for _, name in ipairs {'profiles'} do\n  if arg and arg[1]~='--check' then print('-- '..name) end\nend\n";
+    let end = source.find("return { schema =").unwrap();
+    source.insert_str(end, branch);
+    fs::write(&path, &source).unwrap();
+    let at = |needle: &str, inside: usize| {
+        let offset = source.find(needle).unwrap() + inside;
+        let prefix = &source[..offset];
+        json!({"line":prefix.bytes().filter(|b|*b==b'\n').count(),
+            "character":prefix.rsplit('\n').next().unwrap().encode_utf16().count()})
+    };
     fs::write(root.join("project.lua"), DIMENSIONS_MODEL).unwrap();
     fs::write(
         root.join("typeql.json"),
@@ -67,14 +81,12 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
         .unwrap()
         .wait(|| Instant::now() >= deadline)
         .unwrap();
-    let path = root.join("examples/dimensions/main.lua");
     let uri = file_uri(&path);
-    let source = fs::read_to_string(&path).unwrap();
     let documents = std::collections::HashMap::from([(
         uri.clone(),
         crate::requests::Document {
             probe_offsets: syntax::probe_offsets(&source).unwrap(),
-            text: source,
+            text: source.clone(),
             version: Some(1),
         },
     )]);
@@ -96,7 +108,7 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
         &root,
         &documents,
         "hover",
-        &json!({"textDocument":{"uri":uri},"position":{"line":8,"character":41}}),
+        &json!({"textDocument":{"uri":uri},"position":at("tq.defined",1)}),
         None,
     )
     .unwrap();
@@ -106,7 +118,7 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
         &root,
         &documents,
         "completion",
-        &json!({"textDocument":{"uri":uri},"position":{"line":8,"character":34}}),
+        &json!({"textDocument":{"uri":uri},"position":at("tq.defined",3)}),
         None,
     )
     .unwrap();
@@ -117,9 +129,12 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
         "{completion}"
     );
     for position in [
-        json!({"line":21,"character":34}),
-        json!({"line":35,"character":14}),
-        json!({"line":40,"character":72}),
+        at("WithConfirmation.confirmed", "WithConfirmation.".len() + 1),
+        at("{'id', User.id}", "{'id', User.".len() + 1),
+        at(
+            "'upper_name', OnlyBots.upper_name",
+            "'upper_name', OnlyBots.".len() + 1,
+        ),
     ] {
         let hover = crate::requests::evaluate_request(
             &mut reader,
@@ -139,13 +154,13 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
             "{hover}"
         );
     }
-    for character in [22, 34] {
+    for position in [at("User:filter", 6), at("User:in_", 6)] {
         let hover = crate::requests::evaluate_request(
             &mut reader,
             &root,
             &documents,
             "hover",
-            &json!({"textDocument":{"uri":uri},"position":{"line":38,"character":character}}),
+            &json!({"textDocument":{"uri":uri},"position":position}),
             None,
         )
         .unwrap();
@@ -181,7 +196,7 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
         &root,
         &documents,
         "hover",
-        &json!({"textDocument":{"uri":uri},"position":{"line":46,"character":38}}),
+        &json!({"textDocument":{"uri":uri},"position":at("print('-- '..name)",1)}),
         None,
     )
     .unwrap();
@@ -195,7 +210,7 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
         &root,
         &documents,
         "hover",
-        &json!({"textDocument":{"uri":uri},"position":{"line":46,"character":55}}),
+        &json!({"textDocument":{"uri":uri},"position":at("print('-- '..name)","print('-- '..".len()+1)}),
         None,
     )
     .unwrap();

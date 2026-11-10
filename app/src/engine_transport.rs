@@ -6,9 +6,11 @@ use typeql_protocol::{
     engine::{Call, Codec, Reply, VERSION},
     protocol,
 };
-#[derive(Default, serde::Serialize)]
+#[derive(Clone, Default, serde::Serialize)]
 pub struct Totals {
     synchronous_exchanges: u64,
+    construction_barriers: u64,
+    construction_methods: std::collections::BTreeMap<String, u64>,
     notifications: u64,
     set_memo_hits: u64,
     semantic_memo_hits: u64,
@@ -18,6 +20,43 @@ pub struct Totals {
     host_ns: u64,
     exchange_ns: u64,
     methods: std::collections::BTreeMap<String, (u64, u64)>,
+}
+impl Totals {
+    pub fn since(&self, before: &Self) -> Self {
+        let mut delta = self.clone();
+        macro_rules! subtract {
+            ($($field:ident),*) => { $(delta.$field = self.$field.saturating_sub(before.$field);)* };
+        }
+        subtract!(
+            synchronous_exchanges,
+            construction_barriers,
+            notifications,
+            set_memo_hits,
+            semantic_memo_hits,
+            calls,
+            sent_bytes,
+            received_bytes,
+            host_ns,
+            exchange_ns
+        );
+        delta.methods.retain(|name, counts| {
+            let old = before.methods.get(name).copied().unwrap_or_default();
+            counts.0 = counts.0.saturating_sub(old.0);
+            counts.1 = counts.1.saturating_sub(old.1);
+            counts.0 != 0 || counts.1 != 0
+        });
+        delta.construction_methods.retain(|name, count| {
+            *count = count.saturating_sub(
+                before
+                    .construction_methods
+                    .get(name)
+                    .copied()
+                    .unwrap_or_default(),
+            );
+            *count != 0
+        });
+        delta
+    }
 }
 struct Counted {
     file: File,
@@ -79,7 +118,19 @@ impl Transport {
         self.semantic_memo.clear();
         self.memo_bytes = 0;
     }
-    pub fn request(&mut self, call: Value) -> Result<Value, CoreError> {
+    pub fn request(&mut self, call: Value, construction: bool) -> Result<Value, CoreError> {
+        // Count queries before memo lookup: a transport cache must not hide a
+        // semantic read in a model. Ordinary metadata/control traffic remains
+        // visible in the existing exchange and per-method counters.
+        if construction && construction_query(&call) {
+            self.totals.construction_barriers += 1;
+            let method = format!(
+                "{}:{}",
+                call["operation"].as_str().unwrap_or(""),
+                call["method"].as_str().unwrap_or("")
+            );
+            *self.totals.construction_methods.entry(method).or_default() += 1;
+        }
         self.flush_notifications()?;
         if cacheable_set_query(&call) && std::env::var("TYPEQL_ENGINE_MEMO").as_deref() != Ok("0") {
             return self.immutable_set_query(call);
@@ -442,6 +493,18 @@ impl Transport {
             return Err(error);
         }
         Ok(values)
+    }
+}
+fn construction_query(call: &Value) -> bool {
+    match call["operation"].as_str().unwrap_or("") {
+        "storage" | "transport" | "diagnostics" => false,
+        "sets" => call["method"] != "restore",
+        "catalog" => !matches!(call["method"].as_str(), Some("register" | "restore")),
+        "module_graph" => matches!(
+            call["method"].as_str(),
+            Some("resolve" | "interface" | "resolve_member" | "check" | "diagnostics")
+        ),
+        _ => true,
     }
 }
 // Set nodes are immutable by key. Only replay canonical set queries that

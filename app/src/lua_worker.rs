@@ -19,6 +19,23 @@ impl Drop for CommandGuard {
         self.0.set(false);
     }
 }
+struct ConstructionScope {
+    active: Rc<Cell<bool>>,
+    previous: bool,
+}
+impl ConstructionScope {
+    fn enter(active: &Rc<Cell<bool>>) -> Self {
+        Self {
+            previous: active.replace(true),
+            active: active.clone(),
+        }
+    }
+}
+impl Drop for ConstructionScope {
+    fn drop(&mut self) {
+        self.active.set(self.previous)
+    }
+}
 struct ModelFactory {
     active: Rc<Cell<bool>>,
     project: Rc<RefCell<Option<Table>>>,
@@ -203,6 +220,7 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
         let module = lua.create_table()?;
         module.set("abi", ABI)?;
         let model_factory = Rc::new(Cell::new(false));
+        let construction = Rc::new(Cell::new(false));
         let model_project = Rc::new(RefCell::<Option<Table>>::new(None));
         let model_handles = Rc::new(RefCell::new(std::collections::HashMap::<u64, Table>::new()));
         let handles = model_handles.clone();
@@ -222,9 +240,11 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
         )?;
         let active = model_factory.clone();
         let project = model_project.clone();
+        let building = construction.clone();
         module.set(
             "model_factory",
             lua.create_function(move |_, factory: Function| {
+                let _construction = ConstructionScope::enter(&building);
                 let _scope = ModelFactory {
                     previous_active: active.replace(true),
                     previous_project: project.borrow_mut().take(),
@@ -234,28 +254,41 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
                 factory.call::<MultiValue>(())
             })?,
         )?;
+        let building = construction.clone();
+        module.set(
+            "construction_scope",
+            lua.create_function(move |_, body: Function| {
+                let _construction = ConstructionScope::enter(&building);
+                body.call::<MultiValue>(())
+            })?,
+        )?;
         let channel = transport.clone();
         module.set(
             "project",
-            lua.create_function(move |_, (spec, construct): (LuaValue, Function)| {
-                if model_factory.get() {
-                    if let Some(project) = model_project.borrow().as_ref() {
-                        return Ok(project.clone());
+            lua.create_function(
+                move |_, (spec, construct, flush): (LuaValue, Function, Option<Function>)| {
+                    if model_factory.get() {
+                        if let Some(project) = model_project.borrow().as_ref() {
+                            return Ok(project.clone());
+                        }
                     }
-                }
-                channel.borrow_mut().project_created();
-                let engine = channel.borrow().engine();
-                let existing = model_factory
-                    .get()
-                    .then(|| model_handles.borrow().get(&engine).cloned())
-                    .flatten();
-                let value: Table = construct.call((spec, model_factory.get(), existing))?;
-                if model_factory.get() {
-                    *model_project.borrow_mut() = Some(value.clone());
-                    model_handles.borrow_mut().insert(engine, value.clone());
-                }
-                Ok(value)
-            })?,
+                    if let Some(flush) = flush {
+                        flush.call::<()>(())?;
+                    }
+                    channel.borrow_mut().project_created();
+                    let engine = channel.borrow().engine();
+                    let existing = model_factory
+                        .get()
+                        .then(|| model_handles.borrow().get(&engine).cloned())
+                        .flatten();
+                    let value: Table = construct.call((spec, model_factory.get(), existing))?;
+                    if model_factory.get() {
+                        *model_project.borrow_mut() = Some(value.clone());
+                        model_handles.borrow_mut().insert(engine, value.clone());
+                    }
+                    Ok(value)
+                },
+            )?,
         )?;
         module.set(
             "environment_digest",
@@ -376,6 +409,7 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
         )?;
         let channel = transport.clone();
         let heap = exhausted.clone();
+        let building = construction;
         module.set(
             "request",
             lua.create_function(move |lua, input: LuaValue| {
@@ -391,7 +425,7 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
                         .exchange(json!({"operation":"storage","method":"abort"}));
                     return failure(lua, CoreError::Limit("Lua heap limit exceeded".into()));
                 }
-                match channel.borrow_mut().request(request) {
+                match channel.borrow_mut().request(request, building.get()) {
                     Ok(value) => Ok(MultiValue::from_vec(vec![to_lua(lua, &value)?])),
                     Err(error) => failure(lua, error),
                 }
@@ -561,6 +595,7 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
     }
     fn evaluate(&self, message: Value) -> Value {
         let start = Instant::now();
+        let before = self.transport.borrow().totals.clone();
         if let Some(engine) = message["engine"].as_u64() {
             self.transport.borrow_mut().bind(engine);
         }
@@ -576,7 +611,8 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
             from_lua(&self.lua, value)
         })();
         let mut response=result.unwrap_or_else(|e|json!({"ok":false,"error":e.to_string(),"code":if self.exhausted.get() || matches!(e,mlua::Error::MemoryError(_)){"resource-limit"}else{"invalid-request"}}));
-        response["transport"] = serde_json::to_value(&self.transport.borrow().totals).unwrap();
+        response["transport"] =
+            serde_json::to_value(self.transport.borrow().totals.since(&before)).unwrap();
         response["transport"]["wall_ns"] = json!(start.elapsed().as_nanos() as u64);
         response
     }

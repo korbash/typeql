@@ -99,6 +99,28 @@ impl Graph {
     }
     pub(super) fn sdk(&mut self, record: &Value) -> Result<()> {
         match text(&record["name"])? {
+            "duration" => {
+                let anchor = self.value_anchor([])?;
+                let semantics = self.semantics()?;
+                let dtype = text(&semantics["builtins"][text(&record["value"]["duration_unit"])?])?;
+                let value = crate::context::with_sets(|engine| {
+                    crate::temporal::duration_value(engine, &dtype, &record["value"]["value"])
+                })?;
+                let (raw, dtype, _) = self.literal(
+                    &json!({"kind":"number","dtype":dtype,"value":value}),
+                    &anchor,
+                )?;
+                self.expression_result(
+                    record,
+                    &anchor,
+                    raw,
+                    &dtype,
+                    "literal",
+                    vec![type_cell(&dtype, &self.named_types)?],
+                    json!(value),
+                    None,
+                )
+            }
             "result" => self
                 .sdk_result(record)
                 .map_err(|error| format!("result {}: {error}", record["description"]).into()),

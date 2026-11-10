@@ -227,7 +227,7 @@ function M.new(overlays,failures,retry_modules,read_only)
         environment[probe]=function(offset) current_session.capture(path,offset) end
         source=instrument(source,offsets,probe)
       end
-      local value=definitions.with_inputs(assert(load(source,'@'..path,'t',environment)))
+      local value=definitions.with_inputs(assert(load(source,'@'..path,'t',environment)),name,path)
       do
         -- A completed module also proves which top-level branches did not
         -- run. Replace captures from an earlier execution with empty scopes;

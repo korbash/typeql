@@ -11,7 +11,12 @@ local function failure(message,code)
 end
 M.environment_digest=function(value) return native.environment_digest(value) or json.null end
 M.node_reference=native.node_reference;M.reference_generation=native.reference_generation
-M.project=native.project;M.model_factory=native.model_factory;M.project_handle=native.project_handle
+function M.project(spec,construct)
+  local declarations=package.loaded['typeql.runtime.declarations']
+  return native.project(spec,construct,declarations and declarations.flush)
+end
+M.model_factory=native.model_factory;M.project_handle=native.project_handle
+M.construction_scope=native.construction_scope
 M.transmissions=native.transmissions;M.same_store=native.same_store
 M.transport_totals=native.transport_totals
 function M.emit(request)

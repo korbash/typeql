@@ -11,7 +11,7 @@ function M.evaluate(message)
     local complete=operation=='hover' or operation=='completion' or operation=='definition' or operation=='diagnostic' or operation=='explorer'
       or message.builder and (operation=='model' or operation=='recalculate')
     N.request{operation='transport',method='publication',complete=complete==true}
-    return N.command(function()
+    local execute=function() return N.command(function()
       if message.operation=='model' then work=N.request{operation='storage',method='stale_work'} end
       local S=require('typeql.lsp.session')
       session=S.new(message.overlays,message.module_failures,message.retry_modules,message.operation=='diagnostic')
@@ -82,7 +82,11 @@ function M.evaluate(message)
         work=N.request{operation='storage',method='stale_work'}
       end
       return result
-    end)
+    end) end
+    if message.builder and (operation=='model' or operation=='recalculate' or operation=='module' and message.request.model) then
+      return N.construction_scope(execute)
+    end
+    return execute()
   end,debug.traceback)
   local stats=ok and N.request{operation='storage',method='stats'}
   if ok and session then require('typeql.lsp.session').committed(session) end

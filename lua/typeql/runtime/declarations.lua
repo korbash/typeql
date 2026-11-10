@@ -338,6 +338,7 @@ local function argument(value)
   if D.sets.is(value) then return {reference=D.stored_owner(value) and M.reference(value),dimension=M.reference(value,'type'),sets=sets(value)} end
   if D.is(value) or require('typeql.metric').is_metric(value) then
     local state=D.is(value) and D.state(value)
+    if state and rawget(state,'literal_syntax') then return state.literal_syntax end
     return {reference=M.reference(value),member_of=state and state.member_of and M.reference(state.member_of,'type'),
       member=state and state.member and M.reference(state.member)}
   end
@@ -358,6 +359,12 @@ local function argument(value)
   end
   assert(type(value)=='string' or type(value)=='number' or type(value)=='boolean','expected scalar expression')
   return {kind=type(value),value=N.scalar(value)}
+end
+function M.duration(name,value)
+  local syntax={kind='number',value=N.scalar(value),duration_unit=name}
+  local result=node('sdk',nil,{name='duration',value=syntax})
+  require('typeql.dimensions.core').state(result).literal_syntax=syntax
+  return result
 end
 function M.case(branches,default)
   assert(type(branches)=='table' and #branches>0,'tq.case expects an ordered non-empty array of branches')
@@ -644,7 +651,8 @@ function M.binary(left,right,operator)
   local D=require('typeql.dimensions.core')
   local E=require('typeql.metric')
   local peer=(D.is(left) or E.is_metric(left)) and left or right
-  return node('binary',(D.is(peer) and D.state(peer) or E.state(peer)).project,{left=argument(left),right=argument(right),operator=operator,raw_result=not D.is(peer)})
+  local function project(value) return (D.is(value) and D.state(value) or E.is_metric(value) and E.state(value) or {}).project end
+  return node('binary',project(left) or project(right),{left=argument(left),right=argument(right),operator=operator,raw_result=not D.is(peer)})
 end
 function M.unary(value,operator)
   local D=require('typeql.dimensions.core')

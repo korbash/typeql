@@ -13,6 +13,20 @@ local function fixture()
 end
 
 describe('Built-in dimensions and temporal precision',function()
+  it('constructs durations without semantic barriers and reuses their syntax across projects',function()
+    local native=require('typeql.native')
+    local before=native.transport_totals().construction_barriers
+    local duration=native.construction_scope(function() return tq.hours(1) end)
+    expect.equal(native.transport_totals().construction_barriers,before)
+    for i=1,2 do
+      local p=tq.project()
+      local Event=p:dimension('DurationEvent',tq.Integer)
+      p:metric(Event,'at',tq.Hour)
+      expect.equal(tq.type_of(duration+Event.at),tq.Hour)
+      expect.equal(tq.type_of(Event.at+duration),tq.Hour)
+    end
+    expect.equal(tq.type_of(tq.hours(1)+tq.minutes(1)),tq.Minutes)
+  end)
   it('types row_number as an integer even on a nullable receiver and validates ordering',function()
     local p=tq.project()
     local Event=p:dimension{name='NumberedEvent',metrics={

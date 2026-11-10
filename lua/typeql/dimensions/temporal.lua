@@ -28,12 +28,5 @@ function M.instant(raw)
   local call=native.request{operation='temporal',method='instant_cast',dtype=S.state(E.state(raw).type).key}
   return call=='cast' and E.dimension_cast(raw,T.datetime) or E.scalar_call(raw,call,T.datetime)
 end
-function M.install(C)
-  function M.duration(name,value)
-    local plan=request('duration',nil,nil,{name=name,value=native.scalar(value)})
-    local t=S.from_key(plan.type)
-    return C.wrap(E.literal(nil,plan.value,nil,t),t)
-  end
-
-end
+function M.duration(name,value) return require('typeql.runtime.declarations').duration(name,value) end
 return M

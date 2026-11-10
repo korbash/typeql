@@ -4,11 +4,6 @@ local schema = require('examples.dimensions.schema')
 local storage = require('examples.dimensions.storage')
 local User, Bot, Deal = schema.User, schema.Bot, schema.Deal
 
-assert(tq.is_subtype(Bot, User))
-assert(tq.is_subtype(User | User, User))
-assert(tq.is_subtype(tq.True | tq.False, tq.Bool))
-assert(tq.contains(tq.Bool, false))
-assert(tq.contains(tq.Null, tq.null))
 
 -- Values retain null; a metric used as a dimension excludes only null.
 local WithConfirmation = tq.defined(User.confirmed)
@@ -41,9 +36,5 @@ local narrowed = tq.result('Narrowed domain and frozen computed metric', {
   {'id', OnlyBots.id}, {'name', OnlyBots.name}, {'upper_name', OnlyBots.upper_name},
 })
 local queries = { narrowed=narrowed, inverse=inverse, membership=membership, profiles = profiles, confirmed = confirmed_profiles, sales = by_email, bots = bots }
-for _, name in ipairs { 'profiles', 'confirmed', 'sales', 'bots', 'inverse', 'membership', 'narrowed' } do
-  local sql = tq.compile_sql(queries[name])
-  assert(#sql > 0)
-  if arg and arg[1] ~= '--check' then print('-- ' .. name .. '\n' .. sql .. '\n') end
-end
+if ...==nil then require('examples.dimensions.verify').main(User,Bot,queries) end
 return { schema = schema, storage = storage, queries = queries }

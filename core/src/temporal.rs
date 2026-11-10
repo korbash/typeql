@@ -98,6 +98,19 @@ fn plan(
     Ok(value)
 }
 
+pub(crate) fn duration_value(
+    engine: &Engine,
+    dtype: &str,
+    value: &Value,
+) -> Result<f64, crate::CoreError> {
+    let count = value
+        .as_f64()
+        .filter(|v| v.is_finite() && v.fract() == 0.)
+        .ok_or("duration count must be a finite integer")?;
+    let step = engine.node(dtype)?.step.ok_or("unknown duration unit")?;
+    Ok(count * step)
+}
+
 pub(crate) fn analyze(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
     let a = request["left"].as_str().unwrap_or("0");
     let b = request["right"].as_str().unwrap_or("0");
@@ -110,16 +123,6 @@ pub(crate) fn analyze(engine: &mut Engine, request: &Value) -> Result<Value, cra
             let mut n = (*engine.node(&i.dtype)?).clone();
             n.temporal = i.kind.into();
             engine.accepts(&n, &request["value"]).map(|v| json!(v))
-        }
-        "temporal_duration" => {
-            let count = request["value"]
-                .as_f64()
-                .filter(|v| v.is_finite() && v.fract() == 0.)
-                .ok_or("duration count must be a finite integer")?;
-            let name = request["name"].as_str().unwrap_or("");
-            let key = builtin(request, name)?;
-            let step = engine.node(key)?.step.ok_or("unknown duration unit")?;
-            Ok(json!({"type":key,"value":count*step}))
         }
         "temporal_method" => {
             let Some(i) = info(engine, a, request)? else {

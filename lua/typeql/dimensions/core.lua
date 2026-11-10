@@ -91,6 +91,7 @@ end
 function M.restore_expression(state,recorded)
   if recorded then
     local pending=rawget(es,recorded)
+    if pending then state.literal_syntax=rawget(pending,'literal_syntax') end
     if pending and pending.declaration then
       state.domain=rawget(pending,'domain') or state.domain;state.source=rawget(pending,'source') or state.source;state.implementation=rawget(pending,'implementation')
       state.definition=rawget(pending,'definition') or state.definition;state.doc=rawget(pending,'doc') or state.doc
@@ -770,6 +771,5 @@ function M.compile(value)
   local p=engine.state(raw).project
   return p:compile_sql(raw)
 end
-temporal.install(M)
 M.temporal=temporal
 return M
