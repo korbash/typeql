@@ -7,6 +7,7 @@ impl Graph {
         receiver: &Expression,
     ) -> Result<Vec<Value>> {
         fn collect(
+            graph: &Graph,
             id: u64,
             origin: &str,
             wanted: Option<&str>,
@@ -30,19 +31,59 @@ impl Graph {
                     );
                 }
                 Some("Dimension") => {
-                    let members = crate::context::with(|c| {
+                    if let Some(facade) = value["key"]
+                        .as_str()
+                        .and_then(|key| graph.type_facades.get(key))
+                        .filter(|facade| **facade != id)
+                    {
+                        collect(graph, *facade, "import", wanted, out, visited)?;
+                    }
+                    for child in [
+                        &value["canonical"],
+                        &value["shape"]["left"],
+                        &value["shape"]["right"],
+                    ]
+                    .into_iter()
+                    .chain(value["shape"]["parts"].as_array().into_iter().flatten())
+                    .chain(
+                        value["shape"]["fields"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|field| &field["dtype"]),
+                    )
+                    .filter_map(Value::as_u64)
+                    {
+                        collect(graph, child, "import", wanted, out, visited)?;
+                    }
+                    let catalog = crate::context::with(|c| {
                         c.store.evaluate(
                             &json!({"method":"definition_catalog","scope":id,"name":wanted}),
                         )
                     })?;
-                    for member in members
+                    for member in catalog
                         .as_array()
                         .into_iter()
                         .flatten()
                         .filter_map(Value::as_u64)
                     {
                         if member != id {
-                            collect(member, "import", wanted, out, visited)?;
+                            collect(graph, member, "import", wanted, out, visited)?;
+                        }
+                    }
+                    let members = match value["cell"].as_str() {
+                        Some(cell) => crate::context::with(|c| c.store.cell_members(cell))?,
+                        None => Vec::new(),
+                    };
+                    for (name, binding) in members {
+                        if wanted.is_some_and(|wanted| name != wanted) {
+                            continue;
+                        }
+                        let Some(member) = binding.metadata["facade"].as_u64() else {
+                            continue;
+                        };
+                        if member != id {
+                            collect(graph, member, "import", wanted, out, visited)?;
                         }
                     }
                 }
@@ -53,7 +94,7 @@ impl Graph {
                         .flat_map(|m| m.values())
                         .filter_map(Value::as_u64)
                     {
-                        collect(member, "import", wanted, out, visited)?;
+                        collect(graph, member, "import", wanted, out, visited)?;
                     }
                 }
                 _ => (),
@@ -84,8 +125,9 @@ impl Graph {
             let Ok(value) = read(id) else {
                 continue;
             };
-            if let Some(path) = value["definition"]["path"]
+            if let Some(path) = entry["definition"]["path"]
                 .as_str()
+                .or_else(|| value["definition"]["path"].as_str())
                 .or_else(|| value["syntax"]["definition"]["path"].as_str())
             {
                 if record["scope"]["path"] != path {
@@ -93,6 +135,7 @@ impl Graph {
                 }
             }
             collect(
+                self,
                 id,
                 entry["origin"].as_str().unwrap_or("outer"),
                 wanted,
@@ -101,12 +144,23 @@ impl Graph {
             )?;
         }
         collect(
+            self,
             receiver.facade,
             "import",
             wanted,
             &mut candidates,
             &mut visited,
         )?;
+        if let Some(source) = receiver.source.filter(|source| *source != receiver.facade) {
+            collect(
+                self,
+                source,
+                "import",
+                wanted,
+                &mut candidates,
+                &mut visited,
+            )?;
+        }
         if let Some(wanted) = wanted.filter(|_| receiver.dimension) {
             if let Some(binding) =
                 crate::context::with(|c| c.store.cell_name(&receiver.cell.0, wanted))?
@@ -116,6 +170,7 @@ impl Graph {
                 if identity_alias {
                     if let Some(facade) = binding.metadata["facade"].as_u64() {
                         collect(
+                            self,
                             facade,
                             "import",
                             Some(wanted),
@@ -184,6 +239,47 @@ impl Graph {
             }
             scope = record["scope"]["scopes"][id as usize]["parent"].as_u64();
         }
+        let lexical_visible = |definition: &Value| {
+            let scope = &record["scope"];
+            definition["line"].as_u64().unwrap_or(0) <= scope["line"].as_u64().unwrap_or(0)
+                && definition["scope_id"]
+                    .as_u64()
+                    .is_none_or(|id| ancestors.contains(&id))
+                && (definition["main"] == true
+                    || scope["first"].is_null()
+                    || definition["first"].as_u64().unwrap_or(0)
+                        <= scope["first"].as_u64().unwrap_or(0)
+                        && definition["last"].as_u64().unwrap_or(0)
+                            >= scope["last"].as_u64().unwrap_or(0))
+        };
+        let visible = |definition: &Value| {
+            let scope = &record["scope"];
+            // A captured object can escape the function that declared its
+            // members. Those members are imports here, not local bindings.
+            let escaped = definition["main"] != true
+                && definition["first"].as_u64().is_some_and(|first| first > 0)
+                && scope["line"].as_u64().is_some_and(|line| {
+                    line < definition["first"].as_u64().unwrap()
+                        || line > definition["last"].as_u64().unwrap_or(u64::MAX)
+                });
+            definition["path"] != scope["path"]
+                || scope["line"].as_u64().is_none()
+                || escaped
+                || definition["line"].as_u64().unwrap_or(0) <= scope["line"].as_u64().unwrap_or(0)
+        };
+        candidates.retain(|facade, value| {
+            if value["syntax"]["result_local"] == true {
+                return true;
+            }
+            self.declaration_bindings.get(facade).map_or_else(
+                || visible(&value["syntax"]["definition"]),
+                |bindings| {
+                    bindings
+                        .iter()
+                        .any(|binding| visible(&binding["definition"]))
+                },
+            )
+        });
         let mut indexed_bindings = Vec::new();
         let mut indexed_facades = std::collections::BTreeSet::new();
         for facade in indexed
@@ -191,6 +287,7 @@ impl Graph {
             .into_iter()
             .flatten()
             .filter_map(Value::as_u64)
+            .filter(|facade| candidates.contains_key(facade))
         {
             let value = read(facade)?;
             let base = &value["syntax"];
@@ -206,18 +303,7 @@ impl Graph {
                 syntax["definition"] = binding["definition"].clone();
                 syntax["doc"] = binding["doc"].clone();
                 let d = &syntax["definition"];
-                let scope = &record["scope"];
-                if (d["scope_id"]
-                    .as_u64()
-                    .is_none_or(|id| ancestors.contains(&id)))
-                    && d["path"] == scope["path"]
-                    && d["line"].as_u64().unwrap_or(0) <= scope["line"].as_u64().unwrap_or(0)
-                    && (d["main"] == true
-                        || scope["first"].is_null()
-                        || d["first"].as_u64().unwrap_or(0) <= scope["first"].as_u64().unwrap_or(0)
-                            && d["last"].as_u64().unwrap_or(0)
-                                >= scope["last"].as_u64().unwrap_or(0))
-                {
+                if d["path"] == record["scope"]["path"] && lexical_visible(d) {
                     indexed_facades.insert(facade);
                     indexed_bindings.push(json!({"facade":facade,"reference":binding["reference"],"origin":"outer","syntax":syntax}));
                 }
@@ -232,10 +318,14 @@ impl Graph {
         let mut aliases = Vec::new();
         let mut alias_references = std::collections::BTreeSet::new();
         for entry in record["scope"]["values"].as_array().into_iter().flatten() {
-            let Some(reference) = entry["reference"].as_str() else {
+            let Some(reference) = entry["token"]
+                .as_str()
+                .map(|token| format!("@{token}"))
+                .or_else(|| entry["reference"].as_str().map(str::to_owned))
+            else {
                 continue;
             };
-            if !entry["definition"].is_object() || !alias_references.insert(reference) {
+            if !entry["definition"].is_object() || !alias_references.insert(reference.clone()) {
                 continue;
             }
             let Ok(value) = self.resolve(&entry["reference"]) else {

@@ -109,7 +109,7 @@ pub(crate) enum LexicalObject {
 /// Bump when a persisted row codec or index meaning changes.
 const SCHEMA_VERSION: u32 = 15;
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 2;
+pub(crate) const SEMANTICS_VERSION: u32 = 3;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const REFERENCES: TableDefinition<u64, u8> = TableDefinition::new("objects.reference_containers");
 const READINESS: TableDefinition<u64, u8> = TableDefinition::new("objects.readiness");

@@ -185,36 +185,6 @@ impl Graph {
             ..receiver.clone()
         })
     }
-    pub(super) fn apply_declaration(&self, receiver: &Expression, syntax: &Value) -> Result<Value> {
-        let domain = self.expression(&syntax["domain"])?;
-        let raw = crate::catalog::metric_data(receiver.raw)?;
-        let raw_domain = crate::catalog::metric_data(domain.raw)?;
-        let result_type = key(integer(&syntax["dtype"])?)?;
-        let mut semantics = self.semantics(receiver.project)?;
-        semantics["method"] = json!("application");
-        semantics["left"] = json!(receiver.dtype);
-        semantics["domain"] = json!(domain.dtype);
-        semantics["result"] = json!(result_type);
-        semantics["domain_chain"] = json!([receiver.dtype]);
-        semantics["dimension"] = json!(receiver.dimension);
-        semantics["identity"] = syntax["identity"].clone();
-        semantics["formula"] = syntax["formula"].clone();
-        semantics["projection"] = json!(receiver.projection.is_some());
-        semantics["lifted"] = syntax["lifted"].clone();
-        let fact = if receiver.dimension {
-            raw.fields
-                .get("__fact")
-                .or_else(|| raw.fields.get("id"))
-                .copied()
-        } else {
-            Some(receiver.raw)
-        };
-        crate::lowering::apply(
-            &json!({"semantics":semantics,"project":read(receiver.project)?["native_id"],"receiver":receiver.raw,"value":syntax["value"],
-            "domain":domain.raw,"fact":fact,"internal":syntax["internal"],"name":syntax["name"],"source_type":raw_domain.source(),"projection":receiver.projection,
-            "graph":{"version":1,"arena":true,"plans":[],"source":{"tag":"unit"}}}),
-        )
-    }
     pub(super) fn presentation_call(
         &mut self,
         record: &Value,

@@ -233,15 +233,16 @@ function M.metrics(project,domain,spec)
   D.catalog(domain,catalog)
   return domain
 end
-local function lexical(project)
+local function lexical(project,context)
   local D=require('typeql.dimensions.core')
-  local context=D.scope.capture()
+  context=context or D.scope.capture()
   local definitions=package.loaded['typeql.runtime.definitions']
   local values,seen=J.array(),{}
   local function visit(value,origin,depth)
     if type(value)~='table' then return end
     local owner=D.stored_owner(value) or D.is_expr(value) and D.state(value)
       or require('typeql.namespaces').state(value)
+    if not project and owner then project=owner.project end
     if owner and owner.roots and rawequal(owner.project,project) then
       for rank,namespace in ipairs(owner.order) do
         values[#values+1]={reference=M.reference(namespace),origin='import',namespace_rank=rank,serial=owner.serial}
@@ -251,7 +252,7 @@ local function lexical(project)
     local ref=symbols[value] or definitions and definitions.known_id(value)
     if ref and owner and rawequal(owner.project,project) then
       local entry=D.scope.entry(value)
-      values[#values+1]={reference=ref,origin=origin,definition=entry and entry.definition and location(entry.definition)};return
+      values[#values+1]={reference=ref,token=type(ref)=='string' and ref:sub(2) or nil,origin=origin,definition=entry and entry.definition and location(entry.definition)};return
     end
     if D.is(value) or owner then return end
     if type(ref)=='number' and N.same_store(ref) then values[#values+1]={reference=ref,origin=origin};return end
@@ -262,7 +263,52 @@ local function lexical(project)
   end
   for name,value in pairs(context.values or {}) do visit(value,context.locals and context.locals[name] and 'local' or 'outer',0) end
   return {values=values,path=context.path,line=context.line,first=context.first,last=context.last,
-    scope_id=context.scope and context.scope.id,scopes=context.path and D.scope.scopes(context.path)}
+    scope_id=context.scope and context.scope.id,scopes=context.path and D.scope.scopes(context.path)},project
+end
+local function catalogue_request(value,context,fields)
+  local D=require('typeql.dimensions.core')
+  fields.operation='module_graph';fields.receiver=M.reference(value)
+  M.materialize(value)
+  fields.scope=lexical(D.state(value).project,context)
+  return N.request(fields)
+end
+function M.resolve_member(value,name,context)
+  local result=catalogue_request(value,context,{method='resolve_member',name=name})
+  if result==J.null then return nil end
+  local candidate=result.candidate
+  candidate.value=M.record(candidate.reference) or require('typeql.runtime.definitions').get(candidate.facade)
+  candidate.entry=require('typeql.dimensions.scope').entry(candidate.value)
+  return candidate,result.full
+end
+function M.interface(value,context,options)
+  local D=require('typeql.dimensions.core');local E=require('typeql.metric');options=options or {}
+  local result,unowned
+  if D.sets.is(value) and not D.stored_owner(value) then
+    local scope,project=lexical(nil,context)
+    if not project then local result=E.builtin_interface(nil,{type=value,dimension_kind='dimension'});result.metrics={};return result end
+    unowned=true
+    result=N.request{operation='module_graph',method='interface',receiver_type=M.reference(value,'type'),project=M.reference(project),scope=scope,semantic=true,all_namespaces=options.all_namespaces}
+  else
+    result=catalogue_request(value,context,{method='interface',semantic=options.semantic,all_namespaces=options.all_namespaces})
+  end
+  local definitions=require('typeql.runtime.definitions')
+  for _,entry in ipairs(result.metrics) do
+    for key,child in pairs(entry) do if child==J.null then entry[key]=nil end end
+    if entry.declaration then
+      local declaration=M.record(entry.declaration_reference) or definitions.get(entry.declaration)
+      entry.definition=D.state(declaration).definition
+      entry.declaration=nil;entry.declaration_reference=nil
+    end
+    if entry.metric then
+      entry.metric=definitions.get(entry.metric)
+      if entry.lowering_error then
+        local state={};for key,child in pairs(D.state(entry.metric)) do state[key]=child end
+        state.lowering_error=entry.lowering_error;entry.metric=D.restore_expression(state)
+      end
+    end
+    if entry.domain then entry.domain=definitions.get(entry.domain) end
+  end
+  return E.interface_functions(result,not unowned and D.unwrap(value) or nil)
 end
 local function node(kind,project,fields)
   local ref=token()

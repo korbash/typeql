@@ -748,6 +748,9 @@ function M.builtin_interface(metric,options)
   local packet={operation='operations',method='interface',shape=state.shape,type_query=sets.prepare('storage',state.type)}
   for key,value in pairs(options or {}) do if key~='type' then packet[key]=value end end
   local response=require('typeql.native').request(packet)
+  return M.interface_functions(response,metric)
+end
+function M.interface_functions(response,metric)
   if not metric then return response end
   for _,items in ipairs{response.functions,response.common_functions} do
     for i,item in ipairs(items) do

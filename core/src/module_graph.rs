@@ -221,6 +221,10 @@ fn type_cell(key: &str, named: &BTreeMap<String, CellId>) -> Result<CellId> {
     }
     let mut inputs = Vec::new();
     for name in ["parent", "left", "right", "primitive"] {
+        // Atom primitives are storage tags; literal primitives are type keys.
+        if node.tag == "atom" && name == "primitive" {
+            continue;
+        }
         let key = data[name].as_str().unwrap_or("").to_owned();
         if !key.is_empty() && crate::context::with_sets(|e| e.node(&key)).is_ok() {
             inputs.push(type_cell(&key, named)?);
@@ -1551,6 +1555,14 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
                 graph.flush()?;
                 graph.resolve(&request["value"])
             }
+            "interface" => {
+                graph.flush()?;
+                graph.member_interface(request)
+            }
+            "resolve_member" => {
+                graph.flush()?;
+                graph.resolve_member(request)
+            }
             _ => Err("unknown module graph method".into()),
         }
     })
@@ -1736,6 +1748,62 @@ mod tests {
         engine
             .request(json!({"operation":"module_graph","method":"validate"}))
             .unwrap();
+    }
+    #[test]
+    fn restored_identity_members_keep_their_declaration_and_formula() {
+        let mut engine = crate::Engine::memory().unwrap();
+        engine.command("begin").unwrap();
+        engine.request(json!({"operation":"module_graph","method":"append","records":[
+            {"kind":"project","ref":"@typeql:p","model":true,"sets":[
+                {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
+                {"key":"number","tag":"atom","name":"Number","primitive":"number"},
+                {"key":"null","tag":"atom","name":"Null"},
+                {"key":"record","tag":"atom","name":"Record","primitive":"record"}],
+                "builtins":[{"key":"number","name":"Number"},{"key":"null","name":"Null"},{"key":"record","name":"Record"}]},
+            {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"IdentityRow","representation":"number","record_type":"record","null":"null"},
+            {"kind":"field","ref":"@typeql:id","project":"@typeql:p","domain":"@typeql:d","name":"id","returns":"number","null":"null","inverse_alias":true,"unique":true,"lowered":true},
+            {"kind":"member","ref":"@typeql:applied","receiver":"@typeql:d","name":"id"},
+            {"kind":"member","ref":"@typeql:warm","receiver":"@typeql:applied","name":"id"}
+        ]})).unwrap();
+        let resolve = |reference: &str| {
+            engine
+                .request(json!({"operation":"module_graph","method":"resolve","value":reference}))
+                .unwrap()
+        };
+        let applied = integer(&resolve("@typeql:applied")).unwrap();
+        let declaration = integer(&resolve("@typeql:id")).unwrap();
+        let warm = resolve("@typeql:warm");
+        crate::context::enter(engine.0.clone(), || {
+            let mut graph = engine.0.module_graph.borrow_mut();
+            assert_eq!(
+                graph.expression(&json!(applied))?.declaration,
+                Some(declaration)
+            );
+            graph.expressions.clear();
+            assert_eq!(
+                graph.expression(&json!(applied))?.declaration,
+                Some(declaration)
+            );
+            Ok::<_, CoreError>(())
+        })
+        .unwrap();
+        engine
+            .request(
+                json!({"operation":"module_graph","method":"append","records":[
+                    {"kind":"member","ref":"@typeql:cold","receiver":applied,"name":"id"}
+                ]}),
+            )
+            .unwrap();
+        let cold = resolve("@typeql:cold");
+        assert_eq!(cold, warm);
+        crate::context::enter(engine.0.clone(), || {
+            assert_eq!(
+                engine.0.module_graph.borrow().expression(&cold)?.dtype,
+                "number"
+            );
+            Ok::<_, CoreError>(())
+        })
+        .unwrap();
     }
     #[test]
     fn cold_type_metadata_copy_uses_the_saved_declaration_cell() {

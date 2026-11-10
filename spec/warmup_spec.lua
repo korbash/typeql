@@ -483,6 +483,42 @@ describe('Warmup caches',function()
     expect.equal(doc.kind,'dimension')
     expect.equal(native.request{operation='diagnostics'}.storage.cells_created,before)
   end)
+  it('includes lexical declarations on an unowned built-in type interface',function()
+    local p=tq.project()
+    local Source=p:dimension{name='BuiltinInterfaceSource',one_of={'old','current'}}
+    expect.truthy(S.subtype(Source,tq.String))
+    local id=Source.id
+    local context=D.scope.capture()
+    context.values={Source=Source,id=id};context.locals={Source=true,id=true}
+    local interface=tq.String:interface(context,{semantic=true})
+    expect.equal(#interface.metrics,1)
+    expect.equal(interface.metrics[1].name,'id')
+    expect.truthy(S.equal(tq.type_of(interface.metrics[1].metric),tq.String|tq.Null))
+    local definition=D.scope.entry(Source).definition
+    expect.equal(interface.metrics[1].definition.path,definition.path)
+    expect.equal(interface.metrics[1].definition.line,definition.line)
+    local line=context.line
+    context.line=definition.line-1
+    expect.equal(#tq.String:interface(context,{semantic=true}).metrics,0)
+    context.line=line
+    context.values={unrelated=p:namespace('UnrelatedInterface')}
+    expect.equal(#tq.String:interface(context,{semantic=true}).metrics,0)
+  end)
+  it('prefers group keys to ambiguous applicable declarations in editor catalogues',function()
+    local p=tq.project()
+    local Numeric=p:dimension(tq.Number,'CatalogueKeyNumbers')
+    local a=p:metric(Numeric,'id',tq.String)
+    local b=p:metric(Numeric,'id',tq.String)
+    local Rows=p:catalog{name='CatalogueKeyRows',metrics={id=tq.returns(tq.Number),amount=tq.returns(tq.Number)},rows={{id=1,amount=2}}}
+    local grouped=Rows.amount:sum{by=Rows.amount}:keys{id=1}
+    expect.truthy(S.equal(tq.type_of(grouped.id),tq.Number))
+    local key
+    for _,entry in ipairs(grouped:interface(D.scope.capture(),{semantic=true}).metrics) do if entry.name=='id' then key=entry end end
+    expect.truthy(key)
+    expect.falsy(key.error)
+    expect.truthy(key.group_key)
+    expect.truthy(S.equal(tq.type_of(key.metric),tq.Number))
+  end)
   it('constructs public declarations and namespace exports without synchronous exchanges',function()
     local native=require('typeql.native')
     local records=require('typeql.runtime.declarations')

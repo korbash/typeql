@@ -125,8 +125,7 @@ function M.project_state(p)
   projects[p]=projects[p] or {state=state,id=state.native_id,declarations={},pending={},dimensions={},by_key={},handles={},revision=0}
   return projects[p]
 end
-local backing,wrap,apply,resolve,member
-local project_receiver
+local backing,wrap,apply,member
 local function unview(t) return ds[t] and ds[t].type or t end
 function M.type_of(x)
   if facts[x] then return facts[x].type end
@@ -416,98 +415,7 @@ function M.accessible_types(dtype)
   for _,part in ipairs(result) do part.type=sets.from_key(part.type) end
   return result
 end
-local function decode_candidates(entries,available)
-  local candidates={}
-  for _,entry in ipairs(entries or {}) do
-    local candidate={};for k,v in pairs(available[entry.id]) do candidate[k]=v end
-    candidate.path=entry.path;candidate.result_local=entry.result_local
-    if #entry.aliases>0 then
-      candidate.name_aliases={}
-      for _,id in ipairs(entry.aliases) do local alias=available[id]
-        candidate.name_aliases[#candidate.name_aliases+1]={namespace=alias.namespace,name=alias.entry.name,path=alias.export_path}
-      end
-    end
-    candidates[#candidates+1]=candidate
-  end
-  return candidates
-end
-local function native_candidates(receiver,name,context,method)
-  local cached=context and context._engine_catalog
-  if cached and rawequal(cached.receiver,receiver) and method~='catalog' and method~='interface' then
-    local entry=cached.value.entries[name]
-    return entry and decode_candidates(method=='resolve' and entry.best or entry.candidates,cached.available) or {},entry and entry.full or false
-  end
-  local receiver_state=ds[receiver] or es[receiver]
-  local project=receiver_state and receiver_state.project or owned(M.type_of(receiver))
-  local available=context and context._available or scope.candidates(context,name)
-  local synced={}
-  if project then M.sync_declarations(project);synced[project]=true end
-  local declarations=require('typeql.json').array()
-  local domains={}
-  local selected=#require('typeql.namespaces').selected(context)>0
-  for id,candidate in ipairs(available) do
-    local state=es[candidate.value]
-    if state and state.declaration and (not project or require('typeql.project').state(state.project).native_id==require('typeql.project').state(project).native_id) then
-      if not synced[state.project] then M.sync_declarations(state.project);synced[state.project]=true end
-      local domain=unview(state.domain)
-      domains[#domains+1]=domain
-      declarations[#declarations+1]={id=id,declaration=state.native_id,domain=not project and sets.state(domain).key or nil,name=candidate.entry.name,
-        namespace=candidate.namespace,export_path=candidate.export_path,result_local=state.result_local==true,
-        rank=candidate.rank,namespace_rank=candidate.namespace_rank,
-        visibility=M.declaration_visibility(candidate.value,receiver),eligible=true}
-    end
-  end
-  if selected then
-    local values={}
-    for _,entry in ipairs(declarations) do if entry.eligible then values[#values+1]=available[entry.id].value end end
-    local _,ids=require('typeql.namespaces').prepare_semantic_ids(values)
-    for _,entry in ipairs(declarations) do if entry.eligible then entry.semantic_id=ids[available[entry.id].value] end end
-  end
-  local options={types=domains,declarations=declarations,name=name,selected_namespaces=selected,
-    receiver_metric=receiver_state and receiver_state.value and engine.state(receiver_state.value).native_id}
-  local result=sets.request(method or 'candidates',M.type_of(receiver),nil,options)
-  if method=='catalog' or method=='interface' then
-    context._engine_catalog={receiver=receiver,available=available,value=result}
-    return result
-  end
-  local decoded=decode_candidates(result.candidates,available)
-  return decoded,result.full
-end
-local function candidates(receiver,name,context) return native_candidates(receiver,name,context,'candidates') end
-resolve=function(receiver,name,context)
-  local supplied=context or scope.capture()
-  context={};for k,v in pairs(supplied) do context[k]=v end
-  context.values={};for k,v in pairs(supplied.values or {}) do context.values[k]=v end
-  context.values.__receiver=receiver
-  -- Projected output columns stay local when namespaces are selected.
-  -- They are part of this result, not additional imported declarations.
-  local owner=ds[receiver]
-  if owner and (owner.group_result or owner.row_fields) then
-    context._available={}
-    for _,candidate in ipairs(supplied._available or scope.candidates(context,name)) do
-      context._available[#context._available+1]=candidate
-    end
-    for _,decl in ipairs(owner.catalog or {}) do
-      local state=es[decl]
-      if state and state.result_local and state.name==name then
-        local found=false
-        for _,candidate in ipairs(context._available) do if candidate.value==decl then found=true;break end end
-        if not found then context._available[#context._available+1]={value=decl,entry=scope.entry(decl),origin='local',rank=100} end
-      end
-    end
-  end
-  local best,full=native_candidates(receiver,name,context,'resolve')
-  if #best>1 then
-    local origins={}
-    for _,v in ipairs(best) do local d=es[v.value].definition
-      origins[#origins+1]=(v.namespace and (v.namespace..'.'..v.entry.name..' at ') or '')..d.path..':'..d.line..(#v.path>0 and ' via .'..table.concat(v.path,'.') or '')
-    end
-    table.sort(origins)
-    error('ambiguous metric '..name..' for '..sets.name(M.type_of(receiver))..': '..table.concat(origins,', '),3)
-  end
-  return best[1],full
-end
-M.resolve=resolve
+function M.resolve(receiver,name,context) return require('typeql.runtime.declarations').resolve_member(receiver,name,context) end
 local function transform(value,seen)
   if require('typeql.contract').is_field(value) then return value end
   if fields.is_fields(value) then
@@ -665,117 +573,7 @@ function M.row_fields(t) ds[t].row_fields=true;return t end
 function methods:materialization() return engine.state(M.unwrap(self)).materialization end
 function methods:reverse_binding() local state=engine.state(M.unwrap(self));return state.project:_reverse_binding(state.plan) end
 function methods:get_matrix(context) return M.matrix(self,context) end
-function methods:interface(context,options)
-  options=options or {}
-  require('typeql.runtime.declarations').materialize(self)
-  context=context or scope.capture()
-  local supplied=context
-  context={};for k,v in pairs(supplied) do context[k]=v end
-  context.values={};for k,v in pairs(supplied.values or {}) do context.values[k]=v end
-  context.values.__receiver=self
-  local owner=ds[self] or (es[self] and ds[es[self].source])
-  -- Decode row declarations before ranking their lexical provenance.
-  if owner and (owner.group_result or owner.row_fields) then for _ in ipairs(owner.catalog or {}) do end end
-  context._available=scope.candidates(context)
-  if es[self] and es[self].value and engine.state(es[self].value).shape=='struct' then
-    local original=engine.invoke(es[self].value,'interface')
-    local items={}
-    for _,entry in ipairs(original.metrics) do items[#items+1]={name=entry.name,metric=wrap(entry.metric,nil,source_of(self)),description=entry.description,rank=1} end
-    return {metrics=items,functions=original.functions,common_functions=original.common_functions}
-  end
-  if owner and (owner.group_result or owner.row_fields) then
-    -- Reuse lexical provenance, but take native handles' metadata from this row.
-    local present={};for _,entry in ipairs(context._available) do local state=es[entry.value];present[state and state.native_id or entry.value]=entry end
-    for _,decl in ipairs(owner.catalog or {}) do local state=es[decl]
-      if state and state.result_local then
-        local candidate=present[state.native_id]
-        if candidate then candidate.value=decl;candidate.entry=scope.entry(decl)
-        else context._available[#context._available+1]={value=decl,entry=scope.entry(decl),origin='local',rank=100} end
-      end
-    end
-  end
-  local catalog=native_candidates(self,nil,context,'interface')
-  local names={};for _,name in ipairs(catalog.names) do names[name]=true end
-  local N=require('typeql.namespaces')
-  local selected=N.selected(context)
-  local items={}
-  for _,part in ipairs(M.accessible_types(M.type_of(self))) do
-    if #part.projection==1 then
-      local name=part.projection[1]
-      local ok,value=pcall(function() return member(self,name) end)
-      if ok and value then
-        names[name]=nil
-        items[#items+1]={name=name,metric=value,rank=1,origin='projection',projection={name}}
-      end
-    end
-  end
-  for name in pairs(names) do
-    local ok,candidate,full=pcall(resolve,self,name,context)
-    if ok and candidate then
-      local s=es[candidate.value]
-      local applied,value
-      if options.semantic then
-        local result_type=sets.from_key(catalog.entries[name].result,catalog)
-        local owner=ds[self] or es[self]
-        local raw=owner and owner.value
-        local field=raw and ((engine.state(raw).field_map or {})[name] or (engine.state(raw).semantic_fields or {})[name])
-        value=wrap(field or s.value,result_type,self,{decl=candidate.value,identity_owner=s.identity and self or nil})
-        applied=true
-      else applied,value=pcall(function() return apply(candidate.value,project_receiver(self,candidate.path)) end) end
-      if not applied then
-        local failure=value
-        value=setmetatable({},expr_mt)
-        es[value]={type=sets.from_key(catalog.entries[name].result,catalog),
-          source=self,project=s.project,decl=candidate.value,lowering_error=tostring(failure)}
-      end
-      items[#items+1]={name=name,metric=value,description=s.doc,
-        definition=s.definition,origin=candidate.origin,rank=full and 1 or 2,domain=s.domain,projection=candidate.path,
-        namespace=candidate.namespace,namespace_rank=candidate.namespace_rank,export_path=candidate.export_path,export_name=candidate.entry.name,
-        name_aliases=candidate.name_aliases,
-        semantic_id=candidate.namespace and N.semantic_id(candidate.value)..(#candidate.path>0 and '|projection='..table.concat(candidate.path,'.') or '')}
-    elseif not ok then items[#items+1]={name=name,error=candidate,rank=3} end
-  end
-  if #selected>0 and not options.all_namespaces then
-    table.sort(items,function(a,b)
-      local x,y=a.namespace_rank or 0,b.namespace_rank or 0
-      return x==y and a.name<b.name or x<y
-    end)
-    local unique,seen={},{}
-    for _,entry in ipairs(items) do
-      local previous=entry.semantic_id and seen[entry.semantic_id]
-      if previous then
-        previous.name_aliases=previous.name_aliases or {}
-        previous.name_aliases[#previous.name_aliases+1]={name=entry.export_name or entry.name,namespace=entry.namespace,path=entry.export_path,definition=entry.definition}
-      else
-        unique[#unique+1]=entry
-        if entry.semantic_id then seen[entry.semantic_id]=entry end
-      end
-    end
-    items=unique
-  end
-  local own=ds[self] or es[self]
-  local grouped=own and own.value and engine.state(own.value).source
-  if grouped and grouped.tag=='group' then
-    local names={};for name in pairs(grouped.key_names or {}) do names[name]=true end
-    for index in ipairs(grouped.dimensions) do names['_'..index]=true end
-    local existing={};for _,entry in ipairs(items) do existing[entry.name]=true end
-    for name in pairs(names) do if not existing[name] then
-      items[#items+1]={name=name,metric=M.group_key(self,name),rank=1,origin='group-key',group_key=true}
-    end end
-  end
-  table.sort(items,function(a,b) if a.rank~=b.rank then return a.rank<b.rank end return a.name<b.name end)
-  local ok,raw
-  if not options.semantic or owner or es[self] then ok,raw=pcall(M.unwrap,self) end
-  if not ok then raw=nil end
-  if not raw and not options.semantic then
-    local project=(owner and owner.project) or require("typeql.project").new()
-    raw=engine.literal(project,nil,nil,M.type_of(self))
-  end
-  local info=es[self] and temporal.info(es[self].type)
-  local interface=engine.builtin_interface(raw,{type=M.type_of(self),dimension_kind=sets.is(self) and 'dimension' or 'metric',
-    temporal_kind=info and info.kind})
-  return {metrics=items,functions=interface.functions,common_functions=interface.common_functions}
-end
+function methods:interface(context,options) return require('typeql.runtime.declarations').interface(self,context,options) end
 -- Normalize a metric's support, never its truthiness. Bool false is defined.
 function M.witness(value)
   if rawequal(value,M.null) or value==nil then return M.null end
@@ -822,20 +620,6 @@ member=function(receiver,key)
   end
   return methods[key] or require('typeql.dimensions.schema').catalog_method(receiver,key)
     or require('typeql.runtime.declarations').member(receiver,key)
-end
-project_receiver=function(receiver,path)
-  if #path==0 then return receiver end
-  local raw=M.unwrap(receiver)
-  local builtin_types,builtins=builtin_inputs()
-  local semantics,preferred=sets.prepare('scalar_result',M.type_of(receiver),nil,{types=builtin_types,builtins=builtins})
-  local response=require('typeql.native').request{operation='group_projection',receiver=engine.state(raw).native_id,
-    path=require('typeql.json').array(path),semantics=semantics}
-  if response~=require('typeql.json').null then
-    local value=engine.materialize(response,{project=engine.state(raw).project,source=engine.state(raw).source},preferred)
-    return wrap(value,engine.state(value).returns,receiver)
-  end
-  for _,side in ipairs(path or {}) do receiver=member(receiver,side) end
-  return receiver
 end
 sets.lookup=member
 sets.apply=function(receiver,arg)

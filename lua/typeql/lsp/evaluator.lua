@@ -142,18 +142,21 @@ local function evaluate_runtime(request, expressions)
   end
   local evaluation_line = tonumber(request.syntax.evaluation_line)
     or request.position.line + 1
+  -- The generated probe can execute after its source statement. Lexical
+  -- visibility belongs to the requested position, not the probe's line.
+  local lookup_line=request.position.line+1
   local executable = probe_chunk(expressions, evaluation_line)
   if executable == nil then
     return nil
   end
   for _, snapshot in ipairs(snapshots) do
     snapshot.__typeql_lsp_probe = function(value)
-      request._dimension_context = { values = snapshot, locals=snapshot.__typeql_locals, path = path, line = evaluation_line }
+      request._dimension_context = { values = snapshot, locals=snapshot.__typeql_locals, path = path, line = lookup_line }
       return value
     end
     local chunk = load(executable, "@" .. path, "t", snapshot)
     if chunk ~= nil then
-      local context={values=snapshot,locals=snapshot.__typeql_locals,path=path,line=evaluation_line}
+      local context={values=snapshot,locals=snapshot.__typeql_locals,path=path,line=lookup_line}
       local ok,values=pcall(function() return dimension_scope.with(context,chunk) end)
       if not ok then failure=values end
       if ok and expressions_are_complete(values, expressions) then

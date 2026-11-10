@@ -309,9 +309,25 @@ describe('Dimension and independent metric core', function()
     local narrow = p:metric(Bot, 'label', tq.String)
     assert.equal(core.state(User.label).decl, broad)
     assert.equal(core.state(Bot.label).decl, narrow)
+    local function catalogue_label(value,domain)
+      local found
+      for _,entry in ipairs(value:interface().metrics) do
+        if entry.name=='label' then
+          assert.falsy(found,'duplicate label in catalogue')
+          found=entry
+        end
+      end
+      assert.truthy(found)
+      assert.truthy(sets.equal(found.domain,domain))
+      assert.equal(found.rank,1)
+      assert.truthy(sets.equal(tq.type_of(found.metric),tq.String))
+    end
+    catalogue_label(User,User)
+    catalogue_label(Bot,Bot)
     local bots=User:filter(User:in_(Bot))
     assert.truthy(sets.equal(tq.type_of(bots),Bot))
     assert.equal(core.state(bots.label).decl,narrow)
+    catalogue_label(bots,Bot)
     do
       local local_broad = p:metric(User, 'label', tq.String)
       assert.equal(core.state(User.label).decl, local_broad)

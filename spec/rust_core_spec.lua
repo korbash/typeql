@@ -310,7 +310,8 @@ describe('Rust core boundary',function()
     expect.equal(#requests,0)
     expect.equal(tq.type_of(filtered.optional),tq.String)
     local interface,metadata=trace(function() return filtered:interface({values={Item=Item,filtered=filtered}},{semantic=true}) end)
-    expect.equal(count(metadata,'sets','interface'),1)
+    expect.equal(count(metadata,'module_graph','interface'),1)
+    expect.equal(count(metadata,'sets','interface'),0)
     for _,entry in ipairs(interface.metrics) do if entry.name=='optional' then
       expect.equal(tq.type_of(entry.metric),tq.String)
       return

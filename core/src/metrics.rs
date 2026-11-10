@@ -383,13 +383,6 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             }
             Ok(json!(false))
         }
-        "literal_type" => Ok(json!(match request["lua_kind"].as_str().unwrap_or("") {
-            "nil" => "null",
-            "boolean" => "boolean",
-            "number" => "number",
-            "string" => "string",
-            kind => return Err(format!("unsupported TypeQL literal type {kind}").into()),
-        })),
         "ensure_literal" => {
             if request["is_null"] != true
                 && !right.is_null()
@@ -422,26 +415,6 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 left["kind"].as_str().unwrap_or(""),
                 &accepted,
                 left["type_name"].as_str().unwrap_or(""),
-                name,
-            )?;
-            Ok(Value::Null)
-        }
-        "right_kind" => {
-            if request["accepted"][right["kind"].as_str().unwrap_or("")] != true {
-                return Err(format!(
-                    "{name} received incompatible type {}",
-                    right["type_name"].as_str().unwrap_or("")
-                )
-                .into());
-            }
-            Ok(Value::Null)
-        }
-        "compatible" => {
-            require_compatible(
-                left["kind"].as_str().unwrap_or(""),
-                right["kind"].as_str().unwrap_or(""),
-                left["type_name"].as_str().unwrap_or(""),
-                right["type_name"].as_str().unwrap_or(""),
                 name,
             )?;
             Ok(Value::Null)
