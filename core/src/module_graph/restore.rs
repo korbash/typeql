@@ -28,9 +28,6 @@ impl Graph {
                         namespaces: BTreeMap::new(),
                         namespace_order: map(&spec["namespace_order"])?,
                         namespace_facades: map(&spec["namespaces"])?,
-                        inherited_declarations: map(&spec["declarations"])?,
-                        external_models: map(&spec["models"])?,
-                        materializations: map(&spec["materializations"])?,
                         reverse: map(&spec["reverse"])?,
                     }
                 };

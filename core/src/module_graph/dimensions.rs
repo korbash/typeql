@@ -177,7 +177,6 @@ impl Graph {
         self.type_facades.insert(key.clone(), facade);
         let definition = d.cell.0.clone();
         p.dimensions.entry(definition.clone()).or_insert(d);
-        self.pending_projects.insert(project.into());
         self.finish_dimension(project, &definition, text(&record["null"])?)
     }
     pub(super) fn finish_dimension(
@@ -248,6 +247,22 @@ impl Graph {
             json!({"kind":"Metric","native_id":d.row,"project":p.facade}),
             false,
         )?;
+        crate::context::with(|c| {
+            let previous = c
+                .store
+                .cell_name(crate::storage::PROJECT_MODELS, &d.source_name)?;
+            if previous.is_none_or(|binding| binding.metadata["explicit"] != true) {
+                c.store.cell_bind(
+                    crate::storage::PROJECT_MODELS,
+                    &d.source_name,
+                    &CellName {
+                        cell: d.cell.clone(),
+                        metadata: json!({"facade":row_facade}),
+                    },
+                )?;
+            }
+            Ok::<(), CoreError>(())
+        })?;
         let mut properties = BTreeMap::new();
         for f in d.fields.values().filter(|f| !f.identity) {
             properties.insert(f.internal.clone(),json!({"source":d.facade,"returns":f.dtype,"unique":f.unique,"unused":f.unused,"doc":f.doc}));

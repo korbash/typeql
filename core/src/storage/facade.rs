@@ -148,30 +148,6 @@ pub(super) struct TypeMetadata {
     parent: Option<u64>,
     properties: BTreeMap<String, Property>,
 }
-/// Intermediate graph flushes expose a partial directory inside one command.
-/// Retire replaced references only after the final directory has been written.
-pub(super) fn finish_projects(db: &Store) -> Result<()> {
-    let mut projects = BTreeMap::new();
-    for ((project, native), facade) in db.retired_declarations.take() {
-        if !projects.contains_key(&project) {
-            let Some((_, bytes)) = db.record_bytes(Role::Definition, &project)? else {
-                continue;
-            };
-            let row = decode::<Record<Definition>>(&bytes)?;
-            let Definition::Project { declarations, .. } = row.body else {
-                continue;
-            };
-            projects.insert(project, declarations);
-        }
-        if !projects[&project].contains_key(&native) {
-            if let Ok(native) = native.parse::<u64>() {
-                db.delete_object(native)?;
-            }
-            db.delete_object(facade)?;
-        }
-    }
-    Ok(())
-}
 #[derive(Clone, Serialize, Deserialize)]
 struct TypeFieldView {
     name: String,
@@ -1196,30 +1172,6 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 let definition: Definition = serde_json::from_value(definition).map_err(|e| {
                     crate::CoreError::Storage(format!("invalid SDK definition: {e}"))
                 })?;
-                if let Definition::Project { declarations, .. } = &definition {
-                    if let Some((_, old)) = db.record_bytes(Role::Definition, &id)? {
-                        if let Definition::Project {
-                            declarations: previous,
-                            ..
-                        } = decode::<Record<Definition>>(&old)?.body
-                        {
-                            for (native, facade) in previous {
-                                if !declarations.contains_key(&native) {
-                                    if entry["partial"] == true {
-                                        db.retired_declarations
-                                            .borrow_mut()
-                                            .insert((id, native), facade);
-                                        continue;
-                                    }
-                                    if let Ok(native) = native.parse::<u64>() {
-                                        db.delete_object(native)?;
-                                    }
-                                    db.delete_object(facade)?;
-                                }
-                            }
-                        }
-                    }
-                }
                 definitions.push((id, definition));
             }
             let rows = definitions
@@ -1366,6 +1318,9 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             };
             let mut value = serde_json::to_value(definition)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            if value["kind"] == "Project" {
+                value = db.cell_project_view(value)?;
+            }
             if value["kind"] == "Function" {
                 if let Some(file) = value["path"]
                     .as_str()

@@ -2,6 +2,12 @@
 //! a namespace edit never changes the meaning of an already stored cell.
 use super::*;
 use serde_json::Value;
+mod names;
+mod project;
+pub(super) use names::Draft as NameDraft;
+pub(crate) use project::{
+    PROJECT_DECLARATIONS, PROJECT_MATERIALIZATIONS, PROJECT_MODELS, PROJECT_NAMESPACES,
+};
 
 pub(super) const CELLS: TableDefinition<&str, &[u8]> = TableDefinition::new("cells.formulas");
 pub(super) const RESULTS: TableDefinition<&str, &[u8]> = TableDefinition::new("cells.results");
@@ -113,137 +119,137 @@ impl Store {
             Ok(())
         })
     }
-    pub(crate) fn cell_bind(&self, scope: &str, name: &str, value: &Name) -> Result<()> {
-        if self.cell_formula(&value.cell)?.is_none() {
-            return Err("name without a formula cell".into());
-        }
-        if let Some(previous) = self.cell_name(scope, name)? {
-            if canonical_key(&previous)? == canonical_key(value)? {
-                return Ok(());
-            }
-        }
-        let key = serde_json::to_string(&(scope, name))
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        let data = encode(value)?;
-        self.write(|tx| {
-            tx.open_table(CELL_NAMES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .insert(key.as_str(), data.as_slice())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            self.row_writes.set(self.row_writes.get() + 1);
-            self.row_write_bytes
-                .set(self.row_write_bytes.get() + data.len() as u64);
-            self.changed.set(true);
-            Ok(())
-        })
-    }
-    pub(crate) fn cell_clear_errors(&self, path: &str) -> Result<()> {
-        self.write(|tx| {
-            let mut table = tx
-                .open_table(CELL_NAMES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let mut keys = Vec::new();
-            for entry in table
-                .iter()
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            {
-                let (key, data) = entry.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                let name: Name = decode(data.value())?;
-                if name.metadata["diagnostic"]["path"] == path {
-                    keys.push(key.value().to_owned());
-                }
-            }
-            for key in keys {
-                table
-                    .remove(key.as_str())
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                self.changed.set(true);
-            }
-            Ok(())
-        })
-    }
-    pub(crate) fn cell_errors(&self, path: Option<&str>) -> Result<Value> {
-        read!(self, tx, {
-            let table = tx
-                .open_table(CELL_NAMES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let mut diagnostics = std::collections::BTreeMap::new();
-            for item in table
-                .iter()
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            {
-                let (_, data) = item.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                let name: Name = decode(data.value())?;
-                let diagnostic = &name.metadata["diagnostic"];
-                if diagnostic.is_object() && path.is_none_or(|path| diagnostic["path"] == path) {
-                    diagnostics.insert(canonical_key(diagnostic)?, diagnostic.clone());
-                }
-            }
-            Ok(Value::Array(diagnostics.into_values().collect()))
-        })
-    }
-    pub(crate) fn cell_members(&self, scope: &str) -> Result<Vec<(String, Name)>> {
-        let prefix = format!(
-            "[{},",
-            serde_json::to_string(scope).map_err(|e| crate::CoreError::Storage(e.to_string()))?
-        );
-        let upper = format!("{prefix}\u{10ffff}");
-        read!(self, tx, {
-            let table = tx
-                .open_table(CELL_NAMES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let mut members = Vec::new();
-            for item in table
-                .range(prefix.as_str()..upper.as_str())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            {
-                let (key, data) = item.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                let (_, name): (String, String) = serde_json::from_str(key.value())
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                members.push((name, decode(data.value())?));
-            }
-            Ok(members)
-        })
-    }
-    pub(crate) fn cell_names(&self) -> Result<Vec<(String, String, Name)>> {
-        read!(self, tx, {
-            let table = tx
-                .open_table(CELL_NAMES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let names = table
-                .iter()
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|entry| {
-                    let (key, value) =
-                        entry.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    let (scope, name): (String, String) = serde_json::from_str(key.value())
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    Ok((scope, name, decode(value.value())?))
-                })
-                .collect();
-            names
-        })
-    }
-    pub(crate) fn cell_name(&self, scope: &str, name: &str) -> Result<Option<Name>> {
-        let key = serde_json::to_string(&(scope, name))
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        read!(self, tx, {
-            let table = tx
-                .open_table(CELL_NAMES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            table
-                .get(key.as_str())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|data| decode(data.value()))
-                .transpose()
-        })
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn a_name_publication_replaces_roots_without_rewriting_retained_names_or_cells() {
+        let db = Store::memory().unwrap();
+        let cell = db
+            .cell_put(&Formula {
+                operation: "literal".into(),
+                inputs: vec![],
+                literals: json!(3),
+            })
+            .unwrap();
+        db.cell_complete(
+            &cell,
+            &CellResult {
+                type_hash: "integer".into(),
+                value: json!(3),
+            },
+        )
+        .unwrap();
+        let binding = Name {
+            cell: cell.clone(),
+            metadata: json!({}),
+        };
+        for (scope, name) in [
+            ("model", "removed"),
+            ("model", "retained"),
+            ("@sdk", "Integer"),
+        ] {
+            db.cell_bind(scope, name, &binding).unwrap();
+        }
+        let before = db.row_writes.get();
+        db.cell_names_begin();
+        assert!(db.cell_name("model", "removed").unwrap().is_none());
+        assert!(db.cell_previous_name("model", "removed").unwrap().is_some());
+        assert!(db.cell_name("@sdk", "Integer").unwrap().is_some());
+        db.cell_bind("model", "retained", &binding).unwrap();
+        assert_eq!(db.cell_members("model").unwrap().len(), 1);
+        db.cell_names_finish().unwrap();
+        assert!(db.cell_name("model", "removed").unwrap().is_none());
+        assert_eq!(
+            db.cell_name("model", "retained").unwrap().unwrap().cell,
+            cell
+        );
+        assert_eq!(db.cell_result(&cell).unwrap().unwrap().value, json!(3));
+        assert_eq!(db.row_writes.get() - before, 1);
+        let before = db.row_writes.get();
+        db.cell_names_begin();
+        db.cell_bind("model", "retained", &binding).unwrap();
+        db.cell_names_finish().unwrap();
+        assert_eq!(db.row_writes.get(), before);
+        db.cell_names_begin();
+        db.cell_names_begin();
+        db.cell_bind("model", "retained", &binding).unwrap();
+        db.cell_names_finish().unwrap();
+        assert_eq!(db.row_writes.get(), before);
+        db.cell_names_finish().unwrap();
+        assert_eq!(db.row_writes.get(), before);
+    }
+    #[test]
+    fn discarded_name_publications_and_their_diagnostics_do_not_replace_saved_roots() {
+        let db = Store::memory().unwrap();
+        let cell = db
+            .cell_put(&Formula {
+                operation: "literal".into(),
+                inputs: vec![],
+                literals: json!(3),
+            })
+            .unwrap();
+        db.cell_bind(
+            "model",
+            "saved",
+            &Name {
+                cell: cell.clone(),
+                metadata: json!({}),
+            },
+        )
+        .unwrap();
+        db.cell_names_begin();
+        db.cell_bind(
+            "model",
+            "broken",
+            &Name {
+                cell,
+                metadata: json!({"diagnostic":{"path":"test.lua","message":"failure"}}),
+            },
+        )
+        .unwrap();
+        assert_eq!(db.cell_errors(None).unwrap().as_array().unwrap().len(), 1);
+        db.cell_clear_errors("test.lua").unwrap();
+        assert_eq!(db.cell_errors(None).unwrap(), json!([]));
+        db.reset_request();
+        assert!(db.cell_name("model", "saved").unwrap().is_some());
+        assert!(db.cell_name("model", "broken").unwrap().is_none());
+    }
+    #[test]
+    fn removing_a_name_keeps_aliases_and_historical_cell_results() {
+        let db = Store::memory().unwrap();
+        let cell = db
+            .cell_put(&Formula {
+                operation: "literal".into(),
+                inputs: vec![],
+                literals: json!(3),
+            })
+            .unwrap();
+        db.cell_complete(
+            &cell,
+            &CellResult {
+                type_hash: "integer".into(),
+                value: json!(3),
+            },
+        )
+        .unwrap();
+        let binding = Name {
+            cell: cell.clone(),
+            metadata: json!({}),
+        };
+        db.cell_bind("model", "old", &binding).unwrap();
+        db.cell_bind("model", "alias", &binding).unwrap();
+        db.cell_unbind("model", "old").unwrap();
+        assert!(db.cell_name("model", "old").unwrap().is_none());
+        assert_eq!(db.cell_name("model", "alias").unwrap().unwrap().cell, cell);
+        assert_eq!(db.cell_result(&cell).unwrap().unwrap().value, json!(3));
+        let writes = db.row_writes.get();
+        db.cell_unbind("model", "old").unwrap();
+        assert_eq!(db.row_writes.get(), writes);
+    }
     #[test]
     fn formula_versions_share_types_but_keep_results_and_names_independent() {
         let mut engine = crate::Engine::memory().unwrap();

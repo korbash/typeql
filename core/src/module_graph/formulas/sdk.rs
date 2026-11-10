@@ -396,12 +396,11 @@ impl Graph {
                         }
                         let native = integer(&declaration["syntax"]["native_id"])?;
                         definition(id, declaration, false)?;
-                        self.projects
-                            .get_mut("")
-                            .ok_or("unknown imported declaration project")?
-                            .inherited_declarations
-                            .insert(native.to_string(), id);
-                        self.pending_projects.insert(String::new());
+                        let expression = self.expression(&json!(id))?;
+                        crate::context::with(|c| {
+                            c.store.cell_bind(crate::storage::PROJECT_DECLARATIONS,&native.to_string(),
+                            &CellName{cell:expression.cell,metadata:json!({"facade":id,"declaration":native,"project_rank":0})})
+                        })?;
                     }
                 }
                 catalog.push(item.clone());

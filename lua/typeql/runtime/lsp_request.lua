@@ -22,7 +22,7 @@ function M.evaluate(message)
       elseif operation=='module_work' then result=N.request{operation='storage',method='module_work',modules=request.modules,roots=request.roots,exclude=request.exclude,project=request.project}
       elseif operation=='module' then
         local run=function() return session.module(request.name) end
-        if request.model then N.model_factory(run) else run() end
+        if request.model then N.model_factory(run,false) else run() end
         result=true
       elseif operation=='model' then N.request{operation='storage',method='check_dirty'};session.project(message.fresh_factory);result=true
       elseif operation=='recalculate' then

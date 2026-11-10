@@ -15,7 +15,16 @@ function M.project(spec,construct)
   local declarations=package.loaded['typeql.runtime.declarations']
   return native.project(spec,construct,declarations and declarations.flush)
 end
-M.model_factory=native.model_factory;M.project_handle=native.project_handle
+function M.model_factory(factory,publication)
+  if publication==false then return native.model_factory(factory) end
+  local declarations=package.loaded['typeql.runtime.declarations'];if declarations then declarations.flush() end
+  M.emit{operation='module_graph',method='names_begin'}
+  local result=table.pack(native.model_factory(factory))
+  local declarations=package.loaded['typeql.runtime.declarations'];if declarations then declarations.flush() end
+  M.emit{operation='module_graph',method='names_finish'}
+  return table.unpack(result,1,result.n)
+end
+M.project_handle=native.project_handle
 M.construction_scope=native.construction_scope
 M.transmissions=native.transmissions;M.same_store=native.same_store
 M.transport_totals=native.transport_totals

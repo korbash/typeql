@@ -674,12 +674,10 @@ impl Graph {
             )?;
             self.cells.insert(member_facade, member.clone());
             if info["result_local"] == false {
-                self.projects
-                    .get_mut("")
-                    .ok_or("unknown row declaration project")?
-                    .inherited_declarations
-                    .insert(declaration.to_string(), member_facade);
-                self.pending_projects.insert(String::new());
+                crate::context::with(|c| {
+                    c.store.cell_bind(crate::storage::PROJECT_DECLARATIONS,&declaration.to_string(),
+                    &CellName{cell:member.clone(),metadata:json!({"facade":member_facade,"declaration":declaration,"project_rank":0})})
+                })?;
             }
             catalog.push(member_facade);
             members.push(member);

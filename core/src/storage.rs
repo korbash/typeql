@@ -15,6 +15,9 @@ mod tables;
 mod cells;
 mod checks;
 pub(crate) use cells::{CellId, CellResult, Formula as CellFormula, Name as CellName};
+pub(crate) use cells::{
+    PROJECT_DECLARATIONS, PROJECT_MATERIALIZATIONS, PROJECT_MODELS, PROJECT_NAMESPACES,
+};
 mod codec;
 mod facade;
 mod modules;
@@ -119,7 +122,7 @@ pub(crate) enum LexicalObject {
     Value(Option<u64>),
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 15;
+const SCHEMA_VERSION: u32 = 16;
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 4;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -440,6 +443,7 @@ fn has_runtime(role: Role, value: &serde_json::Value) -> bool {
 }
 
 pub(crate) struct Store {
+    name_draft: RefCell<Option<cells::NameDraft>>,
     pub(crate) explicit_inputs: RefCell<Option<crate::EngineInputs>>,
     pub(crate) database_opens: std::cell::Cell<u64>,
     database: RefCell<Option<std::sync::Arc<Database>>>,
@@ -461,7 +465,6 @@ pub(crate) struct Store {
     // Occurrence counters distinguish independent declarations with identical
     // constructor data. Only digests/counts survive between commands, not bodies.
     occurrences: RefCell<std::collections::HashMap<[u8; 32], u64>>,
-    retired_declarations: RefCell<std::collections::BTreeMap<(u64, String), u64>>,
     bound_scopes: RefCell<HashSet<u64>>,
     changed: std::cell::Cell<bool>,
     marked: std::cell::Cell<u64>,
@@ -893,6 +896,7 @@ impl Store {
         Ok(false)
     }
     pub(crate) fn reset_request(&self) {
+        self.name_draft.borrow_mut().take();
         self.input_group.borrow_mut().clear();
         self.group_outputs.borrow_mut().clear();
         self.input_isolation.borrow_mut().clear();
@@ -913,7 +917,6 @@ impl Store {
         self.native_publication.set(false);
         self.publication_rows.borrow_mut().clear();
         self.occurrences.borrow_mut().clear();
-        self.retired_declarations.borrow_mut().clear();
         self.bound_scopes.borrow_mut().clear();
         self.reads.set(0);
         self.decoded_bytes.set(0);
@@ -1078,6 +1081,7 @@ impl Store {
         read_only: bool,
     ) -> Rc<Self> {
         let store = Rc::new(Self {
+            name_draft: Default::default(),
             explicit_inputs: RefCell::new(None),
             database_opens: std::cell::Cell::new(1),
             database: RefCell::new(Some(database)),
@@ -1097,7 +1101,6 @@ impl Store {
             input_conflict: Default::default(),
             conflict_reason: Default::default(),
             occurrences: Default::default(),
-            retired_declarations: Default::default(),
             bound_scopes: Default::default(),
             changed: Default::default(),
             marked: Default::default(),
@@ -1513,7 +1516,6 @@ impl Store {
     }
     fn commit_unit(&self) -> Result<()> {
         let started = std::time::Instant::now();
-        facade::finish_projects(self)?;
         self.validate_inputs()?;
         let validated = started.elapsed();
         if self.input_conflict.get() {
@@ -1611,6 +1613,7 @@ impl Store {
         Ok(())
     }
     pub(crate) fn abort(&self) -> Result<()> {
+        self.name_draft.borrow_mut().take();
         self.check_cache.borrow_mut().clear();
         self.semantic_versions.borrow_mut().clear();
         self.new_outputs.borrow_mut().clear();

@@ -426,26 +426,7 @@ function M.get(id,implementation,target)
       local target=spec.declarations[tostring(native_id)]
       if target~=J.null then return M.get(target) end
     end})
-    local declarations,indexes,appended=nil,{},{}
-    local function members()
-      if not declarations then
-        local catalog=spec.declarations
-        local native_ids,seen={},{}
-        for native_id in pairs(catalog) do native_id=tonumber(native_id);native_ids[#native_ids+1]=native_id;seen[native_id]=true end
-        for native_id in pairs(appended) do if not seen[native_id] then native_ids[#native_ids+1]=native_id end end
-        table.sort(native_ids);declarations={}
-        for i,native_id in ipairs(native_ids) do indexes[native_id]=i;declarations[i]=appended[native_id] or M.get(catalog[tostring(native_id)]) end
-      end
-      return declarations
-    end
-    ps.append_declaration=function(decl)
-      local native_id=D.state(decl).native_id;appended[native_id]=decl
-      if declarations then
-        local index=indexes[native_id] or #declarations+1
-        indexes[native_id]=index;declarations[index]=decl
-      end
-    end
-    ps.declarations=setmetatable({}, {__index=function(_,key) return members()[key] end,__newindex=function(_,key,value) members()[key]=value end,__len=function() return #members() end,__pairs=function() return pairs(members()) end})
+    ps.declarations=group(spec.declaration_members)
     local project_state=P.state(value)
     project_state.models=group(spec.models)
     local namespaces=NS.project(value)

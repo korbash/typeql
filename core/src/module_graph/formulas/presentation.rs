@@ -270,21 +270,26 @@ impl Graph {
             false,
         )?;
         if method == "materialized_as" {
-            let p = self
-                .projects
-                .get_mut("")
-                .ok_or("missing materialization project")?;
             let name = parent
                 .name
                 .as_ref()
                 .ok_or("materialized model needs a name")?;
-            if p.materializations
-                .insert(format!("s:{name}"), metric)
-                .is_some()
-            {
-                return Err(format!("duplicate materialization {name}").into());
-            }
-            self.pending_projects.insert(String::new());
+            crate::context::with(|c| {
+                if c.store
+                    .cell_name(crate::storage::PROJECT_MATERIALIZATIONS, name)?
+                    .is_some()
+                {
+                    return Err(format!("duplicate materialization {name}").into());
+                }
+                c.store.cell_bind(
+                    crate::storage::PROJECT_MATERIALIZATIONS,
+                    name,
+                    &CellName {
+                        cell: cell.clone(),
+                        metadata: json!({"facade":metric}),
+                    },
+                )
+            })?;
         }
         if !receiver.dimension {
             return self.expression_result(

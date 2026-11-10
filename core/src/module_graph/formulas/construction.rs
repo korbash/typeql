@@ -273,14 +273,10 @@ impl Graph {
             name,
             &cell,
             facade,
+            native,
             record,
             dtype,
         )?;
-        let owner = self.projects.get_mut("").ok_or("unknown formula project")?;
-        owner
-            .inherited_declarations
-            .insert(native.to_string(), facade);
-        self.pending_projects.insert(String::new());
         self.cells.insert(facade, cell.clone());
         self.values
             .insert(text(&record["ref"])?.into(), json!(facade));

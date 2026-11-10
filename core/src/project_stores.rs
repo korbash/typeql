@@ -248,6 +248,14 @@ fn intrinsic(request: &Value, targets: &BTreeSet<u16>) -> bool {
             && request["kind"] == "dimension-metadata")
 }
 pub(crate) fn dispatch(request: Value) -> Result<Value> {
+    if request["operation"] == "module_graph"
+        && matches!(
+            request["method"].as_str(),
+            Some("names_begin" | "names_finish")
+        )
+    {
+        return crate::module_graph::execute(&request);
+    }
     let root = context::current();
     if request["operation"] == "module_graph"
         && request["method"] == "diagnostics"

@@ -22,7 +22,7 @@ pub(crate) struct Graph {
     values: BTreeMap<String, Value>,
     projects: BTreeMap<String, Project>,
     pending_dimensions: std::collections::BTreeSet<(String, String, String)>,
-    pending_projects: std::collections::BTreeSet<String>,
+    pending_namespaces: std::collections::BTreeSet<(String, String)>,
     cells: BTreeMap<u64, CellId>,
     // Compiler references only; never persisted or included in cell identities.
     projections: BTreeMap<u64, String>,
@@ -42,9 +42,6 @@ struct Project {
     namespaces: BTreeMap<String, Namespace>,
     namespace_order: Vec<String>,
     namespace_facades: BTreeMap<String, u64>,
-    inherited_declarations: BTreeMap<String, u64>,
-    external_models: BTreeMap<String, u64>,
-    materializations: BTreeMap<String, u64>,
     reverse: BTreeMap<String, Value>,
 }
 struct Namespace {
@@ -81,7 +78,6 @@ struct Field {
     cell: CellId,
     facade: u64,
     native: u64,
-    declaration: u64,
     internal: String,
     returns: String,
     dtype: u64,

@@ -21,33 +21,43 @@ impl Graph {
             namespaces: BTreeMap::new(),
             namespace_order: Vec::new(),
             namespace_facades: BTreeMap::new(),
-            inherited_declarations: BTreeMap::new(),
-            external_models: BTreeMap::new(),
-            materializations: BTreeMap::new(),
             reverse: BTreeMap::new(),
         };
+        definition(
+            facade,
+            json!({"kind":"Project","native_id":native,"name":project.name,"dialect":project.dialect,
+            "namespaces":{},"namespace_order":[],"declarations":{},"models":{},"materializations":{},"reverse":{}}),
+            true,
+        )?;
         self.register_builtins(record)?;
         self.values.insert(format!("{token}:native"), json!(native));
         self.values.insert(token.into(), json!(facade));
         self.projections.insert(facade, token.into());
         self.projects.insert(String::new(), project);
-        self.pending_projects.insert(String::new());
         Ok(())
     }
     pub(super) fn project_metadata(&mut self, record: &Value) -> Result<()> {
         let value = self.resolve(&record["value"])?;
         let project = text(&record["project"])?;
-        let p = self
-            .projects
-            .get_mut(project)
-            .ok_or("unknown metadata project")?;
-        let map = match record["slot"].as_str() {
-            Some("models") => &mut p.external_models,
-            Some("materializations") => &mut p.materializations,
+        if !self.projects.contains_key(project) {
+            return Err("unknown metadata project".into());
+        }
+        let scope = match record["slot"].as_str() {
+            Some("models") => crate::storage::PROJECT_MODELS,
+            Some("materializations") => crate::storage::PROJECT_MATERIALIZATIONS,
             _ => return Err("unknown project reference slot".into()),
         };
-        map.insert(format!("s:{}", text(&record["name"])?), integer(&value)?);
-        self.pending_projects.insert(project.into());
+        let expression = self.expression(&value)?;
+        crate::context::with(|c| {
+            c.store.cell_bind(
+                scope,
+                text(&record["name"])?,
+                &CellName {
+                    cell: expression.cell,
+                    metadata: json!({"facade":value,"explicit":true}),
+                },
+            )
+        })?;
         Ok(())
     }
     pub(super) fn namespace(&mut self, record: &Value) -> Result<()> {
@@ -81,8 +91,27 @@ impl Graph {
         );
         p.namespace_facades.insert(format!("s:{name}"), facade);
         p.namespace_order.push(name.into());
-        self.pending_projects
-            .insert(text(&record["project"])?.into());
+        let cell = complete(
+            CellFormula {
+                operation: "namespace".into(),
+                inputs: vec![],
+                literals: json!(name),
+            },
+            hash(&"namespace")?,
+            json!({"name":name}),
+        )?;
+        crate::context::with(|c| {
+            c.store.cell_bind(
+                crate::storage::PROJECT_NAMESPACES,
+                name,
+                &CellName {
+                    cell,
+                    metadata: json!({"facade":facade,"order":p.namespace_order.len()}),
+                },
+            )
+        })?;
+        self.pending_namespaces
+            .insert((text(&record["project"])?.into(), token.into()));
         Ok(())
     }
     pub(super) fn namespace_metadata(&mut self, record: &Value) -> Result<()> {
@@ -104,7 +133,8 @@ impl Graph {
         if record["presentation"].is_object() {
             ns.presentation = record["presentation"].clone();
         }
-        self.pending_projects.insert(project.into());
+        self.pending_namespaces
+            .insert((project.into(), text(&record["namespace"])?.into()));
         Ok(())
     }
     pub(super) fn export(&mut self, record: &Value) -> Result<()> {
@@ -154,13 +184,18 @@ impl Graph {
                 )
             })?;
         }
-        self.pending_projects
-            .insert(text(&record["project"])?.into());
+        self.pending_namespaces.insert((
+            text(&record["project"])?.into(),
+            text(&record["namespace"])?.into(),
+        ));
         Ok(())
     }
 }
 impl Project {
-    pub(super) fn publish(&self) -> Result<()> {
+    pub(super) fn publish_namespaces(
+        &self,
+        changed: &std::collections::BTreeSet<String>,
+    ) -> Result<()> {
         let spaces = self
             .namespace_order
             .iter()
@@ -174,7 +209,7 @@ impl Project {
             })
             .collect::<Vec<_>>();
         crate::namespaces::evaluate(&json!({"method":"imports","spaces":spaces}))?;
-        for ns in self.namespaces.values() {
+        for ns in changed.iter().filter_map(|key| self.namespaces.get(key)) {
             let imports = ns
                 .imports
                 .iter()
@@ -190,7 +225,7 @@ impl Project {
                 c.store.evaluate(&json!({"method":"scope","id":ns.native,"parent_id":self.native,"selector":format!("namespace:{}",ns.name),"imports":imports}))
             })?;
         }
-        for ns in self.namespaces.values() {
+        for ns in changed.iter().filter_map(|key| self.namespaces.get(key)) {
             let mut members = BTreeMap::new();
             for (name, fallback) in &ns.members {
                 let value = crate::context::with(|c| {
@@ -213,24 +248,6 @@ impl Project {
                 true,
             )?;
         }
-        let mut declarations = self.inherited_declarations.clone();
-        let mut models = BTreeMap::new();
-        for d in self.dimensions.values() {
-            models.insert(
-                format!("s:{}", d.source_name),
-                handle("cell-row-facade", &d.cell)?,
-            );
-            for field in d.fields.values() {
-                declarations.insert(field.declaration.to_string(), field.facade);
-            }
-        }
-        models.extend(self.external_models.clone());
-        definition(
-            self.facade,
-            json!({"kind":"Project","native_id":self.native,"name":self.name,"dialect":self.dialect,
-            "namespaces":self.namespace_facades,
-            "namespace_order":self.namespace_order,"declarations":declarations,"models":models,"materializations":self.materializations,"reverse":self.reverse}),
-            true,
-        )
+        Ok(())
     }
 }

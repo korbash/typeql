@@ -204,7 +204,6 @@ impl Graph {
             cell: cell.clone(),
             facade,
             native,
-            declaration,
             internal: internal.clone(),
             returns: returns.clone(),
             dtype,
@@ -229,7 +228,7 @@ impl Graph {
         crate::context::with(|c| {
             if let Some(previous) = c
                 .store
-                .cell_name(&d.cell.0, name)?
+                .cell_previous_name(&d.cell.0, name)?
                 .filter(|binding| binding.cell != cell)
             {
                 let previous = handle("cell-field-declaration", &previous.cell)?;
@@ -243,6 +242,7 @@ impl Graph {
             name,
             &cell,
             facade,
+            declaration,
             record,
             &returns,
         )?;
@@ -254,7 +254,6 @@ impl Graph {
             .insert(format!("{token}:native"), json!(declaration));
         self.pending_dimensions
             .insert((project.into(), domain.into(), null.into()));
-        self.pending_projects.insert(project.into());
         Ok(())
     }
 }

@@ -234,17 +234,13 @@ impl Graph {
 
     fn inverse_roots(
         &self,
-        project: u64,
+        _project: u64,
         values: &mut Vec<u64>,
         inputs: &mut Vec<CellId>,
     ) -> Result<Vec<Value>> {
         let mut facades = std::collections::BTreeSet::new();
-        for p in self.projects.values().filter(|p| p.facade == project) {
-            facades.extend(p.inherited_declarations.values().copied());
-            for d in p.dimensions.values() {
-                facades.extend(d.fields.values().map(|f| f.facade));
-            }
-        }
+        facades
+            .extend(crate::context::with(|c| c.store.cell_project_declarations())?.into_values());
         let mut facades = facades
             .into_iter()
             .map(|facade| Ok((self.expression(&json!(facade))?.cell.0, facade)))
@@ -558,16 +554,6 @@ impl Graph {
             json!({"kind":"Metric","cell":cell.0,"native_id":final_raw,"project":target.project}),
             false,
         )?;
-        crate::context::with(|c| {
-            c.store.cell_bind(
-                &target.cell.0,
-                "@reverse",
-                &CellName {
-                    cell: cell.clone(),
-                    metadata: json!({"model":facade,"plan":final_plan}),
-                },
-            )
-        })?;
         let target_facade = read(target.facade)?["owner"]["value"].clone();
         let from = if record["named"] == true {
             let members = record["sources"]
@@ -588,9 +574,12 @@ impl Graph {
         } else {
             read(sources[0].facade)?["owner"]["value"].clone()
         };
+        crate::context::with(|c| {
+            c.store.cell_bind(&target.cell.0,"@reverse",
+            &CellName{cell:cell.clone(),metadata:json!({"model":facade,"plan":final_plan,"from":from,"target":target_facade,"target_plan":target_plan,"mode":if record["manual"]==true{"manual"}else{"auto"}})})
+        })?;
         let project = self.projects.get_mut("").ok_or("missing reverse project")?;
         project.reverse.insert(target_plan.to_string(),json!({"mode":if record["manual"]==true{"manual"}else{"auto"},"target":target_facade,"from":from,"model":facade}));
-        self.pending_projects.insert(String::new());
         crate::catalog::evaluate(
             &json!({"method":"reverse","plan":target_plan,"reverse":final_plan}),
         )?;

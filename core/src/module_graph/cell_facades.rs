@@ -89,6 +89,7 @@ pub(super) fn bind_declaration(
     name: &str,
     cell: &CellId,
     facade: u64,
+    declaration: u64,
     record: &Value,
     returns: &str,
 ) -> Result<()> {
@@ -102,7 +103,7 @@ pub(super) fn bind_declaration(
         .collect::<Vec<_>>();
     crate::context::with(|c| {
         c.store.cell_bind(scope, name, &CellName {
-        cell:cell.clone(), metadata:json!({"facade":facade,"definition":record["location"],"doc":record["doc"],"returns":returns,"bindings":metadata})
+        cell:cell.clone(), metadata:json!({"facade":facade,"declaration":declaration,"definition":record["location"],"doc":record["doc"],"returns":returns,"bindings":metadata})
     })
     })
 }

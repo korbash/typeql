@@ -39,6 +39,15 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
     crate::context::with(|c| {
         let mut graph = c.module_graph.borrow_mut();
         match request["method"].as_str().unwrap_or("") {
+            "names_begin" => {
+                c.store.cell_names_begin();
+                Ok(json!(true))
+            }
+            "names_finish" => {
+                graph.flush()?;
+                c.store.cell_names_finish()?;
+                Ok(json!(true))
+            }
             "diagnostics" => {
                 graph.flush()?;
                 c.store.cell_errors(request["path"].as_str())
@@ -116,47 +125,6 @@ pub(crate) fn single(request: Value) -> Result<Value> {
         })?;
     }
     let mut result = crate::execute_operation(request.clone())?;
-    // Formula lowering still publishes its facade through the definition
-    // adapter. Keep that reference in the executor's single project directory
-    // so a later member publication cannot remove the registered formula.
-    if request["operation"] == "storage" {
-        let definitions = match request["method"].as_str() {
-            Some("definition_put") => std::slice::from_ref(&request),
-            Some("definitions_put") => request["definitions"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or(&[]),
-            _ => &[],
-        };
-        for entry in definitions {
-            let syntax = &entry["definition"]["syntax"];
-            if entry["definition"]["kind"] != "Expression" || syntax["declaration"] != true {
-                continue;
-            }
-            if let (Some(project), Some(native), Some(facade)) = (
-                syntax["project"].as_u64(),
-                syntax["native_id"].as_u64(),
-                entry["id"].as_u64(),
-            ) {
-                crate::context::with(|c| -> Result<()> {
-                    let mut graph = c.module_graph.borrow_mut();
-                    let key = graph.projects.iter_mut().find_map(|(key, p)| {
-                        if p.facade != project
-                            || p.inherited_declarations.get(&native.to_string()) == Some(&facade)
-                        {
-                            return None;
-                        }
-                        p.inherited_declarations.insert(native.to_string(), facade);
-                        Some(key.clone())
-                    });
-                    if let Some(key) = key {
-                        graph.pending_projects.insert(key);
-                    }
-                    Ok(())
-                })?;
-            }
-        }
-    }
     if request["operation"] == "storage" && request["method"] == "definition_get" {
         if let Some(record) = crate::context::with(|c| {
             c.module_graph
@@ -364,11 +332,15 @@ impl Graph {
         for (project, dimension, null) in std::mem::take(&mut self.pending_dimensions) {
             self.finish_dimension(&project, &dimension, &null)?;
         }
-        for project in std::mem::take(&mut self.pending_projects) {
+        let mut namespaces: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+        for (project, namespace) in std::mem::take(&mut self.pending_namespaces) {
+            namespaces.entry(project).or_default().insert(namespace);
+        }
+        for (project, namespaces) in namespaces {
             self.projects
                 .get(&project)
                 .ok_or("unknown pending project")?
-                .publish()?;
+                .publish_namespaces(&namespaces)?;
         }
         Ok(())
     }

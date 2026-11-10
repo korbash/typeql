@@ -300,10 +300,23 @@ impl Graph {
                 "physical":physical,"group_result":grouped,"public_types":public_types,"masked":{},"imported":null})})?;
         if physical {
             let id = integer(&self.resolve(&json!(format!("{}:value", text(&record["ref"])?)))?)?;
-            let project = self.projects.get_mut("").unwrap();
-            project.external_models.insert(format!("s:{name}"), id);
-            project.materializations.insert(format!("s:{name}"), id);
-            self.pending_projects.insert(String::new());
+            let value = self.expression(&record["ref"])?;
+            crate::context::with(|c| {
+                for scope in [
+                    crate::storage::PROJECT_MODELS,
+                    crate::storage::PROJECT_MATERIALIZATIONS,
+                ] {
+                    c.store.cell_bind(
+                        scope,
+                        name,
+                        &CellName {
+                            cell: value.cell.clone(),
+                            metadata: json!({"facade":id,"explicit":true}),
+                        },
+                    )?;
+                }
+                Ok::<(), CoreError>(())
+            })?;
         }
         Ok(())
     }
