@@ -815,21 +815,6 @@ local function metric_descriptions(metric)
 end
 
 
-function M.case(branches,default)
-  assert(type(branches)=='table' and #branches>0,'tq.case expects an ordered non-empty array of branches')
-  local arguments={n=2*#branches+1}
-  for i,branch in ipairs(branches) do
-    assert(type(branch)=='table','tq.case branches must be tables')
-    local condition=rawget(branch,'when') or rawget(branch,1)
-    assert(condition~=nil,'tq.case branch #'..i..' needs a condition')
-    local value=rawget(branch,'then_value');if value==nil then value=rawget(branch,'then_') end;if value==nil then value=rawget(branch,2) end
-    arguments[2*i-1]=condition;arguments[2*i]=value
-  end
-  assert(M.is_metric(arguments[1]),'tq.case branch #1 needs a metric condition')
-  arguments[arguments.n]=default
-  return require('typeql.runtime.declarations').builtin(arguments[1],'case',arguments)
-end
-
 readers={operations=metric_operations,metrics=metric_metrics,storage_fields=metric_storage_fields,
   members=metric_members,interface=metric_interface,descriptions=metric_descriptions,
   materialization=row_materialization,ir=function(value) return require('typeql.ir').metric(value) end,

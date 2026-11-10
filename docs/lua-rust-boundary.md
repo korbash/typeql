@@ -70,6 +70,9 @@ the inferred type, independently of the formula cell and native numeric keys.
   run in Rust. Lua records method calls and arguments; native capability selection
   resolves them. Tuple construction/projection can carry an explicit semantic
   target type, which inference checks.
+- `tq.case` sends ordered condition/result references and literals in one SDK
+  node. Rust selects the source and uses the existing `Case` operation; Lua
+  neither creates per-branch metrics nor queries inferred types.
 - JSON-like `Value` requests and responses still exist at serialization and
   dispatch boundaries. Lowering builders can construct transport nodes before
   interning them; persistent formula storage validates and types them.
@@ -115,6 +118,9 @@ begin/commit/abort to the host. CLI --run uses this same process/host path.
 
 The Rust worker reads and writes framed messages using binary Rust stdio. Every
 editor request gets a fresh VM, with SDK chunks compiled while waiting for work.
+Its private Rust context retains captured project stores until that context is
+discarded. A VM change clears source runtime aliases, while captured bindings
+remain available in their original stores; none enters the saved publication.
 User print/io.stdout output goes to stderr during protocol requests. CLI scripts
 retain stdout, stdin, arguments and exit codes. Interactive workers share the
 foreground terminal process group; the parent forwards received termination

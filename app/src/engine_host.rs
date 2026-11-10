@@ -1807,7 +1807,11 @@ impl State {
             .get_mut(&packet.engine)
             .ok_or("unknown engine")?;
         if engine.owner.is_none() && engine.context_session != Some(session) {
-            engine.engine.reset_runtime();
+            if engine.key["pool"].as_u64().unwrap_or(0) == 0 {
+                engine.engine.reset_runtime();
+            } else {
+                engine.engine.reset_query_runtime();
+            }
             engine.context_session = Some(session);
         }
         let method = call["method"].as_str().unwrap_or("");

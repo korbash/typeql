@@ -1,16 +1,13 @@
 //! Product values and grouping keys share symbolic inputs and native operands.
 use super::*;
 impl Graph {
-    pub(super) fn product_value(&mut self, record: &Value) -> Result<()> {
-        let arguments = record["values"]
-            .as_array()
-            .ok_or("product expects components")?;
-        if arguments.len() < 2 {
-            return Err("product expects at least two fields".into());
-        }
+    pub(super) fn value_anchor<'a>(
+        &mut self,
+        arguments: impl IntoIterator<Item = &'a Value>,
+    ) -> Result<Expression> {
         let mut anchor = None;
         for argument in arguments {
-            if let Some(reference) = argument["value"].get("reference") {
+            if let Some(reference) = argument.get("reference") {
                 let value = self.expression(reference)?;
                 let raw = crate::catalog::metric_data(value.raw)?;
                 let nonunit =
@@ -24,7 +21,7 @@ impl Graph {
                 }
             }
         }
-        let anchor = match anchor {
+        Ok(match anchor {
             Some(value) => value,
             None => {
                 let semantics = self.semantics(0)?;
@@ -58,7 +55,17 @@ impl Graph {
                     projection: None,
                 }
             }
-        };
+        })
+    }
+
+    pub(super) fn product_value(&mut self, record: &Value) -> Result<()> {
+        let arguments = record["values"]
+            .as_array()
+            .ok_or("product expects components")?;
+        if arguments.len() < 2 {
+            return Err("product expects at least two fields".into());
+        }
+        let anchor = self.value_anchor(arguments.iter().map(|argument| &argument["value"]))?;
         let parent = crate::catalog::metric_data(anchor.raw)?;
         let target = crate::context::with(|c| c.catalog.borrow().sources.expand(parent.source_id))?;
         let mut values = Vec::new();

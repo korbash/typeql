@@ -717,6 +717,7 @@ fn saved_example_and_open_document_share_no_private_declarations() {
             } else {
                 &[(13, 24), (19, 1), (23, 12)]
             };
+            let captured_modules = reader.wave.get("modules_executed").copied().unwrap_or(0);
             for &(line, character) in positions {
                 let hover = crate::requests::evaluate_request(&mut reader, &root, &documents,
                     "hover", &json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}}), None).unwrap();
@@ -737,11 +738,103 @@ fn saved_example_and_open_document_share_no_private_declarations() {
                     ),
                     "{hover}"
                 );
+                assert_eq!(
+                    reader.wave.get("modules_executed").copied().unwrap_or(0),
+                    captured_modules,
+                    "unchanged private scopes replayed modules at {relative}:{line}:{character}"
+                );
             }
             reader.pool = None;
         }
     }
     drop(worker);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn private_capture_survives_fresh_vms_and_rejects_unsaved_old_types() {
+    let root = std::env::temp_dir().join(format!(
+        "typeql-private-capture-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    example_workspace(&root);
+    fs::write(
+        root.join("project.lua"),
+        "return function() local p=require('typeql').project();return {project=p} end",
+    )
+    .unwrap();
+    fs::write(
+        root.join("typeql.json"),
+        r#"{"entrypoint":"project","library":"."}"#,
+    )
+    .unwrap();
+    let source = "local tq=require('typeql')\nlocal p=tq.project()\nlocal D=p:dimension('Private',tq.Number)\nlocal value=p:metric(D,'value',tq.Number)\nreturn value\n";
+    let path = root.join("consumer.lua");
+    fs::write(&path, source).unwrap();
+    let uri = file_uri(&path);
+    let mut writer = Worker::default();
+    writer.configure_editor_policy();
+    writer
+        .evaluate(&root, "model", json!({}), json!([]), None)
+        .unwrap();
+    let mut reader = Worker::default();
+    reader.configure_editor_policy();
+    reader.attach(writer.runtime.as_ref().unwrap().clone());
+    reader.context_pool(writer.pool.unwrap());
+    reader.snapshot_reads();
+    reader.prepare(&root, None);
+    for (version, dtype, modules) in [
+        (1, "Number", 1),
+        (1, "Number", 1),
+        (2, "String", 2),
+        (2, "String", 2),
+    ] {
+        // The saved file remains Number; only the open buffer changes.
+        let text = source.replacen("'value',tq.Number", &format!("'value',tq.{dtype}"), 1);
+        let documents = std::collections::HashMap::from([(
+            uri.clone(),
+            crate::requests::Document {
+                probe_offsets: syntax::probe_offsets(&text).unwrap(),
+                text,
+                version: Some(version),
+            },
+        )]);
+        let hover = crate::requests::evaluate_request(
+            &mut reader,
+            &root,
+            &documents,
+            "hover",
+            &json!({"textDocument":{"uri":uri},"position":{"line":4,"character":8}}),
+            None,
+        )
+        .unwrap();
+        assert!(
+            !matches!(
+                hover["data"]["freshness"]["state"].as_str(),
+                Some("preparing" | "stale")
+            ),
+            "{hover}"
+        );
+        let title = hover["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap();
+        assert!(title.contains(&format!("`{dtype}`")), "{hover}");
+        assert_eq!(
+            reader.wave.get("modules_executed").copied().unwrap_or(0),
+            modules,
+            "{hover}"
+        );
+    }
+    reader.pool = None;
+    drop(reader);
+    drop(writer);
     fs::remove_dir_all(root).unwrap();
 }
 

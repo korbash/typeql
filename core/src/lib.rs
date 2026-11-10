@@ -230,6 +230,12 @@ impl Engine {
         self.0.project_stores.reset();
         self.0.catalog.borrow_mut().sources.reset_runtime();
     }
+    /// A private editor context owns captured project data across fresh VMs.
+    /// Only the source addresses supplied by the previous VM are discarded.
+    pub fn reset_query_runtime(&mut self) {
+        self.0.project_stores.reset_runtime_aliases();
+        self.0.catalog.borrow_mut().sources.reset_runtime();
+    }
     pub fn checkpoint(&self, path: &std::path::Path) -> Result<(), CoreError> {
         self.0.store.checkpoint(path)
     }

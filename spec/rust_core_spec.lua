@@ -262,6 +262,44 @@ describe('Rust core boundary',function()
     expect.equal(#aggregates,0)
     expect.contains(tq.compile_sql(grouped),'GROUP BY')
   end)
+  it('records case branches without synchronous construction and preserves false, null and row sources',function()
+    local p=tq.project()
+    local Item=p:catalog{name='NativeCaseRows',metrics={id=tq.returns(tq.Number),amount=tq.returns(tq.Number)},rows={{id=1,amount=5}}}
+    local before=native.transport_totals()
+    local cases,requests=trace(function()
+      return {
+        literal=tq.case({{when=false,then_value=false},{when=true,then_=true}},false),
+        literal_false=tq.case({{when=true,then_value=false}},true),
+        literal_null=tq.case({{true,nil}},1),
+        nullable=tq.case({{when=false,then_value=nil},{Item.amount:gt(0),Item.amount}},nil),
+        sourced=tq.case({{false,0},{Item.amount:gt(0),Item.amount}},0),
+        sourced_value=tq.case({{true,Item.amount}},0),
+      }
+    end)
+    require('typeql.runtime.declarations').flush()
+    local after=native.transport_totals();local methods={}
+    for name,counts in pairs(after.methods) do
+      local previous=before.methods[name] or {0,0}
+      if counts[1]~=previous[1] or counts[2]~=previous[2] then methods[name]={counts[1]-previous[1],counts[2]-previous[2]} end
+    end
+    io.stderr:write('case transport: '..json.encode(methods)..'\n')
+    expect.equal(#requests,0)
+    expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
+    expect.equal(tq.type_of(cases.literal),tq.True)
+    expect.equal(tq.type_of(cases.literal_false),tq.False)
+    expect.equal(tq.type_of(cases.literal_null),tq.Null)
+    expect.equal(tq.type_of(cases.nullable),tq.Number|tq.Null)
+    expect.equal(tq.type_of(cases.sourced),tq.Number)
+    expect.falsy(tq.source_of(cases.literal))
+    for _,value in ipairs{cases.nullable,cases.sourced,cases.sourced_value} do
+      local sql=tq.compile_sql(value)
+      expect.contains(sql,'CASE');expect.equal(tq.source_of(value),Item)
+      expect.falsy(sql:find('JOIN',1,true))
+    end
+    expect.raises('case is not available',function() return tq.case({{1,'invalid'}},'fallback') end)
+    expect.raises('ordered non-empty',function() return tq.case({}) end)
+    expect.raises('needs a condition',function() return tq.case({{then_value=1}}) end)
+  end)
   it('narrows an entire record once and reports the narrowed type in its interface',function()
     local p=tq.project()
     local Item=p:catalog{name='RefinedItem',metrics={id=tq.returns(tq.Number),optional=tq.returns(tq.String,{nullable=true})},

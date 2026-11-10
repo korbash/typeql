@@ -96,10 +96,52 @@ impl Graph {
             "enumeration" => self.enumeration(record),
             "dimension_sum" => self.dimension_sum(record),
             "contains" => self.sdk_contains(record),
+            "case" => self.case_value(record),
             "pair" | "tuple" => self.product_value(record),
             "fact" | "defined" | "witness" | "membership" => self.support(record),
             name => Err(format!("unknown SDK combinator {name}").into()),
         }
+    }
+
+    fn case_value(&mut self, record: &Value) -> Result<()> {
+        let arguments = record["arguments"]
+            .as_array()
+            .ok_or("case expects branches")?;
+        if arguments.len() < 3 || arguments.len() % 2 == 0 {
+            return Err("case expects conditions, results and a default".into());
+        }
+        let anchor = self.value_anchor(arguments)?;
+        let mut inputs = Vec::new();
+        let mut operands = Vec::new();
+        for argument in arguments {
+            let (raw, cell) = if let Some(reference) = argument.get("reference") {
+                let value = self.expression(reference)?;
+                if value.project != 0 && anchor.project != 0 && value.project != anchor.project {
+                    return Err("case branches belong to another project".into());
+                }
+                (value.raw, value.cell)
+            } else {
+                let (raw, _, cell) = self.literal(argument, &anchor)?;
+                (raw, cell)
+            };
+            inputs.push(cell);
+            operands.push(json!({"handle":raw}));
+        }
+        let raw = metric_id(&crate::metric_operation::evaluate(&json!({
+            "name":"case", "receiver":anchor.raw, "arguments":operands,
+            "options":{}, "semantics":self.semantics(anchor.project)?
+        }))?)?;
+        let dtype = crate::catalog::metric_data(raw)?.returns.clone();
+        self.expression_result(
+            record,
+            &anchor,
+            raw,
+            &dtype,
+            "case",
+            inputs,
+            Value::Null,
+            None,
+        )
     }
 
     pub(super) fn sdk_contains(&mut self, record: &Value) -> Result<()> {

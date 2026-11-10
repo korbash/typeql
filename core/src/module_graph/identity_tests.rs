@@ -189,6 +189,7 @@ fn live_scopes_retain_disposable_projects_without_publishing_them() {
     engine.request(json!({"operation":"storage","method":"lexical_put","path":"private.lua","offset":1,"ordinal":1,"bindings":bindings})).unwrap();
     engine.command("commit").unwrap();
     let request = json!({"operation":"storage","method":"lexical_get","path":"private.lua","offset":1,"ordinal":1});
+    engine.reset_query_runtime();
     engine.command("begin").unwrap();
     let restored = engine.request(request.clone()).unwrap();
     assert_eq!(restored["Private"]["value"], bindings["Private"]["value"]);

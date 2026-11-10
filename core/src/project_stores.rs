@@ -51,6 +51,12 @@ impl Stores {
         self.symbols.borrow_mut().retain(|_, store| *store == 0);
         self.active.set(0);
     }
+    pub(crate) fn reset_runtime_aliases(&self) {
+        self.active.set(0);
+        for child in self.children.borrow().values() {
+            child.catalog.borrow_mut().sources.reset_runtime();
+        }
+    }
     pub(crate) fn semantic_epoch(&self) -> u64 {
         self.children
             .borrow()

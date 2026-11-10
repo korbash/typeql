@@ -22,8 +22,12 @@ return function()
   local assigned=R:assign{zero=0,flag=false,note=''}
   return {project=p,tables={ValueRows=storage},rows={ValueRows={{id=1,amount=12},{id=2},{id=3,amount=0}}},
     queries={plain=output(declaration(false)),anchored=output(declaration(true)),
+      cases=tq.result('Case constants and row sources',{{'id',R.id},
+        {'flag',tq.case({{when=R.amount:gt(0),then_value=false}},true)},
+        {'skipped',tq.case({{when=false,then_value=999}},R.amount)},
+        {'nullable',tq.case({{when=R.amount:gt(0),then_value=nil}},0)}}),
       explicit=tq.result('Explicit',{{'zero',explicit.zero},{'flag',explicit.flag}}),
       assigned=tq.result('Assigned',{{'id',assigned.id},{'zero',assigned.zero},{'flag',assigned.flag},{'note',assigned.note}})},
-    expected={plain=expected,anchored=expected,explicit={{0,false},{0,false},{0,false}},
+    expected={plain=expected,anchored=expected,cases={{1,false,12,null},{2,true,null,0},{3,true,0,0}},explicit={{0,false},{0,false},{0,false}},
       assigned={{1,0,false,''},{2,0,false,''},{3,0,false,''}}}}
 end
