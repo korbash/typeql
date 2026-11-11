@@ -219,7 +219,9 @@ fn live_scopes_retain_disposable_projects_without_publishing_them() {
             json!({"operation":"module_graph","method":"resolve","value":"@typeql:private-row"}),
         )
         .unwrap();
-    let bindings = json!({"Private":{"value":{"kind":"Object","value":row},"local":true}});
+    let group = engine.request(json!({"operation":"allocate"})).unwrap();
+    engine.request(json!({"operation":"storage","method":"definition_put","id":group,"definition":{"kind":"Group","members":{"s:Private":row}}})).unwrap();
+    let bindings = json!({"Private":{"value":{"kind":"Object","value":row},"local":true},"module":{"value":{"kind":"Object","value":group},"local":true,"container":true}});
     engine.request(json!({"operation":"storage","method":"lexical_put","path":"private.lua","offset":1,"ordinal":1,"bindings":bindings})).unwrap();
     engine.command("commit").unwrap();
     let request = json!({"operation":"storage","method":"lexical_get","path":"private.lua","offset":1,"ordinal":1});
@@ -230,13 +232,12 @@ fn live_scopes_retain_disposable_projects_without_publishing_them() {
     assert_eq!(restored["Private"]["local"], true);
     assert!(restored["Private"]["temporary_store"].is_string());
     engine.command("commit").unwrap();
-    let published = engine.published().unwrap();
-    assert_eq!(
-        published
-            .query(&json!({"path":"private.lua","offset":1,"expression":"Private"}))
-            .unwrap()["runtime_required"],
-        true
-    );
+    let mut published = engine.published().unwrap();
+    let query = |expression| json!({"operation":"hover","path":"private.lua","offset":1,"expression":expression});
+    assert_eq!(published.query(&query("Private")).unwrap()["runtime_required"], true);
+    assert_eq!(published.query(&query("module")).unwrap()["object"], json!({"kind":"Group"}));
+    assert_eq!(published.query(&query("module.Private")).unwrap()["runtime_required"], true);
+    for operation in ["completion", "definition"] { let mut request = query("module"); request["operation"] = json!(operation); assert_eq!(published.query(&request).unwrap()["runtime_required"], true); }
     engine.reset_runtime();
     engine.command("begin").unwrap();
     assert_eq!(engine.request(request.clone()).unwrap(), Value::Null);
@@ -249,6 +250,8 @@ fn live_scopes_retain_disposable_projects_without_publishing_them() {
         .unwrap();
     // The same numeric route now names a different disposable database.
     assert_eq!(engine.request(request).unwrap(), Value::Null);
+    published.invalidate_inputs(std::collections::HashMap::from([("private.lua".into(), Some("return 2".into()))])).unwrap();
+    assert_eq!(published.query(&query("module")).unwrap()["freshness"]["state"], "preparing");
 }
 
 #[test]

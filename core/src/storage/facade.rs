@@ -101,37 +101,29 @@ pub(super) fn lexical_object(
     let Some(Definition::LexicalScope { bindings, .. }) = db.load(Role::Definition, &id)? else {
         return Ok(LexicalObject::Stale);
     };
+    // A disposable table's captured shape is safe; its private members are not.
+    if bindings.get(name).is_some_and(|b| b.container == Some(true) && b.value.temporary()) {
+        return Ok(LexicalObject::Container);
+    }
     if bindings.values().any(|binding| binding.value.temporary()) {
         return Ok(LexicalObject::Uncaptured);
     }
-    if matches!(bindings.get(name).map(|b| &b.value), Some(ScopeValue::Module(module)) if module == "typeql")
-    {
+    if matches!(bindings.get(name).map(|b| &b.value), Some(ScopeValue::Module(module)) if module == "typeql") {
         return Ok(LexicalObject::SdkModule);
     }
-    Ok(LexicalObject::Value(match bindings.get(name) {
-        Some(binding) => match binding_object(db, &binding.value)? {
-            Some(id) => {
-                if db.read_stale(id)? {
-                    #[derive(Deserialize)]
-                    struct Kind {
-                        kind: String,
-                    }
-                    let kind = db
-                        .record_bytes(Role::Definition, &id)?
-                        .map(|(_, bytes)| decode::<Record<Kind>>(&bytes))
-                        .transpose()?;
-                    if kind.is_some_and(|row| {
-                        matches!(row.body.kind.as_str(), "Project" | "Group" | "Namespace")
-                    }) {
-                        return Ok(LexicalObject::Value(None));
-                    }
-                }
-                Some(id)
+    let id = bindings.get(name).map(|b| binding_object(db, &b.value)).transpose()?.flatten();
+    if let Some(id) = id {
+        if db.read_stale(id)? {
+            #[derive(Deserialize)]
+            struct Kind { kind: String }
+            let kind = db.record_bytes(Role::Definition, &id)?
+                .map(|(_, bytes)| decode::<Record<Kind>>(&bytes)).transpose()?;
+            if kind.is_some_and(|row| matches!(row.body.kind.as_str(), "Project" | "Group" | "Namespace")) {
+                return Ok(LexicalObject::Value(None));
             }
-            _ => None,
-        },
-        None => None,
-    }))
+        }
+    }
+    Ok(LexicalObject::Value(id))
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Property {
@@ -457,6 +449,8 @@ pub(super) struct ScopeBinding {
     local: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     temporary_store: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    container: Option<bool>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct CallableBinding {

@@ -81,7 +81,8 @@ impl Engine {
             .map(|binding| match binding {
                 storage::LexicalObject::Uncaptured
                 | storage::LexicalObject::Stale
-                | storage::LexicalObject::SdkModule => None,
+                | storage::LexicalObject::SdkModule
+                | storage::LexicalObject::Container => None,
                 storage::LexicalObject::Value(id) => id.map(ObjectId),
             })
     }

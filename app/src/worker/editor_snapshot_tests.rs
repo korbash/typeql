@@ -648,7 +648,6 @@ fn capture(root: &Path, files: &[&str]) -> Value {
 
 #[test]
 fn saved_example_and_open_document_share_no_private_declarations() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let root = std::env::temp_dir().join(format!(
         "typeql-example-contexts-{}-{}",
         std::process::id(),
@@ -657,20 +656,7 @@ fn saved_example_and_open_document_share_no_private_declarations() {
             .unwrap()
             .as_nanos()
     ));
-    copy_tree(&repository.join("lua/typeql"), &root.join("lua/typeql"));
-    copy_tree(&repository.join("examples"), &root.join("examples"));
-    fs::create_dir_all(root.join("app/target/release")).unwrap();
-    let binary = format!("typeql-lsp{}", std::env::consts::EXE_SUFFIX);
-    fs::copy(
-        repository.join("app/target/release").join(&binary),
-        root.join("app/target/release").join(&binary),
-    )
-    .unwrap();
-    fs::write(
-        root.join("typeql.json"),
-        r#"{"entrypoint":"examples.project"}"#,
-    )
-    .unwrap();
+    example_workspace(&root);
     let mut worker = Worker::default();
     worker.configure_editor_policy();
     let model = worker
@@ -727,13 +713,16 @@ fn saved_example_and_open_document_share_no_private_declarations() {
                 Value::Null,
                 "a module table is not an unpublished declaration"
             );
+            assert!(reader.fallback_pool.is_none(), "container hover must not start a private Lua capture");
+            assert_eq!(reader.wave.get("modules_executed").copied().unwrap_or(0), 0);
             let positions: &[(usize, usize)] = if relative == "examples/project.lua" {
                 &[(2, 16), (2, 27), (3, 4), (3, 17), (3, 26), (9, 43), (9, 65)]
             } else {
                 &[(13, 24), (19, 1), (23, 12)]
             };
-            let captured_modules = reader.wave.get("modules_executed").copied().unwrap_or(0);
-            for &(line, character) in positions {
+            let mut captured_modules = None;
+            // Check the first real capture, then repeat it with the remaining hovers.
+            for &(line, character) in positions[..1].iter().chain(positions) {
                 let hover = crate::requests::evaluate_request(&mut reader, &root, &documents,
                     "hover", &json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}}), None).unwrap();
                 assert!(
@@ -753,11 +742,12 @@ fn saved_example_and_open_document_share_no_private_declarations() {
                     ),
                     "{hover}"
                 );
-                assert_eq!(
-                    reader.wave.get("modules_executed").copied().unwrap_or(0),
-                    captured_modules,
-                    "unchanged private scopes replayed modules at {relative}:{line}:{character}"
-                );
+                let modules = reader.wave.get("modules_executed").copied().unwrap_or(0);
+                let captured = *captured_modules.get_or_insert_with(|| {
+                    assert_eq!(modules, if relative == "examples/project.lua" { 0 } else { 2 });
+                    modules
+                });
+                assert_eq!(modules, captured, "unchanged private scopes replayed modules at {relative}:{line}:{character}");
             }
             reader.pool = None;
         }

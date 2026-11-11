@@ -117,6 +117,7 @@ impl Store {
     }
 }
 pub(crate) enum LexicalObject {
+    Container,
     SdkModule,
     Uncaptured,
     Stale,

@@ -652,7 +652,7 @@ function M.save_scope(path,offset,ordinal,snapshot,inputs,return_id,last)
   for name,value in pairs(snapshot) do
     if name~='__typeql_locals' and name~='__typeql_lsp_probe' and name~='_ENV' then
       local encoded=encode(value,0)
-      if encoded then bindings[name]={value=encoded,['local']=locals[name]==true} end
+      if encoded then bindings[name]={value=encoded,['local']=locals[name]==true,container=encoded.kind=='Object' and require('typeql.util').is_plain(value) or nil} end
     end
   end
   for name in pairs(locals) do

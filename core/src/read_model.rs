@@ -189,10 +189,17 @@ impl PublishedModel {
                 crate::storage::LexicalObject::Uncaptured => uncaptured(),
                 crate::storage::LexicalObject::Stale => Self::preparing(),
                 crate::storage::LexicalObject::Value(_)
-                | crate::storage::LexicalObject::SdkModule => missing(),
+                | crate::storage::LexicalObject::SdkModule
+                | crate::storage::LexicalObject::Container => missing(),
             });
         }
         let mut id = match store.lexical_object(path, offset, parts[0])? {
+            crate::storage::LexicalObject::Container => {
+                if request["operation"] != "hover" || parts.len() != 1 { return Ok(uncaptured()); }
+                let mut packet = missing();
+                packet["object"] = json!({"kind":"Group"});
+                return Ok(packet);
+            }
             crate::storage::LexicalObject::SdkModule => {
                 let mut packet = missing();
                 if parts.len() == 1 {
