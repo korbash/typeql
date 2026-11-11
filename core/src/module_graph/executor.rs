@@ -45,7 +45,8 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
             }
             "names_finish" => {
                 graph.flush()?;
-                c.store.cell_names_finish()?;
+                let compositions = c.store.cell_names_finish()?;
+                graph.refresh_compositions(&compositions)?;
                 Ok(json!(true))
             }
             "diagnostics" => {
@@ -341,6 +342,11 @@ impl Graph {
                 .get(&project)
                 .ok_or("unknown pending project")?
                 .publish_namespaces(&namespaces)?;
+        }
+        loop {
+            let projections = crate::context::with(|c| c.store.take_composition_projections());
+            if projections.is_empty() { break; }
+            self.refresh_compositions(&projections)?;
         }
         Ok(())
     }

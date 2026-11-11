@@ -21,7 +21,6 @@ impl Graph {
             namespaces: BTreeMap::new(),
             namespace_order: Vec::new(),
             namespace_facades: BTreeMap::new(),
-            reverse: BTreeMap::new(),
         };
         definition(
             facade,
@@ -70,9 +69,6 @@ impl Graph {
         let native = integer(&crate::context::with(|c| {
             c.store.evaluate(&json!({"method":"scope","parent_id":p.native,"selector":format!("namespace:{name}"),"path":record["location"]["path"]}))
         })?)?;
-        crate::context::with(|c| {
-            c.store.evaluate(&json!({"method":"bind","scope_id":p.native,"name":name,"target_id":native,"path":record["location"]["path"],"line":record["location"]["line"]}))
-        })?;
         let facade = handle("namespace-facade", &name)?;
         self.values.insert(token.into(), json!(facade));
         self.projections.insert(facade, token.into());
@@ -167,9 +163,13 @@ impl Graph {
             .ok_or("unknown export namespace")?;
         let name = text(&record["name"])?;
         ns.members.insert(format!("s:{name}"), value);
-        crate::context::with(|c| {
-            c.store.evaluate(&json!({"method":"bind","scope_id":ns.native,"name":name,"target_id":value,"path":record["location"]["path"],"line":record["location"]["line"]}))
-        })?;
+        // Callable exports are Lua code, rather than formula declarations.
+        // Keep their code aliases until the remaining code-binding index goes.
+        if exported_cell.is_none() {
+            crate::context::with(|c| {
+                c.store.evaluate(&json!({"method":"bind","scope_id":ns.native,"name":name,"target_id":value,"path":record["location"]["path"],"line":record["location"]["line"]}))
+            })?;
+        }
         ns.definitions
             .insert(name.into(), record["location"].clone());
         if let Some(cell) = exported_cell {
@@ -241,12 +241,10 @@ impl Project {
                 })?;
                 members.insert(name.clone(), value);
             }
-            definition(
-                ns.facade,
-                json!({"kind":"Namespace","project":self.facade,"native_id":ns.native,"name":ns.name,
-                "imports":ns.imports,"members":members,"definitions":ns.definitions,"title":ns.presentation["title"],"description":ns.presentation["description"],"layer":ns.presentation["layer"]}),
-                true,
-            )?;
+            let descriptor = json!({"kind":"Namespace","project":self.facade,"native_id":ns.native,"name":ns.name,
+                "imports":ns.imports,"members":members,"definitions":ns.definitions,"title":ns.presentation["title"],"description":ns.presentation["description"],"layer":ns.presentation["layer"]});
+            let descriptor = crate::context::with(|c| c.store.cell_namespace_view(descriptor))?;
+            definition(ns.facade, descriptor, true)?;
         }
         Ok(())
     }

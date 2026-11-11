@@ -238,6 +238,7 @@ fn control(request: &Value) -> bool {
                 || method.starts_with("lexical_")
                 || method.starts_with("context_")
                 || method.starts_with("input_group")
+                || method.starts_with("constructor_")
                 || matches!(method, "environment" | "observe_effect" | "reuse_allowed")
         })
 }
@@ -257,6 +258,12 @@ pub(crate) fn dispatch(request: Value) -> Result<Value> {
         return crate::module_graph::execute(&request);
     }
     let root = context::current();
+    // Module code is shared by independent projects. Loading an exported Lua
+    // function after a temporary query must not publish it into that query's
+    // disposable store. Declaration records still route by their project.
+    if request["operation"] == "storage" && request["method"] == "module_get" {
+        root.project_stores.active.set(0);
+    }
     if request["operation"] == "module_graph"
         && request["method"] == "diagnostics"
         && request["all"] == true

@@ -596,14 +596,18 @@ impl Codec for Definition {
             Self::Metric { native_id, .. } => {
                 ids.push(*native_id);
             }
-            Self::Expression { syntax: s, .. } => {
+            Self::Expression { cell, syntax: s } => {
                 if let Some(location) = &s.definition {
                     ids.push(db.file(&location.path, None)?);
                 }
+                // A cell already identifies the resolved domain definition.
+                // The facade's member directory is mutable presentation data;
+                // adding a sibling must not invalidate this expression.
+                if cell.is_none() {
+                    ids.extend([s.source, s.domain].into_iter().flatten());
+                }
                 ids.extend(
                     [
-                        s.source,
-                        s.domain,
                         s.native_id,
                         s.namespace_receiver,
                         s.method_receiver,
@@ -1320,6 +1324,9 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             if value["kind"] == "Project" {
                 value = db.cell_project_view(value)?;
+            }
+            if value["kind"] == "Namespace" {
+                value = db.cell_namespace_view(value)?;
             }
             if value["kind"] == "Function" {
                 if let Some(file) = value["path"]

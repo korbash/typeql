@@ -14,6 +14,7 @@ mod formulas;
 #[cfg(test)]
 mod identity_tests;
 mod restore;
+mod restored_domains;
 mod set_sources;
 
 #[derive(Default)]
@@ -42,7 +43,6 @@ struct Project {
     namespaces: BTreeMap<String, Namespace>,
     namespace_order: Vec<String>,
     namespace_facades: BTreeMap<String, u64>,
-    reverse: BTreeMap<String, Value>,
 }
 struct Namespace {
     native: u64,

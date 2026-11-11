@@ -668,7 +668,7 @@ impl Graph {
                 false,
             )?;
             crate::catalog::evaluate(
-                &json!({"method":"register","declarations":[{"id":declaration,"project":read(receiver.project)?["native_id"],"name":name,"domain":dtype,"result":field_type,
+                &json!({"method":"register","declarations":[{"id":declaration,"cell":member.0,"project":read(receiver.project)?["native_id"],"name":name,"domain":dtype,"result":field_type,
                 "definition":record["location"],"identity":identity,"application":{"value":native,"domain":raw,"internal":name,"formula":computed,"identity":identity,
                 "source_type":row.source(),"graph":{"version":1,"arena":true,"plans":[],"source":{"tag":"unit"}}}}]}),
             )?;

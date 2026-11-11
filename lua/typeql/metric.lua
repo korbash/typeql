@@ -59,16 +59,6 @@ local function source_key(source)
 end
 
 
-local function plan_from_source(source)
-  if is_plan(source) then
-    return source
-  elseif source ~= nil and source.tag == "group" then
-    return plan_from_source(source.input)
-  end
-  return nil
-end
-
-
 local function same_source(left,right)
   return require('typeql.native').request{operation='metrics',method='same_source',left=source_descriptor(left),right=source_descriptor(right)}
 end
@@ -155,26 +145,6 @@ end
 
 
 function M.build(state) return new_metric(state) end
-
-function M.materialize(response,state,preferred)
-  if response.existing then return native_metric(response.existing) end
-  local sets=require('typeql.dimensions.set')
-  local ast=require('typeql.ast')
-  if response.parents then
-    state.parents={}
-    for i,id in ipairs(response.parents) do state.parents[i]=native_metric(id) end
-  end
-  local scalar=sets.decode(response.scalar,preferred)
-  state.type,state.returns=sets.from_key(scalar.type,scalar),sets.from_key(scalar.returns,scalar)
-  state.shape=response.shape or 'scalar';state._engine_nullable=scalar.nullable
-  state.unused=response.metadata.unused;state.unused_origins=response.metadata.unused_origins
-  state.native_id=response.id
-  state.expression=response.expression and ast.ref(response.expression.id,response.expression.node,state.parents or {})
-  state.formula=response.formula and ast.ref(response.formula.id,response.formula.node,state.parents or {})
-  local object=setmetatable({},metric_metatable);put_state(object,state)
-  remember_metric(object,state)
-  return object
-end
 
 function M.is_metric(value)
   return type(value) == "table" and maybe_state(value) ~= nil
@@ -307,10 +277,6 @@ function M.type_of(metric)
 end
 
 
-function M.source_of(metric)
-  return get_state(metric).source
-end
-
 function M.compatible_source(left, right)
   return same_source(get_state(left).source, get_state(right).source)
 end
@@ -334,14 +300,6 @@ local function expression_key(expression)
   local result=require('typeql.native').request{operation='expressions',method='key',graph=graph}
   expression_keys[expression]=result.values[1]
   return result.values[1]
-end
-
-
-function M.expression_key(metric_or_expression)
-  if M.is_metric(metric_or_expression) then
-    return expression_key(get_state(metric_or_expression).expression)
-  end
-  return expression_key(metric_or_expression)
 end
 
 
@@ -543,8 +501,6 @@ metric_metatable = {
     error("symbolic ordering uses :lte()/:gte()", 2)
   end,
 }
-function M.member(value,key) return metric_metatable.__index(value,key) end
-
 
 local function ensure_metric(value, project, source, expected_type)
   expected_type = model_reference.resolve(expected_type, types) or expected_type

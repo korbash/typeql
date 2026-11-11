@@ -26,6 +26,9 @@ pub(crate) fn check_references(references: &[Value]) -> Result<()> {
     })
 }
 impl Graph {
+    pub(crate) fn type_cell(&self, key: &str) -> Result<CellId> {
+        type_cell(key, &self.named_types)
+    }
     pub(super) fn legacy_symbol(&mut self, proposed: &str, project: &Value) -> String {
         // SQL spelling is a retained presentation choice. The counter is never
         // an input of a formula cell, type hash, name binding or cache key.

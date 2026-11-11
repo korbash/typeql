@@ -103,9 +103,10 @@ function M.project(value,spec,model)
   append(record)
   return ref..':native'
 end
-function M.restore(value,id,spec,project)
-  if symbols[value] then return end
-  local ref=token();remember(value,ref);materialized[value]=id
+function M.restore(value,id,spec,project,deferred)
+  if symbols[value] then if deferred then materialized[value]=nil end;return end
+  local ref=token();remember(value,ref);materialized[value]=not deferred and id or nil
+  if deferred and spec.kind=='Metric' then raw_results[value]=true end
   append{kind='restore',ref=ref,id=id,spec=spec,project=project and assert(symbols[project])}
 end
 function M.namespace(value,project,name,where)

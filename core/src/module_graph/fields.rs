@@ -4,7 +4,7 @@ use super::*;
 impl Graph {
     pub(super) fn variants(&mut self, record: &Value) -> Result<()> {
         let project = text(&record["project"])?;
-        let domain = self.dimension_reference(text(&record["domain"])?)?;
+        let domain = self.editable_domain(project, text(&record["domain"])?)?;
         let p = self.projects.get(project).ok_or("unknown project")?;
         let d = p.dimensions.get(&domain).ok_or("unknown variant domain")?;
         let alternatives = record["alternatives"]
@@ -111,7 +111,7 @@ impl Graph {
     }
     pub(super) fn field(&mut self, record: &Value) -> Result<()> {
         let project = text(&record["project"])?;
-        let domain = self.dimension_reference(text(&record["domain"])?)?;
+        let domain = self.editable_domain(project, text(&record["domain"])?)?;
         let token = text(&record["ref"])?;
         let returns = self.resolve(&record["returns"])?;
         let mut returns = text(&returns)?.to_owned();
@@ -222,7 +222,7 @@ impl Graph {
             false,
         )?;
         crate::catalog::evaluate(
-            &json!({"method":"register","declarations":[{"id":declaration,"project":p.native,"name":name,"domain":d.key,"result":returns,"definition":field.location,"doc":field.doc,"identity":record["identity"]==true,
+            &json!({"method":"register","declarations":[{"id":declaration,"cell":cell.0,"project":p.native,"name":name,"domain":d.key,"result":returns,"definition":field.location,"doc":field.doc,"identity":record["identity"]==true,
             "application":{"value":native,"domain":d.row,"internal":internal,"formula":false,"identity":record["identity"]==true,"source_type":{"tag":"plan","id":d.plan},"graph":{"version":1,"arena":true,"plans":[{"id":d.plan,"tag":"model","identity":d.identity}],"source":{"tag":"unit"}}}}]}),
         )?;
         crate::context::with(|c| {

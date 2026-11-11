@@ -28,7 +28,6 @@ impl Graph {
                         namespaces: BTreeMap::new(),
                         namespace_order: map(&spec["namespace_order"])?,
                         namespace_facades: map(&spec["namespaces"])?,
-                        reverse: map(&spec["reverse"])?,
                     }
                 };
                 if p.namespaces.is_empty() {
@@ -84,6 +83,7 @@ impl Graph {
                 self.values
                     .insert(format!("{token}:native"), spec["native_id"].clone());
             }
+            "Group" => {}
             "Dimension" | "Expression" | "Metric" | "Error" if spec["cell"].is_string() => {
                 let cell = CellId(text(&spec["cell"])?.into());
                 self.cells.insert(id, cell);

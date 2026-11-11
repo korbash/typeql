@@ -6,11 +6,7 @@ impl Graph {
     fn reverse_plan(&self, target: &Expression) -> Result<u64> {
         let row = crate::catalog::metric_data(target.raw)?;
         let plan = row.plan.ok_or("reverse_from expects a virtual row model")?;
-        if self
-            .projects
-            .get("")
-            .is_some_and(|p| p.reverse.contains_key(&plan.to_string()))
-        {
+        if crate::context::with(|c| c.store.cell_name(&target.cell.0, "@reverse"))?.is_some() {
             return Err(format!(
                 "reverse_from is already registered for {}",
                 row.name.as_deref().unwrap_or("<model>")
@@ -578,8 +574,6 @@ impl Graph {
             c.store.cell_bind(&target.cell.0,"@reverse",
             &CellName{cell:cell.clone(),metadata:json!({"model":facade,"plan":final_plan,"from":from,"target":target_facade,"target_plan":target_plan,"mode":if record["manual"]==true{"manual"}else{"auto"}})})
         })?;
-        let project = self.projects.get_mut("").ok_or("missing reverse project")?;
-        project.reverse.insert(target_plan.to_string(),json!({"mode":if record["manual"]==true{"manual"}else{"auto"},"target":target_facade,"from":from,"model":facade}));
         crate::catalog::evaluate(
             &json!({"method":"reverse","plan":target_plan,"reverse":final_plan}),
         )?;

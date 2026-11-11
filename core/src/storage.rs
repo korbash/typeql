@@ -13,6 +13,7 @@ use std::{
 #[macro_use]
 mod tables;
 mod cells;
+mod calls;
 mod checks;
 pub(crate) use cells::{CellId, CellResult, Formula as CellFormula, Name as CellName};
 pub(crate) use cells::{
@@ -122,7 +123,7 @@ pub(crate) enum LexicalObject {
     Value(Option<u64>),
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 16;
+const SCHEMA_VERSION: u32 = 17;
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 4;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -444,6 +445,9 @@ fn has_runtime(role: Role, value: &serde_json::Value) -> bool {
 
 pub(crate) struct Store {
     name_draft: RefCell<Option<cells::NameDraft>>,
+    composition_projections: RefCell<std::collections::BTreeSet<u64>>,
+    call_frames: RefCell<Vec<calls::Frame>>,
+    call_seen: RefCell<HashSet<String>>,
     pub(crate) explicit_inputs: RefCell<Option<crate::EngineInputs>>,
     pub(crate) database_opens: std::cell::Cell<u64>,
     database: RefCell<Option<std::sync::Arc<Database>>>,
@@ -897,6 +901,9 @@ impl Store {
     }
     pub(crate) fn reset_request(&self) {
         self.name_draft.borrow_mut().take();
+        self.composition_projections.borrow_mut().clear();
+        self.call_frames.borrow_mut().clear();
+        self.call_seen.borrow_mut().clear();
         self.input_group.borrow_mut().clear();
         self.group_outputs.borrow_mut().clear();
         self.input_isolation.borrow_mut().clear();
@@ -1082,6 +1089,9 @@ impl Store {
     ) -> Rc<Self> {
         let store = Rc::new(Self {
             name_draft: Default::default(),
+            composition_projections: Default::default(),
+            call_frames: Default::default(),
+            call_seen: Default::default(),
             explicit_inputs: RefCell::new(None),
             database_opens: std::cell::Cell::new(1),
             database: RefCell::new(Some(database)),
@@ -1614,6 +1624,9 @@ impl Store {
     }
     pub(crate) fn abort(&self) -> Result<()> {
         self.name_draft.borrow_mut().take();
+        self.composition_projections.borrow_mut().clear();
+        self.call_frames.borrow_mut().clear();
+        self.call_seen.borrow_mut().clear();
         self.check_cache.borrow_mut().clear();
         self.semantic_versions.borrow_mut().clear();
         self.new_outputs.borrow_mut().clear();
@@ -2154,7 +2167,7 @@ impl Store {
                 dependencies = logical;
             }
             dependencies.extend(retained_inputs.iter().copied());
-            if role == Role::Declaration {
+            if role == Role::Declaration && value.formula_cell().is_none() {
                 if let Some(inputs) = self.input_group.borrow().last() {
                     dependencies.extend(read!(self, tx, {
                         let files = tx
@@ -2348,6 +2361,7 @@ impl Store {
                 self.changed.set(true);
             }
         }
+        self.capture_objects(proofs.iter().map(|(id, _)| *id));
         self.new_outputs
             .borrow_mut()
             .extend(introduced.iter().copied());
@@ -4048,6 +4062,7 @@ impl Store {
                 .ok_or_else(|| crate::CoreError::Storage(format!("missing storage {name}")))
         };
         match request["method"].as_str().unwrap_or("") {
+            "constructor_get" | "constructor_put" | "constructor_cancel" => calls::evaluate(self, request),
             "module_get" | "module_put" | "module_work" => modules::evaluate(self, request),
             "definitions_seal" => {
                 let ids = request["ids"]
@@ -4858,6 +4873,33 @@ mod tests {
             },
         )
         .unwrap();
+        assert!(db.invalidated(declaration).unwrap());
+    }
+
+    #[test]
+    fn cell_declarations_do_not_inherit_ambient_construction_groups() {
+        let db = Store::memory().unwrap();
+        let environment = db.allocate().unwrap();
+        let value = db.allocate().unwrap();
+        let declaration = db.allocate().unwrap();
+        let input = |hash: &str| facade::Definition::Environment {
+            name: "INPUT".into(), hash: Some(hash.into()),
+        };
+        db.save(Role::Definition, &environment, &input("before")).unwrap();
+        db.save(Role::Metric, &value, &"before".to_owned()).unwrap();
+        db.input_group.borrow_mut().push(HashSet::from([environment]));
+        let body = json!({"cell":"resolved-cell","project":900,"name":"field","domain":"1","result":"1","application":{"value":value}});
+        db.save(Role::Declaration, &declaration, &body).unwrap();
+        db.input_group.borrow_mut().pop();
+        db.commit().unwrap();
+        db.reset_request();
+        db.begin().unwrap();
+        db.save(Role::Definition, &environment, &input("after")).unwrap();
+        assert!(!db.invalidated(declaration).unwrap());
+        // Native value changes are still checked until those projections have
+        // also moved to direct cell reads. Removing an ambient group does not
+        // grant readiness to an arbitrary stale native row.
+        db.save(Role::Metric, &value, &"after".to_owned()).unwrap();
         assert!(db.invalidated(declaration).unwrap());
     }
 

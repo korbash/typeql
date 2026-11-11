@@ -1488,6 +1488,9 @@ impl Worker {
             *self.wave.entry("factories_executed".into()).or_default() += 1;
         }
         if value["ok"] == true {
+            for key in ["constructors_executed", "constructor_memo_hits"] {
+                *self.wave.entry(key.into()).or_default() += value[key].as_u64().unwrap_or(0);
+            }
             *self.wave.entry("recipes_executed".into()).or_default() +=
                 value["recipes_executed"].as_u64().unwrap_or(0);
         }
@@ -2637,24 +2640,21 @@ end
             "{:?}",
             worker.wave
         );
-        assert!(worker.wave["marked"] > 0, "{:?}", worker.wave);
-        assert!(
-            worker.wave["checked_without_execution"] > 0,
-            "{:?}",
-            worker.wave
-        );
-        assert_eq!(worker.wave["models_recomputed"], 100, "{:?}", worker.wave);
+        // The changed module contributes 224 rows; the shared factory adds
+        // two captured rows for each additional imported module.
+        let expected_marked = 224 + 2 * (modules as u64 - 1);
+        assert_eq!(worker.wave["marked"], expected_marked, "{:?}", worker.wave);
+        assert_eq!(worker.wave["checked_without_execution"], 6, "{:?}", worker.wave);
+        assert_eq!(worker.wave["models_recomputed"], 1, "{:?}", worker.wave);
+        assert_eq!(worker.wave["constructors_executed"], 2, "{:?}", worker.wave);
+        assert_eq!(worker.wave["constructor_memo_hits"], modules as u64 - 1, "{:?}", worker.wave);
         assert_eq!(
             worker.wave["models_checked_without_execution"], 0,
             "{:?}",
             worker.wave
         );
         assert_eq!(worker.wave["recipes_executed"], 0, "{:?}", worker.wave);
-        assert!(
-            (1..=(modules as u64 * 2000 + 2000)).contains(&worker.wave["object_writes"]),
-            "{:?}",
-            worker.wave
-        );
+        assert_eq!(worker.wave["object_writes"], 229, "{:?}", worker.wave);
         let result=fixture.hover(&mut worker,&source,json!([{"uri":file_uri(&path),"source":edited,"probe_offsets":syntax::probe_offsets(&edited).unwrap()}]));
         assert!(
             result["contents"]["value"]
@@ -2926,6 +2926,34 @@ end
                 worker.wave
             );
         }
+    }
+
+    #[test]
+    fn unchanged_module_constructors_reuse_saved_cell_outputs() {
+        let fixture = Fixture::new();
+        let first_path = fixture.root.join("lua/sample/first.lua");
+        let first = "local tq=require('typeql')\nreturn function(p) local Row=p:dimension('Model',tq.String);p:metrics(Row,{field=tq.returns(tq.String)});return Row end\n";
+        fs::write(&first_path, first).unwrap();
+        fs::write(fixture.root.join("lua/sample/second.lua"), "local tq=require('typeql')\nreturn function(p) local Row=p:dimension('Other',tq.String);p:metrics(Row,{field=tq.returns(tq.String)});return Row end\n").unwrap();
+        fs::write(fixture.root.join("lua/sample/project.lua"), "local tq=require('typeql')\nlocal first=require('sample.first');local second=require('sample.second')\nreturn function() local p=tq.project();return {project=p,base={Model=first(p),Other=second(p)}} end\n").unwrap();
+        let mut worker = Worker::default();
+        let initial = fixture.hover(&mut worker, SOURCE, json!([]));
+        assert!(initial["contents"]["value"].as_str().unwrap_or("").contains("String"), "{initial}");
+        let edited = first.replace("field=tq.returns(tq.String)", "field=tq.returns(tq.Bool)");
+        let documents = std::collections::HashMap::from([(
+            file_uri(&first_path),
+            crate::requests::Document { text: edited.clone(), version: Some(1), probe_offsets: syntax::probe_offsets(&edited).unwrap() },
+        )]);
+        worker.recalculate(&fixture.root, &documents).unwrap();
+        eprintln!("whole constructor memo: {:?}", worker.wave);
+        assert_eq!(worker.wave["modules_executed"], 1, "{:?}", worker.wave);
+        assert_eq!(worker.wave["factories_executed"], 1, "{:?}", worker.wave);
+        assert_eq!(worker.wave["constructors_executed"], 2, "{:?}", worker.wave);
+        assert_eq!(worker.wave["constructor_memo_hits"], 1, "{:?}", worker.wave);
+        assert_eq!(worker.wave["construction_barriers"], 0, "{:?}", worker.wave);
+        let hover = fixture.hover(&mut worker, SOURCE, json!([{"uri":file_uri(&first_path),"source":edited,"probe_offsets":syntax::probe_offsets(&edited).unwrap()}]));
+        assert!(hover["contents"]["value"].as_str().unwrap_or("").contains("false | true"), "{hover}");
+        assert_ne!(hover["data"]["freshness"]["state"], "preparing", "{hover}");
     }
 
     #[test]

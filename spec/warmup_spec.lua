@@ -502,6 +502,186 @@ describe('Warmup caches',function()
     local saved=native.request{operation='storage',method='definition_get',id=facade}
     expect.equal(saved.declarations[tostring(D.state(upper).native_id)],id)
   end)
+  it('restores saved construction references without semantic queries',function()
+    local native=require('typeql.native')
+    local definitions=require('typeql.runtime.definitions')
+    local records=require('typeql.runtime.declarations')
+    local project=tq.project()
+    local Row=project:dimension('SavedConstructionReference',tq.Number)
+    project:metric(Row,'amount',tq.Number)
+    local id=native.request{operation='module_graph',method='resolve',value=records.symbol(Row)}
+    records.materialize(project)
+    local before=native.transport_totals().construction_barriers
+    local saved,result
+    native.construction_scope(function()
+      saved=definitions.get_reference(id)
+      result=saved.fields.amount+1
+      records.flush()
+    end)
+    expect.equal(native.transport_totals().construction_barriers-before,0)
+    expect.equal(tq.type_of(result),tq.Number)
+    project:metric(saved,'later',tq.Number)
+    expect.equal(tq.type_of(saved.amount),tq.Number)
+    expect.equal(tq.type_of(saved.later),tq.Number)
+  end)
+  it('reuses whole exported constructors through public declarations',function()
+    local native=require('typeql.native')
+    local definitions=require('typeql.runtime.definitions')
+    local function build()
+      local session=require('typeql.lsp.session').new()
+      local constructor=session.module('spec.fixtures.memo_constructor')
+      return native.model_factory(function()
+        local project=tq.project()
+        return {project=project,A=constructor(project,'MemoRowA'),B=constructor(project,'MemoRowB')}
+      end)
+    end
+    local ok,failure=xpcall(function()
+      local before=definitions.executed_constructors or 0
+      local hits=definitions.constructor_memo_hits or 0
+      local first=build()
+      local executed=definitions.executed_constructors or 0
+      expect.equal(executed-before,2)
+      local second=build()
+      expect.equal(definitions.executed_constructors,executed)
+      expect.equal(definitions.constructor_memo_hits-hits,2)
+      expect.equal(D.state(second.A).project,second.project)
+      second.project:metric(second.A,'later',tq.Number)
+      expect.equal(tq.type_of(second.A.amount),tq.Number)
+      expect.equal(tq.type_of(second.A.later),tq.Number)
+      expect.equal(tq.type_of(first.B.amount),tq.Number)
+    end,debug.traceback)
+    definitions.set_environment(_G,require)
+    if not ok then error(failure,0) end
+  end)
+  it('restores constructor namespaces, symbolic arguments and nil return slots',function()
+    local native=require('typeql.native')
+    local definitions=require('typeql.runtime.definitions')
+    local function build(include_second)
+      local session=require('typeql.lsp.session').new()
+      local constructor=session.module('spec.fixtures.memo_namespace')
+      return native.model_factory(function()
+        local project=tq.project()
+        local A,empty,name=constructor(project,'NamespaceMemoA',tq.String)
+        expect.equal(empty,nil);expect.equal(name,'NamespaceMemoA')
+        if include_second then constructor(project,'NamespaceMemoB',tq.String) end
+        return project,A
+      end)
+    end
+    local ok,failure=xpcall(function()
+      local project=build(true)
+      expect.truthy(project:namespace('memo').NamespaceMemoB)
+      local executed=definitions.executed_constructors
+      local hits=definitions.constructor_memo_hits or 0
+      local second,A=build(true)
+      expect.equal(definitions.executed_constructors,executed)
+      expect.equal(definitions.constructor_memo_hits-hits,2)
+      expect.equal(second:namespace('memo').NamespaceMemoA,A)
+      expect.equal(tq.type_of(second:namespace('memo').NamespaceMemoB.amount),tq.Number)
+      local third=build(false)
+      expect.equal(third:namespace('memo').NamespaceMemoB,nil)
+      expect.equal(tq.type_of(third:namespace('memo').NamespaceMemoA.amount),tq.Number)
+    end,debug.traceback)
+    definitions.set_environment(_G,require)
+    if not ok then error(failure,0) end
+  end)
+  it('executes constructors with closures and semantic barriers on each build',function()
+    local native=require('typeql.native')
+    local definitions=require('typeql.runtime.definitions')
+    local callbacks=0
+    local function build()
+      local constructor=require('typeql.lsp.session').new().module('spec.fixtures.memo_barriers')
+      return native.model_factory(function()
+        local project=tq.project()
+        constructor.declare(project,'ClosureMemo',function() callbacks=callbacks+1 end)
+        return constructor.query(project,'BarrierMemo')
+      end)
+    end
+    local ok,failure=xpcall(function()
+      local before=definitions.executed_constructors or 0
+      local hits=definitions.constructor_memo_hits or 0
+      build();build()
+      expect.equal(callbacks,2)
+      expect.equal(definitions.executed_constructors-before,4)
+      expect.equal(definitions.constructor_memo_hits or 0,hits)
+    end,debug.traceback)
+    definitions.set_environment(_G,require)
+    if not ok then error(failure,0) end
+  end)
+  it('removes members when a cached constructor augmentation is removed',function()
+    local native=require('typeql.native')
+    local definitions=require('typeql.runtime.definitions')
+    local function build(extend)
+      local session=require('typeql.lsp.session').new()
+      local constructor=session.module('spec.fixtures.memo_constructor')
+      local augment=session.module('spec.fixtures.memo_augment')
+      return native.model_factory(function()
+        local project=tq.project()
+        local Row=constructor(project,'AugmentedMemo')
+        expect.equal(D.state(Row).declared_fields.later,nil)
+        if extend then expect.truthy(rawequal(augment(project,Row),Row)) end
+        return Row
+      end)
+    end
+    local ok,failure=xpcall(function()
+      build(true)
+      local executed=definitions.executed_constructors
+      local second=build(true)
+      expect.equal(definitions.executed_constructors,executed)
+      expect.equal(tq.type_of(second.later),tq.Number)
+      local third=build(false)
+      expect.equal(definitions.executed_constructors,executed)
+      local id=native.request{operation='module_graph',method='resolve',value=require('typeql.runtime.declarations').symbol(third)}
+      local saved=native.request{operation='storage',method='definition_get',id=id}
+      expect.equal(saved.owner.declared_fields.later,nil)
+      expect.equal(saved.owner.declared_fields.amount,true)
+      expect.equal(tq.type_of(third.amount),tq.Number)
+    end,debug.traceback)
+    definitions.set_environment(_G,require)
+    if not ok then error(failure,0) end
+  end)
+  it('executes repeated constructor calls without hiding duplicate exports',function()
+    local native=require('typeql.native')
+    local definitions=require('typeql.runtime.definitions')
+    local ok,failure=xpcall(function()
+      local constructor=require('typeql.lsp.session').new().module('spec.fixtures.memo_namespace')
+      local before=definitions.executed_constructors or 0
+      native.model_factory(function()
+        local project=tq.project()
+        constructor(project,'RepeatedMemo',tq.String)
+        expect.raises('duplicate export memo.RepeatedMemo',function()
+          constructor(project,'RepeatedMemo',tq.String)
+        end)
+      end)
+      expect.equal(definitions.executed_constructors-before,2)
+    end,debug.traceback)
+    definitions.set_environment(_G,require)
+    if not ok then error(failure,0) end
+  end)
+  it('keeps same-name models when a preceding constructor is reused',function()
+    local native=require('typeql.native')
+    local definitions=require('typeql.runtime.definitions')
+    local function build(representation)
+      local session=require('typeql.lsp.session').new()
+      local first=session.module('spec.fixtures.memo_same_name_a')
+      local second=session.module('spec.fixtures.memo_same_name_b')
+      return native.model_factory(function()
+        local project=tq.project()
+        first(project,tq.String);second(project,representation)
+        return project
+      end)
+    end
+    local ok,failure=xpcall(function()
+      build(tq.Number)
+      local executed=definitions.executed_constructors
+      local project=build(tq.String)
+      expect.equal(definitions.executed_constructors-executed,1)
+      local models=require('typeql.runtime.declarations').project_data(project).models
+      local count=0;for _ in pairs(models) do count=count+1 end
+      expect.equal(count,2)
+    end,debug.traceback)
+    definitions.set_environment(_G,require)
+    if not ok then error(failure,0) end
+  end)
   it('holds a cached project while observing its definition across garbage collection',function()
     local native=require('typeql.native')
     local definitions=require('typeql.runtime.definitions')

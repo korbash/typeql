@@ -223,7 +223,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                         declaration["project"].as_u64(),
                         declaration["name"].as_str(),
                     ) {
-                        if context.store.is_scope(project)? {
+                        if !declaration["cell"].is_string() && context.store.is_scope(project)? {
                             context.store.evaluate(&json!({"method":"bind","scope_id":project,"name":name,"target_id":declaration["id"],
                                 "path":declaration["definition"]["path"],"line":declaration["definition"]["line"],"doc":declaration["doc"]}))?;
                         }

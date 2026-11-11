@@ -90,7 +90,7 @@ function M.evaluate(message)
   end,debug.traceback)
   local stats=ok and N.request{operation='storage',method='stats'}
   if ok and session then require('typeql.lsp.session').committed(session) end
-  local response=ok and {ok=true,result=result,inputs=inputs,cacheable=cacheable,model_built=require('typeql.runtime.definitions').built==true,recipes_executed=require('typeql.runtime.definitions').executed_recipes or 0,factory_fallback=require('typeql.runtime.definitions').factory_fallback,
+  local response=ok and {ok=true,result=result,inputs=inputs,cacheable=cacheable,model_built=require('typeql.runtime.definitions').built==true,recipes_executed=require('typeql.runtime.definitions').executed_recipes or 0,constructors_executed=require('typeql.runtime.definitions').executed_constructors or 0,constructor_memo_hits=require('typeql.runtime.definitions').constructor_memo_hits or 0,factory_fallback=require('typeql.runtime.definitions').factory_fallback,
     storage=stats}
     or {ok=false,error=tostring(result),code=not ok and require('typeql.native').error_code(result) or nil}
   response.dependencies=require('typeql.json').array()

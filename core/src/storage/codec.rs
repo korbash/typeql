@@ -10,6 +10,7 @@ pub(super) const CARRIERS: TableDefinition<u64, u64> =
 
 pub(crate) trait Codec: Serialize + DeserializeOwned + Sized {
     type Body: Serialize + DeserializeOwned;
+    fn formula_cell(&self) -> Option<&str> { None }
     fn stored(&self, store: &Store, role: Role, key: &[u8]) -> Result<Self::Body>;
     fn restored(body: Self::Body, store: &Store, role: Role, id: u64, key: &[u8]) -> Result<Self>;
     fn dependencies(&self, _store: &Store, _role: Role, _key: &[u8]) -> Result<Vec<u64>> {
@@ -110,6 +111,9 @@ fn refs(
 }
 impl<T: Codec> Codec for Rc<T> {
     type Body = T::Body;
+    fn formula_cell(&self) -> Option<&str> {
+        self.as_ref().formula_cell()
+    }
     fn stored(&self, s: &Store, r: Role, k: &[u8]) -> Result<Self::Body> {
         self.as_ref().stored(s, r, k)
     }
@@ -528,6 +532,7 @@ impl FactKey for bool {
 // the declaration boundary; no typed record is converted through JSON here.
 impl Codec for serde_json::Value {
     type Body = Self;
+    fn formula_cell(&self) -> Option<&str> { self["cell"].as_str() }
     fn stored(&self, s: &Store, r: Role, k: &[u8]) -> Result<Self> {
         let mut body = self.clone();
         if r == Role::Declaration {

@@ -9,6 +9,34 @@ pub(crate) const PROJECT_NAMESPACES: &str = "@project.namespaces";
 pub(crate) const PROJECT_DECLARATIONS: &str = "@project.declarations";
 
 impl Store {
+    pub(crate) fn cell_namespace_view(&self, mut header: Value) -> Result<Value> {
+        let scope = header["name"].as_str().ok_or("missing namespace name")?;
+        let mut members = BTreeMap::new();
+        let mut definitions = BTreeMap::new();
+        // Functions are executable Lua exports; their descriptors remain code
+        // metadata. Declaration exports always follow the current name roots.
+        for (name, value) in header["members"].as_object().into_iter().flatten() {
+            if let Some(id) = value.as_u64() {
+                if matches!(
+                    self.load::<_, facade::Definition>(Role::Definition, &id)?,
+                    Some(facade::Definition::Function { .. })
+                ) {
+                    members.insert(name.clone(), value.clone());
+                    let name = name.trim_start_matches("s:");
+                    definitions.insert(name.to_owned(), header["definitions"][name].clone());
+                }
+            }
+        }
+        for (name, binding) in self.cell_members(scope)? {
+            if let Some(facade) = binding.metadata["facade"].as_u64() {
+                members.insert(format!("s:{name}"), json!(facade));
+                definitions.insert(name, binding.metadata["definition"].clone());
+            }
+        }
+        header["members"] = json!(members);
+        header["definitions"] = json!(definitions);
+        Ok(header)
+    }
     pub(crate) fn cell_project_declarations(&self) -> Result<BTreeMap<u64, u64>> {
         let mut declarations: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
         for (_, _, binding) in self.cell_names()? {

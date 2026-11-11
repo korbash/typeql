@@ -25,7 +25,6 @@ local facts=setmetatable({}, {__mode='k'})
 local projects=setmetatable({}, {__mode='k'})
 local sources_by_plan=setmetatable({}, {__mode='k'})
 local expr_mt, decl_mt={},{}
-local serial=0
 M.null=setmetatable({}, {__tostring=function() return 'null' end,__newindex=function() error('null is immutable') end})
 function M.is_value(x) return type(x)=='table' and facts[x]~=nil end
 function M.fact_state(x) return facts[x] end
@@ -174,7 +173,6 @@ local function grouping(source)
 end
 M.group_info=grouping
 function M.group_branches(source) local branches=grouping(source);return branches end
-function M.group_domain(source) local _,domain=grouping(source);return domain end
 function M.declaration_visibility(decl,receiver)
   local s=es[decl];local view=ds[receiver]
   local owner=view or (es[receiver] and ds[es[receiver].source])
@@ -191,12 +189,7 @@ end
 function M.declaration_changed(decl)
   local st=es[decl]
   local ps=M.project_state(st.project)
-  if not st.native_id then
-    local definition=st.definition or {}
-    st.native_id=require('typeql.native').identity('declaration',{project=ps.id,name=st.name,
-      domain=sets.state(M.type_of(st.domain)).key,module=definition.path,
-      interface=st.result_local and engine.state(st.value).native_id or nil})
-  end
+  assert(st.native_id,'missing native declaration')
   st.graph_revision=(st.graph_revision or 0)+1
   ps.pending[decl]=true;ps.revision=ps.revision+1
   local N=package.loaded['typeql.namespaces'];if N then N.model_changed(st.project,decl) end
@@ -272,11 +265,6 @@ local function owned(t)
   if formula then return formula.left and owned(formula.left) or formula.right and owned(formula.right) end
   if s.parts then for _,v in ipairs(s.parts) do local p=owned(v); if p then return p end end end
 end
-local function all_types(t)
-  local s=sets.state(t)
-  if s.tag=='union' then return s.parts end
-  return {t}
-end
 M.source_of=source_of
 local function attach(t,p,row)
   ds[t]={project=p,type=t,value=row}
@@ -290,14 +278,6 @@ local function attach(t,p,row)
       type=sets.state(t).key,source={plan=plan.id,identity=plan.identity or '__fact'}}
   end
   return t
-end
-function M.attach_source(p,t,row)
-  local value=attach(t,p,row)
-  scope.remember(t)
-  return value
-end
-function M.source_dimension(row)
-  return sources_by_plan[engine.state(row).plan]
 end
 local function identity(row,dimension)
   local state=engine.state(row)
@@ -417,22 +397,6 @@ function M.accessible_types(dtype)
   return result
 end
 function M.resolve(receiver,name,context) return require('typeql.runtime.declarations').resolve_member(receiver,name,context) end
-local function transform(value,seen)
-  if require('typeql.contract').is_field(value) then return value end
-  if fields.is_fields(value) then
-    local entries={}
-    for _,entry in ipairs(value:entries()) do entries[#entries+1]={entry.name,transform(entry.value,seen),entry.description} end
-    return fields.new(entries)
-  end
-  if M.is(value) or M.is_value(value) then return M.unwrap(value) end
-  if rawequal(value,M.null) then return nil end
-  if not require('typeql.util').is_plain(value) then return value end
-  seen=seen or {}; if seen[value] then return seen[value] end
-  local out={};seen[value]=out
-  for k,v in pairs(value) do out[k]=transform(v,seen) end
-  return out
-end
-M.transform=transform
 -- Parsing a representation is explicit. A date-shaped Lua string is still
 -- a String fact; it cannot silently belong to the disjoint Time carrier.
 local function membership_request(method,dimension,value,dtype,prepare)
@@ -558,7 +522,6 @@ function M.catalog(t,catalog)
   scope.export(t,catalog)
   return t
 end
-function M.row_fields(t) ds[t].row_fields=true;return t end
 function methods:materialization() return engine.state(M.unwrap(self)).materialization end
 function methods:reverse_binding() local state=engine.state(M.unwrap(self));return state.project:_reverse_binding(state.plan) end
 function methods:get_matrix(context) return M.matrix(self,context) end

@@ -43,6 +43,7 @@ pub(crate) struct Name {
 impl Store {
     pub(crate) fn cell_put(&self, formula: &Formula) -> Result<CellId> {
         let id = formula.id()?;
+        self.capture_cell(&id);
         if self.cell_formula(&id)?.is_some() {
             return Ok(id);
         }

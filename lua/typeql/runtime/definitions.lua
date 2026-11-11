@@ -67,7 +67,7 @@ function M.begin_request()
   dirty_values=setmetatable({}, {__mode='k'})
   restored=setmetatable({}, {__mode='v'})
   callable_indexes={};model_dirty=false;publishing=false;observing=false
-  M.built=nil;M.factory_fallback=nil;M.executed_recipes=nil
+  M.built=nil;M.factory_fallback=nil;M.executed_recipes=nil;M.executed_constructors=nil;M.constructor_memo_hits=nil
   P.begin_request();require('typeql.runtime.declarations').begin_request();E.begin_request();S.begin_request();T.begin_request();D.scope.begin_request();require('typeql.ast').begin_request()
 end
 local function with_inputs_mode(isolated,fn,...)
@@ -392,6 +392,44 @@ function M.publish(value,selector,reuse_known)
   return result
 end
 function M.forget(value) local id=ids[value];if id then restored[id]=nil end end
+-- A saved constructor returns declared handles. Semantic projections remain
+-- deferred until an explicit query asks for them, just as for fresh records.
+function M.get_reference(id,seen,target)
+  seen=seen or {};if seen[id] and not target then return seen[id] end
+  local spec=N.request{operation='storage',method='definition_get',id=id}
+  local records=require('typeql.runtime.declarations')
+  local value,project
+  local function get(id) return clean(id) and M.get_reference(id,seen) end
+  if spec.kind=='Group' then
+    value=group(spec.members,nil,get);seen[id]=value
+  elseif spec.kind=='Namespace' then
+    project=get(spec.project)
+    value=NS.project(project).spaces[spec.name] or NS.restore{project=project,name=spec.name,id=spec.native_id,
+      imports=spec.imports,definitions=spec.definitions,title=clean(spec.title),description=clean(spec.description),layer=clean(spec.layer),values={}}
+    seen[id]=value
+    NS.state(value).definitions=spec.definitions
+    NS.state(value).values=group(spec.members,function(name,member) NS.restore_member(value,name,member) end,get)
+  elseif spec.kind=='Dimension' and clean(spec.owner) and clean(spec.cell) then
+    value=target or S.symbol(spec.name,nil,clean(spec.definition));seen[id]=value
+    project=get(spec.owner.project)
+    local contracts={};local contract=require('typeql.contract')
+    for name,property in pairs(spec.metadata~=J.null and spec.metadata and spec.metadata.properties or {}) do
+      contracts[name]=contract.declare(get(property.returns),{unique=property.unique,unused=property.unused,doc=clean(property.doc)})
+    end
+    D.symbol_dimension(value,{project=project,type=value,representation=get(spec.owner.representation),
+      row_fields=spec.owner.row_fields,catalog={value},declared_fields=clean(spec.owner.declared_fields),contracts=contracts})
+    if clean(spec.definition) then D.scope.restore(value,{kind='dimension',dimension=value,name=spec.name,definition=spec.definition}) end
+  elseif spec.kind=='Expression' and clean(spec.cell) then
+    project=get(spec.syntax.project)
+    value=D.symbol_expression(project);seen[id]=value
+    local state=D.state(value)
+    for _,name in ipairs{'native_id','name','doc','definition','declaration','identity','inverse','formula','imported','result_local'} do rawset(state,name,clean(spec.syntax[name])) end
+  elseif spec.kind=='Metric' and clean(spec.cell) then
+    project=get(spec.project);value=E.raw_reference(project);seen[id]=value
+  else return M.get(id) end
+  records.restore(value,id,spec,project,true)
+  return value
+end
 function M.get(id,implementation,target)
   local cached=restored[id]
   if cached and (not target or rawequal(target,cached)) then
@@ -782,6 +820,7 @@ function M.wrap_module(value,source,seen)
     if not wrapper then wrapper=function(...) return M.invoke(wrapper,...) end;module_handles[id]=wrapper end
     local spec={};for name,field in pairs(assert(functions[value])) do spec[name]=field end
     spec.restored=true;spec.bound=value;spec.compiled_source=source;functions[wrapper]=spec;ids[wrapper]=id
+    restored[id]=wrapper
     module_ids[wrapper]=module_ids[value];module_bindings[wrapper]=module_bindings[value]
     module_wrappers[value]=wrapper
     return wrapper
@@ -807,38 +846,20 @@ function M.invoke(fn,...)
   require('typeql.runtime.declarations').materialize(fn)
   local spec=assert(functions[fn],'missing exported callable definition')
   local args=table.pack(...)
-  -- Constructors are ordinary factory calls, without saved application work.
-  if spec.module_callable then
-    local name=assert(clean(spec.module_name),'missing callable module')
-    assert(module_loader,'module loader is unavailable')(name)
-    spec=assert(functions[fn])
-    local target=spec.bound or bind_callable(spec)
-    if not target then
-      -- Opaque closure state still requires a real module execution, recorded
-      -- by the loader. Ordinary saved closures bind without this fallback.
-      module_loader(name,true);spec=assert(functions[fn]);target=assert(spec.bound,'module implementation is unavailable')
-    end
-    if spec.compiled_source then
-      D.scope.set_source(spec.path,spec.compiled_source)
-      N.request{operation='storage',method='runtime_source',path=spec.path,source=spec.compiled_source}
-    end
-    return with_inputs_mode(false,function(...)
-      N.request{operation='storage',method='definition_observe',id=assert(ids[fn])}
-      return D.scope.with_origin(spec.path,spec.line,target,...)
-    end,...)
-  end
   local arguments=J.array()
   local active={}
   local function argument(value)
     if type(value)=='table' and (D.is(value) or E.is_metric(value) or P.is_project(value)) then
-      return {kind='Object',value=assert(ids[value],'unpublished callable argument')}
+      return {kind='Object',value=spec.module_callable and require('typeql.runtime.declarations').reference(value) or assert(ids[value],'unpublished callable argument')}
     elseif value~=J.null and type(value)=='table' then
       local mt=getmetatable(value)
       assert(require('typeql.util').is_plain(value) or type(mt)=='table' and mt.__typeql_json_kind,'runtime arguments need a fresh callable invocation')
       assert(not active[value],'cyclic callable arguments');active[value]=true
       local is_array=#value>0 or getmetatable(value) and getmetatable(value).__typeql_json_kind=='array'
       local out=is_array and J.array() or J.object()
-      if is_array then for i,v in ipairs(value) do out[i]=argument(v) end
+      if is_array then
+        for key in pairs(value) do assert(type(key)=='number' and key%1==0 and key>=1 and key<=#value,'mixed table arguments need a fresh invocation') end
+        for i=1,#value do out[i]=argument(value[i]) end
       else for name,v in pairs(value) do assert(type(name)=='string','callable option names must be strings');out[name]=argument(v) end end
       active[value]=nil;return {kind=is_array and 'List' or 'Map',value=out}
     end
@@ -846,6 +867,51 @@ function M.invoke(fn,...)
     return {kind='Literal',value=value==nil and J.null or value}
   end
   local serializable=pcall(function() for i=1,args.n do arguments[i]=argument(args[i]) end end)
+  if spec.module_callable then
+    local name=assert(clean(spec.module_name),'missing callable module')
+    assert(module_loader,'module loader is unavailable')(name);spec=assert(functions[fn])
+    local memo=N.request{operation='storage',method='constructor_get',function_id=assert(ids[fn]),arguments=arguments,
+      reason=not serializable and 'closure or unsupported argument' or nil}
+    if memo.hit then
+      local values,seen={},{}
+      M.constructor_memo_hits=(M.constructor_memo_hits or 0)+1
+      for _,handle in ipairs(memo.handles) do local value=args;for _,key in ipairs(handle.path) do value=value[key] end;seen[handle.id]=value end
+      for _,handle in ipairs(memo.handles) do if handle.refresh then M.get_reference(handle.id,seen,seen[handle.id]) end end
+      for _,id in ipairs(memo.namespaces) do M.get_reference(id,seen) end
+      for i,id in ipairs(memo.results) do values[i]=clean(M.get_reference(id,seen)) end
+      return table.unpack(values,1,#memo.results)
+    end
+    local outcome=table.pack(xpcall(function()
+      local target=spec.bound or bind_callable(spec)
+      if not target then module_loader(name,true);spec=assert(functions[fn]);target=assert(spec.bound,'module implementation is unavailable') end
+      if spec.compiled_source then
+        D.scope.set_source(spec.path,spec.compiled_source)
+        N.request{operation='storage',method='runtime_source',path=spec.path,source=spec.compiled_source}
+      end
+      local barriers=N.transport_totals().construction_barriers
+      local values=table.pack(with_inputs_mode(false,function(...)
+        M.executed_constructors=(M.executed_constructors or 0)+1
+        N.request{operation='storage',method='definition_observe',id=assert(ids[fn])}
+        return D.scope.with_origin(spec.path,spec.line,target,...)
+      end,table.unpack(args,1,args.n)))
+      if memo.key and N.transport_totals().construction_barriers~=barriers then
+        N.request{operation='storage',method='constructor_cancel',key=memo.key}
+        N.request{operation='storage',method='constructor_get',reason='semantic query during constructor'}
+        memo.key=nil
+      end
+      if memo.key then
+        local results=J.array()
+        for i=1,values.n do results[i]=M.publish(values[i],'@constructor:'..memo.key..':'..i,true) end
+        N.request{operation='storage',method='constructor_put',key=memo.key,results=results}
+      end
+      return table.unpack(values,1,values.n)
+    end,function(failure) return failure end))
+    if not outcome[1] then
+      if memo.key then pcall(N.request,{operation='storage',method='constructor_cancel',key=memo.key}) end
+      error(outcome[2],0)
+    end
+    return table.unpack(outcome,2,outcome.n)
+  end
   if serializable then
     local id=N.request{operation='storage',method='application_get',function_id=assert(ids[fn]),arguments=arguments}
     if id~=J.null then

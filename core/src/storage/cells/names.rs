@@ -9,18 +9,26 @@ pub(in crate::storage) struct Draft {
 }
 
 impl Store {
+    pub(crate) fn take_composition_projections(&self) -> Vec<u64> {
+        std::mem::take(&mut *self.composition_projections.borrow_mut())
+            .into_iter()
+            .collect()
+    }
     pub(crate) fn cell_names_begin(&self) {
         let mut current = self.name_draft.borrow_mut();
+        if current.is_none() {
+            self.call_seen.borrow_mut().clear();
+        }
         let draft = current.get_or_insert_with(Draft::default);
         draft.depth += 1;
     }
-    pub(crate) fn cell_names_finish(&self) -> Result<()> {
+    pub(crate) fn cell_names_finish(&self) -> Result<Vec<u64>> {
         let names = {
             let mut current = self.name_draft.borrow_mut();
             let draft = current.as_mut().ok_or("no name publication")?;
             draft.depth -= 1;
             if draft.depth != 0 {
-                return Ok(());
+                return Ok(Vec::new());
             }
             current.take().unwrap().names
         };
@@ -29,15 +37,35 @@ impl Store {
                 self.cell_unbind(&scope, &name)?;
             }
         }
+        let mut compositions = Vec::new();
         for ((scope, name), binding) in names {
+            if name == "*"
+                && self
+                    .cell_previous_name(&scope, &name)?
+                    .is_none_or(|old| old.cell != binding.cell)
+            {
+                if let Some(facade) = binding.metadata["facade"].as_u64() {
+                    compositions.push(facade);
+                }
+            }
             self.cell_bind(&scope, &name, &binding)?;
         }
-        Ok(())
+        Ok(compositions)
     }
     pub(crate) fn cell_bind(&self, scope: &str, name: &str, value: &Name) -> Result<()> {
         if self.cell_formula(&value.cell)?.is_none() {
             return Err("name without a formula cell".into());
         }
+        if name == "*"
+            && self
+                .cell_name(scope, name)?
+                .is_none_or(|old| old.cell != value.cell)
+        {
+            if let Some(facade) = value.metadata["facade"].as_u64() {
+                self.composition_projections.borrow_mut().insert(facade);
+            }
+        }
+        self.capture_name(scope, name, value);
         if scope != "@sdk" {
             if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
                 draft

@@ -33,7 +33,7 @@ query dependencies; the semantic decisions and records belong to Rust.
 | `lsp/completion`, `lsp/hover`, `lsp/definition` | Map runtime Lua handles, lexical names and declaration locations into editor responses. | Applicability and inferred types come from the same native APIs used by model code and the web. |
 | `paths` | Normalize paths, file URIs and Lua source locations. | Filesystem paths are adapter data, not type rules. |
 | `runtime/run`, `runtime/cli_request`, `runtime/lsp_request` | Execute scripts/callbacks and map CLI object handles to Lua values. | Rust owns the worker loop, process framing, command commit/rollback, cancellation and command failure codes. |
-| `runtime/definitions` | Observe Lua IO, describe facade objects/upvalues and restore requested closures from parsed source and durable lexical bindings. It temporarily wraps IO while executing a callback and restores the wrappers afterward. | Rust owns canonical identity keys, application keys, dependency invalidation and the decision whether observed effects allow reuse. Lua still marshals facade identity records and restores their object graphs. |
+| `runtime/definitions` | Observe Lua IO, describe facade objects/upvalues, invoke exported Lua functions and restore declared handles or requested closures. IO wrappers are restored after each callback. | Rust owns constructor eligibility, code versions, canonical argument keys and saved whole-call outputs. Lua still marshals legacy facade records while those projections are being removed. |
 
 ## Canonical core data
 
@@ -47,6 +47,16 @@ cells include the call module's namespace and name; facade keys exclude source
 positions. Lexical aliases share a cell while retaining distinct binding
 metadata for precedence, ambiguity and declaration links. Inference hashes use
 the inferred type, independently of the formula cell and native numeric keys.
+
+An unchanged exported constructor can return its saved declaration handles
+without running Lua code. Rust saves the cells and name bindings produced by
+the whole call; it does not replay individual constructor steps. Restoration
+keeps semantic projections deferred, including namespace members and fields of
+an augmented dimension. Mutable namespace reads and unsupported Lua state remain
+explicit execution fallbacks until their dependencies can be represented by the
+cell graph. Module code is loaded in the workspace context independently of any
+temporary project's store. Temporary-project results never enter the saved
+constructor cache.
 
 - `catalog::Metric` is the only persistent metric record. Dependency traversal
   reads its current parents, fields, source and unused origins; it has no second

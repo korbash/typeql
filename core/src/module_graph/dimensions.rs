@@ -130,6 +130,11 @@ impl Graph {
                 },
             )
         })?;
+        // Cached constructors do not consume the old display counter. A new
+        // formula must not replace another model with the same proposed label.
+        let occupied = crate::context::with(|c| c.store.cell_name(crate::storage::PROJECT_MODELS, &proposed))?
+            .is_some_and(|binding| binding.cell != cell);
+        let proposed = if occupied { format!("cell_{}", cell.0) } else { proposed };
         let source_name = source_symbol(&cell, &proposed)?;
         let parent_facade = parent
             .as_ref()
@@ -198,13 +203,9 @@ impl Graph {
             schema.push(json!({"name":field.internal,"kind":storage(text(&scalar["type"])?)?["kind"],
                 "nullable":scalar["nullable"],"unique":field.unique,"type_key":field.returns,"description":field.doc,"unused":field.unused}));
         }
-        let reverse = if p.reverse.contains_key(&d.plan.to_string()) {
-            crate::context::with(|c| c.store.cell_name(&d.cell.0, "@reverse"))?
-                .and_then(|binding| binding.metadata["plan"].as_u64())
-                .map(|id| id as usize)
-        } else {
-            None
-        };
+        let reverse = crate::context::with(|c| c.store.cell_name(&d.cell.0, "@reverse"))?
+            .and_then(|binding| binding.metadata["plan"].as_u64())
+            .map(|id| id as usize);
         crate::catalog::evaluate(
             &json!({"method":"register","plans":[{"id":d.plan,"tag":"model","name":d.source_name,"identity":d.identity,"variants":d.variants,"reverse":reverse,"fact_domain":if d.identity.is_none(){Some(&d.key)}else{None},"schema":schema}]}),
         )?;
@@ -241,50 +242,6 @@ impl Graph {
             false,
             false,
         )?;
-        let row_facade = handle("cell-row-facade", &d.cell)?;
-        definition(
-            row_facade,
-            json!({"kind":"Metric","native_id":d.row,"project":p.facade}),
-            false,
-        )?;
-        crate::context::with(|c| {
-            let previous = c
-                .store
-                .cell_name(crate::storage::PROJECT_MODELS, &d.source_name)?;
-            if previous.is_none_or(|binding| binding.metadata["explicit"] != true) {
-                c.store.cell_bind(
-                    crate::storage::PROJECT_MODELS,
-                    &d.source_name,
-                    &CellName {
-                        cell: d.cell.clone(),
-                        metadata: json!({"facade":row_facade}),
-                    },
-                )?;
-            }
-            Ok::<(), CoreError>(())
-        })?;
-        let mut properties = BTreeMap::new();
-        for f in d.fields.values().filter(|f| !f.identity) {
-            properties.insert(f.internal.clone(),json!({"source":d.facade,"returns":f.dtype,"unique":f.unique,"unused":f.unused,"doc":f.doc}));
-        }
-        let catalog = if d.row_fields || d.fields.values().any(|f| f.imported) {
-            std::iter::once(d.facade)
-                .chain(d.fields.values().filter(|f| f.imported).map(|f| f.facade))
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
-        definition(
-            d.facade,
-            json!({"kind":"Dimension","cell":d.cell.0,"key":d.key,"name":d.name,"named":true,"alias":d.alias,"definition":d.location,
-            "description":d.doc,"owner":{"project":p.facade,"dtype":d.facade,"value":row_facade,"representation":repr,"declared_parent":d.parent,"catalog":catalog,"lifted_fields":{},"row_fields":d.row_fields,"declared_fields":fields.keys().map(|name|(name.clone(),true)).collect::<BTreeMap<_,_>>()},
-            "metadata":{"name":d.name,"base":repr,"parent":d.parent,"properties":properties},
-            "shape":null,"canonical":null,"literal_variants":null}),
-            false,
-        )?;
-        crate::catalog::evaluate(
-            &json!({"method":"source","project":p.native,"type":d.key,"source":{"plan":d.plan,"identity":d.identity}}),
-        )?;
         let members = d
             .fields
             .values()
@@ -320,11 +277,55 @@ impl Graph {
                 &d.cell.0,
                 "*",
                 &CellName {
-                    cell: composition,
-                    metadata: json!({}),
+                    cell: composition.clone(),
+                    metadata: json!({"facade":d.facade}),
                 },
             )
         })?;
+        let row_facade = handle("cell-row-facade", &d.cell)?;
+        definition(
+            row_facade,
+            json!({"kind":"Metric","cell":composition.0,"native_id":d.row,"project":p.facade}),
+            false,
+        )?;
+        crate::context::with(|c| {
+            let previous = c
+                .store
+                .cell_name(crate::storage::PROJECT_MODELS, &d.source_name)?;
+            if previous.is_none_or(|binding| binding.metadata["explicit"] != true) {
+                c.store.cell_bind(
+                    crate::storage::PROJECT_MODELS,
+                    &d.source_name,
+                    &CellName {
+                        cell: d.cell.clone(),
+                        metadata: json!({"facade":row_facade}),
+                    },
+                )?;
+            }
+            Ok::<(), CoreError>(())
+        })?;
+        let mut properties = BTreeMap::new();
+        for f in d.fields.values().filter(|f| !f.identity) {
+            properties.insert(f.internal.clone(),json!({"source":d.facade,"returns":f.dtype,"unique":f.unique,"unused":f.unused,"doc":f.doc}));
+        }
+        let catalog = if d.row_fields || d.fields.values().any(|f| f.imported) {
+            std::iter::once(d.facade)
+                .chain(d.fields.values().filter(|f| f.imported).map(|f| f.facade))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        definition(
+            d.facade,
+            json!({"kind":"Dimension","cell":d.cell.0,"key":d.key,"name":d.name,"named":true,"alias":d.alias,"definition":d.location,
+            "description":d.doc,"owner":{"project":p.facade,"dtype":d.facade,"value":row_facade,"representation":repr,"declared_parent":d.parent,"catalog":catalog,"lifted_fields":{},"row_fields":d.row_fields,"declared_fields":d.fields.values().map(|field|(field.name.clone(),true)).collect::<BTreeMap<_,_>>()},
+            "metadata":{"name":d.name,"base":repr,"parent":d.parent,"properties":properties},
+            "shape":null,"canonical":null,"literal_variants":null}),
+            false,
+        )?;
+        crate::catalog::evaluate(
+            &json!({"method":"source","project":p.native,"type":d.key,"source":{"plan":d.plan,"identity":d.identity}}),
+        )?;
         Ok(())
     }
 }
