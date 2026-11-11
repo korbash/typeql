@@ -31,7 +31,6 @@ function M.configure(value,representation,options)
   end
   if representation then state.base=representation;sets.request('configure_storage',value,representation) end
   for key,item in pairs(options or {}) do state[key]=item end
-  local ast=package.loaded['typeql.ast'];if ast then ast.update_type(value) end
   return value
 end
 function M.restore_metadata(value,state)

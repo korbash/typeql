@@ -469,10 +469,8 @@ impl Graph {
         };
         let cell = crate::context::with(|c| c.store.cell_put(&formula))?;
         let plan = handle("cell-catalog-plan", &cell)?;
-        crate::catalog::evaluate(
-            &json!({"method":"register","plans":[{"id":plan,"tag":"values","name":name,"identity":"value",
-            "fact_domain":dtype,"schema":schema,"rows":record["rows"]}]}),
-        )?;
+        crate::catalog::register_plans(decode_plans(json!([{"id":plan,"tag":"values","name":name,"identity":"value",
+            "fact_domain":dtype,"schema":schema,"rows":record["rows"]}]))?)?;
         let raw = self.set_row(
             project,
             plan,
@@ -537,10 +535,8 @@ impl Graph {
                 "nullable":field.nullable,"unique":field.unique,"description":field.doc,"expression":field.expression,"formula":field.formula}))
         }).collect::<Result<Vec<_>>>()?;
         let plan = handle("cell-result-plan", &value.cell)?;
-        crate::catalog::evaluate(
-            &json!({"method":"register","plans":[{"id":plan,"tag":"result","name":row.name,
-            "schema":schema,"input":input,"result_source":source,"fact_domain":value.dtype}]}),
-        )?;
+        crate::catalog::register_plans(decode_plans(json!([{"id":plan,"tag":"result","name":row.name,
+            "schema":schema,"input":input,"result_source":source,"fact_domain":value.dtype}]))?)?;
         self.set_row(value.project, plan, &row.returns, &schema)
     }
 
@@ -612,10 +608,8 @@ impl Graph {
             .collect::<Result<Vec<_>>>()?;
         let plan = handle("cell-union-plan", &cell)?;
         let name = record["label"].as_str().unwrap_or("Union");
-        crate::catalog::evaluate(
-            &json!({"method":"register","plans":[{"id":plan,"tag":"union","name":name,"branches":branches,"schema":schema,
-            "identity":if record["named_sum"]==true{Some("id")}else{None}}]}),
-        )?;
+        crate::catalog::register_plans(decode_plans(json!([{"id":plan,"tag":"union","name":name,"branches":branches,"schema":schema,
+            "identity":if record["named_sum"]==true{Some("id")}else{None}}]))?)?;
         let raw = self.set_row(
             first.project,
             plan,

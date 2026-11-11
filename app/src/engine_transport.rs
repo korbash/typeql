@@ -279,7 +279,7 @@ fn construction_query(call: &Value) -> bool {
     match call["operation"].as_str().unwrap_or("") {
         "storage" | "transport" | "diagnostics" => false,
         "sets" => call["method"] != "restore",
-        "catalog" => !matches!(call["method"].as_str(), Some("register" | "restore")),
+        "catalog" => call["method"] != "restore",
         "module_graph" => matches!(
             call["method"].as_str(),
             Some("resolve" | "interface" | "resolve_member" | "check" | "diagnostics")

@@ -70,16 +70,6 @@ impl Catalog {
     }
 }
 pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
-    if request["nodes"].is_array() {
-        crate::context::with_sets(|engine| {
-            for node in request["nodes"].as_array().unwrap() {
-                let node: crate::sets::Node = serde_json::from_value(node.clone())
-                    .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
-                engine.insert(node)?;
-            }
-            Ok(())
-        })?;
-    }
     crate::context::with(|context| {
         let mut catalog = context.catalog.borrow_mut();
         match request["method"].as_str().unwrap_or("") {
@@ -179,60 +169,68 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 );
                 Ok(json!(true))
             }
-            "register" => {
-                for plan in request["plans"].as_array().into_iter().flatten() {
-                    let mut plan: Plan = serde_json::from_value(plan.clone()).map_err(|e| {
-                        crate::CoreError::Invalid(format!("invalid plan declaration: {e}"))
-                    })?;
-                    for field in &mut plan.schema {
-                        if field.kind.is_empty() {
-                            let key = field
-                                .type_key
-                                .as_deref()
-                                .ok_or("column requires a storage type")?;
-                            field.kind = crate::context::with_sets(|sets| {
-                                crate::semantics::storage_kind(sets, key)
-                            })?;
-                        }
-                    }
-                    let already_bound = !catalog.active_plans.insert(plan.id as u64);
-                    if already_bound && plan.reverse.is_none() {
-                        plan.reverse = catalog
-                            .plans
-                            .get(&(plan.id as u64))?
-                            .and_then(|p| p.reverse);
-                    }
-                    if already_bound && plan.variants.is_empty() {
-                        plan.variants = catalog
-                            .plans
-                            .get(&(plan.id as u64))?
-                            .map(|p| p.variants.clone())
-                            .unwrap_or_default();
-                    }
-                    catalog.plans.insert(plan.id as u64, plan)?;
-                }
-                for declaration in request["declarations"].as_array().into_iter().flatten() {
-                    catalog
-                        .active_declarations
-                        .insert(declaration["id"].as_u64().ok_or("missing declaration ID")?);
-                    catalog.declarations.insert(
-                        declaration["id"].as_u64().ok_or("missing declaration ID")?,
-                        declaration.clone(),
-                    )?;
-                    if let (Some(project), Some(name)) = (
-                        declaration["project"].as_u64(),
-                        declaration["name"].as_str(),
-                    ) {
-                        if !declaration["cell"].is_string() && context.store.is_scope(project)? {
-                            context.store.evaluate(&json!({"method":"bind","scope_id":project,"name":name,"target_id":declaration["id"],
-                                "path":declaration["definition"]["path"],"line":declaration["definition"]["line"],"doc":declaration["doc"]}))?;
-                        }
-                    }
-                }
-                Ok(json!(true))
-            }
             method => Err(format!("unknown catalog operation {method}").into()),
         }
+    })
+}
+
+/// Native registration belongs to the record executor, never the Lua request API.
+pub(crate) fn register_plans(plans: Vec<Plan>) -> Result<(), crate::CoreError> {
+    crate::context::with(|context| {
+        let mut catalog = context.catalog.borrow_mut();
+        for mut plan in plans {
+            for field in &mut plan.schema {
+                if field.kind.is_empty() {
+                    let key = field
+                        .type_key
+                        .as_deref()
+                        .ok_or("column requires a storage type")?;
+                    field.kind = crate::context::with_sets(|sets| {
+                        crate::semantics::storage_kind(sets, key)
+                    })?;
+                }
+            }
+            let already_bound = !catalog.active_plans.insert(plan.id as u64);
+            if already_bound && plan.reverse.is_none() {
+                plan.reverse = catalog
+                    .plans
+                    .get(&(plan.id as u64))?
+                    .and_then(|p| p.reverse);
+            }
+            if already_bound && plan.variants.is_empty() {
+                plan.variants = catalog
+                    .plans
+                    .get(&(plan.id as u64))?
+                    .map(|p| p.variants.clone())
+                    .unwrap_or_default();
+            }
+            catalog.plans.insert(plan.id as u64, plan)?;
+        }
+        Ok(())
+    })
+}
+pub(crate) fn register_declarations(declarations: &[Value]) -> Result<(), crate::CoreError> {
+    crate::context::with(|context| {
+        let mut catalog = context.catalog.borrow_mut();
+        for declaration in declarations {
+            catalog
+                .active_declarations
+                .insert(declaration["id"].as_u64().ok_or("missing declaration ID")?);
+            catalog.declarations.insert(
+                declaration["id"].as_u64().ok_or("missing declaration ID")?,
+                declaration.clone(),
+            )?;
+            if let (Some(project), Some(name)) = (
+                declaration["project"].as_u64(),
+                declaration["name"].as_str(),
+            ) {
+                if !declaration["cell"].is_string() && context.store.is_scope(project)? {
+                    context.store.evaluate(&json!({"method":"bind","scope_id":project,"name":name,"target_id":declaration["id"],
+                    "path":declaration["definition"]["path"],"line":declaration["definition"]["line"],"doc":declaration["doc"]}))?;
+                }
+            }
+        }
+        Ok(())
     })
 }
 

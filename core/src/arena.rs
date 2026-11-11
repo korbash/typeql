@@ -673,16 +673,16 @@ mod tests {
         let context = std::rc::Rc::new(crate::context::CoreContext::default());
         crate::context::enter(context, || {
             let input = put(json!({"tag":"field","plan":901,"name":"amount"}));
-            crate::catalog::evaluate(&json!({"method":"register","plans":[
+            crate::catalog::register_plans(serde_json::from_value(json!([
                 {"id":901,"tag":"values","schema":[{"name":"amount","kind":"number"}],"rows":[{"amount":7}]},
                 {"id":902,"tag":"project","input":901,"schema":[{"name":"renamed","kind":"number","expression":input,"formula":input}]},
                 {"id":903,"tag":"model","schema":[{"name":"renamed","kind":"number"}]}
-            ]})).unwrap();
+            ])).unwrap()).unwrap();
             crate::catalog::evaluate(&json!({"method":"reverse","plan":903,"reverse":902}))
                 .unwrap();
-            crate::catalog::evaluate(&json!({"method":"register","plans":[
+            crate::catalog::register_plans(serde_json::from_value(json!([
                 {"id":903,"tag":"model","schema":[{"name":"renamed","kind":"number"},{"name":"extra","kind":"string"}]}
-            ]})).unwrap();
+            ])).unwrap()).unwrap();
             let field = put(json!({"tag":"field","plan":903,"name":"renamed"}));
             let graph=capture(&json!({"arena":true,"version":1,"source":{"tag":"plan","id":903},"entries":[{"name":"renamed","expression":field}]})).unwrap();
             assert_eq!(graph["plans"].as_array().unwrap().len(), 3);
@@ -702,9 +702,7 @@ mod tests {
         let context = std::rc::Rc::new(crate::context::CoreContext::default());
         crate::context::enter(context, || {
             let receiver = put(json!({"tag":"literal","value":"id"}));
-            crate::catalog::evaluate(
-                &json!({"method":"register","plans":[{"id":904,"tag":"model","schema":[]}]}),
-            )
+            crate::catalog::register_plans(serde_json::from_value(json!([{"id":904,"tag":"model","schema":[]}])).unwrap())
             .unwrap();
             crate::catalog::evaluate(&json!({"method":"target","runtime":905,"plan":904})).unwrap();
             let property = put(

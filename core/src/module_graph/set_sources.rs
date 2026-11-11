@@ -109,9 +109,7 @@ impl Graph {
                     column(metric.name.as_deref().ok_or("unnamed product field")?, *id)
                 })
                 .collect::<Result<Vec<_>>>()?;
-            crate::catalog::evaluate(
-                &json!({"method":"register","plans":[{"id":duplicate,"tag":"project","input":right.plan,"schema":schema}]}),
-            )?;
+            crate::catalog::register_plans(decode_plans(json!([{"id":duplicate,"tag":"project","input":right.plan,"schema":schema}]))?)?;
             right = crate::catalog::metric_data(self.set_row(
                 project,
                 duplicate,
@@ -130,9 +128,7 @@ impl Graph {
                     json!(name);
             }
         }
-        crate::catalog::evaluate(
-            &json!({"method":"register","plans":[{"id":plan,"tag":"cross","name":"CartesianProduct","left":left.plan,"right":right.plan,"schema":schema,"projections":projections}]}),
-        )?;
+        crate::catalog::register_plans(decode_plans(json!([{"id":plan,"tag":"cross","name":"CartesianProduct","left":left.plan,"right":right.plan,"schema":schema,"projections":projections}]))?)?;
         let record = self.semantics()?["builtins"]["Record"]
             .as_str()
             .map(str::to_owned)
@@ -237,10 +233,8 @@ impl Graph {
                     )
                 })?,
             };
-            crate::catalog::evaluate(
-                &json!({"method":"register","plans":[{"id":plan,"tag":if source=="virtual"{"model"}else{"values"},
-                "name":name,"identity":identity,"fact_domain":fact_domain,"schema":schema,"rows":rows}]}),
-            )?;
+            crate::catalog::register_plans(decode_plans(json!([{"id":plan,"tag":if source=="virtual"{"model"}else{"values"},
+                "name":name,"identity":identity,"fact_domain":fact_domain,"schema":schema,"rows":rows}]))?)?;
             self.set_row(
                 project,
                 plan,

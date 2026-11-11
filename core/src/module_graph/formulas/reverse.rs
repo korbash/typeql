@@ -197,10 +197,8 @@ impl Graph {
                         "nullable":field.nullable,"unique":field.unique}}))
             }).collect::<Result<Vec<_>>>()?;
             let plan = handle("cell-physical-read-plan", &cell)?;
-            crate::catalog::evaluate(
-                &json!({"method":"register","plans":[{"id":plan,"tag":"table","name":original.name,
-                "table":format!("{}.{}",storage.database,storage.table),"schema":schema}]}),
-            )?;
+            crate::catalog::register_plans(decode_plans(json!([{"id":plan,"tag":"table","name":original.name,
+                "table":format!("{}.{}",storage.database,storage.table),"schema":schema}]))?)?;
             let record_type = self.semantics()?["builtins"]["Record"].clone();
             self.set_row(source.project, plan, text(&record_type)?, &schema)?
         };

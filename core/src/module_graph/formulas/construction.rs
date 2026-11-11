@@ -262,11 +262,9 @@ impl Graph {
             false,
         )?;
         let raw_domain = crate::catalog::metric_data(domain.raw)?;
-        crate::catalog::evaluate(
-            &json!({"method":"register","declarations":[{"id":native,"cell":cell.0,"project":project,"name":name,"domain":domain.dtype,"result":dtype,
+        crate::catalog::register_declarations(json!([{"id":native,"cell":cell.0,"project":project,"name":name,"domain":domain.dtype,"result":dtype,
             "definition":record["location"],"doc":record["doc"],"identity":false,"application":{"value":body.raw,"domain":domain.raw,"internal":internal,"formula":true,"identity":false,
-            "source_type":raw_domain.source(),"graph":{"version":1,"arena":true,"plans":[],"source":{"tag":"unit"}}}}]}),
-        )?;
+            "source_type":raw_domain.source(),"graph":{"version":1,"arena":true,"plans":[],"source":{"tag":"unit"}}}}]).as_array().unwrap())?;
         bind_declaration(
             &mut self.declaration_bindings,
             &domain.cell.0,

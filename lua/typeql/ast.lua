@@ -182,43 +182,9 @@ function M.register_plan(plan,dtype)
   plans[plan.id]=plan
   if dtype then plan_types[plan.id]=dtype end
 end
-local plans_by_type=setmetatable({}, {__mode='k'})
 function M.begin_request()
   plans=setmetatable({}, {__mode='v'})
   plan_types=setmetatable({}, {__mode='v'})
-  plans_by_type=setmetatable({}, {__mode='k'})
-end
-function M.update_plan(p)
-  local E=require('typeql.metric')
-  local S=require('typeql.dimensions.set')
-  local out={id=p.id,tag=p.tag,name=p.name,identity=p.identity,fact_domain=p.fact_domain,table=p.table,schema=json.array()}
-  for _,d in ipairs(p.schema or {}) do
-    local state=d.metric and E.state(d.metric)
-    local column={name=d.name,value_type=S.name(d.type),type_key=S.state(d.type).key,description=d.doc,
-      nullable=d.nullable==true,unique=d.unique==true,unused=d.unused or state and state.unused,
-      expression=state and M.id(state.expression),formula=M.id(d.formula or state and (state.formula or state.expression))}
-    if d.physical then
-      local v=d.physical
-      column.physical={table=v.table,column=v.column,source_name=v.source_name,unique=v.unique,nullable=v.nullable,grain=v.grain}
-    end
-    out.schema[#out.schema+1]=column
-    local dependents=plans_by_type[d.type] or setmetatable({}, {__mode='k'})
-    plans_by_type[d.type]=dependents;dependents[p]=true
-  end
-  for _,name in ipairs{'input','left','right'} do if p[name] then out[name]=p[name].id end end
-  if p.branches then out.branches=json.array();for i,v in ipairs(p.branches) do out.branches[i]=v.id end end
-  if p.conditions then out.conditions=json.array();for i,v in ipairs(p.conditions) do out.conditions[i]=M.id(E.state(v).expression) end end
-  if p.rows then out.rows=json.array();for i,row in ipairs(p.rows) do out.rows[i]=json.object(row) end end
-  if p.projections then out.projections=json.object();for name,fields in pairs(p.projections) do out.projections[name]=json.object(fields) end end
-  if p.result_source then out.result_source=M.describe_source(p.result_source) end
-  if not p.id then
-    p.id=native.identity('plan',{project=p._project_id,plan=out},false)
-    out.id=p.id;M.register_plan(p)
-  end
-  native.request{operation='catalog',method='register',plans=json.array{out}}
-end
-function M.update_type(t)
-  for p in pairs(plans_by_type[t] or {}) do M.update_plan(p) end
 end
 function M.bind_target(value,plan)
   native.request{operation='catalog',method='target',runtime=handle(value)._runtime,plan=plan.id}

@@ -122,7 +122,7 @@ function M.is(x) return sets.is(x) or M.is_expr(x) end
 function M.project_state(p)
   local state=require('typeql.project').state(p)
   if projects[p] and projects[p].state~=state then projects[p]=nil end
-  projects[p]=projects[p] or {state=state,id=state.native_id,declarations={},pending={},dimensions={},by_key={},handles={},revision=0}
+  projects[p]=projects[p] or {state=state,id=state.native_id,declarations={},dimensions={},by_key={},handles={},revision=0}
   return projects[p]
 end
 local backing,wrap,apply,member
@@ -184,45 +184,9 @@ function M.declaration_visible_on(decl,receiver)
   request.operation='metrics';request.method='visible'
   return require('typeql.native').request(request)
 end
--- A global semantic matrix has no lexical precedence. The API intersects its
--- declaration identities with the actual Lua scope without merging names.
-function M.declaration_changed(decl)
-  local st=es[decl]
-  local ps=M.project_state(st.project)
-  assert(st.native_id,'missing native declaration')
-  st.graph_revision=(st.graph_revision or 0)+1
-  ps.pending[decl]=true;ps.revision=ps.revision+1
-  local N=package.loaded['typeql.namespaces'];if N then N.model_changed(st.project,decl) end
-end
 function M.sync_declarations(project)
-  local json=require('typeql.json')
   local ps=M.project_state(project)
-  if ps.symbolic then
-    local R=require('typeql.runtime.declarations')
-    R.materialize(project)
-  end
-  local changes,types=json.array(),{}
-  ps.handles=ps.handles or {}
-  for decl in pairs(ps.pending) do
-    local st=es[decl]
-    ps.handles[st.native_id]=decl
-    local domain=M.type_of(st.domain)
-    local root=backing(st.domain)
-    local raw=engine.state(root);local plans=json.array()
-    if raw.plan then plans[1]={id=raw.plan.id,tag=raw.plan.tag,identity=raw.plan.identity} end
-    local definition=st.definition and {path=st.definition.path,line=st.definition.line}
-    changes[#changes+1]={id=st.native_id,project=ps.id,name=st.name,definition=definition,doc=st.doc,domain=sets.state(domain).key,result=sets.state(st.type).key,identity=st.identity==true,
-      application={value=engine.state(st.value).native_id,domain=raw.native_id,internal=st.internal,
-        formula=st.formula~=nil and st.formula~=false,identity=st.identity==true,
-        source_type=require('typeql.ast').source(refs.type_of(root) or domain),graph={version=1,arena=true,plans=plans,source={tag='unit'}}}}
-    types[#types+1]=domain;types[#types+1]=st.type
-  end
-  if #changes>0 then
-    -- Publish the type nodes and declarations as a single catalog update.
-    local request=sets.prepare('matrix',nil,nil,{types=types})
-    require('typeql.native').request{operation='catalog',method='register',declarations=changes,nodes=request.nodes}
-    ps.pending={}
-  end
+  if ps.symbolic then require('typeql.runtime.declarations').materialize(project) end
   return ps
 end
 function M.matrix(receiver,context,options)

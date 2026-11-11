@@ -254,10 +254,8 @@ impl Graph {
             .iter()
             .map(|id| Ok(crate::catalog::metric_data(*id)?.expression))
             .collect::<Result<Vec<_>>>()?;
-        crate::catalog::evaluate(
-            &json!({"method":"register","plans":[{"id":plan,"tag":if filter.is_empty(){"project"}else{"filter"},
-            "name":previous.name.as_deref().unwrap_or("View"),"input":source_plan,"identity":identity,"schema":schema,"conditions":conditions}]}),
-        )?;
+        crate::catalog::register_plans(decode_plans(json!([{"id":plan,"tag":if filter.is_empty(){"project"}else{"filter"},
+            "name":previous.name.as_deref().unwrap_or("View"),"input":source_plan,"identity":identity,"schema":schema,"conditions":conditions}]))?)?;
         let mut values = BTreeMap::new();
         let mut ordered = Vec::new();
         for (name, id, _, doc) in fields {
@@ -667,11 +665,9 @@ impl Graph {
                 "declaration":true,"identity":identity,"inverse":identity,"formula":computed,"imported":true,"result_local":info["result_local"]!=false,"components":[]}}),
                 false,
             )?;
-            crate::catalog::evaluate(
-                &json!({"method":"register","declarations":[{"id":declaration,"cell":member.0,"project":read(receiver.project)?["native_id"],"name":name,"domain":dtype,"result":field_type,
+            crate::catalog::register_declarations(json!([{"id":declaration,"cell":member.0,"project":read(receiver.project)?["native_id"],"name":name,"domain":dtype,"result":field_type,
                 "definition":record["location"],"identity":identity,"application":{"value":native,"domain":raw,"internal":name,"formula":computed,"identity":identity,
-                "source_type":row.source(),"graph":{"version":1,"arena":true,"plans":[],"source":{"tag":"unit"}}}}]}),
-            )?;
+                "source_type":row.source(),"graph":{"version":1,"arena":true,"plans":[],"source":{"tag":"unit"}}}}]).as_array().unwrap())?;
             self.cells.insert(member_facade, member.clone());
             if info["result_local"] == false {
                 crate::context::with(|c| {

@@ -1,5 +1,18 @@
 use super::*;
 #[test]
+fn lua_catalog_registration_is_retired() {
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command("begin").unwrap();
+    let error = engine
+        .request(json!({"operation":"catalog","method":"register","plans":[],"declarations":[],
+            "nodes":[{"key":"retired-registration","tag":"atom","name":"Retired"}]}))
+        .unwrap_err();
+    assert!(error.to_string().contains("unknown catalog operation register"), "{error}");
+    assert!(engine.with(|| crate::context::with_sets(|sets| Ok(sets.node("retired-registration").is_err()))).unwrap());
+    engine.command("abort").unwrap();
+}
+
+#[test]
 fn rejected_records_without_project_keep_the_cause_and_clear_after_repair() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
@@ -249,7 +262,11 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
             assert_eq!(c.store.stats()["marked"], 0);
         })
     });
-    engine.request(json!({"operation":"catalog","method":"register","plans":[{"id":10000,"tag":"table","name":"stored","schema":[]}]})).unwrap();
+    engine.with(|| {
+        crate::catalog::register_plans(decode_plans(json!([
+            {"id":10000,"tag":"table","name":"stored","schema":[]}
+        ])).unwrap()).unwrap();
+    });
     engine
         .request(
             json!({"operation":"catalog","method":"reverse","plan":row["plan"],"reverse":10000}),

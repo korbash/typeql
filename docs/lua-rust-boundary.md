@@ -41,6 +41,10 @@ Canonical Rust records now use the transactional redb object tables described
 in [redb storage](redb-storage.md). Decoded records live for one command. The Lua
 facade and durable restart limitations are listed there explicitly.
 
+Plans and declaration catalogue entries are registered by the Rust record
+executor through native functions. The `catalog.register` request, Lua plan
+schema republishing and the pending-declaration publication loop are removed.
+
 Record references are transport-local node addresses, not UUIDs or identities.
 The workspace project has a stable symbolic reference. Nominal declaration
 cells include the call module's namespace and name; facade keys exclude source
@@ -96,7 +100,7 @@ lexical scope, or presentation of Lua source/provenance. Arbitrary Lua execution
 must stay on the adapter side of this boundary.
 
 Model execution and publication count semantic queries as
-`construction_barriers`, including queries answered by transport memoization.
+`construction_barriers`. The transport forwards each query to the engine.
 Transport totals expose the methods responsible; request totals and wave counts
 are deltas, rather than process lifetime totals. Metadata/control operations are
 still included in the ordinary transport counters. The normal gate builds each

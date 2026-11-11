@@ -231,11 +231,9 @@ impl Graph {
                 }
             }
         }
-        crate::catalog::evaluate(
-            &json!({"method":"register","plans":[{"id":plan,"tag":if input.is_some(){"project"}else{"model"},
+        crate::catalog::register_plans(decode_plans(json!([{"id":plan,"tag":if input.is_some(){"project"}else{"model"},
             "name":name,"input":input,"schema":schema,"identity":record["identity"],
-            "fact_domain":if record["dimension_result"]==true && !grouped && !physical {Some(&dtype)}else{None}}]}),
-        )?;
+            "fact_domain":if record["dimension_result"]==true && !grouped && !physical {Some(&dtype)}else{None}}]))?)?;
         let mut raw = self.set_row(
             project,
             plan,

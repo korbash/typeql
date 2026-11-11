@@ -221,10 +221,8 @@ impl Graph {
             "declaration":true,"identity":record["identity"]==true,"inverse":field.unique,"formula":false,"imported":record["lowered"]==false,"result_local":false,"components":[]}}),
             false,
         )?;
-        crate::catalog::evaluate(
-            &json!({"method":"register","declarations":[{"id":declaration,"cell":cell.0,"project":p.native,"name":name,"domain":d.key,"result":returns,"definition":field.location,"doc":field.doc,"identity":record["identity"]==true,
-            "application":{"value":native,"domain":d.row,"internal":internal,"formula":false,"identity":record["identity"]==true,"source_type":{"tag":"plan","id":d.plan},"graph":{"version":1,"arena":true,"plans":[{"id":d.plan,"tag":"model","identity":d.identity}],"source":{"tag":"unit"}}}}]}),
-        )?;
+        crate::catalog::register_declarations(json!([{"id":declaration,"cell":cell.0,"project":p.native,"name":name,"domain":d.key,"result":returns,"definition":field.location,"doc":field.doc,"identity":record["identity"]==true,
+            "application":{"value":native,"domain":d.row,"internal":internal,"formula":false,"identity":record["identity"]==true,"source_type":{"tag":"plan","id":d.plan},"graph":{"version":1,"arena":true,"plans":[{"id":d.plan,"tag":"model","identity":d.identity}],"source":{"tag":"unit"}}}}]).as_array().unwrap())?;
         crate::context::with(|c| {
             if let Some(previous) = c
                 .store

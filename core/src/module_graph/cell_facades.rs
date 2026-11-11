@@ -307,3 +307,8 @@ pub(super) fn type_facade(
     definition(id, body, false)?;
     Ok(id)
 }
+
+pub(super) fn decode_plans(value: Value) -> Result<Vec<crate::catalog::Plan>> {
+    serde_json::from_value(value)
+        .map_err(|e| CoreError::Invalid(format!("invalid plan declaration: {e}")))
+}
