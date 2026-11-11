@@ -136,16 +136,16 @@ fn cold_type_metadata_copy_uses_the_saved_declaration_cell() {
     )
     .unwrap();
     reader.command("begin").unwrap();
-    let id = reader.request(json!({"operation":"allocate"})).unwrap();
-    let mut projection = json!({
-        "kind":"Dimension","key":original["key"],"name":"Row","named":true,"alias":false,"filtered":false,"owner":null,"definition":original["definition"]
-    });
-    reader.request(json!({"operation":"storage","method":"definition_put","id":id,"definition":projection})).unwrap();
+    let publication = json!({"operation":"module_graph","method":"type_facade","key":original["key"],"origin":id,
+        "names":{original["key"].as_str().unwrap():{"name":"Row","named":true,"alias":false,"definition":original["definition"]}}});
+    let id = reader.request(publication.clone()).unwrap();
     let copied = reader
         .request(json!({"operation":"storage","method":"definition_get","id":id}))
         .unwrap();
     assert_eq!(copied["cell"], original["cell"]);
     assert!(copied["cell"].is_string());
+    assert!(copied["owner"].is_null());
+    assert_eq!(copied["metadata"], original["metadata"]);
     let dependent = reader.request(json!({"operation":"allocate"})).unwrap();
     reader
         .request(
@@ -155,10 +155,7 @@ fn cold_type_metadata_copy_uses_the_saved_declaration_cell() {
         .unwrap();
     reader.command("commit").unwrap();
     reader.command("begin").unwrap();
-    projection["metadata"] =
-        json!({"name":"Row","base":original["owner"]["representation"],"properties":{}});
-    projection["definition"] = Value::Null;
-    reader.request(json!({"operation":"storage","method":"definition_put","id":id,"definition":projection})).unwrap();
+    assert_eq!(reader.request(publication).unwrap(), id);
     assert_eq!(
         reader
             .request(json!({"operation":"storage","method":"definition_get","id":dependent}))
@@ -301,4 +298,109 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
                 .is_some())
         })
     });
+}
+
+#[test]
+fn first_type_publication_matches_reconstruction_without_rewriting_202_captures() {
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command("begin").unwrap();
+    engine.request(json!({"operation":"sets","method":"restore","left":"string","nodes":[
+        {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
+        {"key":"string","tag":"atom","name":"String","primitive":"string"}]})).unwrap();
+    let publication = json!({"operation":"module_graph","method":"type_facade","key":"string",
+        "names":{"string":{"name":"String","named":true,"alias":false,"definition":{"path":"/sdk/builtins.lua","line":4}}}});
+    let first = engine.request(publication.clone()).unwrap();
+    let capture = |offset, id: &Value| json!({"operation":"storage","method":"lexical_put","path":"/fixture/model.lua","offset":offset,"ordinal":1,
+        "bindings":{"helper":{"value":{"kind":"Object","value":id},"local":true}}});
+    for offset in 0..202 { engine.request(capture(offset, &first)).unwrap(); }
+    engine.command("commit").unwrap();
+    let mut reader = crate::Engine::overlay(engine.snapshot().unwrap(), std::path::Path::new("reconstructed-types")).unwrap();
+    reader.command("begin").unwrap();
+    let reconstructed = reader.with(|| type_facade("string", &BTreeMap::new(), &BTreeMap::new(), None, &Value::Null)).unwrap();
+    assert_eq!(json!(reconstructed), first);
+    assert_eq!(reader.request(publication).unwrap(), first);
+    let before = reader.request(json!({"operation":"storage","method":"stats"})).unwrap()["object_writes"].as_u64().unwrap();
+    for offset in 0..202 { reader.request(capture(offset, &json!(reconstructed))).unwrap(); }
+    reader.request(json!({"operation":"storage","method":"flush"})).unwrap();
+    let after = reader.request(json!({"operation":"storage","method":"stats"})).unwrap()["object_writes"].as_u64().unwrap();
+    assert_eq!(after - before, 0, "stable helper IDs must not rewrite any of the 202 lexical captures");
+}
+
+#[test]
+fn native_type_aliases_preserve_each_name_origin_and_store() {
+    let publish = |engine: &crate::Engine, name: &str, path: &str| {
+        engine.request(json!({"operation":"module_graph","method":"type_facade","key":"string",
+            "names":{"string":{"name":name,"named":true,"alias":true,"definition":{"path":path,"line":7}}}})).unwrap()
+    };
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command("begin").unwrap();
+    engine.request(json!({"operation":"sets","method":"restore","left":"string","nodes":[
+        {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
+        {"key":"string","tag":"atom","name":"String","primitive":"string"}]})).unwrap();
+    let left = publish(&engine, "Left", "/a.lua");
+    let right = publish(&engine, "Right", "/b.lua");
+    assert_ne!(left, right);
+    let body = |engine: &crate::Engine, id: &Value| engine.request(json!({"operation":"storage","method":"definition_get","id":id})).unwrap();
+    assert_eq!(body(&engine, &left)["cell"], body(&engine, &right)["cell"]);
+    assert_eq!(body(&engine, &left)["definition"]["path"], "/a.lua");
+    assert_eq!(body(&engine, &right)["definition"]["path"], "/b.lua");
+    let mut other = crate::Engine::memory().unwrap();
+    other.command("begin").unwrap();
+    other.request(json!({"operation":"allocate"})).unwrap();
+    other.request(json!({"operation":"sets","method":"restore","left":"string","nodes":[
+        {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
+        {"key":"string","tag":"atom","name":"String","primitive":"string"}]})).unwrap();
+    let local = publish(&other, "Left", "/other.lua");
+    assert_eq!(body(&other, &local)["definition"]["path"], "/other.lua");
+    assert_eq!(body(&engine, &left)["definition"]["path"], "/a.lua");
+}
+
+#[test]
+fn bare_type_publication_does_not_adopt_an_unrelated_owned_view() {
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command("begin").unwrap();
+    engine.request(json!({"operation":"module_graph","method":"append","records":[
+        {"kind":"project","ref":"@typeql:p","model":true,"sets":[
+            {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
+            {"key":"number","tag":"atom","name":"Number","primitive":"number"},
+            {"key":"null","tag":"atom","name":"Null"},
+            {"key":"record","tag":"atom","name":"Record","primitive":"record"}]},
+        {"kind":"dimension","ref":"@typeql:view","project":"@typeql:p","name":"OwnedNumber","representation":"number","view":"number","record_type":"record","null":"null","location":{"path":"/owned.lua","line":1}}
+    ]})).unwrap();
+    let view = engine.request(json!({"operation":"module_graph","method":"resolve","value":"@typeql:view"})).unwrap();
+    let bare = engine.request(json!({"operation":"module_graph","method":"type_facade","key":"number","names":{"number":{"name":"Number","named":true}}})).unwrap();
+    let body = engine.request(json!({"operation":"storage","method":"definition_get","id":bare})).unwrap();
+    assert!(body["owner"].is_null());
+    assert!(body["metadata"].is_null());
+    assert!(body["canonical"].is_null());
+    let copied = engine.request(json!({"operation":"module_graph","method":"type_facade","key":"number","origin":view,"names":{"number":{"name":"OwnedNumber","named":true}}})).unwrap();
+    let copy = engine.request(json!({"operation":"storage","method":"definition_get","id":copied})).unwrap();
+    assert!(copy["owner"].is_null());
+    assert_eq!(copy["metadata"]["name"], "OwnedNumber");
+    assert_eq!(copy["canonical"], view);
+    assert_eq!(copy["cell"], body["cell"]);
+}
+
+#[test]
+fn cold_nominal_identities_share_source_path_spellings_but_not_declarations() {
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command("begin").unwrap();
+    let relative = "./lua/typeql/dimensions/builtins.lua";
+    let absolute = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
+        .join("lua/typeql/dimensions/builtins.lua").to_string_lossy().into_owned();
+    let identity = |engine: &crate::Engine, kind: &str, module: &str, name: &str, project: Option<u64>| {
+        engine.request(json!({"operation":"storage","method":"identity","kind":kind,"distinct":false,
+            "parts":{"module":module,"name":name,"primitive":"string","parent":"number","project":project}})).unwrap()
+    };
+    let originals = ["nominal-dimension", "refinement"].map(|kind| identity(&engine, kind, relative, "Shared", None));
+    engine.command("commit").unwrap();
+    let mut reader = crate::Engine::overlay(engine.snapshot().unwrap(), std::path::Path::new("cold-nominal-identities")).unwrap();
+    reader.command("begin").unwrap();
+    for (kind, original) in ["nominal-dimension", "refinement"].into_iter().zip(originals) {
+        assert_eq!(identity(&reader, kind, &absolute, "Shared", None), original);
+        assert_eq!(identity(&reader, kind, relative, "Shared", None), original);
+        assert_ne!(identity(&reader, kind, "./lua/another.lua", "Shared", None), original);
+        assert_ne!(identity(&reader, kind, relative, "Another", None), original);
+        assert_ne!(identity(&reader, kind, relative, "Shared", Some(99)), original);
+    }
 }

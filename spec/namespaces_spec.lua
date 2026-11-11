@@ -15,6 +15,23 @@ local function named(list,name)
   error('missing entry '..name)
 end
 describe('Project namespaces',function()
+  it('retains each same-name export origin when type cells are shared and replay order changes',function()
+    local function build(reverse)
+      local p=tq.project();local left,right=p:namespace('left'),p:namespace('right')
+      local function bind_left() left.Code=tq.String:named('Code') end
+      local function bind_right() right.Code=tq.String:named('Code') end
+      if reverse then bind_right();bind_left() else bind_left();bind_right() end
+      local catalog=N.catalog(p)
+      local a=named(named(catalog,'left').exports,'Code')
+      local b=named(named(catalog,'right').exports,'Code')
+      expect.truthy(a.exportDefinition.line~=b.exportDefinition.line)
+      expect.equal(tq.type_of(left.Code),tq.type_of(right.Code))
+      return a.exportDefinition,b.exportDefinition
+    end
+    local a,b=build(false);local c,d=build(true)
+    expect.equal(a.path,c.path);expect.equal(a.line,c.line)
+    expect.equal(b.path,d.path);expect.equal(b.line,d.line)
+  end)
   it('keeps row columns ahead of same-name namespace qualifiers',function()
     local p=tq.project()
     local imports=tq.use{p:namespace('raw')}

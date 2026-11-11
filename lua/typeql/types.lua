@@ -23,16 +23,6 @@ function M.state(value)
   metadata[value]=state
   return state
 end
-function M.configure(value,representation,options)
-  local state=M.state(value)
-  if options and options.project and state.project and state.project~=options.project then
-    local copy={};for key,item in pairs(state) do copy[key]=item end
-    copy.properties={};state=copy;metadata[value]=state;by_key[state.key]=state
-  end
-  if representation then state.base=representation;sets.request('configure_storage',value,representation) end
-  for key,item in pairs(options or {}) do state[key]=item end
-  return value
-end
 function M.restore_metadata(value,state)
   local shape=sets.state(value)
   state.key=shape.key;state.alternatives=shape.parts or {}

@@ -101,6 +101,15 @@ local function expression(method,a,b,fields)
     local loaded=M.from_key(result.type,result)
     local decoded={};for name,item in pairs(state(loaded)) do decoded[name]=item end
     for _,name in ipairs{'name','definition','description','alias_of','literal_variants'} do local item=rawget(shape,name);if item~=nil then decoded[name]=item end end
+    if decoded.tag=='product' then
+      if method=='product' then decoded.left=a;decoded.right=b end
+      if method=='named_product' then
+        local declared={};for _,field in ipairs(fields) do declared[field.name]=field.value end
+        local retained={}
+        for i,field in ipairs(decoded.fields or {}) do retained[i]={name=field.name,type=declared[field.name] or field.type,path=field.path} end
+        decoded.fields=retained
+      end
+    end
     states[value]=decoded
     return decoded[key]
   end})

@@ -242,12 +242,6 @@ fn control(request: &Value) -> bool {
                 || matches!(method, "environment" | "observe_effect" | "reuse_allowed")
         })
 }
-fn intrinsic(request: &Value, targets: &BTreeSet<u16>) -> bool {
-    targets.is_empty()
-        && (request["operation"] == "storage"
-            && request["method"] == "identity"
-            && request["kind"] == "dimension-metadata")
-}
 pub(crate) fn dispatch(request: Value) -> Result<Value> {
     if request["operation"] == "module_graph"
         && matches!(
@@ -406,7 +400,7 @@ pub(crate) fn dispatch(request: Value) -> Result<Value> {
         .as_u64()
         .is_some_and(|id| id > 0 && address(id).is_none());
     let utility =
-        control(&request) || intrinsic(&request, &targets) || root_id && targets.is_empty();
+        control(&request) || root_id && targets.is_empty();
     let address = if utility {
         0
     } else {

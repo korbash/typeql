@@ -124,7 +124,7 @@ pub(crate) enum LexicalObject {
     Value(Option<u64>),
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 20;
+const SCHEMA_VERSION: u32 = 21; // Native type facades also own first-publication capture identities.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 4;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -4260,6 +4260,11 @@ impl Store {
             | "application_put" => facade::evaluate(self, request),
             "identity" => {
                 let mut parts = request["parts"].clone();
+                if matches!(request["kind"].as_str(), Some("nominal-dimension" | "refinement")) {
+                    if let Some(module) = parts["module"].as_str() {
+                        parts["module"] = json!(self.module_namespace(module));
+                    }
+                }
                 self.position_definition(&mut parts, true)?;
                 if request["distinct"] != false {
                     return Err("call-order identities are no longer supported".into());

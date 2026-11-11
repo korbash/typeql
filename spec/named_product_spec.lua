@@ -4,6 +4,25 @@ local D=require('typeql.dimensions.core')
 local S=D.sets
 
 describe('Named Cartesian products',function()
+  it('keeps each same-type field alias and origin in the saved native shape',function()
+    local N=require('typeql.native')
+    local definitions=require('typeql.runtime.definitions')
+    local left=S.alias(tq.String,'LeftCode',{path='left-code.lua',line=3})
+    local right=S.alias(tq.String,'RightCode',{path='right-code.lua',line=9})
+    local product=tq.product{left=left,right=right}
+    local id=definitions.publish(product)
+    local saved=N.request{operation='storage',method='definition_get',id=id}
+    local first=N.request{operation='storage',method='definition_get',id=saved.shape.fields[1].dtype}
+    local second=N.request{operation='storage',method='definition_get',id=saved.shape.fields[2].dtype}
+    expect.equal(first.name,'LeftCode');expect.equal(second.name,'RightCode')
+    expect.equal(first.definition.path,'left-code.lua');expect.equal(second.definition.path,'right-code.lua')
+    expect.equal(first.cell,second.cell)
+    expect.truthy(saved.shape.fields[1].dtype~=saved.shape.fields[2].dtype)
+    local again=N.request{operation='module_graph',method='type_facade',key=saved.key,names={[saved.key]={name=saved.name,named=false}}}
+    expect.equal(again,id)
+    local rebuilt=N.request{operation='storage',method='definition_get',id=again}
+    for i=1,2 do expect.equal(rebuilt.shape.fields[i].dtype,saved.shape.fields[i].dtype) end
+  end)
   it('names record shapes without changing their structural identity',function()
     local shape=tq.product{code=tq.String,time=tq.Time}
     local named=tq.product({code=tq.String,time=tq.Time},{name='PromoRecord'})

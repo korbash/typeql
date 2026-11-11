@@ -476,7 +476,9 @@ impl Store {
                     }
                 }
             }
-            Some("LexicalScope" | "LexicalMap") => {
+            // A lexical scope returns bindings to handles. Their currentness
+            // stays in input proofs; callable captures and maps retain values.
+            Some("LexicalMap") => {
                 fn refs(db: &Store, v: &mut Value) -> Result<()> {
                     match v {
                         Value::Object(object) => {
@@ -1235,6 +1237,31 @@ mod tests {
             .load::<_, crate::sources::Record>(Role::Source, &source_id)
             .unwrap()
             .is_none());
+    }
+    #[test]
+    fn lexical_binding_hashes_do_not_fold_targets_but_callable_captures_do() {
+        use super::super::facade::Definition;
+        let db = Store::memory().unwrap();
+        let input = db.allocate().unwrap();
+        db.save(Role::Definition, &input, &Definition::Literal { value: serde_json::json!(1) }).unwrap();
+        let capture = serde_json::json!({"method":"lexical_put","path":"/capture.lua","offset":0,"ordinal":1,"return_id":true,
+            "bindings":{"input":{"value":{"kind":"Object","value":input},"local":true}}});
+        let scope = db.evaluate(&capture).unwrap().as_u64().unwrap();
+        let scope_hash = db.semantic_version(scope).unwrap();
+        let function = serde_json::json!({"kind":"Function","captures":[input]});
+        let map = serde_json::json!({"kind":"LexicalMap","members":{"input":{"kind":"Object","value":input}}});
+        let hashes = |body: &Value| db.result_hash(Role::Definition, body, None).unwrap();
+        let function_hash = hashes(&function);
+        let map_hash = hashes(&map);
+        db.commit().unwrap(); db.reset_request(); db.begin().unwrap();
+        db.save(Role::Definition, &input, &Definition::Literal { value: serde_json::json!(2) }).unwrap();
+        assert!(db.evaluate(&serde_json::json!({"method":"lexical_get","path":"/capture.lua","offset":0,"ordinal":1})).unwrap().is_null());
+        let writes = db.row_writes.get();
+        db.evaluate(&capture).unwrap();
+        assert_eq!(db.row_writes.get(), writes, "replayed bindings must not rewrite a scope when only its target changed");
+        assert_eq!(db.semantic_version(scope).unwrap(), scope_hash);
+        assert_ne!(hashes(&function), function_hash);
+        assert_ne!(hashes(&map), map_hash);
     }
     #[test]
     fn ownership_cycles_do_not_change_leaf_output_hashes() {

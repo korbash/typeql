@@ -57,6 +57,10 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
                 graph.flush()?;
                 graph.resolve(&request["value"])
             }
+            "type_facade" => {
+                graph.flush()?;
+                graph.publish_type(request)
+            }
             "interface" => {
                 graph.flush()?;
                 graph.member_interface(request)
@@ -78,52 +82,6 @@ pub(crate) fn single(request: Value) -> Result<Value> {
             .module_graph
             .borrow_mut()
             .legacy_symbol(proposed, &request["project"])));
-    }
-    // Type-only copies keep their declaration cell instead of re-entering
-    // legacy publication hashing through the mutable native type projection.
-    if request["operation"] == "storage"
-        && matches!(
-            request["method"].as_str(),
-            Some("definition_put" | "definitions_put")
-        )
-    {
-        let method = request["method"].as_str().unwrap_or("").to_owned();
-        crate::context::with(|c| {
-            let graph = c.module_graph.borrow();
-            let attach = |packet: &mut Value| -> Result<()> {
-                let body = &mut packet["definition"];
-                if body["kind"] == "Dimension" && body["owner"].is_null() && body["cell"].is_null()
-                {
-                    let mut cell = body["key"]
-                        .as_str()
-                        .and_then(|key| graph.named_types.get(key))
-                        .cloned();
-                    if cell.is_none() {
-                        if let Some(name) = body["name"].as_str() {
-                            if let Some((_, _, binding)) =
-                                c.store.cell_names()?.into_iter().find(|(_, key, binding)| {
-                                    key == name && binding.metadata["type"] == body["key"]
-                                })
-                            {
-                                cell = Some(binding.cell);
-                            }
-                        }
-                    }
-                    if let Some(cell) = cell {
-                        body["cell"] = json!(cell.0);
-                    }
-                }
-                Ok(())
-            };
-            if method == "definition_put" {
-                attach(&mut request)?;
-            } else if method == "definitions_put" {
-                for packet in request["definitions"].as_array_mut().into_iter().flatten() {
-                    attach(packet)?;
-                }
-            }
-            Ok::<(), CoreError>(())
-        })?;
     }
     let mut result = crate::execute_operation(request.clone())?;
     if request["operation"] == "storage" && request["method"] == "definition_get" {

@@ -207,21 +207,20 @@ local function definition_id(value,path,component_id)
   if value==nil then return N.identity('sdk-literal',J.null,false) end
   if rawequal(value,D.null) then return N.identity('sdk-fact',{type=S.state(S.Null).key,value=J.null},false) end
   if S.is(value) then
+    local owner=D.stored_owner(value)
+    if not owner then return require('typeql.runtime.declarations').type_facade(value) end
     local st=S.state(value)
     local signature={key=st.key,name=S.name(value),named=st.name~=nil,alias=st.alias_of~=nil,definition=location(st.definition),description=st.description,filtered=st.filtered==true,literal_variants=st.literal_variants}
     signature.shape=type_shape(st,component_id)
-    local owner=D.stored_owner(value)
     -- Reconstructed grouping types can choose another display alias. Their
     -- fields still belong to the same native formula, independently of its label.
-    if owner and owner.group_result then return N.identity('sdk-group-dimension',{key=st.key,project=project_id(owner.project),value=E.state(owner.value).native_id},false) end
-    if owner then
-      local data={project=project_id(owner.project),value=owner.value and E.state(owner.value).native_id,catalog=J.array(),lifted_fields=J.object()}
-      for _,name in ipairs{'type','representation','left','right','element_type','scalar_type','declared_parent'} do data[name]=reference(owner[name]) end
-      for _,name in ipairs{'operation','literal_identity','view','group_result','row_fields','enumerated','physical','masked_fields','imported_fields'} do data[name]=owner[name] end
-      for i,decl in ipairs(owner.catalog or {}) do data.catalog[i]=expression_signature(D.state(decl)) end
-      for name,decl in pairs(owner.lifted_fields or {}) do data.lifted_fields[name]=expression_signature(D.state(decl)) end
-      signature.owner=data
-    end
+    if owner.group_result then return N.identity('sdk-group-dimension',{key=st.key,project=project_id(owner.project),value=E.state(owner.value).native_id},false) end
+    local data={project=project_id(owner.project),value=owner.value and E.state(owner.value).native_id,catalog=J.array(),lifted_fields=J.object()}
+    for _,name in ipairs{'type','representation','left','right','element_type','scalar_type','declared_parent'} do data[name]=reference(owner[name]) end
+    for _,name in ipairs{'operation','literal_identity','view','group_result','row_fields','enumerated','physical','masked_fields','imported_fields'} do data[name]=owner[name] end
+    for i,decl in ipairs(owner.catalog or {}) do data.catalog[i]=expression_signature(D.state(decl)) end
+    for name,decl in pairs(owner.lifted_fields or {}) do data.lifted_fields[name]=expression_signature(D.state(decl)) end
+    signature.owner=data
     return N.identity('sdk-dimension',signature,false)
   end
   if D.is_expr(value) then local st=D.state(value);if st.declaration and st.native_id then return N.identity('sdk-declaration',{project=project_id(st.project),id=st.native_id},false) end;return N.identity('sdk-expression',expression_signature(st),false) end
@@ -330,6 +329,7 @@ function M.publish(value,selector,reuse_known)
     local id=identify(value,path)
     if value~=nil then seen[value]=id end
     if type(value)=='table' or type(value)=='function' then ids[value]=id;restored[id]=value end
+    if S.is(value) and not D.stored_owner(value) then return id end
     local spec
     if S.is(value) then
       local st=S.state(value)
@@ -338,14 +338,12 @@ function M.publish(value,selector,reuse_known)
       spec={kind='Dimension',key=st.key,name=S.name(value),named=st.name~=nil,definition=st.name and location(st.definition) or nil,description=st.description,alias=st.alias_of~=nil,filtered=st.filtered==true,literal_variants=st.literal_variants}
       spec.presentation_keys=presentation_keys(value)
       spec.shape=type_shape(st,save)
-      local own=D.stored_owner(value)
-      if own then
-        local owner={masked_fields=own.masked_fields and bools(own.masked_fields),imported_fields=own.imported_fields and bools(own.imported_fields),lifted_fields=J.object(),catalog=links(own.catalog)}
-        for _,name in ipairs{'project','type','value','representation','left','right','element_type','scalar_type','declared_parent'} do owner[name=='type' and 'dtype' or name]=ref(own[name]) end
-        for _,name in ipairs{'operation','literal_identity','view','group_result','row_fields','enumerated','physical'} do owner[name]=own[name] end
-        for name,decl in pairs(own.lifted_fields or {}) do owner.lifted_fields[name]=save(decl) end
-        spec.owner=owner
-      end
+      local own=assert(D.stored_owner(value),'unowned types publish through native facades')
+      local owner={masked_fields=own.masked_fields and bools(own.masked_fields),imported_fields=own.imported_fields and bools(own.imported_fields),lifted_fields=J.object(),catalog=links(own.catalog)}
+      for _,name in ipairs{'project','type','value','representation','left','right','element_type','scalar_type','declared_parent'} do owner[name=='type' and 'dtype' or name]=ref(own[name]) end
+      for _,name in ipairs{'operation','literal_identity','view','group_result','row_fields','enumerated','physical'} do owner[name]=own[name] end
+      for name,decl in pairs(own.lifted_fields or {}) do owner.lifted_fields[name]=save(decl) end
+      spec.owner=owner
       local state=T.peek(value)
       if state then
         local meta={name=state.name,base=ref(state.base),parent=ref(state.parent),properties=J.object()}

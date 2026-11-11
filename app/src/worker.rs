@@ -2656,7 +2656,7 @@ end
             worker.wave
         );
         assert_eq!(worker.wave["recipes_executed"], 0, "{:?}", worker.wave);
-        assert_eq!(worker.wave["object_writes"], 228, "{:?}", worker.wave);
+        assert_eq!(worker.wave["object_writes"], 24, "{:?}", worker.wave);
         let result=fixture.hover(&mut worker,&source,json!([{"uri":file_uri(&path),"source":edited,"probe_offsets":syntax::probe_offsets(&edited).unwrap()}]));
         assert!(
             result["contents"]["value"]

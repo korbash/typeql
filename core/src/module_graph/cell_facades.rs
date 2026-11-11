@@ -171,6 +171,39 @@ pub(super) fn type_cell(key: &str, named: &BTreeMap<String, CellId>) -> Result<C
     };
     complete(formula, type_hash, value)
 }
+impl Graph {
+    pub(super) fn publish_type(&self, request: &Value) -> Result<Value> {
+        let key = text(&request["key"])?;
+        let mut named = self.named_types.clone();
+        let mut facades = BTreeMap::new();
+        // A type key identifies a formula, not a declaration's row/catalogue.
+        // Only an explicit origin may contribute declaration metadata.
+        if let Some(origin) = request["origin"].as_u64() {
+            let body = crate::context::with(|c| c.store.read_definition(origin))?;
+            if body["kind"] != "Dimension" || body["key"] != key {
+                return Err("type facade origin does not describe this type".into());
+            }
+            named.insert(key.into(), CellId(text(&body["cell"])?.into()));
+            facades.insert(key.into(), origin);
+        } else if !named.contains_key(key) {
+            for (_, _, binding) in crate::context::with(|c| c.store.cell_names())? {
+                if binding.metadata["type"] == key {
+                    named.insert(key.into(), binding.cell);
+                    break;
+                }
+            }
+        }
+        let mut names = request["names"].clone();
+        if !names.is_object() {
+            names = json!({});
+        }
+        if !names[key].is_object() {
+            names[key] = json!({});
+        }
+        names[key]["type_only"] = json!(true);
+        Ok(json!(type_facade(key, &facades, &named, None, &names)?))
+    }
+}
 pub(super) fn type_facade(
     key: &str,
     facades: &BTreeMap<String, u64>,
@@ -180,7 +213,11 @@ pub(super) fn type_facade(
 ) -> Result<u64> {
     let node = crate::context::with_sets(|e| e.node(key))?;
     let metadata = &names[key];
-    if node.name.is_empty() && label.is_none() && metadata["name"].is_null() {
+    if metadata["type_only"] != true
+        && node.name.is_empty()
+        && label.is_none()
+        && metadata["name"].is_null()
+    {
         if let Some(id) = facades.get(key) {
             let body = crate::context::with(|c| c.store.read_definition(*id))?;
             if body["name"].as_str().is_some_and(|name| !name.is_empty()) {
@@ -251,14 +288,25 @@ pub(super) fn type_facade(
         .or_else(|| metadata["name"].as_str())
         .unwrap_or(&fallback);
     let origin = facades.get(key).copied();
-    if name == node.name {
+    if metadata["type_only"] != true && name == node.name {
         if let Some(id) = origin {
             return Ok(id);
         }
     }
     let id = handle("cell-type-facade", &(type_cell(key, named)?, name))?;
+    let previous = crate::context::with(|c| {
+        c.store
+            .load::<_, Value>(crate::storage::Role::Definition, &id)
+    })?;
+    let keep_shape = previous.is_some() && metadata["components"].is_null();
     let mut body = if let Some(origin) = origin {
-        crate::context::with(|c| c.store.read_definition(origin))?
+        let mut body = crate::context::with(|c| c.store.read_definition(origin))?;
+        if keep_shape {
+            body["shape"] = previous.as_ref().unwrap()["shape"].clone();
+        }
+        body
+    } else if let Some(previous) = previous {
+        previous
     } else {
         let builtin = crate::context::with(|c| c.store.cell_name("@sdk", &node.name))?;
         let metadata = builtin
@@ -266,6 +314,9 @@ pub(super) fn type_facade(
             .unwrap_or(Value::Null);
         json!({"kind":"Dimension","key":key,"definition":metadata["definition"],"description":metadata["description"],"owner":null,"metadata":null,"shape":null,"canonical":null,"literal_variants":null})
     };
+    if metadata["type_only"] == true {
+        body["owner"] = Value::Null;
+    }
     body["name"] = json!(name);
     body["cell"] = json!(type_cell(key, named)?);
     body["named"] = metadata["named"]
@@ -278,30 +329,82 @@ pub(super) fn type_facade(
     if metadata["named"] == true && metadata["definition"].is_object() {
         body["definition"] = metadata["definition"].clone();
     }
+    for field in ["description", "filtered"] {
+        if let Some(value) = metadata.get(field) {
+            body[field] = value.clone();
+        }
+    }
     if metadata["literal_variants"].is_array() {
         body["literal_variants"] = metadata["literal_variants"].clone();
     }
-    if !node.parts.is_empty() {
-        body["shape"] = json!({"parts":node.parts.iter().map(|key| type_facade(key,facades,named,None,names)).collect::<Result<Vec<_>>>()?});
-    }
-    if node.tag == "product" {
+    let component = |key: &str, view: &Value| -> Result<u64> {
+        if view.is_object() {
+            let mut names = names.clone();
+            names[key] = view.clone();
+            type_facade(key, facades, named, None, &names)
+        } else {
+            type_facade(key, facades, named, None, names)
+        }
+    };
+    let components = &metadata["components"];
+    if !keep_shape && (body["owner"].is_null() || node.tag == "product" || !node.parts.is_empty()) {
         let mut shape = serde_json::Map::new();
-        for (name, key) in [("left", &node.left), ("right", &node.right)] {
-            if !key.is_empty() {
-                shape.insert(
-                    name.into(),
-                    json!(type_facade(key, facades, named, None, names)?),
-                );
+        for (name, key) in [
+            (
+                if node.tag == "not" {
+                    "negated"
+                } else {
+                    "parent"
+                },
+                &node.parent,
+            ),
+            ("left", &node.left),
+            ("right", &node.right),
+            ("primitive", &node.primitive),
+        ] {
+            if !key.is_empty() && !(name == "primitive" && node.tag == "atom") {
+                shape.insert(name.into(), json!(component(key, &components[name])?));
             }
+        }
+        if !node.parts.is_empty() {
+            shape.insert(
+                "parts".into(),
+                json!(node
+                    .parts
+                    .iter()
+                    .enumerate()
+                    .map(|(index, key)| component(key, &components["parts"][index]))
+                    .collect::<Result<Vec<_>>>()?),
+            );
         }
         if !node.fields.is_empty() {
             shape.insert("fields".into(), Value::Array(node.fields.iter().map(|field| {
-                Ok(json!({"name":field.name,"dtype":type_facade(&field.dtype,facades,named,None,names)?,"path":field.path}))
+                Ok(json!({"name":field.name,"dtype":component(&field.dtype,&components["fields"][&field.name])?,"path":field.path}))
             }).collect::<Result<Vec<_>>>()?));
         }
-        body["shape"] = Value::Object(shape);
+        body["shape"] = if shape.is_empty() { Value::Null } else { Value::Object(shape) };
     }
-    if let Some(origin) = origin {
+    let mut keys = std::collections::BTreeSet::new();
+    let mut pending = vec![key.to_owned()];
+    while let Some(key) = pending.pop() {
+        if !keys.insert(key.clone()) {
+            continue;
+        }
+        let node = crate::context::with_sets(|e| e.node(&key))?;
+        pending.extend(
+            [&node.parent, &node.left, &node.right]
+                .into_iter()
+                .filter(|key| !key.is_empty())
+                .cloned(),
+        );
+        if node.tag == "literal" && !node.primitive.is_empty() {
+            pending.push(node.primitive.clone());
+        }
+        pending.extend(node.parts.iter().cloned());
+        pending.extend(node.fields.iter().map(|field| field.dtype.clone()));
+    }
+    body["presentation_keys"] = json!(keys);
+    if let Some(origin) = origin.filter(|origin| *origin != id) {
         body["canonical"] = json!(origin);
     }
     definition(id, body, false)?;

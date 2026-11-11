@@ -72,18 +72,40 @@ function M.callable(value,path)
   append{kind='callable',ref=ref,spec=spec}
   return ref
 end
+local function type_names(value,components)
+  local S=require('typeql.dimensions.set')
+  local name=S.name(value);local st=S.state(value)
+  local result={name=name,named=st.name~=nil,alias=st.alias_of~=nil,filtered=st.filtered==true,description=st.description,literal_variants=st.literal_variants,definition=st.definition and location(st.definition)}
+  if components then
+    local children={fields=J.object(),parts=J.array()}
+    for _,slot in ipairs{'parent','left','right','primitive','value'} do if S.is(st[slot]) then children[slot=='value' and 'negated' or slot]=type_names(st[slot],true) end end
+    for i,part in ipairs(st.parts or {}) do children.parts[i]=type_names(part,true) end
+    for _,field in ipairs(st.fields or {}) do children.fields[field.name]=type_names(field.type,true) end
+    result.components=children
+  end
+  return result
+end
 local function sets(value,options,source_names)
   if symbols[value] then return nil end
   local S=require('typeql.dimensions.set')
   local packet,preferred,pending=S.prepare('declaration',value,nil,options)
   local names=J.object()
-  for key,value in pairs(preferred) do local st=S.state(value);names[key]={name=S.name(value),named=st.name~=nil,alias=st.alias_of~=nil,literal_variants=st.literal_variants,definition=st.definition and location(st.definition)} end
+  for key,value in pairs(preferred) do names[key]=type_names(value,false) end
   local expressions=J.array()
   for _,value in ipairs(pending) do
     local shape=S.state(value)
     if rawget(shape,'name') and (source_names or rawget(shape,'formula')) then expressions[#expressions+1]={value=M.reference(value,'type'),metadata={name=rawget(shape,'name'),named=true,alias=true,literal_variants=rawget(shape,'literal_variants'),description=rawget(shape,'description'),definition=rawget(shape,'definition') and location(rawget(shape,'definition'))}} end
   end
   return {nodes=packet.nodes,names=names,expression_names=expressions}
+end
+function M.type_facade(value)
+  local S=require('typeql.dimensions.set')
+  S.request('restore',value)
+  local description=sets(value,nil,true)
+  description.names[S.state(value).key]=type_names(value,true)
+  local st=S.state(value)
+  local origin=require('typeql.runtime.definitions').known_id(st.alias_of or st.canonical_of or value)
+  return N.request{operation='module_graph',method='type_facade',key=st.key,names=description.names,origin=origin and N.same_store(origin) and origin or nil}
 end
 builtins=function(export_names)
   local S=require('typeql.dimensions.set')
