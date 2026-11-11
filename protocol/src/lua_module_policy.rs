@@ -9,6 +9,8 @@ use bindings::{fresh_export_table, lexical_identifier};
 pub struct ModulePolicy {
     pub imports: Vec<String>,
     pub conservative: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_conservative: Option<Vec<String>>,
 }
 /// Reasons that an exported constructor must execute instead of using memo.
 /// This deliberately accepts fewer programs than ordinary module export reuse.
@@ -304,6 +306,9 @@ fn policy(source: &str, constructors: bool) -> ModulePolicy {
         }
     }
     visit(tree.root_node(), source, &mut policy);
+    policy.conservative.sort();
+    policy.conservative.dedup();
+    if constructors { policy.module_conservative = Some(policy.conservative.clone()); }
     if constructors && policy.conservative.is_empty() {
         constructor_effects(tree.root_node(), source, &mut policy);
     }

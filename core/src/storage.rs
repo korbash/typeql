@@ -5304,6 +5304,7 @@ mod tests {
         let database = directory.join("store.redb");
         std::fs::write(&input, "return 1").unwrap();
         let policy = |store: &Store| store.source_record(input.to_str().unwrap()).unwrap().unwrap().constructor.unwrap();
+        let module_policy = |store: &Store| store.evaluate(&json!({"method":"module_get","name":"policy-test","path":input})).unwrap()["policy"]["conservative"].as_array().unwrap().clone();
         let id;
         {
             let store = Store::open(&database).unwrap();
@@ -5317,7 +5318,7 @@ mod tests {
             store.replace_dependencies(id, [input_id]).unwrap();
             store.commit().unwrap();
         }
-        std::fs::write(&input, "return os.getenv('TYPEQL_POLICY_TEST')").unwrap();
+        std::fs::write(&input, "module_state=os.getenv('TYPEQL_POLICY_TEST');return module_state").unwrap();
         {
             let store = Store::open(&database).unwrap();
             store.prepare("test-root", "engine-1").unwrap();
@@ -5339,8 +5340,11 @@ mod tests {
                 tx.open_table(FILES).unwrap().insert(file.id, encode(&file)?.as_slice()).unwrap();
                 Ok(())
             }).unwrap();
+            assert!(!module_policy(&store).is_empty(), "old code-analysis records must fall back to the active source");
             store.prepare("test-root", "engine-2").unwrap();
+            assert!(!module_policy(&store).is_empty(), "module eligibility must refresh with the engine");
             assert!(!policy(&store).conservative.is_empty());
+            assert!(!policy(&store).module_conservative.unwrap().is_empty());
             assert_eq!(
                 store
                     .load::<_, String>(Role::Metric, &next)

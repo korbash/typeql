@@ -266,44 +266,35 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
     let id = db.selected_id(Role::Definition, &format!("module:{name}"))?;
     if method == "module_get" {
         db.file(path, None)?;
-        if db
-            .source_record(path)?
-            .is_some_and(|file| !file.syntax.is_empty() && !file.localized)
-        {
+        let file = db.source_record(path)?;
+        if file.as_ref().is_some_and(|file| !file.syntax.is_empty() && !file.localized) {
             let previous = db
                 .record_bytes(Role::Definition, &id)?
                 .map(|(_, bytes)| decode::<Record<Definition>>(&bytes))
                 .transpose()?;
-            if let Some(Record {
-                body: Definition::Module { value, inputs, .. },
-                ..
-            }) = previous
-            {
-                return Ok(
-                    json!({"id":id,"value":value,"inputs":inputs,"last_good":true,"version":db.saved_checks(id)?}),
-                );
+            if let Some(Record { body: Definition::Module { value, inputs, .. }, .. }) = previous {
+                return Ok(json!({"id":id,"value":value,"inputs":inputs,"last_good":true,"version":db.saved_checks(id)?}));
             }
             return Err(format!("Syntax error cannot be localized in {path}").into());
         }
-        let source = db.source_record(path)?.and_then(|file| {
-            if file.localized && !file.syntax.is_empty() {
-                file.last_good
-            } else {
-                file.source
-            }
+        // Module and constructor eligibility share one versioned source analysis.
+        // Recovery must analyze its selected last_good source, not active code.
+        let policy = file.and_then(|file| {
+            file.constructor.filter(|_| file.syntax.is_empty()).and_then(|policy| {
+                Some(typeql_protocol::lua::ModulePolicy {
+                    imports: policy.imports, conservative: policy.module_conservative?,
+                    ..Default::default()
+                })
+            }).or_else(|| {
+                let source = if file.localized && !file.syntax.is_empty() { file.last_good } else { file.source };
+                source.as_deref().map(typeql_protocol::lua::module_policy)
+            })
+        }).unwrap_or_else(|| typeql_protocol::lua::ModulePolicy {
+            conservative: vec!["source unavailable".into()], ..Default::default()
         });
-        let policy = source
-            .as_deref()
-            .map(typeql_protocol::lua::module_policy)
-            .unwrap_or_else(|| typeql_protocol::lua::ModulePolicy {
-                imports: Vec::new(),
-                conservative: vec!["source unavailable".into()],
-            });
         let mut cached = if db.overlay.is_some() || policy.conservative.is_empty() {
             db.load::<_, Definition>(Role::Definition, &id)?
-        } else {
-            None
-        };
+        } else { None };
         // Export reuse does not imply that every requested lexical capture is
         // current. A change wave must publish those captures before readers run.
         for offset in request["offsets"]
