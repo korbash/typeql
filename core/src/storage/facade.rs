@@ -1001,28 +1001,20 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                         _ => None,
                     };
                 }
+                let inputs = request["inputs"].as_array().into_iter().flatten()
+                    .map(|input| input.as_u64().ok_or_else(|| {
+                        crate::CoreError::Invalid("invalid lexical input ID".into())
+                    })).collect::<Result<Vec<_>>>()?;
                 let id = db.selected_id(Role::Definition, &selector)?;
-                db.save(
+                // Save the final observations once. A separate extension would
+                // remove and reinsert every retained input edge on each capture.
+                db.save_batch_with_inputs(
                     Role::Definition,
-                    &id,
-                    &Definition::LexicalScope {
-                        path: path.into(),
-                        offset,
-                        ordinal,
-                        bindings,
-                    },
+                    &[(&id, &Definition::LexicalScope {
+                        path: path.into(), offset, ordinal, bindings,
+                    })],
+                    &inputs,
                 )?;
-                if let Some(inputs) = request["inputs"].as_array() {
-                    let inputs = inputs
-                        .iter()
-                        .map(|input| {
-                            input.as_u64().ok_or_else(|| {
-                                crate::CoreError::Invalid("invalid lexical input ID".into())
-                            })
-                        })
-                        .collect::<Result<Vec<_>>>()?;
-                    db.extend_dependencies(id, &inputs)?;
-                }
                 if request["last"] == true {
                     for extra in ordinal + 1..=8 {
                         let selector = format!("lexical:{}:{path}:{offset}:{extra}", path.len());
@@ -1448,24 +1440,29 @@ mod tests {
     fn lexical_reads_recheck_unchanged_inputs_but_reject_changed_results() {
         let db = Store::memory().unwrap();
         let input = db.allocate().unwrap();
-        db.save(
-            Role::Definition,
-            &input,
-            &Definition::Literal { value: json!(1) },
-        )
-        .unwrap();
-        evaluate(
-            &db,
-            &json!({"method":"lexical_put","path":"/capture.lua","offset":0,"ordinal":1,
-            "bindings":{"input":{"value":{"kind":"Object","value":input},"local":true}}}),
-        )
-        .unwrap();
-        db.invalidate(&[input]).unwrap();
+        let ambient = db.allocate().unwrap();
+        for id in [input, ambient] {
+            db.save(Role::Definition, &id, &Definition::Literal { value: json!(1) }).unwrap();
+        }
+        let mut capture = json!({"method":"lexical_put","path":"/capture.lua","offset":0,"ordinal":1,
+            "inputs":[ambient, ambient],"return_id":true,
+            "bindings":{"input":{"value":{"kind":"Object","value":input},"local":true}}});
+        let scope = evaluate(&db, &capture).unwrap().as_u64().unwrap();
+        db.invalidate(&[input, ambient]).unwrap();
         let request = json!({"method":"lexical_get","path":"/capture.lua","offset":0,"ordinal":1});
-        assert_eq!(
-            evaluate(&db, &request).unwrap()["input"]["value"]["value"],
-            input
-        );
+        assert_eq!(evaluate(&db, &request).unwrap()["input"]["value"]["value"], input);
+        db.save(Role::Definition, &ambient, &Definition::Literal { value: json!(2) }).unwrap();
+        assert!(evaluate(&db, &request).unwrap().is_null());
+        capture["inputs"] = json!([]);
+        evaluate(&db, &capture).unwrap();
+        assert!(!db.dependencies_of(scope).unwrap().contains(&ambient));
+        // Match Engine::command("begin"): published rows are protected until
+        // the command boundary, including scopes captured again in this unit.
+        db.commit().unwrap();
+        db.reset_request();
+        db.begin().unwrap();
+        db.save(Role::Definition, &ambient, &Definition::Literal { value: json!(3) }).unwrap();
+        assert_eq!(evaluate(&db, &request).unwrap()["input"]["value"]["value"], input);
         db.save(
             Role::Definition,
             &input,

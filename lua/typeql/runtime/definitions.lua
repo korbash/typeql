@@ -658,11 +658,7 @@ function M.save_scope(path,offset,ordinal,snapshot,inputs,return_id,last)
   for name in pairs(locals) do
     if rawget(snapshot,name)==nil and name~='_ENV' then bindings[name]={value={kind='Literal',value=J.null},['local']=true} end
   end
-  local dependencies,seen=J.array(),{}
-  for _,list in ipairs{inputs or {}} do
-    for _,id in ipairs(list) do if not seen[id] then seen[id]=true;dependencies[#dependencies+1]=id end end
-  end
-  return N.request{operation='storage',method='lexical_put',path=path,offset=offset,ordinal=ordinal,bindings=bindings,inputs=dependencies,return_id=return_id~=false,last=last==true}
+  return N.request{operation='storage',method='lexical_put',path=path,offset=offset,ordinal=ordinal,bindings=bindings,inputs=inputs,return_id=return_id~=false,last=last==true}
 end
 decode_scope=function(value)
     if value.kind=='Object' then return M.get(value.value)
