@@ -266,8 +266,8 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
     let id = db.selected_id(Role::Definition, &format!("module:{name}"))?;
     if method == "module_get" {
         db.file(path, None)?;
-        let file = db.source_record(path)?;
-        if file.as_ref().is_some_and(|file| !file.syntax.is_empty() && !file.localized) {
+        let mut file = db.source_record(path)?.ok_or("missing module source")?;
+        if !file.syntax.is_empty() && !file.localized {
             let previous = db
                 .record_bytes(Role::Definition, &id)?
                 .map(|(_, bytes)| decode::<Record<Definition>>(&bytes))
@@ -277,21 +277,8 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             }
             return Err(format!("Syntax error cannot be localized in {path}").into());
         }
-        // Module and constructor eligibility share one versioned source analysis.
-        // Recovery must analyze its selected last_good source, not active code.
-        let policy = file.and_then(|file| {
-            file.constructor.filter(|_| file.syntax.is_empty()).and_then(|policy| {
-                Some(typeql_protocol::lua::ModulePolicy {
-                    imports: policy.imports, conservative: policy.module_conservative?,
-                    ..Default::default()
-                })
-            }).or_else(|| {
-                let source = if file.localized && !file.syntax.is_empty() { file.last_good } else { file.source };
-                source.as_deref().map(typeql_protocol::lua::module_policy)
-            })
-        }).unwrap_or_else(|| typeql_protocol::lua::ModulePolicy {
-            conservative: vec!["source unavailable".into()], ..Default::default()
-        });
+        let mut policy = db.code_policy(&mut file)?;
+        policy.conservative = policy.module_conservative.take().unwrap_or(policy.conservative);
         let mut cached = if db.overlay.is_some() || policy.conservative.is_empty() {
             db.load::<_, Definition>(Role::Definition, &id)?
         } else { None };
@@ -337,17 +324,17 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
         .map_err(|e| crate::CoreError::Invalid(format!("module inputs: {e}")))?;
     let conservative = serde_json::from_value(request["conservative"].clone())
         .map_err(|e| crate::CoreError::Invalid(format!("module policy: {e}")))?;
-    let source = db.source_record(path)?;
+    let mut source = db.source_record(path)?.ok_or("missing module source")?;
     let requires = if let Some(values) = request["requires"].as_array() {
         values
             .iter()
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect()
+    } else if source.syntax.is_empty() {
+        db.code_policy(&mut source)?.imports
     } else {
-        source
-            .as_ref()
-            .and_then(|file| file.source.as_deref())
+        source.source.as_deref()
             .map(typeql_protocol::lua::module_policy)
             .map(|policy| policy.imports)
             .unwrap_or_default()
@@ -372,13 +359,9 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?
             .insert(name, id)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        Ok(())
-    })?;
-    let file = source.as_ref().ok_or("missing module source")?.id;
-    db.write(|tx| {
         tx.open_multimap_table(source::MODULE_FILES)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            .insert(file, id)
+            .insert(source.id, id)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         Ok(())
     })?;

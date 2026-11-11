@@ -66,6 +66,24 @@ impl Store {
             Ok(record)
         })
     }
+    pub(super) fn code_policy(&self, file: &mut FileRecord) -> Result<typeql_protocol::lua::ModulePolicy> {
+        if !file.syntax.is_empty() {
+            return Ok(file.last_good.as_deref().map(typeql_protocol::lua::module_policy)
+                .unwrap_or_else(|| typeql_protocol::lua::ModulePolicy { conservative: vec!["source unavailable".into()], ..Default::default() }));
+        }
+        if file.constructor.as_ref().is_none_or(|policy| policy.module_conservative.is_none()) {
+            file.constructor = file.source.as_deref().map(typeql_protocol::lua::constructor_policy);
+            if !self.read_only { self.write(|tx| {
+                tx.open_table(FILES).map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .insert(file.id, encode(file)?.as_slice()).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                Ok(())
+            })?;
+            self.changed.set(true); }
+        }
+        Ok(file.constructor.clone().unwrap_or_else(|| typeql_protocol::lua::ModulePolicy {
+            conservative: vec!["source unavailable".into()], ..Default::default()
+        }))
+    }
     fn sources(&self, path: &str) -> Result<Option<std::sync::Arc<PositionMap>>> {
         let path = std::path::absolute(path)
             .unwrap_or_else(|_| Path::new(path).to_owned())

@@ -146,13 +146,13 @@ fn source(db: &Store, path: &str, versions: &mut BTreeMap<String, String>) -> Re
     if versions.contains_key(path) {
         return Ok(());
     }
-    let file = db
+    let mut file = db
         .source_record(path)?
         .ok_or_else(|| unavailable("source unavailable"))?;
     if !file.syntax.is_empty() {
         return Err(unavailable("syntax recovery is active"));
     }
-    let policy = file.constructor.ok_or_else(|| unavailable("code analysis unavailable"))?;
+    let policy = db.code_policy(&mut file)?;
     if !policy.conservative.is_empty() {
         return Err(unavailable(policy.conservative.join("; ")));
     }

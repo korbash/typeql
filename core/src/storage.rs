@@ -264,7 +264,7 @@ struct FileRecord {
     #[serde(default)]
     semantic_hash: Option<String>,
     #[serde(default)]
-    // Code analysis belongs to this source version, refreshed on engine changes.
+    // Only code consumers prepare this source-version analysis; engine changes invalidate it.
     constructor: Option<typeql_protocol::lua::ModulePolicy>,
     #[serde(default)]
     source: Option<String>,
@@ -3592,7 +3592,7 @@ impl Store {
                 file.localized = recovery.localized;
             }
             if source != file.source || policy_changed {
-                file.constructor = source.as_deref().map(typeql_protocol::lua::constructor_policy);
+                file.constructor = None;
             }
             file.source = source;
             file.overlay = overlay;
@@ -3945,7 +3945,7 @@ impl Store {
             disk_hash,
             active_hash,
             semantic_hash,
-            constructor: source.as_deref().map(typeql_protocol::lua::constructor_policy),
+            constructor: None,
             locations_source: old
                 .as_ref()
                 .and_then(|file| file.locations_source.clone())
@@ -3957,10 +3957,6 @@ impl Store {
             overlay,
             revision,
         };
-        if old.as_ref() == Some(&file) {
-            self.file_cache.borrow_mut().insert(path, id);
-            return Ok(id);
-        }
         self.changed.set(true);
         self.write(|tx| {
             tx.open_table(FILES)
@@ -5304,13 +5300,14 @@ mod tests {
         let input = directory.join("model.lua");
         let database = directory.join("store.redb");
         std::fs::write(&input, "return 1").unwrap();
-        let policy = |store: &Store| store.source_record(input.to_str().unwrap()).unwrap().unwrap().constructor.unwrap();
+        let policy = |store: &Store| store.code_policy(&mut store.source_record(input.to_str().unwrap()).unwrap().unwrap()).unwrap();
         let module_policy = |store: &Store| store.evaluate(&json!({"method":"module_get","name":"policy-test","path":input})).unwrap()["policy"]["conservative"].as_array().unwrap().clone();
         let id;
         {
             let store = Store::open(&database).unwrap();
             store.prepare("test-root", "engine-1").unwrap();
             let input_id = store.file(input.to_str().unwrap(), None).unwrap();
+            assert!(store.source_record(input.to_str().unwrap()).unwrap().unwrap().constructor.is_none());
             assert!(policy(&store).conservative.is_empty());
             id = store.allocate().unwrap();
             store
@@ -5327,6 +5324,7 @@ mod tests {
                 .load::<_, String>(Role::Metric, &id)
                 .unwrap()
                 .is_none());
+            assert!(store.source_record(input.to_str().unwrap()).unwrap().unwrap().constructor.is_none());
             assert!(!policy(&store).conservative.is_empty());
             assert!(store.allocate().unwrap() > id);
             let next = store.allocate().unwrap();
@@ -5342,6 +5340,7 @@ mod tests {
                 Ok(())
             }).unwrap();
             assert!(!module_policy(&store).is_empty(), "old code-analysis records must fall back to the active source");
+            assert!(store.source_record(input.to_str().unwrap()).unwrap().unwrap().constructor.unwrap().module_conservative.is_some());
             store.prepare("test-root", "engine-2").unwrap();
             assert!(!module_policy(&store).is_empty(), "module eligibility must refresh with the engine");
             assert!(!policy(&store).conservative.is_empty());
