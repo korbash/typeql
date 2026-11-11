@@ -2642,9 +2642,9 @@ end
             "{:?}",
             worker.wave
         );
-        // The changed module contributes 224 rows; the shared factory adds
-        // two captured rows for each additional imported module.
-        let expected_marked = 224 + 2 * (modules as u64 - 1);
+        // Without member Presentations, the changed module contributes 223 rows.
+        // The shared factory adds two captured rows per additional module.
+        let expected_marked = 223 + 2 * (modules as u64 - 1);
         assert_eq!(worker.wave["marked"], expected_marked, "{:?}", worker.wave);
         assert_eq!(worker.wave["checked_without_execution"], 6, "{:?}", worker.wave);
         assert_eq!(worker.wave["models_recomputed"], 1, "{:?}", worker.wave);
@@ -2656,7 +2656,7 @@ end
             worker.wave
         );
         assert_eq!(worker.wave["recipes_executed"], 0, "{:?}", worker.wave);
-        assert_eq!(worker.wave["object_writes"], 229, "{:?}", worker.wave);
+        assert_eq!(worker.wave["object_writes"], 228, "{:?}", worker.wave);
         let result=fixture.hover(&mut worker,&source,json!([{"uri":file_uri(&path),"source":edited,"probe_offsets":syntax::probe_offsets(&edited).unwrap()}]));
         assert!(
             result["contents"]["value"]

@@ -675,171 +675,133 @@ fn directory_insert(db: &Store, scope: u64, name: &str, id: u64) -> Result<()> {
         Ok(())
     })
 }
-/// Build relational name links while publishing a model, never while hovering.
-/// Each alias is one Binding row; secondary entries share objects.by_name.
+/// Publish public container aliases only. Members follow the current catalogue.
 fn index_registry(db: &Store, root: u64) -> Result<()> {
-    struct Writer<'a> {
-        db: &'a Store,
-        root: u64,
-        active: std::collections::HashSet<u64>,
-        directories: std::collections::HashSet<u64>,
-    }
-    impl Writer<'_> {
-        fn prepare(&mut self, scope: u64) -> Result<()> {
-            if !self.directories.insert(scope) {
-                return Ok(());
-            }
-            self.db.write(|tx| {
-                let mut names = tx
-                    .open_multimap_table(NAMES)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                let keys = names
-                    .range((scope, "\0")..(scope, "\u{1}"))
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .map(|row| {
-                        row.map(|(key, _)| key.value().1.to_owned())
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                for key in keys {
-                    names
-                        .remove_all((scope, key.as_str()))
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                }
-                Ok(())
-            })?;
-            directory_insert(self.db, scope, "\0directory", scope)
+    let mut directories = std::collections::HashSet::new();
+    let mut todo = vec![(root, String::new(), String::new(), Vec::new())];
+    while let Some((target, path, name, mut scopes)) = todo.pop() {
+        if scopes.contains(&target) {
+            continue;
         }
-        #[expect(
-            clippy::too_many_arguments,
-            reason = "index traversal carries the target identity and its scope coordinates together"
-        )]
-        fn leaf(
-            &mut self,
-            target: u64,
-            path: &str,
-            name: &str,
-            dtype: Option<&str>,
-            declaration: bool,
-            scopes: &[(u64, usize)],
-            depth: usize,
-        ) -> Result<()> {
-            let selector = format!("presentation:{}:{}:{path}", self.root, path.len());
-            let id = self.db.selected_id(Role::Definition, &selector)?;
-            self.db.save(
-                Role::Definition,
-                &id,
-                &Definition::Presentation {
-                    target,
-                    path: path.into(),
-                    name: name.into(),
-                },
-            )?;
-            directory_insert(self.db, self.root, &format!("\0object:{target}"), id)?;
-            for &(scope, at) in scopes {
-                if depth - at > 4 {
-                    continue;
+        let definition = db
+            .load::<_, Definition>(Role::Definition, &target)?
+            .ok_or("missing indexed definition")?;
+        let (types, declaration, dimension) = match definition {
+            Definition::Group { members } | Definition::Namespace { members, .. } => {
+                if directories.insert(target) {
+                    db.write(|tx| {
+                        let mut names = tx
+                            .open_multimap_table(NAMES)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                        let keys = names
+                            .range((target, "\0")..(target, "\u{1}"))
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                            .map(|row| {
+                                row.map(|(key, _)| key.value().1.to_owned())
+                                    .map_err(|e| crate::CoreError::Storage(e.to_string()))
+                            })
+                            .collect::<Result<Vec<_>>>()?;
+                        for key in keys {
+                            names
+                                .remove_all((target, key.as_str()))
+                                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                        }
+                        Ok(())
+                    })?;
+                    directory_insert(db, target, "\0directory", target)?;
                 }
-                if let Some(dtype) = dtype {
-                    directory_insert(self.db, scope, &format!("\0type:{dtype}"), id)?;
+                scopes.push(target);
+                for (key, id) in members.into_iter().rev() {
+                    let key = key
+                        .strip_prefix("s:")
+                        .or_else(|| key.strip_prefix("n:"))
+                        .unwrap_or(&key)
+                        .to_owned();
+                    let child_path = if path.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{path}.{key}")
+                    };
+                    todo.push((id, child_path, key, scopes.clone()));
                 }
-                if declaration {
-                    directory_insert(self.db, scope, "\0decl", id)?;
-                    directory_insert(self.db, scope, &format!("\0decl:{name}"), id)?;
-                }
+                continue;
             }
-            Ok(())
+            Definition::Dimension {
+                key,
+                mut presentation_keys,
+                ..
+            } => {
+                presentation_keys.push(key);
+                (presentation_keys, false, true)
+            }
+            Definition::Expression { syntax, .. } => (Vec::new(), syntax.declaration, false),
+            Definition::Function { .. } => (Vec::new(), false, false),
+            _ => continue,
+        };
+        let selector = format!("presentation:{root}:{}:{path}", path.len());
+        let id = db.selected_id(Role::Definition, &selector)?;
+        db.save(
+            Role::Definition,
+            &id,
+            &Definition::Presentation {
+                target,
+                path,
+                name: name.clone(),
+            },
+        )?;
+        directory_insert(db, root, &format!("\0object:{target}"), id)?;
+        if dimension {
+            directory_insert(db, root, "\0members", id)?;
         }
-        fn walk(
-            &mut self,
-            target: u64,
-            path: &str,
-            name: &str,
-            scopes: &mut Vec<(u64, usize)>,
-            depth: usize,
-        ) -> Result<()> {
-            if !self.active.insert(target) {
-                return Ok(());
+        for scope in scopes.iter().rev().take(4) {
+            for key in &types {
+                directory_insert(db, *scope, &format!("\0type:{key}"), id)?;
             }
-            let Some(definition) = self.db.load::<_, Definition>(Role::Definition, &target)? else {
-                return Err("missing indexed definition".into());
-            };
-            match definition {
-                Definition::Group { members } | Definition::Namespace { members, .. } => {
-                    self.prepare(target)?;
-                    scopes.push((target, depth));
-                    for (key, id) in members {
-                        let key = key
-                            .strip_prefix("s:")
-                            .or_else(|| key.strip_prefix("n:"))
-                            .unwrap_or(&key);
-                        let path = if path.is_empty() {
-                            key.into()
-                        } else {
-                            format!("{path}.{key}")
-                        };
-                        self.walk(id, &path, key, scopes, depth + 1)?;
-                    }
-                    scopes.pop();
-                }
-                Definition::Dimension {
-                    key,
-                    presentation_keys,
-                    owner,
-                    ..
-                } => {
-                    self.leaf(target, path, name, Some(&key), false, scopes, depth)?;
-                    let selector = format!("presentation:{}:{}:{path}", self.root, path.len());
-                    let id = self.db.selected_id(Role::Definition, &selector)?;
-                    for key in presentation_keys {
-                        for &(scope, at) in scopes.iter() {
-                            if depth - at <= 4 {
-                                directory_insert(self.db, scope, &format!("\0type:{key}"), id)?;
-                            }
-                        }
-                    }
-                    if let Some(owner) = owner {
-                        for id in owner.catalog {
-                            if let Some(Definition::Expression { syntax, .. }) =
-                                self.db.load(Role::Definition, &id)?
-                            {
-                                if syntax.declaration {
-                                    if let Some(name) = syntax.name {
-                                        self.leaf(
-                                            id,
-                                            &format!("{path}.{name}"),
-                                            &name,
-                                            None,
-                                            true,
-                                            scopes,
-                                            depth,
-                                        )?;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Definition::Expression { syntax, .. } => {
-                    self.leaf(target, path, name, None, syntax.declaration, scopes, depth)?
-                }
-                Definition::Function { .. } => {
-                    self.leaf(target, path, name, None, false, scopes, depth)?
-                }
-                _ => (),
+            if dimension {
+                directory_insert(db, *scope, "\0catalog", id)?;
             }
-            self.active.remove(&target);
-            Ok(())
+            if declaration {
+                directory_insert(db, *scope, "\0decl", id)?;
+                directory_insert(db, *scope, &format!("\0decl:{name}"), id)?;
+            }
         }
     }
-    let mut writer = Writer {
-        db,
-        root,
-        active: Default::default(),
-        directories: Default::default(),
-    };
-    writer.walk(root, "", "", &mut Vec::new(), 0)?;
     Ok(())
+}
+fn member_presentations(
+    db: &Store,
+    scope: u64,
+    name: Option<&str>,
+    target: Option<u64>,
+) -> Result<Vec<(u64, String, String)>> {
+    let mut entries = Vec::new();
+    let key = name
+        .map(|name| format!("\0catalog:{name}"))
+        .unwrap_or_else(|| "\0catalog".into());
+    let owners = target.map_or("\0catalog", |_| "\0members");
+    for id in directory(db, scope, owners)? {
+        let Some(Definition::Presentation {
+            target: owner,
+            path,
+            ..
+        }) = db.load(Role::Definition, &id)?
+        else {
+            continue;
+        };
+        for id in directory(db, owner, &key)? {
+            if target.is_some_and(|target| target != id) {
+                continue;
+            }
+            if let Some(Definition::Expression { syntax, .. }) = db.load(Role::Definition, &id)? {
+                if syntax.declaration {
+                    if let Some(name) = syntax.name {
+                        entries.push((id, name.clone(), format!("{path}.{name}")));
+                    }
+                }
+            }
+        }
+    }
+    Ok(entries)
 }
 fn registry_functions(db: &Store, root: u64) -> Result<std::collections::BTreeSet<u64>> {
     let mut todo = vec![root];
@@ -879,6 +841,18 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                     paths.push(path);
                 }
             }
+            if let Some(Definition::Expression { syntax, .. }) =
+                db.load(Role::Definition, &target)?
+            {
+                if syntax.declaration {
+                    paths.extend(
+                        member_presentations(db, root, syntax.name.as_deref(), Some(target))?
+                            .into_iter()
+                            .map(|(_, _, path)| path),
+                    );
+                }
+            }
+            paths.dedup();
             Ok(json!(paths))
         }
         "definition_catalog" => {
@@ -891,6 +865,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
         }
         "definition_visible" => {
             let scope = request["scope"].as_u64().ok_or("missing visible scope")?;
+            let name = request["name"].as_str();
             if directory(db, scope, "\0directory")?.is_empty() {
                 return Ok(Value::Null);
             }
@@ -904,8 +879,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                     )?);
                 }
             } else {
-                let name = request["name"]
-                    .as_str()
+                let name = name
                     .map(|name| format!("\0decl:{name}"))
                     .unwrap_or_else(|| "\0decl".into());
                 ids = directory(db, scope, &name)?;
@@ -916,12 +890,19 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 if let Some(Definition::Presentation { target, name, path }) =
                     db.load(Role::Definition, &id)?
                 {
-                    if !db.read_stale(target)? && seen.insert((target, name.clone())) {
-                        entries.push(json!({"id":target,"name":name,"path":path}));
-                    }
+                    entries.push((target, name, path));
                 }
             }
-            Ok(json!(entries))
+            if !request["types"].is_array() {
+                entries.extend(member_presentations(db, scope, name, None)?);
+            }
+            let mut visible = Vec::new();
+            for (target, name, path) in entries {
+                if !db.read_stale(target)? && seen.insert((target, name.clone())) {
+                    visible.push(json!({"id":target,"name":name,"path":path}));
+                }
+            }
+            Ok(json!(visible))
         }
         "declarations_get" => {
             let path = request["path"].as_str().ok_or("missing declaration file")?;
@@ -1731,59 +1712,78 @@ mod tests {
         let group = db.allocate().unwrap();
         let target = db.allocate().unwrap();
         let other = db.allocate().unwrap();
+        let member = db.allocate().unwrap();
+        let query = |request| evaluate(&db, &request).unwrap();
+        let put = |id, definition| {
+            query(json!({"method":"definition_put","id":id,"definition":definition}))
+        };
+        put(
+            member,
+            json!({"kind":"Expression","syntax":{"value":target,"dtype":other,"source":target,"domain":target,"name":"shared","declaration":true}}),
+        );
         for (id, key, name) in [(target, "0", "Chosen"), (other, "1", "Unrelated")] {
-            evaluate(
-                &db,
-                &json!({"method":"definition_put","id":id,"definition":{
-                    "kind":"Dimension","key":key,"name":name,"named":true,"alias":false
-                }}),
-            )
-            .unwrap();
+            // The same member can be visible through an inherited/lifted catalogue.
+            put(
+                id,
+                json!({"kind":"Dimension","key":key,"name":name,"named":true,"alias":false,"owner":{"catalog":[member]}}),
+            );
         }
-        evaluate(&db,&json!({"method":"definition_put","id":group,"definition":{"kind":"Group","members":{"s:Chosen":target,"s:Unrelated":other}}})).unwrap();
-        evaluate(&db,&json!({"method":"definition_put","id":root,"definition":{"kind":"Group","members":{"s:base":group}}})).unwrap();
-        evaluate(
-            &db,
-            &json!({"method":"registry_put","selector":"fixture","id":root}),
-        )
-        .unwrap();
+        put(
+            group,
+            json!({"kind":"Namespace","project":0,"native_id":0,"name":"exports","imports":[],"definitions":{},"members":{"s:Chosen":target,"s:Unrelated":other}}),
+        );
+        put(root, json!({"kind":"Group","members":{"s:base":group}}));
+        query(json!({"method":"registry_put","selector":"fixture","id":root}));
         let before = db.reads.get();
-        let rows = evaluate(
-            &db,
-            &json!({"method":"definition_visible","scope":group,"types":["0"]}),
-        )
-        .unwrap();
+        let rows = query(json!({"method":"definition_visible","scope":group,"types":["0"]}));
         assert_eq!(rows[0]["id"], target);
         assert_eq!(rows.as_array().unwrap().len(), 1);
         assert!(db.reads.get() - before <= 2);
+        let addresses =
+            |id| query(json!({"method":"definition_addresses","root":root,"target":id}));
+        assert_eq!(addresses(target), json!(["base.Chosen"]));
         assert_eq!(
-            evaluate(
-                &db,
-                &json!({"method":"definition_addresses","root":root,"target":target})
-            )
-            .unwrap(),
-            json!(["base.Chosen"])
+            addresses(member),
+            json!(["base.Chosen.shared", "base.Unrelated.shared"])
         );
-        evaluate(&db,&json!({"method":"definition_put","id":group,"definition":{"kind":"Group","members":{"s:Renamed":target}}})).unwrap();
-        evaluate(
-            &db,
-            &json!({"method":"registry_put","selector":"fixture","id":root}),
-        )
-        .unwrap();
+        let path = "base.Chosen.shared";
+        let selector = format!("presentation:{root}:{}:{path}", path.len());
+        assert!(db
+            .find_selected_id(Role::Definition, &selector)
+            .unwrap()
+            .is_none());
+        let visible = query(json!({"method":"definition_visible","scope":group,"name":"shared"}));
+        assert_eq!(visible.as_array().unwrap().len(), 1);
+        assert_eq!(visible[0]["id"], member);
+        put(
+            root,
+            json!({"kind":"Group","members":{"s:alias":group,"s:base":group}}),
+        );
+        query(json!({"method":"registry_put","selector":"fixture","id":root}));
+        assert_eq!(addresses(member).as_array().unwrap().len(), 4);
+        put(
+            group,
+            json!({"kind":"Group","members":{"s:Renamed":target}}),
+        );
+        query(json!({"method":"registry_put","selector":"fixture","id":root}));
+        let mut paths = addresses(member).as_array().unwrap().clone();
+        paths.sort_by_key(|path| path.as_str().unwrap().to_owned());
         assert_eq!(
-            evaluate(
-                &db,
-                &json!({"method":"definition_addresses","root":root,"target":target})
-            )
-            .unwrap(),
-            json!(["base.Renamed"])
+            paths,
+            vec![json!("alias.Renamed.shared"), json!("base.Renamed.shared")]
         );
         assert_eq!(
-            evaluate(
-                &db,
-                &json!({"method":"definition_visible","scope":group,"types":["1"]})
-            )
-            .unwrap(),
+            query(json!({"method":"definition_visible","scope":group,"types":["1"]})),
+            json!([])
+        );
+        put(
+            target,
+            json!({"kind":"Dimension","key":"0","name":"Chosen","named":true,"alias":false,"owner":{"catalog":[]}}),
+        );
+        query(json!({"method":"registry_put","selector":"fixture","id":root}));
+        assert_eq!(addresses(member), json!([]));
+        assert_eq!(
+            query(json!({"method":"definition_visible","scope":group,"name":"shared"})),
             json!([])
         );
     }
