@@ -2,6 +2,8 @@
 //! a namespace edit never changes the meaning of an already stored cell.
 use super::*;
 use serde_json::Value;
+pub(super) mod inference;
+pub(crate) use inference::Inference;
 mod names;
 mod project;
 pub(super) use names::Draft as NameDraft;

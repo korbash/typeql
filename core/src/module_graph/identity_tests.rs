@@ -250,3 +250,49 @@ fn live_scopes_retain_disposable_projects_without_publishing_them() {
     // The same numeric route now names a different disposable database.
     assert_eq!(engine.request(request).unwrap(), Value::Null);
 }
+
+#[test]
+fn changed_binary_formulas_reuse_the_descendants_inferred_type() {
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command("begin").unwrap();
+    engine.request(json!({"operation":"module_graph","method":"append","records":[
+        {"kind":"project","ref":"@typeql:p","model":true,"sets":[
+            {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
+            {"key":"number","tag":"atom","name":"Number","primitive":"number"},
+            {"key":"integer","tag":"refinement","parent":"number","predicate":"integer"},
+            {"key":"time","tag":"atom","name":"Time","primitive":"datetime"},
+            {"key":"duration","tag":"atom","name":"Duration","primitive":"number"},
+            {"key":"calendar","tag":"atom","name":"CalendarDuration","primitive":"number"},
+            {"key":"null","tag":"atom","name":"Null","primitive":"null"},
+            {"key":"record","tag":"atom","name":"Record","primitive":"record"}],
+            "builtins":[{"key":"number","name":"Number"},{"key":"integer","name":"Integer"},
+                {"key":"null","name":"Null"},{"key":"record","name":"Record"},
+                {"key":"time","name":"Time"},{"key":"duration","name":"Duration"},{"key":"calendar","name":"CalendarDuration"}]},
+        {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"Row","representation":"number","record_type":"record","null":"null"},
+        {"kind":"field","ref":"@typeql:field","project":"@typeql:p","domain":"@typeql:d","name":"amount","returns":"number","null":"null"},
+        {"kind":"member","ref":"@typeql:amount","receiver":"@typeql:d","name":"amount"},
+        {"kind":"binary","ref":"@typeql:old","left":{"reference":"@typeql:amount"},"right":{"kind":"number","value":2},"operator":"*"},
+        {"kind":"binary","ref":"@typeql:new","left":{"reference":"@typeql:amount"},"right":{"kind":"number","value":3},"operator":"*"},
+        {"kind":"binary","ref":"@typeql:old-child","left":{"reference":"@typeql:old"},"right":{"reference":"@typeql:amount"},"operator":"+"},
+        {"kind":"binary","ref":"@typeql:new-child","left":{"reference":"@typeql:new"},"right":{"reference":"@typeql:amount"},"operator":"+"}
+    ]})).unwrap();
+    engine
+        .request(json!({"operation":"module_graph","method":"validate"}))
+        .unwrap();
+    engine
+        .with(|| {
+            crate::context::with(|c| {
+                let graph = c.module_graph.borrow();
+                let old = graph.expression(&json!("@typeql:old-child"))?;
+                let new = graph.expression(&json!("@typeql:new-child"))?;
+                assert_ne!(old.cell, new.cell);
+                assert_ne!(old.raw, new.raw);
+                assert_eq!(cell_type_hash(&old.cell)?, cell_type_hash(&new.cell)?);
+                let stats = c.store.stats();
+                assert_eq!(stats["type_inferences"], 3, "{stats}");
+                assert_eq!(stats["type_inference_hits"], 1, "{stats}");
+                Ok::<_, CoreError>(())
+            })
+        })
+        .unwrap();
+}

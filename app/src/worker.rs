@@ -1465,6 +1465,8 @@ impl Worker {
             "model_writes",
             "models_recomputed",
             "models_checked_without_execution",
+            "type_inferences",
+            "type_inference_hits",
             "record_read_bytes",
             "record_write_bytes",
         ] {
@@ -2668,6 +2670,7 @@ end
             "{result}"
         );
         let elapsed = started.elapsed();
+        eprintln!("change propagation current hover: {modules} modules, {} declarations, {elapsed:?}", modules * 100);
         if let Some(limit) = current_response_limit {
             assert!(
                 elapsed <= limit,
@@ -2807,11 +2810,6 @@ end
     #[test]
     #[ignore = "isolated release load check: typeql-dev check"]
     fn change_propagation_full_twenty_thousand_declarations() {
-        generated_change_propagation(200, Some(Duration::from_secs(1)));
-    }
-    #[test]
-    #[ignore = "strict latency target; run separately from correctness checks"]
-    fn change_propagation_latency_target() {
         generated_change_propagation(200, Some(Duration::from_secs(1)));
     }
 

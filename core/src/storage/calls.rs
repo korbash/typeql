@@ -16,7 +16,6 @@ struct Binding {
 #[derive(Clone, Serialize, Deserialize)]
 struct Saved {
     results: Vec<u64>,
-    cells: Vec<CellId>,
     names: Vec<Binding>,
     objects: Vec<u64>,
 }
@@ -100,9 +99,6 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
         })?;
         if let Some(saved) = saved {
             let mut ready = true;
-            for cell in &saved.cells {
-                ready &= db.cell_result(cell)?.is_some();
-            }
             // Until native consumers read cells directly, a stale projection
             // is a conservative miss. Never bless it by changing readiness.
             for &id in &saved.objects {
@@ -127,9 +123,6 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 }
             }
             if ready {
-                for cell in &saved.cells {
-                    db.capture_cell(cell);
-                }
                 db.capture_objects(saved.objects);
                 for binding in saved.names {
                     db.cell_bind(&binding.scope, &binding.name, &binding.value)?;
@@ -200,7 +193,6 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
     }
     let saved = Saved {
         results,
-        cells: frame.cells.into_values().collect(),
         names: frame
             .names
             .into_iter()

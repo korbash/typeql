@@ -15,7 +15,7 @@ mod tables;
 mod cells;
 mod calls;
 mod checks;
-pub(crate) use cells::{CellId, CellResult, Formula as CellFormula, Name as CellName};
+pub(crate) use cells::{CellId, CellResult, Formula as CellFormula, Inference as CellInference, Name as CellName};
 pub(crate) use cells::{
     PROJECT_DECLARATIONS, PROJECT_MATERIALIZATIONS, PROJECT_MODELS, PROJECT_NAMESPACES,
 };
@@ -123,7 +123,7 @@ pub(crate) enum LexicalObject {
     Value(Option<u64>),
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 18;
+const SCHEMA_VERSION: u32 = 19;
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 4;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -482,6 +482,8 @@ pub(crate) struct Store {
     publication_rows: RefCell<HashSet<u64>>,
     row_writes: std::cell::Cell<u64>,
     cell_creations: std::cell::Cell<u64>,
+    type_inferences: std::cell::Cell<u64>,
+    type_inference_hits: std::cell::Cell<u64>,
     model_writes: std::cell::Cell<u64>,
     models_recomputed: std::cell::Cell<u64>,
     models_checked: std::cell::Cell<u64>,
@@ -925,6 +927,8 @@ impl Store {
         self.decoded_bytes.set(0);
         self.row_writes.set(0);
         self.cell_creations.set(0);
+        self.type_inferences.set(0);
+        self.type_inference_hits.set(0);
         self.model_writes.set(0);
         self.models_recomputed.set(0);
         self.models_checked.set(0);
@@ -1122,6 +1126,8 @@ impl Store {
             publication_rows: Default::default(),
             row_writes: Default::default(),
             cell_creations: Default::default(),
+            type_inferences: Default::default(),
+            type_inference_hits: Default::default(),
             model_writes: Default::default(),
             models_recomputed: Default::default(),
             models_checked: Default::default(),
@@ -2915,7 +2921,7 @@ impl Store {
         Ok(id)
     }
     pub(crate) fn stats(&self) -> serde_json::Value {
-        serde_json::json!({"marked":self.marked.replace(0),"checked_without_execution":self.checked.replace(0),"object_reads":self.reads.get(),"decoded_bytes":self.decoded_bytes.get(),"record_read_bytes":self.decoded_bytes.get(),"record_write_bytes":self.row_write_bytes.get(),"object_writes":self.row_writes.get(),"cells_created":self.cell_creations.get(),"model_writes":self.model_writes.get(),"models_recomputed":self.models_recomputed.get(),"models_checked_without_execution":self.models_checked.get(),"commits":self.commits.get(),"write_transactions":self.write_transactions.get(),"durable_commit_ns":self.commit_ns.get()})
+        serde_json::json!({"marked":self.marked.replace(0),"checked_without_execution":self.checked.replace(0),"object_reads":self.reads.get(),"decoded_bytes":self.decoded_bytes.get(),"record_read_bytes":self.decoded_bytes.get(),"record_write_bytes":self.row_write_bytes.get(),"object_writes":self.row_writes.get(),"cells_created":self.cell_creations.get(),"type_inferences":self.type_inferences.get(),"type_inference_hits":self.type_inference_hits.get(),"model_writes":self.model_writes.get(),"models_recomputed":self.models_recomputed.get(),"models_checked_without_execution":self.models_checked.get(),"commits":self.commits.get(),"write_transactions":self.write_transactions.get(),"durable_commit_ns":self.commit_ns.get()})
     }
     fn audit(&self) -> Result<serde_json::Value> {
         use serde_json::json;

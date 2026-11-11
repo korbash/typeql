@@ -415,6 +415,12 @@ fn instant(raw: Value, metric: &crate::metric_operation::Operand, null: &Value) 
     })
 }
 pub(crate) fn binary(request: &Value) -> Result<Value> {
+    binary_inferred(request, None)
+}
+pub(crate) fn binary_inferred(
+    request: &Value,
+    inference_key: Option<crate::storage::CellInference>,
+) -> Result<Value> {
     let mut semantics = request["semantics"].clone();
     semantics["method"] = json!("temporal_binary");
     // Register syntax before inspecting handles or literal carriers.
@@ -547,9 +553,20 @@ pub(crate) fn binary(request: &Value) -> Result<Value> {
         inference["left"] = request["semantics"]["left"].clone();
         inference["right"] = request["semantics"]["right"].clone();
         inference["nullable"] = json!(nullable);
-        let inferred = crate::set_requests::evaluate(&inference)?;
-        if !inferred["value"].is_null() {
-            returns = inferred["value"].clone();
+        let infer = || {
+            let value = crate::set_requests::evaluate(&inference)?;
+            serde_json::from_value::<Option<String>>(value["value"].clone()).map_err(|e| {
+                crate::CoreError::Internal(format!("invalid inferred binary type: {e}"))
+            })
+        };
+        let inferred = if let Some(mut key) = inference_key {
+            key.parameters["nullable"] = json!(nullable);
+            crate::context::with(|c| c.store.cell_infer_type(&key, infer))?
+        } else {
+            infer()?
+        };
+        if let Some(inferred) = inferred {
+            returns = json!(inferred);
         }
     }
     let mut nodes = serde_json::Map::new();

@@ -52,8 +52,13 @@ positions. Lexical aliases share a cell while retaining distinct binding
 metadata for precedence, ambiguity and declaration links. Inference hashes use
 the inferred type, independently of the formula cell and native numeric keys.
 
+Binary arithmetic reuses type inference by operator and input type hashes.
+Formula identities remain distinct when literals or input formulas differ.
+Operand validation and SQL lowering share the same implementation on cache hits
+and misses. Other inference families are still being moved to this cache.
+
 An unchanged exported constructor can return its saved declaration handles
-without running Lua code. Rust saves the cells and name bindings produced by
+without running Lua code. Rust saves the result handles and name bindings produced by
 the whole call; it does not replay individual constructor steps. Restoration
 keeps semantic projections deferred, including namespace members and fields of
 an augmented dimension. Mutable namespace reads and unsupported Lua state remain

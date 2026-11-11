@@ -6,6 +6,7 @@ macro_rules! tables {
         $normal!(crate::storage::META, Other, retain);
         $normal!(crate::storage::cells::CELLS, Other, reset);
         $normal!(crate::storage::cells::RESULTS, Other, reset);
+        $normal!(crate::storage::cells::inference::TYPES, Other, reset);
         $normal!(crate::storage::cells::CELL_NAMES, Other, reset);
         $normal!(crate::storage::calls::CALLS, Other, reset);
         $normal!(crate::storage::OBJECTS, Version, reset);
