@@ -22,6 +22,18 @@ describe('Named Cartesian products',function()
     expect.equal(again,id)
     local rebuilt=N.request{operation='storage',method='definition_get',id=again}
     for i=1,2 do expect.equal(rebuilt.shape.fields[i].dtype,saved.shape.fields[i].dtype) end
+    local nested=definitions.publish(tq.product{codes=product,stamp=tq.Hour})
+    definitions.begin_request()
+    local restored=S.state(definitions.get(nested)).fields
+    local codes=S.state(restored[1].type).fields
+    expect.equal(S.name(codes[1].type),'LeftCode')
+    expect.equal(S.name(codes[2].type),'RightCode')
+    expect.equal(S.state(codes[1].type).definition.path,'left-code.lua')
+    expect.equal(S.state(codes[2].type).definition.path,'right-code.lua')
+    expect.falsy(rawequal(codes[1].type,codes[2].type))
+    expect.falsy(rawequal(codes[1].type,tq.String))
+    expect.truthy(rawequal(S.canonical(tq.String),tq.String))
+    expect.truthy(rawequal(restored[2].type,tq.Hour))
   end)
   it('names record shapes without changing their structural identity',function()
     local shape=tq.product{code=tq.String,time=tq.Time}

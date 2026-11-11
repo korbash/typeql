@@ -189,6 +189,21 @@ local function type_shape(st,reference)
   end
   return shape
 end
+local function same_type_shape(a,b)
+  a,b=S.state(a),S.state(b)
+  if a.key~=b.key or a.name~=b.name or a.alias_of or b.alias_of or a.canonical_of or b.canonical_of then return false end
+  for _,name in ipairs{'parent','left','right','primitive','value'} do if not rawequal(a[name],b[name]) then return false end end
+  for _,name in ipairs{'parts','fields'} do
+    local left,right=a[name] or {},b[name] or {}
+    if #left~=#right then return false end
+    for i,item in ipairs(left) do
+      if name=='fields' then
+        if item.name~=right[i].name or not rawequal(item.type,right[i].type) then return false end
+      elseif not rawequal(item,right[i]) then return false end
+    end
+  end
+  return true
+end
 local function presentation_keys(value)
   local keys,seen=J.array(),{}
   local function visit(value)
@@ -472,6 +487,7 @@ function M.get(id,implementation,target)
     st.values=group(spec.members,function(name,member) NS.restore_member(value,name,member) end)
   elseif spec.kind=='Dimension' then
     local declared=recorded and D.stored_owner(recorded)
+    local canonical=S.from_key(spec.key)
     value=S.restore(spec.key,{name=spec.named and spec.name or nil,definition=clean(spec.definition),description=clean(spec.description),alias=spec.alias,
       isolate=clean(spec.shape)~=nil or clean(spec.owner)~=nil or D.stored_owner(S.from_key(spec.key))~=nil})
     if recorded then S.bind_symbol(recorded,value);value=recorded end
@@ -483,6 +499,14 @@ function M.get(id,implementation,target)
       if clean(shape.negated) then state.value=M.get(shape.negated) end
       if clean(shape.parts) then state.parts={};for i,id in ipairs(shape.parts) do state.parts[i]=M.get(id) end end
       if clean(shape.fields) then state.fields={};for i,field in ipairs(shape.fields) do state.fields[i]={name=field.name,type=M.get(field.dtype),path=clean(field.path)} end end
+    end
+    -- Stored shape preserves component aliases, but an identical unowned shape
+    -- must retain the canonical Lua handle already used by callers.
+    if not recorded and not spec.alias and not clean(spec.canonical) and not clean(spec.owner)
+      and not D.stored_owner(canonical) and same_type_shape(canonical,value) then
+      S.state(canonical).definition=S.state(value).definition
+      S.state(canonical).description=S.state(value).description
+      value=canonical;restored[id]=value
     end
     if clean(spec.canonical) then S.restore_canonical(value,M.get(spec.canonical))
     elseif not spec.alias then S.restore_canonical(value) end
