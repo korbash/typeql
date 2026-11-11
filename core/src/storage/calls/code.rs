@@ -170,7 +170,11 @@ fn source(
     if !policy.is_empty() {
         return Err(unavailable(policy.join("; ")));
     }
-    versions.insert(path.into(), typeql_protocol::lua::fingerprint(source));
+    versions.insert(
+        path.into(),
+        file.semantic_hash
+            .ok_or_else(|| unavailable("semantic source hash unavailable"))?,
+    );
     for child in typeql_protocol::lua::module_policy(source).imports {
         module(db, &child, versions, seen)?;
     }

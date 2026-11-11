@@ -185,14 +185,14 @@ function M.capture()
   end
   return {values={}}
 end
-function M.candidates(context,wanted)
+function M.candidates(context,wanted,types)
   context=context or M.capture()
   local definitions=package.loaded['typeql.runtime.definitions']
   if context.path and wanted and definitions and definitions.restore_names then definitions.restore_names(context.path,wanted) end
   local out,visited,indexed={},{},{}
   local function add(value,origin)
     local entry=declarations[value]
-    if not entry or (wanted and entry.name~=wanted) then return end
+    if not entry or (wanted and entry.name~=wanted) or (types and entry.kind~='dimension') then return end
     local depth=0
     local current=entry.definition.scope
     while current and type(current.parent)=='number' do
@@ -204,6 +204,7 @@ function M.candidates(context,wanted)
   end
   local function walk(value,origin,depth)
     if exports[value] then
+      if types then add(value,'import');return end
       local catalog=stored_exports[value] and stored_exports[value](wanted)
         or (wanted and (exported_names[value][wanted] or {}) or exports[value])
       for _,decl in ipairs(catalog) do add(decl,'import') end
@@ -211,7 +212,7 @@ function M.candidates(context,wanted)
     end
     if declarations[value] then add(value,origin); return end
     if not require('typeql.util').is_plain(value) or visited[value] or depth>3 then return end
-    local rows=definitions and definitions.visible(value,wanted)
+    local rows=definitions and definitions.visible(value,wanted,types)
     if rows then
       indexed[value]=true
       for _,row in ipairs(rows) do add(definitions.get(row.id),'import') end

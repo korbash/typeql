@@ -272,8 +272,13 @@ fn changed_binary_formulas_reuse_the_descendants_inferred_type() {
         {"kind":"field","ref":"@typeql:field","project":"@typeql:p","domain":"@typeql:d","name":"amount","returns":"number","null":"null"},
         {"kind":"member","ref":"@typeql:amount","receiver":"@typeql:d","name":"amount"},
         {"kind":"binary","ref":"@typeql:old","left":{"reference":"@typeql:amount"},"right":{"kind":"number","value":2},"operator":"*"},
+        {"kind":"binary","ref":"@typeql:old-child","left":{"reference":"@typeql:old"},"right":{"reference":"@typeql:amount"},"operator":"+"}
+    ]})).unwrap();
+    let before = engine.with(|| crate::context::with(|c| c.store.stats()));
+    assert_eq!(before["type_inferences"], 2, "{before}");
+    assert_eq!(before["type_inference_hits"], 0, "{before}");
+    engine.request(json!({"operation":"module_graph","method":"append","records":[
         {"kind":"binary","ref":"@typeql:new","left":{"reference":"@typeql:amount"},"right":{"kind":"number","value":3},"operator":"*"},
-        {"kind":"binary","ref":"@typeql:old-child","left":{"reference":"@typeql:old"},"right":{"reference":"@typeql:amount"},"operator":"+"},
         {"kind":"binary","ref":"@typeql:new-child","left":{"reference":"@typeql:new"},"right":{"reference":"@typeql:amount"},"operator":"+"}
     ]})).unwrap();
     engine
@@ -289,8 +294,13 @@ fn changed_binary_formulas_reuse_the_descendants_inferred_type() {
                 assert_ne!(old.raw, new.raw);
                 assert_eq!(cell_type_hash(&old.cell)?, cell_type_hash(&new.cell)?);
                 let stats = c.store.stats();
-                assert_eq!(stats["type_inferences"], 3, "{stats}");
                 assert_eq!(stats["type_inference_hits"], 1, "{stats}");
+                assert_eq!(
+                    stats["type_inferences"].as_u64().unwrap()
+                        - before["type_inferences"].as_u64().unwrap(),
+                    1,
+                    "only the changed formula needs inference: {stats}"
+                );
                 Ok::<_, CoreError>(())
             })
         })

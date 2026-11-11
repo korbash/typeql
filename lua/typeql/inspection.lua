@@ -192,7 +192,6 @@ function M.describe(value,options)
   context.scope._display_names={}
   context.scope._display_forms={}
   context.scope._visible_aliases=nil
-  context.scope._available=D.scope.candidates(context.scope)
   local seen={}
   for _,item in ipairs(context.dimensions) do seen[item.value]=true end
   local function visible(v,depth)

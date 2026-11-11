@@ -325,7 +325,7 @@ pub fn dispatch(request: Value) -> Result<Value, crate::CoreError> {
     project_stores::dispatch(request)
 }
 fn execute_operation(mut request: Value) -> Result<Value, crate::CoreError> {
-    if request["graph"]["arena"] == true {
+    let result = if request["graph"]["arena"] == true {
         if request["operation"] == "expressions" && request["method"] == "pullback" {
             let mut handles = vec![request["parent"].clone()];
             if let Some(projection) = request["projection"].as_object() {
@@ -334,15 +334,10 @@ fn execute_operation(mut request: Value) -> Result<Value, crate::CoreError> {
             request["graph"]["expression_handles"] = serde_json::json!(handles);
         }
         request["graph"] = arena::capture(&request["graph"])?;
-        let result = arena::finish(dispatch_data(&request)?)?;
-        context::with(|c| {
-            let mut sets = c.sets.borrow_mut();
-            sets.promote_value(&request)?;
-            sets.promote_value(&result)
-        })?;
-        return Ok(result);
-    }
-    let result = dispatch_data(&request)?;
+        arena::finish(dispatch_data(&request)?)?
+    } else {
+        dispatch_data(&request)?
+    };
     context::with(|c| {
         let mut sets = c.sets.borrow_mut();
         sets.promote_value(&request)?;

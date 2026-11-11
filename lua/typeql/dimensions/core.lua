@@ -608,8 +608,8 @@ function M.presentation_inputs(context,roots)
   end
   if not prepared then
     for name,value in pairs(context.values or {}) do walk(value,name,100,0) end
-    for _,candidate in ipairs(context._available or scope.candidates(context)) do
-      if candidate.entry.kind=='dimension' then add(candidate.value,candidate.entry.name,candidate.rank) end
+    for _,candidate in ipairs(scope.candidates(context,nil,type_keys)) do
+      add(candidate.value,candidate.entry.name,candidate.rank)
     end
     table.sort(aliases,function(a,b)
       if a.rank~=b.rank then return a.rank>b.rank end
