@@ -429,17 +429,11 @@ end
 function M.get(id,implementation,target)
   local cached=restored[id]
   if cached and (not target or rawequal(target,cached)) then
-    if type(cached)~='function' then
-      local project=P.is_project(cached) and P.state(cached)
-      N.request{operation='storage',method='definition_observe',id=project and project.native_id or id}
-    end
     return cached
   end
   local spec=N.request{operation='storage',method='definition_get',id=id,implementation=implementation==true}
   local declarations=package.loaded['typeql.runtime.declarations']
   local recorded=target or declarations and declarations.record(spec._record)
-  -- Importing a callable retains its handle. Invocation observes the body.
-  if spec.kind~='Function' then N.request{operation='storage',method='definition_observe',id=spec.kind=='Project' and spec.native_id or id} end
   local function get(id) return clean(id) and M.get(id) end
   local function members(values)
     return group(values,nil,function(id) return M.get(id,implementation) end)

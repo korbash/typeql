@@ -693,7 +693,7 @@ describe('Warmup caches',function()
     definitions.set_environment(_G,require)
     if not ok then error(failure,0) end
   end)
-  it('holds a cached project while observing its definition across garbage collection',function()
+  it('restores cached and fresh projects across garbage collection without facade observations',function()
     local native=require('typeql.native')
     local definitions=require('typeql.runtime.definitions')
     local records=require('typeql.runtime.declarations')
@@ -705,9 +705,11 @@ describe('Warmup caches',function()
       local id=request{operation='module_graph',method='resolve',value=records.symbol(project)}
       project=nil
       native.request=function(packet)
-        if packet.method=='definition_observe' then collectgarbage('collect') end
+        expect.falsy(packet.method=='definition_observe');collectgarbage('collect')
         return request(packet)
       end
+      local cached=definitions.get(id);expect.truthy(require('typeql.project').is_project(cached))
+      definitions.forget(cached);cached=nil
       return definitions.get(id)
     end)
     native.request=request;collectgarbage('restart')

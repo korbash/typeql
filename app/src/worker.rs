@@ -2818,7 +2818,7 @@ end
         let fixture = Fixture::new();
         let path = fixture.root.join("lua/sample/kind.lua");
         fs::write(&path, "return require('typeql').String").unwrap();
-        fs::write(fixture.root.join("lua/sample/model.lua"),"local tq=require('typeql')\nlocal kind=require('sample.kind')\nreturn function(p) return p:dimension{name='Fixture',identity=tq.Number,metrics={field=tq.returns(kind)}} end\n").unwrap();
+        fs::write(fixture.root.join("lua/sample/model.lua"),"local tq=require('typeql')\nlocal kind=require('sample.kind')\nreturn function(p) local selected=tostring(kind)=='String' and tq.String or tq.Bool;return p:dimension{name='Fixture',identity=tq.Number,metrics={field=tq.returns(selected)}} end\n").unwrap();
         fs::write(fixture.root.join("lua/sample/project.lua"),"local tq=require('typeql')\nlocal model=require('sample.model')\nreturn function() local p=tq.project();return {project=p,base={Model=model(p)}} end\n").unwrap();
         let mut worker = Worker::default();
         let initial = fixture.hover(&mut worker, SOURCE, json!([]));
