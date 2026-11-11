@@ -263,6 +263,9 @@ struct FileRecord {
     #[serde(default)]
     semantic_hash: Option<String>,
     #[serde(default)]
+    // Code analysis belongs to this source version, refreshed on engine changes.
+    constructor: Option<typeql_protocol::lua::ModulePolicy>,
+    #[serde(default)]
     source: Option<String>,
     #[serde(default)]
     locations_source: Option<String>,
@@ -3070,6 +3073,7 @@ impl Store {
                         disk_hash: input.disk_hash,
                         active_hash: input.active_hash,
                         semantic_hash: input.semantic_hash,
+                        constructor: None,
                         source: None,
                         locations_source: None,
                         last_good: None,
@@ -3490,6 +3494,8 @@ impl Store {
         } else {
             HashSet::new()
         };
+        let policy_changed = hard_reset || !engine_hash.is_empty()
+            && self.project.borrow().as_ref().unwrap().engine_hash != engine_hash;
         let mut changed = incompatible;
         let mut changed_files = Vec::new();
         let mut file_updates = Vec::new();
@@ -3518,7 +3524,7 @@ impl Store {
                     header.path, header.active_hash, active_hash
                 );
             }
-            if active_hash == header.active_hash && hash == header.disk_hash {
+            if active_hash == header.active_hash && hash == header.disk_hash && !policy_changed {
                 current.push(header);
                 continue;
             }
@@ -3583,6 +3589,9 @@ impl Store {
                     file.locations_source = file.last_good.clone();
                 }
                 file.localized = recovery.localized;
+            }
+            if source != file.source || policy_changed {
+                file.constructor = source.as_deref().map(typeql_protocol::lua::constructor_policy);
             }
             file.source = source;
             file.overlay = overlay;
@@ -3935,6 +3944,7 @@ impl Store {
             disk_hash,
             active_hash,
             semantic_hash,
+            constructor: source.as_deref().map(typeql_protocol::lua::constructor_policy),
             locations_source: old
                 .as_ref()
                 .and_then(|file| file.locations_source.clone())
@@ -5293,11 +5303,13 @@ mod tests {
         let input = directory.join("model.lua");
         let database = directory.join("store.redb");
         std::fs::write(&input, "return 1").unwrap();
+        let policy = |store: &Store| store.source_record(input.to_str().unwrap()).unwrap().unwrap().constructor.unwrap();
         let id;
         {
             let store = Store::open(&database).unwrap();
             store.prepare("test-root", "engine-1").unwrap();
             let input_id = store.file(input.to_str().unwrap(), None).unwrap();
+            assert!(policy(&store).conservative.is_empty());
             id = store.allocate().unwrap();
             store
                 .save(Role::Metric, &id, &"previous model".to_owned())
@@ -5305,7 +5317,7 @@ mod tests {
             store.replace_dependencies(id, [input_id]).unwrap();
             store.commit().unwrap();
         }
-        std::fs::write(&input, "return 2").unwrap();
+        std::fs::write(&input, "return os.getenv('TYPEQL_POLICY_TEST')").unwrap();
         {
             let store = Store::open(&database).unwrap();
             store.prepare("test-root", "engine-1").unwrap();
@@ -5313,6 +5325,7 @@ mod tests {
                 .load::<_, String>(Role::Metric, &id)
                 .unwrap()
                 .is_none());
+            assert!(!policy(&store).conservative.is_empty());
             assert!(store.allocate().unwrap() > id);
             let next = store.allocate().unwrap();
             store
@@ -5320,7 +5333,14 @@ mod tests {
                 .unwrap();
             store.commit().unwrap();
             store.begin().unwrap();
+            let mut file = store.source_record(input.to_str().unwrap()).unwrap().unwrap();
+            file.constructor = Some(Default::default()); // Stale eligibility from a previous algorithm.
+            store.write(|tx| {
+                tx.open_table(FILES).unwrap().insert(file.id, encode(&file)?.as_slice()).unwrap();
+                Ok(())
+            }).unwrap();
             store.prepare("test-root", "engine-2").unwrap();
+            assert!(!policy(&store).conservative.is_empty());
             assert_eq!(
                 store
                     .load::<_, String>(Role::Metric, &next)

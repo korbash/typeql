@@ -5,7 +5,7 @@ use tree_sitter::{Node, Parser};
 mod bindings;
 use bindings::{fresh_export_table, lexical_identifier};
 
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModulePolicy {
     pub imports: Vec<String>,
     pub conservative: Vec<String>,
@@ -13,26 +13,14 @@ pub struct ModulePolicy {
 /// Reasons that an exported constructor must execute instead of using memo.
 /// This deliberately accepts fewer programs than ordinary module export reuse.
 /// In particular, module-local state can be changed by another exported function.
-pub fn constructor_policy(source: &str) -> Vec<String> {
-    let policy = module_policy(source);
-    let mut reasons = policy.conservative;
-    if policy
-        .imports
-        .iter()
-        .any(|name| name.starts_with("typeql."))
-    {
+pub fn constructor_policy(source: &str) -> ModulePolicy {
+    policy(source, true)
+}
+fn constructor_effects(root: Node<'_>, source: &str, policy: &mut ModulePolicy) {
+    let reasons = &mut policy.conservative;
+    if policy.imports.iter().any(|name| name.starts_with("typeql.")) {
         reasons.push("runtime SDK access bypasses declared handles".into());
     }
-    let mut parser = Parser::new();
-    if parser
-        .set_language(&tree_sitter_lua::LANGUAGE.into())
-        .is_err()
-    {
-        return vec!["parser unavailable".into()];
-    }
-    let Some(tree) = parser.parse(source, None) else {
-        return vec!["parse failure".into()];
-    };
     fn visit(node: Node<'_>, source: &str, reasons: &mut Vec<String>) {
         if node.kind() == "identifier" {
             let name = &source[node.byte_range()];
@@ -167,12 +155,12 @@ pub fn constructor_policy(source: &str) -> Vec<String> {
             visit(child, source, reasons);
         }
     }
-    visit(tree.root_node(), source, &mut reasons);
-    reasons.sort();
-    reasons.dedup();
-    reasons
+    visit(root, source, reasons);
 }
 pub fn module_policy(source: &str) -> ModulePolicy {
+    policy(source, false)
+}
+fn policy(source: &str, constructors: bool) -> ModulePolicy {
     let mut policy = ModulePolicy::default();
     let mut parser = Parser::new();
     if parser
@@ -316,6 +304,9 @@ pub fn module_policy(source: &str) -> ModulePolicy {
         }
     }
     visit(tree.root_node(), source, &mut policy);
+    if constructors && policy.conservative.is_empty() {
+        constructor_effects(tree.root_node(), source, &mut policy);
+    }
     policy.imports.sort();
     policy.imports.dedup();
     policy.conservative.sort();
@@ -328,10 +319,11 @@ mod tests {
     use super::*;
     #[test]
     fn constructor_memo_does_not_hide_mutation_in_another_export_or_external_reads() {
+        assert_eq!(constructor_policy("local other=require('other');return other").imports, ["other"]);
         for source in [
             "local tq=require('typeql');local M={};function M.declare(p) return p:dimension('Item',tq.Number) end;return M",
             "local tq=require('typeql');local helper=tq.Number;return function(p) return p:dimension('Item',helper) end",
-        ] { assert!(constructor_policy(source).is_empty(), "{source}"); }
+        ] { assert!(constructor_policy(source).conservative.is_empty(), "{source}"); }
         for source in [
             "local counter=0;local M={};function M.tick() counter=counter+1 end;function M.declare(p) return p:dimension(tostring(counter)) end;return M",
             "return function(p) return p:dimension(os.getenv('NAME')) end",
@@ -347,7 +339,7 @@ mod tests {
             "return function(p) local get=p.namespace;return get(p,'base').Row end",
             "return function(p,key) local get=p[key];return get(p,'base').Row end",
             "local ns=require('typeql.namespaces');return function(p) return ns.get(p,'base').Row end",
-        ] { assert!(!constructor_policy(source).is_empty(), "{source}"); }
+        ] { assert!(!constructor_policy(source).conservative.is_empty(), "{source}"); }
     }
     #[test]
     fn local_export_function_declarations_are_not_global_mutations() {

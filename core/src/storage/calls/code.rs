@@ -130,13 +130,8 @@ fn standard(name: &str) -> bool {
             "math" | "string" | "table" | "os" | "io" | "utf8" | "coroutine" | "debug" | "package"
         )
 }
-fn module(
-    db: &Store,
-    name: &str,
-    versions: &mut BTreeMap<String, String>,
-    seen: &mut BTreeSet<String>,
-) -> Result<()> {
-    if standard(name) || !seen.insert(name.into()) {
+fn module(db: &Store, name: &str, versions: &mut BTreeMap<String, String>) -> Result<()> {
+    if standard(name) {
         return Ok(());
     }
     let id = db
@@ -145,14 +140,9 @@ fn module(
     let Definition::Module { path, .. } = definition(db, id)? else {
         return Err(unavailable("invalid module code"));
     };
-    source(db, &path, versions, seen)
+    source(db, &path, versions)
 }
-fn source(
-    db: &Store,
-    path: &str,
-    versions: &mut BTreeMap<String, String>,
-    seen: &mut BTreeSet<String>,
-) -> Result<()> {
+fn source(db: &Store, path: &str, versions: &mut BTreeMap<String, String>) -> Result<()> {
     if versions.contains_key(path) {
         return Ok(());
     }
@@ -162,21 +152,17 @@ fn source(
     if !file.syntax.is_empty() {
         return Err(unavailable("syntax recovery is active"));
     }
-    let source = file
-        .source
-        .as_deref()
-        .ok_or_else(|| unavailable("source unavailable"))?;
-    let policy = typeql_protocol::lua::constructor_policy(source);
-    if !policy.is_empty() {
-        return Err(unavailable(policy.join("; ")));
+    let policy = file.constructor.ok_or_else(|| unavailable("code analysis unavailable"))?;
+    if !policy.conservative.is_empty() {
+        return Err(unavailable(policy.conservative.join("; ")));
     }
     versions.insert(
         path.into(),
         file.semantic_hash
             .ok_or_else(|| unavailable("semantic source hash unavailable"))?,
     );
-    for child in typeql_protocol::lua::module_policy(source).imports {
-        module(db, &child, versions, seen)?;
+    for child in policy.imports {
+        module(db, &child, versions)?;
     }
     Ok(())
 }
@@ -200,8 +186,7 @@ pub(super) fn signature(db: &Store, request: &Value) -> Result<String> {
         return Err(unavailable("opaque closure state"));
     }
     let mut versions = BTreeMap::new();
-    let mut seen = BTreeSet::new();
-    source(db, &path, &mut versions, &mut seen)?;
+    source(db, &path, &mut versions)?;
     let module_value = if let Some(name) = module_name.as_deref() {
         match db
             .find_selected_id(Role::Definition, &format!("module:{name}"))?
@@ -219,7 +204,7 @@ pub(super) fn signature(db: &Store, request: &Value) -> Result<String> {
         match definition(db, capture)
             .map_err(|error| unavailable(format!("capture {capture}: {error}")))?
         {
-            Definition::Module { name, .. } => module(db, &name, &mut versions, &mut seen)?,
+            Definition::Module { name, .. } => module(db, &name, &mut versions)?,
             Definition::Group { .. } if Some(capture) == module_value => {}
             Definition::Function { .. } => {
                 return Err(unavailable("captured callable needs a fresh invocation"))
