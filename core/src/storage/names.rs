@@ -15,7 +15,7 @@ impl Store {
         if let Some(id) = existing {
             return Ok(id);
         }
-        let id = self.identity("name-input", &(scope, name), false)?;
+        let id = self.intern_handle("name-input", &(scope, name))?;
         self.write(|tx| {
             tx.open_table(INPUTS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?

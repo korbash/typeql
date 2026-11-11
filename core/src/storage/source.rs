@@ -416,7 +416,7 @@ impl Store {
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .map(|v| v.value()))
         })?;
-        let id = existing.unwrap_or(self.identity("source-region", &owner, false)?);
+        let id = existing.unwrap_or(self.intern_handle("source-region", &owner)?);
         let region = Region {
             file: file.id,
             owner,
@@ -1022,101 +1022,6 @@ impl Store {
                 }
             }
             Ok(())
-        })
-    }
-    pub(super) fn source_identity(
-        &self,
-        kind: &str,
-        parts: &Value,
-        ordinal: u64,
-    ) -> Result<Option<u64>> {
-        let Some((path, line)) = parts["path"].as_str().zip(parts["line"].as_u64()) else {
-            return Ok(None);
-        };
-        let Some(file) = self.source_record(path)? else {
-            return Ok(None);
-        };
-        read!(self, tx, {
-            let index = tx
-                .open_multimap_table(REGION_FILES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let regions = tx
-                .open_table(REGIONS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let objects = tx
-                .open_table(OBJECTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let mut candidates = Vec::new();
-            for input in index
-                .get(file.id)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            {
-                let input = input
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .value();
-                let Some(bytes) = regions
-                    .get(input)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                else {
-                    continue;
-                };
-                let region: Region = decode(bytes.value())?;
-                if region.line != line {
-                    continue;
-                }
-                let Some(bytes) = objects
-                    .get(region.owner)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                else {
-                    continue;
-                };
-                let role = record_field::<Role>(bytes.value(), "role")?.map(|v| v.0);
-                if kind == "declaration" {
-                    if role != Some(Role::Declaration) {
-                        continue;
-                    }
-                    let row: Record<Value> = decode(bytes.value())?;
-                    if row.body["name"] == parts["name"] && row.body["project"] == parts["project"]
-                    {
-                        candidates.push(region.owner);
-                    }
-                } else {
-                    if role != Some(Role::Definition) {
-                        continue;
-                    }
-                    let row: Record<Value> = decode(bytes.value())?;
-                    if row.body["kind"] != "Dimension"
-                        || row.body["alias"] == true
-                        || row.body["name"] != parts["name"]
-                    {
-                        continue;
-                    }
-                    if let Some(project) = parts["project"].as_u64() {
-                        let Some(owner) = row.body["owner"]["project"].as_u64() else {
-                            continue;
-                        };
-                        let Some(owner) = objects
-                            .get(owner)
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        else {
-                            continue;
-                        };
-                        if decode::<Record<Value>>(owner.value())?.body["native_id"] != project {
-                            continue;
-                        }
-                    }
-                    if let Some(serial) = row.body["key"]
-                        .as_str()
-                        .and_then(|key| key.strip_prefix('a'))
-                        .and_then(|key| key.parse().ok())
-                    {
-                        candidates.push(serial);
-                    }
-                }
-            }
-            candidates.sort_unstable();
-            candidates.dedup();
-            Ok(candidates.get(ordinal as usize).copied())
         })
     }
 }

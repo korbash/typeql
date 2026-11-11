@@ -17,7 +17,7 @@ pub(super) fn text<'a>(value: &'a Value) -> Result<&'a str> {
         .ok_or_else(|| "missing graph reference".into())
 }
 pub(super) fn handle(kind: &str, value: &impl serde::Serialize) -> Result<u64> {
-    crate::context::with(|c| c.store.identity(kind, value, false))
+    crate::context::with(|c| c.store.intern_handle(kind, value))
 }
 pub(super) fn source_symbol(cell: &CellId, proposed: &str) -> Result<String> {
     let owner = handle("cell-sql-symbol", cell)?;

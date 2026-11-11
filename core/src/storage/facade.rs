@@ -975,7 +975,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             let members: BTreeMap<String, ScopeValue> =
                 serde_json::from_value(request["members"].clone())
                     .map_err(|e| crate::CoreError::Storage(format!("invalid lexical map: {e}")))?;
-            let id = db.identity("lexical-map", &members, false)?;
+            let id = db.intern_handle("lexical-map", &members)?;
             db.save(Role::Definition, &id, &Definition::LexicalMap { members })?;
             Ok(json!(id))
         }

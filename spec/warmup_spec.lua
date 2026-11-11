@@ -4,7 +4,7 @@ local N=require('typeql.namespaces')
 local S=D.sets
 local expect=require('spec.native_support')
 describe('Warmup caches',function()
-  it('counts model semantic barriers even when transport memoization answers repeated queries',function()
+  it('counts each model semantic barrier and restores query mode after a failure',function()
     local native=require('typeql.native')
     local before=native.transport_totals().construction_barriers
     native.model_factory(function()
@@ -507,19 +507,30 @@ describe('Warmup caches',function()
     local definitions=require('typeql.runtime.definitions')
     local records=require('typeql.runtime.declarations')
     local project=tq.project()
-    local Row=project:dimension('SavedConstructionReference',tq.Number)
-    project:metric(Row,'amount',tq.Number)
+    local Row=project:dimension{name='SavedConstructionReference',identity=tq.Number,
+      metrics={amount=tq.returns(tq.Number),text=tq.returns(tq.String)}}
     local id=native.request{operation='module_graph',method='resolve',value=records.symbol(Row)}
     records.materialize(project)
+    local spec=native.request{operation='storage',method='definition_get',id=id}
+    local return_id=spec.metadata.properties.text.returns
+    local request,return_reads=native.request,0
+    native.request=function(call)
+      if call.operation=='storage' and call.method=='definition_get' and call.id==return_id then return_reads=return_reads+1 end
+      return request(call)
+    end
     local before=native.transport_totals().construction_barriers
     local saved,result
-    native.construction_scope(function()
+    local ok,failure=pcall(native.construction_scope,function()
       saved=definitions.get_reference(id)
       result=saved.fields.amount+1
       records.flush()
     end)
+    native.request=request
+    if not ok then error(failure,0) end
+    expect.equal(return_reads,0)
     expect.equal(native.transport_totals().construction_barriers-before,0)
     expect.equal(tq.type_of(result),tq.Number)
+    expect.equal(tq.type_of(saved.text),tq.String)
     project:metric(saved,'later',tq.Number)
     expect.equal(tq.type_of(saved.amount),tq.Number)
     expect.equal(tq.type_of(saved.later),tq.Number)

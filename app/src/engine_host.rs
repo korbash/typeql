@@ -2326,7 +2326,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn deferred_failure_is_reported_before_commit_and_rolls_back_the_callback() {
+    fn failed_write_is_reported_immediately_and_rolls_back_the_callback() {
         let (root, host) = fixture();
         drop(host);
         let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2343,7 +2343,7 @@ mod tests {
 N.request{operation='allocate'}
 local scope=N.request{operation='storage',method='lexical_put',path='fixture.lua',offset=0,ordinal=1,bindings={},return_id=true}
 assert(math.type(scope)=='integer','lexical publication must return its ID before dependent writes')
-N.request{operation='storage',method='lexical_put',path='fixture.lua',offset=0,ordinal=0,bindings={}}
+assert(not pcall(N.request,{operation='storage',method='lexical_put',path='fixture.lua',offset=0,ordinal=0,bindings={}}),'invalid writes must fail at the call')
 assert(not pcall(N.request,{operation='allocate'}))
 assert(not pcall(N.request,{operation='allocate'}))
 local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
@@ -2361,7 +2361,6 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
             .arg("worker")
             .arg("--run")
             .arg(&script)
-            .env("TYPEQL_ENGINE_BATCH", "1")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());

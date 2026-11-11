@@ -123,7 +123,7 @@ pub(crate) enum LexicalObject {
     Value(Option<u64>),
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 17;
+const SCHEMA_VERSION: u32 = 18;
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 4;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -466,9 +466,6 @@ pub(crate) struct Store {
     commit_ns: std::cell::Cell<u64>,
     input_conflict: std::cell::Cell<bool>,
     conflict_reason: RefCell<Option<String>>,
-    // Occurrence counters distinguish independent declarations with identical
-    // constructor data. Only digests/counts survive between commands, not bodies.
-    occurrences: RefCell<std::collections::HashMap<[u8; 32], u64>>,
     bound_scopes: RefCell<HashSet<u64>>,
     changed: std::cell::Cell<bool>,
     marked: std::cell::Cell<u64>,
@@ -923,7 +920,6 @@ impl Store {
         self.new_outputs.borrow_mut().clear();
         self.native_publication.set(false);
         self.publication_rows.borrow_mut().clear();
-        self.occurrences.borrow_mut().clear();
         self.bound_scopes.borrow_mut().clear();
         self.reads.set(0);
         self.decoded_bytes.set(0);
@@ -1110,7 +1106,6 @@ impl Store {
             commit_ns: Default::default(),
             input_conflict: Default::default(),
             conflict_reason: Default::default(),
-            occurrences: Default::default(),
             bound_scopes: Default::default(),
             changed: Default::default(),
             marked: Default::default(),
@@ -1730,14 +1725,6 @@ impl Store {
         *self.explicit_inputs.borrow_mut() = parent.explicit_inputs.borrow().clone();
         *self.input_snapshot.borrow_mut() = parent.input_snapshot.borrow().clone();
     }
-    pub(crate) fn identity<T: Serialize>(
-        &self,
-        kind: &str,
-        parts: &T,
-        distinct: bool,
-    ) -> Result<u64> {
-        self.constructor_identity(kind, parts, distinct)
-    }
     fn temporary_id(&self) -> u64 {
         let id = self.scratch_next.get();
         self.scratch_next.set(id - 1);
@@ -1873,39 +1860,10 @@ impl Store {
                 .collect()
         })
     }
-    fn constructor_identity<T: Serialize>(
-        &self,
-        kind: &str,
-        parts: &T,
-        distinct: bool,
-    ) -> Result<u64> {
-        let normalized = if kind == "plan" && distinct {
-            let parts = serde_json::to_value(parts)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            (parts["plan"]["tag"]=="model" && parts["plan"]["name"].as_str().is_some_and(|s|!s.is_empty())).then(||serde_json::json!({"project":parts["project"],"plan":{"tag":"model","name":parts["plan"]["name"],"identity":parts["plan"]["identity"]}}))
-        } else {
-            None
-        };
-        let key = if let Some(normalized) = normalized {
-            encode(&(kind, normalized))?
-        } else {
-            encode(&(kind, parts))?
-        };
-        let ordinal = if distinct {
-            let hash: [u8; 32] = Sha256::digest(&key).into();
-            let mut counts = self.occurrences.borrow_mut();
-            let count = counts.entry(hash).or_default();
-            let ordinal = *count;
-            *count += 1;
-            ordinal
-        } else {
-            0
-        };
-        // This is an identity index, not a semantic object or an object count.
-        // The MessagePack constructor key is self-delimiting; a fixed-width
-        // ordinal suffix avoids encoding its bytes again as a JSON integer array.
-        let mut key = key;
-        key.extend_from_slice(&ordinal.to_le_bytes());
+    /// Intern a native presentation handle. Formula identity belongs to CellId;
+    /// this index never distinguishes equal payloads by call order or location.
+    pub(crate) fn intern_handle<T: Serialize>(&self, kind: &str, parts: &T) -> Result<u64> {
+        let key = encode(&(kind, parts))?;
         let existing = read!(self, tx, {
             Ok(tx
                 .open_table(LOOKUP)
@@ -1917,19 +1875,7 @@ impl Store {
         if let Some(id) = existing {
             return Ok(id);
         }
-        let id = if matches!(kind, "declaration" | "nominal-dimension") {
-            match self.source_identity(
-                kind,
-                &serde_json::to_value(parts)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
-                ordinal,
-            )? {
-                Some(id) => id,
-                None => self.allocate()?,
-            }
-        } else {
-            self.allocate()?
-        };
+        let id = self.allocate()?;
         self.write(|tx| {
             tx.open_table(LOOKUP)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -3693,7 +3639,6 @@ impl Store {
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 Ok(())
             })?;
-            self.occurrences.borrow_mut().clear();
             self.bound_scopes.borrow_mut().clear();
             if hard_reset {
                 self.write(|tx| {
@@ -4303,10 +4248,12 @@ impl Store {
             "identity" => {
                 let mut parts = request["parts"].clone();
                 self.position_definition(&mut parts, true)?;
-                Ok(json!(self.identity(
+                if request["distinct"] != false {
+                    return Err("call-order identities are no longer supported".into());
+                }
+                Ok(json!(self.intern_handle(
                     request["kind"].as_str().ok_or("missing identity kind")?,
                     &parts,
-                    request["distinct"] != false
                 )?))
             }
             "source_symbol" => Ok(json!(self.source_symbol(
@@ -4409,10 +4356,9 @@ impl Store {
             "scope" => {
                 let id = match request["id"].as_u64() {
                     Some(id) => id,
-                    None => self.identity(
+                    None => self.intern_handle(
                         "scope",
                         &(request["parent_id"].clone(), request["selector"].clone()),
-                        false,
                     )?,
                 };
                 let old: Option<Scope> = self.load(Role::Scope, &id)?;
@@ -4515,7 +4461,7 @@ impl Store {
                 } else {
                     number("target_id")?
                 };
-                let id = self.identity("binding", &(scope_id, name, target_id, file_id), false)?;
+                let id = self.intern_handle("binding", &(scope_id, name, target_id, file_id))?;
                 let binding = Binding {
                     scope_id,
                     name: name.into(),
@@ -4904,19 +4850,6 @@ mod tests {
     }
 
     #[test]
-    fn model_plan_identity_survives_schema_changes_and_preserves_distinct_occurrences() {
-        let db = Store::memory().unwrap();
-        let a = json!({"project":10,"plan":{"tag":"model","name":"Model","identity":"id","schema":[{"name":"field","type_key":"string"}]}});
-        let mut b = a.clone();
-        b["plan"]["schema"][0]["type_key"] = json!("bool");
-        let first = db.identity("plan", &a, true).unwrap();
-        assert_ne!(first, db.identity("plan", &a, true).unwrap());
-        db.reset_request();
-        assert_eq!(first, db.identity("plan", &b, true).unwrap());
-        assert_eq!(db.source_symbol(first, "original").unwrap(), "original");
-        assert_eq!(db.source_symbol(first, "replay").unwrap(), "original");
-    }
-    #[test]
     fn typed_map_reports_corrupt_records_without_unwinding() {
         let store = Store::memory().unwrap();
         store
@@ -5266,9 +5199,9 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn repeated_nominal_constructors_stay_distinct_and_reopen_the_same_identities() {
+    fn native_handles_are_canonical_across_commands_and_reopening() {
         let path = std::env::temp_dir().join(format!(
-            "typeql-identities-{}-{:?}.redb",
+            "typeql-handles-{}-{:?}.redb",
             std::process::id(),
             std::time::SystemTime::now()
         ));
@@ -5276,36 +5209,18 @@ mod tests {
         {
             let store = Store::open(&path).unwrap();
             first = store
-                .identity("declaration", &json!({"name":"same","project":7}), true)
+                .intern_handle("facade", &json!({"namespace":"m", "name":"x"}))
                 .unwrap();
-            let second = store
-                .identity("declaration", &json!({"project":7,"name":"same"}), true)
-                .unwrap();
-            assert_ne!(first, second);
-            let anonymous = store
-                .identity("formula", &json!(["add", first, second]), false)
-                .unwrap();
-            assert_eq!(
-                anonymous,
-                store
-                    .identity("formula", &json!(["add", first, second]), false)
-                    .unwrap()
-            );
-            assert_ne!(
-                anonymous,
-                store
-                    .identity("formula", &json!(["add", second, first]), false)
-                    .unwrap()
-            );
+            assert_eq!(first, store
+                .intern_handle("facade", &json!({"name":"x", "namespace":"m"})).unwrap());
+            assert_ne!(first, store
+                .intern_handle("facade", &json!({"namespace":"other", "name":"x"})).unwrap());
+            store.reset_request();
+            assert_eq!(first, store.intern_handle("facade", &json!({"namespace":"m", "name":"x"})).unwrap());
             store.commit().unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(
-            first,
-            store
-                .identity("declaration", &json!({"project":7,"name":"same"}), true)
-                .unwrap()
-        );
+        assert_eq!(first, store.intern_handle("facade", &json!({"name":"x", "namespace":"m"})).unwrap());
         drop(store);
         std::fs::remove_file(path).unwrap();
     }

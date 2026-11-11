@@ -226,7 +226,7 @@ pub(crate) fn create(request: &Value, mut draft: Draft) -> Result<Value, crate::
     identity.annotations.definition = None;
     identity.annotations.source_definition = None;
     identity.annotations.materialization_definition = None;
-    metric.id = crate::context::with(|c| c.store.identity("metric-instance", &identity, false))?;
+    metric.id = crate::context::with(|c| c.store.intern_handle("metric-instance", &identity))?;
     out["id"] = json!(metric.id);
     crate::context::with(|c| {
         c.catalog

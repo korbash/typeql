@@ -163,22 +163,13 @@ points are unsupported. typeql-dev check exercises the single runtime path.
 
 Under `TYPEQL_STORAGE_TRACE`, every completed build/request reports engine call
 counts, frame bytes, host/transport/Lua time and top methods by count and time.
-Definition and lexical-snapshot writes are copied immediately into bounded
-transport batches. Namespace indexing sends semantic-ID inputs as batches to
-the existing Rust expression evaluator; the returned IDs are used only by that
-index construction. Reads observe preceding writes; commit is a separate barrier
-after all deferred results succeed. Abort discards queued writes. Set
-`TYPEQL_ENGINE_BATCH=0` to measure individual writes with the same protocol.
-The Rust transport also reuses semantic-ID results within a command, bounded to
-32 MiB. Keys include the expression handle, complete graph options and per-entry
-metadata. The host's source epoch invalidates results when canonical source data
-or runtime aliases change; binding a different Engine, command boundaries and
-failures clear them too. `TYPEQL_ENGINE_MEMO=0` disables this reuse for comparison;
-trace output includes the number of reused results.
-Union, storage-capability and named-path queries also reuse Rust replies for
-immutable set keys and an identical known-node inventory. A different inventory needs its own reply;
-packets containing new declarations always reach the host.
-The same command/Engine boundaries and memory bound apply to both caches.
+Module declaration notifications use bounded one-way frames. A request flushes
+preceding notifications and returns the result of that exact call. Definition
+and lexical metadata writes are synchronous, so their errors surface at the
+write rather than a later read or commit. A failed metadata write aborts the
+command before commit. The transport has no query memo, deferred request queue,
+or placeholder replies. Immutable formula results and exported constructor
+outputs are reused by the native store.
 Set `TYPEQL_ENGINE_ENCODING=json` to compare wire serialization. Both encodings
 keep the same bounded Content-Length framing and ordered packet shape.
 There are no restart/rebind/model-pending control failures. Callable restore is

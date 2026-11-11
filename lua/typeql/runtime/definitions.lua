@@ -412,12 +412,8 @@ function M.get_reference(id,seen,target)
   elseif spec.kind=='Dimension' and clean(spec.owner) and clean(spec.cell) then
     value=target or S.symbol(spec.name,nil,clean(spec.definition));seen[id]=value
     project=get(spec.owner.project)
-    local contracts={};local contract=require('typeql.contract')
-    for name,property in pairs(spec.metadata~=J.null and spec.metadata and spec.metadata.properties or {}) do
-      contracts[name]=contract.declare(get(property.returns),{unique=property.unique,unused=property.unused,doc=clean(property.doc)})
-    end
     D.symbol_dimension(value,{project=project,type=value,representation=get(spec.owner.representation),
-      row_fields=spec.owner.row_fields,catalog={value},declared_fields=clean(spec.owner.declared_fields),contracts=contracts})
+      row_fields=spec.owner.row_fields,catalog={value},declared_fields=clean(spec.owner.declared_fields)})
     if clean(spec.definition) then D.scope.restore(value,{kind='dimension',dimension=value,name=spec.name,definition=spec.definition}) end
   elseif spec.kind=='Expression' and clean(spec.cell) then
     project=get(spec.syntax.project)

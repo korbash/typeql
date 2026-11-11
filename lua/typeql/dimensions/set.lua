@@ -2,7 +2,7 @@
 -- Negation is internal to inclusion/emptiness and does not widen the public |.
 local M = {}
 local states = setmetatable({}, { __mode = 'k' })
-local cache, serial = setmetatable({}, {__mode="v"}), 0
+local cache = setmetatable({}, {__mode="v"})
 local sdk_cache
 local transmitted=require('typeql.native').transmissions()
 function M.begin_request()
@@ -67,9 +67,9 @@ function M.base(name, options)
   assert(type(name)=='string' and name:match('^[%a_][%w_]*$'), 'invalid dimension name')
   options = options or {}
   local definition=options.definition or caller_definition() or {}
-  serial=require('typeql.native').identity('nominal-dimension',{name=name,project=options.project_id,
-    primitive=options.primitive,module=definition.path})
-  return node { tag='atom', key='a'..serial, name=name, primitive=options.primitive,
+  local id=require('typeql.native').identity('nominal-dimension',{name=name,project=options.project_id,
+    primitive=options.primitive,module=definition.path},false)
+  return node { tag='atom', key='a'..id, name=name, primitive=options.primitive,
     base_union=true, definition=definition, description=options.description }
 end
 -- Refinements share a carrier with their parent. Siblings may overlap: a
@@ -78,10 +78,10 @@ function M.refine(name, parent, options)
   options=options or {}
   assert(options.accepts==nil,'Lua membership callbacks are unsupported; declare a Rust predicate')
   local definition=options.definition or caller_definition() or {}
-  serial=require('typeql.native').identity('refinement',{name=name,parent=state(parent).key,
-    path=definition.path,line=definition.line,predicate=options.predicate,temporal=options.temporal,
-    unit=options.unit,step=options.step,identity_key=options.identity_key})
-  return node { tag='refinement', key='r'..serial, name=name, parent=parent,
+  local id=require('typeql.native').identity('refinement',{name=name,parent=state(parent).key,
+    module=definition.path,predicate=options.predicate,temporal=options.temporal,
+    unit=options.unit,step=options.step,identity_key=options.identity_key},false)
+  return node { tag='refinement', key='r'..id, name=name, parent=parent,
     base_union=true, definition=definition, predicate=options.predicate, temporal=options.temporal,
     unit=options.unit, step=options.step, description=options.description }
 end

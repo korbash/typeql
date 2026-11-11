@@ -212,8 +212,7 @@ function M.update_plan(p)
   if p.projections then out.projections=json.object();for name,fields in pairs(p.projections) do out.projections[name]=json.object(fields) end end
   if p.result_source then out.result_source=M.describe_source(p.result_source) end
   if not p.id then
-    local definition=p.tag=='model' or p.tag=='table' or p.tag=='values'
-    p.id=native.identity('plan',{project=p._project_id,plan=out},definition)
+    p.id=native.identity('plan',{project=p._project_id,plan=out},false)
     out.id=p.id;M.register_plan(p)
   end
   native.request{operation='catalog',method='register',plans=json.array{out}}
