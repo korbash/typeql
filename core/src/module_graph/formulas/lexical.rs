@@ -393,13 +393,13 @@ impl Graph {
             .collect::<std::collections::BTreeSet<_>>();
         for (index, value) in inventory.into_iter().enumerate() {
             let syntax = &value["syntax"];
-            let lifted = owner["owner"]["lifted_fields"][text(&syntax["name"])?]
+            let lifted_native = owner["owner"]["lifted_fields"][text(&syntax["name"])?]
                 .as_u64()
                 .map(read)
-                .transpose()?;
-            let lifted_native = lifted
-                .as_ref()
+                .transpose()?
                 .and_then(|v| v["syntax"]["native_id"].as_u64());
+            let declaration = crate::context::with(|c| c.catalog.borrow().declarations.get(&integer(&syntax["native_id"])?))?
+                .ok_or(CoreError::Preparing)?;
             let definition = &syntax["definition"];
             let origin = value["origin"].as_str().unwrap_or("import");
             let mut scope = definition["scope_id"].as_u64();
@@ -414,7 +414,7 @@ impl Graph {
                 "namespace_rank":value["namespace_rank"].as_u64().unwrap_or(0),"selected_import":value["selected_import"]==true,
                 "namespace":value["namespace"].as_str().unwrap_or(""),"export_path":value["export_path"].as_str().unwrap_or(""),"semantic_id":value["semantic_id"].as_str().unwrap_or(""),
                 "reference":value["reference"],"scope_identity":index+1,"declaration_path":definition["path"],"scope_depth":depth,
-                "domain":key(integer(&syntax["domain"])?)?,"result":key(integer(&syntax["dtype"])?)?,"identity":syntax["identity"],"result_local":syntax["result_local"]==true,
+                "domain":declaration["domain"],"result":declaration["result"],"identity":syntax["identity"],"result_local":syntax["result_local"]==true,
                 "catalog_member":local_members.contains(&integer(&value["facade"])?),"lifted":lifted_native.is_some() && lifted_native==syntax["native_id"].as_u64(),
                 "visibility":{"name":syntax["name"],"imported":owner["owner"]["imported_fields"],"masked":owner["owner"]["masked_fields"],"result_local":syntax["result_local"]==true,"catalog_members":local_members.contains(&integer(&value["facade"])? )},"eligible":true}));
         }
