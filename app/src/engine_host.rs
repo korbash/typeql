@@ -2326,55 +2326,55 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn failed_write_is_reported_immediately_and_rolls_back_the_callback() {
-        let (root, host) = fixture();
-        drop(host);
-        let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .to_owned();
-        let workspace = Workspace {
-            root: root.clone(),
-            library,
-            entrypoint: "project".into(),
-        };
-        let script = root.join("fault.lua");
-        std::fs::write(&script,r#"local N=require('typeql.native')
-N.request{operation='allocate'}
+    fn failed_write_is_reported_at_its_boundary_and_rolls_back_the_callback() {
+        for synchronous in [true, false] {
+            let (root, baseline) = fixture();
+            let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .unwrap()
+                .to_owned();
+            let workspace = Workspace {
+                root: root.clone(),
+                library,
+                entrypoint: "project".into(),
+            };
+            let script = root.join("fault.lua");
+            std::fs::write(&script,r#"local N=require('typeql.native')
+N.request{operation='storage',method='lexical_put',path='fixture.lua',offset=0,ordinal=1,bindings={value={value={kind='Literal',value=7},['local']=true}},return_id=false}
+assert(N.request{operation='storage',method='lexical_get',path='fixture.lua',offset=0,ordinal=1}.value.value.value==7,'ordered reads must observe notification writes')
 local scope=N.request{operation='storage',method='lexical_put',path='fixture.lua',offset=0,ordinal=1,bindings={},return_id=true}
 assert(math.type(scope)=='integer','lexical publication must return its ID before dependent writes')
-assert(not pcall(N.request,{operation='storage',method='lexical_put',path='fixture.lua',offset=0,ordinal=0,bindings={}}),'invalid writes must fail at the call')
-assert(not pcall(N.request,{operation='allocate'}))
-assert(not pcall(N.request,{operation='allocate'}))
+assert(pcall(N.request,{operation='storage',method='lexical_put',path='fixture.lua',offset=0,ordinal=0,bindings={},return_id=SYNCHRONOUS})==not SYNCHRONOUS,'only synchronous writes fail at the call')
+assert(pcall(N.request,{operation='allocate'})==not SYNCHRONOUS)
 local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
-"#).unwrap();
-        let baseline = Host::start(workspace.clone()).unwrap();
-        let mut probe = Client::new(&baseline);
-        probe.command("begin");
-        let expected = probe.call(json!({"operation":"allocate"})).value;
-        probe.command("abort");
-        drop(probe);
-        drop(baseline);
-        let mut command = std::process::Command::new(crate::platform::worker_binary().unwrap());
-        workspace.configure(&mut command);
-        command
-            .arg("worker")
-            .arg("--run")
-            .arg(&script)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        let status = crate::worker::run_remote(&workspace, &mut command).unwrap();
-        assert!(!status.success());
-        assert!(root.join("callback-completed").is_file());
-        let host = Host::start(workspace).unwrap();
-        let mut client = Client::new(&host);
-        client.command("begin");
-        assert_eq!(client.call(json!({"operation":"allocate"})).value, expected);
-        client.command("commit");
-        drop(client);
-        drop(host);
-        std::fs::remove_dir_all(root).unwrap();
+    "#.replace("SYNCHRONOUS", if synchronous { "true" } else { "false" })).unwrap();
+            let mut probe = Client::new(&baseline);
+            probe.command("begin");
+            let expected = probe.call(json!({"operation":"allocate"})).value;
+            probe.command("abort");
+            drop(probe);
+            drop(baseline);
+            let mut command = std::process::Command::new(crate::platform::worker_binary().unwrap());
+            workspace.configure(&mut command);
+            command
+                .arg("worker")
+                .arg("--run")
+                .arg(&script)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let status = crate::worker::run_remote(&workspace, &mut command).unwrap();
+            assert!(!status.success());
+            assert!(root.join("callback-completed").is_file());
+            let host = Host::start(workspace).unwrap();
+            let mut client = Client::new(&host);
+            client.command("begin");
+            assert_eq!((client.call(json!({"operation":"allocate"})).value, client.call(json!({"operation":"storage","method":"lexical_get","path":"fixture.lua","offset":0,"ordinal":1})).value), (expected, Value::Null));
+            client.command("commit");
+            drop(client);
+            drop(host);
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
     #[test]
     fn shutdown_aborts_commands_and_removes_host_owned_overlays() {

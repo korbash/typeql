@@ -50,7 +50,7 @@ end
 function M.request(request)
   local declarations=package.loaded['typeql.runtime.declarations']
   if declarations then declarations.flush() end
-  local response,message,code=native.request(request)
+  local response,message,code=(request.operation=='storage' and request.method=='lexical_put' and request.return_id==false and native.emit or native.request)(request)
   local sets=package.loaded['typeql.dimensions.set']
   if sets and sets.transport_result then sets.transport_result(request,response~=nil) end
   if response==nil then

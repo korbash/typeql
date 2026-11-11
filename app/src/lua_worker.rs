@@ -380,10 +380,10 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
             "emit",
             lua.create_function(move |lua, input: LuaValue| {
                 let request = from_lua(lua, input)?;
-                if request["operation"] != "module_graph" {
+                if request["operation"] != "module_graph" && !(request["operation"] == "storage" && request["method"] == "lexical_put" && request["return_id"] == false) {
                     return failure(
                         lua,
-                        CoreError::Invalid("only module graphs support notifications".into()),
+                        CoreError::Invalid("only graph and write-only lexical publications support notifications".into()),
                     );
                 }
                 let mut channel = channel.borrow_mut();
