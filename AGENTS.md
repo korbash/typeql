@@ -1,3 +1,33 @@
+# Source of truth
+
+Language semantics: [docs/semantics.md](docs/semantics.md). Target architecture:
+[docs/architecture.md](docs/architecture.md). They override every other document,
+comment, plan and the existing code. Read the relevant one before changing
+semantics, the engine, storage, recomputation or the Lua/Rust boundary. If code or a
+task contradicts them, follow them and report the conflict; do not silently keep
+the old behaviour.
+
+Key rules:
+
+- Facts, dimensions (sets of facts) and metrics (functions). There is no "model"
+  entity; the metrics of a dimension are determined by their domains and visibility.
+- `f(null) = null`; `x ∉ A ⇒ f(x) = null`. A metric used as a dimension means
+  `Defined(f)`; `false`, `0` and `""` are values. `contains`/`is_null` are checks,
+  not metrics. Null grouping keys are dropped before aggregation.
+- Distinct base virtual dimensions are disjoint. Subtyping is semantic:
+  `A <: B ⇔ Empty(A ∩ ¬B)`. Without a provable narrowing the wider type stays.
+- A short name selects a metric by receiver domain: fully applicable before
+  partial, most specific, then lexical. The choice is fixed in the expression.
+- Physical tables are bindings that restore base metrics. They are not dimensions;
+  logical cells and types never depend on them. SQL = plan + bindings.
+- The model is a graph of immutable cells: `CellId = hash(op, input cells,
+  literals)`, with no positions, UUIDs or ordinals. Names are the only mutable part.
+- The only reverse structures are `cells.users` and `names.users`. No readiness
+  flags, separate dependency graph, derived copy tables or JSON inside the core.
+- Lua executes user code and sends declarations; all semantics live in Rust.
+- Only the builder writes the base layer; each client has its own layer of unsaved
+  changes. Recompute is signal-driven and proportional to the affected cells.
+
 # Jujutsu workspace ownership
 
 ## Shared MCP and identity

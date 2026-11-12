@@ -37,9 +37,8 @@ query dependencies; the semantic decisions and records belong to Rust.
 
 ## Canonical core data
 
-Canonical Rust records now use the transactional redb object tables described
-in [redb storage](redb-storage.md). Decoded records live for one command. The Lua
-facade and durable restart limitations are listed there explicitly.
+Canonical Rust records use transactional redb tables; their target layout is in
+the [architecture](architecture.md). Decoded records live for one command.
 
 Plans and declaration catalogue entries are registered by the Rust record
 executor through native functions. The `catalog.register` request, Lua plan
@@ -122,7 +121,7 @@ work and retains its stale set through cancellation. Probe offsets are excluded
 from semantic snapshot identity. Connection closure releases its pools; liveness
 locks protect files and startup removes abandoned copies. Explorer views are
 complete reconstructible responses, without persisted view sessions or dictionaries.
-See [client isolation](client-isolation-and-recalculation.md).
+See [layers and contexts](architecture.md).
 Copying snapshots and scanning refresh inputs run outside the host thread.
 Database lock acquisition on the actor has a short deadline and retries, while
 connection waits observe request cancellation. Commands belong to private-channel

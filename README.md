@@ -23,7 +23,7 @@ Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
 - `spec/` and `examples/`: independent SDK tests and models
   ([built-in types](docs/builtin_dimensions.md)).
 - `editors/zed/`: Zed extension; `sdk.json`: SDK compatibility metadata.
-- `docs/`: SDK reference; `.tangled/`: CI; `.agents/`: contributor workflows.
+- `docs/`: SDK reference — [semantics](docs/semantics.md) and [architecture](docs/architecture.md) are the source of truth; `.tangled/`: CI; `.agents/`: contributor workflows.
 
 Snowflake is the only production SQL dialect and warehouse backend. SQLite
 translation in the development checks is a test oracle, not an SDK backend.
@@ -139,7 +139,7 @@ the Explorer startup lock and `.typeql/previews/`. Opening this checkout uses
 `TYPEQL_PREVIEW_DIR` overrides are also resolved against that consumer's root.
 Frontend assets and compiler output remain SDK build artifacts. Graph layout
 and navigation caches currently live in browser memory; UI preferences use
-browser local storage. The experimental [redb semantic store](docs/redb-storage.md)
+browser local storage. The [redb semantic store](docs/architecture.md)
 can use a file in the consumer's ignored `.typeql/` directory.
 
 ## Build from source
