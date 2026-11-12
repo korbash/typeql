@@ -121,7 +121,7 @@ work and retains its stale set through cancellation. Probe offsets are excluded
 from semantic snapshot identity. Connection closure releases its pools; liveness
 locks protect files and startup removes abandoned copies. Explorer views are
 complete reconstructible responses, without persisted view sessions or dictionaries.
-See [layers and contexts](architecture.md).
+See [revisions and rebuild](architecture.md).
 Copying snapshots and scanning refresh inputs run outside the host thread.
 Database lock acquisition on the actor has a short deadline and retries, while
 connection waits observe request cancellation. Commands belong to private-channel

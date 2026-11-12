@@ -16,17 +16,22 @@ Key rules:
   not metrics. Null grouping keys are dropped before aggregation.
 - Distinct base virtual dimensions are disjoint. Subtyping is semantic:
   `A <: B ⇔ Empty(A ∩ ¬B)`. Without a provable narrowing the wider type stays.
-- A short name selects a metric by receiver domain: fully applicable before
-  partial, most specific, then lexical. The choice is fixed in the expression.
+- Namespaces are exports (assignment `ns.x = ...` exports; anything else is local
+  to its block). `tq.use(ns, {only, hide, rename, prefix, suffix, map})` imports into
+  the enclosing Lua block; files and `require` do not control visibility. `x.name`
+  selects by receiver domain: fully applicable before partial, most specific, then
+  nearest block. The choice is fixed in the expression.
 - Physical tables are bindings that restore base metrics. They are not dimensions;
   logical cells and types never depend on them. SQL = plan + bindings.
 - The model is a graph of immutable cells: `CellId = hash(op, input cells,
   literals)`, with no positions, UUIDs or ordinals. Names are the only mutable part.
 - The only reverse structures are `cells.users` and `names.users`. No readiness
   flags, separate dependency graph, derived copy tables or JSON inside the core.
-- Lua executes user code and sends declarations; all semantics live in Rust.
-- Only the builder writes the base layer; each client has its own layer of unsaved
-  changes. Recompute is signal-driven and proportional to the affected cells.
+- Lua executes user code and sends declarations and scope facts (executed
+  `tq.use`, access file and line); it never reads locals. All semantics live in Rust.
+- Only saved files are modelled; there are no unsaved buffers or client layers.
+  A save is only recorded; the builder rebuilds on the next client request or an
+  explicit `rebuild`, proportionally to the affected cells.
 
 # Jujutsu workspace ownership
 
