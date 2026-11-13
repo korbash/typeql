@@ -122,7 +122,7 @@ return function()
 end
 "#).unwrap();
     let dispatcher = root.join("lua/typeql/explorer.lua");
-    let source=fs::read_to_string(&dispatcher).unwrap().replace("function M.run(registry, args, request)",r#"function M.run(registry, args, request)
+    let source=fs::read_to_string(&dispatcher).unwrap().replace("function M.run(registry, args)",r#"function M.run(registry, args)
  if args[2]=='--inspect' then
    local calls=assert(io.open('calls','a'));calls:write(args[1]..'\n');calls:close()
    local slow=io.open('slow','r')

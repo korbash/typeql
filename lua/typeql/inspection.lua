@@ -3,7 +3,6 @@ local D=require('typeql.dimensions.core')
 local S=D.sets
 local E=require('typeql.metric')
 local json=require('typeql.json')
-local presentation=require('typeql.presentation')
 local namespaces=require('typeql.namespaces')
 local paths=require('typeql.paths')
 local M={}
@@ -366,11 +365,6 @@ function M.describe(value,options)
   end
   if not options._reference then doc.sourceFiles=context.sourceFiles end
   return doc
-end
-function M.type_markdown(document)
-  local out={}
-  for _,t in ipairs(document.types or {}) do out[#out+1]=presentation.reference_markdown(t.name,t.definition) end
-  return #out>0 and table.concat(out,' | ') or '`'..document.typeLabel..'`'
 end
 -- Each metadata operation sees fresh source snapshots; nested reads share them.
 local describe=M.describe

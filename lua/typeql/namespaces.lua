@@ -364,42 +364,6 @@ function M.bound(ns,lookup,owner)
   proxies[proxy]={namespace=ns,lookup=lookup,owner=owner}
   return proxy
 end
-function M.members(value)
-  if spaces[value] then return spaces[value].values end
-  if imports[value] then
-    local bundle=imports[value]
-    local revision=M.revision(bundle.project)
-    if bundle.revision~=revision then
-      bundle.order=expand(bundle.roots);bundle.revision=revision;bundle.exports=nil
-    end
-    local out,names={},{}
-    for _,ns in ipairs(imports[value].order) do for name in pairs(spaces[ns].values) do names[name]=true end end
-    for name in pairs(names) do
-      local ok,member=pcall(function() return value[name] end)
-      if ok then out[name]=member end
-    end
-    for _,ns in ipairs(imports[value].order) do out[spaces[ns].name]=ns end
-    return out
-  end
-  local proxy=proxies[value]
-  if proxy then
-    local out={}
-    for _,entry in ipairs(M.entries(proxy.namespace)) do
-      local prefix=proxy.owner and ('namespaces.'..spaces[proxy.namespace].name..'.'..proxy.owner..'.')
-      if not prefix or entry.path:sub(1,#prefix)==prefix then
-        local ok,metric=pcall(proxy.lookup,entry.name)
-        if ok then out[entry.name]=metric end
-      end
-    end
-    if not proxy.owner then for name,value in pairs(spaces[proxy.namespace].values) do
-      if D().sets.is(value) and out[name]==nil then
-        local ok,owner=pcall(proxy.lookup,name)
-        if ok then out[name]=owner end
-      end
-    end end
-    return out
-  end
-end
 -- Each metadata operation sees fresh source snapshots; nested reads share them.
 local aliases=M.aliases
 function M.aliases(...) return require('typeql.ast').read_sources(aliases,...) end

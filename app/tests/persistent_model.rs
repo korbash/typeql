@@ -313,14 +313,19 @@ fn default_disk_model_serves_cli_and_restarted_lsp_without_reexecuting_modules()
     let sql = fixture.run(&["sql", "rows"]).stdout;
     assert!(fixture.0.join(".typeql/model.redb").is_file());
     assert_eq!(fixture.runs(), (1, 1));
-    let source = "local m=require('demo.model')()\nlocal result=m.dimensions.Item.field\n";
-    let path = fixture.0.join("view.lua");
-    let character = "local result=m.dimensions.Item.f".len();
+    // Queries read the model, so they address the saved builder itself.
+    let path = fixture.0.join("lua/demo/model.lua");
+    let source = fs::read_to_string(&path).unwrap();
+    let needle = "field=Item.field";
+    let start = source.find(needle).unwrap();
+    let line = source[..start].matches('\n').count();
+    let column = start - source[..start].rfind('\n').unwrap() - 1;
+    let character = column + "field=Item.f".len();
     for _ in 0..2 {
         let mut lsp = Lsp::new(&fixture);
-        lsp.open(&path, source);
-        assert!(lsp.hover(&path, 1, character).contains("String"));
-        let completion=lsp.request("textDocument/completion",json!({"textDocument":{"uri":file_uri(&path)},"position":{"line":1,"character":"local result=m.dimensions.Item.".len()}}));
+        lsp.open(&path, &source);
+        assert!(lsp.hover(&path, line, character).contains("String"));
+        let completion=lsp.request("textDocument/completion",json!({"textDocument":{"uri":file_uri(&path)},"position":{"line":line,"character":column + "field=Item.".len()}}));
         assert!(
             completion["items"]
                 .as_array()
@@ -329,7 +334,7 @@ fn default_disk_model_serves_cli_and_restarted_lsp_without_reexecuting_modules()
                 .any(|item| item["label"] == "field"),
             "{completion}"
         );
-        let definition=lsp.request("textDocument/definition",json!({"textDocument":{"uri":file_uri(&path)},"position":{"line":1,"character":character}}));
+        let definition=lsp.request("textDocument/definition",json!({"textDocument":{"uri":file_uri(&path)},"position":{"line":line,"character":character}}));
         assert_eq!(
             definition["uri"],
             file_uri(&fixture.0.join("lua/demo/model.lua"))
@@ -394,17 +399,14 @@ fn saved_source_changes_invalidate_the_persisted_model() {
     let changed = fs::read_to_string(&model)
         .unwrap()
         .replace("tq.String", "tq.Number");
-    fs::write(&model, changed).unwrap();
-    let view = fixture.0.join("view.lua");
+    fs::write(&model, &changed).unwrap();
+    let start = changed.find("field=Item.field").unwrap();
+    let line = changed[..start].matches('\n').count();
+    let character = start - changed[..start].rfind('\n').unwrap() - 1 + "field=Item.f".len();
     {
         let mut lsp = Lsp::new(&fixture);
-        lsp.open(
-            &view,
-            "local m=require('demo.model')()\nlocal result=m.dimensions.Item.field\n",
-        );
-        assert!(lsp
-            .hover(&view, 1, "local result=m.dimensions.Item.f".len())
-            .contains("Number"));
+        lsp.open(&model, &changed);
+        assert!(lsp.hover(&model, line, character).contains("Number"));
     }
     assert_eq!(fixture.runs(), (2, 2));
     fixture.run(&["sql", "rows"]);

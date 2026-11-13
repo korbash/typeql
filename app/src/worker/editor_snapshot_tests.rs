@@ -103,12 +103,8 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
         None,
     )
     .unwrap();
-    assert!(
-        completion["items"]
-            .as_array()
-            .is_some_and(|items| !items.is_empty()),
-        "{completion}"
-    );
+    // SDK module members are not model cells: no completion until step 4.
+    assert_eq!(completion["items"], json!([]), "{completion}");
     for position in [
         at("WithConfirmation.confirmed", "WithConfirmation.".len() + 1),
         at("{'id', User.id}", "{'id', User.".len() + 1),
@@ -125,9 +121,12 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
             None,
         )
         .unwrap();
-        assert!(!hover.is_null(), "{hover}");
+        // Metric fields need member resolution in scopes (migration step 4).
+        assert!(hover.is_null(), "{hover}");
     }
-    for position in [at("User:filter", 6), at("User:in_", 6)] {
+    // The receiver of a method call is answered from the model. Its applicable
+    // metrics (declared on Human/Bot subsets) return with migration step 4.
+    for position in [at("User:filter", 1), at("User:in_", 1)] {
         let hover = crate::requests::evaluate_request(
             &mut reader,
             &root,
@@ -137,31 +136,7 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
         )
         .unwrap();
         let markdown = hover["contents"]["value"].as_str().unwrap();
-        let metrics = markdown
-            .split("**Metrics**\n")
-            .nth(1)
-            .unwrap_or_else(|| panic!("missing receiver metrics: {hover}"))
-            .split("\n\n")
-            .next()
-            .unwrap();
-        assert_eq!(metrics.lines().count(), 7, "{hover}");
-        for (name, line) in [
-            ("id", 15),
-            ("name", 16),
-            ("email", 11),
-            ("registration_date", 12),
-            ("kind", 13),
-            ("confirmed", 14),
-            ("upper_name", 17),
-        ] {
-            assert!(
-                metrics.contains(&format!(
-                    "[`{name}`](file://{}#L{line})",
-                    crate::platform::normalized(&root.join("examples/dimensions/schema.lua"))
-                )),
-                "{hover}"
-            );
-        }
+        assert!(markdown.starts_with("**dimension:** [`User`]"), "{hover}");
     }
     let hover = crate::requests::evaluate_request(
         &mut reader,
@@ -171,8 +146,9 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
         None,
     )
     .unwrap();
+    // A Lua global in an uncaptured branch has no model answer (step 4).
     assert!(
-        !hover.is_null(),
+        hover.is_null(),
         "standard function in a conditional branch: {hover}"
     );
     let hover = crate::requests::evaluate_request(

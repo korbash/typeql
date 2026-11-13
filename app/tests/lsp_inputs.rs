@@ -27,6 +27,7 @@ local tq = require('typeql')
 return function()
   local p = tq.project {name='large_inputs'}
   local model = p:dimension {name='Item', identity=tq.Number, metrics={field=tq.returns(tq.String)}}
+  local value = model.field
   return {project=p, Model=model}
 end
 "#
@@ -42,9 +43,14 @@ end
         send(
             json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"languageId":"lua","version":1,"text":source}}}),
         );
-        let position = json!({"line":1,"character":"local value = s.Model.f".len()});
+        // Queries read only the model (architecture §7); view.lua is outside it.
+        let model_uri = typeql_lsp::platform::file_uri(&root.join("demo/model.lua"));
+        let line = model[..model.find("  local value = model.field").unwrap()]
+            .matches('\n')
+            .count();
+        let position = json!({"line":line,"character":"  local value = model.f".len()});
         send(
-            json!({"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":uri},"position":position}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":position}}),
         );
         // Unsaved editor text, even larger than Linux's per-string exec limit,
         // is ignored: the next hover still answers from the saved file.
@@ -53,10 +59,10 @@ end
             json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":typeql_lsp::platform::file_uri(&root.join("demo/model.lua")),"languageId":"lua","version":1,"text":unsaved}}}),
         );
         send(
-            json!({"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{"textDocument":{"uri":uri},"position":position}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":position}}),
         );
         send(
-            json!({"jsonrpc":"2.0","id":4,"method":"textDocument/completion","params":{"textDocument":{"uri":uri},"position":{"line":1,"character":"local value = s.Model.".len()}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"textDocument/completion","params":{"textDocument":{"uri":model_uri},"position":{"line":line,"character":"  local value = model.".len()}}}),
         );
         send(json!({"jsonrpc":"2.0","id":5,"method":"shutdown","params":null}));
         send(json!({"jsonrpc":"2.0","method":"exit","params":null}));

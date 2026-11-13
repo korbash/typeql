@@ -4,9 +4,8 @@
 //! are answered on the builder thread after that wait (one queue per workspace);
 //! reports and owner reads use the same published revision in parallel.
 //!
-//! Known debt until steps 4-5: a probe whose Lua lexical scope was not captured
-//! cannot be read here. The reader then answers `{"fallback": reason}` and the
-//! builder executes Lua for that request; every such fallback is counted.
+//! A position the published revision cannot resolve (an uncaptured or stale
+//! scope, an unknown member) has no descriptor; the client gets an empty reply.
 use crate::{storage::Store, CoreError};
 use serde_json::{json, Value};
 use std::{collections::HashSet, sync::Arc};
@@ -16,10 +15,6 @@ pub struct PublishedModel {
     pub(crate) database: Arc<redb::Database>,
     pub(crate) explorer: Option<Arc<crate::explorer::Store>>,
     pub(crate) configuration: Option<(String, String)>,
-}
-/// The explicit Lua-fallback answer (debt until steps 4-5), never "not ready".
-fn fallback(reason: &str) -> Value {
-    json!({ "fallback": reason })
 }
 impl PublishedModel {
     pub fn query(&self, request: &Value) -> Result<Value, CoreError> {
@@ -144,7 +139,7 @@ impl PublishedModel {
                 return Ok(Value::Null);
             }
             let Some(snapshot) = &self.explorer else {
-                return Ok(fallback("explorer-snapshot"));
+                return Ok(Value::Null);
             };
             *engine.0.explorer.borrow_mut() =
                 crate::explorer::State::from_snapshot(snapshot.clone());
@@ -153,128 +148,134 @@ impl PublishedModel {
             let result = engine.request(packet)?;
             return Ok(json!({"result":result,"revision":store.read_revision()}));
         }
-        let path = request["path"].as_str().ok_or("missing read path")?;
-        let offset = request["offset"].as_u64().ok_or("missing read offset")?;
-        let expression = request["expression"]
-            .as_str()
-            .ok_or("missing read expression")?;
-        let uncaptured = || fallback("uncaptured-scope");
-        let parts: Vec<_> = expression.split('.').collect();
-        if parts
-            .iter()
-            .any(|p| p.is_empty() || !p.chars().all(|c| c == '_' || c.is_alphanumeric()))
-        {
-            return Ok(match store.lexical_object(path, offset, "")? {
-                crate::storage::LexicalObject::Uncaptured => uncaptured(),
-                crate::storage::LexicalObject::Stale => fallback("stale-scope"),
-                crate::storage::LexicalObject::Value(_)
-                | crate::storage::LexicalObject::SdkModule
-                | crate::storage::LexicalObject::Container => missing(),
-            });
+        // An object replaced since publication has no answer, not an error.
+        match read_expression(&store, &engine, request) {
+            Err(CoreError::Invalid(message))
+                if message.starts_with("stale ")
+                    || message.starts_with("missing SDK definition") =>
+            {
+                Ok(missing())
+            }
+            other => other,
         }
-        let mut id = match store.lexical_object(path, offset, parts[0])? {
-            crate::storage::LexicalObject::Container => {
-                if request["operation"] != "hover" || parts.len() != 1 {
-                    return Ok(uncaptured());
-                }
-                let mut packet = missing();
-                packet["object"] = json!({"kind":"Group"});
-                return Ok(packet);
-            }
-            crate::storage::LexicalObject::SdkModule => {
-                let mut packet = missing();
-                if parts.len() == 1 {
-                    packet["object"] = json!({"kind":"Module"});
-                }
-                return Ok(packet);
-            }
-            crate::storage::LexicalObject::Value(Some(id)) => id,
-            crate::storage::LexicalObject::Uncaptured => return Ok(uncaptured()),
-            // A function body may not have run yet; let the runtime capture it.
-            crate::storage::LexicalObject::Value(None) => return Ok(missing()),
-            crate::storage::LexicalObject::Stale => return Ok(fallback("stale-scope")),
-        };
-        for part in &parts[1..] {
-            if store.read_stale(id)? {
-                return Ok(fallback("stale-object"));
-            }
-            let object = store.read_definition(id)?;
-            let Some(child) = member(&store, &object, part)? else {
-                return Ok(missing());
-            };
-            id = child;
+    }
+}
+fn read_expression(
+    store: &Store,
+    engine: &crate::Engine,
+    request: &Value,
+) -> Result<Value, CoreError> {
+    let missing = || json!({"descriptor":null,"revision":store.read_revision()});
+    let path = request["path"].as_str().ok_or("missing read path")?;
+    let offset = request["offset"].as_u64().ok_or("missing read offset")?;
+    let expression = request["expression"]
+        .as_str()
+        .ok_or("missing read expression")?;
+    let parts: Vec<_> = expression.split('.').collect();
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || !p.chars().all(|c| c == '_' || c.is_alphanumeric()))
+    {
+        return Ok(missing());
+    }
+    use crate::storage::LexicalObject;
+    let mut id = match store.lexical_object(path, offset, parts[0])? {
+        LexicalObject::Container if request["operation"] == "hover" && parts.len() == 1 => {
+            let mut packet = missing();
+            packet["object"] = json!({"kind":"Group"});
+            return Ok(packet);
         }
+        LexicalObject::SdkModule => {
+            let mut packet = missing();
+            if parts.len() == 1 {
+                packet["object"] = json!({"kind":"Module"});
+            }
+            return Ok(packet);
+        }
+        LexicalObject::Value(Some(id)) => id,
+        LexicalObject::Container
+        | LexicalObject::Value(None)
+        | LexicalObject::Uncaptured
+        | LexicalObject::Stale => return Ok(missing()),
+    };
+    for part in &parts[1..] {
         if store.read_stale(id)? {
-            return Ok(fallback("stale-object"));
+            return Ok(missing());
         }
         let object = store.read_definition(id)?;
-        if object["kind"] == "Error" {
-            return Err(object["message"]
-                .as_str()
-                .unwrap_or("invalid formula")
-                .into());
-        }
-        let mut seen = HashSet::new();
-        let mut descriptor = if request["operation"] == "hover"
-            && matches!(
-                object["kind"].as_str(),
-                Some("Project" | "Group" | "Namespace")
-            ) {
-            Value::Null
-        } else {
-            describe(
-                &store,
-                &engine,
-                id,
-                parts.last().copied().unwrap_or(""),
-                &mut seen,
-            )?
+        let Some(child) = member(&store, &object, part)? else {
+            return Ok(missing());
         };
-        let bindings=engine.request(json!({"operation":"storage","method":"lexical_get","path":path,"offset":offset,"ordinal":1}))?;
-        let dtype = if object["kind"] == "Dimension" {
-            object.clone()
-        } else {
-            object["syntax"]["dtype"]
-                .as_u64()
-                .map(|id| store.read_definition(id))
-                .transpose()?
-                .unwrap_or(Value::Null)
-        };
-        if let Some(key) = dtype["key"].as_str() {
-            let boolean = engine.with(|| {
-                crate::context::with_sets(|sets| {
-                    let node = sets.node(key)?;
-                    Ok(node.tag == "atom" && node.primitive == "boolean")
-                })
-            })?;
-            if boolean {
-                // Use the shared presentation rule before lexical aliases:
-                // a Boolean without a visible alias is false | true in Lua.
-                let form = engine.request(json!({"operation":"sets","method":"display_form","left":key,"bool":key,"aliases":[],"names":{}}))?;
-                descriptor["type"]["name"] = form["value"]["name"].clone();
-            }
-            if let Some((name, definition)) = alias(&engine, &store, &bindings, key)? {
-                descriptor["type"]["name"] = json!(name);
-                descriptor["type"]["definition"] = definition;
-            }
-        }
-        if let Some(key) = descriptor["domain"]["key"].as_str() {
-            if let Some((name, definition)) = alias(&engine, &store, &bindings, key)? {
-                descriptor["domain"]["name"] = json!(name);
-                descriptor["domain"]["definition"] = definition;
-            }
-        }
-        for metric in descriptor["metrics"].as_array_mut().into_iter().flatten() {
-            metric["origin"] = json!(if metric["definition"]["path"].as_str() == Some(path) {
-                "local"
-            } else {
-                "import"
-            });
-        }
-        Ok(
-            json!({"id":id,"object":object,"descriptor":descriptor,"revision":store.read_revision()}),
-        )
+        id = child;
     }
+    if store.read_stale(id)? {
+        return Ok(missing());
+    }
+    let object = store.read_definition(id)?;
+    if object["kind"] == "Error" {
+        return Err(object["message"]
+            .as_str()
+            .unwrap_or("invalid formula")
+            .into());
+    }
+    let mut seen = HashSet::new();
+    let mut descriptor = if request["operation"] == "hover"
+        && matches!(
+            object["kind"].as_str(),
+            Some("Project" | "Group" | "Namespace")
+        ) {
+        Value::Null
+    } else {
+        describe(
+            &store,
+            &engine,
+            id,
+            parts.last().copied().unwrap_or(""),
+            &mut seen,
+        )?
+    };
+    let bindings=engine.request(json!({"operation":"storage","method":"lexical_get","path":path,"offset":offset,"ordinal":1}))?;
+    let dtype = if object["kind"] == "Dimension" {
+        object.clone()
+    } else {
+        object["syntax"]["dtype"]
+            .as_u64()
+            .map(|id| store.read_definition(id))
+            .transpose()?
+            .unwrap_or(Value::Null)
+    };
+    if let Some(key) = dtype["key"].as_str() {
+        let boolean = engine.with(|| {
+            crate::context::with_sets(|sets| {
+                let node = sets.node(key)?;
+                Ok(node.tag == "atom" && node.primitive == "boolean")
+            })
+        })?;
+        if boolean {
+            // Use the shared presentation rule before lexical aliases:
+            // a Boolean without a visible alias is false | true in Lua.
+            let form = engine.request(json!({"operation":"sets","method":"display_form","left":key,"bool":key,"aliases":[],"names":{}}))?;
+            descriptor["type"]["name"] = form["value"]["name"].clone();
+        }
+        if let Some((name, definition)) = alias(&engine, &store, &bindings, key)? {
+            descriptor["type"]["name"] = json!(name);
+            descriptor["type"]["definition"] = definition;
+        }
+    }
+    if let Some(key) = descriptor["domain"]["key"].as_str() {
+        if let Some((name, definition)) = alias(&engine, &store, &bindings, key)? {
+            descriptor["domain"]["name"] = json!(name);
+            descriptor["domain"]["definition"] = definition;
+        }
+    }
+    for metric in descriptor["metrics"].as_array_mut().into_iter().flatten() {
+        metric["origin"] = json!(if metric["definition"]["path"].as_str() == Some(path) {
+            "local"
+        } else {
+            "import"
+        });
+    }
+    Ok(json!({"id":id,"object":object,"descriptor":descriptor,"revision":store.read_revision()}))
 }
 fn member(store: &Store, object: &Value, name: &str) -> Result<Option<u64>, CoreError> {
     if let Some(id) = object["members"]

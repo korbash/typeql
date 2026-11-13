@@ -93,7 +93,6 @@ pub fn evaluate_request(
             "position": position,
             "uri": uri,
             "syntax": syntax,
-            "locator": locator(&uri, position, &syntax),
         }),
         explorer,
     )?;
@@ -130,53 +129,11 @@ pub fn evaluate_explorer(
     parameters: Value,
     explorer: Option<&Explorer>,
 ) -> Result<Value, String> {
-    let request = prepare_explorer(root, &parameters)?;
+    let request = prepare_explorer(&parameters)?;
     worker.evaluate(root, "explorer", request, explorer)
 }
 
-fn anchor(syntax: &Value) -> String {
-    use std::hash::{Hash, Hasher};
-    let bindings: Vec<_> = syntax["bindings"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|b| json!([b["name"], b["declaration_start_offset"]]))
-        .collect();
-    let scopes: Vec<_> = syntax["lexical_scopes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|s| {
-            s["start_line"].as_u64().unwrap_or(0)
-                <= syntax["identifier"]["range"]["start"]["line"]
-                    .as_u64()
-                    .unwrap_or(0)
-                    + 1
-                && s["end_line"].as_u64().unwrap_or(0)
-                    > syntax["identifier"]["range"]["start"]["line"]
-                        .as_u64()
-                        .unwrap_or(0)
-        })
-        .map(|s| json!([s["start_byte"], s["parent"]]))
-        .collect();
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    json!([
-        syntax["identifier"],
-        syntax["role"],
-        syntax["expression"],
-        syntax["receiver"],
-        bindings,
-        scopes
-    ])
-    .to_string()
-    .hash(&mut hash);
-    format!("{:016x}", hash.finish())
-}
-fn locator(uri: &str, position: Position, syntax: &Value) -> Value {
-    json!({"uri":uri,"position":position,"anchor":anchor(syntax)})
-}
-fn prepare_explorer(root: &Path, params: &Value) -> Result<Value, String> {
-    let mut request = params.clone();
+fn prepare_explorer(params: &Value) -> Result<Value, String> {
     let args = params["args"]
         .as_array()
         .ok_or("Missing explorer arguments")?;
@@ -187,28 +144,13 @@ fn prepare_explorer(root: &Path, params: &Value) -> Result<Value, String> {
         let packet: Value =
             serde_json::from_str(args.get(1).and_then(Value::as_str).unwrap_or("{}"))
                 .map_err(|e| e.to_string())?;
-        if let Some(loc) = packet["selector"].get("locator") {
-            let uri = loc["uri"].as_str().ok_or("Missing expression file")?;
-            let source =
-                std::fs::read_to_string(locator_path(root, uri)?).map_err(|e| e.to_string())?;
-            let position: Position =
-                serde_json::from_value(loc["position"].clone()).map_err(|e| e.to_string())?;
-            let syntax = serde_json::to_value(
-                syntax::hover(&source, position)?
-                    .ok_or("Выражение удалено. Создайте ссылку заново из редактора.")?,
-            )
-            .map_err(|e| e.to_string())?;
-            if loc["anchor"].as_str() != Some(anchor(&syntax).as_str()) {
-                return Err(
-                    "Выражение изменилось или переместилось. Создайте ссылку заново из редактора."
-                        .into(),
-                );
-            }
-            request["target"] =
-                json!({"uri":uri,"source":source,"position":position,"syntax":syntax});
+        if packet["selector"].get("locator").is_some() {
+            // Editor expressions are resolved from the model's scopes
+            // (migration step 4); there is no query-time Lua evaluation.
+            return Err("Ссылки на выражения из редактора временно недоступны.".into());
         }
     }
-    Ok(request)
+    Ok(params.clone())
 }
 fn locator_path(root: &Path, uri: &str) -> Result<std::path::PathBuf, String> {
     let path = crate::platform::uri_path(uri)?;

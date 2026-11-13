@@ -270,27 +270,7 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             .module_conservative
             .take()
             .unwrap_or(policy.conservative);
-        let mut cached = db.load::<_, Definition>(Role::Definition, &id)?;
-        // Export reuse does not imply that every requested lexical capture is
-        // current. A change wave must publish those captures before readers run.
-        for offset in request["offsets"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_u64)
-        {
-            let offset = db.canonical_offset(path, offset)?;
-            let selector = format!("lexical:{}:{path}:{offset}:1", path.len());
-            let scope = db.find_selected_id(Role::Definition, &selector)?;
-            let current = match scope {
-                Some(scope) => !db.invalidated(scope)?,
-                None => false,
-            };
-            if !current {
-                cached = None;
-                break;
-            }
-        }
+        let cached = db.load::<_, Definition>(Role::Definition, &id)?;
         // Ordinary imports can progress independently of a failed saved
         // factory. Registry construction owns the saved-builder guard.
         return Ok(match cached {

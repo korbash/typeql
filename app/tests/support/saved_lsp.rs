@@ -175,16 +175,17 @@ impl Lsp {
     fn change(&mut self, version: i64, source: &str) {
         self.send(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":self.uri(),"version":version},"contentChanges":[{"text":source}]}}));
     }
-    fn hover(&mut self, id: i64, line: usize) {
-        let (line, character) = self
+    /// Hover reads only the model (architecture §7). view.lua is a consumer
+    /// outside it, so by default these scenarios hover `Model` in demo/model.lua.
+    fn hover(&mut self, id: i64) {
+        let (path, line, character) = self
             .target
-            .as_ref()
-            .map(|t| (t.1, t.2))
-            .unwrap_or((line, 16));
-        self.send(json!({"id":id,"method":"textDocument/hover","params":{"textDocument":{"uri":self.uri()},"position":{"line":line,"character":character}}}));
+            .clone()
+            .unwrap_or_else(|| (self.root.join("demo/model.lua"), 4, 8));
+        self.send(json!({"id":id,"method":"textDocument/hover","params":{"textDocument":{"uri":file_uri(&path)},"position":{"line":line,"character":character}}}));
     }
-    fn hover_ready(&mut self, id: i64, line: usize) -> Value {
-        self.hover(id, line);
+    fn hover_ready(&mut self, id: i64) -> Value {
+        self.hover(id);
         let reply = self.response(id);
         assert!(reply.get("error").is_none(), "{reply}");
         reply
@@ -290,21 +291,11 @@ impl Lsp {
         assert!(value.get("error").is_none(), "{value}");
         value["result"].clone()
     }
-    /// Queries must read the published revision; executing Lua for a query is
-    /// counted debt (until steps 4-5) and must not happen in these scenarios.
-    fn assert_no_lua_fallback(&mut self) {
-        let report = self.report();
-        assert_eq!(
-            report["lua_fallbacks"], 0,
-            "queries executed Lua: {}",
-            report["lua_fallback_reasons"]
-        );
-    }
     fn baseline() -> Self {
         let mut lsp = Self::new(0.);
         lsp.open(SOURCE);
         lsp.target = Some((lsp.root.join("demo/model.lua"), 4, 8));
-        string_hover(&lsp.hover_ready(2, 1));
+        string_hover(&lsp.hover_ready(2));
         lsp
     }
     fn cli(&self, command: &str) -> std::process::Output {

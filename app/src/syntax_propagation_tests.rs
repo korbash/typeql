@@ -43,15 +43,26 @@ impl Fixture {
         .unwrap()
         .did_save(&path);
     }
+    /// Queries read only the model (architecture §7): hover the named dimension
+    /// where models.lua returns it; its metric list shows the `field` type.
     fn hover(&self, worker: &mut Worker, name: &str) -> Value {
-        let source=format!("local p = require('sample.project')()\nlocal value = p.base.{name}.field\nlocal result = value\n");
-        fs::write(self.0.join("consumer.lua"), &source).unwrap();
+        let path = self.0.join("lua/sample/models.lua");
+        let source = fs::read_to_string(&path).unwrap();
+        let offset = source.find(&format!("return {name}")).unwrap() + "return ".len() + 1;
+        let prefix = &source[..offset];
         let position = Position {
-            line: 2,
-            character: 17,
+            line: prefix.matches('\n').count(),
+            character: prefix.rsplit('\n').next().unwrap().len(),
         };
         let probe = syntax::hover(&source, position).unwrap().unwrap();
-        worker.evaluate(&self.0,"hover",json!({"source":source,"uri":file_uri(&self.0.join("consumer.lua")),"position":position,"syntax":probe}),None).unwrap()
+        worker
+            .evaluate(
+                &self.0,
+                "hover",
+                json!({"source":source,"uri":file_uri(&path),"position":position,"syntax":probe}),
+                None,
+            )
+            .unwrap()
     }
     fn counts(&self) -> Value {
         let runtime = typeql_lsp::model_builder::ModelBuilder::shared(
@@ -70,7 +81,7 @@ impl Drop for Fixture {
         }
     }
 }
-const MODELS:&str="local tq=require('typeql')\nlocal function left(p) return p:dimension{name='Left',metrics={field=tq.returns(tq.String)}} end\nlocal function right(p) return p:dimension{name='Right',metrics={field=tq.returns(tq.String)}} end\nreturn {left=left,right=right}\n";
+const MODELS:&str="local tq=require('typeql')\nlocal function left(p) local Left=p:dimension{name='Left',metrics={field=tq.returns(tq.String)}};return Left end\nlocal function right(p) local Right=p:dimension{name='Right',metrics={field=tq.returns(tq.String)}};return Right end\nreturn {left=left,right=right}\n";
 
 #[test]
 fn another_declaration_in_the_changed_file_is_current_before_recalculation() {
@@ -125,7 +136,9 @@ fn a_broken_constructor_keeps_other_constructors_and_their_consumers_current() {
     assert_eq!(counts["modules"], json!(["sample.models"]), "{counts}");
     assert_eq!(counts["factory_calls"], 1, "{counts}");
     assert!(counts["new_cells"].as_u64().unwrap_or(0) > 0, "{counts}");
-    current(&fixture.hover(&mut worker, "Right"), "not_()");
+    // models.lua has a syntax error: its scopes no longer match the saved
+    // text, so the model has no answer there (returns with migration step 4).
+    assert!(fixture.hover(&mut worker, "Right").is_null());
     let diagnostics = typeql_lsp::requests::evaluate_diagnostic(
         &mut worker,
         &fixture.0,

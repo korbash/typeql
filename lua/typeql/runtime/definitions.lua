@@ -591,13 +591,6 @@ local function known_id(value)
   return ids[value]
 end
 M.known_id=known_id
-function M.address(value)
-  local root=current_registry and ids[current_registry]
-  local target=known_id(value)
-  if not root or not target then return nil end
-  local paths=N.request{operation='storage',method='definition_addresses',root=root,target=target}
-  return paths[1]
-end
 function M.visible(value,name,types)
   local id=known_id(value)
   if not id then return nil end

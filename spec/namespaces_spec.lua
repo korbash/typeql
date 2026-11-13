@@ -125,22 +125,6 @@ describe('Project namespaces',function()
     expect.contains(text.exportDefinition.path,'spec/namespaces_spec.lua')
     expect.equal(ns.Text,tq.String)
   end)
-  it('resolves completion, documentation and source definitions through the LSP adapters',function()
-    local paths=require('typeql.paths')
-    local source="local m=require('spec.namespace_fixture').model()\nlocal core=m.project:namespace('core')\nlocal value=core.double\n"
-    local request={uri=paths.to_uri(paths.absolute('spec/namespace_buffer.lua')),source=source,
-      position={line=2,character=18},syntax={role='field',receiver='core',expression='core.double',prefix='',
-        identifier={name='double'},line_start_offset=assert(source:find('local value',1,true))}}
-    local completion=require('typeql.lsp.completion').evaluate(request)
-    local found={};for _,item in ipairs(completion.items) do found[item.label]=true end
-    expect.truthy(found.Items);expect.truthy(found.double);expect.truthy(found.query)
-    local hover=require('typeql.lsp.hover').evaluate(request)
-    expect.contains(hover.contents.value,'Twice the amount.')
-    local definition=require('typeql.lsp.definition').evaluate(request)
-    expect.contains(paths.from_uri(definition.uri),'spec/namespace_fixture.lua')
-    local p,raw,core=model()
-    expect.equal(definition.range.start.line,I.definition(core.double).line-1)
-  end)
   it('instantiates one required module independently for different projects',function()
     local module=require('spec.namespace_fixture')
     local first,raw1,core1=model()

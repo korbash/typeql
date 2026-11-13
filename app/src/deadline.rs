@@ -8,7 +8,6 @@ pub(crate) struct Deadline {
 }
 #[derive(Clone, Copy)]
 pub(crate) enum Budget {
-    Interactive,
     Editor,
     Explorer,
     Rebuild,
@@ -21,13 +20,7 @@ struct Policy {
     maximum: u64,
     reason: &'static str,
 }
-const POLICIES: [Policy; 6] = [
-    Policy {
-        environment: "",
-        milliseconds: 1800,
-        maximum: 1800,
-        reason: "Interactive Lua evaluation exceeded the 1800 ms request budget",
-    },
+const POLICIES: [Policy; 5] = [
     Policy {
         environment: "TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS",
         milliseconds: 5000,
@@ -60,10 +53,6 @@ const POLICIES: [Policy; 6] = [
     },
 ];
 impl Deadline {
-    #[cfg(test)]
-    pub fn reason(budget: Budget) -> &'static str {
-        POLICIES[budget as usize].reason
-    }
     pub fn new(budget: Budget) -> Self {
         let policy = &POLICIES[budget as usize];
         let millis = std::env::var(policy.environment)

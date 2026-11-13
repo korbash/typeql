@@ -17,22 +17,7 @@
       "hover",
       0,
       11,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`require`](file://$SDK_ROOT/lua/typeql/lsp/session.lua#L313)\n\n```lua\nrequire(name)\n```\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2265623161363735353034353530346532222c22706f736974696f6e223a7b22636861726163746572223a31312c226c696e65223a307d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2265623161363735353034353530346532222c22706f736974696f6e223a7b22636861726163746572223a31312c226c696e65223a307d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 18,
-            "line": 0
-          },
-          "start": {
-            "character": 11,
-            "line": 0
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -53,22 +38,7 @@
       "hover",
       1,
       13,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`project`](file://$SDK_ROOT/lua/typeql/project.lua#L58)\n\n```lua\nproject()\n```\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2237303639333839396261386265383532222c22706f736974696f6e223a7b22636861726163746572223a31332c226c696e65223a317d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2237303639333839396261386265383532222c22706f736974696f6e223a7b22636861726163746572223a31332c226c696e65223a317d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 20,
-            "line": 1
-          },
-          "start": {
-            "character": 13,
-            "line": 1
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -77,14 +47,7 @@
       13,
       {
         "isIncomplete": false,
-        "items": [
-          {
-            "detail": "function",
-            "kind": 3,
-            "label": "project",
-            "sortText": "1_project"
-          }
-        ]
+        "items": []
       }
     ],
     [
@@ -121,22 +84,7 @@
       "hover",
       2,
       15,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L3)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L3)\n\n**Имена в неймспейсах:**\n- `example.Item`\n\n**Common functions**\n`alias()`, `as_type()`, `assign()`, `contains()`, `count()`, `describe()`, `descriptions()`, `doc()`, `drop()`, `fact()`, `filter()`, `from()`, `in_()`, `interface()`, `ir()`, `keys()`, `literal()`, `materialization()`, `materialized_as()`, `members()`, `membership()`, `metrics()`, `named()`, `nest()`, `not_in()`, `operations()`, `parameter()`, `rename()`, `returns()`, `select()`, `storage_fields()`\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2233383830613165373263656135663162222c22706f736974696f6e223a7b22636861726163746572223a31352c226c696e65223a327d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2233383830613165373263656135663162222c22706f736974696f6e223a7b22636861726163746572223a31352c226c696e65223a327d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 24,
-            "line": 2
-          },
-          "start": {
-            "character": 15,
-            "line": 2
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -182,22 +130,7 @@
       "hover",
       2,
       36,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**dimension:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `coalesce()`, `count()`, `cube()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `in_()`, `interface()`, `ir()`, `is_not_null()`, `is_null()`, `isin()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `map()`, `max()`, `members()`, `membership()`, `metrics()`, `min()`, `named()`, `ne()`, `not_in()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `where()`\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2236626234316561303238323761343761222c22706f736974696f6e223a7b22636861726163746572223a33362c226c696e65223a327d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2236626234316561303238323761343761222c22706f736974696f6e223a7b22636861726163746572223a33362c226c696e65223a327d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 42,
-            "line": 2
-          },
-          "start": {
-            "character": 36,
-            "line": 2
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -206,14 +139,7 @@
       36,
       {
         "isIncomplete": false,
-        "items": [
-          {
-            "detail": "String",
-            "kind": 7,
-            "label": "String",
-            "sortText": "1_String"
-          }
-        ]
+        "items": []
       }
     ],
     [
@@ -228,22 +154,7 @@
       "hover",
       3,
       2,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L3) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`id`](file://$SDK_ROOT/examples/project.lua#L4)\n\nInvertible on its image.\n\n**Metrics**\n- [`id`](file://$SDK_ROOT/examples/project.lua#L4): [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4) — full · local\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `cube()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `in_()`, `interface()`, `ir()`, `is_not_null()`, `is_null()`, `isin()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `map()`, `max()`, `members()`, `membership()`, `metrics()`, `min()`, `named()`, `ne()`, `not_in()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `where()`\n\n**Expression**\n```lua\nItem_d1.__fact\n```\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2236613261303636616137383265623661222c22706f736974696f6e223a7b22636861726163746572223a322c226c696e65223a337d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2236613261303636616137383265623661222c22706f736974696f6e223a7b22636861726163746572223a322c226c696e65223a337d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 8,
-            "line": 3
-          },
-          "start": {
-            "character": 2,
-            "line": 3
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -282,22 +193,7 @@
       "hover",
       3,
       15,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L3) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`id`](file://$SDK_ROOT/examples/project.lua#L4)\n\nInvertible on its image.\n\n**Metrics**\n- [`id`](file://$SDK_ROOT/examples/project.lua#L4): [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4) — full · local\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `cube()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `in_()`, `interface()`, `ir()`, `is_not_null()`, `is_null()`, `isin()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `map()`, `max()`, `members()`, `membership()`, `metrics()`, `min()`, `named()`, `ne()`, `not_in()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `where()`\n\n**Expression**\n```lua\nItem_d1.__fact\n```\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2265343235646165633964306334646364222c22706f736974696f6e223a7b22636861726163746572223a31352c226c696e65223a337d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2265343235646165633964306334646364222c22706f736974696f6e223a7b22636861726163746572223a31352c226c696e65223a337d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 19,
-            "line": 3
-          },
-          "start": {
-            "character": 15,
-            "line": 3
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -311,22 +207,7 @@
       "hover",
       3,
       24,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**dimension:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `coalesce()`, `count()`, `cube()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `in_()`, `interface()`, `ir()`, `is_not_null()`, `is_null()`, `isin()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `map()`, `max()`, `members()`, `membership()`, `metrics()`, `min()`, `named()`, `ne()`, `not_in()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `where()`\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2234376361363136616235336432396135222c22706f736974696f6e223a7b22636861726163746572223a32342c226c696e65223a337d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2234376361363136616235336432396135222c22706f736974696f6e223a7b22636861726163746572223a32342c226c696e65223a337d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 30,
-            "line": 3
-          },
-          "start": {
-            "character": 24,
-            "line": 3
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -335,14 +216,7 @@
       24,
       {
         "isIncomplete": false,
-        "items": [
-          {
-            "detail": "String",
-            "kind": 7,
-            "label": "String",
-            "sortText": "1_String"
-          }
-        ]
+        "items": []
       }
     ],
     [
@@ -357,22 +231,7 @@
       "hover",
       4,
       2,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L3) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`label`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `cube()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `in_()`, `interface()`, `ir()`, `is_not_null()`, `is_null()`, `isin()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `map()`, `max()`, `members()`, `membership()`, `metrics()`, `min()`, `named()`, `ne()`, `not_in()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `where()`\n\n**Expression**\n```lua\nItem_d1.m3_label\n```\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2261633736353964633033633632343733222c22706f736974696f6e223a7b22636861726163746572223a322c226c696e65223a347d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2261633736353964633033633632343733222c22706f736974696f6e223a7b22636861726163746572223a322c226c696e65223a347d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 8,
-            "line": 4
-          },
-          "start": {
-            "character": 2,
-            "line": 4
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -411,22 +270,7 @@
       "hover",
       4,
       15,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L3) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`label`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `cube()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `in_()`, `interface()`, `ir()`, `is_not_null()`, `is_null()`, `isin()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `map()`, `max()`, `members()`, `membership()`, `metrics()`, `min()`, `named()`, `ne()`, `not_in()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `where()`\n\n**Expression**\n```lua\nItem_d1.m3_label\n```\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2235396132343130346564313838303935222c22706f736974696f6e223a7b22636861726163746572223a31352c226c696e65223a347d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2235396132343130346564313838303935222c22706f736974696f6e223a7b22636861726163746572223a31352c226c696e65223a347d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 22,
-            "line": 4
-          },
-          "start": {
-            "character": 15,
-            "line": 4
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -440,22 +284,7 @@
       "hover",
       4,
       27,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**dimension:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `coalesce()`, `count()`, `cube()`, `descriptions()`, `doc()`, `eq()`, `fact()`, `from()`, `gt()`, `gte()`, `in_()`, `interface()`, `ir()`, `is_not_null()`, `is_null()`, `isin()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `map()`, `max()`, `members()`, `membership()`, `metrics()`, `min()`, `named()`, `ne()`, `not_in()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `where()`\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2263323436323562656534386363353762222c22706f736974696f6e223a7b22636861726163746572223a32372c226c696e65223a347d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2263323436323562656534386363353762222c22706f736974696f6e223a7b22636861726163746572223a32372c226c696e65223a347d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 33,
-            "line": 4
-          },
-          "start": {
-            "character": 27,
-            "line": 4
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -464,14 +293,7 @@
       27,
       {
         "isIncomplete": false,
-        "items": [
-          {
-            "detail": "String",
-            "kind": 7,
-            "label": "String",
-            "sortText": "1_String"
-          }
-        ]
+        "items": []
       }
     ],
     [
@@ -479,22 +301,7 @@
       "hover",
       5,
       6,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L3)\n\nDeclared at [`Items`](file://$SDK_ROOT/examples/project.lua#L3)\n\n**Metrics**\n- [`id`](file://$SDK_ROOT/examples/project.lua#L4): [`Item`](file://$SDK_ROOT/examples/project.lua#L3) — full · local\n- [`label`](file://$SDK_ROOT/examples/project.lua#L5): [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4) — full · local\n\n**Common functions**\n`alias()`, `as_type()`, `assign()`, `contains()`, `count()`, `describe()`, `descriptions()`, `doc()`, `drop()`, `fact()`, `filter()`, `from()`, `in_()`, `interface()`, `ir()`, `keys()`, `literal()`, `materialization()`, `materialized_as()`, `members()`, `membership()`, `metrics()`, `named()`, `nest()`, `not_in()`, `operations()`, `parameter()`, `rename()`, `returns()`, `select()`, `storage_fields()`\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2236363435653831393239663962623739222c22706f736974696f6e223a7b22636861726163746572223a362c226c696e65223a357d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2236363435653831393239663962623739222c22706f736974696f6e223a7b22636861726163746572223a362c226c696e65223a357d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 11,
-            "line": 5
-          },
-          "start": {
-            "character": 6,
-            "line": 5
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -508,22 +315,7 @@
       "hover",
       5,
       16,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L3)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L3)\n\n**Metrics**\n- [`id`](file://$SDK_ROOT/examples/project.lua#L4): [`Item`](file://$SDK_ROOT/examples/project.lua#L3) — full · local\n- [`label`](file://$SDK_ROOT/examples/project.lua#L5): [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4) — full · local\n\n**Common functions**\n`alias()`, `as_type()`, `assign()`, `contains()`, `count()`, `describe()`, `descriptions()`, `doc()`, `drop()`, `fact()`, `filter()`, `from()`, `in_()`, `interface()`, `ir()`, `keys()`, `literal()`, `materialization()`, `materialized_as()`, `members()`, `membership()`, `metrics()`, `named()`, `nest()`, `not_in()`, `operations()`, `parameter()`, `rename()`, `returns()`, `select()`, `storage_fields()`\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2236336464346162623336333436316335222c22706f736974696f6e223a7b22636861726163746572223a31362c226c696e65223a357d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2236336464346162623336333436316335222c22706f736974696f6e223a7b22636861726163746572223a31362c226c696e65223a357d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 21,
-            "line": 5
-          },
-          "start": {
-            "character": 16,
-            "line": 5
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -540,22 +332,7 @@
       "hover",
       5,
       22,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L3)\n\nDeclared at [`items`](file://$SDK_ROOT/examples/project.lua#L3)\n\n**Metrics**\n- [`id`](file://$SDK_ROOT/examples/project.lua#L4): [`Item`](file://$SDK_ROOT/examples/project.lua#L3) — full · local\n- [`label`](file://$SDK_ROOT/examples/project.lua#L5): [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4) — full · local\n\n**Common functions**\n`alias()`, `as_type()`, `assign()`, `contains()`, `count()`, `describe()`, `descriptions()`, `doc()`, `drop()`, `fact()`, `filter()`, `from()`, `in_()`, `interface()`, `ir()`, `keys()`, `literal()`, `materialization()`, `materialized_as()`, `members()`, `membership()`, `metrics()`, `named()`, `nest()`, `not_in()`, `operations()`, `parameter()`, `rename()`, `returns()`, `select()`, `storage_fields()`\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2236616665356237656539613334633661222c22706f736974696f6e223a7b22636861726163746572223a32322c226c696e65223a357d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2236616665356237656539613334633661222c22706f736974696f6e223a7b22636861726163746572223a32322c226c696e65223a357d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 29,
-            "line": 5
-          },
-          "start": {
-            "character": 22,
-            "line": 5
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -584,22 +361,7 @@
       "hover",
       5,
       43,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L3) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`id`](file://$SDK_ROOT/examples/project.lua#L4)\n\nInvertible on its image.\n\n**Metrics**\n- [`id`](file://$SDK_ROOT/examples/project.lua#L4): [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4) — full · local\n- [`label`](file://$SDK_ROOT/examples/project.lua#L5): [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4) — full · local\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `cube()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `in_()`, `interface()`, `ir()`, `is_not_null()`, `is_null()`, `isin()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `map()`, `max()`, `members()`, `membership()`, `metrics()`, `min()`, `named()`, `ne()`, `not_in()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `where()`\n\n**Expression**\n```lua\nItem_d1.__fact\n```\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2234393465393965663438626334636336222c22706f736974696f6e223a7b22636861726163746572223a34332c226c696e65223a357d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2234393465393965663438626334636336222c22706f736974696f6e223a7b22636861726163746572223a34332c226c696e65223a357d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 45,
-            "line": 5
-          },
-          "start": {
-            "character": 43,
-            "line": 5
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -638,22 +400,7 @@
       "hover",
       5,
       60,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L3) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`label`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `cube()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `in_()`, `interface()`, `ir()`, `is_not_null()`, `is_null()`, `isin()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `map()`, `max()`, `members()`, `membership()`, `metrics()`, `min()`, `named()`, `ne()`, `not_in()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `where()`\n\n**Expression**\n```lua\nItem_d1.m3_label\n```\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2266313961636263373134376432646463222c22706f736974696f6e223a7b22636861726163746572223a36302c226c696e65223a357d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2266313961636263373134376432646463222c22706f736974696f6e223a7b22636861726163746572223a36302c226c696e65223a357d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 65,
-            "line": 5
-          },
-          "start": {
-            "character": 60,
-            "line": 5
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -692,22 +439,7 @@
       "hover",
       6,
       5,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L3)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L3)\n\n**Имена в неймспейсах:**\n- `example.Item`\n\n`:from(...)`\n\n**Metrics**\n- [`id`](file://$SDK_ROOT/examples/project.lua#L4): [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4) — full · local\n- [`label`](file://$SDK_ROOT/examples/project.lua#L5): [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4) — full · local\n\n**Common functions**\n`alias()`, `as_type()`, `assign()`, `contains()`, `count()`, `describe()`, `descriptions()`, `doc()`, `drop()`, `fact()`, `filter()`, `from()`, `in_()`, `interface()`, `ir()`, `keys()`, `literal()`, `materialization()`, `materialized_as()`, `members()`, `membership()`, `metrics()`, `named()`, `nest()`, `not_in()`, `operations()`, `parameter()`, `rename()`, `returns()`, `select()`, `storage_fields()`\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2237636531656130333766626632623133222c22706f736974696f6e223a7b22636861726163746572223a352c226c696e65223a367d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2237636531656130333766626632623133222c22706f736974696f6e223a7b22636861726163746572223a352c226c696e65223a367d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 9,
-            "line": 6
-          },
-          "start": {
-            "character": 5,
-            "line": 6
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -731,22 +463,7 @@
       "hover",
       6,
       10,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L3)\n\nDeclared at [`Items`](file://$SDK_ROOT/examples/project.lua#L3)\n\n**Metrics**\n- [`id`](file://$SDK_ROOT/examples/project.lua#L4): [`Item`](file://$SDK_ROOT/examples/project.lua#L3) — full · local\n- [`label`](file://$SDK_ROOT/examples/project.lua#L5): [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4) — full · local\n\n**Common functions**\n`alias()`, `as_type()`, `assign()`, `contains()`, `count()`, `describe()`, `descriptions()`, `doc()`, `drop()`, `fact()`, `filter()`, `from()`, `in_()`, `interface()`, `ir()`, `keys()`, `literal()`, `materialization()`, `materialized_as()`, `members()`, `membership()`, `metrics()`, `named()`, `nest()`, `not_in()`, `operations()`, `parameter()`, `rename()`, `returns()`, `select()`, `storage_fields()`\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2263666464336134353934346162383038222c22706f736974696f6e223a7b22636861726163746572223a31302c226c696e65223a367d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2263666464336134353934346162383038222c22706f736974696f6e223a7b22636861726163746572223a31302c226c696e65223a367d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 15,
-            "line": 6
-          },
-          "start": {
-            "character": 10,
-            "line": 6
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -760,22 +477,7 @@
       "hover",
       7,
       2,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`function`](file://$SDK_ROOT/lua/typeql/project.lua#L78)\n\n```lua\nfunction(self, spec)\n```\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2261396330633665376436363033336436222c22706f736974696f6e223a7b22636861726163746572223a322c226c696e65223a377d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2261396330633665376436363033336436222c22706f736974696f6e223a7b22636861726163746572223a322c226c696e65223a377d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 8,
-            "line": 7
-          },
-          "start": {
-            "character": 2,
-            "line": 7
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -828,22 +530,7 @@
       "hover",
       9,
       12,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`result`](file://$SDK_ROOT/lua/typeql/dimensions/schema.lua#L421)\n\n```lua\nresult(description, columns)\n```\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2265376261656630623834623062363665222c22706f736974696f6e223a7b22636861726163746572223a31322c226c696e65223a397d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2265376261656630623834623062363665222c22706f736974696f6e223a7b22636861726163746572223a31322c226c696e65223a397d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 18,
-            "line": 9
-          },
-          "start": {
-            "character": 12,
-            "line": 9
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -852,14 +539,7 @@
       12,
       {
         "isIncomplete": false,
-        "items": [
-          {
-            "detail": "function",
-            "kind": 3,
-            "label": "result",
-            "sortText": "1_result"
-          }
-        ]
+        "items": []
       }
     ],
     [
@@ -867,44 +547,14 @@
       "hover",
       9,
       38,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L3)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L3)\n\n**Имена в неймспейсах:**\n- `example.Item`\n\n**Metrics**\n- [`id`](file://$SDK_ROOT/examples/project.lua#L4): [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4) — full · outer\n- [`label`](file://$SDK_ROOT/examples/project.lua#L5): [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4) — full · outer\n\n**Common functions**\n`alias()`, `as_type()`, `assign()`, `contains()`, `count()`, `describe()`, `descriptions()`, `doc()`, `drop()`, `fact()`, `filter()`, `from()`, `in_()`, `interface()`, `ir()`, `keys()`, `literal()`, `materialization()`, `materialized_as()`, `members()`, `membership()`, `metrics()`, `named()`, `nest()`, `not_in()`, `operations()`, `parameter()`, `rename()`, `returns()`, `select()`, `storage_fields()`\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2266653965376330653731633034666132222c22706f736974696f6e223a7b22636861726163746572223a33382c226c696e65223a397d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2266653965376330653731633034666132222c22706f736974696f6e223a7b22636861726163746572223a33382c226c696e65223a397d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 42,
-            "line": 9
-          },
-          "start": {
-            "character": 38,
-            "line": 9
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
       "hover",
       9,
       43,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L3) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`id`](file://$SDK_ROOT/examples/project.lua#L4)\n\nInvertible on its image.\n\n**Metrics**\n- [`id`](file://$SDK_ROOT/examples/project.lua#L4): [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4) — full · outer\n- [`label`](file://$SDK_ROOT/examples/project.lua#L5): [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4) — full · outer\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `cube()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `in_()`, `interface()`, `ir()`, `is_not_null()`, `is_null()`, `isin()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `map()`, `max()`, `members()`, `membership()`, `metrics()`, `min()`, `named()`, `ne()`, `not_in()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `where()`\n\n**Expression**\n```lua\nItem_d1.__fact\n```\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2237323439383938393333613766626637222c22706f736974696f6e223a7b22636861726163746572223a34332c226c696e65223a397d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2237323439383938393333613766626637222c22706f736974696f6e223a7b22636861726163746572223a34332c226c696e65223a397d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 45,
-            "line": 9
-          },
-          "start": {
-            "character": 43,
-            "line": 9
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -913,18 +563,7 @@
       43,
       {
         "isIncomplete": false,
-        "items": [
-          {
-            "detail": "String · full · outer",
-            "documentation": {
-              "kind": "markdown",
-              "value": "\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L4)"
-            },
-            "kind": 5,
-            "label": "id",
-            "sortText": "1_id"
-          }
-        ]
+        "items": []
       }
     ],
     [
@@ -932,44 +571,14 @@
       "hover",
       9,
       60,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L3)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L3)\n\n**Имена в неймспейсах:**\n- `example.Item`\n\n**Metrics**\n- [`id`](file://$SDK_ROOT/examples/project.lua#L4): [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4) — full · outer\n- [`label`](file://$SDK_ROOT/examples/project.lua#L5): [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4) — full · outer\n\n**Common functions**\n`alias()`, `as_type()`, `assign()`, `contains()`, `count()`, `describe()`, `descriptions()`, `doc()`, `drop()`, `fact()`, `filter()`, `from()`, `in_()`, `interface()`, `ir()`, `keys()`, `literal()`, `materialization()`, `materialized_as()`, `members()`, `membership()`, `metrics()`, `named()`, `nest()`, `not_in()`, `operations()`, `parameter()`, `rename()`, `returns()`, `select()`, `storage_fields()`\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2238383562396638636364393864323331222c22706f736974696f6e223a7b22636861726163746572223a36302c226c696e65223a397d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2238383562396638636364393864323331222c22706f736974696f6e223a7b22636861726163746572223a36302c226c696e65223a397d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 64,
-            "line": 9
-          },
-          "start": {
-            "character": 60,
-            "line": 9
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
       "hover",
       9,
       65,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L3) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`label`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `cube()`, `defined()`, `descriptions()`, `doc()`, `eq()`, `gt()`, `gte()`, `in_()`, `interface()`, `ir()`, `is_not_null()`, `is_null()`, `isin()`, `keys()`, `lag()`, `literal()`, `lt()`, `lte()`, `map()`, `max()`, `members()`, `membership()`, `metrics()`, `min()`, `named()`, `ne()`, `not_in()`, `operations()`, `parameter()`, `returns()`, `row_number()`, `storage_fields()`, `top()`, `uniq()`, `where()`\n\n**Expression**\n```lua\nItem_d1.m3_label\n```\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2264376566306139623337313934623938222c22706f736974696f6e223a7b22636861726163746572223a36352c226c696e65223a397d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2264376566306139623337313934623938222c22706f736974696f6e223a7b22636861726163746572223a36352c226c696e65223a397d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 70,
-            "line": 9
-          },
-          "start": {
-            "character": 65,
-            "line": 9
-          }
-        }
-      }
+      null
     ],
     [
       "examples/project.lua",
@@ -978,18 +587,7 @@
       65,
       {
         "isIncomplete": false,
-        "items": [
-          {
-            "detail": "String · full · outer",
-            "documentation": {
-              "kind": "markdown",
-              "value": "\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L5)"
-            },
-            "kind": 5,
-            "label": "label",
-            "sortText": "1_label"
-          }
-        ]
+        "items": []
       }
     ],
     [
@@ -1048,22 +646,7 @@
       "hover",
       12,
       127,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L3)\n\nDeclared at [`Items`](file://$SDK_ROOT/examples/project.lua#L3)\n\n**Metrics**\n- [`id`](file://$SDK_ROOT/examples/project.lua#L4): [`Item`](file://$SDK_ROOT/examples/project.lua#L3) — full · outer\n- [`label`](file://$SDK_ROOT/examples/project.lua#L5): [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4) — full · outer\n\n**Common functions**\n`alias()`, `as_type()`, `assign()`, `contains()`, `count()`, `describe()`, `descriptions()`, `doc()`, `drop()`, `fact()`, `filter()`, `from()`, `in_()`, `interface()`, `ir()`, `keys()`, `literal()`, `materialization()`, `materialized_as()`, `members()`, `membership()`, `metrics()`, `named()`, `nest()`, `not_in()`, `operations()`, `parameter()`, `rename()`, `returns()`, `select()`, `storage_fields()`\n\n[Исследовать dimension или метрику в вебе ↗](http://localhost:4310/e/7b22616e63686f72223a2264356533323136386262303761353664222c22706f736974696f6e223a7b22636861726163746572223a3132372c226c696e65223a31327d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d?inspect=1)\n\n[Открыть SQL и результат ↗](http://localhost:4310/e/7b22616e63686f72223a2264356533323136386262303761353664222c22706f736974696f6e223a7b22636861726163746572223a3132372c226c696e65223a31327d2c22757269223a2266696c653a2f2f2453444b5f524f4f542f6578616d706c65732f70726f6a6563742e6c7561227d)"
-        },
-        "range": {
-          "end": {
-            "character": 132,
-            "line": 12
-          },
-          "start": {
-            "character": 127,
-            "line": 12
-          }
-        }
-      }
+      null
     ]
   ]
 }

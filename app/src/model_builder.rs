@@ -26,9 +26,6 @@ struct Status {
     listeners: HashMap<u64, Listener>,
     operations: VecDeque<SavedOperation>,
     active_operation: Option<Arc<AtomicBool>>,
-    /// Queries answered by executing Lua instead of reading the published
-    /// revision, by `operation:reason` (debt until steps 4-5).
-    lua_fallbacks: BTreeMap<String, u64>,
 }
 type Answer = Arc<Mutex<Option<Result<Value, String>>>>;
 /// Queries are answered on the builder thread after the rebuild they waited
@@ -312,7 +309,7 @@ impl ModelBuilder {
         let status = self.shared.status.lock().unwrap();
         let files = self.host.saved_files().unwrap();
         Ok(
-            json!({"revision":files.revision().map_err(|e|e.to_string())?,"pending":files.pending().map_err(|e|e.to_string())?,"building":status.running.is_some(),"builds":status.builds,"lua_fallbacks":status.lua_fallbacks.values().sum::<u64>(),"lua_fallback_reasons":status.lua_fallbacks,"attempt":status.report,"parse_work":typeql_protocol::lua::parse_work(),"cells":self.host.read_model(json!({"kind":"inspect_cells"}))?,"names":self.host.read_model(json!({"kind":"inspect_names"}))?}),
+            json!({"revision":files.revision().map_err(|e|e.to_string())?,"pending":files.pending().map_err(|e|e.to_string())?,"building":status.running.is_some(),"builds":status.builds,"attempt":status.report,"parse_work":typeql_protocol::lua::parse_work(),"cells":self.host.read_model(json!({"kind":"inspect_cells"}))?,"names":self.host.read_model(json!({"kind":"inspect_names"}))?}),
         )
     }
     pub(crate) fn module_failures(&self) -> Result<BTreeMap<String, String>, String> {
@@ -493,7 +490,6 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
                 worker.set_cancellation(shared.stop.clone());
                 let mut status = shared.status.lock().unwrap();
                 status.active_operation = None;
-                status.lua_fallbacks = worker.lua_fallbacks.clone();
                 shared.wake.notify_all();
                 continue;
             }

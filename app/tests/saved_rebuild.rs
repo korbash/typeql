@@ -4,12 +4,11 @@ fn did_change_without_save_uses_disk_hover() {
     let mut lsp = Lsp::baseline();
     let before = lsp.builds();
     lsp.change(2, &SOURCE.replace("p.Model.field", "true"));
-    string_hover(&lsp.hover_ready(3, 1));
+    string_hover(&lsp.hover_ready(3));
     assert_eq!(lsp.builds(), before);
     let r = lsp.report();
     assert_eq!(r["attempt"]["modules_executed"], 0);
     assert_eq!(r["attempt"]["new_cells"], 0);
-    lsp.assert_no_lua_fallback();
 }
 #[test]
 fn save_records_pending_without_parse_or_lua() {
@@ -22,14 +21,13 @@ fn save_records_pending_without_parse_or_lua() {
     assert_eq!(after["attempt"], before["attempt"]);
     assert_eq!(lsp.builds(), runs);
     assert!(!after["pending"].as_object().unwrap().is_empty());
-    lsp.assert_no_lua_fallback();
 }
 #[test]
 fn first_request_after_save_rebuilds_and_waits() {
     let mut lsp = Lsp::baseline();
     let before = lsp.report();
     lsp.saved("demo/model.lua", &model(0., "Bool"));
-    let reply = lsp.hover_ready(3, 1);
+    let reply = lsp.hover_ready(3);
     assert!(
         reply["result"]["contents"]["value"]
             .as_str()
@@ -40,7 +38,6 @@ fn first_request_after_save_rebuilds_and_waits() {
     assert!(after["revision"].as_u64() > before["revision"].as_u64());
     assert_eq!(after["attempt"]["status"], "success");
     assert!(lsp.cli("check").status.success());
-    lsp.assert_no_lua_fallback();
 }
 #[test]
 fn two_saves_coalesce_until_one_request() {
@@ -49,7 +46,7 @@ fn two_saves_coalesce_until_one_request() {
     let runs = lsp.builds();
     lsp.saved("demo/model.lua", &model(0., "Bool"));
     lsp.saved("demo/model.lua", &model(0., "Number"));
-    let reply = lsp.hover_ready(3, 1);
+    let reply = lsp.hover_ready(3);
     assert!(
         reply["result"]["contents"]["value"]
             .as_str()
@@ -63,7 +60,6 @@ fn two_saves_coalesce_until_one_request() {
     );
     assert_eq!(lsp.builds(), runs + 1);
     assert_eq!(after["attempt"]["modules_executed"], 1);
-    lsp.assert_no_lua_fallback();
 }
 #[test]
 fn request_without_save_reports_zero_rebuild_work() {
@@ -72,15 +68,13 @@ fn request_without_save_reports_zero_rebuild_work() {
     let inventory = lsp.report();
     let cells = inventory["cells"].clone();
     let names = inventory["names"].clone();
-    lsp.target = None;
     for id in 3..6 {
-        string_hover(&lsp.hover_ready(id, 1));
+        string_hover(&lsp.hover_ready(id));
         let r = lsp.report();
         assert_eq!(
             r["cells"], cells,
-            "hovering a saved consumer must not add model cells or names"
+            "a query must not add model cells or names"
         );
-        assert!(!r["cells"].as_object().unwrap().contains_key("view"));
         assert_eq!(
             r["names"], names,
             "query must preserve current model name metadata"
@@ -96,15 +90,6 @@ fn request_without_save_reports_zero_rebuild_work() {
         }
     }
     assert_eq!(lsp.builds(), runs);
-    // Known debt until step 4: view.lua is not part of the model, so its Lua
-    // scope was never captured and each hover executes Lua. Pin the exact count
-    // so any other fallback (or a fix) is visible.
-    let report = lsp.report();
-    assert_eq!(
-        report["lua_fallback_reasons"],
-        json!({"hover:uncaptured-scope": 3}),
-        "{report}"
-    );
 }
 fn gate() -> String {
     r#"local f=assert(io.open('executor-pid','w'));local p=assert(io.open('/proc/self/stat'));local pid=p:read('*l'):match('^%d+');p:close();f:write(pid);f:close();os.execute('if mkdir gate-once 2>/dev/null; then kill -STOP '..pid..'; fi');"#.into()
@@ -144,7 +129,7 @@ fn save_during_rebuild_waits_for_the_next_revision() {
         let gated = model(0., "Number")
             .replace("local p=tq.project();", &(gate() + "local p=tq.project();"));
         lsp.saved("demo/model.lua", &gated);
-        lsp.hover(3, 1);
+        lsp.hover(3);
         stopped_executor(&lsp);
         eprintln!("A6 {kind}: executor stopped");
         lsp.saved("demo/model.lua", &model(0., kind));
@@ -153,7 +138,7 @@ fn save_during_rebuild_waits_for_the_next_revision() {
         eprintln!("A6 {kind}: control report acknowledged");
         assert_eq!(during["building"], true);
         assert!(!during["pending"].as_object().unwrap().is_empty());
-        lsp.hover(4, 1);
+        lsp.hover(4);
         continue_executor(&lsp);
         let first = lsp.response(3);
         eprintln!("A6 {kind}: Q1 response");
@@ -171,7 +156,6 @@ fn save_during_rebuild_waits_for_the_next_revision() {
             after["builds"].as_u64().unwrap(),
             before["builds"].as_u64().unwrap() + 2
         );
-        lsp.assert_no_lua_fallback();
     }
 }
 #[test]
@@ -206,7 +190,6 @@ fn rebuild_and_check_build_saved_files_and_check_fails() {
     );
     lsp.saved("demo/model.lua", &model(0., "String"));
     assert!(lsp.cli("check").status.success());
-    lsp.assert_no_lua_fallback();
 }
 #[test]
 fn failed_rebuild_rolls_back_and_next_request_retries_pending() {
@@ -219,7 +202,7 @@ fn failed_rebuild_rolls_back_and_next_request_retries_pending() {
         "demo/model.lua",
         &(String::from("local a=require('demo.first');") + &model(0., "String")),
     );
-    string_hover(&lsp.hover_ready(3, 1));
+    string_hover(&lsp.hover_ready(3));
     let before = lsp.report();
     lsp.saved("demo/first.lua", &first("Bool"));
     let gated =
@@ -228,7 +211,7 @@ fn failed_rebuild_rolls_back_and_next_request_retries_pending() {
         "demo/model.lua",
         &(String::from("local a=require('demo.first');") + &gated),
     );
-    lsp.hover(4, 1);
+    lsp.hover(4);
     let pid = stopped_executor(&lsp);
     eprintln!("A8: executor stopped after first module");
     assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
@@ -251,7 +234,7 @@ fn failed_rebuild_rolls_back_and_next_request_retries_pending() {
         report["pending"].as_object().unwrap().len() >= 2,
         "{report}"
     );
-    let retried = lsp.hover_ready(5, 1);
+    let retried = lsp.hover_ready(5);
     eprintln!("A8: retry response");
     assert!(
         retried["result"]["contents"]["value"]
@@ -260,7 +243,6 @@ fn failed_rebuild_rolls_back_and_next_request_retries_pending() {
         "{retried}"
     );
     assert!(lsp.report()["pending"].as_object().unwrap().is_empty());
-    lsp.assert_no_lua_fallback();
 }
 fn twenty() -> Lsp {
     let lsp = Lsp::new(0.);
@@ -285,7 +267,7 @@ fn twenty() -> Lsp {
     let mut lsp = lsp;
     lsp.open(&SOURCE.replace("Model.field", "Model.field0"));
     lsp.target = Some((lsp.root.join("demo/m0.lua"), 2, 8));
-    string_hover(&lsp.hover_ready(2, 1));
+    string_hover(&lsp.hover_ready(2));
     lsp
 }
 
@@ -300,7 +282,7 @@ fn one_of_twenty_saved_modules_executes_and_rebuilds_only_users() {
         1,
     );
     lsp.saved("demo/m0.lua", &source);
-    let reply = lsp.hover_ready(3, 1);
+    let reply = lsp.hover_ready(3);
     assert!(reply.get("error").is_none(), "{reply}");
     let report = lsp.report();
     assert_eq!(report["attempt"]["modules"], json!(["demo.m0"]), "{report}");
@@ -311,7 +293,6 @@ fn one_of_twenty_saved_modules_executes_and_rebuilds_only_users() {
         assert_eq!(report["cells"][&name], before["cells"][&name], "{name}");
         assert!(!report["cells"][&name].is_null());
     }
-    lsp.assert_no_lua_fallback();
 }
 #[test]
 fn saved_trivia_produces_zero_module_or_cell_work() {
@@ -326,11 +307,10 @@ fn saved_trivia_produces_zero_module_or_cell_work() {
         ) + &source),
     );
     lsp.target.as_mut().unwrap().1 += 2;
-    string_hover(&lsp.hover_ready(3, 1));
+    string_hover(&lsp.hover_ready(3));
     let report = lsp.report();
     assert_eq!(report["attempt"]["modules_executed"], 0);
     assert_eq!(report["attempt"]["new_cells"], 0);
-    lsp.assert_no_lua_fallback();
 }
 #[test]
 fn moving_saved_declaration_only_rewrites_name_locations() {
@@ -347,7 +327,7 @@ fn moving_saved_declaration_only_rewrites_name_locations() {
         ) + &source),
     );
     lsp.target.as_mut().unwrap().1 += 3;
-    string_hover(&lsp.hover_ready(3, 1));
+    string_hover(&lsp.hover_ready(3));
     let report = lsp.report();
     assert_eq!(report["attempt"]["modules_executed"], 0);
     assert_eq!(report["attempt"]["new_cells"], 0);
@@ -384,7 +364,6 @@ fn moving_saved_declaration_only_rewrites_name_locations() {
             .is_some_and(|n| n >= 3),
         "{definition}"
     );
-    lsp.assert_no_lua_fallback();
 }
 #[test]
 fn unchanged_owner_restart_creates_no_cells() {
@@ -395,7 +374,7 @@ fn unchanged_owner_restart_creates_no_cells() {
             .unwrap();
     let workspace = typeql_lsp::workspace::Workspace::load(&lsp.root).unwrap();
     typeql_lsp::workspace_owner::stop(&workspace).unwrap();
-    string_hover(&lsp.hover_ready(3, 1));
+    string_hover(&lsp.hover_ready(3));
     let after = lsp.report();
     let next: Value =
         serde_json::from_slice(&fs::read(lsp.root.join(".typeql/workspace-owner.json")).unwrap())
@@ -404,7 +383,6 @@ fn unchanged_owner_restart_creates_no_cells() {
     assert_eq!(after["attempt"]["new_cells"], 0);
     assert_eq!(after["attempt"]["modules_executed"], 0);
     assert_eq!(after["cells"], before["cells"]);
-    lsp.assert_no_lua_fallback();
 }
 #[test]
 fn a_created_module_is_discovered_and_built_on_the_next_request() {
@@ -432,7 +410,7 @@ fn a_created_module_is_discovered_and_built_on_the_next_request() {
         pending.keys().any(|path| path.ends_with("model.lua")),
         "{pending:?}"
     );
-    string_hover(&lsp.hover_ready(3, 1));
+    string_hover(&lsp.hover_ready(3));
     let report = lsp.report();
     assert_eq!(report["attempt"]["status"], "success", "{report}");
     assert!(report["cells"]["demo.extra"].is_object(), "{report}");
@@ -440,5 +418,4 @@ fn a_created_module_is_discovered_and_built_on_the_next_request() {
         report["pending"].as_object().unwrap().is_empty(),
         "{report}"
     );
-    lsp.assert_no_lua_fallback();
 }

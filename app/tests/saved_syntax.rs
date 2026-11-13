@@ -25,15 +25,18 @@ impl Drop for Fixture {
         }
     }
 }
+/// Queries read only the model (architecture §7): hover `Right` where the saved
+/// models.lua returns it; its metric list shows the `field` type.
 fn hover(worker: &mut Worker, root: &Path) -> Value {
-    let source =
-        "local p=require('project')()\nlocal value=p.base.Right.field\nlocal result = value\n";
+    let path = root.join("models.lua");
+    let source = fs::read_to_string(&path).unwrap();
+    let offset = source.find("return Right").unwrap() + "return ".len() + 1;
+    let prefix = &source[..offset];
     let position = Position {
-        line: 2,
-        character: 17,
+        line: prefix.matches('\n').count(),
+        character: prefix.rsplit('\n').next().unwrap().len(),
     };
-    fs::write(root.join("consumer.lua"), source).unwrap();
-    worker.evaluate(root, "hover", json!({"source":source,"uri":file_uri(&root.join("consumer.lua")),"position":position,"syntax":syntax::hover(source,position).unwrap().unwrap()}), None).unwrap()
+    worker.evaluate(root, "hover", json!({"source":source,"uri":file_uri(&path),"position":position,"syntax":syntax::hover(&source,position).unwrap().unwrap()}), None).unwrap()
 }
 fn current(value: &Value, expected: &str) {
     assert!(
@@ -56,7 +59,7 @@ fn saved_broken_constructor_keeps_other_models_available_to_a_cold_lua_vm() {
     )
     .unwrap();
     fs::write(root.join("project.lua"),"local tq=require('typeql')\nlocal build=require('models')\nreturn function() local p=tq.project();return {project=p,base={Left=build.left(p),Right=build.right(p)}} end\n").unwrap();
-    let models="local tq=require('typeql')\nlocal function left(p) return p:dimension{name='Left',metrics={field=tq.returns(tq.String)}} end\nlocal function right(p) return p:dimension{name='Right',metrics={field=tq.returns(tq.String)}} end\nreturn {left=left,right=right}\n";
+    let models="local tq=require('typeql')\nlocal function left(p) local Left=p:dimension{name='Left',metrics={field=tq.returns(tq.String)}};return Left end\nlocal function right(p) local Right=p:dimension{name='Right',metrics={field=tq.returns(tq.String)}};return Right end\nreturn {left=left,right=right}\n";
     let path = root.join("models.lua");
     fs::write(&path, models).unwrap();
     let mut writer = Worker::default();
@@ -74,11 +77,14 @@ fn saved_broken_constructor_keeps_other_models_available_to_a_cold_lua_vm() {
     fs::write(&path, broken).unwrap();
     runtime.did_save(&path);
     runtime.wait(|| false).unwrap();
-    current(&hover(&mut writer, root), "not_()");
+    // The saved file now has a syntax error: its scopes no longer match the
+    // text, so the model has no answer there (returns with migration step 4).
+    // A second reader of the same model answers the same, without Lua.
+    assert!(hover(&mut writer, root).is_null());
     drop(writer);
     let mut cold = Worker::default();
     cold.attach(runtime);
-    current(&hover(&mut cold, root), "not_()");
+    assert!(hover(&mut cold, root).is_null());
     let diagnostics = requests::evaluate_diagnostic(
         &mut cold,
         root,

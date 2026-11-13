@@ -29,8 +29,7 @@ query dependencies; the semantic decisions and records belong to Rust.
 | `compiler`, `conformance`, `ir` | Wrap query results in the public Lua API and translate IDs to handles. | Compilation, storage comparisons and IR structure are native. Reverse builders run during construction with symbolic physical reads; preparation, inverse recovery, coverage/type validation and publication run inside `module_graph`, with no external `reverse` request. |
 | `inspection`, `inspection_expression`, `inspection_graph`, `inspection_registry`, `relationship_graph`, `presentation` | Describe original Lua declarations, format their symbolic source notation, attach links/comments and map exported paths to UI cards. Bounded structure/lineage walks describe existing objects for display; they do not drive compilation or query dependency resolution. | Compact type presentation, equivalent graph nodes, set closure, lattice reduction, applicability and nearest types are calculated in Rust. |
 | `interaction`, `explorer`, `query_document` | Invoke ordinary Lua functions, normalize interactive arguments, generate Lua examples and write/share preview artifacts. | SQL and semantic inspection are obtained from the native engine; Lua does not evaluate the query. |
-| `lsp/session`, `lsp/evaluator`, `lsp/sandbox` | Load drafts in a private require graph, instrument lexical probes and invoke Lua chunks/closures at the actual source location. Local projects use normal Lua; the optional restricted policy exposes read access with a Lua heap limit. | Rust owns parsing, worker generation invalidation, process deadlines and semantic queries. |
-| `lsp/completion`, `lsp/hover`, `lsp/definition` | Map runtime Lua handles, lexical names and declaration locations into editor responses. | Applicability and inferred types come from the same native APIs used by model code and the web. |
+| `lsp/session`, `lsp/sandbox` | Load saved modules in a private require graph during rebuild and instrument lexical probes at the actual source location. Local projects use normal Lua; the optional restricted policy exposes read access with a Lua heap limit. | Rust owns parsing, worker generation invalidation, process deadlines and semantic queries. |
 | `paths` | Normalize paths, file URIs and Lua source locations. | Filesystem paths are adapter data, not type rules. |
 | `runtime/run`, `runtime/cli_request`, `runtime/lsp_request` | Execute scripts/callbacks and map CLI object handles to Lua values. | Rust owns the worker loop, process framing, command commit/rollback, cancellation and command failure codes. |
 | `runtime/definitions` | Observe Lua IO, describe facade objects/upvalues, invoke exported Lua functions and restore declared handles or requested closures. IO wrappers are restored after each callback. | Rust owns constructor eligibility, code versions, canonical argument keys and saved whole-call outputs. Lua still marshals legacy facade records while those projections are being removed. |
@@ -131,10 +130,11 @@ calls until an explicit begin.
 `ModelBuilder` builds the saved model in a separate disposable Lua process on
 initialization and saved-input changes. Native filesystem notifications watch
 input parent directories, including atomic-save renames; periodic verification
-is only a fallback. Editor cancellations and unsaved edits
-only kill request processes. Requests wait cancellably for the builder, then use
-a private query Engine. Each queue keeps a replacement process with compiled
-SDK modules ready. Cancellation immediately kills the active process group.
+is only a fallback. Requests wait cancellably for the builder. Hover, completion,
+definition and diagnostics then read the published revision and never run Lua;
+a position the model cannot answer gets an empty reply. Only Explorer documents
+and CLI object handles still evaluate Lua in the builder process (until SQL is
+built from plans and bindings). Cancellation kills the active process group.
 
 The SDK uses one backend: native.lua requires typeql._host, registered by Rust
 in a worker process using mlua. Lua 5.4.8 is vendored into the executable, with all

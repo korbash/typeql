@@ -45,6 +45,39 @@ fn saved_document_module(workspace: &Workspace, uri: &str) -> Option<String> {
             .replace('/', "."),
     )
 }
+/// Hover, completion and definition read only the published revision
+/// (architecture §7). A position the model cannot answer gets an empty reply.
+fn read_editor(host: &Host, operation: &str, request: &Value) -> Result<Value, String> {
+    let empty = || {
+        if operation == "completion" {
+            json!({"isIncomplete":false,"items":[]})
+        } else {
+            Value::Null
+        }
+    };
+    let expression = if operation == "completion" {
+        request["syntax"]["receiver"].as_str()
+    } else if matches!(
+        request["syntax"]["role"].as_str(),
+        Some("method" | "metric_field")
+    ) {
+        // These roles need call/member resolution (migration step 4).
+        None
+    } else {
+        request["syntax"]["runtime_expression"]
+            .as_str()
+            .or_else(|| request["syntax"]["expression"].as_str())
+    };
+    let (Some(uri), Some(offset), Some(expression)) = (
+        request["uri"].as_str(),
+        request["syntax"]["probe_offset"].as_u64(),
+        expression,
+    ) else {
+        return Ok(empty());
+    };
+    let packet = host.read_model(json!({"operation":operation,"path":crate::platform::normalized(&crate::platform::uri_path(uri)?),"offset":offset,"expression":expression}))?;
+    Ok(crate::native_lsp::render(operation, request, &packet).unwrap_or_else(empty))
+}
 fn receive_reply(
     output: &mpsc::Receiver<Result<Option<Value>, String>>,
     cancellation: Option<&Arc<AtomicBool>>,
@@ -331,9 +364,6 @@ pub struct Worker {
     recipe_entered: bool,
     factory_required: bool,
     executed_modules: std::collections::BTreeSet<String>,
-    /// Saved queries answered by executing Lua instead of the published
-    /// revision (operation:reason). Explicit debt until steps 4-5.
-    pub(crate) lua_fallbacks: std::collections::BTreeMap<String, u64>,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -824,8 +854,8 @@ impl Worker {
                     return Err(error.clone());
                 }
             }
+            return read_editor(&host, operation, &request);
         }
-        let mut diagnostic = None;
         if operation == "diagnostic" {
             let path = request["uri"]
                 .as_str()
@@ -833,97 +863,35 @@ impl Worker {
                 .and_then(crate::platform::uri_path)?;
             let path = crate::platform::normalized(&path);
             let mut packet = host.read_model(json!({"kind":"saved_source","path":path}))?;
+            // A file outside the model has only its syntax errors.
             let errors = if packet["model"] == true {
-                Some(host.read_model(json!({"kind":"diagnostics","path":path}))?)
-            } else if packet["syntax"].as_array().is_some_and(|v| !v.is_empty()) {
-                Some(packet["syntax"].clone())
+                host.read_model(json!({"kind":"diagnostics","path":path}))?
             } else {
-                None
+                packet["syntax"].clone()
             };
-            if let Some(errors) = errors {
-                let items:Vec<_>=errors.as_array().into_iter().flatten().filter(|error|error["path"].is_null() || error["path"].as_str()==Some(path.as_str())).map(|error|{let line=error["line"].as_u64().unwrap_or(1).saturating_sub(1);json!({"range":{"start":{"line":line,"character":0},"end":{"line":line,"character":1}},"severity":1,"source":"TypeQL","message":error["message"]})}).collect();
-                packet["items"] = json!(items);
-                return Ok(packet);
-            }
-            diagnostic = Some(packet);
-        }
-        let mut fallback = diagnostic.as_ref().map(|_| "unmodelled-file".to_owned());
-        if matches!(operation, "hover" | "completion" | "definition") {
-            fallback = Some("no-probe".into());
-            let expression = if operation == "completion" {
-                request["syntax"]["receiver"].as_str()
-            } else if matches!(
-                request["syntax"]["role"].as_str(),
-                Some("method" | "metric_field")
-            ) {
-                // A runtime expression can name the enclosing assignment or
-                // registry. These roles need call/member resolution, which the
-                // flat canonical reader cannot perform from that container.
-                None
-            } else {
-                request["syntax"]["runtime_expression"]
-                    .as_str()
-                    .or_else(|| request["syntax"]["expression"].as_str())
-            };
-            if let (Some(uri), Some(offset), Some(expression)) = (
-                request["uri"].as_str(),
-                request["syntax"]["probe_offset"].as_u64(),
-                expression,
-            ) {
-                let packet=host.read_model(json!({"operation":operation,"path":crate::platform::normalized(&crate::platform::uri_path(uri)?),"offset":offset,"expression":expression}))?;
-                if let Some(reason) = packet["fallback"].as_str() {
-                    fallback = Some(reason.into());
-                } else if let Some(result) =
-                    crate::native_lsp::render(operation, &request, &packet, explorer)
-                {
-                    return Ok(result);
-                } else {
-                    fallback = Some("unrendered".into());
-                }
-            }
+            let items:Vec<_>=errors.as_array().into_iter().flatten().filter(|error|error["path"].is_null() || error["path"].as_str()==Some(path.as_str())).map(|error|{let line=error["line"].as_u64().unwrap_or(1).saturating_sub(1);json!({"range":{"start":{"line":line,"character":0},"end":{"line":line,"character":1}},"severity":1,"source":"TypeQL","message":error["message"]})}).collect();
+            packet["items"] = json!(items);
+            return Ok(packet);
         }
         if operation == "explorer" {
             let packet = host.read_model(json!({"kind":"explorer","args":request["args"]}))?;
             if let Some(result) = packet.get("result") {
                 return Ok(result.clone());
             }
-            fallback = Some(packet["fallback"].as_str().unwrap_or("unread").into());
         }
-        if let Some(reason) = fallback {
-            *self
-                .lua_fallbacks
-                .entry(format!("{operation}:{reason}"))
-                .or_default() += 1;
-        }
+        // Explorer documents and CLI handles still evaluate Lua objects until
+        // SQL is built from plans and bindings (migration step 5).
         if let Some(explorer) = explorer {
             request["_explorer"] = serde_json::to_value(explorer).map_err(|e| e.to_string())?;
         }
-        // Starting (or restarting) the executor has its own budget; the request
-        // budget covers only this evaluation, so a cold start after an owner
-        // restart or a killed executor cannot turn into a request timeout.
         let previous = self.deadline;
-        self.deadline = Some(Deadline::new(Budget::Worker));
-        let warmed = self.warm(workspace, &host, explorer).and_then(|fresh| {
-            // A new executor loads the SDK on its first request; do that here.
-            if fresh {
-                self.raw(workspace, &host, "prepare", json!({}), explorer, false)?;
-            }
-            Ok(())
+        self.deadline = Some(if self.restricted {
+            Deadline::new(Budget::Editor)
+        } else {
+            Deadline::for_operation(operation)
         });
-        self.deadline = previous;
-        warmed?;
-        let previous = self.deadline;
-        self.deadline = Some(
-            if matches!(operation, "hover" | "completion" | "definition") {
-                Deadline::new(Budget::Interactive)
-            } else if self.restricted {
-                Deadline::new(Budget::Editor)
-            } else {
-                Deadline::for_operation(operation)
-            },
-        );
         let response = self.raw(
-            &workspace,
+            workspace,
             &host,
             operation,
             request.clone(),
@@ -931,20 +899,7 @@ impl Worker {
             false,
         );
         self.deadline = previous;
-        let response = match response {
-            Ok(response) => response,
-            Err(failure) if failure == REQUEST_CANCELLED => return Err(failure),
-            Err(failure) if diagnostic.is_some() => json!({"ok":false,"error":failure}),
-            Err(failure) => return Err(failure),
-        };
-        if let Some(mut packet) = diagnostic {
-            packet["items"] = if response["ok"] == true {
-                response["result"].clone()
-            } else {
-                json!([{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":1,"source":"TypeQL","message":response["error"].as_str().unwrap_or("Lua request failed")}])
-            };
-            return Ok(packet);
-        }
+        let response = response?;
         if response["ok"] != true {
             return Err(response["error"]
                 .as_str()
@@ -1238,19 +1193,48 @@ end
                     }
                 }
             }
+            // An unchanged consumer is not saved again: saving registers a new
+            // input revision even though no query reads it.
             let path = self.root.join("consumer.lua");
-            fs::write(&path, source).unwrap();
-            if let Some(runtime) = &worker.runtime {
-                runtime.did_save(&path);
+            if fs::read_to_string(&path).ok().as_deref() != Some(source) {
+                fs::write(&path, source).unwrap();
+                if let Some(runtime) = &worker.runtime {
+                    runtime.did_save(&path);
+                }
             }
-            let position = Position {
-                line: source.lines().count() - 1,
-                character: 17,
+            worker
+                .evaluate(&self.root, "hover", self.model_hover(), None)
+                .unwrap()
+        }
+        fn hover_at(&self, worker: &mut Worker, file: &str, needle: &str) -> Value {
+            worker
+                .evaluate(&self.root, "hover", self.request_at(file, needle), None)
+                .unwrap()
+        }
+
+        /// Queries read only the model (architecture §7); consumer.lua lies
+        /// outside it. Hover the dimension `model` returned by the saved builder;
+        /// its metric list shows the current `field` type.
+        fn model_hover(&self) -> Value {
+            let file = if self.root.join("lua/sample/project.lua").is_file() {
+                "lua/sample/project.lua"
+            } else {
+                "sample/project.lua"
             };
-            let syntax = syntax::hover(source, position).unwrap().unwrap();
-            worker.evaluate(&self.root, "hover", json!({
-                "source": source, "uri": file_uri(&path), "position": position, "syntax": syntax,
-            }), None).unwrap()
+            self.request_at(file, "model }")
+        }
+        /// A request at the second character of `needle` in a saved model file.
+        fn request_at(&self, file: &str, needle: &str) -> Value {
+            let path = self.root.join(file);
+            let source = fs::read_to_string(&path).unwrap();
+            let offset = source.find(needle).unwrap() + 1;
+            let prefix = &source[..offset];
+            let position = Position {
+                line: prefix.matches('\n').count(),
+                character: prefix.rsplit('\n').next().unwrap().len(),
+            };
+            let syntax = syntax::hover(&source, position).unwrap().unwrap();
+            json!({"source":source,"uri":file_uri(&path),"position":position,"syntax":syntax})
         }
     }
 
@@ -1420,42 +1404,6 @@ end
     }
 
     #[test]
-    fn slow_dynamic_completion_on_a_current_model_reports_a_budget_error() {
-        let fixture = Fixture::new();
-        let source = "local p=require('sample.project')()\nlocal function slow()\n local deadline=os.clock()+2.5\n while os.clock()<deadline do end\n return p.base.Model\nend\nlocal value = slow().field\nreturn value\n";
-        let path = fixture.root.join("consumer.lua");
-        fs::write(&path, source).unwrap();
-        let mut writer = Worker::default();
-        writer
-            .evaluate(
-                &fixture.root,
-                "diagnostic",
-                json!({"uri":file_uri(&path)}),
-                None,
-            )
-            .unwrap();
-        let position = Position {
-            line: 6,
-            character: source.lines().nth(6).unwrap().find(".field").unwrap() + 3,
-        };
-        let syntax = syntax::completion(source, position).unwrap().unwrap();
-        assert_eq!(syntax.receiver, "slow()");
-        let mut reader = Worker::default();
-        reader.attach(writer.runtime.as_ref().unwrap().clone());
-
-        let start = Instant::now();
-        let result = reader.evaluate(
-            &fixture.root,
-            "completion",
-            json!({"uri":file_uri(&path),"source":source,"position":position,"syntax":syntax}),
-            None,
-        );
-
-        assert_eq!(result.unwrap_err(), Deadline::reason(Budget::Interactive));
-        assert!(start.elapsed() < Duration::from_secs(3));
-    }
-
-    #[test]
     fn saved_editor_roles_and_derived_provenance_use_declarations() {
         let fixture = Fixture::new();
         let path = fixture.root.join("lua/sample/project.lua");
@@ -1469,7 +1417,7 @@ end
             .evaluate(&fixture.root, "model", json!({}), None)
             .unwrap();
         for (needle, expected) in [
-            ("field = tq.returns", "**metric:**"),
+            ("model = project", "**dimension:**"),
             ("view = model:filter", "full · local"),
         ] {
             let offset = source.find(needle).unwrap() + 1;
@@ -1483,102 +1431,18 @@ end
             assert!(
                 hover["contents"]["value"]
                     .as_str()
-                    .unwrap()
-                    .contains(expected),
+                    .is_some_and(|text| text.contains(expected)),
                 "{needle}: {hover}"
             );
         }
     }
 
     #[test]
-    fn canonical_snapshot_matches_lua_hover_completion_and_definition() {
+    fn explorer_snapshot_matches_the_lua_publication_and_the_catalog_golden() {
         let fixture = Fixture::new();
         let mut legacy = Worker::default();
-        let base="local p = require('sample.project')()\nlocal value = p.base.Model\nlocal result = value\n";
-        let comparison = SOURCE.replace("p.base.Model.field", "p.base.Model.field:eq('x')");
-        let path = fixture.root.join("consumer.lua");
-        fs::write(&path, base).unwrap();
+        fixture.hover(&mut legacy, SOURCE, json!([]));
         let mut golden = serde_json::Map::new();
-        for (case, base) in [
-            ("dimension", base),
-            ("metric", SOURCE),
-            ("comparison", comparison.as_str()),
-        ] {
-            for operation in ["hover", "completion", "definition"] {
-                let source = if operation == "completion" {
-                    if case == "dimension" {
-                        "local p = require('sample.project')()\nlocal value = p.base.Model\nlocal result = value.field\n"
-                    } else if case == "comparison" {
-                        "local p = require('sample.project')()\nlocal value = p.base.Model.field:eq('x')\nlocal result = value.no\n"
-                    } else {
-                        "local p = require('sample.project')()\nlocal value = p.base.Model.field\nlocal result = value.sub\n"
-                    }
-                } else {
-                    base
-                };
-                let position = Position {
-                    line: 2,
-                    character: if operation == "completion" { 21 } else { 17 },
-                };
-                let syntax = if operation == "completion" {
-                    serde_json::to_value(syntax::completion(source, position).unwrap().unwrap())
-                        .unwrap()
-                } else {
-                    serde_json::to_value(syntax::hover(source, position).unwrap().unwrap()).unwrap()
-                };
-                if operation == "completion" && syntax["receiver"].is_null() {
-                    continue;
-                }
-                fs::write(&path, source).unwrap();
-                if let Some(runtime) = &legacy.runtime {
-                    runtime.did_save(&path);
-                }
-                let request = json!({"source":source,"uri":file_uri(&path),"position":position,"syntax":syntax});
-                let expected = legacy
-                    .evaluate(&fixture.root, operation, request.clone(), None)
-                    .unwrap();
-                if case != "comparison" {
-                    golden.insert(format!("{case}.{operation}"), expected.clone());
-                }
-                // A syntax-only definition can return before publishing the
-                // changed document. Deliver its change wave before comparing
-                // the read-only canonical path, which must never evaluate it.
-                if operation == "definition" {
-                    legacy
-                        .evaluate(
-                            &fixture.root,
-                            "diagnostic",
-                            json!({"uri":file_uri(&path),"source":source}),
-                            None,
-                        )
-                        .unwrap();
-                }
-                let mut native = Worker::default();
-                native.attach(legacy.runtime.as_ref().unwrap().clone());
-
-                let actual = native
-                    .evaluate(&fixture.root, operation, request.clone(), None)
-                    .unwrap();
-                if operation == "hover" && actual["contents"] != expected["contents"] {
-                    eprintln!("packet={}",native.runtime.as_ref().unwrap().host.read_model(json!({"path":path,"offset":request["syntax"]["probe_offset"],"expression":request["syntax"]["expression"],"source":source})).unwrap());
-                }
-                assert_eq!(
-                    rebuild_report(&native)["modules_executed"],
-                    0,
-                    "{operation} rebuilt an unchanged saved model"
-                );
-                if operation == "hover" {
-                    assert_eq!(actual["contents"], expected["contents"]);
-                } else {
-                    let mut actual = actual;
-                    if let Some(object) = actual.as_object_mut() {
-                        object.remove("data");
-                    }
-                    assert_eq!(actual, expected);
-                }
-                // This reader borrowed the test's pool. Leave its lifetime with legacy.
-            }
-        }
         let graph = legacy
             .evaluate(&fixture.root, "explorer", json!({"args":["--graph"]}), None)
             .unwrap();
@@ -1620,19 +1484,10 @@ end
         );
     }
     #[test]
-    fn ready_declarations_match_lua_and_dependency_edits_invalidate_presentations() {
+    fn ready_declarations_and_dependency_edits_invalidate_presentations() {
         let fixture = Fixture::new();
         let mut worker = Worker::default();
-        let source="local p = require('sample.project')()\nlocal value = p.base.Model\nlocal result = value\n";
-        let path = fixture.root.join("consumer.lua");
-        fs::write(&path, source).unwrap();
-        let position = Position {
-            line: 2,
-            character: 17,
-        };
-        let syntax = syntax::hover(source, position).unwrap().unwrap();
-        let request =
-            json!({"source":source,"uri":file_uri(&path),"position":position,"syntax":syntax});
+        let request = fixture.model_hover();
         let expected = worker
             .evaluate(&fixture.root, "definition", request.clone(), None)
             .unwrap();
@@ -1699,18 +1554,10 @@ end
     #[test]
     fn reuses_transport_and_module_functions_without_rebuilding_model() {
         let fixture = Fixture::new();
-        let path = fixture.root.join("consumer.lua");
-        fs::write(&path, SOURCE).unwrap();
         let mut worker = Worker::default();
         worker.prepare(&fixture.root, None);
         worker.runtime.as_ref().unwrap().wait(|| false).unwrap();
-        let position = Position {
-            line: 2,
-            character: 17,
-        };
-        let syntax = syntax::hover(SOURCE, position).unwrap().unwrap();
-        let request =
-            json!({"source":SOURCE,"uri":file_uri(&path),"position":position,"syntax":syntax});
+        let request = fixture.model_hover();
         let result = worker
             .evaluate(&fixture.root, "hover", request.clone(), None)
             .unwrap();
@@ -1918,171 +1765,6 @@ end
         assert_eq!(rebuild_report(&worker)["modules_executed"], 0);
     }
 
-    #[test]
-    fn different_builder_hovers_reuse_captured_scopes_and_rebuild_after_an_edit() {
-        let fixture = Fixture::new();
-        let mut worker = Worker::default();
-        let path = fixture.root.join("lua/sample/project.lua");
-        let uri = file_uri(&path);
-        let original = fs::read_to_string(&path).unwrap();
-        for (generation, source) in [
-            original.clone(),
-            original.replace("tq[field_type]", "tq.Bool"),
-        ]
-        .iter()
-        .enumerate()
-        {
-            fs::write(&path, source).unwrap();
-            if let Some(runtime) = &worker.runtime {
-                runtime.did_save(&path);
-            }
-            for token in ["model =", "field =", "model =", "field ="] {
-                let offset = source.find(token).unwrap();
-                let prefix = &source[..offset];
-                let position = Position {
-                    line: prefix.bytes().filter(|byte| *byte == b'\n').count(),
-                    character: prefix.rsplit('\n').next().unwrap().len(),
-                };
-                let result = worker
-                    .evaluate(
-                        &fixture.root,
-                        "hover",
-                        json!({
-                            "source": source, "uri": uri, "position": position,
-                            "syntax": syntax::hover(source, position).unwrap().unwrap(),
-                        }),
-                        None,
-                    )
-                    .unwrap();
-                let markdown = result["contents"]["value"].as_str().unwrap();
-                assert!(
-                    markdown.contains(if generation == 0 { "String" } else { "Bool" }),
-                    "{markdown}"
-                );
-                assert_eq!(fixture.builds(), generation + 1);
-            }
-        }
-    }
-
-    #[test]
-    fn explicit_options_and_changed_consumer_expressions_do_not_use_the_default_project() {
-        let fixture = Fixture::new();
-        let mut worker = Worker::default();
-        fixture.hover(&mut worker, SOURCE, json!([]));
-        // Hover may abbreviate the type to its visible registry alias Model.
-        // The description still proves which option reached the builder.
-        for name in ["First", "Second"] {
-            let source = format!("local p = require('sample.project')({{ name = '{name}' }})\nlocal value = p.base.Model\nlocal result = value\n");
-            let result = fixture.hover(&mut worker, &source, json!([]));
-            assert!(
-                result["contents"]["value"].as_str().unwrap().contains(name),
-                "{name}: {result}"
-            );
-        }
-        // Each saved consumer has its explicit factory instance plus the shared default model.
-        assert_eq!(fixture.builds(), 3);
-        fixture.hover(&mut worker, SOURCE, json!([]));
-        assert_eq!(fixture.builds(), 3);
-    }
-
-    #[test]
-    fn consumer_registry_mutations_do_not_leak_into_other_requests() {
-        let fixture = Fixture::new();
-        let mut worker = Worker::default();
-        let source = "local p = require('sample.project')()\nlocal value = p.base.Model.field\np.base.Model = nil\nlocal result = value\n";
-        let result = fixture.hover(&mut worker, source, json!([]));
-        assert!(result["contents"]["value"]
-            .as_str()
-            .unwrap()
-            .contains("String"));
-        let result = fixture.hover(&mut worker, SOURCE, json!([]));
-        assert!(result["contents"]["value"]
-            .as_str()
-            .unwrap()
-            .contains("String"));
-        assert_eq!(fixture.builds(), 1);
-    }
-
-    #[test]
-    fn cached_consumer_tracks_imports_that_only_return_builtin_values() {
-        let fixture = Fixture::new();
-        let kind = fixture.root.join("lua/kind.lua");
-        fs::write(&kind, "return require('typeql').String").unwrap();
-        let source="local tq=require('typeql')\nlocal kind=require('kind')\nlocal p=tq.project()\nlocal Model=p:dimension{name='Local',metrics={field=tq.returns(kind)}}\nlocal value=Model.field\nlocal result = value\n";
-        let mut worker = Worker::default();
-        let first = fixture.hover(&mut worker, source, json!([]));
-        assert!(
-            first["contents"]["value"]
-                .as_str()
-                .unwrap()
-                .contains("substring()"),
-            "{first}"
-        );
-        fs::write(&kind, "return require('typeql').Number").unwrap();
-        publish_saved_change(&worker, &kind).unwrap();
-        let second = fixture.hover(&mut worker, source, json!([]));
-        assert!(
-            second["contents"]["value"]
-                .as_str()
-                .unwrap()
-                .contains("abs()"),
-            "{second}"
-        );
-        let draft = "return require('typeql').Bool";
-        let result=fixture.hover(&mut worker,source,json!([{"uri":file_uri(&kind),"source":draft,"probe_offsets":syntax::probe_offsets(draft).unwrap()}]));
-        assert!(
-            result["contents"]["value"]
-                .as_str()
-                .unwrap()
-                .contains("and_()"),
-            "{result}"
-        );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn query_document_does_not_persist_lexical_snapshots_in_the_model() {
-        let fixture = Fixture::new();
-        let source = "os.execute('printf x >> \"'..os.getenv('TYPEQL_ROOT')..'/effects.txt\"')\nlocal tq=require('typeql')\nlocal p=tq.project()\nlocal Model=p:dimension{name='Local',metrics={field=tq.returns(tq.String)}}\nlocal value=Model.field\nlocal result = value\n";
-        let mut worker = Worker::default();
-        let mut names = None;
-        for _ in 0..2 {
-            assert!(
-                fixture.hover(&mut worker, source, json!([]))["contents"]["value"]
-                    .as_str()
-                    .unwrap()
-                    .contains("String")
-            );
-            let current = worker.runtime.as_ref().unwrap().report().unwrap()["names"].clone();
-            if let Some(before) = &names {
-                assert_eq!(&current, before, "query must preserve model metadata");
-            } else {
-                names = Some(current);
-            }
-        }
-        assert_eq!(
-            fs::read_to_string(fixture.root.join("effects.txt")).unwrap(),
-            "xx"
-        );
-        assert_eq!(
-            fixture.builds(),
-            1,
-            "query execution must not rebuild the saved model"
-        );
-        assert_eq!(
-            worker
-                .runtime
-                .as_ref()
-                .unwrap()
-                .host
-                .read_model(
-                    json!({"kind":"query_input_counts","path":fixture.root.join("consumer.lua")})
-                )
-                .unwrap(),
-            json!({"modules":0,"scopes":0})
-        );
-    }
-
     fn generated_change_propagation(
         modules: usize,
         current_response_limit: Option<Duration>,
@@ -2111,9 +1793,9 @@ end
         }
         factory.push_str("return {project=p,base=base} end\n");
         fs::write(fixture.root.join("lua/sample/project.lua"), factory).unwrap();
-        let source = SOURCE.replace("Model.field", &format!("Model{}.field99", modules - 1));
+        let module = format!("lua/sample/m{}.lua", modules - 1);
         let mut worker = Worker::default();
-        let initial = fixture.hover(&mut worker, &source, Value::Null);
+        let initial = fixture.hover_at(&mut worker, &module, "Model\nend");
         assert!(
             initial["contents"]["value"]
                 .as_str()
@@ -2131,7 +1813,7 @@ end
         fs::write(&path, &edited).unwrap();
         worker.runtime.as_ref().unwrap().did_save(&path);
         let started = Instant::now();
-        let updated = fixture.hover(&mut worker, &source, Value::Null);
+        let updated = fixture.hover_at(&mut worker, &module, "Model\nend");
         let elapsed = started.elapsed();
         assert!(
             updated["contents"]["value"]
@@ -2163,10 +1845,10 @@ end
         let fixture = Fixture::new();
         let path = fixture.root.join("lua/sample/kind.lua");
         fs::write(&path, "return require('typeql').String").unwrap();
-        fs::write(fixture.root.join("lua/sample/model.lua"),"local tq=require('typeql')\nlocal kind=require('sample.kind')\nreturn function(p) local selected=tostring(kind)=='String' and tq.String or tq.Bool;return p:dimension{name='Fixture',identity=tq.Number,metrics={field=tq.returns(selected)}} end\n").unwrap();
+        fs::write(fixture.root.join("lua/sample/model.lua"),"local tq=require('typeql')\nlocal kind=require('sample.kind')\nreturn function(p) local selected=tostring(kind)=='String' and tq.String or tq.Bool;local Model=p:dimension{name='Fixture',identity=tq.Number,metrics={field=tq.returns(selected)}};return Model end\n").unwrap();
         fs::write(fixture.root.join("lua/sample/project.lua"),"local tq=require('typeql')\nlocal model=require('sample.model')\nreturn function() local p=tq.project();return {project=p,base={Model=model(p)}} end\n").unwrap();
         let mut worker = Worker::default();
-        let initial = fixture.hover(&mut worker, SOURCE, json!([]));
+        let initial = fixture.hover_at(&mut worker, "lua/sample/model.lua", "Model end");
         assert!(
             initial["contents"]["value"]
                 .as_str()
@@ -2192,12 +1874,12 @@ end
             "{:?}",
             worker.wave
         );
-        let updated=fixture.hover(&mut worker,SOURCE,json!([{"uri":file_uri(&path),"source":edited,"probe_offsets":syntax::probe_offsets(edited).unwrap()}]));
+        let updated = fixture.hover_at(&mut worker, "lua/sample/model.lua", "Model end");
         assert!(
             updated["contents"]["value"]
                 .as_str()
                 .unwrap_or("")
-                .contains("not_()"),
+                .contains("Bool"),
             "{updated}"
         );
     }
@@ -2210,7 +1892,7 @@ end
         fs::write(&path, model).unwrap();
         fs::write(fixture.root.join("lua/sample/project.lua"),"local tq=require('typeql')\nlocal first=require('sample.first')\nreturn function() local p=tq.project();local Model=first(p);return {project=p,base={Model=Model}} end\n").unwrap();
         let mut worker = Worker::default();
-        let first = fixture.hover(&mut worker, SOURCE, json!([]));
+        let first = fixture.hover_at(&mut worker, "lua/sample/first.lua", "Model\nend");
         assert!(
             first["contents"]["value"]
                 .as_str()
@@ -2236,16 +1918,14 @@ end
             "{:?}",
             worker.wave
         );
-        let result=fixture.hover(&mut worker,SOURCE,json!([{"uri":file_uri(&path),"source":edited,"probe_offsets":syntax::probe_offsets(&edited).unwrap()}]));
+        let result = fixture.hover_at(&mut worker, "lua/sample/first.lua", "Model\nend");
         assert!(
             result["contents"]["value"]
                 .as_str()
                 .unwrap_or("")
-                .contains("not_()"),
+                .contains("Bool"),
             "{result}"
         );
-        // Closing the synthetic hover buffer is its own input change.
-        save_and_rebuild(&mut worker, &fixture.root, &documents).unwrap();
         let trivia = format!("-- moved declaration\n{edited}");
         for (version, text) in [
             (2, trivia.clone()),
@@ -2286,7 +1966,7 @@ end
         fs::write(fixture.root.join("lua/sample/second.lua"), "local tq=require('typeql')\nreturn function(p) local Row=p:dimension('Other',tq.String);p:metrics(Row,{field=tq.returns(tq.String)});return Row end\n").unwrap();
         fs::write(fixture.root.join("lua/sample/project.lua"), "local tq=require('typeql')\nlocal first=require('sample.first');local second=require('sample.second')\nreturn function() local p=tq.project();return {project=p,base={Model=first(p),Other=second(p)}} end\n").unwrap();
         let mut worker = Worker::default();
-        let initial = fixture.hover(&mut worker, SOURCE, json!([]));
+        let initial = fixture.hover_at(&mut worker, "lua/sample/first.lua", "Row end");
         assert!(
             initial["contents"]["value"]
                 .as_str()
@@ -2325,75 +2005,20 @@ end
         );
         assert_eq!(rebuild_report(&worker)["memo_hits"], 1, "{:?}", worker.wave);
         assert_eq!(rebuild_report(&worker)["barriers"], 0, "{:?}", worker.wave);
-        let hover = fixture.hover(&mut worker, SOURCE, json!([{"uri":file_uri(&first_path),"source":edited,"probe_offsets":syntax::probe_offsets(&edited).unwrap()}]));
+        let hover = fixture.hover_at(&mut worker, "lua/sample/first.lua", "Row end");
         assert!(
             hover["contents"]["value"]
                 .as_str()
                 .unwrap_or("")
-                .contains("false | true"),
+                .contains("Bool"),
             "{hover}"
         );
     }
 
     #[test]
-    fn recalculation_retains_an_exported_application_across_line_and_body_edits() {
-        let fixture = Fixture::new();
-        let model = "local tq=require('typeql')\nreturn function()\n local p=tq.project()\n return {project=p,queries={result=function() return tq.String end}}\nend\n";
-        fs::write(fixture.root.join("lua/sample/project.lua"), model).unwrap();
-        let consumer="local p=require('sample.project')()\nlocal value=require('typeql.runtime.definitions').call(p.queries.result)\nlocal result = value\n";
-        let mut worker = Worker::default();
-        let first = fixture.hover(&mut worker, consumer, json!([]));
-        assert!(
-            first["contents"]["value"]
-                .as_str()
-                .unwrap()
-                .contains("substring()"),
-            "{first}"
-        );
-        fs::write(
-            fixture.root.join("lua/sample/project.lua"),
-            format!("\n{}", model.replace("tq.String", "tq.Number")),
-        )
-        .unwrap();
-        let uri = file_uri(&fixture.root.join("consumer.lua"));
-        let documents = std::collections::HashMap::from([(
-            uri.clone(),
-            crate::requests::Document {
-                text: consumer.into(),
-                version: Some(1),
-                probe_offsets: syntax::probe_offsets(consumer).unwrap(),
-            },
-        )]);
-        save_and_rebuild(&mut worker, &fixture.root, &documents).unwrap();
-        let report = crate::requests::evaluate_diagnostic(
-            &mut worker,
-            &fixture.root,
-            &json!({"textDocument":{"uri":uri}}),
-        )
-        .unwrap();
-        assert_eq!(report, json!([]), "{report}");
-        let result = fixture.hover(&mut worker, consumer, json!([]));
-        assert!(
-            result["contents"]["value"]
-                .as_str()
-                .unwrap()
-                .contains("abs()"),
-            "{result}"
-        );
-    }
-
-    #[test]
-    fn restarts_after_a_worker_exits_and_does_not_retain_a_failed_generation() {
+    fn a_failed_generation_is_not_retained_after_the_dependency_is_repaired() {
         let fixture = Fixture::new();
         let mut worker = Worker::default();
-        let path = fixture.root.join("consumer.lua");
-        let source = "os.exit(0)\nlocal value=anything\n";
-        fs::write(&path, source).unwrap();
-        let position = Position {
-            line: 1,
-            character: 15,
-        };
-        assert!(worker.evaluate(&fixture.root,"hover",json!({"source":source,"uri":file_uri(&path),"position":position,"syntax":syntax::hover(source,position).unwrap().unwrap()}),None).is_err());
         fixture.hover(&mut worker, SOURCE, json!([]));
         let external = fixture.root.join("external.lua");
         fs::write(&external, "error('broken dependency')").unwrap();

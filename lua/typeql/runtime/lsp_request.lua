@@ -32,8 +32,7 @@ function M.evaluate(message)
       local request=message.request;request._session=session
       local operation=message.operation
       local result
-      if operation=='prepare' then result=true
-      elseif operation=='module_work' then result=N.request{operation='storage',method='module_work',modules=request.modules,roots=request.roots,exclude=request.exclude,project=request.project}
+      if operation=='module_work' then result=N.request{operation='storage',method='module_work',modules=request.modules,roots=request.roots,exclude=request.exclude,project=request.project}
       elseif operation=='module_error' then result=N.request{operation='module_graph',method='module_failure',name=request.name,path=request.path,message=request.message,code=request.code}
       elseif operation=='module' then
         local run=function() return session.module(request.name) end
@@ -46,45 +45,13 @@ function M.evaluate(message)
         N.request{operation='storage',method='recipe_enter',id=request.application.id}
         require('typeql.runtime.definitions').recalculate(request.application);result=true
       elseif operation=='calculation_error' then result=N.request{operation='storage',method='work_error',id=request.id,message=request.message,inputs=request.inputs}
-      elseif operation=='diagnostic' then
-        session.document(request.uri);result=require('typeql.json').array()
-        local path=require('typeql.paths').from_uri(request.uri)
-        local syntax=N.request{operation='storage',method='syntax_state',path=path}
-        for _,failure in ipairs(syntax.errors or {}) do
-          local position={line=math.max(0,failure.line-1),character=0}
-          result[#result+1]={range={start=position,['end']=position},severity=1,source='TypeQL',message=failure.message}
-        end
-        for _,failure in ipairs(N.request{operation='module_graph',method='diagnostics',path=path,all=true}) do
-          local position={line=math.max(0,(failure.line or 1)-1),character=0}
-          result[#result+1]={range={start=position,['end']=position},severity=1,source='TypeQL',message=failure.message}
-        end
-        for _,failure in ipairs(N.request{operation='storage',method='work_errors'}) do
-          if failure.path==path or session.dependencies[failure.path] then
-            local position={line=failure.path==path and math.max(0,(failure.line or 1)-1) or 0,character=0}
-            result[#result+1]={range={start=position,['end']=position},severity=1,source='TypeQL',message=failure.message}
-          end
-        end
-      elseif operation=='explorer' then result=require('typeql.explorer').run(session.project(),request.args or {},request)
-      else result=require('typeql.lsp.'..operation).evaluate(request) end
+      elseif operation=='explorer' then result=require('typeql.explorer').run(session.project(),request.args or {})
+      else error('unknown saved operation: '..tostring(operation)) end
       -- A request can add declarations to the restored project. Publish that
       -- graph first so scopes reference its current registry IDs; publishing
       -- it afterward would immediately invalidate the scopes just captured.
       require('typeql.runtime.definitions').flush()
       S.flush(session)
-      if operation=='diagnostic' then
-        local pending=N.request{operation='storage',method='stale_work'}
-        local path=require('typeql.paths').from_uri(request.uri)
-        work={applications={},cycles={}}
-        for _,application in ipairs(pending.applications) do
-          if application.path==path or session.dependencies[application.path] then
-            application.document=request.uri;work.applications[#work.applications+1]=application
-          end
-        end
-        for _,id in ipairs(pending.cycles) do
-          local location=pending.paths[tostring(id)]
-          if location==path or session.dependencies[location] then work.cycles[#work.cycles+1]=id end
-        end
-      end
       if message.report_model_inputs or require('typeql.runtime.definitions').built then
         model_inputs=N.request{operation='storage',method='registry_inputs',selector=os.getenv('TYPEQL_PROJECT_MODULE') or 'project'}
       end

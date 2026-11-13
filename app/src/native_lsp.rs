@@ -1,5 +1,5 @@
 //! Presentation of canonical reads. This path never executes project Lua.
-use crate::{platform, protocol::Explorer};
+use crate::platform;
 use serde_json::{json, Value};
 fn reference(name: &str, location: &Value) -> String {
     match (location["path"].as_str(), location["line"].as_u64()) {
@@ -10,12 +10,7 @@ fn reference(name: &str, location: &Value) -> String {
         _ => format!("`{name}`"),
     }
 }
-pub(crate) fn render(
-    operation: &str,
-    request: &Value,
-    packet: &Value,
-    explorer: Option<&Explorer>,
-) -> Option<Value> {
+pub(crate) fn render(operation: &str, request: &Value, packet: &Value) -> Option<Value> {
     if operation == "hover"
         && matches!(
             packet["object"]["kind"].as_str(),
@@ -24,8 +19,8 @@ pub(crate) fn render(
     {
         return Some(Value::Null);
     }
-    // Derived views need the existing owner query renderer to resolve inherited
-    // declarations in their lexical scope; a flat facade catalogue is incomplete.
+    // A derived view inherits declarations through its lexical scope; its flat
+    // facade catalogue is incomplete, so it gets no answer until step 4.
     if packet["object"]["kind"] == "Dimension" && packet["object"]["owner"]["view"] == true {
         return None;
     }
@@ -183,17 +178,6 @@ pub(crate) fn render(
     }
     if let Some(code) = doc["formula"]["code"].as_str() {
         text += &format!("\n\n**Expression**\n```lua\n{code}\n```");
-    }
-    if let Some(explorer) = explorer {
-        if request["locator"].is_object() {
-            let encoded = serde_json::to_vec(&request["locator"])
-                .ok()?
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>();
-            let path = format!("/e/{encoded}");
-            text+=&format!("\n\n[Исследовать dimension или метрику в вебе ↗]({})\n\n[Открыть SQL и результат ↗]({})",explorer.browser_link(&(path.clone()+"?inspect=1")),explorer.browser_link(&path));
-        }
     }
     Some(
         json!({"contents":{"kind":"markdown","value":text},"range":request["syntax"]["identifier"]["range"]}),

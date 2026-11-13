@@ -308,8 +308,9 @@ fn stale_tcp_discovery_is_never_contacted_and_socket_is_private() {
 #[test]
 fn http_uses_saved_files_and_exposes_no_environment() {
     let fixture = Fixture::new();
-    let source = "local tq=require('typeql')\nlocal value=tq.String\nlocal result=value\n";
-    fs::write(fixture.0.join("view.lua"), source).unwrap();
+    // Queries read only the model (architecture §7): hover a model declaration.
+    let source = "local tq=require('typeql')\nreturn function()\nlocal p=tq.project{name='owner'}\nlocal Model=p:dimension{name='Item',identity=tq.Number,metrics={field=tq.returns(tq.String)}}\nreturn {project=p,Model=Model}\nend\n";
+    fs::write(fixture.0.join("lua/demo/model.lua"), source).unwrap();
     let explorer: Value =
         serde_json::from_slice(&fixture.success(&["--web-start"]).stdout).unwrap();
     let url = explorer["url"].as_str().unwrap();
@@ -326,7 +327,7 @@ fn http_uses_saved_files_and_exposes_no_environment() {
         .json()
         .unwrap();
     assert!(session.get("environment").is_none());
-    let response=http.post(format!("{url}/api/code/lsp")).header("x-typeql-token",token).json(&json!({"operation":"hover","path":"view.lua","source":"local value=true","position":{"line":1,"character":18}})).send().unwrap();
+    let response=http.post(format!("{url}/api/code/lsp")).header("x-typeql-token",token).json(&json!({"operation":"hover","path":"lua/demo/model.lua","source":source,"position":{"line":3,"character":8}})).send().unwrap();
     let status = response.status();
     let body = response.text().unwrap();
     assert!(

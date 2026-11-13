@@ -22,7 +22,6 @@ local function module_name(path)
   end
 end
 
-function M.is_schema_uri(uri) return module_name(file_path(uri))~=nil end
 function M.executing(path)
   return current_session and (current_session.building or current_session.loading[module_name(path) or '__typeql_file_'..path]) or false
 end
@@ -106,7 +105,7 @@ local function copy_registries(value, seen, changes)
 end
 
 function M.new(failures,retry_modules,read_only)
-  local self = { modules = {}, module_ids={}, module_inputs={}, module_events={}, loading = {}, paths = {}, snapshots = {}, pending = {}, required_offsets = {}, dependencies = {} }
+  local self = { modules = {}, module_ids={}, module_inputs={}, module_events={}, loading = {}, paths = {}, snapshots = {}, pending = {}, dependencies = {} }
   self.read_only=read_only==true
   current_session=self
   local retries={};for _,name in ipairs(retry_modules or {}) do retries[name]=true end
@@ -162,7 +161,7 @@ function M.new(failures,retry_modules,read_only)
     self.dependencies[path]=true
     native.observe(path)
     if failures and failures[name] then native.request{operation='storage',method='input_group_end'};error(failures[name],0) end
-    local info=native.request{operation='storage',method='module_get',name=name,path=path,offsets=self.required_offsets[path]}
+    local info=native.request{operation='storage',method='module_get',name=name,path=path}
     local definitions=require('typeql.runtime.definitions')
     local cached=(info.last_good or not force) and info.value and info.value~=require('typeql.json').null
     if cached then
@@ -302,34 +301,6 @@ function M.new(failures,retry_modules,read_only)
     require('typeql.runtime.definitions').set_environment(self.environment(),self.require,self.instrument_callable,load_module)
   end
   self.activate()
-  self.evaluated_functions={}
-  function self.capture_functions(path,line)
-    local registry=self.value
-    if not registry then return end
-    local function run(fn)
-      if type(fn)~='function' or self.evaluated_functions[fn] then return end
-      self.evaluated_functions[fn]=true
-      pcall(require('typeql.runtime.definitions').fresh_call,fn)
-    end
-    local metric_helper = false
-    for _,group in ipairs{'queries','metrics'} do
-      for _,fn in pairs(registry[group] or {}) do
-        if type(fn)=='function' then
-          local saved=require('typeql.runtime.definitions').function_info(fn)
-          local info=saved and {source='@'..saved.path,linedefined=saved.line,lastlinedefined=saved.last} or debug.getinfo(fn,'S')
-          local source=paths.source(info.source):gsub('^%./','')
-          if path:sub(-#source)==source and line>=info.linedefined and line<=info.lastlinedefined then
-            run(fn)
-            if group == 'metrics' then metric_helper = true end
-          end
-        end
-      end
-    end
-    -- Metric helpers acquire their arguments through actual query calls.
-    if metric_helper and (not sandbox.enabled() or os.getenv("TYPEQL_LSP_CAPTURE_REGISTRY")=="1") then
-      for _,name in ipairs(registry.queries and registry.queries.names or {}) do run(registry.queries[name]) end
-    end
-  end
   return self
 end
 function M.finish() current_session=nil end
@@ -349,48 +320,6 @@ function M.flush(self,only_path)
       self.pending[path]=nil
     end
   end
-end
-
-function M.for_request(request)
-  if not request._session then
-    request._session=M.new()
-  end
-  return request._session
-end
-
-function M.runtime(request)
-  local session = M.for_request(request)
-  local path = file_path(request.uri)
-  if not path or type(request.syntax.probe_offset) ~= "number" then return nil end
-  local name=module_name(path)
-  if not name then
-    name='__typeql_file_'..path
-    session.paths[name]=path
-  end
-  local saved=require('typeql.runtime.definitions').load_scope(path,request.syntax.probe_offset)
-  if #saved>0 then
-    return saved,path,nil
-  end
-  -- A module load needs its top-level captures. Only the requested probe
-  -- requires a body capture; unexecuted function bodies must not force every
-  -- ordinary import to execute the module again.
-  local in_function=false
-  for _,binding in ipairs(require('typeql.dimensions.scope').binding_index(path).functions or {}) do
-    if request.syntax.probe_offset>=(binding.body_start or binding.start) and request.syntax.probe_offset<binding['end'] then in_function=true;break end
-  end
-  session.required_offsets[path]=not in_function and {request.syntax.probe_offset} or nil
-  local ok,failure
-  if name == (os.getenv("TYPEQL_PROJECT_MODULE") or "project") then ok,failure=pcall(session.project)
-  else
-    ok,failure=pcall(session.module,name)
-    if ok and not (session.snapshots[path] and session.snapshots[path][request.syntax.probe_offset]) then ok,failure=pcall(session.project) end
-  end
-  local snapshots = session.snapshots[path]
-  if not (snapshots and snapshots[request.syntax.probe_offset]) then
-    session.capture_functions(path,request.position.line+1)
-    snapshots=session.snapshots[path]
-  end
-  return snapshots and snapshots[request.syntax.probe_offset] or {}, path, not ok and failure or nil
 end
 
 return M

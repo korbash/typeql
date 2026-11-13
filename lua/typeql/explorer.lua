@@ -20,7 +20,7 @@ local function description(value,options)
   strip(doc)
   return doc
 end
-function M.run(registry, args, request)
+function M.run(registry, args)
   if args[1] == "--warmup" then
     -- Ordinary SDK modules can return values without an Explorer project.
     if type(registry) ~= "table" or not registry.project then return { ready = false } end
@@ -33,8 +33,8 @@ local name = args[1] or "--catalog"
 if name == '--compile' then
   local packet=json.decode(args[2])
   local selector=packet.selector or {}
-  local base={path=selector.path,locator=selector.locator}
-  local fn,fn_context,fn_title=M.resolve(registry,base,request)
+  local base={path=selector.path}
+  local fn,fn_context,fn_title=M.resolve(registry,base)
   local signature,arguments
   local resolved={};for k,v in pairs(selector) do resolved[k]=v end
   if type(fn)=='function' then
@@ -45,7 +45,7 @@ if name == '--compile' then
     arguments=packet.arguments or selector.arguments
     assert(not arguments or next(arguments)==nil,'dimension does not accept arguments')
   end
-  local value,context,title=M.resolve(registry,resolved,request)
+  local value,context,title=M.resolve(registry,resolved)
   local document=query_document.document(value,title,{context=context,name=title})
   require('typeql.relationship_graph').ensure(registry)
   document.generation=require('typeql.native').request({operation='storage',method='model_generation'})
@@ -64,7 +64,7 @@ if name == "--explorer" then
   local packet=json.decode(args[2]);packet.operation='explorer'
   require('typeql.relationship_graph').ensure(registry)
   if packet.method=='open' then
-    packet.document,packet.graphDocument=M.inspect(registry,packet.selector or {},request)
+    packet.document,packet.graphDocument=M.inspect(registry,packet.selector or {})
   end
   return require('typeql.native').request(packet)
 end
@@ -189,28 +189,18 @@ end
 
 end
 
-function M.resolve(registry,selector,request)
+function M.resolve(registry,selector)
   if selector.generation and (selector.reference or selector.component or selector.dimension) then
     require('typeql.relationship_graph').ensure(registry)
     local current=require('typeql.native').request({operation='explorer',method='resource'}).version
     assert(selector.generation==current,'Модель изменилась. Откройте исходное выражение заново для актуальных связей.')
   end
-  local value,context,title
-  if selector.locator then
-    local target=assert(request and request.target,'Missing expression locator')
-    target._session=request._session
-    local hover=require('typeql.lsp.hover')
-    value=assert(hover.target(target),'Выражение недоступно в текущем контексте редактора')
-    context=hover.context(target,value)
-    title=target.syntax.identifier.name
-  else
-    title=assert(selector.path,'Выберите объект Explorer')
-    value=require('typeql.inspection_registry').resolve(registry,title)
-    context=inspection.add_registry(inspection.context(registry.project),registry)
-    local ns=require('typeql.namespaces');local available={}
-    for _,entry in ipairs(ns.catalog(registry.project)) do available[#available+1]=ns.get(registry.project,entry.name) end
-    if #available>0 then context.scope={values={registry=registry,imports=ns.use(available)}};context.scopeMode='namespace' end
-  end
+  local title=assert(selector.path,'Выберите объект Explorer')
+  local value=require('typeql.inspection_registry').resolve(registry,title)
+  local context=inspection.add_registry(inspection.context(registry.project),registry)
+  local ns=require('typeql.namespaces');local available={}
+  for _,entry in ipairs(ns.catalog(registry.project)) do available[#available+1]=ns.get(registry.project,entry.name) end
+  if #available>0 then context.scope={values={registry=registry,imports=ns.use(available)}};context.scopeMode='namespace' end
   if type(value)=='function' and selector.arguments~=nil then value=interaction.invoke(registry,value,selector.arguments) end
   if selector.reference or selector.member then
     inspection.describe(value,{name=title,path=selector.path,context=context})
@@ -242,24 +232,18 @@ function M.resolve(registry,selector,request)
   end
   return value,context,title
 end
-function M.inspect(registry,selector,request)
-  local base={path=selector.path,locator=selector.locator,arguments=selector.arguments}
-  local original,original_context,original_title=M.resolve(registry,base,request)
+function M.inspect(registry,selector)
+  local base={path=selector.path,arguments=selector.arguments}
+  local original,original_context,original_title=M.resolve(registry,base)
   local graphDoc=description(original,{path=selector.path,name=selector.path and original_title:match('([^.]+)$') or original_title,context=original_context})
   local doc=graphDoc
   if selector.reference or selector.member or selector.dimension or selector.component then
-    local value,context,title=M.resolve(registry,selector,request)
+    local value,context,title=M.resolve(registry,selector)
     local type_selection=selector.reference or selector.dimension or selector.component
     local label=type_selection and D.display_type(value,context.scope) or (selector.member or title:match('([^.]+)$'))
     doc=description(value,{name=label,context=context})
     if selector.member then doc.member=selector.member end
     doc.references=graphDoc.references
-  end
-  if selector.locator and request.target then
-    local target=request.target
-    local path=paths.source(target.uri)
-    original_context.sources[path]=target.source
-    doc.usageCode=inspection.source_context({path=path,line=target.position.line+1},original_context,12,4)
   end
   graphDoc.sourceFiles=nil;doc.sourceFiles=nil
   return doc,graphDoc

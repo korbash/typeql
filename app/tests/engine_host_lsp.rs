@@ -4,7 +4,7 @@ fn saved_input_change_during_build_restarts_once_for_the_new_version() {
     let mut lsp = Lsp::baseline();
     let before = lsp.report();
     lsp.saved("demo/model.lua", &model(0.0, "Bool"));
-    let reply = lsp.hover_ready(3, 1);
+    let reply = lsp.hover_ready(3);
     assert!(
         reply["result"]["contents"]["value"]
             .as_str()
@@ -24,7 +24,7 @@ fn restricted_query_deadline_does_not_limit_the_saved_builder() {
     let mut lsp = Lsp::policy(1.5, true);
     lsp.open(SOURCE);
     lsp.target = Some((lsp.root.join("demo/model.lua"), 4, 8));
-    string_hover(&lsp.hover_ready(2, 2));
+    string_hover(&lsp.hover_ready(2));
     assert!(started.elapsed() >= Duration::from_millis(1400));
     assert_eq!(lsp.report()["attempt"]["status"], "success");
     lsp.stop();
@@ -33,14 +33,14 @@ fn restricted_query_deadline_does_not_limit_the_saved_builder() {
 fn shutdown_of_one_client_preserves_the_owner_and_other_client() {
     let mut lsp = Lsp::new(0.0);
     lsp.open(SOURCE);
-    string_hover(&lsp.hover_ready(2, 2));
+    string_hover(&lsp.hover_ready(2));
     let root = lsp.root.clone();
     let mut second = Lsp::connect(root.clone(), false);
     let start = Instant::now();
     lsp.stop();
     assert!(start.elapsed() < Duration::from_secs(2));
     second.open(SOURCE);
-    string_hover(&second.hover_ready(2, 2));
+    string_hover(&second.hover_ready(2));
     assert_eq!(
         second.builds(),
         1,
@@ -53,13 +53,13 @@ fn shutdown_of_one_client_preserves_the_owner_and_other_client() {
 fn a_dependency_discovered_during_build_keeps_its_prebuild_input_version() {
     let mut lsp = Lsp::configured(0.0, false, true);
     lsp.open(SOURCE);
-    string_hover(&lsp.hover_ready(2, 2));
+    string_hover(&lsp.hover_ready(2));
     lsp.saved("demo/types.lua", "return require('typeql').Bool");
-    let reply = lsp.hover_ready(3, 2);
+    let reply = lsp.hover_ready(3);
     assert!(
         reply["result"]["contents"]["value"]
             .as_str()
-            .is_some_and(|s| s.contains("true")),
+            .is_some_and(|s| s.contains("Bool")),
         "{reply}"
     );
     assert_eq!(lsp.report()["attempt"]["status"], "success");
@@ -110,14 +110,11 @@ fn pull_diagnostics_are_scoped_to_connection_and_all_inputs() {
         !broken["result"]["items"].as_array().unwrap().is_empty(),
         "{broken}"
     );
+    // view.lua is outside the model: a query never executes it, so it has
+    // only syntax diagnostics (runtime failures return with migration step 4).
     first.saved("view.lua", "error('semantic saved failure')");
     let semantic = diagnostic(&mut first, 6, broken["result"]["resultId"].clone());
-    assert!(
-        semantic["result"]["items"]
-            .to_string()
-            .contains("semantic saved failure"),
-        "{semantic}"
-    );
+    assert_eq!(semantic["result"]["items"], json!([]), "{semantic}");
     first.stop();
     second.stop();
 }
@@ -127,7 +124,7 @@ fn shutdown_of_an_idle_builder_cannot_lose_an_input_notification() {
     for _ in 0..5 {
         let mut lsp = Lsp::new(0.0);
         lsp.open(SOURCE);
-        string_hover(&lsp.hover_ready(2, 2));
+        string_hover(&lsp.hover_ready(2));
         lsp.send(json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":file_uri(&lsp.root.join("demo/model.lua"))}}}));
         let started = Instant::now();
         lsp.stop();
@@ -141,7 +138,7 @@ fn root_alias_reuses_owner_and_incompatible_peer_cannot_stop_it() {
     use std::os::unix::net::UnixStream;
     let mut first = Lsp::new(0.0);
     first.open(SOURCE);
-    string_hover(&first.hover_ready(2, 2));
+    string_hover(&first.hover_ready(2));
     let metadata = || {
         serde_json::from_slice::<Value>(
             &fs::read(first.root.join(".typeql/workspace-owner.json")).unwrap(),
@@ -153,7 +150,7 @@ fn root_alias_reuses_owner_and_incompatible_peer_cannot_stop_it() {
     std::os::unix::fs::symlink(&first.root, &alias).unwrap();
     let mut second = Lsp::connect(alias, false);
     second.open(SOURCE);
-    string_hover(&second.hover_ready(2, 2));
+    string_hover(&second.hover_ready(2));
     assert_eq!(metadata()["pid"], original["pid"]);
     let mut socket = UnixStream::connect(original["address"].as_str().unwrap()).unwrap();
     write_message(
@@ -166,7 +163,7 @@ fn root_alias_reuses_owner_and_incompatible_peer_cannot_stop_it() {
         .as_str()
         .unwrap()
         .contains("Incompatible"));
-    string_hover(&first.hover_ready(3, 2));
+    string_hover(&first.hover_ready(3));
     first.stop();
     second.stop();
 }
@@ -175,15 +172,10 @@ fn root_alias_reuses_owner_and_incompatible_peer_cannot_stop_it() {
 #[test]
 fn owner_crash_reconnects_and_resynchronizes_the_open_client() {
     let mut lsp = Lsp::new(0.0);
-    let draft = SOURCE.replace("p.Model.field", "p.Model.field:eq('x')");
-    lsp.open(&draft);
-    let before = lsp.hover_ready(2, 2);
-    assert!(
-        before["result"]["contents"]["value"]
-            .as_str()
-            .is_some_and(|s| s.contains("`and_()`") && s.contains("`not_()`")),
-        "{before}"
-    );
+    lsp.open(SOURCE);
+    // The hover is read from the model (demo/model.lua), not by executing Lua.
+    let before = lsp.hover_ready(2);
+    string_hover(&before);
     for id in 3..=5 {
         let metadata: Value = serde_json::from_slice(
             &fs::read(lsp.root.join(".typeql/workspace-owner.json")).unwrap(),
@@ -196,28 +188,9 @@ fn owner_crash_reconnects_and_resynchronizes_the_open_client() {
             );
         }
         std::thread::sleep(Duration::from_millis(50));
-        let after = lsp.hover_ready(id, 2);
-        // Native and Lua presentation paths may attach optional Explorer links.
-        // Reconnection must preserve the complete semantic documentation.
-        let semantic = |contents: &Value| {
-            let mut contents = contents.clone();
-            if let Some(text) = contents["value"].as_str() {
-                let text = text
-                    .lines()
-                    .filter(|line| {
-                        !line.starts_with("[Исследовать dimension или метрику в вебе")
-                            && !line.starts_with("[Открыть SQL и результат")
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                contents["value"] = json!(text.trim_end());
-            }
-            contents
-        };
-        assert_eq!(
-            semantic(&after["result"]["contents"]),
-            semantic(&before["result"]["contents"])
-        );
+        let after = lsp.hover_ready(id);
+        // Reconnection must preserve the complete documentation.
+        assert_eq!(after["result"]["contents"], before["result"]["contents"]);
     }
     lsp.stop();
 }
@@ -244,7 +217,7 @@ fn invalid_cold_definition_is_a_request_error_and_the_server_keeps_serving() {
 fn a_closed_dependency_changed_on_disk_recalculates_without_reopening() {
     let mut lsp = Lsp::configured(0.0, false, true);
     lsp.open(SOURCE);
-    string_hover(&lsp.hover_ready(2, 2));
+    string_hover(&lsp.hover_ready(2));
     let path = lsp.root.join("demo/types.lua");
     let uri = file_uri(&path);
     lsp.send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":fs::read_to_string(&path).unwrap()}}}));
@@ -255,7 +228,7 @@ fn a_closed_dependency_changed_on_disk_recalculates_without_reopening() {
     // result, rather than treating the preceding publication as completion.
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let response = lsp.hover_ready(3, 2);
+        let response = lsp.hover_ready(3);
         if response["result"]["contents"]["value"]
             .as_str()
             .is_some_and(|text| text.contains("Number"))
@@ -315,25 +288,24 @@ fn saved_diagnostics_move_after_a_comment_edit() {
 fn independent_modules_progress_and_cyclic_imports_finish_with_diagnostics() {
     let mut lsp = Lsp::new(0.0);
     lsp.open(SOURCE);
-    string_hover(&lsp.hover_ready(2, 2));
-    fs::write(lsp.root.join("demo/model.lua"), "error('broken project')").unwrap();
+    string_hover(&lsp.hover_ready(2));
     let independent = "local tq=require('typeql')\nlocal value=tq.String\nlocal result=value\n";
     lsp.saved("demo/model.lua", "error('broken project')");
     lsp.saved("view.lua", independent);
-    let hover = lsp.hover_ready(3, 2);
-    assert!(
-        hover["result"]["contents"]["value"]
-            .as_str()
-            .is_some_and(|markdown| markdown.contains("substring()")),
-        "{hover}"
-    );
+    // A broken project does not block a query about another file. view.lua is
+    // outside the model, so the answer is empty rather than an error.
+    lsp.target = Some((lsp.root.join("view.lua"), 2, 16));
+    let hover = lsp.hover_ready(3);
+    assert!(hover["result"].is_null(), "{hover}");
+    lsp.target = None;
     fs::write(lsp.root.join("cycle_a.lua"), "return require('cycle_b')").unwrap();
     fs::write(lsp.root.join("cycle_b.lua"), "return require('cycle_a')").unwrap();
-    lsp.saved("view.lua", "local value=require('cycle_a')\n");
+    lsp.saved("demo/model.lua", "return require('cycle_a')\n");
+    let model = file_uri(&lsp.root.join("demo/model.lua"));
     let started = Instant::now();
     let mut report = Value::Null;
     for id in 4..9 {
-        lsp.send(json!({"id":id,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":lsp.uri()}}}));
+        lsp.send(json!({"id":id,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":model}}}));
         report = lsp.response(id);
         if report["error"]["code"] != -32802 {
             break;
