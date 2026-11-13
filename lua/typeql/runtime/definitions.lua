@@ -1034,8 +1034,9 @@ function M.recalculate(work)
     -- A prerequisite can still be stale (or have been removed). Keep this
     -- recipe blocked; absence of its old facade is not a new formula error.
     local code=N.error_code(fn)
-    if code=='preparing' or code=='invalid-request' and type(fn.message)=='string'
-      and (fn.message:match('^missing SDK definition') or fn.message:match('^missing current SDK definition')) then return false end
+    if code=='invalid-request' and type(fn.message)=='string'
+      and (fn.message:match('^missing SDK definition') or fn.message:match('^stale SDK definition')
+        or fn.message:match('^missing current SDK definition')) then return false end
     error(fn,0)
   end
   return M.invoke(fn,table.unpack(args,1,#work.arguments))

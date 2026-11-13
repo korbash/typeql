@@ -181,7 +181,7 @@ fn a_larger_budget_can_finish_a_recipe_without_changing_its_inputs() {
     let workspace = Workspace::load(&fixture.0).unwrap();
     let client = Client::connect(&workspace).unwrap();
     client
-        .call("saved", json!({"path":fixture.0.join("repair.txt")}))
+        .call("saved", json!({"paths":[fixture.0.join("repair.txt")]}))
         .unwrap();
     let before = client.call("report", Value::Null).unwrap();
     let start = Instant::now();
@@ -376,11 +376,11 @@ end
         client
             .call(
                 "saved",
-                json!({"path":fixture.0.join("lua/demo/model.lua")}),
+                json!({"paths":[fixture.0.join("lua/demo/model.lua")]}),
             )
             .unwrap();
         client
-            .call("saved", json!({"path":fixture.0.join("repair.txt")}))
+            .call("saved", json!({"paths":[fixture.0.join("repair.txt")]}))
             .unwrap();
         let before = client.call("report", Value::Null).unwrap();
         let start = Instant::now();
@@ -395,7 +395,7 @@ end
             let attempts = fs::read(fixture.0.join("bad-runs")).unwrap().len();
             fs::write(fixture.0.join("repair.txt"), "fixed").unwrap();
             client
-                .call("saved", json!({"path":fixture.0.join("repair.txt")}))
+                .call("saved", json!({"paths":[fixture.0.join("repair.txt")]}))
                 .unwrap();
             let start = Instant::now();
             client
@@ -434,7 +434,7 @@ end
         fs::write(fixture.0.join("repair.txt"), "fixed").unwrap();
         // Saving a model input also wakes the owner for a failed, aborted read.
         client
-            .call("saved", json!({"path":fixture.0.join("repair.txt")}))
+            .call("saved", json!({"paths":[fixture.0.join("repair.txt")]}))
             .unwrap();
         {
             let start = Instant::now();

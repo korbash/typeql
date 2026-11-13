@@ -93,7 +93,6 @@ struct App {
     sql_tasks: tokio_util::task::TaskTracker,
     revision: String,
     shutdown: CancellationToken,
-    activity: Option<Arc<owned::Activity>>,
 }
 impl App {
     fn new(
@@ -129,7 +128,6 @@ impl App {
             sql_tasks: tokio_util::task::TaskTracker::new(),
             revision,
             shutdown,
-            activity: None,
         }))
     }
     fn request_key(&self, key: impl serde::Serialize) -> ApiResult<String> {
@@ -245,7 +243,6 @@ async fn handle(
     request: Request<Incoming>,
     connection: CancellationToken,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
-    let _activity = app.activity.as_ref().map(|activity| activity.enter());
     let cancel = connection.child_token();
     let _guard = CancelOnDrop(cancel.clone());
     let result = tokio::select! {biased;_=cancel.cancelled()=>Err(ApiError::new(499,"Запрос отменён")),result=route(app,request,cancel.clone())=>result};
@@ -362,25 +359,9 @@ async fn route(
         }
         (true, _, "/api/code/files") => code::list(&app.settings)?,
         (true, _, "/api/code/file") => {
-            let context = if let Some(hex) = param("context") {
-                if hex.len() > 12000 || !matches(r"^(?:[a-f0-9]{2})+$", hex) {
-                    return Err(ApiError::new(400, "Некорректный контекст редактора"));
-                }
-                let bytes = (0..hex.len())
-                    .step_by(2)
-                    .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(ApiError::internal)?;
-                Some(
-                    serde_json::from_slice::<Value>(&bytes)
-                        .map_err(|_| ApiError::new(400, "Некорректный контекст редактора"))?,
-                )
-            } else {
-                None
-            };
             let settings = app.settings.clone();
             let value = query("path");
-            tokio::task::spawn_blocking(move || code::file(&settings, &value, context.as_ref()))
+            tokio::task::spawn_blocking(move || code::file(&settings, &value))
                 .await
                 .map_err(ApiError::internal)??
         }
@@ -616,28 +597,18 @@ pub async fn serve(
     shutdown: CancellationToken,
     access_token: String,
 ) -> ApiResult<()> {
-    serve_owned(
-        listener,
-        settings,
-        backend,
-        shutdown,
-        None,
-        None,
-        access_token,
-    )
-    .await
+    serve_owned(listener, settings, backend, shutdown, None, access_token).await
 }
 pub(crate) async fn serve_owned(
     listener: TcpListener,
     settings: Settings,
     backend: Arc<dyn QueryBackend>,
     shutdown: CancellationToken,
-    activity: Option<Arc<owned::Activity>>,
     ready: Option<std::sync::mpsc::Sender<Result<(), String>>>,
     access_token: String,
 ) -> ApiResult<()> {
     let port = listener.local_addr().map_err(ApiError::internal)?.port();
-    let mut app = match App::new(settings, backend, port, shutdown.clone(), access_token) {
+    let app = match App::new(settings, backend, port, shutdown.clone(), access_token) {
         Ok(app) => app,
         Err(error) => {
             if let Some(ready) = ready {
@@ -646,13 +617,11 @@ pub(crate) async fn serve_owned(
             return Err(error);
         }
     };
-    Arc::get_mut(&mut app).unwrap().activity = activity;
     if let Some(ready) = ready {
         let _ = ready.send(Ok(()));
     }
     let warm = app.clone();
     tokio::spawn(async move {
-        let _activity = warm.activity.as_ref().map(|activity| activity.enter());
         let started = std::time::Instant::now();
         match warm.lua(&["--warmup"]).await {
             Ok(_) => eprintln!(

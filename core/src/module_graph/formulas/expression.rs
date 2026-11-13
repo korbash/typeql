@@ -118,9 +118,8 @@ impl Graph {
         declaration: Option<u64>,
     ) -> Result<()> {
         let type_cell = type_cell(dtype, &self.named_types)?;
-        let type_hash = crate::context::with(|c| c.store.cell_result(&type_cell))?
-            .ok_or(CoreError::Preparing)?
-            .type_hash;
+        let type_hash =
+            crate::context::with(|c| c.store.cell_result_required(&type_cell))?.type_hash;
         let cell = complete(
             CellFormula {
                 operation: operation.into(),

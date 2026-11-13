@@ -249,9 +249,8 @@ impl Graph {
                 }
             }
             let type_cell = type_cell(&receiver.dtype, &self.named_types)?;
-            let type_hash = crate::context::with(|c| c.store.cell_result(&type_cell))?
-                .ok_or(CoreError::Preparing)?
-                .type_hash;
+            let type_hash =
+                crate::context::with(|c| c.store.cell_result_required(&type_cell))?.type_hash;
             complete(
                 CellFormula {
                     operation: method.into(),

@@ -96,9 +96,6 @@ impl Transport {
     pub fn inventory(&self) -> (u64, u16) {
         (self.inventory_epoch, self.project_store)
     }
-    pub fn engine(&self) -> u64 {
-        self.engine
-    }
     pub fn project_created(&mut self) {
         self.inventory_epoch += 1;
         self.project_store = u16::MAX;
@@ -266,7 +263,6 @@ impl Transport {
         }
         let failure = reply.error.ok_or("missing engine failure")?;
         let failure = match failure.code.as_str() {
-            "preparing" => CoreError::Preparing,
             "input-conflict" => CoreError::InputConflict(failure.message),
             "storage" => CoreError::Storage(failure.message),
             "resource-limit" => CoreError::Limit(failure.message),

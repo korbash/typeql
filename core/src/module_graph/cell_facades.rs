@@ -76,9 +76,7 @@ pub(super) fn complete(formula: CellFormula, type_hash: String, value: Value) ->
     })
 }
 pub(super) fn cell_type_hash(cell: &CellId) -> Result<String> {
-    crate::context::with(|c| c.store.cell_result(cell))?
-        .map(|result| result.type_hash)
-        .ok_or(CoreError::Preparing)
+    Ok(crate::context::with(|c| c.store.cell_result_required(cell))?.type_hash)
 }
 pub(super) fn inferred_type_hash(key: &str, named: &BTreeMap<String, CellId>) -> Result<String> {
     cell_type_hash(&type_cell(key, named)?)
@@ -154,12 +152,7 @@ pub(super) fn type_cell(key: &str, named: &BTreeMap<String, CellId>) -> Result<C
     let input_types = crate::context::with(|c| {
         inputs
             .iter()
-            .map(|input| {
-                c.store
-                    .cell_result(input)?
-                    .map(|r| r.type_hash)
-                    .ok_or(CoreError::Preparing)
-            })
+            .map(|input| c.store.cell_result_required(input).map(|r| r.type_hash))
             .collect::<Result<Vec<_>>>()
     })?;
     let value = json!({"shape":data,"inputs":input_types});

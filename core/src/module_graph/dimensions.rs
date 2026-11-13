@@ -34,9 +34,8 @@ impl Graph {
         });
         let representation = text(&representation)?.to_owned();
         let input = type_cell(&representation, &self.named_types)?;
-        let representation_hash = crate::context::with(|c| c.store.cell_result(&input))?
-            .ok_or(CoreError::Preparing)?
-            .type_hash;
+        let representation_hash =
+            crate::context::with(|c| c.store.cell_result_required(&input))?.type_hash;
         let view_input = view
             .as_ref()
             .map(|value| type_cell(text(value)?, &self.named_types))
@@ -59,18 +58,13 @@ impl Graph {
             })
             .transpose()?;
         let type_hash = if let Some(cell) = &view_input {
-            crate::context::with(|c| c.store.cell_result(cell))?
-                .ok_or(CoreError::Preparing)?
-                .type_hash
+            crate::context::with(|c| c.store.cell_result_required(cell))?.type_hash
         } else {
             let parent_type = parent_cell
                 .as_ref()
                 .map(|cell| {
                     crate::context::with(|c| {
-                        c.store
-                            .cell_result(cell)?
-                            .map(|r| r.type_hash)
-                            .ok_or(CoreError::Preparing)
+                        c.store.cell_result_required(cell).map(|r| r.type_hash)
                     })
                 })
                 .transpose()?;
@@ -262,14 +256,13 @@ impl Graph {
             d.fields
                 .values()
                 .map(|f| {
-                    let result = c.store.cell_result(&f.cell)?.ok_or(CoreError::Preparing)?;
+                    let result = c.store.cell_result_required(&f.cell)?;
                     Ok(json!({"name":f.name,"type":result.type_hash,"value":result.value}))
                 })
                 .collect::<Result<Vec<_>>>()
         })?;
         for constraint in &d.constraints {
-            let result = crate::context::with(|c| c.store.cell_result(constraint))?
-                .ok_or(CoreError::Preparing)?;
+            let result = crate::context::with(|c| c.store.cell_result_required(constraint))?;
             member_types.push(json!({"constraint":result.value,"type":result.type_hash}));
         }
         let composition = complete(

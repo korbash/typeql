@@ -3,6 +3,7 @@
 use super::*;
 use crate::syntax::{self, Position};
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::PathBuf;
 const DIMENSIONS_MODEL: &str = "return function() local m=require('examples.dimensions.main');return {project=m.schema.project,base={Human=m.schema.Human,Bot=m.schema.Bot,User=m.schema.User,Deal=m.schema.Deal},queries=m.queries,tables=m.storage} end\n";
 
@@ -72,22 +73,8 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
     let mut worker = Worker::default();
     worker.configure_editor_policy();
     worker.evaluate(&root, "model", json!({}), None).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    worker
-        .runtime
-        .as_ref()
-        .unwrap()
-        .wait(|| Instant::now() >= deadline)
-        .unwrap();
+    worker.runtime.as_ref().unwrap().wait(|| false).unwrap();
     let uri = file_uri(&path);
-    let documents = std::collections::HashMap::from([(
-        uri.clone(),
-        crate::requests::Document {
-            probe_offsets: syntax::probe_offsets(&source).unwrap(),
-            text: source.clone(),
-            version: Some(1),
-        },
-    )]);
     let diagnostics = crate::requests::evaluate_diagnostic(
         &mut worker,
         &root,
@@ -139,13 +126,6 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
         )
         .unwrap();
         assert!(!hover.is_null(), "{hover}");
-        assert!(
-            !matches!(
-                hover["data"]["freshness"]["state"].as_str(),
-                Some("preparing" | "stale")
-            ),
-            "{hover}"
-        );
     }
     for position in [at("User:filter", 6), at("User:in_", 6)] {
         let hover = crate::requests::evaluate_request(
@@ -195,7 +175,6 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
         !hover.is_null(),
         "standard function in a conditional branch: {hover}"
     );
-    assert_ne!(hover["data"]["freshness"]["state"], "preparing", "{hover}");
     let hover = crate::requests::evaluate_request(
         &mut reader,
         &root,
@@ -362,14 +341,6 @@ fn canonical_snapshot(value: &mut Value, root: &str) {
             }
         }
         Value::Object(fields) => {
-            // Currentness is asserted before capture. Publication revisions
-            // and the choice of reader are not editor semantics.
-            if let Some(Value::Object(data)) = fields.get_mut("data") {
-                data.remove("freshness");
-                if data.is_empty() {
-                    fields.remove("data");
-                }
-            }
             for value in fields.values_mut() {
                 canonical_snapshot(value, root);
             }
@@ -497,28 +468,12 @@ impl Editor {
     }
     fn current(&mut self, method: &str, params: Value) -> Value {
         let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            let reply = self.request(method, params.clone(), deadline);
-            let transient = matches!(reply["error"]["code"].as_i64(), Some(-32801 | -32802))
-                || reply["error"]["data"]["retriggerRequest"] == true
-                || matches!(
-                    reply["result"]["data"]["freshness"]["state"].as_str(),
-                    Some("preparing" | "stale")
-                );
-            assert!(
-                Instant::now() < deadline,
-                "LSP never became current: {reply}"
-            );
-            if transient {
-                std::thread::sleep(Duration::from_millis(20));
-                continue;
-            }
-            assert!(
-                reply.get("error").is_none(),
-                "LSP {method} {params}: {reply}"
-            );
-            return reply["result"].clone();
-        }
+        let reply = self.request(method, params.clone(), deadline);
+        assert!(
+            reply.get("error").is_none(),
+            "LSP {method} {params}: {reply}"
+        );
+        reply["result"].clone()
     }
     fn finish(&mut self) {
         let reply = self.request(
@@ -606,7 +561,6 @@ fn capture(root: &Path, files: &[&str]) -> Value {
                     } else {
                         let result = json!({"result":editor.current(&format!("textDocument/{operation}"),json!({"textDocument":{"uri":uri},"position":position}))});
                         assert!(!result["result"]["contents"]["value"].as_str().is_some_and(|text| text.starts_with("**TypeQL error**")),"Valid example {relative} has a semantic {operation} failure at {position:?}: {result}");
-                        assert!(!matches!(result["result"]["data"]["freshness"]["state"].as_str(),Some("preparing"|"stale")),"Baseline {operation} is not current for {relative} at {position:?}: {result}");
                         let index = requests.len();
                         requests.push(json!({"path":relative,"operation":operation,"position":position,"syntax":syntax,"response":result}));
                         seen.insert(key, index);

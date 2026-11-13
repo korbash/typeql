@@ -627,9 +627,8 @@ impl Graph {
                 continue;
             }
             let result = type_cell(field_type, &self.named_types)?;
-            let type_hash = crate::context::with(|c| c.store.cell_result(&result))?
-                .ok_or(CoreError::Preparing)?
-                .type_hash;
+            let type_hash =
+                crate::context::with(|c| c.store.cell_result_required(&result))?.type_hash;
             let member = complete(
                 CellFormula {
                     operation: "row-field".into(),
@@ -684,8 +683,7 @@ impl Graph {
             .iter()
             .zip(&fields)
             .map(|(cell, (name, _, _, _))| {
-                let result = crate::context::with(|c| c.store.cell_result(cell))?
-                    .ok_or(CoreError::Preparing)?;
+                let result = crate::context::with(|c| c.store.cell_result_required(cell))?;
                 Ok(json!({"name":name,"type":result.type_hash,"value":result.value}))
             })
             .collect::<Result<Vec<_>>>()?;

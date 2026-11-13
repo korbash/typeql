@@ -10,7 +10,8 @@ pub(crate) struct Deadline {
 pub(crate) enum Budget {
     Interactive,
     Editor,
-    Model,
+    Explorer,
+    Rebuild,
     Recalculate,
     Worker,
 }
@@ -20,7 +21,7 @@ struct Policy {
     maximum: u64,
     reason: &'static str,
 }
-const POLICIES: [Policy; 5] = [
+const POLICIES: [Policy; 6] = [
     Policy {
         environment: "",
         milliseconds: 1800,
@@ -40,6 +41,12 @@ const POLICIES: [Policy; 5] = [
         reason: "Lua worker timed out",
     },
     Policy {
+        environment: "TYPEQL_REBUILD_TIMEOUT_SECONDS",
+        milliseconds: 600000,
+        maximum: 600000,
+        reason: "Saved rebuild timed out",
+    },
+    Policy {
         environment: "TYPEQL_RECALCULATION_TIMEOUT_SECONDS",
         milliseconds: 60000,
         maximum: 600000,
@@ -53,6 +60,7 @@ const POLICIES: [Policy; 5] = [
     },
 ];
 impl Deadline {
+    #[cfg(test)]
     pub fn reason(budget: Budget) -> &'static str {
         POLICIES[budget as usize].reason
     }
@@ -71,8 +79,11 @@ impl Deadline {
     }
     pub fn for_operation(operation: &str) -> Self {
         Self::new(match operation {
-            "module" | "module_work" | "model" | "explorer" => Budget::Model,
+            // The saved rebuild has its own budget; Explorer and editor query
+            // limits never apply to it.
+            "module" | "module_work" | "model" => Budget::Rebuild,
             "recalculate" => Budget::Recalculate,
+            "explorer" => Budget::Explorer,
             _ => Budget::Worker,
         })
     }

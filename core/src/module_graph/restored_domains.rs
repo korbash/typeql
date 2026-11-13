@@ -57,8 +57,7 @@ impl Graph {
             let id = integer(&binding.metadata["facade"])?;
             let member = read(id)?;
             let syntax = &member["syntax"];
-            let result = crate::context::with(|c| c.store.cell_result(&binding.cell))?
-                .ok_or(CoreError::Preparing)?;
+            let result = crate::context::with(|c| c.store.cell_result_required(&binding.cell))?;
             fields.insert(
                 format!("{name}:{}", binding.cell.0),
                 Field {

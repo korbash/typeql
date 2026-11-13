@@ -95,6 +95,13 @@ impl Store {
                 .transpose()
         })
     }
+    /// A cell is written together with its result, so a referenced cell
+    /// without one is a broken graph invariant, never a "not ready" state.
+    pub(crate) fn cell_result_required(&self, id: &CellId) -> Result<CellResult> {
+        self.cell_result(id)?.ok_or_else(|| {
+            crate::CoreError::Internal(format!("invariant violated: cell {} has no result", id.0))
+        })
+    }
     pub(crate) fn cell_complete(&self, id: &CellId, result: &CellResult) -> Result<()> {
         if self.cell_formula(id)?.is_none() {
             return Err("result without a formula cell".into());

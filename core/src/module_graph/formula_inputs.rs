@@ -228,9 +228,7 @@ impl Graph {
                 .ok_or("missing formula")?,
         )?;
         let dtype = type_cell(dtype, &self.named_types)?;
-        let type_hash = crate::context::with(|c| c.store.cell_result(&dtype))?
-            .ok_or(CoreError::Preparing)?
-            .type_hash;
+        let type_hash = crate::context::with(|c| c.store.cell_result_required(&dtype))?.type_hash;
         complete(
             CellFormula {
                 operation: "expression".into(),

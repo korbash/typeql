@@ -442,13 +442,14 @@ impl WriteTransaction {
             Self::Disk(_) => None,
         }
     }
+    #[cfg(test)]
     pub(super) fn private_bytes(&self) -> u64 {
         match self {
             Self::Memory { state, .. } => state.as_ref().borrow().bytes(),
             _ => 0,
         }
     }
-
+    #[cfg(test)]
     pub(super) fn layer_usage(&self) -> (u64, u64) {
         match self {
             Self::Memory { state, .. } => {
@@ -1621,11 +1622,6 @@ impl WriteTransaction {
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         Ok(())
     }
-}
-
-#[cfg(test)]
-mod signal_tests {
-    use super::*;
 }
 
 // One atomic disk transaction applies the writer's sparse staging records.

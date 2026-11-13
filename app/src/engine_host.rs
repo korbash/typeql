@@ -59,7 +59,6 @@ pub struct Host {
     _lifetime: Option<Arc<Lifetime>>,
     remote: Option<crate::workspace_owner::Client>,
     saved_files: Option<typeql_core::SavedFiles>,
-    pub observed: Arc<Mutex<BTreeMap<PathBuf, Option<crate::inputs::Stamp>>>>,
 }
 struct Lifetime {
     sender: channel::UnboundedSender<Message>,
@@ -95,7 +94,6 @@ impl Host {
             _lifetime: None,
             remote: Some(client),
             saved_files: None,
-            observed: Default::default(),
         }
     }
     pub(crate) fn start_owned(workspace: Workspace) -> Result<Self, String> {
@@ -109,8 +107,6 @@ impl Host {
         let (sender, mut receiver) = channel::unbounded_channel();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stopping = stop.clone();
-        let observed = Arc::new(Mutex::new(BTreeMap::new()));
-        let observed_thread = observed.clone();
         let send = sender.clone();
         let published: Published = Default::default();
         let read_models = published.clone();
@@ -124,7 +120,7 @@ impl Host {
                     .unwrap();
                 let tasks = tokio::task::LocalSet::new();
                 tasks.block_on(&runtime, async move {
-                    let mut state=match State::new(workspace,observed_thread,model_inputs) {
+                    let mut state=match State::new(workspace,model_inputs) {
                         Ok(mut state)=>{state.published=read_models;*state.published.write().unwrap()=Some(state.engines[&1].engine.published().unwrap());state},
                         Err(error)=>{let _=initialized.send(Err(error.to_string()));return;}
                     };
@@ -193,7 +189,6 @@ impl Host {
             })),
             remote: None,
             saved_files: Some(saved_files),
-            observed,
         })
     }
     pub(crate) fn read_model(&self, request: Value) -> Result<Value, String> {
@@ -470,7 +465,6 @@ struct State {
     commits: u64,
     methods: BTreeMap<String, (u64, u64)>,
     source_digests: BTreeMap<(String, bool), (Option<String>, Option<String>)>,
-    observed: Arc<Mutex<BTreeMap<PathBuf, Option<crate::inputs::Stamp>>>>,
     engine_hash: String,
     snapshot: crate::inputs::Snapshot,
     refreshes: VecDeque<(Workspace, crate::inputs::Snapshot, Answer<()>)>,
@@ -639,11 +633,7 @@ impl State {
     fn script_available(&self) -> bool {
         self.saved_available() && !self.rebuilding
     }
-    fn new(
-        workspace: Workspace,
-        observed: Arc<Mutex<BTreeMap<PathBuf, Option<crate::inputs::Stamp>>>>,
-        model_inputs: Option<Value>,
-    ) -> Result<Self, CoreError> {
+    fn new(workspace: Workspace, model_inputs: Option<Value>) -> Result<Self, CoreError> {
         let snapshot = crate::inputs::Snapshot {
             root: workspace.root.clone(),
             library: Some(workspace.library.clone()),
@@ -669,7 +659,6 @@ impl State {
             commits: 0,
             methods: BTreeMap::new(),
             source_digests: BTreeMap::new(),
-            observed,
             engine_hash,
             snapshot,
             refreshes: VecDeque::new(),
@@ -681,7 +670,6 @@ impl State {
             rebuild_barriers: 0,
             rebuild_memo_hits: 0,
         };
-        let mut saved = saved;
 
         state.engines.insert(
             1,
@@ -1196,7 +1184,6 @@ impl State {
         if boundary && call["method"] == "begin" {
             entry.aborted = false;
         }
-        let builder = entry.builder;
         let engine = self
             .engines
             .get_mut(&packet.engine)

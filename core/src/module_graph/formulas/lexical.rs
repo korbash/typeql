@@ -420,7 +420,12 @@ impl Graph {
                     .declarations
                     .get(&integer(&syntax["native_id"])?)
             })?
-            .ok_or(CoreError::Preparing)?;
+            .ok_or_else(|| {
+                CoreError::Internal(format!(
+                    "invariant violated: lexical declaration {} has no catalog entry",
+                    syntax["native_id"]
+                ))
+            })?;
             let definition = &syntax["definition"];
             let origin = value["origin"].as_str().unwrap_or("import");
             let mut scope = definition["scope_id"].as_u64();

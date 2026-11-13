@@ -515,9 +515,8 @@ impl Graph {
             inputs,
             literals: json!({"manual":record["manual"],"names":fields.iter().map(|v|&v.0).collect::<Vec<_>>()}),
         };
-        let type_hash = crate::context::with(|c| c.store.cell_result(&target.cell))?
-            .ok_or(CoreError::Preparing)?
-            .type_hash;
+        let type_hash =
+            crate::context::with(|c| c.store.cell_result_required(&target.cell))?.type_hash;
         let cell = complete(formula, type_hash, json!({"type":target.cell}))?;
         let base = actual.unwrap_or_else(|| reads[0].clone());
         let plan = handle("cell-reverse-plan", &cell)?;

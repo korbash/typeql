@@ -1,5 +1,12 @@
-//! Concurrent reads of the last committed model. A new reader pins a redb
-//! read transaction; it never queues behind the semantic writer or runs Lua.
+//! Reads of the last published revision (architecture §6.4, §7). Every request
+//! first waits for the one workspace rebuild covering all saves made before it;
+//! a reader then pins a redb read transaction and never runs Lua. Editor queries
+//! are answered on the builder thread after that wait (one queue per workspace);
+//! reports and owner reads use the same published revision in parallel.
+//!
+//! Known debt until steps 4-5: a probe whose Lua lexical scope was not captured
+//! cannot be read here. The reader then answers `{"fallback": reason}` and the
+//! builder executes Lua for that request; every such fallback is counted.
 use crate::{storage::Store, CoreError};
 use serde_json::{json, Value};
 use std::{collections::HashSet, sync::Arc};
@@ -8,17 +15,14 @@ use std::{collections::HashSet, sync::Arc};
 pub struct PublishedModel {
     pub(crate) database: Arc<redb::Database>,
     pub(crate) explorer: Option<Arc<crate::explorer::Store>>,
-    pub(crate) semantic_revision: u64,
     pub(crate) configuration: Option<(String, String)>,
+}
+/// The explicit Lua-fallback answer (debt until steps 4-5), never "not ready".
+fn fallback(reason: &str) -> Value {
+    json!({ "fallback": reason })
 }
 impl PublishedModel {
     pub fn query(&self, request: &Value) -> Result<Value, CoreError> {
-        match self.query_current(request) {
-            Err(CoreError::Preparing) => Ok(json!({"runtime_required":true})),
-            result => result,
-        }
-    }
-    fn query_current(&self, request: &Value) -> Result<Value, CoreError> {
         let store = Store::reader(self)?;
         if request["kind"] == "diagnostics" {
             let mut errors = store
@@ -140,13 +144,13 @@ impl PublishedModel {
                 return Ok(Value::Null);
             }
             let Some(snapshot) = &self.explorer else {
-                return Ok(json!({"runtime_required":true}));
+                return Ok(fallback("explorer-snapshot"));
             };
             *engine.0.explorer.borrow_mut() =
                 crate::explorer::State::from_snapshot(snapshot.clone());
             let mut packet = packet;
             packet["operation"] = json!("explorer");
-            let mut result = engine.request(packet)?;
+            let result = engine.request(packet)?;
             return Ok(json!({"result":result,"revision":store.read_revision()}));
         }
         let path = request["path"].as_str().ok_or("missing read path")?;
@@ -154,11 +158,7 @@ impl PublishedModel {
         let expression = request["expression"]
             .as_str()
             .ok_or("missing read expression")?;
-        let uncaptured = || {
-            let mut packet = json!({"runtime_required":true});
-            packet["runtime_required"] = json!(true);
-            packet
-        };
+        let uncaptured = || fallback("uncaptured-scope");
         let parts: Vec<_> = expression.split('.').collect();
         if parts
             .iter()
@@ -166,7 +166,7 @@ impl PublishedModel {
         {
             return Ok(match store.lexical_object(path, offset, "")? {
                 crate::storage::LexicalObject::Uncaptured => uncaptured(),
-                crate::storage::LexicalObject::Stale => json!({"runtime_required":true}),
+                crate::storage::LexicalObject::Stale => fallback("stale-scope"),
                 crate::storage::LexicalObject::Value(_)
                 | crate::storage::LexicalObject::SdkModule
                 | crate::storage::LexicalObject::Container => missing(),
@@ -192,11 +192,11 @@ impl PublishedModel {
             crate::storage::LexicalObject::Uncaptured => return Ok(uncaptured()),
             // A function body may not have run yet; let the runtime capture it.
             crate::storage::LexicalObject::Value(None) => return Ok(missing()),
-            crate::storage::LexicalObject::Stale => return Ok(json!({"runtime_required":true})),
+            crate::storage::LexicalObject::Stale => return Ok(fallback("stale-scope")),
         };
         for part in &parts[1..] {
             if store.read_stale(id)? {
-                return Ok(json!({"runtime_required":true}));
+                return Ok(fallback("stale-object"));
             }
             let object = store.read_definition(id)?;
             let Some(child) = member(&store, &object, part)? else {
@@ -205,7 +205,7 @@ impl PublishedModel {
             id = child;
         }
         if store.read_stale(id)? {
-            return Ok(json!({"runtime_required":true}));
+            return Ok(fallback("stale-object"));
         }
         let object = store.read_definition(id)?;
         if object["kind"] == "Error" {

@@ -2,7 +2,6 @@
 use std::{any::Any, fmt};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CoreError {
-    Preparing,
     InputConflict(String),
     Storage(String),
     Invalid(String),
@@ -12,7 +11,6 @@ pub enum CoreError {
 impl CoreError {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Preparing => "preparing",
             Self::InputConflict(_) => "input-conflict",
             Self::Storage(_) => "storage",
             Self::Invalid(_) => "invalid-request",
@@ -48,7 +46,6 @@ impl From<&str> for CoreError {
 impl fmt::Display for CoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Preparing => f.write_str("Model is preparing; waiting for the saved builder"),
             Self::InputConflict(s)
             | Self::Storage(s)
             | Self::Invalid(s)

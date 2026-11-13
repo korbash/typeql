@@ -11,7 +11,6 @@ use serde_json::{json, Value};
 #[cfg(unix)]
 use std::os::{fd::AsRawFd, unix::process::CommandExt};
 use std::{
-    fs,
     io::BufReader,
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
@@ -332,6 +331,9 @@ pub struct Worker {
     recipe_entered: bool,
     factory_required: bool,
     executed_modules: std::collections::BTreeSet<String>,
+    /// Saved queries answered by executing Lua instead of the published
+    /// revision (operation:reason). Explicit debt until steps 4-5.
+    pub(crate) lua_fallbacks: std::collections::BTreeMap<String, u64>,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -360,6 +362,7 @@ impl Worker {
         self.retry_modules
             .extend(std::mem::take(&mut self.module_failures).into_keys());
     }
+    #[cfg(test)]
     pub(crate) fn progress(&mut self, notify: Arc<dyn Fn(usize, usize) + Send + Sync>) {
         self.progress = Some(notify);
     }
@@ -382,9 +385,6 @@ impl Worker {
             self.process = None;
             self.environment = environment;
         }
-    }
-    pub(crate) fn wave_count(&self, name: &str) -> u64 {
-        self.wave.get(name).copied().unwrap_or(0)
     }
     pub(crate) fn builder(host: Host) -> Self {
         let mut worker = Self::default();
@@ -442,7 +442,7 @@ impl Worker {
         workspace: &Workspace,
         host: &Host,
         explorer: Option<&Explorer>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         if let Some(process) = &self.process {
             if process.project != workspace.root
                 || process.entrypoint != workspace.entrypoint
@@ -451,7 +451,8 @@ impl Worker {
                 self.process = None;
             }
         }
-        if self.process.is_none() {
+        let fresh = self.process.is_none();
+        if fresh {
             self.process = Some(Process::start(
                 workspace,
                 host.clone(),
@@ -466,7 +467,7 @@ impl Worker {
                 }),
             )?);
         }
-        Ok(())
+        Ok(fresh)
     }
     pub(crate) fn build_model(
         &mut self,
@@ -475,7 +476,7 @@ impl Worker {
     ) -> Result<Value, String> {
         self.wave_begin(workspace);
         let previous = self.deadline;
-        self.deadline = Some(previous.unwrap_or_else(|| Deadline::new(Budget::Model)));
+        self.deadline = Some(previous.unwrap_or_else(|| Deadline::new(Budget::Rebuild)));
         let result = (|| {
             let host = self.builder_host.as_ref().unwrap().clone();
             self.modules(workspace, &host, None, true)?;
@@ -779,11 +780,7 @@ impl Worker {
         Ok(errors)
     }
     #[cfg(test)]
-    pub fn recalculate(
-        &mut self,
-        root: &Path,
-        documents: &std::collections::HashMap<String, crate::requests::Document>,
-    ) -> Result<(), String> {
+    pub fn recalculate(&mut self, root: &Path) -> Result<(), String> {
         let workspace = Workspace::load(root)?;
         let runtime = self.runtime(&workspace)?;
         runtime.wait(|| self.cancelled())
@@ -850,7 +847,9 @@ impl Worker {
             }
             diagnostic = Some(packet);
         }
+        let mut fallback = diagnostic.as_ref().map(|_| "unmodelled-file".to_owned());
         if matches!(operation, "hover" | "completion" | "definition") {
+            fallback = Some("no-probe".into());
             let expression = if operation == "completion" {
                 request["syntax"]["receiver"].as_str()
             } else if matches!(
@@ -872,12 +871,14 @@ impl Worker {
                 expression,
             ) {
                 let packet=host.read_model(json!({"operation":operation,"path":crate::platform::normalized(&crate::platform::uri_path(uri)?),"offset":offset,"expression":expression}))?;
-                if packet["runtime_required"] != true {
-                    if let Some(result) =
-                        crate::native_lsp::render(operation, &request, &packet, explorer)
-                    {
-                        return Ok(result);
-                    }
+                if let Some(reason) = packet["fallback"].as_str() {
+                    fallback = Some(reason.into());
+                } else if let Some(result) =
+                    crate::native_lsp::render(operation, &request, &packet, explorer)
+                {
+                    return Ok(result);
+                } else {
+                    fallback = Some("unrendered".into());
                 }
             }
         }
@@ -886,10 +887,31 @@ impl Worker {
             if let Some(result) = packet.get("result") {
                 return Ok(result.clone());
             }
+            fallback = Some(packet["fallback"].as_str().unwrap_or("unread").into());
+        }
+        if let Some(reason) = fallback {
+            *self
+                .lua_fallbacks
+                .entry(format!("{operation}:{reason}"))
+                .or_default() += 1;
         }
         if let Some(explorer) = explorer {
             request["_explorer"] = serde_json::to_value(explorer).map_err(|e| e.to_string())?;
         }
+        // Starting (or restarting) the executor has its own budget; the request
+        // budget covers only this evaluation, so a cold start after an owner
+        // restart or a killed executor cannot turn into a request timeout.
+        let previous = self.deadline;
+        self.deadline = Some(Deadline::new(Budget::Worker));
+        let warmed = self.warm(workspace, &host, explorer).and_then(|fresh| {
+            // A new executor loads the SDK on its first request; do that here.
+            if fresh {
+                self.raw(workspace, &host, "prepare", json!({}), explorer, false)?;
+            }
+            Ok(())
+        });
+        self.deadline = previous;
+        warmed?;
         let previous = self.deadline;
         self.deadline = Some(
             if matches!(operation, "hover" | "completion" | "definition") {
@@ -1127,6 +1149,7 @@ fn trace(operation: &str, response: &Value, elapsed: Duration) {
 mod tests {
     use super::*;
     use crate::syntax::{self, Position};
+    use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1261,7 +1284,7 @@ end
                 runtime.did_save(&path);
             }
         }
-        worker.recalculate(root, documents)
+        worker.recalculate(root)
     }
     fn rebuild_report(worker: &Worker) -> Value {
         worker.runtime.as_ref().unwrap().report().unwrap()["attempt"].clone()
@@ -1563,10 +1586,8 @@ end
         let packet = host
             .read_model(json!({"kind":"explorer","args":["--graph"]}))
             .unwrap();
-        let mut snapshot = packet["result"].clone();
-        snapshot.as_object_mut().unwrap().remove("freshness");
         assert_eq!(
-            snapshot, graph,
+            packet["result"], graph,
             "Explorer snapshot differs from Lua publication"
         );
         let mut catalog = legacy
@@ -1857,10 +1878,6 @@ end
                 line: prefix.bytes().filter(|byte| *byte == b'\n').count(),
                 character: prefix.rsplit('\n').next().unwrap().len(),
             };
-            let overlays = json!([{
-                "uri": uri, "source": source,
-                "probe_offsets": syntax::probe_offsets(&source).unwrap(),
-            }]);
             let result = worker
                 .evaluate(
                     &fixture.root,
@@ -1884,34 +1901,21 @@ end
     }
 
     #[test]
-    fn a_published_constructor_binding_is_read_without_starting_lua() {
+    fn a_saved_constructor_binding_is_read_without_executing_modules() {
         let fixture = Fixture::new();
         let path = fixture.root.join("lua/sample/project.lua");
         let source = fs::read_to_string(&path).unwrap();
         let uri = file_uri(&path);
-        let documents = std::collections::HashMap::from([(
-            uri.clone(),
-            crate::requests::Document {
-                text: source.clone(),
-                version: Some(1),
-                probe_offsets: syntax::probe_offsets(&source).unwrap(),
-            },
-        )]);
-        let mut writer = Worker::default();
-        save_and_rebuild(&mut writer, &fixture.root, &documents).unwrap();
-        let mut reader = Worker::default();
-        reader.attach(writer.runtime.as_ref().unwrap().clone());
-
+        let mut worker = Worker::default();
+        worker.recalculate(&fixture.root).unwrap();
         let prefix = &source[..source.find("model =").unwrap()];
         let position = Position {
             line: prefix.bytes().filter(|b| *b == b'\n').count(),
             character: prefix.rsplit('\n').next().unwrap().len(),
         };
-        let result = reader.evaluate(&fixture.root, "hover", json!({"source":source,"uri":uri,"position":position,"syntax":syntax::hover(&source,position).unwrap().unwrap()}), None).unwrap();
-
+        let result = worker.evaluate(&fixture.root, "hover", json!({"source":source,"uri":uri,"position":position,"syntax":syntax::hover(&source,position).unwrap().unwrap()}), None).unwrap();
         assert!(result.get("contents").is_some(), "{result}");
-        assert_eq!(rebuild_report(&reader)["modules_executed"], 0);
-        assert!(reader.process.is_none());
+        assert_eq!(rebuild_report(&worker)["modules_executed"], 0);
     }
 
     #[test]
@@ -1928,10 +1932,6 @@ end
         .iter()
         .enumerate()
         {
-            let overlays = json!([{
-                "uri": uri, "source": source,
-                "probe_offsets": syntax::probe_offsets(source).unwrap(),
-            }]);
             fs::write(&path, source).unwrap();
             if let Some(runtime) = &worker.runtime {
                 runtime.did_save(&path);
@@ -2333,7 +2333,6 @@ end
                 .contains("false | true"),
             "{hover}"
         );
-        assert_ne!(hover["data"]["freshness"]["state"], "preparing", "{hover}");
     }
 
     #[test]

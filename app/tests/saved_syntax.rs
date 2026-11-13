@@ -36,7 +36,6 @@ fn hover(worker: &mut Worker, root: &Path) -> Value {
     worker.evaluate(root, "hover", json!({"source":source,"uri":file_uri(&root.join("consumer.lua")),"position":position,"syntax":syntax::hover(source,position).unwrap().unwrap()}), None).unwrap()
 }
 fn current(value: &Value, expected: &str) {
-    assert_ne!(value["data"]["freshness"]["state"], "preparing", "{value}");
     assert!(
         value["contents"]["value"]
             .as_str()

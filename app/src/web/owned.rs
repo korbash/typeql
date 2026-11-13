@@ -1,49 +1,11 @@
 //! HTTP lives inside the workspace owner; starting Explorer creates no daemon.
 use super::{settings::Settings, ApiError, ApiResult, QueryBackend, Snowflake};
 use crate::protocol::Explorer;
-use std::sync::{
-    atomic::{AtomicUsize, Ordering},
-    Arc, Mutex,
-};
-use std::time::Instant;
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
-pub struct Activity {
-    last: Mutex<Instant>,
-    busy: AtomicUsize,
-}
-impl Default for Activity {
-    fn default() -> Self {
-        Self {
-            last: Mutex::new(Instant::now()),
-            busy: AtomicUsize::new(0),
-        }
-    }
-}
-pub struct Request(Arc<Activity>);
-impl Activity {
-    pub fn enter(self: &Arc<Self>) -> Request {
-        self.busy.fetch_add(1, Ordering::AcqRel);
-        *self.last.lock().unwrap() = Instant::now();
-        Request(self.clone())
-    }
-    pub fn last_used(&self) -> Instant {
-        if self.busy.load(Ordering::Acquire) > 0 {
-            Instant::now()
-        } else {
-            *self.last.lock().unwrap()
-        }
-    }
-}
-impl Drop for Request {
-    fn drop(&mut self) {
-        *self.0.last.lock().unwrap() = Instant::now();
-        self.0.busy.fetch_sub(1, Ordering::AcqRel);
-    }
-}
 pub struct Service {
     pub explorer: Explorer,
-    pub activity: Arc<Activity>,
     revision: String,
     shutdown: CancellationToken,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -101,8 +63,6 @@ impl Service {
         };
         let shutdown = CancellationToken::new();
         let stop = shutdown.clone();
-        let activity = Arc::new(Activity::default());
-        let requests = activity.clone();
         let (ready, started) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
             let result: ApiResult<()> = runtime.block_on(super::serve_owned(
@@ -110,7 +70,6 @@ impl Service {
                 settings,
                 backend,
                 stop,
-                Some(requests),
                 Some(ready),
                 token,
             ));
@@ -127,7 +86,6 @@ impl Service {
         }
         Ok(Self {
             explorer,
-            activity,
             revision,
             shutdown,
             thread: Some(thread),

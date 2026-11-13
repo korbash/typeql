@@ -22,6 +22,8 @@ struct Lsp {
     reader: Option<std::thread::JoinHandle<()>>,
     notifications: Vec<Value>,
 }
+// Shared by several test binaries; each uses a subset of the helpers.
+#[allow(dead_code)]
 impl Lsp {
     fn new(delay: f64) -> Self {
         Self::policy(delay, false)
@@ -184,13 +186,7 @@ impl Lsp {
     fn hover_ready(&mut self, id: i64, line: usize) -> Value {
         self.hover(id, line);
         let reply = self.response(id);
-        assert!(
-            !matches!(
-                reply["result"]["data"]["freshness"]["state"].as_str(),
-                Some("preparing" | "stale")
-            ),
-            "{reply}"
-        );
+        assert!(reply.get("error").is_none(), "{reply}");
         reply
     }
     fn wait_file(&self, name: &str) {
@@ -269,6 +265,8 @@ fn string_hover(reply: &Value) {
         "{reply}"
     );
 }
+// Shared by several test binaries; each uses a subset of the helpers.
+#[allow(dead_code)]
 impl Lsp {
     fn saved(&mut self, path: &str, source: &str) {
         fs::write(self.root.join(path), source).unwrap();
@@ -291,6 +289,16 @@ impl Lsp {
         let value = self.response(900);
         assert!(value.get("error").is_none(), "{value}");
         value["result"].clone()
+    }
+    /// Queries must read the published revision; executing Lua for a query is
+    /// counted debt (until steps 4-5) and must not happen in these scenarios.
+    fn assert_no_lua_fallback(&mut self) {
+        let report = self.report();
+        assert_eq!(
+            report["lua_fallbacks"], 0,
+            "queries executed Lua: {}",
+            report["lua_fallback_reasons"]
+        );
     }
     fn baseline() -> Self {
         let mut lsp = Self::new(0.);

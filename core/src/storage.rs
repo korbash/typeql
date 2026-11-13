@@ -143,6 +143,7 @@ impl Store {
             .as_ref()
             .map_or(0, |p| p.storage_revision)
     }
+    #[cfg(test)]
     pub(crate) fn semantic_revision(&self) -> u64 {
         self.project
             .borrow()
@@ -574,12 +575,6 @@ impl Drop for Store {
     }
 }
 impl Store {
-    pub(crate) fn model_revision(&self) -> u64 {
-        self.project
-            .borrow()
-            .as_ref()
-            .map_or(0, |p| p.model_revision)
-    }
     fn model_generation(&self) -> Result<String> {
         Ok(format!(
             "{}:{}",
@@ -696,7 +691,6 @@ impl Store {
                 .ok_or("database closed")?
                 .clone(),
             explorer: None,
-            semantic_revision: self.semantic_revision(),
             configuration: self.configuration.borrow().clone(),
         })
     }
@@ -5433,7 +5427,6 @@ mod tests {
 #[cfg(test)]
 mod saved_read_tests {
     use super::*;
-    use serde_json::json;
     #[test]
     fn reads_do_not_revive_dirty_records_or_validate_their_proofs() {
         let store = Store::memory().unwrap();
@@ -5482,6 +5475,28 @@ impl SavedFiles {
         Ok(found)
     }
     pub fn record(&self, path: &Path, active: Option<&Option<String>>) -> Result<()> {
+        self.record_all([(path, active)])
+    }
+    /// Record saved paths (hash only, no parse or Lua) in one write transaction.
+    pub fn record_all<'a>(
+        &self,
+        paths: impl IntoIterator<Item = (&'a Path, Option<&'a Option<String>>)>,
+    ) -> Result<()> {
+        let tx = self
+            .database
+            .begin_write()
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        for (path, active) in paths {
+            Self::record_in(&tx, path, active)?;
+        }
+        tx.commit()
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))
+    }
+    fn record_in(
+        tx: &redb::WriteTransaction,
+        path: &Path,
+        active: Option<&Option<String>>,
+    ) -> Result<()> {
         use redb::ReadableTable;
         let path = path.to_string_lossy();
         let hash = match std::fs::read(path.as_ref()) {
@@ -5489,10 +5504,6 @@ impl SavedFiles {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
         };
-        let tx = self
-            .database
-            .begin_write()
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         let old = (|| -> Result<Option<String>> {
             let paths = tx
                 .open_table(FILE_PATHS)
@@ -5528,8 +5539,7 @@ impl SavedFiles {
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             }
         }
-        tx.commit()
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))
+        Ok(())
     }
     pub fn clear_redundant_pending(&self) -> Result<()> {
         use redb::ReadableTable;

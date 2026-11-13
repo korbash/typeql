@@ -54,6 +54,7 @@ pub(super) struct Layer {
     pub normal: BTreeMap<String, Arc<Normal>>,
     pub multi: BTreeMap<String, Arc<Multi>>,
 }
+#[cfg(test)]
 impl Layer {
     pub fn records(&self) -> u64 {
         self.normal

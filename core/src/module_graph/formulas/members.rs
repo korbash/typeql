@@ -24,9 +24,8 @@ impl Graph {
         self.apply_member_choice(record, &receiver, selected)
     }
     fn member_namespace(&mut self, record: &Value, receiver: Expression, name: &str) -> Result<()> {
-        let receiver_type = crate::context::with(|c| c.store.cell_result(&receiver.cell))?
-            .ok_or(CoreError::Preparing)?
-            .type_hash;
+        let receiver_type =
+            crate::context::with(|c| c.store.cell_result_required(&receiver.cell))?.type_hash;
         let cell = complete(
             CellFormula {
                 operation: "member-namespace".into(),

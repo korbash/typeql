@@ -213,6 +213,9 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
             "$/cancelRequest" => {
                 if let Some(cancel) = pending.lock().unwrap().remove(&params["id"].to_string()) {
                     cancel.store(true, Ordering::Release);
+                    if let Some(model) = model.lock().unwrap().as_ref() {
+                        model.interrupt();
+                    }
                     reply = Some(error(params["id"].clone(), -32800, "Request cancelled"));
                 }
             }
@@ -220,6 +223,9 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                 shutdown = true;
                 for cancel in pending.lock().unwrap().values() {
                     cancel.store(true, Ordering::Release);
+                }
+                if let Some(model) = model.lock().unwrap().as_ref() {
+                    model.interrupt();
                 }
                 if let Some(id) = id {
                     reply = Some(response(id, Value::Null));
@@ -247,7 +253,16 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
             | "workspace/didRenameFiles"
             | "workspace/didChangeWatchedFiles" => {
                 let runtime = ModelBuilder::shared(Workspace::load(&root)?)?;
-                runtime.did_save(&root);
+                let entries = params["files"].as_array().or(params["changes"].as_array());
+                let paths = entries
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|entry| [&entry["uri"], &entry["oldUri"], &entry["newUri"]])
+                    .filter_map(Value::as_str)
+                    .filter_map(|uri| crate::platform::uri_path(uri).ok())
+                    .filter(|path| path.starts_with(&root))
+                    .collect();
+                runtime.did_change_files(paths);
                 *model.lock().unwrap() = Some(runtime);
             }
             "typeql/rebuildReport" => {

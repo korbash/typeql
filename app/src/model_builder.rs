@@ -9,7 +9,6 @@ use std::{
         Arc, Condvar, Mutex, OnceLock, Weak,
     },
     thread::JoinHandle,
-    time::Duration,
 };
 type Listener = Arc<dyn Fn(Value) + Send + Sync>;
 #[derive(Default)]
@@ -27,13 +26,19 @@ struct Status {
     listeners: HashMap<u64, Listener>,
     operations: VecDeque<SavedOperation>,
     active_operation: Option<Arc<AtomicBool>>,
+    /// Queries answered by executing Lua instead of reading the published
+    /// revision, by `operation:reason` (debt until steps 4-5).
+    lua_fallbacks: BTreeMap<String, u64>,
 }
+type Answer = Arc<Mutex<Option<Result<Value, String>>>>;
+/// Queries are answered on the builder thread after the rebuild they waited
+/// for (architecture §6.4): one queue per workspace, one Lua executor.
 struct SavedOperation {
     operation: String,
     request: Value,
     explorer: Option<crate::protocol::Explorer>,
     cancel: Arc<AtomicBool>,
-    answer: std::sync::mpsc::Sender<Result<Value, String>>,
+    answer: Answer,
 }
 struct Shared {
     status: Mutex<Status>,
@@ -122,11 +127,9 @@ impl ModelBuilder {
         if let Some(path) = crate::scheduler::module_path(&workspace, &workspace.entrypoint) {
             paths.push(path.to_string_lossy().into_owned());
         }
-        for path in paths {
-            files
-                .record(Path::new(&path), None)
-                .map_err(|e| e.to_string())?;
-        }
+        files
+            .record_all(paths.iter().map(|path| (Path::new(path), None)))
+            .map_err(|e| e.to_string())?;
         let watch_shared = shared.clone();
         let watch_files = files.clone();
         let root = workspace.root.clone();
@@ -137,32 +140,10 @@ impl ModelBuilder {
                     return;
                 }
                 for path in event.paths {
-                    if !path.starts_with(&root)
-                        || path.components().any(|c| {
-                            matches!(
-                                c.as_os_str().to_str(),
-                                Some(
-                                    ".typeql"
-                                        | ".git"
-                                        | ".jj"
-                                        | "target"
-                                        | "node_modules"
-                                        | ".angular"
-                                )
-                            )
-                        })
-                    {
+                    if path.strip_prefix(&root).map_or(true, ignored) {
                         continue;
                     }
-                    if path.extension().is_some_and(|e| e == "lua")
-                        || path.file_name().is_some_and(|n| {
-                            matches!(
-                                n.to_str(),
-                                Some("typeql.json" | "typeql.local.json" | "typeql.lock")
-                            )
-                        })
-                        || watch_files.is_tracked(&path).unwrap_or(false)
-                    {
+                    if model_file(&path) || watch_files.is_tracked(&path).unwrap_or(false) {
                         let mut status = watch_shared.status.lock().unwrap();
                         if let Err(error) = watch_files.record(
                             &path,
@@ -262,12 +243,7 @@ impl ModelBuilder {
             if status.completed >= ticket {
                 return status.error.clone().map_or(Ok(()), Err);
             }
-            status = self
-                .shared
-                .wake
-                .wait_timeout(status, Duration::from_millis(10))
-                .unwrap()
-                .0;
+            status = self.shared.wake.wait(status).unwrap();
         }
     }
     pub(crate) fn execute_saved(
@@ -292,32 +268,33 @@ impl ModelBuilder {
             }
             self.wait(|| cancel())?;
         }
-        let (answer, receive) = std::sync::mpsc::channel();
+        let answer = Answer::default();
         let flag = Arc::new(AtomicBool::new(false));
-        self.shared
-            .status
-            .lock()
-            .unwrap()
-            .operations
-            .push_back(SavedOperation {
-                operation: operation.into(),
-                request,
-                explorer: explorer.cloned(),
-                cancel: flag.clone(),
-                answer,
-            });
+        let mut status = self.shared.status.lock().unwrap();
+        status.operations.push_back(SavedOperation {
+            operation: operation.into(),
+            request,
+            explorer: explorer.cloned(),
+            cancel: flag.clone(),
+            answer: answer.clone(),
+        });
         self.shared.wake.notify_all();
         loop {
+            if let Some(value) = answer.lock().unwrap().take() {
+                return value;
+            }
             if cancel() || self.shared.stop.load(Ordering::Acquire) {
                 flag.store(true, Ordering::Release);
                 return Err(crate::worker::REQUEST_CANCELLED.into());
             }
-            match receive.recv_timeout(Duration::from_millis(5)) {
-                Ok(value) => return value,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(error) => return Err(error.to_string()),
-            }
+            status = self.shared.wake.wait(status).unwrap();
         }
+    }
+    /// Wake local waiters so they re-check their cancellation predicate. Every
+    /// source of cancellation calls this after setting its flag.
+    pub fn interrupt(&self) {
+        let _status = self.shared.status.lock().unwrap();
+        self.shared.wake.notify_all();
     }
     pub fn rebuild(&self, cancel: impl Fn() -> bool) -> Result<Value, String> {
         if let Some(remote) = &self.remote {
@@ -335,7 +312,7 @@ impl ModelBuilder {
         let status = self.shared.status.lock().unwrap();
         let files = self.host.saved_files().unwrap();
         Ok(
-            json!({"revision":files.revision().map_err(|e|e.to_string())?,"pending":files.pending().map_err(|e|e.to_string())?,"building":status.running.is_some(),"builds":status.builds,"attempt":status.report,"parse_work":typeql_protocol::lua::parse_work(),"cells":self.host.read_model(json!({"kind":"inspect_cells"}))?,"names":self.host.read_model(json!({"kind":"inspect_names"}))?}),
+            json!({"revision":files.revision().map_err(|e|e.to_string())?,"pending":files.pending().map_err(|e|e.to_string())?,"building":status.running.is_some(),"builds":status.builds,"lua_fallbacks":status.lua_fallbacks.values().sum::<u64>(),"lua_fallback_reasons":status.lua_fallbacks,"attempt":status.report,"parse_work":typeql_protocol::lua::parse_work(),"cells":self.host.read_model(json!({"kind":"inspect_cells"}))?,"names":self.host.read_model(json!({"kind":"inspect_names"}))?}),
         )
     }
     pub(crate) fn module_failures(&self) -> Result<BTreeMap<String, String>, String> {
@@ -346,25 +323,46 @@ impl ModelBuilder {
         Ok(self.shared.status.lock().unwrap().module_failures.clone())
     }
     pub fn did_save(&self, path: &Path) {
+        self.record_saved(vec![path.to_path_buf()]);
+    }
+    /// File operations and watcher notifications: record the reported paths,
+    /// every known path (deletions) and module files discovered under the
+    /// project root, in one transaction. Nothing is parsed or executed.
+    pub fn did_change_files(&self, paths: Vec<PathBuf>) {
         if let Some(remote) = &self.remote {
-            let _ = remote.call("saved", json!({"path":path}));
+            if let Err(error) = remote.call("saved", json!({"paths":paths,"discover":true})) {
+                eprintln!("typeql: cannot record changed files: {error}");
+            }
+            return;
+        }
+        let mut paths: BTreeSet<_> = paths.into_iter().collect();
+        if let Some(files) = self.host.saved_files() {
+            match files.paths() {
+                Ok(known) => paths.extend(known.into_iter().map(PathBuf::from)),
+                Err(error) => eprintln!("typeql: cannot list saved files: {error}"),
+            }
+        }
+        discover(&self.workspace.root, &self.workspace.root, &mut paths);
+        self.record_saved(paths.into_iter().collect());
+    }
+    pub(crate) fn record_saved(&self, paths: Vec<PathBuf>) {
+        if let Some(remote) = &self.remote {
+            if let Err(error) = remote.call("saved", json!({ "paths": paths })) {
+                eprintln!("typeql: cannot record save: {error}");
+            }
             return;
         }
         let mut status = self.shared.status.lock().unwrap();
-        let files = self.host.saved_files().unwrap();
-        let result = if path.is_dir() {
-            files.paths().and_then(|paths| {
-                for path in paths {
-                    files.record(Path::new(&path), status.active_pending.get(&path))?;
-                }
-                Ok(())
-            })
-        } else {
-            files.record(
-                path,
-                status.active_pending.get(path.to_string_lossy().as_ref()),
-            )
+        let Some(files) = self.host.saved_files() else {
+            eprintln!("typeql: cannot record save: missing saved file controller");
+            return;
         };
+        let active = &status.active_pending;
+        let result = files.record_all(
+            paths
+                .iter()
+                .map(|path| (path.as_path(), active.get(path.to_string_lossy().as_ref()))),
+        );
         if let Err(error) = result {
             eprintln!("typeql: cannot record save: {error}");
             return;
@@ -413,6 +411,42 @@ impl Drop for ModelBuilder {
         self.shutdown();
     }
 }
+/// Directories that never contain model sources.
+fn ignored(path: &Path) -> bool {
+    path.components().any(|c| {
+        matches!(
+            c.as_os_str().to_str(),
+            Some(".typeql" | ".git" | ".jj" | "target" | "node_modules" | ".angular")
+        )
+    })
+}
+fn model_file(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "lua")
+        || path.file_name().is_some_and(|n| {
+            matches!(
+                n.to_str(),
+                Some("typeql.json" | "typeql.local.json" | "typeql.lock")
+            )
+        })
+}
+fn discover(root: &Path, directory: &Path, out: &mut BTreeSet<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if ignored(path.strip_prefix(root).unwrap_or(&path)) {
+            continue;
+        }
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => discover(root, &path, out),
+            Ok(kind) if kind.is_file() && model_file(&path) => {
+                out.insert(path);
+            }
+            _ => {}
+        }
+    }
+}
 fn publish(shared: &Shared, value: Value) {
     let listeners: Vec<_> = shared
         .status
@@ -454,10 +488,13 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>, inputs: Option<
                         task.request,
                         task.explorer.as_ref(),
                     );
-                    let _ = task.answer.send(result);
+                    *task.answer.lock().unwrap() = Some(result);
                 }
                 worker.set_cancellation(shared.stop.clone());
-                shared.status.lock().unwrap().active_operation = None;
+                let mut status = shared.status.lock().unwrap();
+                status.active_operation = None;
+                status.lua_fallbacks = worker.lua_fallbacks.clone();
+                shared.wake.notify_all();
                 continue;
             }
             let attempt = status.completed + 1;

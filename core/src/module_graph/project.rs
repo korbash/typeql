@@ -234,9 +234,7 @@ impl Project {
                     else {
                         return Ok(*fallback);
                     };
-                    if c.store.cell_result(&binding.cell)?.is_none() {
-                        return Err(CoreError::Preparing);
-                    }
+                    c.store.cell_result_required(&binding.cell)?;
                     integer(&binding.metadata["facade"])
                 })?;
                 members.insert(name.clone(), value);

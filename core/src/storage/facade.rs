@@ -1298,7 +1298,9 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 None => {
                     if let Some((_, bytes)) = db.record_bytes(Role::Definition, &id)? {
                         if !decode::<Record<Definition>>(&bytes)?.deleted {
-                            return Err(crate::CoreError::Preparing);
+                            return Err(crate::CoreError::Invalid(format!(
+                                "stale SDK definition {id}"
+                            )));
                         }
                     }
                     return Err(crate::CoreError::Invalid(format!(

@@ -179,24 +179,11 @@ impl Lsp {
         write_message(&mut self.input,&json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":file_uri(path),"languageId":"lua","version":1,"text":source}}})).unwrap();
     }
     fn hover(&mut self, path: &Path, line: usize, character: usize) -> String {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            let result=self.request("textDocument/hover",json!({"textDocument":{"uri":file_uri(path)},"position":{"line":line,"character":character}}));
-            if !matches!(
-                result["data"]["freshness"]["state"].as_str(),
-                Some("preparing" | "stale")
-            ) {
-                return result["contents"]["value"]
-                    .as_str()
-                    .expect("hover markdown")
-                    .into();
-            }
-            assert!(
-                Instant::now() < deadline,
-                "hover never became current: {result}"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        let result=self.request("textDocument/hover",json!({"textDocument":{"uri":file_uri(path)},"position":{"line":line,"character":character}}));
+        result["contents"]["value"]
+            .as_str()
+            .expect("hover markdown")
+            .into()
     }
 }
 impl Drop for Lsp {
@@ -374,7 +361,6 @@ fn killing_an_owner_mid_transaction_preserves_the_last_completed_model() {
     let script = fixture.0.join("crash.lua");
     fs::write(&script,"local n=require('typeql.native');n.request{operation='allocate'};local f=assert(io.open('.typeql/crash-ready','w'));f:write('ready');f:close();while true do end").unwrap();
     let sql = fixture.run(&["sql", "rows"]).stdout;
-    let workspace = typeql_lsp::workspace::Workspace::load(&fixture.0).unwrap();
     let mut command = fixture.command();
     let mut child = command
         .arg("--run")

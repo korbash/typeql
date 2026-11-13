@@ -16,9 +16,6 @@ pub(crate) fn render(
     packet: &Value,
     explorer: Option<&Explorer>,
 ) -> Option<Value> {
-    if packet["runtime_required"] == true {
-        return None;
-    }
     if operation == "hover"
         && matches!(
             packet["object"]["kind"].as_str(),

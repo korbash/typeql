@@ -184,9 +184,8 @@ impl Graph {
             inputs,
             literals: json!({"identity":identity,"values":finite["values"]}),
         };
-        let type_hash = crate::context::with(|c| c.store.cell_result(&target_type))?
-            .ok_or(CoreError::Preparing)?
-            .type_hash;
+        let type_hash =
+            crate::context::with(|c| c.store.cell_result_required(&target_type))?.type_hash;
         let cell = complete(formula, type_hash, json!({"type":target_type}))?;
         let plan = handle("set-source-plan", &cell)?;
         let raw = if source == "product" {

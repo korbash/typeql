@@ -616,15 +616,13 @@ fn handle(
                 .ok_or("Missing saved operation")?;
             let explorer: Option<crate::protocol::Explorer> =
                 serde_json::from_value(params["explorer"].clone()).map_err(|e| e.to_string())?;
-            stream.set_nonblocking(true).map_err(|e| e.to_string())?;
-            let result = model.execute_saved(
+            let peer = PeerWatch::start(&stream, &model)?;
+            model.execute_saved(
                 operation,
                 params["request"].clone(),
                 explorer.as_ref(),
-                || matches!(local_transport::peek(&stream, &mut [0]), Ok(0)),
-            );
-            stream.set_nonblocking(false).map_err(|e| e.to_string())?;
-            result
+                || peer.gone(),
+            )
         }
         "report" => model.report(),
         "rebuild" => model.rebuild(|| false),
@@ -683,18 +681,21 @@ fn handle(
             Ok(Value::Null)
         }
         "wait" => {
-            stream.set_nonblocking(true).map_err(|e| e.to_string())?;
-            model.wait(|| matches!(local_transport::peek(&stream, &mut [0]), Ok(0)))?;
-            stream.set_nonblocking(false).map_err(|e| e.to_string())?;
+            let peer = PeerWatch::start(&stream, &model)?;
+            model.wait(|| peer.gone())?;
             Ok(Value::Null)
         }
         "saved" => {
-            let path = params["path"].as_str().ok_or("Missing saved file path")?;
-            let path = Path::new(path);
-            if !path.starts_with(&workspace.root) {
+            let paths: Vec<std::path::PathBuf> = serde_json::from_value(params["paths"].clone())
+                .map_err(|_| "Missing saved file paths")?;
+            if paths.iter().any(|path| !path.starts_with(&workspace.root)) {
                 return Err("Saved file is outside workspace".into());
             }
-            model.did_save(path);
+            if params["discover"] == true {
+                model.did_change_files(paths);
+            } else {
+                model.record_saved(paths);
+            }
             Ok(Value::Null)
         }
         "stats" => model.host.stats(),
@@ -854,5 +855,51 @@ mod tests {
         server.join().unwrap();
         drop(lock);
         fs::remove_dir_all(root).unwrap();
+    }
+}
+/// Cancels a model wait when its client disconnects: a watcher thread observes
+/// the connection and interrupts the builder's condition variable.
+struct PeerWatch {
+    gone: Arc<std::sync::atomic::AtomicBool>,
+    done: Arc<std::sync::atomic::AtomicBool>,
+}
+impl PeerWatch {
+    fn start(stream: &local_transport::Stream, model: &Arc<ModelBuilder>) -> Result<Self, String> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let peer = stream.try_clone().map_err(|e| e.to_string())?;
+        let (gone, done) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (flag, finished, model) = (gone.clone(), done.clone(), Arc::downgrade(model));
+        std::thread::spawn(move || loop {
+            // Unix sockets block until the client closes or writes; a named
+            // pipe peek never blocks, so it is re-checked at a coarse interval.
+            match local_transport::peek(&peer, &mut [0]) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if finished.load(Ordering::Acquire) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Ok(n) if n > 0 => return,
+                _ => {
+                    flag.store(true, Ordering::Release);
+                    if let Some(model) = model.upgrade() {
+                        model.interrupt();
+                    }
+                    return;
+                }
+            }
+        });
+        Ok(Self { gone, done })
+    }
+    fn gone(&self) -> bool {
+        self.gone.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+impl Drop for PeerWatch {
+    fn drop(&mut self) {
+        self.done.store(true, std::sync::atomic::Ordering::Release);
     }
 }

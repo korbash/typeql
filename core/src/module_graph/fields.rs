@@ -71,12 +71,7 @@ impl Graph {
         let input_types = crate::context::with(|c| {
             inputs
                 .iter()
-                .map(|cell| {
-                    c.store
-                        .cell_result(cell)?
-                        .ok_or(CoreError::Preparing)
-                        .map(|r| r.type_hash)
-                })
+                .map(|cell| c.store.cell_result_required(cell).map(|r| r.type_hash))
                 .collect::<Result<Vec<_>>>()
         })?;
         let types = json!({"names":formulas,"inputs":input_types});
@@ -136,10 +131,8 @@ impl Graph {
         }
         let result = type_cell(&returns, &self.named_types)?;
         let identity = record["identity"] == true || record["inverse_alias"] == true;
-        let returned =
-            crate::context::with(|c| c.store.cell_result(&result))?.ok_or(CoreError::Preparing)?;
-        let domain_type =
-            crate::context::with(|c| c.store.cell_result(&d.cell))?.ok_or(CoreError::Preparing)?;
+        let returned = crate::context::with(|c| c.store.cell_result_required(&result))?;
+        let domain_type = crate::context::with(|c| c.store.cell_result_required(&d.cell))?;
         let value = json!({"domain":domain_type.value,"returns":returned.value,"identity":record["identity"]==true,"unique":record["unique"]==true,"unused":record["unused"]==true});
         let type_hash = hash(&(
             &domain_type.type_hash,

@@ -383,7 +383,6 @@ impl Store {
         })
     }
     fn current_failure_inputs(&self, inputs: &serde_json::Value) -> serde_json::Value {
-        use sha2::{Digest, Sha256};
         let mut files = BTreeMap::new();
         let mut environment = BTreeMap::new();
         // Failed reads need not have become durable graph edges.

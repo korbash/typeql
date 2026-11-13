@@ -245,9 +245,7 @@ impl Graph {
             return Err("invertible metric cannot return null on its domain".into());
         }
         let result = type_cell(dtype, &self.named_types)?;
-        let type_hash = crate::context::with(|c| c.store.cell_result(&result))?
-            .ok_or(CoreError::Preparing)?
-            .type_hash;
+        let type_hash = crate::context::with(|c| c.store.cell_result_required(&result))?.type_hash;
         let cell = complete(
             CellFormula {
                 operation: "formula".into(),

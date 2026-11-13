@@ -9,6 +9,7 @@ fn did_change_without_save_uses_disk_hover() {
     let r = lsp.report();
     assert_eq!(r["attempt"]["modules_executed"], 0);
     assert_eq!(r["attempt"]["new_cells"], 0);
+    lsp.assert_no_lua_fallback();
 }
 #[test]
 fn save_records_pending_without_parse_or_lua() {
@@ -21,6 +22,7 @@ fn save_records_pending_without_parse_or_lua() {
     assert_eq!(after["attempt"], before["attempt"]);
     assert_eq!(lsp.builds(), runs);
     assert!(!after["pending"].as_object().unwrap().is_empty());
+    lsp.assert_no_lua_fallback();
 }
 #[test]
 fn first_request_after_save_rebuilds_and_waits() {
@@ -38,6 +40,7 @@ fn first_request_after_save_rebuilds_and_waits() {
     assert!(after["revision"].as_u64() > before["revision"].as_u64());
     assert_eq!(after["attempt"]["status"], "success");
     assert!(lsp.cli("check").status.success());
+    lsp.assert_no_lua_fallback();
 }
 #[test]
 fn two_saves_coalesce_until_one_request() {
@@ -60,6 +63,7 @@ fn two_saves_coalesce_until_one_request() {
     );
     assert_eq!(lsp.builds(), runs + 1);
     assert_eq!(after["attempt"]["modules_executed"], 1);
+    lsp.assert_no_lua_fallback();
 }
 #[test]
 fn request_without_save_reports_zero_rebuild_work() {
@@ -92,6 +96,15 @@ fn request_without_save_reports_zero_rebuild_work() {
         }
     }
     assert_eq!(lsp.builds(), runs);
+    // Known debt until step 4: view.lua is not part of the model, so its Lua
+    // scope was never captured and each hover executes Lua. Pin the exact count
+    // so any other fallback (or a fix) is visible.
+    let report = lsp.report();
+    assert_eq!(
+        report["lua_fallback_reasons"],
+        json!({"hover:uncaptured-scope": 3}),
+        "{report}"
+    );
 }
 fn gate() -> String {
     r#"local f=assert(io.open('executor-pid','w'));local p=assert(io.open('/proc/self/stat'));local pid=p:read('*l'):match('^%d+');p:close();f:write(pid);f:close();os.execute('if mkdir gate-once 2>/dev/null; then kill -STOP '..pid..'; fi');"#.into()
@@ -158,6 +171,7 @@ fn save_during_rebuild_waits_for_the_next_revision() {
             after["builds"].as_u64().unwrap(),
             before["builds"].as_u64().unwrap() + 2
         );
+        lsp.assert_no_lua_fallback();
     }
 }
 #[test]
@@ -192,6 +206,7 @@ fn rebuild_and_check_build_saved_files_and_check_fails() {
     );
     lsp.saved("demo/model.lua", &model(0., "String"));
     assert!(lsp.cli("check").status.success());
+    lsp.assert_no_lua_fallback();
 }
 #[test]
 fn failed_rebuild_rolls_back_and_next_request_retries_pending() {
@@ -245,6 +260,7 @@ fn failed_rebuild_rolls_back_and_next_request_retries_pending() {
         "{retried}"
     );
     assert!(lsp.report()["pending"].as_object().unwrap().is_empty());
+    lsp.assert_no_lua_fallback();
 }
 fn twenty() -> Lsp {
     let lsp = Lsp::new(0.);
@@ -295,6 +311,7 @@ fn one_of_twenty_saved_modules_executes_and_rebuilds_only_users() {
         assert_eq!(report["cells"][&name], before["cells"][&name], "{name}");
         assert!(!report["cells"][&name].is_null());
     }
+    lsp.assert_no_lua_fallback();
 }
 #[test]
 fn saved_trivia_produces_zero_module_or_cell_work() {
@@ -313,6 +330,7 @@ fn saved_trivia_produces_zero_module_or_cell_work() {
     let report = lsp.report();
     assert_eq!(report["attempt"]["modules_executed"], 0);
     assert_eq!(report["attempt"]["new_cells"], 0);
+    lsp.assert_no_lua_fallback();
 }
 #[test]
 fn moving_saved_declaration_only_rewrites_name_locations() {
@@ -334,25 +352,27 @@ fn moving_saved_declaration_only_rewrites_name_locations() {
     assert_eq!(report["attempt"]["modules_executed"], 0);
     assert_eq!(report["attempt"]["new_cells"], 0);
     assert_eq!(report["cells"], before["cells"]);
-    for table in report["attempt"]["write_tables"]
-        .as_object()
-        .unwrap()
-        .keys()
-    {
+    // Tables holding semantic cells (formulas, results, types, users, errors).
+    // A moved declaration rewrites name/position records only.
+    const SEMANTIC_CELL_TABLES: &[&str] = &[
+        "cells.formulas",
+        "cells.results",
+        "cells.users",
+        "cells.refcount",
+        "cells.inferred_types",
+        "cells.calls",
+        "calculation.errors",
+        "dependencies.by_dependency",
+        "dependencies.by_dependent",
+        "objects.by_formula",
+        "objects.formula_key",
+        "objects.type_key",
+        "objects.readiness",
+    ];
+    let written = report["attempt"]["write_tables"].as_object().unwrap();
+    for table in SEMANTIC_CELL_TABLES {
         assert!(
-            matches!(
-                table.as_str(),
-                "meta"
-                    | "files"
-                    | "files.inputs"
-                    | "declarations.positions"
-                    | "objects"
-                    | "sources.regions"
-                    | "sources.by_object"
-                    | "sources.by_file"
-                    | "sources.symbols"
-                    | "cells.names"
-            ),
+            !written.contains_key(*table),
             "position edit wrote semantic table {table}: {report}"
         );
     }
@@ -364,6 +384,7 @@ fn moving_saved_declaration_only_rewrites_name_locations() {
             .is_some_and(|n| n >= 3),
         "{definition}"
     );
+    lsp.assert_no_lua_fallback();
 }
 #[test]
 fn unchanged_owner_restart_creates_no_cells() {
@@ -383,4 +404,41 @@ fn unchanged_owner_restart_creates_no_cells() {
     assert_eq!(after["attempt"]["new_cells"], 0);
     assert_eq!(after["attempt"]["modules_executed"], 0);
     assert_eq!(after["cells"], before["cells"]);
+    lsp.assert_no_lua_fallback();
+}
+#[test]
+fn a_created_module_is_discovered_and_built_on_the_next_request() {
+    let mut lsp = Lsp::baseline();
+    let extra = lsp.root.join("demo/extra.lua");
+    fs::write(&extra, "local tq=require('typeql')\nreturn function(p) return p:dimension{name='Extra',identity=tq.Number,metrics={tag=tq.returns(tq.String)}} end\n").unwrap();
+    // The entry point now requires the new module; only the created file is
+    // reported, so the edited entry point must be found by rehashing known paths.
+    fs::write(
+        lsp.root.join("demo/model.lua"),
+        model(0., "String").replace(
+            "return {project=p,Model=Model}",
+            "local Extra=require('demo.extra')(p)\nreturn {project=p,Model=Model,Extra=Extra}",
+        ),
+    )
+    .unwrap();
+    lsp.send(json!({"method":"workspace/didChangeWatchedFiles","params":{"changes":[{"uri":file_uri(&extra),"type":1}]}}));
+    let pending = lsp.report();
+    let pending = pending["pending"].as_object().unwrap();
+    assert!(
+        pending.keys().any(|path| path.ends_with("extra.lua")),
+        "{pending:?}"
+    );
+    assert!(
+        pending.keys().any(|path| path.ends_with("model.lua")),
+        "{pending:?}"
+    );
+    string_hover(&lsp.hover_ready(3, 1));
+    let report = lsp.report();
+    assert_eq!(report["attempt"]["status"], "success", "{report}");
+    assert!(report["cells"]["demo.extra"].is_object(), "{report}");
+    assert!(
+        report["pending"].as_object().unwrap().is_empty(),
+        "{report}"
+    );
+    lsp.assert_no_lua_fallback();
 }

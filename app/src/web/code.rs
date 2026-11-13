@@ -8,10 +8,7 @@ use crate::{
     worker::{file_uri, Worker},
 };
 use serde_json::{json, Value};
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 pub struct Contexts {
     pub settings: Settings,
@@ -92,7 +89,7 @@ pub fn path(root: &Path, value: &Value) -> ApiResult<PathBuf> {
     // Keep workspace-relative paths even if the project itself was opened via a symlink.
     Ok(root.join(canonical.strip_prefix(canonical_root).unwrap()))
 }
-pub fn file(settings: &Settings, value: &Value, locator: Option<&Value>) -> ApiResult<Value> {
+pub fn file(settings: &Settings, value: &Value) -> ApiResult<Value> {
     let path = path(&settings.root, value)?;
     let source = std::fs::read_to_string(&path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -141,7 +138,7 @@ pub fn prepare(settings: &Settings, input: Value) -> ApiResult<EditorRequest> {
         .filter(|s| ["hover", "completion", "definition"].contains(s))
         .ok_or_else(|| ApiError::new(400, "Неизвестная операция LSP"))?
         .to_owned();
-    let file = file(settings, &input["path"], None)?;
+    let file = file(settings, &input["path"])?;
     let source = file["source"].as_str().unwrap();
     let position = serde_json::from_value::<crate::syntax::Position>(input["position"].clone())
         .map_err(|_| ApiError::new(400, "Некорректная позиция в файле"))?;
