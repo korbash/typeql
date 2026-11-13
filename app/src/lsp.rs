@@ -92,6 +92,9 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
                     "typeql/rebuild" | "workspace/executeCommand" => {
                         runtime.rebuild(|| job.cancel.load(Ordering::Acquire))
                     }
+                    "typeql/inspect" => {
+                        runtime.inspect(&job.params, || job.cancel.load(Ordering::Acquire))
+                    }
                     "typeql/explorer" => requests::evaluate_explorer(
                         &mut worker,
                         &job_root,
@@ -280,6 +283,7 @@ pub fn serve_with_failure_handler<W: Write + Send + 'static>(
             | "textDocument/semanticTokens/full"
             | "typeql/explorer"
             | "typeql/rebuild"
+            | "typeql/inspect"
             | "workspace/executeCommand" => {
                 if let Some(id) = id {
                     if method == "workspace/executeCommand" && params["command"] != "typeql.rebuild"

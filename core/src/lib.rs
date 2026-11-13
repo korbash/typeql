@@ -19,8 +19,6 @@ pub struct EngineInputs {
     pub library: Option<std::path::PathBuf>,
     pub artifacts: Vec<std::path::PathBuf>,
     pub engine_hash: String,
-    /// Failure rows belong to the saved workspace.
-    pub failure_context: String,
     /// Complete environment of the evaluating client; missing names are unset.
     pub environment: std::collections::HashMap<String, String>,
     /// Digests of client inputs; secret values never cross the owner protocol.

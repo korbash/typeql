@@ -84,7 +84,7 @@ impl Drop for Fixture {
 const MODELS:&str="local tq=require('typeql')\nlocal function left(p) local Left=p:dimension{name='Left',metrics={field=tq.returns(tq.String)}};return Left end\nlocal function right(p) local Right=p:dimension{name='Right',metrics={field=tq.returns(tq.String)}};return Right end\nreturn {left=left,right=right}\n";
 
 #[test]
-fn another_declaration_in_the_changed_file_is_current_before_recalculation() {
+fn another_declaration_in_the_changed_file_is_current_after_saved_rebuild() {
     let fixture = Fixture::new();
     let path = fixture.0.join("lua/sample/models.lua");
     let source = "local tq=require('typeql')\nlocal function left(p)\n local Left=p:dimension{name='Left',metrics={field=tq.returns(tq.String)}}\n return Left\nend\nlocal function right(p)\n local Right=p:dimension{name='Right',metrics={field=tq.returns(tq.String)}}\n return Right\nend\nreturn {left=left,right=right}\n";
@@ -131,7 +131,9 @@ fn a_broken_constructor_keeps_other_constructors_and_their_consumers_current() {
             "name='Right',metrics={field=tq.returns(tq.Bool)}",
         );
     fixture.save(&text);
-    worker.recalculate(&fixture.0).unwrap();
+    worker
+        .evaluate(&fixture.0, "model", json!({}), None)
+        .unwrap();
     let counts = fixture.counts();
     assert_eq!(counts["modules"], json!(["sample.models"]), "{counts}");
     assert_eq!(counts["factory_calls"], 1, "{counts}");
@@ -153,7 +155,9 @@ fn an_unclosed_comment_preserves_the_last_module_without_execution() {
     let mut worker = Worker::default();
     current(&fixture.hover(&mut worker, "Right"), "String");
     fixture.save(&format!("{MODELS}--[[ unfinished"));
-    worker.recalculate(&fixture.0).unwrap();
+    worker
+        .evaluate(&fixture.0, "model", json!({}), None)
+        .unwrap();
     let counts = fixture.counts();
     assert!(
         !counts["modules"]

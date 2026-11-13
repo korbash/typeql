@@ -36,7 +36,6 @@ macro_rules! tables {
         $multi!(crate::storage::DEPENDENTS, Proof, reset);
         $normal!(crate::storage::checks::CHECKS, Proof, reset);
         $normal!(crate::storage::modules::MODULES, Other, reset);
-        $normal!(crate::storage::recalculation::ERRORS, Other, reset);
     };
 }
 

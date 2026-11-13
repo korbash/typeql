@@ -2,11 +2,15 @@
 //! against the target behaviour (architecture §3, semantics §7). Each is enabled
 //! by the step named in its `ignore`. C.1-4 use the model API of step 2; C.5,
 //! C.6 and D use the step 4 API (`tq.namespace`, `tq.use`, no `project`).
-//! Target-only observation goes through `typeql/inspect` (architecture §8 tables):
-//! `{"cell":id}` -> `{"formula","result","refcount","users"}` or null;
-//! `{"namespace":ns}` -> `{name: [candidate]}`; `{"namespace":ns,"name":n}` ->
-//! `[candidate {cell, domain, location}]`; `{"access":{path,line,character}}` ->
-//! the candidate recorded by execution for that `x.name`.
+//! Target-only observation goes through the LSP request `typeql/inspect`, which
+//! waits for the rebuild like any request. Implemented (step 2a):
+//! `{"namespace":ns}` -> `{name: [candidate]}` and `{"namespace":ns,"name":n}` ->
+//! `[candidate]`, where candidate = `{"cell": id, "location": {path, line},
+//! "declared_by": module, "message": error text or null}`. Errors live in
+//! `@error/<module>`. Planned: `{"cell":id}` -> `{"formula","result","refcount",
+//! "users"}` or null (C.3); `domain` in candidates (step 4);
+//! `{"access":{path,line,character}}` -> the candidate recorded by execution
+//! for that `x.name` (D.7).
 include!("support/saved_lsp.rs");
 
 fn project(entry: &str, files: &[(&str, &str)]) -> Lsp {
@@ -100,7 +104,6 @@ fn cell(report: &Value, name: &str) -> Value {
 }
 
 #[test]
-#[ignore = "step 2"]
 fn c1_cell_ids_are_stable_across_runs_and_positions() {
     let mut first = items(ITEMS);
     let mut second = items(&format!("\n\n-- moved\n\n{ITEMS}"));
@@ -148,7 +151,6 @@ fn c3_cells_without_users_are_deleted_with_their_refcount() {
 }
 
 #[test]
-#[ignore = "step 2"]
 fn c4_fixed_errors_disappear_and_dependents_report_the_original_cause() {
     let broken = ITEMS.replace("return i.a+i.b", "return i.a+i.missing_metric").replace(
         "return {project",
@@ -158,12 +160,29 @@ fn c4_fixed_errors_disappear_and_dependents_report_the_original_cause() {
     let errors = lsp.inspect(2, json!({"namespace":"@error/demo.model"}));
     let text = errors.to_string();
     assert!(text.contains("missing_metric"), "{text}");
-    for (_, causes) in errors.as_object().unwrap() {
-        assert!(
-            causes.to_string().contains("missing_metric"),
-            "dependent lost the cause: {causes}"
-        );
+    let causes = errors.as_object().unwrap();
+    assert!(
+        causes.len() >= 2,
+        "both the rejected declaration and its dependent must report errors: {errors}"
+    );
+    let original = causes.values().next().unwrap()[0]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for candidates in causes.values() {
+        for candidate in candidates.as_array().unwrap() {
+            assert_eq!(
+                candidate["message"], original,
+                "dependent changed the original cause"
+            );
+            assert_eq!(candidate["declared_by"], "demo.model");
+        }
     }
+    let name = causes.keys().next().unwrap().clone();
+    assert_eq!(
+        lsp.inspect(4, json!({"namespace":"@error/demo.model","name":name})),
+        errors[&name]
+    );
     lsp.saved("demo/model.lua", &broken.replace("i.missing_metric", "i.b"));
     lsp.rebuild();
     let errors = lsp.inspect(3, json!({"namespace":"@error/demo.model"}));

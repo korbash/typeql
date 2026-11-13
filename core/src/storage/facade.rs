@@ -1098,17 +1098,13 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                     return Ok(Value::Null);
                 }
                 db.observe_saved_inputs(&[id])?;
-                Ok(if request["recipe"] == true {
-                    json!({"recipe":id,"result":result,"reference_result":db.reference_exports(result,&mut HashSet::new())?})
-                } else {
-                    json!(result)
-                })
+                Ok(json!(result))
             } else {
                 let id = db.selected_id(Role::Definition, &selector)?;
                 db.write(|tx| {
                     tx.open_table(REFERENCES)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        .insert(id, u8::from(request["recipe"] == true))
+                        .insert(id, 0)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     Ok(())
                 })?;
@@ -1127,12 +1123,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                             .ok_or("missing application result")?,
                     },
                 )?;
-                db.clear_failure(id)?;
-                Ok(if request["recipe"] == true {
-                    json!({"recipe":id,"result":request["result"],"reference_result":db.reference_exports(request["result"].as_u64().ok_or("missing result")?,&mut HashSet::new())?})
-                } else {
-                    json!(true)
-                })
+                Ok(json!(true))
             }
         }
         "definition_put" | "definitions_put" => {

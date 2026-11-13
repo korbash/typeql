@@ -221,6 +221,74 @@ fn rust(sdk: &Path, project: &str, production: bool, diagnostics: &mut Vec<Strin
         Err(format!("{project} tests failed").into())
     }
 }
+/// The gate owns only these two SDK fixture roots. The owner lock, rather than
+/// discovery metadata or a PID, proves whether a process still owns the root.
+fn owner_running(root: &Path) -> Result<bool> {
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.join(".typeql/workspace-owner.lock"))
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(false),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(error) => Err(error.into()),
+    }
+}
+fn stop_owners_with(sdk: &Path, mut stop: impl FnMut(&Path) -> Result<()>) -> Result<()> {
+    let mut errors = Vec::new();
+    for root in [sdk.to_path_buf(), sdk.join("examples")] {
+        if !owner_running(&root)? {
+            continue;
+        }
+        let result = stop(&root);
+        if owner_running(&root)? {
+            errors.push(format!(
+                "owner is still running in {} after stop: {:?}",
+                root.display(),
+                result.err()
+            ));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n").into())
+    }
+}
+fn stop_owners(sdk: &Path) -> Result<()> {
+    let binary = sdk.join(format!("bin/typeql{}", env::consts::EXE_SUFFIX));
+    stop_owners_with(sdk, |root| {
+        run(Command::new(&binary)
+            .current_dir(root)
+            .args(["owner", "stop"])
+            .env_remove("TYPEQL_ROOT")
+            .env_remove("TYPEQL_STORE_FILE"))
+    })
+}
+struct StopOwners<'a> {
+    sdk: &'a Path,
+    finished: bool,
+}
+impl StopOwners<'_> {
+    fn finish(&mut self) -> Result<()> {
+        self.finished = true;
+        stop_owners(self.sdk)
+    }
+}
+impl Drop for StopOwners<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            if let Err(error) = stop_owners(self.sdk) {
+                eprintln!("gate cleanup failed: {error}");
+            }
+        }
+    }
+}
 pub fn check(sdk: &Path, full: bool) -> Result<()> {
     fs::create_dir_all(sdk.join("target"))?;
     let lock = fs::OpenOptions::new()
@@ -230,6 +298,11 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
         .open(sdk.join("target/typeql-gate.lock"))?;
     lock.try_lock()
         .map_err(|e| format!("another gate/check is running: {e}"))?;
+    // Declared after the lock: owners stop on every exit, before it is released.
+    let mut owners = StopOwners {
+        sdk,
+        finished: false,
+    };
     diagnostics::prune();
     let started = Instant::now();
     let mut rows = Vec::new();
@@ -303,7 +376,10 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
             let production_ok = step!("Rust app production", rust(sdk, "app", true, &mut details));
             if full || production_ok {
                 step!("Lua syntax", lua(sdk));
-                step!("Lua and SQL suites", sql_and_lua(sdk));
+                step!(
+                    "Lua and SQL suites",
+                    stop_owners(sdk).and_then(|()| sql_and_lua(sdk))
+                );
                 step!("Zed", zed(sdk));
             } else {
                 for name in ["Lua syntax", "Lua and SQL suites", "Zed"] {
@@ -356,6 +432,7 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
             );
         }
     }
+    step!("workspace owners stopped", owners.finish());
     eprintln!("\nGate summary ({:.2}s)", started.elapsed().as_secs_f64());
     for (name, elapsed, status) in rows {
         eprintln!("{} | {:.2}s | {}", name, elapsed.as_secs_f64(), status);
@@ -367,5 +444,66 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
         Err("gate failed (see summary above)".into())
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod owner_cleanup_tests {
+    use super::*;
+    fn fixture() -> PathBuf {
+        let root = env::temp_dir().join(format!(
+            "typeql-gate-owners-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(root.join("examples/.typeql")).unwrap();
+        fs::create_dir_all(root.join(".typeql")).unwrap();
+        root
+    }
+    fn hold(root: &Path) -> fs::File {
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(root.join(".typeql/workspace-owner.lock"))
+            .unwrap();
+        file.lock().unwrap();
+        file
+    }
+    #[test]
+    fn stops_both_fixture_owners_and_accepts_already_stopped_roots() {
+        let root = fixture();
+        let mut locks = [Some(hold(&root)), Some(hold(&root.join("examples")))];
+        let mut calls = Vec::new();
+        stop_owners_with(&root, |path| {
+            calls.push(path.to_path_buf());
+            locks[usize::from(path != root)].take();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(calls, vec![root.clone(), root.join("examples")]);
+        stop_owners_with(&root, |_| panic!("already stopped")).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn failed_stop_is_fatal_if_owner_remains_but_still_cleans_the_other_root() {
+        let root = fixture();
+        let first = hold(&root);
+        let mut second = Some(hold(&root.join("examples")));
+        let error = stop_owners_with(&root, |path| {
+            if path != root {
+                second.take();
+            }
+            Err("connection closed".into())
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains(root.to_str().unwrap()));
+        assert!(second.is_none());
+        drop(first);
+        fs::remove_dir_all(root).unwrap();
     }
 }

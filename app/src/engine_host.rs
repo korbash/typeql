@@ -437,11 +437,10 @@ struct Session {
     files: BTreeMap<String, Option<String>>,
     file_modes: BTreeMap<String, String>,
     environment: BTreeMap<String, Option<String>>,
-    recipe_entered: bool,
 }
 impl Session {
     fn observed(&self) -> Value {
-        json!({"files":self.files,"file_modes":self.file_modes,"environment":self.environment,"recipe_entered":self.recipe_entered})
+        json!({"files":self.files,"file_modes":self.file_modes,"environment":self.environment})
     }
 }
 struct Batch {
@@ -697,7 +696,6 @@ impl State {
                 files: BTreeMap::new(),
                 file_modes: BTreeMap::new(),
                 environment: BTreeMap::new(),
-                recipe_entered: false,
             },
         );
         #[cfg(unix)]
@@ -728,7 +726,7 @@ impl State {
     }
     fn disconnect(&mut self, session: u64) {
         if let Some(entry) = self.sessions.remove(&session) {
-            if entry.recipe_entered || !entry.files.is_empty() || !entry.environment.is_empty() {
+            if !entry.files.is_empty() || !entry.environment.is_empty() {
                 self.recent_inputs.insert(session, entry.observed());
             }
             while self.recent_inputs.len() > 64 {
@@ -1107,10 +1105,6 @@ impl State {
             return Ok(json!(true));
         }
         let boundary = call["operation"] == "storage";
-        if boundary && call["method"] == "recipe_enter" {
-            entry.recipe_entered = true;
-            return Ok(json!(true));
-        }
         if boundary && matches!(call["method"].as_str(), Some("file" | "file_bytes")) {
             if let Some(path) = call["path"].as_str() {
                 use sha2::{Digest, Sha256};

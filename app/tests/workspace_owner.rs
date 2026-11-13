@@ -1,4 +1,4 @@
-//! Production owner transport, lifecycle and recalculation, across real processes.
+//! Production owner transport, lifecycle and failed rebuilds, across real processes.
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -32,7 +32,6 @@ impl Fixture {
             .env("TYPEQL_SELECTED_LAUNCHER", "test")
             .env("TYPEQL_LSP_TRUST_PROJECT", "1")
             .env("TYPEQL_EXPLORER_AUTOSTART", "0")
-            .env("TYPEQL_RECALCULATION_TIMEOUT_SECONDS", "1")
             .env("TYPEQL_TEST_UNRELATED_SECRET", "must-not-reach-owner")
             .env_remove("TYPEQL_ROOT")
             .env_remove("TYPEQL_STORE_FILE")
@@ -154,69 +153,6 @@ fn knowing_the_http_port_does_not_grant_workspace_access() {
         .send()
         .unwrap();
     assert_eq!(response.status(), 200);
-}
-
-#[test]
-fn a_larger_budget_can_finish_a_recipe_without_changing_its_inputs() {
-    let fixture = Fixture::new();
-    let model = r#"local tq=require('typeql');return function()
-      local p=tq.project();return {project=p,queries={slow=function()
-        local f=assert(io.open('attempts','a'));f:write('x');f:close()
-        local input=assert(io.open('mode')):read('*a')
-        if input=='slow' then local finish=os.clock()+2;while os.clock()<finish do end end
-        return tq.String
-      end}}
-    end"#;
-    fs::write(fixture.0.join("lua/demo/model.lua"), model).unwrap();
-    fs::write(fixture.0.join("mode"), "fast").unwrap();
-    fs::write(fixture.0.join("verify.lua"),"local N=require('typeql.native');assert(#N.request{operation='storage',method='work_errors'}==0);local work=N.request{operation='storage',method='stale_work'};assert(#work.applications==0)").unwrap();
-    fs::write(fixture.0.join("seed.lua"),"local D=require('typeql.runtime.definitions');local p=D.load('demo.model');D.call(p.queries.slow)").unwrap();
-    fixture.success(&["--run", "seed.lua"]);
-    fs::write(fixture.0.join("mode"), "slow").unwrap();
-    fs::write(
-        fixture.0.join("lua/demo/model.lua"),
-        format!("{model}\n-- replay with slow input\n"),
-    )
-    .unwrap();
-    let workspace = Workspace::load(&fixture.0).unwrap();
-    let client = Client::connect(&workspace).unwrap();
-    client
-        .call("saved", json!({"paths":[fixture.0.join("repair.txt")]}))
-        .unwrap();
-    let before = client.call("report", Value::Null).unwrap();
-    let start = Instant::now();
-    assert!(
-        client
-            .wait(|| start.elapsed() > Duration::from_secs(20))
-            .is_err(),
-        "builder execution limit must roll back"
-    );
-    let failed = client.call("report", Value::Null).unwrap();
-    assert_eq!(failed["attempt"]["status"], "failed");
-    assert_eq!(failed["revision"], before["revision"]);
-    assert_eq!(failed["cells"], before["cells"]);
-    assert!(!failed["pending"].as_object().unwrap().is_empty());
-    assert_eq!(fs::read(fixture.0.join("attempts")).unwrap().len(), 2);
-    fixture.success(&["owner", "stop"]);
-    drop(client);
-    // Only the execution budget changes; persisted source and data stay identical.
-    let mut larger = fixture
-        .command()
-        .env("TYPEQL_RECALCULATION_TIMEOUT_SECONDS", "5")
-        .arg("--web-start")
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    assert!(larger.wait().unwrap().success());
-    let client = Client::connect(&workspace).unwrap();
-    let start = Instant::now();
-    client
-        .wait(|| start.elapsed() > Duration::from_secs(20))
-        .unwrap();
-    assert_eq!(fs::read(fixture.0.join("attempts")).unwrap().len(), 3);
-
-    fixture.success(&["--run", "verify.lua"]);
 }
 
 #[test]
@@ -343,116 +279,70 @@ fn semantic_errors_commit_but_executor_failures_roll_back_until_retry() {
         let model = r#"
 local tq=require('typeql')
 return function()
-  local p=tq.project{name='failures'}
-  local bad=function()
-    local input=assert(io.open('repair.txt')):read('*a')
-    local log=assert(io.open('bad-runs','a'));log:write('x');log:close()
-    if input=='error' then error('deliberately broken recipe') end
-    if input=='timeout' then while true do end end
-    if input=='exit' then os.exit(7) end
-    return tq.String
-  end
-  local good=function()
-    local log=assert(io.open('good-runs','a'));log:write('x');log:close()
-    return tq.String
-  end
-  return {project=p,queries={bad=bad,good=good}}
+  local input=assert(io.open('repair.txt')):read('*a')
+  local log=assert(io.open('runs','a'));log:write('x');log:close()
+  if input=='error' then error('deliberately broken model') end
+  if input=='timeout' then while true do end end
+  if input=='exit' then os.exit(7) end
+  return {project=tq.project{name='failures'}}
 end
 "#;
         fs::write(fixture.0.join("lua/demo/model.lua"), model).unwrap();
         fs::write(fixture.0.join("repair.txt"), "ok").unwrap();
-        fs::write(fixture.0.join("seed.lua"),r#"local D=require('typeql.runtime.definitions');local p=D.load('demo.model');D.call(p.queries.bad);D.call(p.queries.good)"#).unwrap();
-        fs::write(fixture.0.join("errors.lua"),r#"local N=require('typeql.native');print(require('typeql.json').encode(N.request{operation='storage',method='work_errors'}))"#).unwrap();
-        fixture.success(&["--run", "seed.lua"]);
-        let initial = fs::read(fixture.0.join("good-runs")).unwrap().len();
-        fs::write(fixture.0.join("repair.txt"), failure).unwrap();
-        fs::write(
-            fixture.0.join("lua/demo/model.lua"),
-            model.replace("tq.String", "tq.Number"),
-        )
-        .unwrap();
-        // A native read through the same owner waits for its persistent wave.
+        // The owner keeps the execution budget of the command that started it.
+        let started = fixture
+            .command()
+            .env("TYPEQL_REBUILD_TIMEOUT_SECONDS", "3")
+            .arg("rebuild")
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "{started:?}");
         let workspace = Workspace::load(&fixture.0).unwrap();
         let client = Client::connect(&workspace).unwrap();
-        client
-            .call(
-                "saved",
-                json!({"paths":[fixture.0.join("lua/demo/model.lua")]}),
+        let errors =
+            |client: &Client| client.call("rebuild", Value::Null).unwrap()["errors"].clone();
+        assert_eq!(errors(&client), json!([]));
+        let runs = || fs::read(fixture.0.join("runs")).unwrap().len();
+        let initial = runs();
+        let save = |client: &Client, text: &str| {
+            fs::write(fixture.0.join("repair.txt"), text).unwrap();
+            fs::write(
+                fixture.0.join("lua/demo/model.lua"),
+                format!("{model}-- {text}\n"),
             )
             .unwrap();
-        client
-            .call("saved", json!({"paths":[fixture.0.join("repair.txt")]}))
-            .unwrap();
+            client
+                .call(
+                    "saved",
+                    json!({"paths":[fixture.0.join("lua/demo/model.lua"),fixture.0.join("repair.txt")]}),
+                )
+                .unwrap();
+        };
+        save(&client, failure);
         let before = client.call("report", Value::Null).unwrap();
         let start = Instant::now();
         let result = client.wait(|| start.elapsed() > Duration::from_secs(20));
-        if failure != "error" {
+        assert_eq!(runs(), initial + 1, "{failure}");
+        if failure == "error" {
+            // A module error is a committed result: the rebuild succeeds and
+            // the error is a name in `@error/demo.model`.
+            result.unwrap();
+            let report = errors(&client).to_string();
+            assert!(report.contains("deliberately broken model"), "{report}");
+            // A request without saves does not execute the module again.
+            errors(&client);
+            assert_eq!(runs(), initial + 1);
+        } else {
             assert!(result.is_err(), "executor {failure} must abort the wave");
             let failed = client.call("report", Value::Null).unwrap();
             assert_eq!(failed["attempt"]["status"], "failed");
             assert_eq!(failed["revision"], before["revision"]);
             assert_eq!(failed["cells"], before["cells"]);
             assert!(!failed["pending"].as_object().unwrap().is_empty());
-            let attempts = fs::read(fixture.0.join("bad-runs")).unwrap().len();
-            fs::write(fixture.0.join("repair.txt"), "fixed").unwrap();
-            client
-                .call("saved", json!({"paths":[fixture.0.join("repair.txt")]}))
-                .unwrap();
-            let start = Instant::now();
-            client
-                .wait(|| start.elapsed() > Duration::from_secs(20))
-                .unwrap();
-            assert_eq!(
-                fs::read(fixture.0.join("bad-runs")).unwrap().len(),
-                attempts + 1
-            );
-            assert!(fs::read(fixture.0.join("good-runs")).unwrap().len() > initial);
-            let repaired = fixture.success(&["--run", "errors.lua"]);
-            assert_eq!(String::from_utf8(repaired.stdout).unwrap().trim(), "[]");
-            continue;
         }
-        result.unwrap();
-        let errors = fixture.success(&["--run", "errors.lua"]);
-        let report: String = String::from_utf8(errors.stdout).unwrap();
-        if failure == "timeout" {
-            assert_eq!(report.trim(), "[]");
-        } else {
-            assert!(report.contains("message"), "{failure}: {report}");
-        }
-        assert!(
-            fs::read(fixture.0.join("good-runs")).unwrap().len() > initial,
-            "independent recipe was skipped: {failure}"
-        );
-        let failed = fs::read(fixture.0.join("bad-runs")).unwrap().len();
-        for _ in 0..3 {
-            fixture.success(&["--run", "errors.lua"]);
-        }
-        assert_eq!(
-            fs::read(fixture.0.join("bad-runs")).unwrap().len(),
-            failed,
-            "failed recipe retried: {failure}"
-        );
-        fs::write(fixture.0.join("repair.txt"), "fixed").unwrap();
-        // Saving a model input also wakes the owner for a failed, aborted read.
-        client
-            .call("saved", json!({"paths":[fixture.0.join("repair.txt")]}))
-            .unwrap();
-        {
-            let start = Instant::now();
-            client
-                .wait(|| start.elapsed() > Duration::from_secs(20))
-                .unwrap();
-        }
-        let repaired = fixture.success(&["--run", "errors.lua"]);
-        assert_eq!(
-            String::from_utf8(repaired.stdout).unwrap().trim(),
-            "[]",
-            "{failure}"
-        );
-        assert_eq!(
-            fs::read(fixture.0.join("bad-runs")).unwrap().len(),
-            failed + 1,
-            "repair not replayed: {failure}"
-        );
+        save(&client, "fixed");
+        assert_eq!(errors(&client), json!([]), "{failure}");
+        assert_eq!(runs(), initial + 2, "{failure}");
+        fixture.success(&["owner", "stop"]);
     }
 }

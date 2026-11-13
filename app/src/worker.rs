@@ -359,9 +359,7 @@ pub struct Worker {
     process: Option<Process>,
     runtime: Option<Arc<ModelBuilder>>,
     builder_host: Option<Host>,
-    failure_inputs: Value,
     module_failures: std::collections::BTreeMap<String, String>,
-    recipe_entered: bool,
     factory_required: bool,
     executed_modules: std::collections::BTreeSet<String>,
 }
@@ -551,9 +549,6 @@ impl Worker {
                 }
                 response["ok"] = json!(true);
             }
-
-            let errors = self.replay(workspace, &host, None, true, &response["work"])?;
-            response["calculation_errors"] = json!(errors);
             response["wave"] = json!(self.wave);
             response["modules_executed"] = json!(self.executed_modules);
             response["module_failures"] = json!(self.module_failures);
@@ -714,107 +709,6 @@ impl Worker {
         self.report(total, total);
         Ok(())
     }
-    fn replay(
-        &mut self,
-        workspace: &Workspace,
-        host: &Host,
-        explorer: Option<&Explorer>,
-        builder: bool,
-        work: &Value,
-    ) -> Result<Vec<Value>, String> {
-        let mut errors = Vec::new();
-        let mut failed = std::collections::BTreeSet::new();
-        let applications = work["applications"].as_array().cloned().unwrap_or_default();
-        for (index, application) in applications.iter().enumerate() {
-            self.report(index, applications.len());
-            if self.cancelled() {
-                return Err(REQUEST_CANCELLED.into());
-            }
-            if application["requires"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_u64)
-                .any(|id| failed.contains(&id))
-            {
-                if let Some(id) = application["id"].as_u64() {
-                    failed.insert(id);
-                }
-                continue;
-            }
-            let result = self.raw(
-                workspace,
-                host,
-                "recalculate",
-                json!({"application":application}),
-                explorer,
-                builder,
-            );
-            let message = match result {
-                Ok(response) if response["ok"] == true => continue,
-                Ok(response) if response["code"] == "input-conflict" => {
-                    return Err(INPUTS_CHANGED.into())
-                }
-                Ok(response) if !self.recipe_entered || response["code"] == "resource-limit" => {
-                    if let Some(id) = application["id"].as_u64() {
-                        failed.insert(id);
-                    }
-                    errors.push(json!({"id":application["id"],"message":response["error"],"transient":true}));
-                    continue;
-                }
-                Ok(response) => response["error"]
-                    .as_str()
-                    .unwrap_or("Calculation failed")
-                    .to_owned(),
-                Err(error) if error == REQUEST_CANCELLED || self.cancelled() => {
-                    return Err(REQUEST_CANCELLED.into())
-                }
-                Err(error) if error == "Lua worker timed out" || !self.recipe_entered => {
-                    if let Some(id) = application["id"].as_u64() {
-                        failed.insert(id);
-                    }
-                    errors.push(json!({"id":application["id"],"message":error,"transient":true}));
-                    continue;
-                }
-                Err(error) => error,
-            };
-            if let Some(id) = application["id"].as_u64() {
-                failed.insert(id);
-            }
-            let recorded=self.raw(workspace,host,"calculation_error",
-                json!({"id":application["id"],"message":message,"inputs":self.failure_inputs.clone()}),explorer,builder)?;
-            if recorded["ok"] != true {
-                return Err(recorded["error"]
-                    .as_str()
-                    .unwrap_or("Cannot record calculation failure")
-                    .into());
-            }
-            errors.push(json!({"id":application["id"],"message":message}));
-        }
-        self.report(applications.len(), applications.len());
-        for id in work["cycles"].as_array().into_iter().flatten() {
-            if self.cancelled() {
-                return Err(REQUEST_CANCELLED.into());
-            }
-            let message = "Cyclic cached calculation dependency";
-            self.raw(
-                workspace,
-                host,
-                "calculation_error",
-                json!({"id":id,"message":message}),
-                explorer,
-                builder,
-            )?;
-            errors.push(json!({"id":id,"message":message}));
-        }
-        Ok(errors)
-    }
-    #[cfg(test)]
-    pub fn recalculate(&mut self, root: &Path) -> Result<(), String> {
-        let workspace = Workspace::load(root)?;
-        let runtime = self.runtime(&workspace)?;
-        runtime.wait(|| self.cancelled())
-    }
     pub fn evaluate(
         &mut self,
         root: &Path,
@@ -955,8 +849,6 @@ impl Worker {
             "worker.start",
             json!({"operation":operation}),
         );
-        self.recipe_entered = false;
-        self.failure_inputs = Value::Null;
         if self.cancelled() {
             return Err(REQUEST_CANCELLED.into());
         }
@@ -986,16 +878,6 @@ impl Worker {
             let deadline = self.deadline;
             receive_reply(&process.output, self.cancellation.as_ref(), deadline)
         })();
-        self.recipe_entered = false;
-        if !self.cancelled()
-            && !matches!(&result,Err(error) if error==REQUEST_CANCELLED || error=="Lua worker timed out")
-            && !result.as_ref().is_ok_and(|value| value["ok"] == true)
-        {
-            self.failure_inputs = host.observed_inputs(session).unwrap_or(Value::Null);
-            self.recipe_entered = self.failure_inputs["recipe_entered"]
-                .as_bool()
-                .unwrap_or(false);
-        }
         if result.as_ref().is_ok_and(|value| value["ok"] == true) {
             self.process = Some(process);
         } else {
@@ -1066,8 +948,6 @@ impl Worker {
             for key in ["constructors_executed", "constructor_memo_hits"] {
                 *self.wave.entry(key.into()).or_default() += value[key].as_u64().unwrap_or(0);
             }
-            *self.wave.entry("recipes_executed".into()).or_default() +=
-                value["recipes_executed"].as_u64().unwrap_or(0);
         }
         trace(operation, &value, Duration::ZERO);
         Ok(value)
@@ -1268,7 +1148,7 @@ end
                 runtime.did_save(&path);
             }
         }
-        worker.recalculate(root)
+        worker.evaluate(root, "model", json!({}), None).map(|_| ())
     }
     fn rebuild_report(worker: &Worker) -> Value {
         worker.runtime.as_ref().unwrap().report().unwrap()["attempt"].clone()
@@ -1754,7 +1634,9 @@ end
         let source = fs::read_to_string(&path).unwrap();
         let uri = file_uri(&path);
         let mut worker = Worker::default();
-        worker.recalculate(&fixture.root).unwrap();
+        worker
+            .evaluate(&fixture.root, "model", json!({}), None)
+            .unwrap();
         let prefix = &source[..source.find("model =").unwrap()];
         let position = Position {
             line: prefix.bytes().filter(|b| *b == b'\n').count(),

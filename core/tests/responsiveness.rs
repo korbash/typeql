@@ -73,10 +73,6 @@ fn trivia_preserves_semantics_and_maps_saved_locations_and_lexical_scopes() {
             .unwrap(),
         Some(ObjectId(id))
     );
-    assert_eq!(
-        storage(&engine, json!({"method":"stale_work"}))["applications"],
-        json!([])
-    );
     engine.command("commit").unwrap();
 }
 #[test]

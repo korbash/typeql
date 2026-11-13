@@ -302,6 +302,14 @@ impl ModelBuilder {
         report["errors"] = self.host.read_model(json!({"kind":"diagnostics"}))?;
         Ok(report)
     }
+    /// `typeql/inspect`: names of one namespace after the rebuild this request
+    /// waits for (architecture §6.4); a black-box view for acceptance tests.
+    pub fn inspect(&self, params: &Value, cancel: impl Fn() -> bool) -> Result<Value, String> {
+        self.wait(cancel)?;
+        self.host.read_model(
+            json!({"kind":"inspect","namespace":params["namespace"],"name":params["name"]}),
+        )
+    }
     pub fn report(&self) -> Result<Value, String> {
         if let Some(remote) = &self.remote {
             return remote.call("report", Value::Null);

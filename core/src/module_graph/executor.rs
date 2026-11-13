@@ -1,5 +1,26 @@
 //! Record execution and the legacy request boundary.
 use super::*;
+/// Lua source prefixes and tracebacks are diagnostic context, not cell identity.
+fn module_failure_message(message: &str) -> String {
+    let message = message
+        .split("\nstack traceback:")
+        .next()
+        .unwrap_or(message);
+    let mut cause = message.to_owned();
+    loop {
+        let Some((source, rest)) = cause.split_once(".lua:") else {
+            break;
+        };
+        let Some((line, text)) = rest.split_once(':') else {
+            break;
+        };
+        if source.contains('\n') || line.is_empty() || !line.bytes().all(|b| b.is_ascii_digit()) {
+            break;
+        }
+        cause = text.strip_prefix(' ').unwrap_or(text).to_owned();
+    }
+    cause
+}
 pub(crate) fn append(
     record: &Value,
     error: Option<CoreError>,
@@ -53,12 +74,9 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
                 let record = json!({"kind":"module","name":"failure","declared_by":request["name"],"location":{"path":request["path"],"line":1,"code":request["code"]}});
                 graph.reject(
                     &record,
-                    CoreError::Invalid(
-                        request["message"]
-                            .as_str()
-                            .unwrap_or("Module failed")
-                            .into(),
-                    ),
+                    CoreError::Invalid(module_failure_message(
+                        request["message"].as_str().unwrap_or("Module failed"),
+                    )),
                 )?;
                 Ok(json!(true))
             }
@@ -249,36 +267,42 @@ impl Graph {
         let syntax = self
             .rejected_syntax(record, &mut inputs)
             .unwrap_or(Value::Null);
-        // A rejected formula has no computed result. Diagnostics belong to
-        // name metadata, so their text cannot mutate a shared formula cell.
+        // Error causes are semantic literals. Positions remain name metadata.
+        let cause = error.to_string();
         let cell = crate::context::with(|c| {
-            c.store.cell_put(&CellFormula {
+            let cell = c.store.cell_put(&CellFormula {
                 operation: format!("invalid-{}", record["kind"].as_str().unwrap_or("node")),
                 inputs,
-                literals: json!({"name":record["name"],"unique":record["unique"],"identity":record["identity"],"nullable":record["nullable"],"syntax":syntax}),
-            })
+                literals: json!({"name":record["name"],"unique":record["unique"],"identity":record["identity"],"nullable":record["nullable"],"syntax":syntax,"error":cause}),
+            })?;
+            c.store.cell_complete(
+                &cell,
+                &CellResult {
+                    type_hash: hash(&json!({"kind":"error"}))?,
+                    value: json!({"error":cause}),
+                },
+            )?;
+            Ok::<_, CoreError>(cell)
         })?;
-        let mut diagnostic = record["location"].clone();
-        diagnostic["message"] = json!(error.to_string());
-        let name = format!("@error:{}:{}", cell.0, hash(&record["location"])?);
-        let mut metadata = json!({"diagnostic":diagnostic});
+        let diagnostic = record["location"].clone();
+        let name = format!("{}:{}", cell.0, hash(&record["location"])?);
+        // `scope` and `name` let dependents of a rejected declaration report
+        // this original cause (architecture §3.8).
+        let mut metadata = json!({"diagnostic":diagnostic,"scope":scope,"name":record["name"]});
         if let Some(module) = record["declared_by"].as_str() {
             metadata["declared_by"] = json!(module);
             metadata["declaration_phase"] = json!("module");
         }
         crate::context::with(|c| {
-            c.store.cell_bind(
-                &scope,
+            c.store.cell_bind_error(
                 &name,
-                &CellName {
+                CellName {
                     cell: cell.clone(),
                     metadata,
                 },
             )
         })?;
-        // Rejections have no result. Their causes belong to reference metadata;
-        // two references to one unresolved formula may carry different causes.
-        // Keep those metadata facades separate without putting positions into IDs.
+        // The retained Lua bridge surfaces the cell error through this facade.
         let facade = handle("cell-error-facade", &(&cell, error.to_string()))?;
         definition(
             facade,
@@ -327,5 +351,20 @@ impl Graph {
             self.refresh_compositions(&projections)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+    #[test]
+    fn module_errors_keep_semantic_causes_without_source_prefixes_or_tracebacks() {
+        for message in [
+            "/first/model.lua:4: root cause\nstack traceback:\n\t/first/model.lua:4",
+            "/moved/model.lua:90: root cause\nstack traceback:\n\t/moved/model.lua:90",
+        ] {
+            assert_eq!(module_failure_message(message), "root cause");
+        }
+        assert_eq!(module_failure_message("root cause"), "root cause");
     }
 }

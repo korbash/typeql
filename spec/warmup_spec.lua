@@ -860,13 +860,6 @@ describe('Warmup caches',function()
     expect.equal(doc.parameters[1].name,'candidate')
     expect.equal(doc.parameters[2].name,'expected')
   end)
-  it('blocks a saved recipe while its callable or arguments are absent',function()
-    local native=require('typeql.native');local definitions=require('typeql.runtime.definitions')
-    local missing=native.request{operation='allocate'}
-    expect.falsy(definitions.recalculate{function_id=missing,arguments={}})
-    expect.falsy(definitions.recalculate{function_id=missing,arguments={{kind='Object',value=missing}}})
-  end)
-
   it('shares indexed imports and refreshes existing bundles after exports and dependencies change',function()
     local p=tq.project()
     local Row=p:dimension{name='WarmRow',metrics={amount=tq.returns(tq.Number)}}

@@ -120,9 +120,7 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 Ok::<_, crate::CoreError>(roots)
             })
             .transpose()?;
-        // Module selection needs the import/export proof graph. Runtime
-        // observations inside construction calls are checked by the following
-        // recalculation phase, after these module inputs have settled.
+        // Module selection uses the retained import/export proof graph.
         db.check_roots(&candidates.values().copied().collect::<Vec<_>>())?;
         for (name, id) in candidates {
             let planned = requested.and_then(|rows| rows.iter().find(|row| row["name"] == name));
@@ -335,7 +333,6 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         Ok(())
     })?;
-    db.clear_failure(id)?;
     Ok(json!(id))
 }
 

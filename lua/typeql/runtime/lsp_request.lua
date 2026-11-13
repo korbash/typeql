@@ -21,11 +21,10 @@ function M.evaluate(message)
   require('typeql.runtime.definitions').begin_request()
   local session
   local model_inputs
-  local inputs,cacheable,work
+  local inputs,cacheable
   local ok,result=xpcall(function()
     local operation=message.operation
     local execute=function() return N.command(function()
-      if message.operation=='model' then work=N.request{operation='storage',method='stale_work'} end
       local S=require('typeql.lsp.session')
       session=S.new(message.module_failures,message.retry_modules,not message.builder)
       session.builder=message.builder
@@ -39,12 +38,6 @@ function M.evaluate(message)
         N.model_factory(run,false)
         result=true
       elseif operation=='model' then N.request{operation='storage',method='check_dirty'};session.project(message.fresh_factory);result=true
-      elseif operation=='recalculate' then
-        if type(request.application.document)=='string' then session.document(request.application.document) else session.project() end
-        N.request{operation='storage',method='check_dirty',roots=nil}
-        N.request{operation='storage',method='recipe_enter',id=request.application.id}
-        require('typeql.runtime.definitions').recalculate(request.application);result=true
-      elseif operation=='calculation_error' then result=N.request{operation='storage',method='work_error',id=request.id,message=request.message,inputs=request.inputs}
       elseif operation=='explorer' then result=require('typeql.explorer').run(session.project(),request.args or {})
       else error('unknown saved operation: '..tostring(operation)) end
       -- A request can add declarations to the restored project. Publish that
@@ -57,25 +50,21 @@ function M.evaluate(message)
       end
       inputs=N.request{operation='storage',method='input_versions'}
       cacheable=true
-      if operation=='model' then
-        -- Publication follows the completed native graph, including captures
-        -- created by a fresh factory. The atomic saved writer settles it.
-        N.request{operation='storage',method='check_dirty'}
-        work=N.request{operation='storage',method='stale_work'}
-      end
+      -- Publication follows the completed native graph, including captures
+      -- created by a fresh factory. The atomic saved writer settles it.
+      if operation=='model' then N.request{operation='storage',method='check_dirty'} end
       return result
     end) end
-    if message.builder and (operation=='model' or operation=='recalculate' or operation=='module' and message.request.model) then
+    if message.builder and (operation=='model' or operation=='module' and message.request.model) then
       return N.construction_scope(execute)
     end
     return execute()
   end,debug.traceback)
   local stats=ok and N.request{operation='storage',method='stats'}
-  local response=ok and {ok=true,result=result,inputs=inputs,cacheable=cacheable,model_built=require('typeql.runtime.definitions').built==true,recipes_executed=require('typeql.runtime.definitions').executed_recipes or 0,constructors_executed=require('typeql.runtime.definitions').executed_constructors or 0,constructor_memo_hits=require('typeql.runtime.definitions').constructor_memo_hits or 0,factory_fallback=require('typeql.runtime.definitions').factory_fallback,
+  local response=ok and {ok=true,result=result,inputs=inputs,cacheable=cacheable,model_built=require('typeql.runtime.definitions').built==true,constructors_executed=require('typeql.runtime.definitions').executed_constructors or 0,constructor_memo_hits=require('typeql.runtime.definitions').constructor_memo_hits or 0,factory_fallback=require('typeql.runtime.definitions').factory_fallback,
     storage=stats}
     or {ok=false,error=tostring(result),code=not ok and require('typeql.native').error_code(result) or nil}
   response.dependencies=require('typeql.json').array()
-  response.work=work
   response.module_events=session and session.module_events
   response.model_inputs=model_inputs
   local dependencies=session and session.dependencies or {}

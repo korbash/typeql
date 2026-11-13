@@ -168,7 +168,7 @@ fn shared_error_cells_preserve_each_references_original_cause() {
 }
 
 #[test]
-fn identical_rejected_formulas_retain_distinct_reference_causes_without_runtime_error_lists() {
+fn error_results_distinguish_causes_and_ignore_declaration_locations() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
     engine
@@ -178,6 +178,7 @@ fn identical_rejected_formulas_retain_distinct_reference_causes_without_runtime_
                 for (reference, message, line) in [
                     ("@typeql:a", "first cause", 1),
                     ("@typeql:b", "second cause", 2),
+                    ("@typeql:moved", "first cause", 40),
                 ] {
                     graph.reject(
                         &json!({"kind":"member","name":"value","ref":reference,
@@ -187,7 +188,17 @@ fn identical_rejected_formulas_retain_distinct_reference_causes_without_runtime_
                 }
                 let a = graph.values["@typeql:a"].as_u64().unwrap();
                 let b = graph.values["@typeql:b"].as_u64().unwrap();
-                assert_eq!(graph.cells[&a], graph.cells[&b]);
+                assert_ne!(graph.cells[&a], graph.cells[&b]);
+                let moved = graph.values["@typeql:moved"].as_u64().unwrap();
+                assert_eq!(graph.cells[&a], graph.cells[&moved]);
+                assert_eq!(
+                    c.store.cell_result_required(&graph.cells[&a])?.value,
+                    json!({"error":"first cause"})
+                );
+                assert_eq!(
+                    c.store.cell_result_required(&graph.cells[&b])?.value,
+                    json!({"error":"second cause"})
+                );
                 assert_ne!(a, b);
                 Ok::<_, CoreError>(())
             })

@@ -180,7 +180,6 @@ function M.new(failures,retry_modules,read_only)
       if info.last_good then native.request{operation='storage',method='input_group_end'};error(value,0) end
     end
     self.loading[name]=true
-    native.module_begin(path)
     local compiled_source
     local executing=false
     local ok,result=pcall(function()

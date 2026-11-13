@@ -276,7 +276,11 @@ impl Graph {
                 .flat_map(|key| available[key].as_array().into_iter().flatten())
                 .any(|v| v["kind"] != "operator" && v["name"] == name)
         {
-            return Err(if hidden {
+            // A rejected declaration of this name reports its original cause.
+            let cause = crate::context::with(|c| c.store.cell_error_cause(&receiver.cell.0, name))?;
+            return Err(if let Some(cause) = cause {
+                cause
+            } else if hidden {
                 format!("metric {name} is not imported")
             } else {
                 format!("no metric or operation {name} in scope")

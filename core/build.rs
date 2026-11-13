@@ -55,7 +55,7 @@ fn main() {
         "src/model.rs",
         "src/types.rs",
         "src/sources.rs",
-        "src/storage/recalculation.rs",
+        "src/storage/removal.rs",
         "src/sets.rs",
         "src/catalog.rs",
         "src/plan.rs",

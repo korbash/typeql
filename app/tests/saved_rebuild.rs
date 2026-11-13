@@ -341,7 +341,6 @@ fn moving_saved_declaration_only_rewrites_name_locations() {
         "cells.refcount",
         "cells.inferred_types",
         "cells.calls",
-        "calculation.errors",
         "dependencies.by_dependency",
         "dependencies.by_dependent",
         "objects.by_formula",

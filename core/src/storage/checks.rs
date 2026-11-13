@@ -73,8 +73,8 @@ impl Store {
             }
             affected.push(id);
             let inputs = self.saved_checks(id)?;
-            // Ownership edges include a recipe's output. It is not an input
-            // proof and must wait for the recipe instead of being checked first.
+            // Saved checks describe observed inputs; ownership edges also
+            // include outputs and are not input proofs.
             if let Some(inputs) = inputs {
                 todo.extend(inputs.into_iter().map(|(input, _)| input));
             } else {
@@ -172,7 +172,7 @@ impl Store {
             }
             if reference_only && value["kind"] == "Application" {
                 // Construction inputs are proofs. Parents consume the stable
-                // returned SDK handle, not the recipe's changing input list.
+                // returned SDK handle, not the changing input list.
                 value = serde_json::json!({"kind":"Application","result":value["result"]});
             }
             if value["cell"].is_string() && value["kind"] == "Dimension" && value["owner"].is_null()

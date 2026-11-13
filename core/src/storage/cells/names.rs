@@ -3,6 +3,11 @@ use super::*;
 use serde_json::json;
 use std::collections::BTreeMap;
 
+const ERRORS: &str = "@error/";
+fn error_namespace(module: &str) -> String {
+    format!("{ERRORS}{module}")
+}
+
 #[derive(Default)]
 pub(in crate::storage) struct Draft {
     pub(in crate::storage) depth: usize,
@@ -37,15 +42,24 @@ impl Store {
         if replace {
             let mut current = self.name_draft.borrow_mut();
             if let Some(draft) = current.as_mut().filter(|draft| draft.wave) {
+                // Clear the module error namespace once at its first actual
+                // execution in this wave, including a cached module factory.
+                let replace_errors = !draft.modules_replaced.contains(module)
+                    && !draft.factories_replaced.contains(module);
                 let first = if factory {
                     draft.factories_replaced.insert(module.into())
                 } else {
                     draft.modules_replaced.insert(module.into())
                 };
                 if first {
-                    draft.names.retain(|_, value| {
-                        value.metadata["declared_by"] != module
-                            || factory && value.metadata["declaration_phase"] != "factory"
+                    let errors = error_namespace(module);
+                    draft.names.retain(|(namespace, _), value| {
+                        if *namespace == errors {
+                            !replace_errors
+                        } else {
+                            value.metadata["declared_by"] != module
+                                || factory && value.metadata["declaration_phase"] != "factory"
+                        }
                     });
                 }
             }
@@ -173,13 +187,63 @@ impl Store {
             Ok(())
         })
     }
-    pub(crate) fn cell_clear_errors(&self, path: &str) -> Result<()> {
-        for (scope, name, binding) in self.cell_names()? {
-            if binding.metadata["diagnostic"]["path"] == path {
-                self.cell_unbind(&scope, &name)?;
+    /// Errors are names in `@error/<module>` (architecture §3.8). The module is
+    /// the declaring module, else the module executing now, else the source.
+    pub(crate) fn cell_bind_error(&self, name: &str, mut value: Name) -> Result<()> {
+        // cell_bind records the executing owner and its phase; replacement uses both.
+        let owner = self
+            .saved_name_owner
+            .borrow()
+            .as_ref()
+            .map(|(module, _)| module.clone());
+        let module = match (value.metadata["declared_by"].as_str(), owner) {
+            (Some(module), _) => module.to_owned(),
+            (None, Some(module)) => module,
+            (None, None) => {
+                let path = value.metadata["diagnostic"]["path"].clone();
+                value.metadata["declared_by"] = path.clone();
+                path.as_str().unwrap_or_default().to_owned()
+            }
+        };
+        self.cell_bind(&error_namespace(&module), name, &value)
+    }
+    /// The original cause of a rejected declaration `name` on `scope`, so its
+    /// dependents report that cause rather than a missing name.
+    pub(crate) fn cell_error_cause(&self, scope: &str, name: &str) -> Result<Option<String>> {
+        for (_, _, binding) in self.cell_error_names()? {
+            if binding.metadata["scope"] == scope && binding.metadata["name"] == name {
+                return self.cell_error_message(&binding).map(Some);
             }
         }
-        Ok(())
+        Ok(None)
+    }
+    /// The `@error/...` range of the names table.
+    fn cell_error_names(&self) -> Result<Vec<(String, String, Name)>> {
+        let (lower, upper) = (ERRORS.to_owned(), format!("{ERRORS}\u{10ffff}"));
+        if let Some(draft) = self.name_draft.borrow().as_ref() {
+            return Ok(draft
+                .names
+                .range((lower.clone(), String::new())..(upper, String::new()))
+                .map(|((scope, name), binding)| (scope.clone(), name.clone(), binding.clone()))
+                .collect());
+        }
+        let (lower, upper) = (format!("[\"{lower}"), format!("[\"{upper}"));
+        read!(self, tx, {
+            let table = tx
+                .open_table(CELL_NAMES)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let mut names = Vec::new();
+            for item in table
+                .range(lower.as_str()..upper.as_str())
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            {
+                let (key, data) = item.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                let (scope, name): (String, String) = serde_json::from_str(key.value())
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                names.push((scope, name, decode(data.value())?));
+            }
+            Ok(names)
+        })
     }
     /// Removing a current name never retires its immutable formula/result.
     pub(crate) fn cell_unbind(&self, scope: &str, name: &str) -> Result<()> {
@@ -205,12 +269,19 @@ impl Store {
             Ok(())
         })
     }
+    pub(crate) fn cell_error_message(&self, binding: &Name) -> Result<String> {
+        self.cell_result_required(&binding.cell)?.value["error"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "error name without an error result".into())
+    }
     pub(crate) fn cell_errors(&self, path: Option<&str>) -> Result<Value> {
         let mut diagnostics = BTreeMap::new();
-        for (_, _, binding) in self.cell_names()? {
-            let diagnostic = &binding.metadata["diagnostic"];
+        for (_, _, binding) in self.cell_error_names()? {
+            let mut diagnostic = binding.metadata["diagnostic"].clone();
             if diagnostic.is_object() && path.is_none_or(|path| diagnostic["path"] == path) {
-                diagnostics.insert(canonical_key(diagnostic)?, diagnostic.clone());
+                diagnostic["message"] = json!(self.cell_error_message(&binding)?);
+                diagnostics.insert(canonical_key(&diagnostic)?, diagnostic);
             }
         }
         Ok(Value::Array(diagnostics.into_values().collect()))
@@ -311,6 +382,63 @@ impl Store {
 #[cfg(test)]
 mod saved_wave_tests {
     use super::*;
+    #[test]
+    fn executing_a_module_replaces_all_its_errors_and_preserves_other_modules() {
+        let store = Store::memory().unwrap();
+        let cell = store
+            .cell_put(&Formula {
+                operation: "error".into(),
+                inputs: vec![],
+                literals: json!("original cause"),
+            })
+            .unwrap();
+        store
+            .cell_complete(
+                &cell,
+                &CellResult {
+                    type_hash: "error".into(),
+                    value: json!({"error":"original cause"}),
+                },
+            )
+            .unwrap();
+        let binding = Name {
+            cell: cell.clone(),
+            metadata: json!({"scope":"Item","name":"broken","diagnostic":{"path":"shared.lua"}}),
+        };
+        store.saved_names_begin("entry").unwrap();
+        for module in ["a", "b"] {
+            store.saved_name_scope(module, false, true);
+            store.cell_bind_error("first", binding.clone()).unwrap();
+            store.cell_bind_error("second", binding.clone()).unwrap();
+        }
+        // The factory of a module executed earlier in this same wave must
+        // retain errors already produced by that module body.
+        store.saved_name_scope("a", true, true);
+        assert_eq!(store.cell_members("@error/a").unwrap().len(), 2);
+        store.saved_names_end();
+        store.cell_names_finish().unwrap();
+        store.commit().unwrap();
+        store.start_command().unwrap();
+        store.saved_names_begin("entry").unwrap();
+        store.saved_name_scope("a", true, true);
+        assert!(store.cell_members("@error/a").unwrap().is_empty());
+        assert_eq!(store.cell_members("@error/b").unwrap().len(), 2);
+        assert_eq!(
+            store.cell_error_cause("Item", "broken").unwrap().as_deref(),
+            Some("original cause")
+        );
+        store.cell_bind_error("replacement", binding).unwrap();
+        store.saved_names_end();
+        store.cell_names_finish().unwrap();
+        store.commit().unwrap();
+        store.start_command().unwrap();
+        assert_eq!(store.cell_members("@error/a").unwrap().len(), 1);
+        assert!(store
+            .cell_name("@error/a", "replacement")
+            .unwrap()
+            .is_some());
+        assert_eq!(store.cell_members("@error/b").unwrap().len(), 2);
+    }
     #[test]
     fn saved_wave_ownership_preserves_other_modules_and_new_top_level_names() {
         let store = Store::memory().unwrap();

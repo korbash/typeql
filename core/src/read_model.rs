@@ -25,14 +25,6 @@ impl PublishedModel {
                 .as_array()
                 .cloned()
                 .unwrap_or_default();
-            errors.extend(
-                store
-                    .work_errors()?
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .cloned(),
-            );
             let mut syntax_paths = HashSet::new();
             for path in store.saved_files()?.paths()? {
                 let state = store.evaluate(&json!({"method":"syntax_state","path":path}))?;
@@ -59,6 +51,28 @@ impl PublishedModel {
         }
         if request["kind"] == "query_input_counts" {
             return store.query_input_counts(request["path"].as_str().ok_or("missing query path")?);
+        }
+        // `typeql/inspect`: the candidates of one namespace (architecture §3.4).
+        if request["kind"] == "inspect" {
+            let namespace = request["namespace"]
+                .as_str()
+                .ok_or("missing inspected namespace")?;
+            let mut names = serde_json::Map::new();
+            for (name, binding) in store.cell_members(namespace)? {
+                let metadata = &binding.metadata;
+                let location = if metadata["diagnostic"].is_object() {
+                    &metadata["diagnostic"]
+                } else {
+                    &metadata["definition"]
+                };
+                let candidate = json!({"cell":binding.cell.0,"location":{"path":location["path"],"line":location["line"]},
+                    "declared_by":metadata["declared_by"],"message":if namespace.starts_with("@error/"){json!(store.cell_error_message(&binding)?)}else{Value::Null}});
+                names.insert(name, json!([candidate]));
+            }
+            return Ok(match request["name"].as_str() {
+                Some(name) => names.remove(name).unwrap_or_else(|| json!([])),
+                None => Value::Object(names),
+            });
         }
         if request["kind"] == "inspect_names" {
             return Ok(json!(store.cell_names()?));

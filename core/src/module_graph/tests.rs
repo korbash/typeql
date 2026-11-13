@@ -25,6 +25,7 @@ fn lua_catalog_registration_is_retired() {
 fn rejected_records_without_project_keep_the_cause_and_clear_after_repair() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
+    engine.saved_names_begin("model").unwrap();
     engine.request(json!({"operation":"module_graph","method":"append","records":[
             {"kind":"not-an-operation","ref":"@typeql:bad","location":{"path":"/model.lua","line":1}},
             {"kind":"member","ref":"@typeql:dependent","receiver":"@typeql:bad","name":"x","location":{"path":"/model.lua","line":2}}
@@ -47,13 +48,13 @@ fn rejected_records_without_project_keep_the_cause_and_clear_after_repair() {
     assert!(engine
         .request(json!({"operation":"module_graph","method":"validate"}))
         .is_err());
+    engine.saved_names_finish().unwrap();
     engine.command("commit").unwrap();
     engine.command("begin").unwrap();
-    engine
-        .request(
-            json!({"operation":"module_graph","method":"clear_diagnostics","path":"/model.lua"}),
-        )
-        .unwrap();
+    // Executing the module again replaces its whole `@error/model` namespace.
+    engine.saved_names_begin("model").unwrap();
+    engine.saved_name_scope("model", false, true);
+    engine.saved_names_finish().unwrap();
     assert_eq!(
         engine
             .request(json!({"operation":"module_graph","method":"diagnostics","path":"/model.lua"}))

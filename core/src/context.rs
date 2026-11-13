@@ -167,23 +167,6 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
-    fn failures_are_scoped_to_the_active_command_and_keep_their_code() {
-        let context = CoreContext::default();
-        context.fail(crate::CoreError::InputConflict("changed".into()));
-        assert!(context.failure.borrow().is_none());
-        context.command("begin").unwrap();
-        context.command("commit").unwrap();
-        context.fail(crate::CoreError::Internal("outside command".into()));
-        context.command("begin").unwrap();
-        context.fail(crate::CoreError::InputConflict("changed".into()));
-        context.fail(crate::CoreError::Internal("later failure".into()));
-        assert_eq!(
-            context.command("commit").unwrap_err(),
-            crate::CoreError::InputConflict("changed".into())
-        );
-        context.command("abort").unwrap();
-    }
-    #[test]
     fn persisted_formula_dag_reopens_in_a_fresh_owner_and_keeps_shared_arguments() {
         let path = std::env::temp_dir().join(format!(
             "typeql-context-{}-{}.redb",

@@ -26,7 +26,7 @@ mod facade;
 mod modules;
 mod names;
 mod ordered;
-mod recalculation;
+mod removal;
 mod source;
 mod staging;
 mod transaction;
@@ -178,7 +178,7 @@ pub(crate) enum LexicalObject {
     Value(Option<u64>),
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 21; // Native type facades also own first-publication capture identities.
+const SCHEMA_VERSION: u32 = 22; // Module error names replace failure rows; old stores are discarded.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 6;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -562,10 +562,6 @@ pub(crate) struct Store {
     position_cache:
         RefCell<std::collections::HashMap<String, Option<std::sync::Arc<source::PositionMap>>>>,
     write_transactions: std::cell::Cell<u64>,
-    failure_checks: RefCell<std::collections::HashMap<(u64, String), bool>>,
-    failure_files: RefCell<std::collections::HashMap<String, Option<String>>>,
-    failure_disk: RefCell<std::collections::HashMap<String, crate::inputs::File>>,
-    failure_disk_reads: std::cell::Cell<u64>,
 }
 impl Drop for Store {
     fn drop(&mut self) {
@@ -770,10 +766,6 @@ impl Store {
             source_analysis: Default::default(),
             position_cache: Default::default(),
             write_transactions: Default::default(),
-            failure_checks: Default::default(),
-            failure_files: Default::default(),
-            failure_disk: Default::default(),
-            failure_disk_reads: Default::default(),
         });
         store
     }
@@ -885,8 +877,6 @@ impl Store {
         Ok(())
     }
     pub(crate) fn begin(&self) -> Result<()> {
-        self.failure_checks.borrow_mut().clear();
-        self.failure_files.borrow_mut().clear();
         if self.transaction.borrow().is_some() || self.read_transaction.borrow().is_some() {
             return Err("storage command already active".into());
         }
@@ -1321,7 +1311,6 @@ impl Store {
         if self.read_only {
             return Err("published model is read-only".into());
         }
-        let failure_checks = self.failure_checks.take();
         let proofs = self.check_cache.take();
         let mut versions = self.semantic_versions.take();
         let epoch = self.cache_epoch.get();
@@ -1356,7 +1345,6 @@ impl Store {
             // version, readiness flag, dependency edge or saved input proof.
             *self.check_cache.borrow_mut() = proofs;
             if before == transaction.write_epoch() {
-                *self.failure_checks.borrow_mut() = failure_checks;
                 self.cache_epoch.set(epoch);
             }
         }
@@ -2807,7 +2795,7 @@ impl Store {
     }
     pub(crate) fn environment_names(&self) -> Result<Vec<String>> {
         self.ensure_project()?;
-        let mut names: std::collections::BTreeSet<String> = self
+        Ok(self
             .project
             .borrow()
             .as_ref()
@@ -2815,13 +2803,7 @@ impl Store {
             .environment
             .keys()
             .cloned()
-            .collect();
-        for failure in self.failures()?.values() {
-            if let Some(environment) = failure.inputs["environment"].as_object() {
-                names.extend(environment.keys().cloned());
-            }
-        }
-        Ok(names.into_iter().collect())
+            .collect())
     }
     pub(crate) fn environment_hash(&self, name: &str) -> Option<String> {
         if let Some(inputs) = self.explicit_inputs.borrow().as_ref() {
@@ -3626,18 +3608,6 @@ impl Store {
             }
             "syntax_mark" => {
                 self.mark_syntax(request["path"].as_str().ok_or("missing source path")?)?;
-                Ok(json!(true))
-            }
-            "stale_work" => self.stale_work(),
-            "work_errors" => self.work_errors(),
-            "work_error" => {
-                self.work_error_inputs(
-                    number("id")?,
-                    request["message"]
-                        .as_str()
-                        .ok_or("Missing calculation error")?,
-                    request["inputs"].clone(),
-                )?;
                 Ok(json!(true))
             }
             "input_versions" => Ok(json!(self

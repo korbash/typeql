@@ -171,7 +171,7 @@ impl Client {
                         "TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS",
                         "TYPEQL_STORAGE_TRACE",
                         "TYPEQL_WORKER_TIMEOUT_SECONDS",
-                        "TYPEQL_RECALCULATION_TIMEOUT_SECONDS",
+                        "TYPEQL_REBUILD_TIMEOUT_SECONDS",
                         "TYPEQL_EXPLORER_TIMEOUT_SECONDS",
                         "TYPEQL_PREVIEW_DIR",
                         "SNOWFLAKE_ACCOUNT",

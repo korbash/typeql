@@ -330,16 +330,6 @@ pub(crate) fn dispatch(request: Value) -> Result<Value> {
             return Ok(json!(true));
         }
     }
-    if request["operation"] == "module_graph" && request["method"] == "clear_diagnostics" {
-        let path = request["path"]
-            .as_str()
-            .ok_or("missing diagnostic source")?;
-        root.store.cell_clear_errors(path)?;
-        for child in root.project_stores.children.borrow().values() {
-            child.store.cell_clear_errors(path)?;
-        }
-        return Ok(json!(true));
-    }
     if request["operation"] == "module_graph" && request["method"] == "append" {
         let mut seeded = BTreeSet::new();
         for record in request["records"]

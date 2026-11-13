@@ -33,9 +33,6 @@ function M.emit(request)
   local success,message,code=native.emit(request)
   if not success then error(failure(message,code),2) end
 end
-function M.module_begin(path)
-  M.emit{operation='module_graph',method='clear_diagnostics',path=paths.source(path)}
-end
 function M.error_code(value) return type(value)=='table' and value.code or nil end
 function M.observe(path,loaded_source)
   path=paths.normalize(path)
@@ -97,7 +94,6 @@ package.searchers[2]=function(name)
   local loader,path=lua_searcher(name)
   if type(loader)~='function' then return loader,path end
   return function(...)
-    if name~='typeql' and not name:match('^typeql%.') then M.module_begin(path) end
     local values=table.pack(loader(...))
     local declarations=package.loaded['typeql.runtime.declarations']
     if type(declarations)=='table' then declarations.flush() end

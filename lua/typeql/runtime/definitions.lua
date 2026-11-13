@@ -67,7 +67,7 @@ function M.begin_request()
   dirty_values=setmetatable({}, {__mode='k'})
   restored=setmetatable({}, {__mode='v'})
   callable_indexes={};model_dirty=false;publishing=false;observing=false
-  M.built=nil;M.factory_fallback=nil;M.executed_recipes=nil;M.executed_constructors=nil;M.constructor_memo_hits=nil
+  M.built=nil;M.factory_fallback=nil;M.executed_constructors=nil;M.constructor_memo_hits=nil
   P.begin_request();require('typeql.runtime.declarations').begin_request();E.begin_request();S.begin_request();T.begin_request();D.scope.begin_request();require('typeql.ast').begin_request()
 end
 -- Weak facade metadata belongs to its live object (including CLI transport
@@ -982,7 +982,6 @@ function M.invoke(fn,...)
       target,unavailable=bind_callable(spec)
       if not target then unavailable=unavailable or 'no matching source function';return end
     end
-    M.executed_recipes=(M.executed_recipes or 0)+1
     if spec.restored then return D.scope.with_bound(target,...) end
     return target(...)
   end,table.unpack(args,1,args.n))
@@ -1008,31 +1007,6 @@ function M.invoke(fn,...)
   N.request{operation='storage',method='application_put',function_id=ids[fn],arguments=arguments,result=result_id,inputs=inputs}
   N.request{operation='storage',method='input_group_end'}
   return result
-end
-function M.recalculate(work)
-  local function decode(argument)
-    if argument.kind=='Literal' then return clean(argument.value)
-    elseif argument.kind=='Object' then return M.get(argument.value)
-    elseif argument.kind=='List' or argument.kind=='Map' then
-      local out={};for key,value in pairs(argument.value) do out[key]=decode(value) end;return out
-    end
-    error('invalid saved application argument')
-  end
-  local args={}
-  local ready,fn=pcall(function()
-    for i,value in ipairs(work.arguments) do args[i]=decode(value) end
-    return M.get(work.function_id)
-  end)
-  if not ready then
-    -- A prerequisite can still be stale (or have been removed). Keep this
-    -- recipe blocked; absence of its old facade is not a new formula error.
-    local code=N.error_code(fn)
-    if code=='invalid-request' and type(fn.message)=='string'
-      and (fn.message:match('^missing SDK definition') or fn.message:match('^stale SDK definition')
-        or fn.message:match('^missing current SDK definition')) then return false end
-    error(fn,0)
-  end
-  return M.invoke(fn,table.unpack(args,1,#work.arguments))
 end
 function M.call(fn,...) if functions[fn] then return M.invoke(fn,...) end;return fn(...) end
 return M

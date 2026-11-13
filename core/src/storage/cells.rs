@@ -202,6 +202,14 @@ mod tests {
                 literals: json!(3),
             })
             .unwrap();
+        db.cell_complete(
+            &cell,
+            &CellResult {
+                type_hash: "error".into(),
+                value: json!({"error":"failure"}),
+            },
+        )
+        .unwrap();
         db.cell_bind(
             "model",
             "saved",
@@ -212,21 +220,20 @@ mod tests {
         )
         .unwrap();
         db.cell_names_begin();
-        db.cell_bind(
-            "model",
+        db.cell_bind_error(
             "broken",
-            &Name {
+            Name {
                 cell,
-                metadata: json!({"diagnostic":{"path":"test.lua","message":"failure"}}),
+                metadata: json!({"diagnostic":{"path":"test.lua"}}),
             },
         )
         .unwrap();
         assert_eq!(db.cell_errors(None).unwrap().as_array().unwrap().len(), 1);
-        db.cell_clear_errors("test.lua").unwrap();
-        assert_eq!(db.cell_errors(None).unwrap(), json!([]));
+        assert!(db.cell_name("@error/test.lua", "broken").unwrap().is_some());
         db.reset_request();
         assert!(db.cell_name("model", "saved").unwrap().is_some());
-        assert!(db.cell_name("model", "broken").unwrap().is_none());
+        assert!(db.cell_name("@error/test.lua", "broken").unwrap().is_none());
+        assert_eq!(db.cell_errors(None).unwrap(), json!([]));
     }
     #[test]
     fn removing_a_name_keeps_aliases_and_historical_cell_results() {
