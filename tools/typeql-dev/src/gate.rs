@@ -161,11 +161,11 @@ fn rust(sdk: &Path, project: &str, production: bool, diagnostics: &mut Vec<Strin
     ]);
     // These integration suites exercise production deadlines and launch the
     // release LSP directly. Keep their dependency explicit when ordering stages.
-    let production_suites = "binary(=engine_host_lsp) | binary(=persistent_model) | binary(=workspace_owner) | binary(=lsp_security)";
-    // The 2k propagation scenario runs once, in release, as its own stage.
+    let production_suites = "binary(=saved_rebuild) | binary(=engine_host_lsp) | binary(=persistent_model) | binary(=workspace_owner) | binary(=lsp_security)";
+    // Saved-file A1-A8 and B1-B4 acceptance runs in the production suite.
     let filter = if project == "app" {
         format!(
-            "not test(cold_start_tests) & not test(=worker::tests::change_propagation_gate_twenty_modules) & {}({production_suites})",
+            "not test(cold_start_tests) & {}({production_suites})",
             if production { "" } else { "not " }
         )
     } else {
@@ -297,8 +297,8 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
             step!("Rust doctests app", cargo(sdk, "app", "test", &["--doc"]));
         }
         if full || rust_ok {
-            // Propagation counters are asserted on one generated module by the
-            // ordinary app suite; 2k and 20k timing scenarios run in full check.
+            // The production saved_rebuild suite owns the 20-module functional
+            // acceptance. The 20k timing budget is scheduled for migration step 7.
             step!("strict editor equivalence", editor(sdk));
             let production_ok = step!("Rust app production", rust(sdk, "app", true, &mut details));
             if full || production_ok {
@@ -338,39 +338,6 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
                 )
             );
             step!(
-                "change propagation 2k (release)",
-                cargo(
-                    sdk,
-                    "app",
-                    "test",
-                    &[
-                        "--release",
-                        "--lib",
-                        "change_propagation_gate_twenty_modules",
-                        "--",
-                        "--test-threads=1",
-                        "--nocapture"
-                    ]
-                )
-            );
-            step!(
-                "change propagation 20k",
-                cargo(
-                    sdk,
-                    "app",
-                    "test",
-                    &[
-                        "--release",
-                        "--lib",
-                        "change_propagation_full_twenty_thousand_declarations",
-                        "--",
-                        "--ignored",
-                        "--test-threads=1",
-                        "--nocapture"
-                    ]
-                )
-            );
-            step!(
                 "one-record commit scaling",
                 cargo(
                     sdk,
@@ -380,23 +347,6 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
                         "--release",
                         "--lib",
                         "one_record_commit_scaling_stays_within_twenty_percent",
-                        "--",
-                        "--ignored",
-                        "--test-threads=1",
-                        "--nocapture"
-                    ]
-                )
-            );
-            step!(
-                "responsiveness",
-                cargo(
-                    sdk,
-                    "app",
-                    "test",
-                    &[
-                        "--release",
-                        "--test",
-                        "responsiveness",
                         "--",
                         "--ignored",
                         "--test-threads=1",

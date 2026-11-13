@@ -175,7 +175,7 @@ its profile locks. No command automatically prunes this build cache.
 `make gate` prepares stale Angular assets, matching binaries and the Zed
 extension, then runs nextest (one retry), parallel Lua syntax checks and the
 Lua/SQL suites. Its summary includes step durations, failures and flaky tests.
-`make check` also runs doctests, cold-start and ignored release responsiveness
+`make check` also runs doctests, cold-start and ignored release scaling
 checks. See [verification and temporary artifact retention](docs/merge-gate.md).
 
 For Zed also install Rust target wasm32-wasip2 and run:

@@ -8,7 +8,7 @@ use std::{
 use typeql_lsp::protocol::{read_message, write_message};
 
 #[test]
-fn large_saved_and_unsaved_models_support_lsp_with_default_and_overridden_disk_stores() {
+fn large_saved_models_ignore_unsaved_text_with_default_and_overridden_disk_stores() {
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     for durable in [false, true] {
         let root =
@@ -33,6 +33,7 @@ end
         );
         fs::write(root.join("demo/model.lua"), &model).unwrap();
         let source = "local s = require('demo.model')()\nlocal value = s.Model.field\n";
+        fs::write(root.join("view.lua"), source).unwrap();
         let uri = typeql_lsp::platform::file_uri(&root.join("view.lua"));
         let mut input = Vec::new();
         let mut send = |message| input.push(message);
@@ -112,7 +113,7 @@ end
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        for (id, expected) in [(2, "String"), (3, "Number")] {
+        for (id, expected) in [(2, "String"), (3, "String")] {
             let reply = replies.iter().find(|r| r["id"] == id).unwrap();
             assert!(
                 reply["result"]["contents"]["value"]
@@ -142,6 +143,8 @@ end
                     .to_string_lossy()
                     .starts_with("worker-inputs-")));
         }
+        typeql_lsp::workspace_owner::stop(&typeql_lsp::workspace::Workspace::load(&root).unwrap())
+            .unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 }

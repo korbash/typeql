@@ -12,12 +12,15 @@ fn put(value: Value) -> usize {
     super::put(value).unwrap()
 }
 fn register_plans() {
-    crate::catalog::register_plans(serde_json::from_value(json!([
-        {"id":11,"tag":"model","identity":"id","schema":[]},
-        {"id":12,"tag":"project","schema":[]},
-        {"id":13,"tag":"values","schema":[]},
-        {"id":14,"tag":"values","schema":[]}
-    ])).unwrap())
+    crate::catalog::register_plans(
+        serde_json::from_value(json!([
+            {"id":11,"tag":"model","identity":"id","schema":[]},
+            {"id":12,"tag":"project","schema":[]},
+            {"id":13,"tag":"values","schema":[]},
+            {"id":14,"tag":"values","schema":[]}
+        ]))
+        .unwrap(),
+    )
     .unwrap();
 }
 fn graph(roots: &[usize]) -> Value {
@@ -343,7 +346,13 @@ fn current_runtime_sources_targets_and_plan_identity_are_seen_after_updates() {
         let result = compare(&[aggregate], &operation);
         assert_eq!(node(result[0]).unwrap()["metric_source"]["id"], 14);
         assert_eq!(node(result[0]).unwrap()["target_plan"], 14);
-        crate::catalog::register_plans(serde_json::from_value(json!([{"id":11,"tag":"model","identity":"new_id","schema":[]}])).unwrap()).unwrap();
+        crate::catalog::register_plans(
+            serde_json::from_value(
+                json!([{"id":11,"tag":"model","identity":"new_id","schema":[]}]),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         let result = compare(
             &[a],
             &Transform::Pullback {

@@ -85,7 +85,10 @@ impl Transport {
         self.node_sequence += 1;
         format!("@typeql:{}:{}", self.session, self.node_sequence)
     }
-    pub fn bind(&mut self, engine: u64) {
+    pub fn bind(&mut self, engine: u64, reset: bool) {
+        if self.engine == engine && !reset {
+            return;
+        }
         self.binding_generation += 1;
         self.engine = engine;
         self.project_created();
@@ -100,11 +103,12 @@ impl Transport {
         self.inventory_epoch += 1;
         self.project_store = u16::MAX;
     }
-    pub fn request(&mut self, call: Value, construction: bool) -> Result<Value, CoreError> {
+    pub fn request(&mut self, mut call: Value, construction: bool) -> Result<Value, CoreError> {
         // Semantic reads are barriers. Metadata/control traffic remains visible
         // in the exchange and per-method counters.
         if construction && construction_query(&call) {
             self.totals.construction_barriers += 1;
+            call["_construction_barrier"] = serde_json::json!(true);
             let method = format!(
                 "{}:{}",
                 call["operation"].as_str().unwrap_or(""),

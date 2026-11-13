@@ -137,7 +137,8 @@ local function type_info(t,context,form)
     result.fieldNames=form.field_names
     result.parts=json.array()
     for _,part in ipairs(form.parts) do result.parts[#result.parts+1]=type_info(part.dimension,context,part) end
-  elseif S.state(t).literal_variants then
+  elseif S.state(t).literal_variants and not (S.state(t).name and form.name==S.state(t).name) then
+    -- A named enumeration prints as its dimension name with a link.
     result.operator='union'
     result.parts=json.array()
     for _,part in ipairs(M.literal_parts(t)) do

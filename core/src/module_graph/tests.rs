@@ -4,11 +4,20 @@ fn lua_catalog_registration_is_retired() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
     let error = engine
-        .request(json!({"operation":"catalog","method":"register","plans":[],"declarations":[],
-            "nodes":[{"key":"retired-registration","tag":"atom","name":"Retired"}]}))
+        .request(
+            json!({"operation":"catalog","method":"register","plans":[],"declarations":[],
+            "nodes":[{"key":"retired-registration","tag":"atom","name":"Retired"}]}),
+        )
         .unwrap_err();
-    assert!(error.to_string().contains("unknown catalog operation register"), "{error}");
-    assert!(engine.with(|| crate::context::with_sets(|sets| Ok(sets.node("retired-registration").is_err()))).unwrap());
+    assert!(
+        error
+            .to_string()
+            .contains("unknown catalog operation register"),
+        "{error}"
+    );
+    assert!(engine
+        .with(|| crate::context::with_sets(|sets| Ok(sets.node("retired-registration").is_err())))
+        .unwrap());
     engine.command("abort").unwrap();
 }
 
@@ -130,11 +139,9 @@ fn cold_type_metadata_copy_uses_the_saved_declaration_cell() {
         .request(json!({"operation":"storage","method":"definition_get","id":id}))
         .unwrap();
     engine.command("commit").unwrap();
-    let mut reader = crate::Engine::overlay(
-        engine.snapshot().unwrap(),
-        std::path::Path::new("cold-type-copy"),
-    )
-    .unwrap();
+    let mut reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
+        engine.0.store.clone(),
+    )));
     reader.command("begin").unwrap();
     let publication = json!({"operation":"module_graph","method":"type_facade","key":original["key"],"origin":id,
         "names":{original["key"].as_str().unwrap():{"name":"Row","named":true,"alias":false,"definition":original["definition"]}}});
@@ -260,9 +267,13 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
         })
     });
     engine.with(|| {
-        crate::catalog::register_plans(decode_plans(json!([
-            {"id":10000,"tag":"table","name":"stored","schema":[]}
-        ])).unwrap()).unwrap();
+        crate::catalog::register_plans(
+            decode_plans(json!([
+                {"id":10000,"tag":"table","name":"stored","schema":[]}
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
     });
     engine
         .request(
@@ -285,8 +296,9 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
         })
     });
     engine.command("commit").unwrap();
-    let snapshot = engine.snapshot().unwrap();
-    let reader = crate::Engine::overlay(snapshot, std::path::Path::new("cell-context")).unwrap();
+    let reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
+        engine.0.store.clone(),
+    )));
     reader.with(|| {
         crate::context::with(|c| {
             assert!(c
@@ -304,26 +316,64 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
 fn first_type_publication_matches_reconstruction_without_rewriting_202_captures() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
-    engine.request(json!({"operation":"sets","method":"restore","left":"string","nodes":[
+    engine
+        .request(
+            json!({"operation":"sets","method":"restore","left":"string","nodes":[
         {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
-        {"key":"string","tag":"atom","name":"String","primitive":"string"}]})).unwrap();
+        {"key":"string","tag":"atom","name":"String","primitive":"string"}]}),
+        )
+        .unwrap();
     let publication = json!({"operation":"module_graph","method":"type_facade","key":"string",
         "names":{"string":{"name":"String","named":true,"alias":false,"definition":{"path":"/sdk/builtins.lua","line":4}}}});
     let first = engine.request(publication.clone()).unwrap();
-    let capture = |offset, id: &Value| json!({"operation":"storage","method":"lexical_put","path":"/fixture/model.lua","offset":offset,"ordinal":1,
-        "bindings":{"helper":{"value":{"kind":"Object","value":id},"local":true}}});
-    for offset in 0..202 { engine.request(capture(offset, &first)).unwrap(); }
+    let capture = |offset, id: &Value| {
+        json!({"operation":"storage","method":"lexical_put","path":"/fixture/model.lua","offset":offset,"ordinal":1,
+        "bindings":{"helper":{"value":{"kind":"Object","value":id},"local":true}}})
+    };
+    for offset in 0..202 {
+        engine.request(capture(offset, &first)).unwrap();
+    }
     engine.command("commit").unwrap();
-    let mut reader = crate::Engine::overlay(engine.snapshot().unwrap(), std::path::Path::new("reconstructed-types")).unwrap();
+    let mut reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
+        engine.0.store.clone(),
+    )));
     reader.command("begin").unwrap();
-    let reconstructed = reader.with(|| type_facade("string", &BTreeMap::new(), &BTreeMap::new(), None, &Value::Null)).unwrap();
+    let reconstructed = reader
+        .with(|| {
+            type_facade(
+                "string",
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                None,
+                &Value::Null,
+            )
+        })
+        .unwrap();
     assert_eq!(json!(reconstructed), first);
     assert_eq!(reader.request(publication).unwrap(), first);
-    let before = reader.request(json!({"operation":"storage","method":"stats"})).unwrap()["object_writes"].as_u64().unwrap();
-    for offset in 0..202 { reader.request(capture(offset, &json!(reconstructed))).unwrap(); }
-    reader.request(json!({"operation":"storage","method":"flush"})).unwrap();
-    let after = reader.request(json!({"operation":"storage","method":"stats"})).unwrap()["object_writes"].as_u64().unwrap();
-    assert_eq!(after - before, 0, "stable helper IDs must not rewrite any of the 202 lexical captures");
+    let before = reader
+        .request(json!({"operation":"storage","method":"stats"}))
+        .unwrap()["object_writes"]
+        .as_u64()
+        .unwrap();
+    for offset in 0..202 {
+        reader
+            .request(capture(offset, &json!(reconstructed)))
+            .unwrap();
+    }
+    reader
+        .request(json!({"operation":"storage","method":"flush"}))
+        .unwrap();
+    let after = reader
+        .request(json!({"operation":"storage","method":"stats"}))
+        .unwrap()["object_writes"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        after - before,
+        0,
+        "stable helper IDs must not rewrite any of the 202 lexical captures"
+    );
 }
 
 #[test]
@@ -334,22 +384,34 @@ fn native_type_aliases_preserve_each_name_origin_and_store() {
     };
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
-    engine.request(json!({"operation":"sets","method":"restore","left":"string","nodes":[
+    engine
+        .request(
+            json!({"operation":"sets","method":"restore","left":"string","nodes":[
         {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
-        {"key":"string","tag":"atom","name":"String","primitive":"string"}]})).unwrap();
+        {"key":"string","tag":"atom","name":"String","primitive":"string"}]}),
+        )
+        .unwrap();
     let left = publish(&engine, "Left", "/a.lua");
     let right = publish(&engine, "Right", "/b.lua");
     assert_ne!(left, right);
-    let body = |engine: &crate::Engine, id: &Value| engine.request(json!({"operation":"storage","method":"definition_get","id":id})).unwrap();
+    let body = |engine: &crate::Engine, id: &Value| {
+        engine
+            .request(json!({"operation":"storage","method":"definition_get","id":id}))
+            .unwrap()
+    };
     assert_eq!(body(&engine, &left)["cell"], body(&engine, &right)["cell"]);
     assert_eq!(body(&engine, &left)["definition"]["path"], "/a.lua");
     assert_eq!(body(&engine, &right)["definition"]["path"], "/b.lua");
     let mut other = crate::Engine::memory().unwrap();
     other.command("begin").unwrap();
     other.request(json!({"operation":"allocate"})).unwrap();
-    other.request(json!({"operation":"sets","method":"restore","left":"string","nodes":[
+    other
+        .request(
+            json!({"operation":"sets","method":"restore","left":"string","nodes":[
         {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
-        {"key":"string","tag":"atom","name":"String","primitive":"string"}]})).unwrap();
+        {"key":"string","tag":"atom","name":"String","primitive":"string"}]}),
+        )
+        .unwrap();
     let local = publish(&other, "Left", "/other.lua");
     assert_eq!(body(&other, &local)["definition"]["path"], "/other.lua");
     assert_eq!(body(&engine, &left)["definition"]["path"], "/a.lua");
@@ -367,14 +429,20 @@ fn bare_type_publication_does_not_adopt_an_unrelated_owned_view() {
             {"key":"record","tag":"atom","name":"Record","primitive":"record"}]},
         {"kind":"dimension","ref":"@typeql:view","project":"@typeql:p","name":"OwnedNumber","representation":"number","view":"number","record_type":"record","null":"null","location":{"path":"/owned.lua","line":1}}
     ]})).unwrap();
-    let view = engine.request(json!({"operation":"module_graph","method":"resolve","value":"@typeql:view"})).unwrap();
+    let view = engine
+        .request(json!({"operation":"module_graph","method":"resolve","value":"@typeql:view"}))
+        .unwrap();
     let bare = engine.request(json!({"operation":"module_graph","method":"type_facade","key":"number","names":{"number":{"name":"Number","named":true}}})).unwrap();
-    let body = engine.request(json!({"operation":"storage","method":"definition_get","id":bare})).unwrap();
+    let body = engine
+        .request(json!({"operation":"storage","method":"definition_get","id":bare}))
+        .unwrap();
     assert!(body["owner"].is_null());
     assert!(body["metadata"].is_null());
     assert!(body["canonical"].is_null());
     let copied = engine.request(json!({"operation":"module_graph","method":"type_facade","key":"number","origin":view,"names":{"number":{"name":"OwnedNumber","named":true}}})).unwrap();
-    let copy = engine.request(json!({"operation":"storage","method":"definition_get","id":copied})).unwrap();
+    let copy = engine
+        .request(json!({"operation":"storage","method":"definition_get","id":copied}))
+        .unwrap();
     assert!(copy["owner"].is_null());
     assert_eq!(copy["metadata"]["name"], "OwnedNumber");
     assert_eq!(copy["canonical"], view);
@@ -386,21 +454,41 @@ fn cold_nominal_identities_share_source_path_spellings_but_not_declarations() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
     let relative = "./lua/typeql/dimensions/builtins.lua";
-    let absolute = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
-        .join("lua/typeql/dimensions/builtins.lua").to_string_lossy().into_owned();
-    let identity = |engine: &crate::Engine, kind: &str, module: &str, name: &str, project: Option<u64>| {
+    let absolute = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("lua/typeql/dimensions/builtins.lua")
+        .to_string_lossy()
+        .into_owned();
+    let identity = |engine: &crate::Engine,
+                    kind: &str,
+                    module: &str,
+                    name: &str,
+                    project: Option<u64>| {
         engine.request(json!({"operation":"storage","method":"identity","kind":kind,"distinct":false,
             "parts":{"module":module,"name":name,"primitive":"string","parent":"number","project":project}})).unwrap()
     };
-    let originals = ["nominal-dimension", "refinement"].map(|kind| identity(&engine, kind, relative, "Shared", None));
+    let originals = ["nominal-dimension", "refinement"]
+        .map(|kind| identity(&engine, kind, relative, "Shared", None));
     engine.command("commit").unwrap();
-    let mut reader = crate::Engine::overlay(engine.snapshot().unwrap(), std::path::Path::new("cold-nominal-identities")).unwrap();
+    let mut reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
+        engine.0.store.clone(),
+    )));
     reader.command("begin").unwrap();
-    for (kind, original) in ["nominal-dimension", "refinement"].into_iter().zip(originals) {
+    for (kind, original) in ["nominal-dimension", "refinement"]
+        .into_iter()
+        .zip(originals)
+    {
         assert_eq!(identity(&reader, kind, &absolute, "Shared", None), original);
         assert_eq!(identity(&reader, kind, relative, "Shared", None), original);
-        assert_ne!(identity(&reader, kind, "./lua/another.lua", "Shared", None), original);
+        assert_ne!(
+            identity(&reader, kind, "./lua/another.lua", "Shared", None),
+            original
+        );
         assert_ne!(identity(&reader, kind, relative, "Another", None), original);
-        assert_ne!(identity(&reader, kind, relative, "Shared", Some(99)), original);
+        assert_ne!(
+            identity(&reader, kind, relative, "Shared", Some(99)),
+            original
+        );
     }
 }

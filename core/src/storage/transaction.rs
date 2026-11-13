@@ -1,6 +1,6 @@
-//! The same typed tables over a saved redb transaction or a sparse record layer.
-//! Private writes never acquire the database writer and never copy a database.
-use super::overlay::{Backend, Layer, Multi, Normal};
+//! Typed tables over a saved redb transaction or sparse atomic writer staging.
+//! Staging holds changed records until the workspace rebuild commits.
+use super::staging::{Layer, Multi, Normal};
 use redb::{
     Key, MultimapTableHandle, ReadableMultimapTable, ReadableTable, ReadableTableMetadata,
     TableHandle, Value,
@@ -194,20 +194,17 @@ type MultiRows<'a, K, V> = Box<dyn Iterator<Item = Result<(Guard<K>, Values<V>),
 pub(super) type VersionSnapshot = std::collections::BTreeMap<String, Arc<Normal>>;
 #[derive(Clone)]
 pub(super) enum Memory {
-    Read(Arc<Layer>),
     Write(Rc<RefCell<Layer>>),
 }
 impl Memory {
     fn normal(&self, name: &str) -> Arc<Normal> {
         match self {
-            Self::Read(s) => s.normal.get(name).cloned(),
             Self::Write(s) => s.as_ref().borrow().normal.get(name).cloned(),
         }
         .unwrap_or_default()
     }
     fn multi(&self, name: &str) -> Arc<Multi> {
         match self {
-            Self::Read(s) => s.multi.get(name).cloned(),
             Self::Write(s) => s.as_ref().borrow().multi.get(name).cloned(),
         }
         .unwrap_or_default()
@@ -231,7 +228,6 @@ impl Memory {
                 }
                 Ok(result)
             }
-            _ => Err(E::Corrupted("read-only layer".into())),
         }
     }
     fn multi_write<T>(&self, name: &str, f: impl FnOnce(&mut Multi) -> T) -> Result<T, E> {
@@ -250,7 +246,6 @@ impl Memory {
                 }
                 Ok(result)
             }
-            _ => Err(E::Corrupted("read-only layer".into())),
         }
     }
 }
@@ -259,37 +254,23 @@ pub(super) fn disk(inner: redb::WriteTransaction) -> WriteTransaction {
 }
 pub(super) enum ReadTransaction {
     Disk(redb::ReadTransaction),
-    Memory {
-        base: Arc<ReadSnapshot>,
-        state: Arc<Layer>,
-    },
 }
 pub(super) enum WriteTransaction {
     Disk(redb::WriteTransaction),
     Memory {
-        backend: Backend,
-        original: Arc<Layer>,
+        destination: Arc<redb::Database>,
+        completed_pending: std::collections::BTreeMap<String, Option<String>>,
         base: Arc<ReadSnapshot>,
         state: Rc<RefCell<Layer>>,
     },
 }
 impl ReadTransaction {
-    pub(super) fn memory(backend: &Backend) -> Self {
-        let view = backend.view.read().unwrap();
-        Self::Memory {
-            base: view.0.transaction.clone(),
-            state: view.1.clone(),
-        }
-    }
     pub(super) fn open_table<K: Key + 'static, V: Value + 'static>(
         &self,
         definition: redb::TableDefinition<K, V>,
     ) -> Result<Table<'_, K, V>, redb::TableError> {
         match self {
             Self::Disk(tx) => Ok(Table::Read(tx.open_table(definition)?)),
-            Self::Memory { base, state } => {
-                memory_table(base, Memory::Read(state.clone()), definition, false)
-            }
         }
     }
     pub(super) fn open_multimap_table<K: Key + 'static, V: Key + 'static>(
@@ -298,13 +279,87 @@ impl ReadTransaction {
     ) -> Result<MultiTable<'_, K, V>, redb::TableError> {
         match self {
             Self::Disk(tx) => Ok(MultiTable::Read(tx.open_multimap_table(definition)?)),
-            Self::Memory { base, state } => {
-                memory_multi(base, Memory::Read(state.clone()), definition, false)
-            }
         }
     }
 }
 impl WriteTransaction {
+    pub(super) fn staged_tables(&self) -> std::collections::BTreeMap<String, u64> {
+        let Self::Memory { state, .. } = self else {
+            return Default::default();
+        };
+        let state = state.as_ref().borrow();
+        state
+            .normal
+            .iter()
+            .map(|(name, t)| (name.clone(), t.rows.len() as u64))
+            .chain(state.multi.iter().map(|(name, t)| {
+                (
+                    name.clone(),
+                    t.rows
+                        .range(Bound::Unbounded, Bound::Unbounded)
+                        .map(|(_, e)| (e.add.len() + e.remove.len()) as u64 + u64::from(e.cleared))
+                        .sum(),
+                )
+            }))
+            .filter(|(_, count)| *count > 0)
+            .collect()
+    }
+    pub(super) fn staged_counts(&self) -> (u64, u64) {
+        if let Self::Memory { state, .. } = self {
+            let state = state.as_ref().borrow();
+            let writes = state
+                .normal
+                .values()
+                .map(|t| t.rows.len() as u64)
+                .sum::<u64>()
+                + state
+                    .multi
+                    .values()
+                    .flat_map(|t| t.rows.range(Bound::Unbounded, Bound::Unbounded))
+                    .map(|(_, e)| (e.add.len() + e.remove.len()) as u64 + u64::from(e.cleared))
+                    .sum::<u64>();
+            let deleted = state.normal.get("cells.formulas").map_or(0, |t| {
+                t.rows
+                    .range(Bound::Unbounded, Bound::Unbounded)
+                    .filter(|(_, v)| v.is_none())
+                    .count() as u64
+            });
+            (writes, deleted)
+        } else {
+            (0, 0)
+        }
+    }
+
+    pub(super) fn complete_pending(
+        &mut self,
+        entries: std::collections::BTreeMap<String, Option<String>>,
+    ) {
+        if let Self::Memory {
+            completed_pending, ..
+        } = self
+        {
+            *completed_pending = entries;
+        }
+    }
+
+    pub(super) fn staged(database: Arc<redb::Database>) -> Result<Self, crate::CoreError> {
+        use redb::ReadableDatabase;
+        let base = Arc::new(
+            ReadSnapshot::new(
+                database
+                    .begin_read()
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
+            )
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
+        );
+        Ok(Self::Memory {
+            destination: database,
+            completed_pending: Default::default(),
+            base,
+            state: Rc::new(RefCell::new(Layer::default())),
+        })
+    }
+
     pub(super) fn version_snapshot(&self) -> Option<VersionSnapshot> {
         match self {
             Self::Memory { state, .. } => {
@@ -401,15 +456,6 @@ impl WriteTransaction {
                 (layer.bytes(), layer.records())
             }
             _ => (0, 0),
-        }
-    }
-    pub(super) fn memory(backend: &Backend) -> Self {
-        let view = backend.view.read().unwrap();
-        Self::Memory {
-            backend: backend.clone(),
-            original: view.1.clone(),
-            base: view.0.transaction.clone(),
-            state: Rc::new(RefCell::new((*view.1).clone())),
         }
     }
     pub(super) fn open_table<K: Key + 'static, V: Value + 'static>(
@@ -510,22 +556,12 @@ impl WriteTransaction {
         match self {
             Self::Disk(tx) => tx.commit(),
             Self::Memory {
-                backend,
+                destination,
                 state,
-                original,
+                completed_pending,
                 ..
-            } => {
-                let mut view = backend.view.write().unwrap();
-                let next = state.as_ref().borrow().clone();
-                if !Arc::ptr_eq(&original, &view.1) {
-                    return Err(E::Corrupted(
-                        "Context inputs changed during evaluation; retry the unit".into(),
-                    )
-                    .into());
-                }
-                view.1 = Arc::new(next);
-                Ok(())
-            }
+            } => publish_staged(&destination, &state.as_ref().borrow(), &completed_pending)
+                .map_err(|e| E::Corrupted(e.to_string()).into()),
         }
     }
     pub(super) fn abort(self) -> Result<(), E> {
@@ -1225,8 +1261,7 @@ mod tests {
             .insert(1, b"saved".as_slice())
             .unwrap();
         saved.commit().unwrap();
-        let backend = Backend::new(super::super::overlay::Snapshot::new(database).unwrap());
-        let first = WriteTransaction::memory(&backend);
+        let first = WriteTransaction::staged(database.clone()).unwrap();
         // A sentinel: comparing these as object records would fail decoding.
         let WriteTransaction::Memory { state, .. } = &first else {
             unreachable!()
@@ -1240,7 +1275,7 @@ mod tests {
             })
             .unwrap();
         first.commit().unwrap();
-        let next = WriteTransaction::memory(&backend);
+        let next = WriteTransaction::staged(database.clone()).unwrap();
         next.open_table(super::super::FILE_PATHS)
             .unwrap()
             .insert("one.lua", 2)
@@ -1288,8 +1323,7 @@ mod tests {
                 }
             }
             saved.commit().unwrap();
-            let backend = Backend::new(super::super::overlay::Snapshot::new(database).unwrap());
-            let first = WriteTransaction::memory(&backend);
+            let first = WriteTransaction::staged(database.clone()).unwrap();
             for id in 0..size {
                 first
                     .open_table(OBJECTS)
@@ -1298,14 +1332,14 @@ mod tests {
                     .unwrap();
             }
             first.commit().unwrap();
-            layers.push(backend);
+            layers.push(database);
         }
         let mut samples = [Vec::new(), Vec::new()];
         for round in 0..9 {
             for index in if round % 2 == 0 { [0, 1] } else { [1, 0] } {
                 let mut total = std::time::Duration::ZERO;
                 for value in 0..2_000 {
-                    let tx = WriteTransaction::memory(&layers[index]);
+                    let tx = WriteTransaction::staged(layers[index].clone()).unwrap();
                     tx.open_table(OBJECTS)
                         .unwrap()
                         .insert(7, record(7, value).as_slice())
@@ -1343,249 +1377,73 @@ mod tests {
 
     #[test]
     fn one_record_units_keep_snapshots_and_incremental_accounting_at_both_scales() {
-        const NORMAL: redb::TableDefinition<u64, u64> = redb::TableDefinition::new("normal");
+        use redb::ReadableDatabase;
+        let definition = super::super::FILE_PATHS;
         for size in [2_000, 20_000] {
             let database = Arc::new(
                 redb::Database::builder()
                     .create_with_backend(redb::backends::InMemoryBackend::new())
                     .unwrap(),
             );
-            let backend = Backend::new(super::super::overlay::Snapshot::new(database).unwrap());
-            let first = WriteTransaction::memory(&backend);
+            let first = WriteTransaction::staged(database.clone()).unwrap();
             for id in 0..size {
-                first.open_table(NORMAL).unwrap().insert(id, id).unwrap();
+                first
+                    .open_table(definition)
+                    .unwrap()
+                    .insert(format!("f{id}").as_str(), id)
+                    .unwrap();
             }
-            assert_eq!(first.private_bytes(), size * 48);
             first.commit().unwrap();
-            let reader = ReadTransaction::memory(&backend);
-            let old = backend.view.read().unwrap().1.clone();
-            let next = WriteTransaction::memory(&backend);
-            next.open_table(NORMAL).unwrap().insert(7, 99).unwrap();
-            let WriteTransaction::Memory { state, .. } = &next else {
-                unreachable!()
-            };
-            assert_eq!(
-                old.normal["normal"]
-                    .rows
-                    .diff(&state.as_ref().borrow().normal["normal"].rows)
-                    .count(),
-                1
-            );
-            assert_eq!(next.private_bytes(), size * 48);
+            let reader = ReadTransaction::Disk(database.begin_read().unwrap());
+            let next = WriteTransaction::staged(database.clone()).unwrap();
+            next.open_table(definition)
+                .unwrap()
+                .insert("f7", 99)
+                .unwrap();
+            assert_eq!(next.staged_counts().0, 1);
+            assert!(next.private_bytes() < 128);
             next.commit().unwrap();
             assert_eq!(
                 reader
-                    .open_table(NORMAL)
+                    .open_table(definition)
                     .unwrap()
-                    .get(7)
+                    .get("f7")
                     .unwrap()
                     .unwrap()
                     .value(),
                 7
             );
+            let current = ReadTransaction::Disk(database.begin_read().unwrap());
             assert_eq!(
-                ReadTransaction::memory(&backend)
-                    .open_table(NORMAL)
+                current
+                    .open_table(definition)
                     .unwrap()
-                    .get(7)
+                    .get("f7")
                     .unwrap()
                     .unwrap()
                     .value(),
                 99
             );
-            let rollback = WriteTransaction::memory(&backend);
-            rollback.open_table(NORMAL).unwrap().remove(7).unwrap();
-            assert_eq!(rollback.private_bytes(), (size - 1) * 48);
-            rollback.abort().unwrap();
-            assert_eq!(backend.bytes(), size * 48);
-        }
-    }
-    #[test]
-    fn reading_open_private_tables_does_not_clone_their_record_layers() {
-        const NORMAL: redb::TableDefinition<u64, u64> = redb::TableDefinition::new("normal");
-        const MULTI: redb::MultimapTableDefinition<u64, u64> =
-            redb::MultimapTableDefinition::new("multi");
-        let database = Arc::new(
-            redb::Database::builder()
-                .create_with_backend(redb::backends::InMemoryBackend::new())
-                .unwrap(),
-        );
-        let saved = database.begin_write().unwrap();
-        {
-            saved.open_table(NORMAL).unwrap();
-            saved.open_multimap_table(MULTI).unwrap();
-        }
-        saved.commit().unwrap();
-        let backend = Backend::new(super::super::overlay::Snapshot::new(database).unwrap());
-        let transaction = WriteTransaction::memory(&backend);
-        transaction
-            .open_table(NORMAL)
-            .unwrap()
-            .insert(1, 7)
-            .unwrap();
-        transaction
-            .open_multimap_table(MULTI)
-            .unwrap()
-            .insert(1, 7)
-            .unwrap();
-        let WriteTransaction::Memory { state, .. } = &transaction else {
-            unreachable!()
-        };
-        let normal = state.as_ref().borrow().normal["normal"].clone();
-        let multi = state.as_ref().borrow().multi["multi"].clone();
-        for _ in 0..100 {
-            assert_eq!(
-                transaction
-                    .open_table(NORMAL)
-                    .unwrap()
-                    .get(1)
-                    .unwrap()
-                    .unwrap()
-                    .value(),
-                7
-            );
-            assert_eq!(
-                transaction
-                    .open_multimap_table(MULTI)
-                    .unwrap()
-                    .get(1)
-                    .unwrap()
-                    .len(),
-                1
-            );
-        }
-        assert!(Arc::ptr_eq(
-            &normal,
-            &state.as_ref().borrow().normal["normal"]
-        ));
-        assert!(Arc::ptr_eq(&multi, &state.as_ref().borrow().multi["multi"]));
-        transaction
-            .open_table(NORMAL)
-            .unwrap()
-            .insert(2, 8)
-            .unwrap();
-        transaction
-            .open_multimap_table(MULTI)
-            .unwrap()
-            .insert(2, 8)
-            .unwrap();
-        assert_eq!(normal.rows.len(), 1);
-        assert_eq!(multi.rows.len(), 1);
-        assert!(!Arc::ptr_eq(
-            &normal,
-            &state.as_ref().borrow().normal["normal"]
-        ));
-        assert!(!Arc::ptr_eq(
-            &multi,
-            &state.as_ref().borrow().multi["multi"]
-        ));
-    }
-    #[test]
-    fn unchanged_and_reverted_writes_leave_no_private_payload_or_index_copies() {
-        const NORMAL: redb::TableDefinition<u64, u64> = redb::TableDefinition::new("normal");
-        const MULTI: redb::MultimapTableDefinition<u64, u64> =
-            redb::MultimapTableDefinition::new("multi");
-        let database = Arc::new(
-            redb::Database::builder()
-                .create_with_backend(redb::backends::InMemoryBackend::new())
-                .unwrap(),
-        );
-        let saved = database.begin_write().unwrap();
-        saved.open_table(NORMAL).unwrap().insert(7, 123).unwrap();
-        {
-            let mut table = saved.open_multimap_table(MULTI).unwrap();
-            for value in [1, 128, 256, 1000] {
-                table.insert(7, value).unwrap();
-            }
-        }
-        saved.commit().unwrap();
-        let backend = Backend::new(super::super::overlay::Snapshot::new(database).unwrap());
-        let tx = WriteTransaction::memory(&backend);
-        for _ in 0..1000 {
-            assert_eq!(
-                tx.open_table(NORMAL)
-                    .unwrap()
-                    .insert(7, 123)
-                    .unwrap()
-                    .unwrap()
-                    .value(),
-                123
-            );
-            assert!(tx
-                .open_multimap_table(MULTI)
+            let rollback = WriteTransaction::staged(database.clone()).unwrap();
+            rollback
+                .open_table(definition)
                 .unwrap()
-                .insert(7, 256)
-                .unwrap());
-        }
-        assert_eq!(tx.private_bytes(), 0);
-        {
-            let mut table = tx.open_table(NORMAL).unwrap();
-            table.insert(7, 999).unwrap();
-            table.insert(7, 123).unwrap();
-            table.remove(7).unwrap();
-            table.insert(7, 123).unwrap();
-            table.insert(8, 99).unwrap();
-            table.remove(8).unwrap();
-        }
-        {
-            let mut table = tx.open_multimap_table(MULTI).unwrap();
-            table.remove(7, 128).unwrap();
-            table.insert(7, 128).unwrap();
-            table.insert(7, 999).unwrap();
-            table.remove(7, 999).unwrap();
-            table.remove_all(7).unwrap();
-            for value in [1, 128, 256, 1000] {
-                table.insert(7, value).unwrap();
-            }
+                .remove("f7")
+                .unwrap();
+            rollback.abort().unwrap();
             assert_eq!(
-                table
-                    .get(7)
+                current
+                    .open_table(definition)
                     .unwrap()
-                    .map(|v| v.unwrap().value())
-                    .collect::<Vec<_>>(),
-                vec![1, 128, 256, 1000]
+                    .get("f7")
+                    .unwrap()
+                    .unwrap()
+                    .value(),
+                99
             );
-            table.insert(8, 99).unwrap();
-            table.remove_all(8).unwrap();
         }
-        assert_eq!(tx.private_bytes(), 0);
     }
 
-    #[test]
-    fn identical_cleared_name_sets_are_common_but_different_clears_keep_tombstones() {
-        use super::super::NAMES;
-        let database = Arc::new(
-            redb::Database::builder()
-                .create_with_backend(redb::backends::InMemoryBackend::new())
-                .unwrap(),
-        );
-        let saved = database.begin_write().unwrap();
-        saved
-            .open_multimap_table(NAMES)
-            .unwrap()
-            .insert((7, "field"), 11)
-            .unwrap();
-        saved.commit().unwrap();
-        let backend = Backend::new(super::super::overlay::Snapshot::new(database).unwrap());
-        let transaction = WriteTransaction::memory(&backend);
-        let mut names = transaction.open_multimap_table(NAMES).unwrap();
-        names.remove_all((7, "field")).unwrap();
-        names.insert((7, "field"), 11).unwrap();
-        assert_eq!(transaction.layer_usage(), (0, 0));
-        names.remove_all((7, "field")).unwrap();
-        assert_eq!(transaction.layer_usage().1, 1);
-        assert_eq!(names.get((7, "field")).unwrap().len(), 0);
-        names.insert((7, "field"), 12).unwrap();
-        assert_eq!(transaction.layer_usage().1, 1);
-        assert_eq!(
-            names
-                .get((7, "field"))
-                .unwrap()
-                .map(|v| v.unwrap().value())
-                .collect::<Vec<_>>(),
-            vec![12]
-        );
-    }
     #[test]
     fn sparse_insert_preserves_nonfinite_payloads_without_json_conversion() {
         let encode = |revision, value| {
@@ -1641,8 +1499,7 @@ mod tests {
             .insert(1, State::Current as u8)
             .unwrap();
         ready.commit().unwrap();
-        let backend = Backend::new(super::super::overlay::Snapshot::new(database).unwrap());
-        let transaction = WriteTransaction::memory(&backend);
+        let transaction = WriteTransaction::staged(database.clone()).unwrap();
         let mut copy: Record<serde_json::Value> = super::super::decode(&bytes).unwrap();
         copy.built_revision = 2;
         let normalized = encode(&copy).unwrap();
@@ -1695,8 +1552,7 @@ mod tests {
             }
         }
         saved.commit().unwrap();
-        let backend = Backend::new(super::super::overlay::Snapshot::new(database).unwrap());
-        let transaction = WriteTransaction::memory(&backend);
+        let transaction = WriteTransaction::staged(database.clone()).unwrap();
         let mut table = transaction.open_multimap_table(TABLE).unwrap();
         assert!(table.insert(7, 256).unwrap());
         assert!(table.remove(7, 128).unwrap());
@@ -1770,29 +1626,114 @@ impl WriteTransaction {
 #[cfg(test)]
 mod signal_tests {
     use super::*;
-    #[test]
-    fn concurrent_signal_aborts_an_old_unit_without_losing_the_flag() {
-        let db = Arc::new(
-            redb::Database::builder()
-                .create_with_backend(redb::backends::InMemoryBackend::new())
-                .unwrap(),
-        );
-        let tx = db.begin_write().unwrap();
-        tx.open_table(super::super::READINESS)
-            .unwrap()
-            .insert(1, 0)
-            .unwrap();
-        tx.commit().unwrap();
-        let backend = Backend::new(super::super::overlay::Snapshot::new(db).unwrap());
-        let old = WriteTransaction::memory(&backend);
-        old.set_readiness(1, super::super::State::Current).unwrap();
-        let signal = WriteTransaction::memory(&backend);
-        signal.set_readiness(1, super::super::State::Stale).unwrap();
-        signal.commit().unwrap();
-        assert!(old.commit().is_err());
-        assert_eq!(
-            ReadTransaction::memory(&backend).readiness(1).unwrap(),
-            Some(super::super::State::Stale)
-        );
+}
+
+// One atomic disk transaction applies the writer's sparse staging records.
+// Pending saves can be recorded while Lua is running: no disk writer is held then.
+fn publish_staged(
+    database: &redb::Database,
+    layer: &Layer,
+    completed: &std::collections::BTreeMap<String, Option<String>>,
+) -> Result<(), crate::CoreError> {
+    let raw = database
+        .begin_write()
+        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+    {
+        let mut table = raw
+            .open_table(super::FILE_PENDING)
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        for (path, hash) in completed {
+            let matches = table
+                .get(path.as_str())
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .map(|v| super::decode::<Option<String>>(v.value()))
+                .transpose()?
+                .is_some_and(|value| &value == hash);
+            if matches {
+                table
+                    .remove(path.as_str())
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            }
+        }
     }
+    let tx = disk(raw);
+    macro_rules! normal {
+        ($d:expr $(,$e:ident,$r:ident)?) => {
+            apply_normal(&tx, $d, layer)?;
+        };
+    }
+    macro_rules! multi {
+        ($d:expr $(,$e:ident,$r:ident)?) => {
+            apply_multi(&tx, $d, layer)?;
+        };
+    }
+    tables!(normal, multi);
+    tx.commit()
+        .map_err(|e| crate::CoreError::Storage(e.to_string()))
+}
+fn apply_normal<K: Key + 'static, V: Value + 'static>(
+    tx: &WriteTransaction,
+    definition: redb::TableDefinition<K, V>,
+    layer: &Layer,
+) -> Result<(), crate::CoreError> {
+    let Some(delta) = layer.normal.get(definition.name()) else {
+        return Ok(());
+    };
+    let result = (|| -> Result<(), E> {
+        if delta.dropped || delta.cleared {
+            tx.delete_table(definition)
+                .map_err(|e| E::Corrupted(e.to_string()))?;
+        }
+        if delta.dropped {
+            return Ok(());
+        }
+        let mut table = tx
+            .open_table(definition)
+            .map_err(|e| E::Corrupted(e.to_string()))?;
+        for (key, value) in delta.rows.range(Bound::Unbounded, Bound::Unbounded) {
+            let key = K::from_bytes(key);
+            if let Some(value) = value {
+                table.insert(key, V::from_bytes(value))?;
+            } else {
+                table.remove(key)?;
+            }
+        }
+        Ok(())
+    })();
+    result.map_err(|e| crate::CoreError::Storage(e.to_string()))
+}
+fn apply_multi<K: Key + 'static, V: Key + 'static>(
+    tx: &WriteTransaction,
+    definition: redb::MultimapTableDefinition<K, V>,
+    layer: &Layer,
+) -> Result<(), crate::CoreError> {
+    let Some(delta) = layer.multi.get(definition.name()) else {
+        return Ok(());
+    };
+    let result = (|| -> Result<(), E> {
+        if delta.dropped || delta.cleared {
+            tx.delete_multimap_table(definition)
+                .map_err(|e| E::Corrupted(e.to_string()))?;
+        }
+        if delta.dropped {
+            return Ok(());
+        }
+        let mut table = tx
+            .open_multimap_table(definition)
+            .map_err(|e| E::Corrupted(e.to_string()))?;
+        for (key, edits) in delta.rows.range(Bound::Unbounded, Bound::Unbounded) {
+            let key = K::from_bytes(key);
+            if edits.cleared {
+                table.remove_all(&key)?;
+            }
+            for value in &edits.remove {
+                table.remove(&key, V::from_bytes(value))?;
+            }
+            for value in &edits.add {
+                table.insert(&key, V::from_bytes(value))?;
+            }
+        }
+        Ok(())
+    })();
+    result.map_err(|e| crate::CoreError::Storage(e.to_string()))
 }

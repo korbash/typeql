@@ -99,7 +99,9 @@ impl Graph {
                 Ok(json!({"name":name,"type_key":dtype,"kind":storage(&metric.dtype)?["kind"],"nullable":metric.nullable,"unique":metric.unique,
                     "description":doc,"expression":metric.expression,"formula":metric.formula}))
             }).collect::<Result<Vec<_>>>()?;
-            crate::catalog::register_plans(decode_plans(json!([{"id":branch,"tag":"project","name":record["label"],"input":plan.id,"schema":schema}]))?)?;
+            crate::catalog::register_plans(decode_plans(
+                json!([{"id":branch,"tag":"project","name":record["label"],"input":plan.id,"schema":schema}]),
+            )?)?;
             let raw = self.set_row(first.project, branch, &row.returns, &schema)?;
             let facade = handle("cell-sum-branch-facade", &cell)?;
             definition(

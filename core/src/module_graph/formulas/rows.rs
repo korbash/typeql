@@ -254,8 +254,10 @@ impl Graph {
             .iter()
             .map(|id| Ok(crate::catalog::metric_data(*id)?.expression))
             .collect::<Result<Vec<_>>>()?;
-        crate::catalog::register_plans(decode_plans(json!([{"id":plan,"tag":if filter.is_empty(){"project"}else{"filter"},
-            "name":previous.name.as_deref().unwrap_or("View"),"input":source_plan,"identity":identity,"schema":schema,"conditions":conditions}]))?)?;
+        crate::catalog::register_plans(decode_plans(
+            json!([{"id":plan,"tag":if filter.is_empty(){"project"}else{"filter"},
+            "name":previous.name.as_deref().unwrap_or("View"),"input":source_plan,"identity":identity,"schema":schema,"conditions":conditions}]),
+        )?)?;
         let mut values = BTreeMap::new();
         let mut ordered = Vec::new();
         for (name, id, _, doc) in fields {

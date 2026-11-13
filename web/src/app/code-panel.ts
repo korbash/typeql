@@ -5,10 +5,10 @@ import { CodeBrowser, loadMonaco } from './code-browser';
 @Component({selector:'code-panel',standalone:true,template:`
   @if(browser.visible()) {
     <section class="code-panel" role="region" aria-label="Редактор Lua">
-      <header class="code-panel-header"><strong>{{ path() || 'Open File' }}</strong>@if(path()){<span>{{ dirty() ? 'Черновик · не сохранён в проект' : saved() ? 'Буфер редактора' : 'Файл проекта' }}</span>}<button type="button" aria-label="Закрыть редактор" (click)="close()">✕</button></header>
+      <header class="code-panel-header"><strong>{{ path() || 'Open File' }}</strong>@if(path()){<span>Файл проекта</span>}<button type="button" aria-label="Закрыть редактор" (click)="close()">✕</button></header>
       <div class="code-panel-body">
         <div class="code-editor-pane">
-          <div class="code-editor-toolbar"><span>Hover · F12 — объявление · Ctrl+Space — метрики · Ctrl+F — поиск</span><button type="button" (click)="suggest()" [disabled]="!path()">Подсказки</button><button type="button" (click)="reset()" [disabled]="!dirty()">Сбросить черновик</button></div>
+          <div class="code-editor-toolbar"><span>Hover · F12 — объявление · Ctrl+Space — метрики · Ctrl+F — поиск</span><button type="button" (click)="suggest()" [disabled]="!path()">Подсказки</button></div>
           @if(loading()) {<p class="code-status" role="status">Загрузка файла и LSP…</p>}
           @if(browser.error()) {<p class="code-status" role="alert">{{browser.error()}}</p>}
           @if(!browser.selected()) {<p class="code-status">Выберите Lua-файл в списке слева или найдите его по имени.</p>}
@@ -22,11 +22,11 @@ export class CodePanel implements OnDestroy {
   browser=inject(CodeBrowser);
   interactive=input(true);
   @ViewChild('host') host?:ElementRef<HTMLElement>;
-  path=signal('');saved=signal(false);dirty=signal(false);loading=this.browser.loading;
+  path=signal('');loading=this.browser.loading;
   private editor?:Monaco.editor.IStandaloneCodeEditor;
   private monaco?:typeof Monaco;
   private model?:Monaco.editor.ITextModel;
-  private original='';private generation=0;private context?:string;private draftKey='';
+  private generation=0;private context?:string;
   private disposables:Monaco.IDisposable[]=[];
   private controllers=new Set<AbortController>();
   constructor(){
@@ -46,12 +46,12 @@ export class CodePanel implements OnDestroy {
   private async show(selected:ReturnType<CodeBrowser['selected']>){
     const generation=++this.generation;for(const controller of this.controllers)controller.abort();this.loading.set(true);
     try {
-      if(!selected){this.path.set('');this.context=undefined;this.dirty.set(false);document.querySelector<HTMLInputElement>('[aria-label="Найти файл"]')?.focus();return;}
+      if(!selected){this.path.set('');this.context=undefined;document.querySelector<HTMLInputElement>('[aria-label="Найти файл"]')?.focus();return;}
       const m=await loadMonaco();
       if(generation!==this.generation || selected!==this.browser.selected() || !this.browser.visible() || !this.host)return;
       if(!this.editor){
         this.monaco=m;
-        this.editor=m.editor.create(this.host.nativeElement,{language:'lua',theme:'vs',editContext:false,automaticLayout:true,minimap:{enabled:false},fontSize:13,scrollBeyondLastLine:false,wordWrap:'on',ariaLabel:'Редактор полного файла Lua',fixedOverflowWidgets:true});
+        this.editor=m.editor.create(this.host.nativeElement,{language:'lua',theme:'vs',editContext:false,readOnly:true,automaticLayout:true,minimap:{enabled:false},fontSize:13,scrollBeyondLastLine:false,wordWrap:'on',ariaLabel:'Редактор полного файла Lua',fixedOverflowWidgets:true});
         this.disposables.push(m.languages.registerHoverProvider('lua',{provideHover:async(model,position,token)=>{
           const result=await this.lsp('hover',model,position,token);if(!result?.contents)return null;
           return {contents:[{value:result.contents.value||String(result.contents)}],range:result.range?this.range(result.range):undefined};
@@ -71,18 +71,13 @@ export class CodePanel implements OnDestroy {
           this.browser.jump(uri.toString(),line,column,this.context);return true;
         }}));
         this.disposables.push(m.editor.registerLinkOpener({open:uri=>{this.browser.jump(uri.toString(),1,1,this.context);return true;}}));
-        this.disposables.push(this.editor.onDidChangeModelContent(()=>{
-          if(this.model){const text=this.model.getValue();this.dirty.set(text!==this.original);this.browser.drafts.set(this.draftKey,text);}
-        }));
       }
       const file=await this.browser.file(selected.path,selected.context);
       if(generation!==this.generation || selected!==this.browser.selected() || !this.browser.visible())return;
-      this.context=selected.context;this.path.set(file.path);this.saved.set(file.saved);this.original=file.source;
-      this.draftKey=(selected.context||'disk')+':'+file.path;
-      const content=this.browser.drafts.get(this.draftKey)??file.source;
+      this.context=selected.context;this.path.set(file.path);
       this.editor.setModel(null);this.model?.dispose();
-      this.model=m.editor.createModel(content,'lua',m.Uri.parse('typeql-web:///'+encodeURIComponent(this.draftKey)));
-      this.editor.setModel(this.model);this.dirty.set(content!==this.original);
+      this.model=m.editor.createModel(file.source,'lua',m.Uri.parse('typeql-web:///'+encodeURIComponent(file.path)));
+      this.editor.setModel(this.model);
       this.editor.setPosition({lineNumber:selected.line,column:selected.column});this.editor.revealLineInCenter(selected.line);this.editor.focus();
     }catch(error:any){this.browser.error.set(error.message);}finally{if(generation===this.generation && selected===this.browser.selected() && this.browser.visible())this.loading.set(false);}
   }
@@ -90,12 +85,11 @@ export class CodePanel implements OnDestroy {
   private async lsp(operation:string,model:Monaco.editor.ITextModel,position:Monaco.Position,token:Monaco.CancellationToken){
     if(model!==this.model)return null;
     const controller=new AbortController();this.controllers.add(controller);const cancel=token.onCancellationRequested(()=>controller.abort());
-    try{return await this.browser.request(operation,this.path(),{line:position.lineNumber-1,character:position.column-1},{source:model.getValue(),context:this.context},controller.signal);}
+    try{return await this.browser.request(operation,this.path(),{line:position.lineNumber-1,character:position.column-1},{context:this.context},controller.signal);}
     catch(error:any){if(!controller.signal.aborted)this.browser.error.set(error.message);return null;}
     finally{cancel.dispose();this.controllers.delete(controller);}
   }
   suggest(){this.editor?.focus();this.editor?.trigger('keyboard','editor.action.triggerSuggest',{});}
-  reset(){this.browser.drafts.delete(this.draftKey);this.model?.setValue(this.original);}
   close(){this.browser.visible.set(false);this.browser.onClose?.();}
   @HostListener('document:keydown',['$event']) key(event:KeyboardEvent){
     if(!this.browser.visible())return;

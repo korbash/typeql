@@ -3,6 +3,11 @@
 //! retain all bytes, including long-string newlines and significant whitespace.
 use sha2::{Digest, Sha256};
 use tree_sitter::{Node, Parser};
+static PARSE_WORK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn parse_work() -> u64 {
+    PARSE_WORK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[path = "lua_recovery.rs"]
 mod recovery;
 pub use recovery::{recover, Recovery, SyntaxError};
@@ -20,6 +25,7 @@ impl Tokens {
         Self::parse_mode(source, true)
     }
     fn parse_mode(source: &str, tolerant: bool) -> Option<Self> {
+        PARSE_WORK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut parser = Parser::new();
         parser
             .set_language(&tree_sitter_lua::LANGUAGE.into())

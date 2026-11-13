@@ -382,7 +382,11 @@ pub(super) fn type_facade(
                 Ok(json!({"name":field.name,"dtype":component(&field.dtype,&components["fields"][&field.name])?,"path":field.path}))
             }).collect::<Result<Vec<_>>>()?));
         }
-        body["shape"] = if shape.is_empty() { Value::Null } else { Value::Object(shape) };
+        body["shape"] = if shape.is_empty() {
+            Value::Null
+        } else {
+            Value::Object(shape)
+        };
     }
     let mut keys = std::collections::BTreeSet::new();
     let mut pending = vec![key.to_owned()];

@@ -1,6 +1,6 @@
 import {randomBytes} from 'node:crypto';
 // HTTP integration tests use the production Rust server with a fixture SQL backend.
-import { spawn } from 'node:child_process';
+import { spawn,spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -25,7 +25,8 @@ export async function startServer(root: string) {
     child.once('error', error => { errors += String(error); finished = true; resolve(); });
     child.once('exit', () => { finished = true; resolve(); });
   });
-  const close = async () => { child.kill(); await exited; };
+  let closing:Promise<void>|undefined;
+  const close = () => closing ||= (async () => { child.kill(); await exited; const binary=fileURLToPath(new URL('../../../app/target/release/typeql-lsp'+(process.platform==='win32'?'.exe':''),import.meta.url));spawnSync(binary,['owner','stop'],{cwd:root,env:{...process.env,TYPEQL_SELECTED_LAUNCHER:'test',TYPEQL_ROOT:root},timeout:8000,stdio:'ignore'}); })();
   const url = `http://127.0.0.1:${port}`;
   for (let attempt = 0; attempt < 200; attempt++) {
     if (finished || child.pid === undefined) break;

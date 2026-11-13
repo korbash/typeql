@@ -1,5 +1,7 @@
 -- Object handles for one CLI command; framing and process ownership are Rust.
 local J=require("typeql.json")
+local function new()
+require('typeql.runtime.definitions').begin_request()
 local objects={}
 local handles=setmetatable({}, {__mode="k"})
 local function pack(v)
@@ -16,19 +18,34 @@ local registry
 local tests={}
 local suite
 local session
+local function command_session()
+ if not session then
+  session=require('typeql.lsp.session').new(nil,nil,true)
+  local environment=session.environment
+  session.environment=function(values)
+   values=values or {}
+   values.describe=function(name,fn) local old=suite;suite=name;fn();suite=old end
+   values.it=function(name,fn) tests[#tests+1]={name=(suite and suite..' / ' or '')..name,fn=fn} end
+   return environment(values)
+  end
+ end
+ session.activate()
+ return session
+end
 local function execute(r)
+ local active=command_session()
  local v=unpack_value(r.object)
  local args={};for i,a in ipairs(r.args or {}) do args[i]=unpack_value(a) end
  if r.op=='load' then
-  session=session or require('typeql.lsp.session').new();registry=session.project()
+  registry=active.project()
   require('typeql.native').request{operation='module_graph',method='validate'}
   return pack(registry)
  elseif r.op=='validate' then return require('typeql.native').request{operation='module_graph',method='validate'}
- elseif r.op=='module' then return pack(require(r.name))
+ elseif r.op=='module' then return pack(active.module(r.name))
  elseif r.op=='invoke' then
-  local result=require('typeql.runtime.definitions').call(require(r.module)[r.name],table.unpack(args,1,#(r.args or {})))
+  local result=require('typeql.runtime.definitions').call(active.module(r.module)[r.name],table.unpack(args,1,#(r.args or {})))
   return r.data and J.decode(J.encode(result)) or pack(result)
- elseif r.op=='file' then return pack(assert(loadfile(r.path,'t',r.data_only and {} or _G))())
+ elseif r.op=='file' then return pack(assert(loadfile(r.path,'t',r.data_only and {} or active.environment()))())
  elseif r.op=='get' then return pack(v[r.key])
  elseif r.op=='call' then return pack(require('typeql.runtime.definitions').call(v,table.unpack(args,1,#(r.args or {}))))
  elseif r.op=='method' then return pack(v[r.name](v,table.unpack(args,1,#(r.args or {}))))
@@ -55,9 +72,7 @@ local function execute(r)
  elseif r.op=='diagnostics' then
   return {core=require('typeql.native').request{operation='diagnostics',enabled=true},lua_kb=collectgarbage('count'),lua_cpu_seconds=os.clock(),caches=require('typeql.dimensions.set').cache_stats()}
  elseif r.op=='spec_load' then
-  _G.describe=function(name,fn) local old=suite;suite=name;fn();suite=old end
-  _G.it=function(name,fn) tests[#tests+1]={name=(suite and suite..' / ' or '')..name,fn=fn} end
-  require(r.module);local names=J.array();for i,t in ipairs(tests) do names[i]=t.name end;return names
+  active.module(r.module);local names=J.array();for i,t in ipairs(tests) do names[i]=t.name end;return names
  elseif r.op=='spec_run' then
   local ok,err=xpcall(assert(tests[r.index]).fn,debug.traceback);return {ok=ok,error=not ok and tostring(err) or nil}
  end
@@ -72,3 +87,6 @@ return function(request)
  end,request) end,debug.traceback)
  return ok and {result=result} or {error=tostring(result),code=require("typeql.native").error_code(result)}
 end
+
+end
+return {new=new}

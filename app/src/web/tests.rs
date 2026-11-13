@@ -212,79 +212,15 @@ end
     wait_file(&root.join("running")).await;
     fs::write(&dependency, "return 'String'").unwrap();
     let (status, failure) = during.await.unwrap();
-    assert_eq!(status, 409, "{failure}");
+    assert!(status.is_success(), "{failure}");
+    assert_eq!(
+        failure["typeLabel"], "Number",
+        "an in-flight read uses its committed saved revision"
+    );
     assert_eq!(get(&client, &base, path).await["typeLabel"], "String");
     assert_eq!(fs::read(root.join("builds")).unwrap().len(), 3);
     shutdown.cancel();
     server.await.unwrap().unwrap();
-}
-
-#[tokio::test]
-async fn snapshot_explorer_keeps_generation_on_derived_links() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let directory = Directory::new();
-    fs::create_dir(directory.0.join("examples")).unwrap();
-    fs::copy(
-        repository.join("examples/project.lua"),
-        directory.0.join("examples/project.lua"),
-    )
-    .unwrap();
-    fs::write(
-        directory.0.join("typeql.json"),
-        json!({"library":repository,"entrypoint":"examples.project"}).to_string(),
-    )
-    .unwrap();
-    let settings = Settings::with_environment(&directory.0, Default::default()).unwrap();
-    let app = App::new(
-        settings,
-        Arc::new(Fixture),
-        12345,
-        CancellationToken::new(),
-        ACCESS.into(),
-    )
-    .unwrap();
-    app.explore(vec![
-        "--explorer".into(),
-        json!({"method":"resource"}).to_string(),
-    ])
-    .await
-    .unwrap();
-    // Force the next request through Contexts; the following one reads the
-    // same published model directly in the HTTP handler.
-    app.reader.write().unwrap().take();
-    let args = vec!["--explorer".into(), json!({"method":"fixture_view","document":{"version":1,"kind":"dimension","name":"Derived","reference":"dimension1","types":[{"name":"Derived","reference":"dimension1"}],"metrics":[]},"objectUrl":"/m/base.Item?ref=dimension1","graph":{},"options":{}}).to_string()];
-    let queued = app.explore(args.clone()).await.unwrap();
-    let (host, pool) = app
-        .reader
-        .read()
-        .unwrap()
-        .clone()
-        .expect("the first request must publish a snapshot");
-    let packet = host
-        .read_model(pool, json!({"kind":"explorer","args":args}))
-        .unwrap();
-    assert!(
-        !packet.is_null(),
-        "this regression must exercise the snapshot branch"
-    );
-    let snapshot = app.explore(args).await.unwrap();
-    assert!(snapshot["version"].is_string(), "{snapshot}");
-    assert!(
-        snapshot.to_string().contains("generation=fixture"),
-        "{snapshot}"
-    );
-    let mut comparable = snapshot.clone();
-    comparable.as_object_mut().unwrap().remove("freshness");
-    let mut queued = queued;
-    queued.as_object_mut().unwrap().remove("freshness");
-    assert_eq!(comparable, queued);
-    assert_eq!(
-        snapshot,
-        response_freshness(
-            address::decorate(packet["result"].clone(), None),
-            packet["freshness"].clone()
-        )
-    );
 }
 
 struct PendingBackend {
@@ -417,235 +353,72 @@ async fn http_disconnect_cancels_sql_and_releases_query_limit() {
     server.await.unwrap().unwrap();
 }
 
-#[tokio::test]
-async fn live_expression_locators_follow_the_owner_and_current_source() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let directory = Directory::new();
-    let root = &directory.0;
-    copy_tree(&repository.join("lua/typeql"), &root.join("lua/typeql"));
-    fs::create_dir_all(root.join("app/target/release")).unwrap();
-    fs::copy(
-        repository.join(format!(
-            "app/target/release/typeql-lsp{}",
-            std::env::consts::EXE_SUFFIX
-        )),
-        root.join(format!(
-            "app/target/release/typeql-lsp{}",
-            std::env::consts::EXE_SUFFIX
-        )),
-    )
-    .unwrap();
-    fs::create_dir_all(root.join("lua/sample")).unwrap();
-    fs::write(
-        root.join("typeql.json"),
-        r#"{"entrypoint":"sample.project"}"#,
-    )
-    .unwrap();
-    fs::write(
-        root.join("lua/sample/project.lua"),
-        r#"local tq=require('typeql')
-return function()
- local p=tq.project()
- local Model=p:dimension{name='Model',identity=tq.Number,metrics={value=tq.returns(tq.Number)}}
- Model:from(Model:materialized_as{database='test',table='models'})
- return {project=p,base={Model=Model},dimensions={},tables={},metrics={},queries={}}
-end
-"#,
-    )
-    .unwrap();
-    let source="local p=require('sample.project')()\ndo\n local value=p.base.Model\n local selected=value:select{'id'}\n local result=selected\nend\ndo\n local value=p.base.Model\n local selected=value:select{'value'}\n local result=selected\nend\n";
-    let file = root.join("consumer.lua");
-    fs::write(&file, source).unwrap();
-    let uri = crate::worker::file_uri(&file);
-    let documents: crate::live::Documents = Default::default();
-    documents.write().unwrap().insert(
-        uri.clone(),
-        crate::requests::Document {
-            text: source.into(),
-            version: Some(1),
-            probe_offsets: crate::syntax::probe_offsets(source).unwrap(),
-        },
-    );
-    let bridge = crate::live::serve(root, documents.clone()).unwrap();
-    let settings = Settings::with_environment(root, std::collections::HashMap::new()).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let shutdown = CancellationToken::new();
-    let stop = shutdown.clone();
-    let server = tokio::spawn(async move {
-        serve(listener, settings, Arc::new(Fixture), stop, ACCESS.into()).await
-    });
-    let client = client_builder()
-        .timeout(Duration::from_secs(60))
-        .build()
-        .unwrap();
-    let token = get(&client, &base, "/api/session").await["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    async fn hover(
-        client: &reqwest::Client,
-        base: &str,
-        token: &str,
-        provider: &str,
-        line: u32,
-    ) -> Value {
-        let response=post(client,base,token,"/api/code/lsp",json!({"operation":"hover","path":"consumer.lua","position":{"line":line,"character":15},"locator":{"provider":provider}})).await;
-        let status = response.status();
-        let value: Value = response.json().await.unwrap();
-        assert_eq!(status, 200, "{value}");
-        let markdown = value["contents"]["value"].as_str().unwrap();
-        let captures = regex::Regex::new(r"\[Открыть SQL и результат ↗\]\(([^)]+)\)").unwrap();
-        let link = captures
-            .captures(markdown)
-            .unwrap()
-            .get(1)
-            .unwrap()
-            .as_str();
-        let url = reqwest::Url::parse(link).unwrap();
-        let hex = url.path().strip_prefix("/e/").unwrap();
-        let bytes = (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-            .collect::<Vec<_>>();
-        let locator: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(locator["provider"], provider);
-        json!({"locator":locator})
-    }
-    async fn compile(client: &reqwest::Client, base: &str, token: &str, selector: &Value) -> Value {
-        let response = post(
-            client,
-            base,
-            token,
-            "/api/compile",
-            json!({"selector":selector}),
-        )
-        .await;
-        let status = response.status();
-        let value: Value = response.json().await.unwrap();
-        assert_eq!(status, 200, "{value}");
-        value
-    }
-    let saved_graph = get(&client, &base, "/api/graph").await;
-    assert!(saved_graph["nodes"].is_array(), "{saved_graph}");
-    let first = hover(&client, &base, &token, &bridge.endpoint, 4).await;
-    let other_documents: crate::live::Documents = Default::default();
-    *other_documents.write().unwrap() = documents.read().unwrap().clone();
-    let other_bridge = crate::live::serve(root, other_documents).unwrap();
-    let (owner_a, owner_b) = tokio::join!(
-        hover(&client, &base, &token, &bridge.endpoint, 4),
-        hover(&client, &base, &token, &other_bridge.endpoint, 4)
-    );
-    assert_ne!(
-        owner_a, owner_b,
-        "identical requests retain their own provider"
-    );
-    let second = hover(&client, &base, &token, &bridge.endpoint, 9).await;
-    assert_ne!(first, second);
-    let original = compile(&client, &base, &token, &first).await;
-    let other = compile(&client, &base, &token, &second).await;
-    assert_ne!(original["sql"], other["sql"]);
-    let changed = source.replacen("{'id'}", "{'value'}", 1);
-    documents.write().unwrap().get_mut(&uri).unwrap().text = changed;
-    let updated = compile(&client, &base, &token, &first).await;
-    assert_eq!(updated["sql"], other["sql"]);
-    assert_ne!(updated["generation"], original["generation"]);
-    let model_file = root.join("lua/sample/project.lua");
-    let saved_model = fs::read_to_string(&model_file).unwrap();
-    let draft_model =
-        saved_model.replace("value=tq.returns(tq.Number)", "value=tq.returns(tq.Bool)");
-    assert_ne!(saved_model, draft_model);
-    documents.write().unwrap().insert(
-        crate::platform::file_uri(&model_file),
-        crate::requests::Document {
-            text: draft_model.clone(),
-            version: Some(2),
-            probe_offsets: crate::syntax::probe_offsets(&draft_model).unwrap(),
-        },
-    );
-    let private = compile(&client, &base, &token, &first).await;
-    assert_ne!(private["generation"], updated["generation"]);
-    let still_saved = get(&client, &base, "/api/graph").await;
-    assert_eq!(
-        still_saved["nodes"], saved_graph["nodes"],
-        "a provider must not replace the saved snapshot pool"
-    );
-    assert_eq!(still_saved["edges"], saved_graph["edges"]);
-    assert_eq!(
-        post(
-            &client,
-            &base,
-            &token,
-            "/api/execute",
-            json!({"selector":first,"generation":original["generation"],"parameters":{}})
-        )
-        .await
-        .status(),
-        409
-    );
-    documents.write().unwrap().clear();
-    assert_eq!(
-        compile(&client, &base, &token, &first).await["sql"],
-        original["sql"]
-    );
-    drop(bridge);
-    assert_eq!(
-        post(
-            &client,
-            &base,
-            &token,
-            "/api/compile",
-            json!({"selector":first})
-        )
-        .await
-        .status(),
-        409
-    );
-    // A failed/closed context must not poison context-free catalog requests.
-    let catalog = client
-        .get(format!("{base}/api/catalog"))
-        .send()
-        .await
-        .unwrap();
-    let freshness: Value =
-        serde_json::from_str(catalog.headers()["X-TypeQL-Freshness"].to_str().unwrap()).unwrap();
-    assert_eq!(freshness["state"], "current");
-    assert!(
-        catalog.json::<Value>().await.unwrap().is_array(),
-        "freshness must not change an array API's shape"
-    );
-    // Missing disk files remain visible only through their live owner.
-    fs::remove_file(&file).unwrap();
-    let locator = json!({"provider":other_bridge.endpoint});
-    let encoded: String = serde_json::to_vec(&locator)
-        .unwrap()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    assert_eq!(
-        get(
-            &client,
-            &base,
-            &format!("/api/code/file?path=consumer.lua&context={encoded}")
-        )
-        .await["source"],
-        source
-    );
-    assert_eq!(
-        client
-            .get(format!("{base}/api/code/file?path=consumer.lua"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        404
-    );
-    assert!(
-        !root.join(".typeql/previews").exists(),
-        "no snapshots written"
-    );
-    shutdown.cancel();
-    server.await.unwrap().unwrap();
-}
 // Optional externally owned HTTP regression suite; ordinary SDK tests need no consumer.
 include!(concat!(env!("OUT_DIR"), "/consumer_contract.rs"));
+
+#[tokio::test]
+async fn http_request_after_recorded_save_does_not_share_older_work() {
+    let directory = Directory::new();
+    let root = &directory.0;
+    let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    fs::write(
+        root.join("typeql.json"),
+        json!({"entrypoint":"project","library":sdk}).to_string(),
+    )
+    .unwrap();
+    let path = root.join("project.lua");
+    fs::write(
+        &path,
+        "local tq=require('typeql');return function() return {project=tq.project()} end",
+    )
+    .unwrap();
+    let settings = Settings::with_environment(root, Default::default()).unwrap();
+    let app = App::new(
+        settings,
+        Arc::new(Fixture),
+        4310,
+        CancellationToken::new(),
+        ACCESS.into(),
+    )
+    .unwrap();
+    let model = crate::model_builder::ModelBuilder::shared(
+        crate::workspace::Workspace::load(root).unwrap(),
+    )
+    .unwrap();
+    let before = model.report().unwrap();
+    let old_key = app.request_key("same expression").unwrap();
+    let (began, mut started) = tokio::sync::mpsc::channel(1);
+    let (release, gate) = std::sync::mpsc::channel();
+    let first_app = app.clone();
+    let first = tokio::spawn(async move {
+        first_app
+            .queue
+            .run(old_key, move |_| {
+                began.blocking_send(()).unwrap();
+                gate.recv().unwrap();
+                Ok(json!("old"))
+            })
+            .await
+    });
+    started.recv().await.unwrap();
+    fs::write(&path,"local tq=require('typeql');return function() return {project=tq.project(),changed=true} end").unwrap();
+    model.did_save(&path);
+    let new_key = app.request_key("same expression").unwrap();
+    let mut second = Box::pin(app.queue.run(new_key, |_| Ok(json!("new"))));
+    tokio::select! {biased; result=&mut second=>panic!("queued request completed before release: {result:?}"), _=async{}=>{}}
+    release.send(()).unwrap();
+    assert_eq!(first.await.unwrap().unwrap(), json!("old"));
+    assert_eq!(
+        second.await.unwrap(),
+        json!("new"),
+        "a save must separate in-flight HTTP requests"
+    );
+    let after = model.report().unwrap();
+    assert_eq!(after["parse_work"], before["parse_work"]);
+    assert_eq!(after["builds"], 0);
+    assert!(!after["pending"].as_object().unwrap().is_empty());
+    app.queue.close().await;
+    model.shutdown();
+}

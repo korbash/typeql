@@ -35,6 +35,9 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
+        if let Ok(workspace) = typeql_lsp::workspace::Workspace::load(&self.0) {
+            let _ = typeql_lsp::workspace_owner::stop(&workspace);
+        }
         let _ = fs::remove_dir_all(&self.0);
     }
 }
@@ -207,6 +210,14 @@ fn cli_run_reads_from_its_foreground_terminal() {
         },
         0
     );
+    // Only the configured stdio clones belong to the foreground child. An
+    // explicitly retained workspace owner must not inherit the extra PTY FDs.
+    for fd in [master, slave] {
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+            0
+        );
+    }
     let mut terminal = unsafe { fs::File::from_raw_fd(master) };
     let slave = unsafe { fs::File::from_raw_fd(slave) };
     let mut command = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"));
@@ -241,8 +252,34 @@ fn cli_run_reads_from_its_foreground_terminal() {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+    let flags = unsafe { libc::fcntl(master, libc::F_GETFL) };
+    assert!(flags >= 0);
+    assert_eq!(
+        unsafe { libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK) },
+        0
+    );
+    let read_deadline = Instant::now() + Duration::from_secs(10);
     let mut output = String::new();
-    let _ = terminal.read_to_string(&mut output);
+    let mut bytes = [0; 1024];
+    loop {
+        match terminal.read(&mut bytes) {
+            Ok(0) => break,
+            Ok(n) => {
+                output.push_str(&String::from_utf8_lossy(&bytes[..n]));
+                if output.contains("received:hello-terminal") {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) if error.raw_os_error() == Some(libc::EIO) => break,
+            Err(error) => panic!("terminal read: {error}"),
+        }
+        assert!(
+            Instant::now() < read_deadline,
+            "terminal output deadline: {output}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert!(
         status.success() && output.contains("received:hello-terminal"),
         "{status}: {output}"
@@ -271,4 +308,168 @@ assert(coroutine.resume(co))
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn restored_callable_matching_fails_closed_and_preserves_global_shadowing() {
+    let fixture = Fixture::new();
+    let output = fixture.run(r#"
+local N,J=require('typeql.native'),require('typeql.json')
+local definitions=require('typeql.runtime.definitions')
+local scope=require('typeql.dimensions.scope')
+local sequence=0
+local function run(source,upvalues,locals_for,expected)
+ sequence=sequence+1
+ local path=require('typeql.paths').absolute('candidate-'..sequence..'.lua')
+ local file=assert(io.open(path,'w'));file:write(source);file:close()
+ scope.set_source(path,source)
+ local index=scope.binding_index(path)
+ for i,candidate in ipairs(index.functions) do
+  local values=locals_for(i)
+  if values then
+   local bindings=J.object()
+   for name,value in pairs(values) do bindings[name]={value={kind='Literal',value=value},['local']=true} end
+   N.request{operation='storage',method='lexical_put',path=path,offset=candidate.offset,ordinal=1,bindings=bindings,inputs=J.array(),last=true}
+  end
+ end
+ local id=N.request{operation='allocate'}
+ N.request{operation='storage',method='definition_put',id=id,definition={kind='Function',selector='chosen',path=path,line=1,last=1,parameters=J.array(),vararg=false,upvalues=J.array(upvalues)}}
+ definitions.set_environment({wanted=17},require,nil,nil)
+ local fn=definitions.get(id)
+ local ok,value=pcall(definitions.call,fn)
+ if expected then assert(ok and value==expected,tostring(value))
+ else assert(not ok and tostring(value):find('ambiguous source binding',1,true),tostring(value)) end
+end
+local function both() return {wanted=41,other=99} end
+for _,wrong in ipairs{
+ "other + #('wanted')",
+ "other --[[ wanted ]]",
+ "({wanted=other}).wanted",
+} do
+ run('local first=function() return wanted end;local second=function() return '..wrong..' end',{'wanted'},both)
+end
+-- The first function uses a global; a later local of the same name must not
+-- become its capture merely because a sibling's saved scope contains it.
+local shadow='local first=function() return wanted end;local wanted=13;local second=function() return wanted end'
+run(shadow,{'_ENV'},function(i) return i==1 and {} or {wanted=13} end,17)
+-- Missing original scope cannot make a text-only false positive the winner.
+run("local first=function() return wanted end;local second=function() return other + #('wanted') end",{'wanted'},function(i) if i==2 then return both() end end)
+-- An explicit _ENV parameter invalidates the synthetic capture baseline.
+run('local first=function(_ENV) return wanted end',{},function() return {} end)
+io.write('callable-matching-ready\n')
+"#);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"callable-matching-ready\n");
+}
+
+#[test]
+fn cli_commands_isolate_user_modules_globals_files_and_specs() {
+    let fixture = Fixture::new();
+    // A valid saved entrypoint keeps the executor alive; a missing configured
+    // model repeatedly fails rebuilding and tests process loss instead of handles.
+    fs::write(fixture.0.join("typeql.json"), json!({"library":std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(),"entrypoint":"third_party.project"}).to_string()).unwrap();
+    fs::write(
+        fixture.0.join("lua/third_party/project.lua"),
+        "local tq=require('typeql');return function() return {project=tq.project()} end",
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("lua/third_party/state.lua"),
+        r#"
+local count=0
+return {
+ bump=function() count=count+1;return count end,
+ set=function() _G.command_leak='private';return true end,
+ get=function() return _G.command_leak or 'clean' end,
+ pid=function() local file=assert(io.open('/proc/self/stat'));local line=file:read('*l');file:close();return tonumber(line:match('^%d+')) end,
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("lua/third_party/spec.lua"),
+        "describe('private',function() it('works',function() assert(true) end) end)",
+    )
+    .unwrap();
+    let file = fixture.0.join("command.lua");
+    fs::write(
+        &file,
+        "local before=_G.file_leak or 'clean';_G.file_leak='private';return before",
+    )
+    .unwrap();
+    let workspace = typeql_lsp::workspace::Workspace::load(&fixture.0).unwrap();
+    let mut first = typeql_lsp::tool_bridge::Bridge::new(&workspace).unwrap();
+    let first_module = first.module("third_party.state").unwrap();
+    let first_counter = first.get(&first_module, "bump").unwrap();
+    assert_eq!(first.call(&first_counter, vec![]).unwrap(), 1);
+    assert_eq!(
+        first.invoke("third_party.state", "set", vec![]).unwrap(),
+        true
+    );
+    assert_eq!(
+        first.request(json!({"op":"file","path":file})).unwrap(),
+        "clean"
+    );
+    let names = first
+        .request(json!({"op":"spec_load","module":"third_party.spec"}))
+        .unwrap();
+    assert_eq!(names, json!(["private / works"]));
+    let mut second = typeql_lsp::tool_bridge::Bridge::new(&workspace).unwrap();
+    let second_module = second.module("third_party.state").unwrap();
+    let second_counter = second.get(&second_module, "bump").unwrap();
+    assert_eq!(second.call(&second_counter, vec![]).unwrap(), 1);
+    assert_eq!(
+        second.invoke("third_party.state", "get", vec![]).unwrap(),
+        "clean"
+    );
+    assert_eq!(
+        second.request(json!({"op":"file","path":file})).unwrap(),
+        "clean"
+    );
+    assert_eq!(
+        second
+            .request(json!({"op":"spec_load","module":"third_party.spec"}))
+            .unwrap(),
+        names
+    );
+    // A still-live transport keeps its genuine closures and module bindings.
+    assert_eq!(first.call(&first_counter, vec![]).unwrap(), 2);
+    assert_eq!(
+        first.invoke("third_party.state", "get", vec![]).unwrap(),
+        "private"
+    );
+    assert_eq!(
+        first.request(json!({"op":"spec_run","index":1})).unwrap()["ok"],
+        true
+    );
+    drop(first);
+    drop(second);
+    let mut third = typeql_lsp::tool_bridge::Bridge::new(&workspace).unwrap();
+    assert_eq!(
+        third.invoke("third_party.state", "bump", vec![]).unwrap(),
+        1
+    );
+    assert_eq!(
+        third.invoke("third_party.state", "get", vec![]).unwrap(),
+        "clean"
+    );
+    #[cfg(target_os = "linux")]
+    {
+        let module = third.module("third_party.state").unwrap();
+        let stale = third.get(&module, "bump").unwrap();
+        let pid = third
+            .invoke("third_party.state", "pid", vec![])
+            .unwrap()
+            .as_i64()
+            .unwrap();
+        assert!(pid > 1);
+        assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) }, 0);
+        assert!(third.call(&stale, vec![]).is_err());
+        let error = third.call(&stale, vec![]).unwrap_err();
+        assert!(error.contains("unknown object"), "{error}");
+    }
 }

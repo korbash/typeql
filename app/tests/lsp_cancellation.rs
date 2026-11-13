@@ -142,6 +142,8 @@ fn cancellation_and_shutdown_interrupt_busy_workers_and_queued_requests() {
     drop(input);
     let _ = child.wait();
     let _ = reader.join();
+    typeql_lsp::workspace_owner::stop(&typeql_lsp::workspace::Workspace::load(&root).unwrap())
+        .unwrap();
     fs::remove_dir_all(root).unwrap();
     if let Err(error) = result {
         std::panic::resume_unwind(error);

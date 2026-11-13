@@ -64,7 +64,6 @@ function M.context(request,value)
   -- Paths are resolved from persisted bindings for the requested objects.
   local definitions=require('typeql.runtime.definitions')
   setmetatable(context.paths,{__index=function(_,object) return definitions.address(object) end})
-  for _,overlay in pairs(session.overlays) do context.sources[overlay.path]=overlay.source end
   return context
 end
 function M.markdown(value,request)
@@ -121,9 +120,9 @@ function M.markdown(value,request)
   if doc.formula and doc.kind=='metric' then lines[#lines+1]='\n**Expression**\n```lua\n'..doc.formula.code..'\n```' end
   if not request._no_preview and request.locator then
     local encoded=json.encode(request.locator):gsub('.',function(c) return string.format('%02x',string.byte(c)) end)
-    local base=os.getenv('TYPEQL_EXPLORER_URL') or 'http://localhost:4310'
+    local base=request._explorer and request._explorer.url or os.getenv('TYPEQL_EXPLORER_URL') or 'http://localhost:4310'
     local url=base:gsub('/$','')..'/e/'..encoded
-    local access=os.getenv('TYPEQL_EXPLORER_TOKEN');local fragment=access and '#typeql-token='..access or ''
+    local access=request._explorer and request._explorer.access_token or os.getenv('TYPEQL_EXPLORER_TOKEN');local fragment=access and '#typeql-token='..access or ''
     lines[#lines+1]='\n[Исследовать dimension или метрику в вебе ↗]('..url..'?inspect=1'..fragment..')'
     lines[#lines+1]='\n[Открыть SQL и результат ↗]('..url..fragment..')'
   end

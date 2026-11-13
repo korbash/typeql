@@ -229,7 +229,7 @@ export class AppComponent implements OnDestroy {
       this.codeBrowser.open(params.get('file')||def?.path,Number(params.get('line'))||def?.line||1,params.get('codeContext')||this.codeBrowser.context(location.href),Number(params.get('column'))||1,false);
     }
   }
-  navigate(url: string) { const current=selectorFromUrl(location.href),target=new URL(url,location.origin),provider=current.provider || current.locator?.provider;if(provider && target.pathname.startsWith('/m/')){target.searchParams.set('editor',provider);url=target.pathname+target.search;} this.codeBrowser.visible.set(false); if(new URL(url,location.origin).href!==location.href) history.pushState({}, '', url); this.selectedView.set(locationView()); window.scrollTo(0, 0); if(this.graphVisible() && this.graph?.restoreLocation()) return; void this.openLocation(); }
+  navigate(url: string) { this.codeBrowser.visible.set(false); if(new URL(url,location.origin).href!==location.href) history.pushState({}, '', url); this.selectedView.set(locationView()); window.scrollTo(0, 0); if(this.graphVisible() && this.graph?.restoreLocation()) return; void this.openLocation(); }
   async openLocation() {
     this.selectedView.set(locationView());
     if(location.pathname !== '/code') { this.codeBrowser.visible.set(false); this.codeBrowser.selected.set(null); }

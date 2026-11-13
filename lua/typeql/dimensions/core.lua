@@ -97,6 +97,9 @@ function M.restore_expression(state,recorded)
       state.type=rawget(pending,'type') or state.type
     end
     rawset(es,recorded,nil);engine.attach_syntax(recorded,state)
+    if state.declaration then
+      scope.restore(recorded,{kind='metric',name=state.name,domain=state.domain,definition=state.definition})
+    end
     if state.native_id then M.project_state(state.project).handles[state.native_id]=recorded end
     return recorded
   end
@@ -607,7 +610,12 @@ function M.presentation_inputs(context,roots)
     seen[value]=nil
   end
   if not prepared then
-    for name,value in pairs(context.values or {}) do walk(value,name,100,0) end
+    for name,value in pairs(context.values or {}) do
+      -- Lua locals never name a type: a local bound to a named dimension
+      -- contributes that dimension's model name.
+      if sets.is(value) then name=sets.state(unview(value)).name or name end
+      walk(value,name,100,0)
+    end
     for _,candidate in ipairs(scope.candidates(context,nil,type_keys)) do
       add(candidate.value,candidate.entry.name,candidate.rank)
     end

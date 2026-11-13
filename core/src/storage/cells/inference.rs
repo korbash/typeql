@@ -88,7 +88,9 @@ mod tests {
         };
         infer(&key, Some("Number"));
         key.inputs[0] = "String".into();
-        assert!(db.cell_infer_type(&key, || Err("wrong operand type".into())).is_err());
+        assert!(db
+            .cell_infer_type(&key, || Err("wrong operand type".into()))
+            .is_err());
         // Failures never suppress a successful evaluation, including null.
         infer(&key, None);
         key.inputs[0] = "Number".into();
@@ -98,35 +100,59 @@ mod tests {
     #[test]
     fn inferred_types_persist_only_for_committed_matching_engine_and_sdk_versions() {
         let root = std::env::temp_dir().join(format!(
-            "typeql-inferred-types-{}-{:?}", std::process::id(), std::time::SystemTime::now()
+            "typeql-inferred-types-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
         ));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("model.redb");
         let key = key();
-        let discarded = Inference { operation: "discarded".into(), ..key.clone() };
+        let discarded = Inference {
+            operation: "discarded".into(),
+            ..key.clone()
+        };
         for (engine, sdk, expected) in [
-            ("engine-a", "sdk-a", "old-type"),
-            ("engine-b", "sdk-a", "new-engine-type"),
-            ("engine-b", "sdk-b", "new-sdk-type"),
+            (crate::ENGINE_HASH, "sdk-a", "old-type"),
+            ("previous-engine", "sdk-a", "new-engine-type"),
+            (crate::ENGINE_HASH, "sdk-b", "new-sdk-type"),
         ] {
+            if engine != crate::ENGINE_HASH {
+                let db = Store::open(&path).unwrap();
+                db.ensure_project().unwrap();
+                db.project.borrow_mut().as_mut().unwrap().engine_hash = engine.into();
+                db.changed.set(true);
+                db.commit().unwrap();
+            }
             let open = || {
                 let db = Store::open(&path).unwrap();
-                db.prepare(root.to_str().unwrap(), engine).unwrap();
+                db.prepare(root.to_str().unwrap(), crate::ENGINE_HASH)
+                    .unwrap();
                 // Equal operand hashes isolate the inference-rule version.
                 db.project.borrow_mut().as_mut().unwrap().sdk_semantics_hash = sdk.into();
                 db
             };
             {
                 let db = open();
-                assert_eq!(db.cell_infer_type(&key, || Ok(Some(expected.into()))).unwrap().as_deref(), Some(expected));
+                assert_eq!(
+                    db.cell_infer_type(&key, || Ok(Some(expected.into())))
+                        .unwrap()
+                        .as_deref(),
+                    Some(expected)
+                );
                 db.commit().unwrap();
                 db.begin().unwrap();
-                db.cell_infer_type(&discarded, || Ok(Some("wrong".into()))).unwrap();
+                db.cell_infer_type(&discarded, || Ok(Some("wrong".into())))
+                    .unwrap();
                 db.abort().unwrap();
             }
             let db = open();
             cached(&db, &key, Some(expected));
-            assert_eq!(db.cell_infer_type(&discarded, || Ok(Some("correct".into()))).unwrap().as_deref(), Some("correct"));
+            assert_eq!(
+                db.cell_infer_type(&discarded, || Ok(Some("correct".into())))
+                    .unwrap()
+                    .as_deref(),
+                Some("correct")
+            );
         }
         std::fs::remove_dir_all(root).unwrap();
     }

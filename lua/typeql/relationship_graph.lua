@@ -9,6 +9,7 @@ local native=require('typeql.native')
 local M={}
 local registrations=setmetatable({}, {__mode="k"})
 local active_registry
+function M.end_request() active_registry=nil;registrations=setmetatable({}, {__mode='k'}) end
 -- Raw registry addresses are Lua runtime metadata. Compare handles without
 -- rebuilding inspection/catalog metadata or calling the semantic engine.
 local function exports(registry)

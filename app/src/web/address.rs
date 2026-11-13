@@ -71,9 +71,6 @@ pub fn object(selector: &Value) -> ApiResult<String> {
         )
     };
     let mut query = Vec::new();
-    if let Some(provider) = selector["provider"].as_str() {
-        query.push(format!("editor={}", encode(provider)));
-    }
     if let Some(args) = selector.get("arguments").filter(|v| !v.is_null()) {
         query.push(format!("arguments={}", encode(&args.to_string())));
     }
@@ -96,15 +93,11 @@ pub fn object(selector: &Value) -> ApiResult<String> {
 }
 
 pub fn locator_context(value: &Value) -> Option<Value> {
-    value.get("locator").cloned().or_else(|| {
-        value["provider"]
-            .as_str()
-            .map(|provider| json!({"provider":provider}))
-    })
+    value.get("locator").cloned()
 }
 
-/// Attach owner and generation to current links, never to historical results.
-pub fn decorate(mut value: Value, provider: Option<&str>) -> Value {
+/// Attach the shared revision to derived links.
+pub fn decorate(mut value: Value) -> Value {
     let version = value["version"].as_str().map(str::to_owned);
     if let (Some(version), Some(document)) = (
         &version,
@@ -112,7 +105,7 @@ pub fn decorate(mut value: Value, provider: Option<&str>) -> Value {
     ) {
         document.insert("generation".into(), json!(version));
     }
-    fn visit(value: &mut Value, provider: Option<&str>, version: Option<&str>) {
+    fn visit(value: &mut Value, version: Option<&str>) {
         match value {
             Value::Object(fields) => {
                 for (key, item) in fields {
@@ -123,11 +116,6 @@ pub fn decorate(mut value: Value, provider: Option<&str>) -> Value {
                         {
                             let mut url = url.to_owned();
                             let mut extra = Vec::new();
-                            if url.starts_with("/m/") && !url.contains("editor=") {
-                                if let Some(provider) = provider {
-                                    extra.push(format!("editor={}", encode(provider)));
-                                }
-                            }
                             if !url.contains("generation=")
                                 && (url.contains("ref=")
                                     || url.contains("component=")
@@ -144,19 +132,19 @@ pub fn decorate(mut value: Value, provider: Option<&str>) -> Value {
                             *item = json!(url);
                         }
                     } else {
-                        visit(item, provider, version);
+                        visit(item, version);
                     }
                 }
             }
             Value::Array(items) => {
                 for item in items {
-                    visit(item, provider, version);
+                    visit(item, version);
                 }
             }
             _ => (),
         }
     }
-    visit(&mut value, provider, version.as_deref());
+    visit(&mut value, version.as_deref());
     value
 }
 
@@ -164,23 +152,21 @@ pub fn decorate(mut value: Value, provider: Option<&str>) -> Value {
 mod tests {
     use super::*;
     #[test]
-    fn owner_arguments_and_derived_generation_survive_urls() {
-        let selector = json!({"path":"base.Model","arguments":{"fields":["id"]},"reference":"dimension1","generation":"current","provider":"http://127.0.0.1:1/owner"});
+    fn arguments_and_derived_generation_survive_saved_urls() {
+        let selector = json!({"path":"base.Model","arguments":{"fields":["id"]},"reference":"dimension1","generation":"current"});
         let url = object(&selector).unwrap();
         assert!(
             url.contains("ref=dimension1")
                 && url.contains("generation=current")
                 && url.contains("arguments=")
-                && url.contains("editor=")
         );
         let result = decorate(
             json!({"version":"next","document":{},"nodes":[{"url":"/m/base.Model?ref=dimension1"}]}),
-            Some("owner"),
         );
         assert_eq!(result["document"]["generation"], "next");
         assert_eq!(
             result["nodes"][0]["url"],
-            "/m/base.Model?ref=dimension1&editor=owner&generation=next"
+            "/m/base.Model?ref=dimension1&generation=next"
         );
     }
 }

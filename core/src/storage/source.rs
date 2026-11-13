@@ -66,23 +66,47 @@ impl Store {
             Ok(record)
         })
     }
-    pub(super) fn code_policy(&self, file: &mut FileRecord) -> Result<typeql_protocol::lua::ModulePolicy> {
+    pub(super) fn code_policy(
+        &self,
+        file: &mut FileRecord,
+    ) -> Result<typeql_protocol::lua::ModulePolicy> {
         if !file.syntax.is_empty() {
-            return Ok(file.last_good.as_deref().map(typeql_protocol::lua::module_policy)
-                .unwrap_or_else(|| typeql_protocol::lua::ModulePolicy { conservative: vec!["source unavailable".into()], ..Default::default() }));
+            return Ok(file
+                .last_good
+                .as_deref()
+                .map(typeql_protocol::lua::module_policy)
+                .unwrap_or_else(|| typeql_protocol::lua::ModulePolicy {
+                    conservative: vec!["source unavailable".into()],
+                    ..Default::default()
+                }));
         }
-        if file.constructor.as_ref().is_none_or(|policy| policy.module_conservative.is_none()) {
-            file.constructor = file.source.as_deref().map(typeql_protocol::lua::constructor_policy);
-            if !self.read_only { self.write(|tx| {
-                tx.open_table(FILES).map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .insert(file.id, encode(file)?.as_slice()).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                Ok(())
-            })?;
-            self.changed.set(true); }
+        if file
+            .constructor
+            .as_ref()
+            .is_none_or(|policy| policy.module_conservative.is_none())
+        {
+            file.constructor = file
+                .source
+                .as_deref()
+                .map(typeql_protocol::lua::constructor_policy);
+            if !self.read_only {
+                self.write(|tx| {
+                    tx.open_table(FILES)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                        .insert(file.id, encode(file)?.as_slice())
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    Ok(())
+                })?;
+                self.changed.set(true);
+            }
         }
-        Ok(file.constructor.clone().unwrap_or_else(|| typeql_protocol::lua::ModulePolicy {
-            conservative: vec!["source unavailable".into()], ..Default::default()
-        }))
+        Ok(file
+            .constructor
+            .clone()
+            .unwrap_or_else(|| typeql_protocol::lua::ModulePolicy {
+                conservative: vec!["source unavailable".into()],
+                ..Default::default()
+            }))
     }
     fn sources(&self, path: &str) -> Result<Option<std::sync::Arc<PositionMap>>> {
         let path = std::path::absolute(path)
@@ -112,12 +136,7 @@ impl Store {
                 return Ok(None);
             };
             let file: FileRecord = decode(file.value())?;
-            let current = self
-                .explicit_inputs
-                .borrow()
-                .as_ref()
-                .and_then(|i| i.overlays.get(&path).cloned().flatten())
-                .or(file.source);
+            let current = file.source;
             let current = self.loaded_sources.borrow().get(&path).cloned().or(current);
             Ok(file.locations_source.zip(current).filter(|(a, b)| a != b))
         })?;
@@ -847,7 +866,7 @@ mod propagation_tests {
         let before = "local function f()\n return 1\nend\nlocal x=f()\n";
         std::fs::write(&path, before).unwrap();
         let db = Store::memory().unwrap();
-        db.file(&path.to_string_lossy(), None).unwrap();
+        db.file(&path.to_string_lossy()).unwrap();
         let end = before.find("\nlocal x").unwrap() as u64;
         let id=db.evaluate(&serde_json::json!({"method":"bind","scope_id":999,"name":"f","path":path,"function":true,"start_line":1,"end_line":3,"line":1,"start_byte":0,"end_byte":end})).unwrap().as_u64().unwrap();
         let binding: Binding = db.load(Role::Binding, &id).unwrap().unwrap();
@@ -859,7 +878,7 @@ mod propagation_tests {
         db.reset_request();
         let prefix = "-- heading\n";
         std::fs::write(&path, format!("{prefix}{before}")).unwrap();
-        db.file(&path.to_string_lossy(), None).unwrap();
+        db.file(&path.to_string_lossy()).unwrap();
         let binding: Binding = db.load(Role::Binding, &id).unwrap().unwrap();
         let function: Function = db.load(Role::Function, &function_id).unwrap().unwrap();
         assert_eq!(
@@ -886,7 +905,7 @@ mod propagation_tests {
         let before="local Model=p:dimension {name='Model',metrics={\n a=tq.returns(tq.String),\n b=tq.returns(tq.String),\n}}\n";
         std::fs::write(&path, before).unwrap();
         let db = Store::memory().unwrap();
-        let file = db.file(&path.to_string_lossy(), None).unwrap();
+        let file = db.file(&path.to_string_lossy()).unwrap();
         let mut ids = Vec::new();
         for name in ["a", "b"] {
             let id = db.allocate().unwrap();
@@ -944,7 +963,7 @@ mod propagation_tests {
         let before = "model:metric('a',1)\nmodel:metric('b',2)\nmodel:metric('c',3)\n";
         std::fs::write(&path, before).unwrap();
         let db = Store::memory().unwrap();
-        let file = db.file(&path.to_string_lossy(), None).unwrap();
+        let file = db.file(&path.to_string_lossy()).unwrap();
         let first = binding(&db, file, 1, 900);
         let dependent = binding(&db, file, 2, first);
         let independent = binding(&db, file, 3, 901);
@@ -972,7 +991,7 @@ mod propagation_tests {
         let before = "local helper=1\nmodel:metric('a',helper)\nmodel:metric('b',helper)\n";
         std::fs::write(&path, before).unwrap();
         let db = Store::memory().unwrap();
-        let file = db.file(&path.to_string_lossy(), None).unwrap();
+        let file = db.file(&path.to_string_lossy()).unwrap();
         let first = binding(&db, file, 2, 900);
         let second = binding(&db, file, 3, 901);
         let record = db.source_record(&path.to_string_lossy()).unwrap().unwrap();
@@ -997,7 +1016,7 @@ mod propagation_tests {
         let before = "return function(model)\nlocal helper=1\nmodel:metric('a',helper)\nmodel:metric('b',helper)\nend\n";
         std::fs::write(&path, before).unwrap();
         let db = Store::memory().unwrap();
-        let file = db.file(&path.to_string_lossy(), None).unwrap();
+        let file = db.file(&path.to_string_lossy()).unwrap();
         let callable = db.allocate().unwrap();
         db.save(Role::Definition, &callable, &serde_json::json!({"kind":"Function","path":path,"line":1,"last":5,"captures":[],"literals":{}})).unwrap();
         let first = binding(&db, file, 3, 900);
@@ -1050,7 +1069,7 @@ impl Store {
             return Ok(serde_json::json!({}));
         };
         Ok(
-            serde_json::json!({"last_good_source":file.last_good,"runtime_source": if file.syntax.is_empty() || file.localized { file.last_good.as_ref().or(file.source.as_ref()) } else { None }, "errors":file.syntax,"localized":file.localized}),
+            serde_json::json!({"source":file.source,"last_good_source":file.last_good,"runtime_source": if file.syntax.is_empty() || file.localized { file.last_good.as_ref().or(file.source.as_ref()) } else { None }, "errors":file.syntax,"localized":file.localized}),
         )
     }
     pub(super) fn mark_syntax(&self, path: &str) -> Result<()> {
@@ -1145,7 +1164,7 @@ mod syntax_signal_tests {
         let before = "core.a=foo.value\ncore.b=1\n";
         std::fs::write(&path, before).unwrap();
         let db = Store::memory().unwrap();
-        db.file(&path.to_string_lossy(), None).unwrap();
+        db.file(&path.to_string_lossy()).unwrap();
         let mut ids = Vec::new();
         for (line, name) in [(1, "a"), (2, "b")] {
             let id = db.allocate().unwrap();
@@ -1158,14 +1177,11 @@ mod syntax_signal_tests {
         db.extend_dependencies(descendant, &[ids[0]]).unwrap();
         db.commit().unwrap();
         db.start_command().unwrap();
-        db.signal_buffers(
-            &[(
-                path.to_string_lossy().into_owned(),
-                Some("core.a=foo.\ncore.b=1\n".into()),
-            )]
-            .into(),
-        )
-        .unwrap();
+        std::fs::write(&path, "core.a=foo.\ncore.b=1\n").unwrap();
+        let file = db.source_record(&path.to_string_lossy()).unwrap().unwrap();
+        let source = std::fs::read_to_string(&path).unwrap();
+        let changed = db.source_changes(&file, Some(&source), true).unwrap();
+        db.invalidate(&changed).unwrap();
         assert!(db.invalidated(ids[0]).unwrap());
         assert!(!db.invalidated(ids[1]).unwrap());
         assert!(!db.invalidated(descendant).unwrap());

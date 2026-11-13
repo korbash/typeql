@@ -12,10 +12,12 @@ use std::{
 };
 #[macro_use]
 mod tables;
-mod cells;
 mod calls;
+mod cells;
 mod checks;
-pub(crate) use cells::{CellId, CellResult, Formula as CellFormula, Inference as CellInference, Name as CellName};
+pub(crate) use cells::{
+    CellId, CellResult, Formula as CellFormula, Inference as CellInference, Name as CellName,
+};
 pub(crate) use cells::{
     PROJECT_DECLARATIONS, PROJECT_MATERIALIZATIONS, PROJECT_MODELS, PROJECT_NAMESPACES,
 };
@@ -24,9 +26,9 @@ mod facade;
 mod modules;
 mod names;
 mod ordered;
-pub(crate) mod overlay;
 mod recalculation;
 mod source;
+mod staging;
 mod transaction;
 pub(crate) use codec::Codec;
 pub use facade::Location as SourceLocation;
@@ -74,6 +76,57 @@ impl Store {
         let value = serde_json::from_value(value.clone())
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         facade::binding_object(self, &value)
+    }
+    pub(crate) fn saved_source(&self, path: &str) -> Result<serde_json::Value> {
+        let file = self
+            .source_record(path)?
+            .ok_or("saved source is not recorded")?;
+        let model = self.query_input_counts(path)?["modules"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0;
+        Ok(
+            serde_json::json!({"source_hash":file.active_hash,"syntax":file.syntax,"model":model,"revision":self.saved_files()?.revision()?}),
+        )
+    }
+    pub(crate) fn query_input_counts(&self, path: &str) -> Result<serde_json::Value> {
+        let modules = self.module_inventory()?["modules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["path"] == path)
+            .count();
+        let prefix = format!("lexical:{}:{path}:", path.len());
+        let scopes = read!(self, tx, {
+            let selectors = tx
+                .open_table(SELECTORS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let objects = tx
+                .open_table(OBJECTS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let mut count = 0;
+            for entry in selectors
+                .range((Role::Definition as u8, prefix.as_str())..)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            {
+                let (key, id) = entry.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                let (role, key) = key.value();
+                if role != Role::Definition as u8 || !key.starts_with(&prefix) {
+                    break;
+                }
+                if let Some(bytes) = objects
+                    .get(id.value())
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                {
+                    let row: Record<serde_json::Value> = decode(bytes.value())?;
+                    if !row.deleted && row.body["kind"] == "LexicalScope" {
+                        count += 1;
+                    }
+                }
+            }
+            Ok(count)
+        })?;
+        Ok(serde_json::json!({"modules":modules,"scopes":scopes}))
     }
     pub(crate) fn read_stale(&self, id: u64) -> Result<bool> {
         self.invalidated(id)
@@ -126,12 +179,13 @@ pub(crate) enum LexicalObject {
 /// Bump when a persisted row codec or index meaning changes.
 const SCHEMA_VERSION: u32 = 21; // Native type facades also own first-publication capture identities.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 4;
+pub(crate) const SEMANTICS_VERSION: u32 = 5;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const REFERENCES: TableDefinition<u64, u8> = TableDefinition::new("objects.reference_containers");
 const READINESS: TableDefinition<u64, u8> = TableDefinition::new("objects.readiness");
 const OBJECTS: TableDefinition<u64, &[u8]> = TableDefinition::new("objects");
 const FILE_INPUTS: TableDefinition<u64, &[u8]> = TableDefinition::new("files.inputs");
+const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<u64, &[u8]> = TableDefinition::new("files");
 const FILE_PATHS: TableDefinition<&str, u64> = TableDefinition::new("files.by_path");
 const LOOKUP: TableDefinition<(u8, &[u8]), u64> = TableDefinition::new("objects.by_role_key");
@@ -249,8 +303,6 @@ struct Project {
     #[serde(default)]
     input_tree_hash: String,
     #[serde(default)]
-    overlay_layout_hash: String,
-    #[serde(default)]
     role_counts: std::collections::BTreeMap<String, u64>,
     #[serde(default)]
     environment: std::collections::BTreeMap<String, Option<String>>,
@@ -276,7 +328,6 @@ struct FileRecord {
     syntax: Vec<typeql_protocol::lua::SyntaxError>,
     #[serde(default)]
     localized: bool,
-    overlay: Option<String>,
     revision: u64,
 }
 /// Commit guards never decode source texts or enumerate the file inventory.
@@ -288,7 +339,6 @@ struct FileInput {
     disk_hash: Option<String>,
     #[serde(default)]
     active_hash: Option<String>,
-    overlay: bool,
 }
 impl From<&FileRecord> for FileInput {
     fn from(file: &FileRecord) -> Self {
@@ -297,7 +347,6 @@ impl From<&FileRecord> for FileInput {
             semantic_hash: file.semantic_hash.clone(),
             disk_hash: file.disk_hash.clone(),
             active_hash: file.active_hash.clone(),
-            overlay: file.overlay.is_some(),
         }
     }
 }
@@ -449,6 +498,7 @@ fn has_runtime(role: Role, value: &serde_json::Value) -> bool {
 
 pub(crate) struct Store {
     name_draft: RefCell<Option<cells::NameDraft>>,
+    saved_name_owner: RefCell<Option<(String, bool)>>,
     composition_projections: RefCell<std::collections::BTreeSet<u64>>,
     call_frames: RefCell<Vec<calls::Frame>>,
     call_seen: RefCell<HashSet<String>>,
@@ -457,7 +507,8 @@ pub(crate) struct Store {
     database: RefCell<Option<std::sync::Arc<Database>>>,
     read_only: bool,
     pub(crate) cache_epoch: std::cell::Cell<u64>,
-    overlay: Option<overlay::Backend>,
+    pub(crate) saved_rebuild: std::cell::Cell<bool>,
+    completed_pending: RefCell<std::collections::BTreeMap<String, Option<String>>>,
     shared_path: Option<std::path::PathBuf>,
     configuration: RefCell<Option<(String, String)>>,
     input_snapshot: RefCell<Option<crate::inputs::Snapshot>>,
@@ -486,6 +537,9 @@ pub(crate) struct Store {
     publication_rows: RefCell<HashSet<u64>>,
     row_writes: std::cell::Cell<u64>,
     cell_creations: std::cell::Cell<u64>,
+    committed_writes: std::cell::Cell<u64>,
+    committed_tables: RefCell<std::collections::BTreeMap<String, u64>>,
+    cell_deletions: std::cell::Cell<u64>,
     type_inferences: std::cell::Cell<u64>,
     type_inference_hits: std::cell::Cell<u64>,
     model_writes: std::cell::Cell<u64>,
@@ -507,7 +561,6 @@ pub(crate) struct Store {
     position_cache:
         RefCell<std::collections::HashMap<String, Option<std::sync::Arc<source::PositionMap>>>>,
     write_transactions: std::cell::Cell<u64>,
-    volatile_input: std::cell::Cell<bool>,
     failure_checks: RefCell<std::collections::HashMap<(u64, String), bool>>,
     failure_files: RefCell<std::collections::HashMap<String, Option<String>>>,
     failure_disk: RefCell<std::collections::HashMap<String, crate::inputs::File>>,
@@ -521,372 +574,19 @@ impl Drop for Store {
     }
 }
 impl Store {
-    pub(crate) fn overlay(
-        base: std::sync::Arc<overlay::Snapshot>,
-        _path: &Path,
-    ) -> Result<Rc<Self>> {
-        let mut store = Self::state(base.database.clone(), None, false);
-        Rc::get_mut(&mut store).unwrap().overlay = Some(overlay::Backend::new(base));
-        store.database_opens.set(0);
-        store.begin()?;
-        store.initialize_schema()?;
-        Ok(store)
-    }
-    pub(crate) fn fork_context(&self) -> Result<Rc<Self>> {
-        let backend = self
-            .overlay
-            .as_ref()
-            .ok_or("cannot fork the saved writer")?;
-        if self.transaction.borrow().is_some() {
-            return Err("cannot fork an active write unit".into());
-        }
-        let mut store = Self::state(
-            self.database
-                .borrow()
-                .as_ref()
-                .ok_or("database closed")?
-                .clone(),
-            None,
-            false,
-        );
-        Rc::get_mut(&mut store).unwrap().overlay = Some(backend.pinned());
-        store.database_opens.set(0);
-        *store.configuration.borrow_mut() = self.configuration.borrow().clone();
-        *store.explicit_inputs.borrow_mut() = self.explicit_inputs.borrow().clone();
-        *store.pending_scopes.borrow_mut() = self.pending_scopes.borrow().clone();
-        *store.input_snapshot.borrow_mut() = self.input_snapshot.borrow().clone();
-        store.begin()?;
-        Ok(store)
-    }
-    pub(crate) fn snapshot(&self) -> Result<std::sync::Arc<overlay::Snapshot>> {
-        overlay::Snapshot::new(
-            self.database
-                .borrow()
-                .as_ref()
-                .ok_or("database closed")?
-                .clone(),
-        )
-    }
-    pub(crate) fn overlay_bytes(&self) -> u64 {
-        self.transaction
-            .borrow()
-            .as_ref()
-            .map(WriteTransaction::private_bytes)
-            .unwrap_or_else(|| self.overlay.as_ref().map_or(0, overlay::Backend::bytes))
-    }
-    pub(crate) fn overlay_records(&self) -> u64 {
-        self.overlay
-            .as_ref()
-            .map_or(0, |o| o.view.read().unwrap().1.records())
-    }
     pub(crate) fn model_revision(&self) -> u64 {
         self.project
             .borrow()
             .as_ref()
             .map_or(0, |p| p.model_revision)
     }
-    pub(crate) fn is_context(&self) -> bool {
-        self.overlay.is_some()
-    }
-    fn model_generation(&self) -> String {
-        // This identifies the prepared inputs, independent of request scratch
-        // and of which environment names a client has already reported.
-        let base = self
-            .overlay
-            .as_ref()
-            .map_or(self.read_revision(), |b| b.view.read().unwrap().0.revision);
-        let inputs = self.explicit_inputs.borrow();
-        let overlays: std::collections::BTreeMap<_, _> = inputs
-            .as_ref()
-            .map(|i| i.overlays.iter().collect())
-            .unwrap_or_default();
-        let project = self.project.borrow();
-        let environment: std::collections::BTreeMap<_, _> = project
-            .as_ref()
-            .map(|p| {
-                p.environment
-                    .iter()
-                    .filter(|(name, _)| {
-                        !matches!(
-                            name.as_str(),
-                            "TYPEQL_ENGINE_SESSION"
-                                | "TYPEQL_ENGINE_ID"
-                                | "TYPEQL_EXPLORER_URL"
-                                | "TYPEQL_EXPLORER_TOKEN"
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let fingerprint =
-            serde_json::to_vec(&(overlays, environment)).expect("model inputs serialize");
-        format!(
-            "{}:{base}:{:x}:{}",
+    fn model_generation(&self) -> Result<String> {
+        Ok(format!(
+            "{}:{}",
             crate::ENGINE_HASH,
-            Sha256::digest(fingerprint),
-            self.failure_context()
-        )
+            self.saved_files()?.revision()?
+        ))
     }
-    pub(crate) fn matches_base_inputs(&self) -> Result<bool> {
-        self.matches_saved_inputs(false)
-    }
-    fn matches_saved_inputs(&self, allow_new_documents: bool) -> Result<bool> {
-        let Some(backend) = &self.overlay else {
-            return Ok(true);
-        };
-        let view = backend.view.read().unwrap().clone();
-        let explicit = self.explicit_inputs.borrow();
-        let Some(inputs) = explicit.as_ref() else {
-            return Ok(false);
-        };
-        let paths = view
-            .0
-            .transaction
-            .open_table(FILE_PATHS)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        let files = view
-            .0
-            .transaction
-            .open_table(FILES)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        for (path, source) in &inputs.overlays {
-            let Some(id) = paths
-                .get(path.as_str())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            else {
-                // A new calling document is rebuilt from its supplied text.
-                // It must not prevent a reverted saved dependency from falling
-                // back to the common graph. Observed missing module candidates
-                // already have file IDs and still participate below.
-                if allow_new_documents && !Path::new(path).starts_with(&inputs.root) {
-                    continue;
-                }
-                return Ok(false);
-            };
-            let saved = files
-                .get(id.value())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let saved = saved.map(|v| decode::<FileRecord>(v.value())).transpose()?;
-            if saved.as_ref().and_then(|f| f.source.as_ref()) != source.as_ref() {
-                return Ok(false);
-            }
-        }
-        let meta = view
-            .0
-            .transaction
-            .open_table(META)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        let project = meta
-            .get("project")
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            .ok_or("missing base project")?;
-        let project: Project = decode(project.value())?;
-        for (name, hash) in &project.environment {
-            if matches!(
-                name.as_str(),
-                "TYPEQL_ENGINE_SESSION"
-                    | "TYPEQL_ENGINE_ID"
-                    | "TYPEQL_EXPLORER_URL"
-                    | "TYPEQL_EXPLORER_TOKEN"
-            ) {
-                continue;
-            }
-            if self.environment_hash(name) != *hash {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-    pub(crate) fn context_memory_limit(&self, bytes: u64) {
-        if let Some(overlay) = &self.overlay {
-            overlay
-                .limit
-                .store(bytes, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-    /// A new base starts a new delta. Buffered inputs are applied by the
-    /// context worker on its next unit, never by the saved writer's commit.
-    pub(crate) fn fresh_context_base(&self) -> Result<Option<Rc<Self>>> {
-        let Some(overlay) = &self.overlay else {
-            return Ok(None);
-        };
-        if self.transaction.borrow().is_some() {
-            return Err("active context unit".into());
-        }
-        let next = self.snapshot()?;
-        if next.revision == overlay.view.read().unwrap().0.revision {
-            return Ok(None);
-        }
-        let fresh = Self::overlay(next, Path::new("."))?;
-        *fresh.configuration.borrow_mut() = self.configuration.borrow().clone();
-        *fresh.explicit_inputs.borrow_mut() = self.explicit_inputs.borrow().clone();
-        *fresh.input_snapshot.borrow_mut() = self.input_snapshot.borrow().clone();
-        fresh.context_memory_limit(overlay.limit.load(std::sync::atomic::Ordering::Relaxed));
-        Ok(Some(fresh))
-    }
-    fn check_context_budget(&self) -> Result<()> {
-        let Some(overlay) = &self.overlay else {
-            return Ok(());
-        };
-        let limit = overlay.limit.load(std::sync::atomic::Ordering::Relaxed);
-        let (bytes, records) = self
-            .transaction
-            .borrow()
-            .as_ref()
-            .map(WriteTransaction::layer_usage)
-            .unwrap_or_default();
-        if bytes > limit {
-            eprintln!("typeql-context: bytes={bytes} records={records} limit={limit}");
-            return Err(crate::CoreError::Limit(format!(
-                "Context layer memory limit exceeded: {bytes} bytes, {records} records, limit {limit} bytes"
-            )));
-        }
-        Ok(())
-    }
-    /// Only a change wave may compute a private replacement of a saved object.
-    pub(super) fn context_compute(&self, id: Option<u64>, path: Option<&str>) -> Result<()> {
-        let Some(backend) = &self.overlay else {
-            return Ok(());
-        };
-        // Module inventory checks only its own units. Once those inputs have
-        // settled, validate the affected semantic graph once before the factory.
-        if path.is_none() {
-            self.check_dirty()?;
-        }
-        let view = backend.view.read().unwrap();
-        let inputs = self.explicit_inputs.borrow();
-        let Some(inputs) = inputs.as_ref() else {
-            return Err(crate::CoreError::Preparing);
-        };
-        let selector = inputs
-            .environment
-            .get("TYPEQL_PROJECT_MODULE")
-            .map(String::as_str)
-            .unwrap_or("project");
-        let selectors = view
-            .0
-            .transaction
-            .open_table(SELECTORS)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        let registry = selectors
-            .get((Role::Definition as u8, selector))
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            .map(|v| v.value());
-        let objects = view
-            .0
-            .transaction
-            .open_table(OBJECTS)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        #[derive(Deserialize)]
-        struct Header {
-            #[serde(default)]
-            deleted: bool,
-        }
-        // A failed later wave can leave independent base objects Current.
-        // The coordinator waits for publication; the checks below still forbid
-        // recomputing any common object. An empty cold base has no registry.
-        let ready = registry
-            .map(|id| -> Result<bool> {
-                let row = objects
-                    .get(id)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                Ok(row
-                    .map(|v| decode::<Header>(v.value()))
-                    .transpose()?
-                    .is_some_and(|h| !h.deleted))
-            })
-            .transpose()?
-            .unwrap_or(false);
-        if !ready {
-            return Err(crate::CoreError::Preparing);
-        }
-        let paths = view
-            .0
-            .transaction
-            .open_table(FILE_PATHS)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        let files = view
-            .0
-            .transaction
-            .open_table(FILES)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        let mut changed = HashSet::new();
-        // Environment values are private semantic inputs too. A module that
-        // observes one can differ even when its saved text is unchanged.
-        let metadata = view
-            .0
-            .transaction
-            .open_table(META)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        let base_project = metadata
-            .get("project")
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            .ok_or("missing base project")?;
-        let base_project: Project = decode(base_project.value())?;
-        for (name, expected) in base_project.environment {
-            if matches!(
-                name.as_str(),
-                "TYPEQL_ENGINE_SESSION"
-                    | "TYPEQL_ENGINE_ID"
-                    | "TYPEQL_EXPLORER_URL"
-                    | "TYPEQL_EXPLORER_TOKEN"
-            ) {
-                continue;
-            }
-            if self.environment_hash(&name) != expected {
-                let selector = format!("environment:{name}");
-                if let Some(id) = selectors
-                    .get((Role::Definition as u8, selector.as_str()))
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                {
-                    changed.insert(id.value());
-                }
-            }
-        }
-        let mut direct = false;
-        for (name, source) in &inputs.overlays {
-            let file = paths
-                .get(name.as_str())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|v| v.value());
-            let saved = file
-                .map(|id| -> Result<Option<FileRecord>> {
-                    files
-                        .get(id)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        .map(|v| decode(v.value()))
-                        .transpose()
-                })
-                .transpose()?
-                .flatten();
-            let fingerprint = source.as_deref().map(typeql_protocol::lua::fingerprint);
-            if saved.as_ref().and_then(|f| f.semantic_hash.as_ref()) != fingerprint.as_ref() {
-                if path == Some(name.as_str()) {
-                    direct = true;
-                }
-                if let Some(id) = file {
-                    changed.insert(id);
-                }
-            }
-        }
-        if direct {
-            return Ok(());
-        }
-        drop(view);
-        let mut todo = id.into_iter().collect::<Vec<_>>();
-        let mut seen = HashSet::new();
-        while let Some(id) = todo.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            if changed.contains(&id) {
-                return Ok(());
-            }
-            todo.extend(self.dependencies_of(id)?);
-        }
-        Err(crate::CoreError::Preparing)
-    }
-
     fn note_pending_scope(&self, id: u64, bytes: &[u8]) -> Result<bool> {
         if record_field::<Role>(bytes, "role")?.is_some_and(|(role, _, _)| role == Role::Definition)
         {
@@ -931,6 +631,9 @@ impl Store {
         self.decoded_bytes.set(0);
         self.row_writes.set(0);
         self.cell_creations.set(0);
+        self.committed_writes.set(0);
+        self.committed_tables.borrow_mut().clear();
+        self.cell_deletions.set(0);
         self.type_inferences.set(0);
         self.type_inference_hits.set(0);
         self.model_writes.set(0);
@@ -940,7 +643,6 @@ impl Store {
         self.commits.set(0);
         self.commit_ns.set(0);
         self.write_transactions.set(0);
-        self.volatile_input.set(false);
     }
     pub(crate) fn memory() -> Result<Rc<Self>> {
         let db = Database::builder()
@@ -993,95 +695,14 @@ impl Store {
                 .as_ref()
                 .ok_or("database closed")?
                 .clone(),
-            snapshot: Some(match &self.overlay {
-                Some(overlay) => overlay.pinned(),
-                None => overlay::Backend::new(self.snapshot()?),
-            }),
             explorer: None,
             semantic_revision: self.semantic_revision(),
-            base_epoch: self.overlay.as_ref().map_or(0, |backend| {
-                backend.view.read().unwrap().1.semantic_base_epoch
-            }),
-            live_backend: self.overlay.clone(),
-            saved_inputs: self.matches_base_inputs()?,
+            configuration: self.configuration.borrow().clone(),
         })
     }
     pub(crate) fn reader(model: &crate::PublishedModel) -> Result<Rc<Self>> {
-        let mut store = Self::state(model.database.clone(), None, true);
-        Rc::get_mut(&mut store).unwrap().overlay = model
-            .live_backend
-            .as_ref()
-            .or(model.snapshot.as_ref())
-            .map(overlay::Backend::pinned);
-        store.begin()?;
-        store.ensure_project()?;
-        Ok(store)
-    }
-    pub(crate) fn signal_buffers(
-        &self,
-        buffers: &std::collections::HashMap<String, Option<String>>,
-    ) -> Result<bool> {
-        let mut changed = Vec::new();
-        for (path, source) in buffers {
-            let Some(file) = self.source_record(path)? else {
-                continue;
-            };
-            if file.source.as_ref() == source.as_ref() {
-                continue;
-            }
-            let fingerprint = source.as_deref().map(typeql_protocol::lua::fingerprint);
-            if file.semantic_hash != fingerprint {
-                changed.extend(self.source_changes(&file, source.as_deref(), false)?);
-            }
-        }
-        if changed.is_empty() && self.transaction.borrow().is_none() {
-            return Ok(false);
-        }
-        self.invalidate(&changed)?;
-        // Publish flags only. No evaluation, input validation or disk writer is
-        // involved. The shared layer also protects against an older writer.
-        if let Some(tx) = self.transaction.borrow_mut().take() {
-            tx.commit()
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        }
-        self.read_transaction.borrow_mut().take();
-        self.begin()?;
-        Ok(true)
-    }
-    pub(crate) fn signal_environment(&self, hashes: &serde_json::Value) -> Result<bool> {
-        let mut changed = Vec::new();
-        for (name, hash) in hashes.as_object().into_iter().flatten() {
-            let Some(id) =
-                self.find_selected_id(Role::Definition, &format!("environment:{name}"))?
-            else {
-                continue;
-            };
-            if let Some(facade::Definition::Environment { hash: previous, .. }) =
-                self.load::<_, facade::Definition>(Role::Definition, &id)?
-            {
-                if previous.as_deref() != hash.as_str() {
-                    changed.push(id);
-                }
-            }
-        }
-        if changed.is_empty() {
-            return Ok(false);
-        }
-        self.invalidate(&changed)?;
-        if let Some(tx) = self.transaction.borrow_mut().take() {
-            tx.commit()
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        }
-        self.read_transaction.borrow_mut().take();
-        Ok(true)
-    }
-    pub(crate) fn signal_reader(model: &crate::PublishedModel) -> Result<Rc<Self>> {
-        let mut store = Self::state(model.database.clone(), None, false);
-        Rc::get_mut(&mut store).unwrap().overlay = model
-            .live_backend
-            .as_ref()
-            .or(model.snapshot.as_ref())
-            .cloned();
+        let store = Self::state(model.database.clone(), None, true);
+        *store.configuration.borrow_mut() = model.configuration.clone();
         store.begin()?;
         store.ensure_project()?;
         Ok(store)
@@ -1093,6 +714,7 @@ impl Store {
     ) -> Rc<Self> {
         let store = Rc::new(Self {
             name_draft: Default::default(),
+            saved_name_owner: Default::default(),
             composition_projections: Default::default(),
             call_frames: Default::default(),
             call_seen: Default::default(),
@@ -1101,7 +723,8 @@ impl Store {
             database: RefCell::new(Some(database)),
             read_only,
             cache_epoch: Default::default(),
-            overlay: None,
+            saved_rebuild: Default::default(),
+            completed_pending: Default::default(),
             shared_path,
             configuration: RefCell::new(None),
             input_snapshot: RefCell::new(None),
@@ -1130,6 +753,9 @@ impl Store {
             publication_rows: Default::default(),
             row_writes: Default::default(),
             cell_creations: Default::default(),
+            committed_writes: Default::default(),
+            committed_tables: Default::default(),
+            cell_deletions: Default::default(),
             type_inferences: Default::default(),
             type_inference_hits: Default::default(),
             model_writes: Default::default(),
@@ -1150,7 +776,6 @@ impl Store {
             source_analysis: Default::default(),
             position_cache: Default::default(),
             write_transactions: Default::default(),
-            volatile_input: Default::default(),
             failure_checks: Default::default(),
             failure_files: Default::default(),
             failure_disk: Default::default(),
@@ -1159,19 +784,44 @@ impl Store {
         store
     }
     fn initialize_schema(&self) -> Result<()> {
-        if let Some(tx) = self.read_transaction.borrow().as_ref() {
+        let existing = if let Some(tx) = self.read_transaction.borrow().as_ref() {
             match tx.open_table(META) {
-                Ok(meta)
-                    if meta
-                        .get("project")
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        .is_some() =>
-                {
-                    return Ok(())
-                }
-                Ok(_) | Err(redb::TableError::TableDoesNotExist(_)) => {}
+                Ok(meta) => meta
+                    .get("project")
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .map(|bytes| decode::<Project>(bytes.value()).ok()),
+                Err(redb::TableError::TableDoesNotExist(_)) => None,
                 Err(error) => return Err(crate::CoreError::Storage(error.to_string())),
             }
+        } else {
+            None
+        };
+        if let Some(project) = &existing {
+            if project.as_ref().is_some_and(|p| {
+                p.schema_version == SCHEMA_VERSION
+                    && p.codec_hash == codec_hash()
+                    && (p.engine_hash.is_empty() || p.engine_hash == crate::ENGINE_HASH)
+            }) {
+                return Ok(());
+            }
+            // The semantic database is a disposable cache. A code/schema change
+            // discards it before startup records saved hashes; no source is parsed.
+            self.write(|tx| {
+                macro_rules! normal {
+                    ($table:path,$effect:ident,$reset:ident) => {
+                        tx.delete_table($table)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    };
+                }
+                macro_rules! multi {
+                    ($table:path,$effect:ident,$reset:ident) => {
+                        tx.delete_multimap_table($table)
+                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    };
+                }
+                tables!(normal, multi);
+                Ok(())
+            })?;
         }
         self.write(|tx| {
             let mut meta = tx
@@ -1203,7 +853,6 @@ impl Store {
                     root: String::new(),
                     engine_hash: String::new(),
                     input_tree_hash: String::new(),
-                    overlay_layout_hash: String::new(),
                     role_counts: Default::default(),
                     environment: Default::default(),
                 })?;
@@ -1247,18 +896,14 @@ impl Store {
         if self.transaction.borrow().is_some() || self.read_transaction.borrow().is_some() {
             return Err("storage command already active".into());
         }
-        *self.read_transaction.borrow_mut() = Some(if let Some(overlay) = &self.overlay {
-            ReadTransaction::memory(overlay)
-        } else {
-            ReadTransaction::Disk(
-                self.database
-                    .borrow()
-                    .as_ref()
-                    .ok_or("semantic database is closed")?
-                    .begin_read()
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
-            )
-        });
+        *self.read_transaction.borrow_mut() = Some(ReadTransaction::Disk(
+            self.database
+                .borrow()
+                .as_ref()
+                .ok_or("semantic database is closed")?
+                .begin_read()
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
+        ));
         self.check_cache.borrow_mut().clear();
         self.semantic_versions.borrow_mut().clear();
         Ok(())
@@ -1270,18 +915,13 @@ impl Store {
         if self.read_transaction.borrow_mut().take().is_none() {
             return Err("graph write outside a storage command".into());
         }
-        let mut transaction = if let Some(overlay) = &self.overlay {
-            WriteTransaction::memory(overlay)
-        } else {
-            transaction::disk(
-                self.database
-                    .borrow()
-                    .as_ref()
-                    .ok_or("semantic database is closed")?
-                    .begin_write()
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
-            )
-        };
+        let mut transaction = WriteTransaction::staged(
+            self.database
+                .borrow()
+                .as_ref()
+                .ok_or("semantic database is closed")?
+                .clone(),
+        )?;
         transaction
             .set_durability(redb::Durability::Immediate)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
@@ -1303,10 +943,20 @@ impl Store {
             .split_once("/lua/typeql/")
             .map(|(_, suffix)| format!("typeql/{suffix}"))
             .unwrap_or(normalized);
-        let configuration = self.configuration.borrow();
-        let relative = configuration
+        let root = self
+            .configuration
+            .borrow()
             .as_ref()
-            .and_then(|(root, _)| Path::new(&normalized).strip_prefix(root).ok())
+            .map(|(root, _)| root.clone())
+            .or_else(|| {
+                self.project
+                    .borrow()
+                    .as_ref()
+                    .map(|project| project.root.clone())
+            });
+        let relative = root
+            .as_ref()
+            .and_then(|root| Path::new(&normalized).strip_prefix(root).ok())
             .unwrap_or_else(|| Path::new(&normalized));
         let relative = relative.to_string_lossy();
         let relative = relative.strip_prefix("./").unwrap_or(&relative);
@@ -1531,7 +1181,9 @@ impl Store {
     }
     fn commit_unit(&self) -> Result<()> {
         let started = std::time::Instant::now();
-        self.validate_inputs()?;
+        if !self.saved_rebuild.get() {
+            self.validate_inputs()?;
+        }
         let validated = started.elapsed();
         if self.input_conflict.get() {
             return Err(crate::CoreError::InputConflict(format!(
@@ -1602,7 +1254,9 @@ impl Store {
                 Ok(())
             })?;
         }
-        self.check_context_budget()?;
+        if let Some(tx) = self.transaction.borrow_mut().as_mut() {
+            tx.complete_pending(self.completed_pending.take());
+        }
         if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
             eprintln!(
                 "typeql-commit: validate {:?}, outputs {:?}, scopes {:?}, compact {:?}",
@@ -1613,6 +1267,20 @@ impl Store {
             );
         }
 
+        let (writes, deletions) = self
+            .transaction
+            .borrow()
+            .as_ref()
+            .map(WriteTransaction::staged_counts)
+            .unwrap_or_default();
+        *self.committed_tables.borrow_mut() = self
+            .transaction
+            .borrow()
+            .as_ref()
+            .map(WriteTransaction::staged_tables)
+            .unwrap_or_default();
+        self.committed_writes.set(writes);
+        self.cell_deletions.set(deletions);
         let begin = std::time::Instant::now();
         self.transaction
             .borrow_mut()
@@ -1627,7 +1295,16 @@ impl Store {
             .set(self.commit_ns.get() + begin.elapsed().as_nanos() as u64);
         Ok(())
     }
+    pub(crate) fn abort_unit_names(&self) {
+        let mut current = self.name_draft.borrow_mut();
+        if let Some(draft) = current.as_mut().filter(|draft| draft.wave) {
+            draft.depth = 1;
+        } else {
+            current.take();
+        }
+    }
     pub(crate) fn abort(&self) -> Result<()> {
+        self.saved_name_owner.borrow_mut().take();
         self.name_draft.borrow_mut().take();
         self.composition_projections.borrow_mut().clear();
         self.call_frames.borrow_mut().clear();
@@ -1720,9 +1397,6 @@ impl Store {
         self.ensure_project()?;
         let mut project = self.project.borrow_mut();
         let project = project.as_mut().unwrap();
-        if self.overlay.is_some() {
-            project.next_id = project.next_id.max(1u64 << 52);
-        }
         project.next_id = project.next_id.max(self.object_id_floor.get());
         let id = project.next_id;
         project.next_id = id.checked_add(1).ok_or("object ID space exhausted")?;
@@ -2925,7 +2599,19 @@ impl Store {
         Ok(id)
     }
     pub(crate) fn stats(&self) -> serde_json::Value {
-        serde_json::json!({"marked":self.marked.replace(0),"checked_without_execution":self.checked.replace(0),"object_reads":self.reads.get(),"decoded_bytes":self.decoded_bytes.get(),"record_read_bytes":self.decoded_bytes.get(),"record_write_bytes":self.row_write_bytes.get(),"object_writes":self.row_writes.get(),"cells_created":self.cell_creations.get(),"type_inferences":self.type_inferences.get(),"type_inference_hits":self.type_inference_hits.get(),"model_writes":self.model_writes.get(),"models_recomputed":self.models_recomputed.get(),"models_checked_without_execution":self.models_checked.get(),"commits":self.commits.get(),"write_transactions":self.write_transactions.get(),"durable_commit_ns":self.commit_ns.get()})
+        let (writes, deleted) = self
+            .transaction
+            .borrow()
+            .as_ref()
+            .map(WriteTransaction::staged_counts)
+            .unwrap_or((self.committed_writes.get(), self.cell_deletions.get()));
+        let write_tables = self
+            .transaction
+            .borrow()
+            .as_ref()
+            .map(WriteTransaction::staged_tables)
+            .unwrap_or_else(|| self.committed_tables.borrow().clone());
+        serde_json::json!({"write_tables":write_tables,"marked":self.marked.replace(0),"checked_without_execution":self.checked.replace(0),"object_reads":self.reads.get(),"decoded_bytes":self.decoded_bytes.get(),"record_read_bytes":self.decoded_bytes.get(),"record_write_bytes":self.row_write_bytes.get(),"object_writes":self.row_writes.get(),"cells_created":self.cell_creations.get(),"writes":writes,"cells_deleted":deleted,"type_inferences":self.type_inferences.get(),"type_inference_hits":self.type_inference_hits.get(),"model_writes":self.model_writes.get(),"models_recomputed":self.models_recomputed.get(),"models_checked_without_execution":self.models_checked.get(),"commits":self.commits.get(),"write_transactions":self.write_transactions.get(),"durable_commit_ns":self.commit_ns.get()})
     }
     fn audit(&self) -> Result<serde_json::Value> {
         use serde_json::json;
@@ -3080,7 +2766,6 @@ impl Store {
                         last_good: None,
                         syntax: vec![],
                         localized: true,
-                        overlay: None,
                         revision: 0,
                     })
                 })
@@ -3191,9 +2876,6 @@ impl Store {
                     .transpose()
             })?;
             let Some(input) = input else { continue };
-            if input.overlay {
-                continue;
-            }
             let actual = self.current_input(Path::new(&input.path))?;
             if actual.semantic_hash.as_ref().or(actual.hash.as_ref())
                 != input.semantic_hash.as_ref()
@@ -3240,54 +2922,6 @@ impl Store {
             self.input_conflict.set(true);
         }
         Ok(())
-    }
-    pub(crate) fn validate_context_inputs(
-        &self,
-        latest: &std::collections::HashMap<String, Option<String>>,
-    ) -> Result<()> {
-        for path in self
-            .explicit_inputs
-            .borrow()
-            .iter()
-            .flat_map(|inputs| inputs.overlays.keys())
-        {
-            if !latest.contains_key(path) {
-                return Err(crate::CoreError::InputConflict(format!(
-                    "Context buffer closed before publication: {path}"
-                )));
-            }
-        }
-        read!(self, tx, {
-            let inputs = tx
-                .open_table(FILE_INPUTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let paths = tx
-                .open_table(FILE_PATHS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            // Proof pruning can make a capture current without evaluating its
-            // module. Its configured inputs must still match the latest signal.
-            for (path, expected) in latest {
-                let Some(id) = paths
-                    .get(path.as_str())
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                else {
-                    continue;
-                };
-                if let Some(row) = inputs
-                    .get(id.value())
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                {
-                    let input: FileInput = decode(row.value())?;
-                    if expected != &input.semantic_hash {
-                        return Err(crate::CoreError::InputConflict(format!(
-                            "Context input changed before publication: {}",
-                            input.path
-                        )));
-                    }
-                }
-            }
-            Ok(())
-        })
     }
     /// A cache hit still reads its original inputs. Register them for the
     /// command's commit guard without traversing a module's exported graph.
@@ -3430,101 +3064,16 @@ impl Store {
                 project.input_tree_hash != input_tree_hash,
                 !engine_hash.is_empty() && !project.engine_hash.is_empty() && project.engine_hash != engine_hash);
         }
-        #[derive(Deserialize)]
-        struct Input {
-            path: String,
-            source: Option<String>,
-        }
-        let inputs = if let Some(explicit) = self.explicit_inputs.borrow().as_ref() {
-            explicit.overlays.clone()
-        } else {
-            let input_manifest = match std::env::var_os("TYPEQL_STORE_INPUTS_FILE") {
-                Some(path) => std::fs::read_to_string(&path).map_err(|e| {
-                    format!("storage input manifest {}: {e}", Path::new(&path).display())
-                })?,
-                None => std::env::var("TYPEQL_STORE_INPUTS").unwrap_or_else(|_| "[]".into()),
-            };
-            let inputs: Vec<Input> = serde_json::from_str(&input_manifest)
-                .map_err(|e| crate::CoreError::Storage(format!("storage input manifest: {e}")))?;
-            let inputs: std::collections::HashMap<String, Option<String>> = inputs
-                .into_iter()
-                .map(|input| {
-                    let path = std::path::absolute(&input.path)
-                        .unwrap_or_else(|_| Path::new(&input.path).to_owned())
-                        .to_string_lossy()
-                        .into_owned();
-                    (path, input.source)
-                })
-                .collect();
-            inputs
-        };
-        // A new Lua owner has no unsaved buffers. Validate every recorded input
-        // before it can read a ready object; v1 rebuilds the whole model.
-        let new_paths: Vec<_> = inputs
-            .iter()
-            .filter(|(path, source)| source.is_some() && snapshot.hash(Path::new(path)).is_none())
-            .map(|(path, _)| path)
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let overlay_layout = if new_paths.is_empty() {
-            String::new()
-        } else {
-            format!("{:x}", Sha256::digest(encode(&new_paths)?))
-        };
-        let overlay_layout_changed =
-            self.project.borrow().as_ref().unwrap().overlay_layout_hash != overlay_layout;
-        let module_name = |path: &str| {
-            let relative = Path::new(path).strip_prefix(&root).ok()?.to_str()?;
-            let relative = relative
-                .strip_prefix("lua/")
-                .unwrap_or(relative)
-                .strip_suffix(".lua")?;
-            Some(
-                relative
-                    .strip_suffix("/init")
-                    .unwrap_or(relative)
-                    .to_owned(),
-            )
-        };
-        let introduced: HashSet<_> = if overlay_layout_changed {
-            new_paths
-                .iter()
-                .filter_map(|path| module_name(path))
-                .collect()
-        } else {
-            HashSet::new()
-        };
-        let policy_changed = hard_reset || !engine_hash.is_empty()
-            && self.project.borrow().as_ref().unwrap().engine_hash != engine_hash;
+        let policy_changed = hard_reset
+            || !engine_hash.is_empty()
+                && self.project.borrow().as_ref().unwrap().engine_hash != engine_hash;
         let mut changed = incompatible;
         let mut changed_files = Vec::new();
         let mut file_updates = Vec::new();
         let mut current = Vec::new();
         for header in files {
-            // A new overlay can shadow another candidate for the same module.
-            // Unrelated new consumers do not invalidate the saved registry.
-            if module_name(&header.path).is_some_and(|name| introduced.contains(&name)) {
-                changed_files.push(header.id);
-            }
             let hash = snapshot.hash(Path::new(&header.path)).map(str::to_owned);
-            let overlay = inputs
-                .get(&header.path)
-                .cloned()
-                .flatten()
-                .filter(|text| Some(format!("{:x}", Sha256::digest(text.as_bytes()))) != hash);
-            let active_hash = overlay
-                .as_ref()
-                .map(|text| format!("{:x}", Sha256::digest(text.as_bytes())))
-                .or_else(|| hash.clone());
-            if inputs.contains_key(&header.path)
-                && std::env::var_os("TYPEQL_STORAGE_TRACE").is_some()
-            {
-                eprintln!(
-                    "typeql-overlay-input: {} {:?} -> {:?}",
-                    header.path, header.active_hash, active_hash
-                );
-            }
+            let active_hash = hash.clone();
             if active_hash == header.active_hash && hash == header.disk_hash && !policy_changed {
                 current.push(header);
                 continue;
@@ -3537,13 +3086,13 @@ impl Store {
                 .extension()
                 .is_some_and(|e| e == "lua")
             {
-                overlay.clone().or_else(|| {
+                (|| {
                     if file.active_hash == active_hash {
                         file.source.clone()
                     } else {
                         std::fs::read_to_string(&file.path).ok()
                     }
-                })
+                })()
             } else {
                 None
             };
@@ -3595,7 +3144,6 @@ impl Store {
                 file.constructor = None;
             }
             file.source = source;
-            file.overlay = overlay;
             if file != before
                 || header.active_hash != file.active_hash
                 || header.disk_hash != file.disk_hash
@@ -3606,6 +3154,15 @@ impl Store {
         }
         let sdk_semantics_hash = sdk_input_hash(&snapshot);
         *self.input_snapshot.borrow_mut() = Some(snapshot);
+        // Record previously unseen saved inputs in the wave before Lua runs.
+        // These are file records, not module roots or lexical publications.
+        if self.saved_rebuild.get() {
+            for path in self.saved_files()?.pending()?.keys() {
+                if self.source_record(path)?.is_none() {
+                    self.file(path)?;
+                }
+            }
+        }
         if !changed {
             let affected = if changed_files.is_empty() {
                 0
@@ -3646,9 +3203,8 @@ impl Store {
                 );
             }
         }
-        // An unobserved editor buffer is not a dependency of the saved model.
-        // Existing dependencies above are checked against their active overlay;
-        // new files are recorded if the command actually reads them.
+        // New saved files are recorded when execution observes them. Sources
+        // already observed above retain their immutable semantic identity.
         if changed {
             self.write(|tx| {
                 tx.delete_table(checks::CHECKS)
@@ -3732,7 +3288,6 @@ impl Store {
             let mut project = self.project.borrow_mut();
             let project = project.as_mut().unwrap();
             if changed
-                || overlay_layout_changed
                 || project.schema_version != SCHEMA_VERSION
                 || project.codec_hash != codec_hash()
                 || project.input_tree_hash != input_tree_hash
@@ -3745,7 +3300,6 @@ impl Store {
             project.codec_hash = codec_hash();
             project.input_tree_hash = input_tree_hash;
             project.sdk_semantics_hash = sdk_semantics_hash;
-            project.overlay_layout_hash = overlay_layout;
             if !root.is_empty() {
                 project.root = root.into();
             }
@@ -3796,7 +3350,7 @@ impl Store {
         // not change. Missing optional descriptors are tracked as absent inputs.
         if !root.is_empty() {
             for name in ["typeql.json", "typeql.local.json", "typeql.lock"] {
-                self.file(&Path::new(root).join(name).to_string_lossy(), None)?;
+                self.file(&Path::new(root).join(name).to_string_lossy())?;
             }
         }
         // Input preparation publishes invalidation. The writer's requested
@@ -3814,12 +3368,12 @@ impl Store {
         }
         self.command_inputs.borrow_mut().insert(id);
     }
-    fn file(&self, path: &str, overlay: Option<Option<String>>) -> Result<u64> {
+    fn file(&self, path: &str) -> Result<u64> {
         let path = std::path::absolute(path)
             .unwrap_or_else(|_| Path::new(path).to_owned())
             .to_string_lossy()
             .into_owned();
-        if overlay.is_none() {
+        {
             let cached = self.file_cache.borrow().get(&path).copied();
             let unchanged = self
                 .input_snapshot
@@ -3856,6 +3410,13 @@ impl Store {
                 .transpose();
             value
         })?;
+        if self.saved_rebuild.get() {
+            if let Some(id) = existing {
+                self.observe_file(id);
+                self.file_cache.borrow_mut().insert(path, id);
+                return Ok(id);
+            }
+        }
         let cached = self
             .input_snapshot
             .borrow()
@@ -3871,24 +3432,17 @@ impl Store {
         if let Some(snapshot) = self.input_snapshot.borrow_mut().as_mut() {
             snapshot.files.insert(Path::new(&path).to_owned(), input);
         }
-        let overlay = overlay.unwrap_or_else(|| old.as_ref().and_then(|file| file.overlay.clone()));
-        let overlay = overlay
-            .filter(|text| Some(format!("{:x}", Sha256::digest(text.as_bytes()))) != disk_hash);
-        let active_hash = overlay
+        let active_hash = disk_hash.clone();
+        if old
             .as_ref()
-            .map(|text| format!("{:x}", Sha256::digest(text.as_bytes())))
-            .or_else(|| disk_hash.clone());
-        if old.as_ref().is_some_and(|file| {
-            file.disk_hash == disk_hash
-                && file.active_hash == active_hash
-                && file.overlay == overlay
-        }) {
+            .is_some_and(|file| file.disk_hash == disk_hash && file.active_hash == active_hash)
+        {
             self.ensure_project()?;
             self.file_cache.borrow_mut().insert(path, id);
             return Ok(id);
         }
         let source = if Path::new(&path).extension().is_some_and(|e| e == "lua") {
-            overlay.clone().or_else(|| {
+            (|| {
                 if old
                     .as_ref()
                     .is_some_and(|file| file.active_hash == active_hash)
@@ -3897,7 +3451,7 @@ impl Store {
                 } else {
                     std::fs::read_to_string(&path).ok()
                 }
-            })
+            })()
         } else {
             None
         };
@@ -3954,7 +3508,6 @@ impl Store {
             syntax,
             localized,
             source,
-            overlay,
             revision,
         };
         self.changed.set(true);
@@ -4020,7 +3573,9 @@ impl Store {
                 .ok_or_else(|| crate::CoreError::Storage(format!("missing storage {name}")))
         };
         match request["method"].as_str().unwrap_or("") {
-            "constructor_get" | "constructor_put" | "constructor_cancel" => calls::evaluate(self, request),
+            "constructor_get" | "constructor_put" | "constructor_cancel" => {
+                calls::evaluate(self, request)
+            }
             "module_get" | "module_put" | "module_work" => modules::evaluate(self, request),
             "definitions_seal" => {
                 let ids = request["ids"]
@@ -4043,11 +3598,9 @@ impl Store {
                     if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
                         eprintln!("typeql-storage: volatile input {event}");
                     }
-                    self.volatile_input.set(true);
                 }
                 Ok(json!(true))
             }
-            "reuse_allowed" => Ok(json!(!self.volatile_input.get())),
             "check_dirty" => {
                 if let Some(roots) = request["roots"].as_array() {
                     let roots = roots
@@ -4251,7 +3804,6 @@ impl Store {
             | "definition_get"
             | "definition_location"
             | "registry_put"
-            | "context_compute"
             | "registry_get"
             | "registry_functions"
             | "registry_inputs"
@@ -4260,7 +3812,10 @@ impl Store {
             | "application_put" => facade::evaluate(self, request),
             "identity" => {
                 let mut parts = request["parts"].clone();
-                if matches!(request["kind"].as_str(), Some("nominal-dimension" | "refinement")) {
+                if matches!(
+                    request["kind"].as_str(),
+                    Some("nominal-dimension" | "refinement")
+                ) {
                     if let Some(module) = parts["module"].as_str() {
                         parts["module"] = json!(self.module_namespace(module));
                     }
@@ -4283,7 +3838,7 @@ impl Store {
                     .ok_or("missing proposed source symbol")?
             )?)),
             "audit" => self.audit(),
-            "model_generation" => Ok(json!(self.model_generation())),
+            "model_generation" => Ok(json!(self.model_generation()?)),
             "stats" => Ok(self.stats()),
             "meta" => {
                 self.ensure_project()?;
@@ -4294,7 +3849,7 @@ impl Store {
                 let path = request["path"].as_str().ok_or("missing byte input path")?;
                 let groups = self.input_group.replace(Vec::new());
                 let isolation = self.input_isolation.replace(Vec::new());
-                let observed = self.file(path, None);
+                let observed = self.file(path);
                 *self.input_group.borrow_mut() = groups;
                 *self.input_isolation.borrow_mut() = isolation;
                 observed?;
@@ -4331,13 +3886,8 @@ impl Store {
                 Ok(json!(id))
             }
             "file" => {
-                let overlay = if request.get("overlay").is_some() {
-                    Some(request["overlay"].as_str().map(str::to_owned))
-                } else {
-                    None
-                };
-                let path = request["path"].as_str().ok_or("missing file path")?;
-                let id = self.file(path, overlay)?;
+                let path = request["path"].as_str().ok_or("missing source path")?;
+                let id = self.file(path)?;
                 if let Some(source) = request["loaded_source"].as_str() {
                     let file = self.source_record(path)?.ok_or("missing module source")?;
                     if self
@@ -4382,7 +3932,7 @@ impl Store {
                 let old: Option<Scope> = self.load(Role::Scope, &id)?;
                 let owner_file_id = request["path"]
                     .as_str()
-                    .map(|path| self.file(path, None))
+                    .map(|path| self.file(path))
                     .transpose()?
                     .or_else(|| old.as_ref().and_then(|scope| scope.owner_file_id));
                 if self.bound_scopes.borrow_mut().insert(id) {
@@ -4449,7 +3999,7 @@ impl Store {
                 let name = request["name"].as_str().ok_or("missing binding name")?;
                 let file_id = request["path"]
                     .as_str()
-                    .map(|path| self.file(path, None))
+                    .map(|path| self.file(path))
                     .transpose()?;
                 let target_id = if request["function"] == true && request["target_id"].is_null() {
                     let selector = format!("{scope_id}:{name}");
@@ -4457,7 +4007,7 @@ impl Store {
                     let function = Function {
                         file_id: request["function_path"]
                             .as_str()
-                            .map(|path| self.file(path, None))
+                            .map(|path| self.file(path))
                             .transpose()?
                             .or(file_id),
                         selector: request["selector"].as_str().unwrap_or(name).into(),
@@ -4847,18 +4397,23 @@ mod tests {
         let value = db.allocate().unwrap();
         let declaration = db.allocate().unwrap();
         let input = |hash: &str| facade::Definition::Environment {
-            name: "INPUT".into(), hash: Some(hash.into()),
+            name: "INPUT".into(),
+            hash: Some(hash.into()),
         };
-        db.save(Role::Definition, &environment, &input("before")).unwrap();
+        db.save(Role::Definition, &environment, &input("before"))
+            .unwrap();
         db.save(Role::Metric, &value, &"before".to_owned()).unwrap();
-        db.input_group.borrow_mut().push(HashSet::from([environment]));
+        db.input_group
+            .borrow_mut()
+            .push(HashSet::from([environment]));
         let body = json!({"cell":"resolved-cell","project":900,"name":"field","domain":"1","result":"1","application":{"value":value}});
         db.save(Role::Declaration, &declaration, &body).unwrap();
         db.input_group.borrow_mut().pop();
         db.commit().unwrap();
         db.reset_request();
         db.begin().unwrap();
-        db.save(Role::Definition, &environment, &input("after")).unwrap();
+        db.save(Role::Definition, &environment, &input("after"))
+            .unwrap();
         assert!(!db.invalidated(declaration).unwrap());
         // Native value changes are still checked until those projections have
         // also moved to direct cell reads. Removing an ambient group does not
@@ -4975,11 +4530,11 @@ mod tests {
         store
             .evaluate(&json!({"method":"input_group_begin"}))
             .unwrap();
-        let first = store.file("missing-input-first", None).unwrap();
+        let first = store.file("missing-input-first").unwrap();
         store
             .evaluate(&json!({"method":"input_group_begin"}))
             .unwrap();
-        let second = store.file("missing-input-second", None).unwrap();
+        let second = store.file("missing-input-second").unwrap();
         assert_eq!(
             store
                 .evaluate(&json!({"method":"input_group_end"}))
@@ -5025,7 +4580,7 @@ mod tests {
         {
             let store = Store::open(&path).unwrap();
             store.prepare(root.to_str().unwrap(), "engine").unwrap();
-            let file = store.file(link.to_str().unwrap(), None).unwrap();
+            let file = store.file(link.to_str().unwrap()).unwrap();
             id = store.allocate().unwrap();
             store
                 .save(Role::Metric, &id, &"dependent".to_owned())
@@ -5062,9 +4617,11 @@ mod tests {
         let (registry, affected, unrelated);
         {
             let store = Store::open(&path).unwrap();
-            store.prepare(root.to_str().unwrap(), "engine").unwrap();
-            let model_file = store.file(model.to_str().unwrap(), None).unwrap();
-            let view_file = store.file(view.to_str().unwrap(), None).unwrap();
+            store
+                .prepare(root.to_str().unwrap(), crate::ENGINE_HASH)
+                .unwrap();
+            let model_file = store.file(model.to_str().unwrap()).unwrap();
+            let view_file = store.file(view.to_str().unwrap()).unwrap();
             registry = store.allocate().unwrap();
             store.evaluate(&json!({"method":"definition_put","id":registry,"definition":{"kind":"Literal","value":1}})).unwrap();
             store.evaluate(&json!({"method":"registry_put","selector":"fixture","id":registry,"inputs":[model_file]})).unwrap();
@@ -5082,7 +4639,9 @@ mod tests {
         std::fs::write(&view, "return 2").unwrap();
         {
             let store = Store::open(&path).unwrap();
-            store.prepare(root.to_str().unwrap(), "engine").unwrap();
+            store
+                .prepare(root.to_str().unwrap(), crate::ENGINE_HASH)
+                .unwrap();
             assert_eq!(
                 store
                     .evaluate(&json!({"method":"registry_get","selector":"fixture"}))
@@ -5105,7 +4664,9 @@ mod tests {
         std::fs::write(&model, "return 2").unwrap();
         {
             let store = Store::open(&path).unwrap();
-            store.prepare(root.to_str().unwrap(), "engine").unwrap();
+            store
+                .prepare(root.to_str().unwrap(), crate::ENGINE_HASH)
+                .unwrap();
             assert!(store
                 .evaluate(&json!({"method":"registry_get","selector":"fixture"}))
                 .unwrap()
@@ -5190,7 +4751,9 @@ mod tests {
         let id;
         {
             let store = Store::open(&path).unwrap();
-            store.prepare(root.to_str().unwrap(), "engine").unwrap();
+            store
+                .prepare(root.to_str().unwrap(), crate::ENGINE_HASH)
+                .unwrap();
             id = store.allocate().unwrap();
             store.save(Role::Metric, &id, &json!({"id":id})).unwrap();
             store.commit().unwrap();
@@ -5198,7 +4761,9 @@ mod tests {
         std::fs::write(root.join("lua/new_module.lua"), "return 2").unwrap();
         {
             let store = Store::open(&path).unwrap();
-            store.prepare(root.to_str().unwrap(), "engine").unwrap();
+            store
+                .prepare(root.to_str().unwrap(), crate::ENGINE_HASH)
+                .unwrap();
             assert!(store
                 .load::<_, serde_json::Value>(Role::Metric, &id)
                 .unwrap()
@@ -5208,7 +4773,7 @@ mod tests {
                 0
             );
             store
-                .file(root.join("lua/new_module.lua").to_str().unwrap(), None)
+                .file(root.join("lua/new_module.lua").to_str().unwrap())
                 .unwrap();
             std::fs::write(root.join("lua/new_module.lua"), "return 3").unwrap();
             assert!(store.commit().is_err());
@@ -5229,16 +4794,34 @@ mod tests {
             first = store
                 .intern_handle("facade", &json!({"namespace":"m", "name":"x"}))
                 .unwrap();
-            assert_eq!(first, store
-                .intern_handle("facade", &json!({"name":"x", "namespace":"m"})).unwrap());
-            assert_ne!(first, store
-                .intern_handle("facade", &json!({"namespace":"other", "name":"x"})).unwrap());
+            assert_eq!(
+                first,
+                store
+                    .intern_handle("facade", &json!({"name":"x", "namespace":"m"}))
+                    .unwrap()
+            );
+            assert_ne!(
+                first,
+                store
+                    .intern_handle("facade", &json!({"namespace":"other", "name":"x"}))
+                    .unwrap()
+            );
             store.reset_request();
-            assert_eq!(first, store.intern_handle("facade", &json!({"namespace":"m", "name":"x"})).unwrap());
+            assert_eq!(
+                first,
+                store
+                    .intern_handle("facade", &json!({"namespace":"m", "name":"x"}))
+                    .unwrap()
+            );
             store.commit().unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(first, store.intern_handle("facade", &json!({"name":"x", "namespace":"m"})).unwrap());
+        assert_eq!(
+            first,
+            store
+                .intern_handle("facade", &json!({"name":"x", "namespace":"m"}))
+                .unwrap()
+        );
         drop(store);
         std::fs::remove_file(path).unwrap();
     }
@@ -5251,11 +4834,11 @@ mod tests {
         ));
         std::fs::write(&path, "before").unwrap();
         let store = Store::memory().unwrap();
-        store.file(path.to_str().unwrap(), None).unwrap();
+        store.file(path.to_str().unwrap()).unwrap();
         store.commit().unwrap();
         store.begin().unwrap();
         std::fs::write(&path, "after").unwrap();
-        assert!(store.file(path.to_str().unwrap(), None).is_err());
+        assert!(store.file(path.to_str().unwrap()).is_err());
         assert!(store.commit().is_err());
         store.abort().unwrap();
         std::fs::remove_file(path).unwrap();
@@ -5292,7 +4875,7 @@ mod tests {
         );
     }
     #[test]
-    fn changed_inputs_invalidate_but_an_executable_rebuild_preserves_semantics() {
+    fn changed_inputs_invalidate_and_an_incompatible_engine_resets_the_cache() {
         let directory = std::env::temp_dir().join(format!(
             "typeql-input-{}-{}",
             std::process::id(),
@@ -5305,14 +4888,35 @@ mod tests {
         let input = directory.join("model.lua");
         let database = directory.join("store.redb");
         std::fs::write(&input, "return 1").unwrap();
-        let policy = |store: &Store| store.code_policy(&mut store.source_record(input.to_str().unwrap()).unwrap().unwrap()).unwrap();
-        let module_policy = |store: &Store| store.evaluate(&json!({"method":"module_get","name":"policy-test","path":input})).unwrap()["policy"]["conservative"].as_array().unwrap().clone();
+        let policy = |store: &Store| {
+            store
+                .code_policy(
+                    &mut store
+                        .source_record(input.to_str().unwrap())
+                        .unwrap()
+                        .unwrap(),
+                )
+                .unwrap()
+        };
+        let module_policy = |store: &Store| {
+            store
+                .evaluate(&json!({"method":"module_get","name":"policy-test","path":input}))
+                .unwrap()["policy"]["conservative"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
         let id;
         {
             let store = Store::open(&database).unwrap();
-            store.prepare("test-root", "engine-1").unwrap();
-            let input_id = store.file(input.to_str().unwrap(), None).unwrap();
-            assert!(store.source_record(input.to_str().unwrap()).unwrap().unwrap().constructor.is_none());
+            store.prepare("test-root", crate::ENGINE_HASH).unwrap();
+            let input_id = store.file(input.to_str().unwrap()).unwrap();
+            assert!(store
+                .source_record(input.to_str().unwrap())
+                .unwrap()
+                .unwrap()
+                .constructor
+                .is_none());
             assert!(policy(&store).conservative.is_empty());
             id = store.allocate().unwrap();
             store
@@ -5321,15 +4925,24 @@ mod tests {
             store.replace_dependencies(id, [input_id]).unwrap();
             store.commit().unwrap();
         }
-        std::fs::write(&input, "module_state=os.getenv('TYPEQL_POLICY_TEST');return module_state").unwrap();
+        std::fs::write(
+            &input,
+            "module_state=os.getenv('TYPEQL_POLICY_TEST');return module_state",
+        )
+        .unwrap();
         {
             let store = Store::open(&database).unwrap();
-            store.prepare("test-root", "engine-1").unwrap();
+            store.prepare("test-root", crate::ENGINE_HASH).unwrap();
             assert!(store
                 .load::<_, String>(Role::Metric, &id)
                 .unwrap()
                 .is_none());
-            assert!(store.source_record(input.to_str().unwrap()).unwrap().unwrap().constructor.is_none());
+            assert!(store
+                .source_record(input.to_str().unwrap())
+                .unwrap()
+                .unwrap()
+                .constructor
+                .is_none());
             assert!(!policy(&store).conservative.is_empty());
             assert!(store.allocate().unwrap() > id);
             let next = store.allocate().unwrap();
@@ -5338,16 +4951,37 @@ mod tests {
                 .unwrap();
             store.commit().unwrap();
             store.begin().unwrap();
-            let mut file = store.source_record(input.to_str().unwrap()).unwrap().unwrap();
+            let mut file = store
+                .source_record(input.to_str().unwrap())
+                .unwrap()
+                .unwrap();
             file.constructor = Some(Default::default()); // Stale eligibility from a previous algorithm.
-            store.write(|tx| {
-                tx.open_table(FILES).unwrap().insert(file.id, encode(&file)?.as_slice()).unwrap();
-                Ok(())
-            }).unwrap();
-            assert!(!module_policy(&store).is_empty(), "old code-analysis records must fall back to the active source");
-            assert!(store.source_record(input.to_str().unwrap()).unwrap().unwrap().constructor.unwrap().module_conservative.is_some());
+            store
+                .write(|tx| {
+                    tx.open_table(FILES)
+                        .unwrap()
+                        .insert(file.id, encode(&file)?.as_slice())
+                        .unwrap();
+                    Ok(())
+                })
+                .unwrap();
+            assert!(
+                !module_policy(&store).is_empty(),
+                "old code-analysis records must fall back to the active source"
+            );
+            assert!(store
+                .source_record(input.to_str().unwrap())
+                .unwrap()
+                .unwrap()
+                .constructor
+                .unwrap()
+                .module_conservative
+                .is_some());
             store.prepare("test-root", "engine-2").unwrap();
-            assert!(!module_policy(&store).is_empty(), "module eligibility must refresh with the engine");
+            assert!(
+                !module_policy(&store).is_empty(),
+                "module eligibility must refresh with the engine"
+            );
             assert!(!policy(&store).conservative.is_empty());
             assert!(!policy(&store).module_conservative.unwrap().is_empty());
             assert_eq!(
@@ -5359,6 +4993,18 @@ mod tests {
             );
             assert!(store.prepare("another-root", "engine-2").is_err());
             store.commit().unwrap();
+        }
+        {
+            // Reopening under this binary discards the incompatible engine cache.
+            let store = Store::open(&database).unwrap();
+            assert!(store
+                .load::<_, String>(Role::Metric, &id)
+                .unwrap()
+                .is_none());
+            assert!(store
+                .source_record(input.to_str().unwrap())
+                .unwrap()
+                .is_none());
         }
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -5568,66 +5214,6 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(publish(true), publish(false));
-    }
-    #[test]
-    fn private_payload_updates_retain_common_edges_and_replace_changed_edges() {
-        use facade::Definition;
-        let saved = Store::memory().unwrap();
-        let a = saved.selected_id(Role::Definition, "edge-a").unwrap();
-        let b = saved.selected_id(Role::Definition, "edge-b").unwrap();
-        let group = saved.selected_id(Role::Definition, "edge-group").unwrap();
-        for id in [a, b] {
-            saved
-                .save(
-                    Role::Definition,
-                    &id,
-                    &Definition::Literal { value: json!(id) },
-                )
-                .unwrap();
-        }
-        let members = |name: &str, target| Definition::Group {
-            members: [(name.to_owned(), target)].into_iter().collect(),
-        };
-        saved
-            .save(Role::Definition, &group, &members("before", a))
-            .unwrap();
-        saved.commit().unwrap();
-        let private = Store::overlay(saved.snapshot().unwrap(), Path::new("unused")).unwrap();
-        private
-            .save(Role::Definition, &group, &members("renamed", a))
-            .unwrap();
-        private.commit().unwrap();
-        {
-            let view = private.overlay.as_ref().unwrap().view.read().unwrap();
-            assert!(
-                view.1
-                    .multi
-                    .get("dependencies.by_dependency")
-                    .is_none_or(|table| table.rows.is_empty()),
-                "a payload-only update must not copy unchanged reverse edges into the layer"
-            );
-        }
-        private.begin().unwrap();
-        private
-            .save(Role::Definition, &group, &members("renamed", b))
-            .unwrap();
-        assert_eq!(private.dependencies_of(group).unwrap(), vec![b]);
-        private
-            .write(|tx| {
-                let reverse = tx.open_multimap_table(DEPENDENTS).unwrap();
-                assert_eq!(reverse.get(a).unwrap().count(), 0);
-                assert_eq!(
-                    reverse
-                        .get(b)
-                        .unwrap()
-                        .map(|v| v.unwrap().value())
-                        .collect::<Vec<_>>(),
-                    vec![group]
-                );
-                Ok(())
-            })
-            .unwrap();
-        private.abort().unwrap();
     }
     #[test]
     fn replacing_edges_updates_both_indexes_without_losing_argument_order_in_the_formula() {
@@ -5845,23 +5431,9 @@ mod tests {
 }
 
 #[cfg(test)]
-mod context_layer_tests {
+mod saved_read_tests {
     use super::*;
     use serde_json::json;
-    #[test]
-    fn cold_client_waits_without_constructing_or_allocating_a_layer() {
-        let saved = Store::memory().unwrap();
-        saved.commit().unwrap();
-        let client = Store::overlay(saved.snapshot().unwrap(), Path::new(".")).unwrap();
-        *client.explicit_inputs.borrow_mut() = Some(crate::EngineInputs::default());
-        client.context_memory_limit(0);
-        assert_eq!(
-            client.context_compute(None, None),
-            Err(crate::CoreError::Preparing)
-        );
-        assert_eq!(client.overlay_bytes(), 0);
-        assert_eq!(client.overlay_records(), 0);
-    }
     #[test]
     fn reads_do_not_revive_dirty_records_or_validate_their_proofs() {
         let store = Store::memory().unwrap();
@@ -5887,264 +5459,211 @@ mod context_layer_tests {
             Some("ready")
         );
     }
-    #[test]
-    fn a_limit_error_preserves_declarations_and_does_not_invalidate_dependents() {
-        let saved = Store::memory().unwrap();
-        let id = saved.allocate().unwrap();
-        saved.save(Role::Metric, &id, &"common".to_owned()).unwrap();
-        saved.commit().unwrap();
-        let client = Store::overlay(saved.snapshot().unwrap(), Path::new(".")).unwrap();
-        client.context_memory_limit(1);
-        let dependent = client.allocate().unwrap();
-        client
-            .save(Role::Metric, &dependent, &"x".repeat(4096))
-            .unwrap();
-        client.replace_dependencies(dependent, [id]).unwrap();
-        assert!(matches!(client.commit(), Err(crate::CoreError::Limit(_))));
-        client.start_command().unwrap();
-        assert!(!client.invalidated(id).unwrap());
-        assert!(client
-            .load::<_, String>(Role::Metric, &dependent)
-            .unwrap()
-            .is_none());
-        assert_eq!(client.overlay_bytes(), 0);
-    }
-    #[test]
-    fn unsaved_factory_waits_for_base_and_then_only_rebuilds_its_dependencies() {
-        let saved = Store::memory().unwrap();
-        let path = std::env::temp_dir().join(format!("typeql-context-{}.lua", std::process::id()));
-        std::fs::write(&path, "return 1").unwrap();
-        let path = path.to_string_lossy().into_owned();
-        let file = saved.file(&path, None).unwrap();
-        let registry = saved.allocate().unwrap();
-        saved
-            .save(
-                Role::Definition,
-                &registry,
-                &json!({"kind":"Group","members":{}}),
-            )
-            .unwrap();
-        saved.commit().unwrap();
-        let client = Store::overlay(saved.snapshot().unwrap(), Path::new(".")).unwrap();
-        let mut inputs = crate::EngineInputs::default();
-        inputs
-            .overlays
-            .insert(path.clone(), Some("return 2".into()));
-        *client.explicit_inputs.borrow_mut() = Some(inputs);
-        assert_eq!(
-            client.context_compute(None, Some(&path)),
-            Err(crate::CoreError::Preparing)
-        );
-        saved.start_command().unwrap();
-        saved.evaluate(&json!({"method":"registry_put","selector":"project","id":registry,"inputs":[file]})).unwrap();
-        saved.commit().unwrap();
-        let client = client.fresh_context_base().unwrap().unwrap();
-        assert!(client.context_compute(None, Some(&path)).is_ok());
-        assert_eq!(
-            client.context_compute(None, Some("unrelated.lua")),
-            Err(crate::CoreError::Preparing)
-        );
-        std::fs::remove_file(path).unwrap();
-    }
 }
 
-#[cfg(test)]
-mod context_publication_tests {
-    use super::*;
-    use serde_json::json;
-    #[test]
-    fn invalidation_keeps_a_sparse_flag_delta_and_pinned_readers() {
-        let saved = Store::memory().unwrap();
-        let input = saved.allocate().unwrap();
-        let dependent = saved.allocate().unwrap();
-        let payload = "x".repeat(2 * 1024 * 1024);
-        for id in [input, dependent] {
-            saved.save(Role::Metric, &id, &payload).unwrap();
-        }
-        saved.replace_dependencies(dependent, [input]).unwrap();
-        saved.commit().unwrap();
-        saved.start_command().unwrap();
-        let client = Store::overlay(saved.snapshot().unwrap(), Path::new(".")).unwrap();
-        client.context_memory_limit(32 * 1024);
-        client.invalidate(&[input]).unwrap();
-        assert!(client.invalidated(input).unwrap());
-        assert!(client.invalidated(dependent).unwrap());
-        assert!(
-            client.overlay_bytes() < 32 * 1024,
-            "invalidation copied common payloads: {} bytes",
-            client.overlay_bytes()
-        );
-        assert!(client
-            .load::<_, String>(Role::Metric, &input)
-            .unwrap()
-            .is_none());
-        client.commit().unwrap();
-        client.finish_command().unwrap();
-        let pinned = Store::reader(&client.published().unwrap()).unwrap();
-        assert!(pinned.invalidated(input).unwrap());
-        assert!(!saved.invalidated(input).unwrap());
-        assert_eq!(
-            saved.load::<_, String>(Role::Metric, &input).unwrap(),
-            Some(payload.clone())
-        );
-
-        client.start_command().unwrap();
-        client.invalidate(&[input]).unwrap();
-        client.save(Role::Metric, &input, &payload).unwrap();
-        client.commit().unwrap();
-        client.finish_command().unwrap();
-        assert!(!client.invalidated(input).unwrap());
-        assert!(
-            pinned.invalidated(input).unwrap(),
-            "a pinned reader changed publication"
-        );
-        assert!(
-            client.check_current(dependent).unwrap(),
-            "unchanged input should revive its dependent without recomputing it"
-        );
-        assert!(!client.invalidated(dependent).unwrap());
-        assert!(pinned.invalidated(dependent).unwrap());
-        assert!(client.overlay_bytes() < 32 * 1024);
+/// Saved notifications have no parser, Lua executor or semantic command.
+#[derive(Clone)]
+pub struct SavedFiles {
+    database: std::sync::Arc<Database>,
+}
+impl SavedFiles {
+    pub fn is_tracked(&self, path: &Path) -> Result<bool> {
+        let tx = self
+            .database
+            .begin_read()
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        let table = tx
+            .open_table(FILE_PATHS)
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        let found = table
+            .get(path.to_string_lossy().as_ref())
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            .is_some();
+        Ok(found)
     }
-    #[test]
-    fn signal_hides_only_affected_objects_and_reads_trust_current_flags() {
-        let saved = Store::memory().unwrap();
-        let root = std::env::temp_dir().join(format!("typeql-read-flags-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let mut paths = Vec::new();
-        for (name, value) in [("x", 1), ("y", 2)] {
-            let path = root
-                .join(format!("{name}.lua"))
-                .to_string_lossy()
-                .into_owned();
-            std::fs::write(&path, format!("local {name}={value}\nreturn {name}")).unwrap();
-            let file = saved.file(&path, None).unwrap();
-            let id = saved.allocate().unwrap();
-            saved.evaluate(&json!({"method":"definition_put","id":id,"definition":{"kind":"Literal","value":value}})).unwrap();
-            saved.replace_dependencies(id, [file]).unwrap();
-            saved.evaluate(&json!({"method":"lexical_put","path":path,"offset":10,"ordinal":1,"bindings":{name:{"local":true,"value":{"kind":"Object","value":id}}}})).unwrap();
-            paths.push(path);
+    pub fn record(&self, path: &Path, active: Option<&Option<String>>) -> Result<()> {
+        use redb::ReadableTable;
+        let path = path.to_string_lossy();
+        let hash = match std::fs::read(path.as_ref()) {
+            Ok(bytes) => Some(format!("{:x}", Sha256::digest(bytes))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
+        };
+        let tx = self
+            .database
+            .begin_write()
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        let old = (|| -> Result<Option<String>> {
+            let paths = tx
+                .open_table(FILE_PATHS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let Some(id) = paths
+                .get(path.as_ref())
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            else {
+                return Ok(None);
+            };
+            let files = tx
+                .open_table(FILES)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let result = files
+                .get(id.value())
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .map(|v| decode::<FileRecord>(v.value()).map(|f| f.disk_hash))
+                .transpose()
+                .map(Option::flatten);
+            result
+        })()?;
+        {
+            let mut pending = tx
+                .open_table(FILE_PENDING)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            if old == hash && active.is_none_or(|active| *active == hash) {
+                pending
+                    .remove(path.as_ref())
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            } else {
+                pending
+                    .insert(path.as_ref(), encode(&hash)?.as_slice())
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            }
         }
-        saved.commit().unwrap();
-        saved.start_command().unwrap();
-        let mut model = saved.published().unwrap();
-        assert!(
-            model
-                .query(&json!({"kind":"explorer","args":["--compile","{}"]}))
-                .unwrap()
-                .is_null(),
-            "unsupported snapshot operations must reach their handler"
-        );
-        let x = json!({"path":paths[0],"offset":10,"expression":"x"});
-        let y = json!({"path":paths[1],"offset":10,"expression":"y"});
-        assert_eq!(model.query(&x).unwrap()["object"]["value"], 1);
-        std::fs::write(&paths[0], "local x=9\nreturn x").unwrap();
-        assert_eq!(
-            model.query(&x).unwrap()["object"]["value"],
-            1,
-            "no change signal means no validation on reads"
-        );
-        model
-            .invalidate_inputs([(paths[0].clone(), Some("local x=9\nreturn x".into()))].into())
-            .unwrap();
-        assert_eq!(model.query(&x).unwrap()["freshness"]["state"], "preparing");
-        assert_eq!(model.query(&y).unwrap()["object"]["value"], 2);
-        std::fs::remove_dir_all(root).unwrap();
+        tx.commit()
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))
     }
-    #[test]
-    fn contexts_share_immutable_layers_and_detach_on_an_edit() {
-        let saved = Store::memory().unwrap();
-        saved.commit().unwrap();
-        let first = Store::overlay(saved.snapshot().unwrap(), Path::new(".")).unwrap();
-        let id = first.allocate().unwrap();
-        first.save(Role::Metric, &id, &"one".to_owned()).unwrap();
-        first.commit().unwrap();
-        first.start_command().unwrap();
-        let second = first.fork_context().unwrap();
-        assert!(std::sync::Arc::ptr_eq(
-            &first.overlay.as_ref().unwrap().view.read().unwrap().1,
-            &second.overlay.as_ref().unwrap().view.read().unwrap().1
-        ));
-        second.save(Role::Metric, &id, &"two".to_owned()).unwrap();
-        second.commit().unwrap();
-        assert_eq!(
-            first
-                .load::<_, String>(Role::Metric, &id)
-                .unwrap()
-                .as_deref(),
-            Some("one")
-        );
-        second.start_command().unwrap();
-        assert_eq!(
-            second
-                .load::<_, String>(Role::Metric, &id)
-                .unwrap()
-                .as_deref(),
-            Some("two")
-        );
+    pub fn clear_redundant_pending(&self) -> Result<()> {
+        use redb::ReadableTable;
+        let tx = self
+            .database
+            .begin_write()
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        {
+            let paths = tx
+                .open_table(FILE_PATHS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let files = tx
+                .open_table(FILES)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let mut pending = tx
+                .open_table(FILE_PENDING)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let rows = pending
+                .iter()
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .map(|row| {
+                    let (path, hash) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                    Ok((
+                        path.value().to_owned(),
+                        decode::<Option<String>>(hash.value())?,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            for (path, hash) in rows {
+                let id = paths
+                    .get(path.as_str())
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                    .map(|id| id.value());
+                let committed = if let Some(id) = id {
+                    files
+                        .get(id)
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                        .map(|file| decode::<FileRecord>(file.value()).map(|f| f.disk_hash))
+                        .transpose()?
+                        .flatten()
+                } else {
+                    None
+                };
+                if hash == committed {
+                    pending
+                        .remove(path.as_str())
+                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                }
+            }
+        }
+        tx.commit()
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))
+    }
+    pub fn pending(&self) -> Result<std::collections::BTreeMap<String, Option<String>>> {
+        use redb::ReadableTable;
+        let tx = self
+            .database
+            .begin_read()
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        let table = match tx.open_table(FILE_PENDING) {
+            Ok(t) => t,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Default::default()),
+            Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
+        };
+        table
+            .iter()
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            .map(|row| {
+                let (k, v) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                Ok((k.value().into(), decode(v.value())?))
+            })
+            .collect()
+    }
+    pub fn paths(&self) -> Result<Vec<String>> {
+        use redb::ReadableTable;
+        let tx = self
+            .database
+            .begin_read()
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        let table = tx
+            .open_table(FILE_PATHS)
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        table
+            .iter()
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            .map(|row| {
+                row.map(|(k, _)| k.value().into())
+                    .map_err(|e| crate::CoreError::Storage(e.to_string()))
+            })
+            .collect()
+    }
+    pub fn revision(&self) -> Result<u64> {
+        let tx = self
+            .database
+            .begin_read()
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        let table = tx
+            .open_table(META)
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        table
+            .get("saved_revision")
+            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+            .map(|v| decode(v.value()))
+            .transpose()
+            .map(|r| r.unwrap_or(0))
     }
 }
-
-#[cfg(test)]
-mod context_rebase_tests {
-    use super::*;
-    #[test]
-    fn generated_cold_model_keeps_zero_client_bytes_before_and_after_publication() {
-        let saved = Store::memory().unwrap();
-        saved.commit().unwrap();
-        let client = Store::overlay(saved.snapshot().unwrap(), Path::new(".")).unwrap();
-        *client.explicit_inputs.borrow_mut() = Some(crate::EngineInputs::default());
-        client.context_memory_limit(0);
-        saved.start_command().unwrap();
-        let mut ids = Vec::new();
-        for n in 0..256 {
-            let id = saved.allocate().unwrap();
-            saved
-                .save(Role::Metric, &id, &format!("{n}:{}", "x".repeat(4096)))
-                .unwrap();
-            ids.push(id);
-        }
-        assert_eq!(
-            client.context_compute(None, None),
-            Err(crate::CoreError::Preparing)
-        );
-        assert!(client
-            .load::<_, String>(Role::Metric, &ids[0])
-            .unwrap()
-            .is_none());
-        assert_eq!(client.overlay_bytes(), 0);
-        saved.commit().unwrap();
-        let client = client.fresh_context_base().unwrap().unwrap();
-        assert!(client
-            .load::<_, String>(Role::Metric, &ids[255])
-            .unwrap()
-            .unwrap()
-            .starts_with("255:"));
-        assert_eq!(client.overlay_bytes(), 0);
-        assert_eq!(client.overlay_records(), 0);
+impl Store {
+    pub(crate) fn saved_files(&self) -> Result<SavedFiles> {
+        Ok(SavedFiles {
+            database: self
+                .database
+                .borrow()
+                .as_ref()
+                .ok_or("database closed")?
+                .clone(),
+        })
     }
-    #[test]
-    fn a_builder_publication_removes_equal_private_rows() {
-        let saved = Store::memory().unwrap();
-        let id = saved.allocate().unwrap();
-        saved.save(Role::Metric, &id, &"before".to_owned()).unwrap();
-        saved.commit().unwrap();
-        let client = Store::overlay(saved.snapshot().unwrap(), Path::new(".")).unwrap();
-        client.save(Role::Metric, &id, &"after".to_owned()).unwrap();
-        client.commit().unwrap();
-        client.start_command().unwrap();
-        assert!(client.overlay_records() > 0);
-        saved.start_command().unwrap();
-        saved.save(Role::Metric, &id, &"after".to_owned()).unwrap();
-        saved.commit().unwrap();
-        let client = client.fresh_context_base().unwrap().unwrap();
-        assert_eq!(
-            client
-                .load::<_, String>(Role::Metric, &id)
-                .unwrap()
-                .as_deref(),
-            Some("after")
-        );
-        assert_eq!(client.overlay_records(), 0);
+    pub(crate) fn complete_saved(
+        &self,
+        pending: &std::collections::BTreeMap<String, Option<String>>,
+    ) -> Result<u64> {
+        let revision = self.saved_files()?.revision()? + 1;
+        // Pending entries are compared at final publication, after saves that arrived while Lua ran.
+        self.write(|tx| {
+            let mut meta = tx
+                .open_table(META)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            meta.insert("saved_revision", encode(&revision)?.as_slice())
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            Ok(())
+        })?;
+        *self.completed_pending.borrow_mut() = pending.clone();
+        self.changed.set(true);
+        Ok(revision)
     }
 }

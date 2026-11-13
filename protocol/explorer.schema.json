@@ -2650,16 +2650,6 @@
         },
         "anchor": {
           "type": "string"
-        },
-        "provider": {
-          "anyOf": [
-            {
-              "type": "null"
-            },
-            {
-              "type": "string"
-            }
-          ]
         }
       },
       "required": [
@@ -2677,9 +2667,6 @@
           "additionalProperties": {}
         },
         "generation": {
-          "type": "string"
-        },
-        "provider": {
           "type": "string"
         },
         "path": {

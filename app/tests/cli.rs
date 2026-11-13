@@ -58,6 +58,8 @@ print(require('typeql.json').encode(diagnostics))
     )
     .unwrap();
     assert_eq!(run(), json!([]));
+    typeql_lsp::workspace_owner::stop(&typeql_lsp::workspace::Workspace::load(&dir).unwrap())
+        .unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]
@@ -109,6 +111,8 @@ end
         String::from_utf8_lossy(&repaired.stderr)
     );
     assert!(String::from_utf8_lossy(&repaired.stdout).contains("SELECT"));
+    typeql_lsp::workspace_owner::stop(&typeql_lsp::workspace::Workspace::load(&dir).unwrap())
+        .unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]
@@ -179,20 +183,15 @@ end
         fs::read_to_string(dir.join("executions.txt")).unwrap(),
         "run\nrun\n"
     );
-    let environment_changed = run_with("2", "1");
-    assert_ne!(changed, environment_changed);
-    assert_eq!(environment_changed, run_with("2", "1"));
-    assert_eq!(
-        fs::read_to_string(dir.join("executions.txt")).unwrap(),
-        "run\nrun\nrun\n"
-    );
-    // Unset in a later client must not inherit the first owner's value.
-    assert_eq!(changed, run_with("2", "unset"));
+    // A later transport client cannot replace the workspace owner environment.
+    assert_eq!(changed, run_with("2", "1"));
     assert_eq!(changed, run_with("2", "unset"));
     assert_eq!(
         fs::read_to_string(dir.join("executions.txt")).unwrap(),
-        "run\nrun\nrun\nrun\n"
+        "run\nrun\n"
     );
+    typeql_lsp::workspace_owner::stop(&typeql_lsp::workspace::Workspace::load(&dir).unwrap())
+        .unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]
@@ -259,6 +258,8 @@ print('ok')
             String::from_utf8_lossy(&out.stderr)
         );
     }
+    typeql_lsp::workspace_owner::stop(&typeql_lsp::workspace::Workspace::load(&dir).unwrap())
+        .unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]
@@ -305,6 +306,8 @@ end
         fs::read_to_string(dir.join("executions.txt")).unwrap(),
         "run\n"
     );
+    typeql_lsp::workspace_owner::stop(&typeql_lsp::workspace::Workspace::load(&dir).unwrap())
+        .unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]
@@ -348,6 +351,8 @@ end
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
         json!(["rows"])
     );
+    typeql_lsp::workspace_owner::stop(&typeql_lsp::workspace::Workspace::load(&dir).unwrap())
+        .unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]
@@ -389,6 +394,8 @@ print(require('typeql.json').encode(queries))
         before["objects"], after["objects"],
         "reconstructed sources duplicated formula objects"
     );
+    typeql_lsp::workspace_owner::stop(&typeql_lsp::workspace::Workspace::load(&dir).unwrap())
+        .unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]
@@ -452,6 +459,8 @@ print(require('typeql.json').encode{project=require('typeql.project').state(p).n
         "trivia preserves constructor identity"
     );
     assert_eq!(first["sql"], changed["sql"]);
+    typeql_lsp::workspace_owner::stop(&typeql_lsp::workspace::Workspace::load(&dir).unwrap())
+        .unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]
@@ -495,6 +504,8 @@ print('caller path and redirected project OK')
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("redirected project OK"));
     assert!(!dir.join(".typeql").exists());
+    typeql_lsp::workspace_owner::stop(&typeql_lsp::workspace::Workspace::load(&dir).unwrap())
+        .unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -544,5 +555,7 @@ return function() return {project=p,base={Item=Item},tables={Items=Items},dimens
         .output()
         .unwrap();
     assert!(!o.status.success());
+    typeql_lsp::workspace_owner::stop(&typeql_lsp::workspace::Workspace::load(&dir).unwrap())
+        .unwrap();
     fs::remove_dir_all(dir).unwrap();
 }

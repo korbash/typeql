@@ -14,15 +14,15 @@ function M.has_fallback(fn, name)
   if saved and saved.restored then return saved.fallbacks[name]==true end
   local info = debug.getinfo(fn, "S")
   if info.source:sub(1, 1) ~= "@" then return false end
-  local file = io.open(info.source:sub(2), "r")
-  if not file then return false end
+  -- SDK source metadata observes saved syntax, not user byte I/O.
+  local source = require('typeql.native').request{operation='storage',method='syntax_state',path=info.source:sub(2)}.source
+  if type(source) ~= 'string' then return false end
   local lines, index = {}, 0
-  for line in file:lines() do
+  for line in (source .. "\n"):gmatch("([^\n]*)\n") do
     index = index + 1
     if index >= info.linedefined and index <= info.lastlinedefined then lines[#lines + 1] = line end
     if index > info.lastlinedefined then break end
   end
-  file:close()
   -- Recognize the common top-level Lua default idiom. Require a complete
   -- statement, rather than matching a mention in strings or comments.
   for _, line in ipairs(lines) do

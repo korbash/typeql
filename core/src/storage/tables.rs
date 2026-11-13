@@ -4,6 +4,7 @@ macro_rules! tables {
     ($normal:ident, $multi:ident) => {
         $normal!(crate::storage::transaction::INDEXED, Other, reset);
         $normal!(crate::storage::META, Other, retain);
+        $normal!(crate::storage::FILE_PENDING, Other, reset);
         $normal!(crate::storage::cells::CELLS, Other, reset);
         $normal!(crate::storage::cells::RESULTS, Other, reset);
         $normal!(crate::storage::cells::inference::TYPES, Other, reset);

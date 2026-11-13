@@ -180,11 +180,22 @@ fn a_larger_budget_can_finish_a_recipe_without_changing_its_inputs() {
     .unwrap();
     let workspace = Workspace::load(&fixture.0).unwrap();
     let client = Client::connect(&workspace).unwrap();
-    client.call("saved", Value::Null).unwrap();
-    let start = Instant::now();
     client
-        .wait(|| start.elapsed() > Duration::from_secs(20))
+        .call("saved", json!({"path":fixture.0.join("repair.txt")}))
         .unwrap();
+    let before = client.call("report", Value::Null).unwrap();
+    let start = Instant::now();
+    assert!(
+        client
+            .wait(|| start.elapsed() > Duration::from_secs(20))
+            .is_err(),
+        "builder execution limit must roll back"
+    );
+    let failed = client.call("report", Value::Null).unwrap();
+    assert_eq!(failed["attempt"]["status"], "failed");
+    assert_eq!(failed["revision"], before["revision"]);
+    assert_eq!(failed["cells"], before["cells"]);
+    assert!(!failed["pending"].as_object().unwrap().is_empty());
     assert_eq!(fs::read(fixture.0.join("attempts")).unwrap().len(), 2);
     fixture.success(&["owner", "stop"]);
     drop(client);
@@ -241,16 +252,14 @@ fn foreground_web_sigint_detaches_without_stopping_other_clients() {
 }
 
 #[test]
-fn unused_explorer_does_not_keep_the_workspace_owner_alive() {
+fn unused_explorer_waits_for_explicit_owner_stop() {
     let fixture = Fixture::new();
     let explorer: Value =
         serde_json::from_slice(&fixture.success(&["--web-start"]).stdout).unwrap();
     let metadata = fixture.0.join(".typeql/workspace-owner.json");
-    let deadline = Instant::now() + Duration::from_secs(40);
-    while metadata.exists() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert!(!metadata.exists(), "An idle Explorer retained its owner");
+    assert!(metadata.exists());
+    typeql_lsp::workspace_owner::stop(&Workspace::load(&fixture.0).unwrap()).unwrap();
+    assert!(!metadata.exists(), "explicit owner stop retained discovery");
     assert!(
         reqwest::blocking::get(format!("{}/api/health", explorer["url"].as_str().unwrap()))
             .is_err()
@@ -297,59 +306,37 @@ fn stale_tcp_discovery_is_never_contacted_and_socket_is_private() {
 }
 
 #[test]
-fn editor_http_bridge_exposes_no_environment_and_private_inputs_remain_isolated() {
+fn http_uses_saved_files_and_exposes_no_environment() {
     let fixture = Fixture::new();
-    let source="local tq=require('typeql')\nlocal kind=os.getenv('TYPEQL_CLIENT_KIND') and tq.Number or tq.String\nlocal p=tq.project()\nlocal Model=p:dimension{name='Local',metrics={field=tq.returns(kind)}}\nlocal value=Model.field\nlocal result = value\n";
+    let source = "local tq=require('typeql')\nlocal value=tq.String\nlocal result=value\n";
     fs::write(fixture.0.join("view.lua"), source).unwrap();
-    let a = typeql_lsp::live::serve(&fixture.0, Default::default()).unwrap();
-    let b = typeql_lsp::live::serve(&fixture.0, Default::default()).unwrap();
-    a.set_environment(json!({"TYPEQL_CLIENT_KIND":"number","SECRET":"do-not-export"}));
-    b.set_environment(json!({}));
-    let buffers: Value = reqwest::blocking::get(&a.endpoint).unwrap().json().unwrap();
-    assert!(buffers.get("environment").is_none());
-    assert!(!buffers.to_string().contains("SECRET"));
     let explorer: Value =
         serde_json::from_slice(&fixture.success(&["--web-start"]).stdout).unwrap();
     let url = explorer["url"].as_str().unwrap();
-    let mut headers = reqwest::header::HeaderMap::new();
-    headers.insert(
-        "x-typeql-token",
-        explorer["access_token"].as_str().unwrap().parse().unwrap(),
-    );
+    let token = explorer["access_token"].as_str().unwrap();
     let http = reqwest::blocking::Client::builder()
-        .default_headers(headers)
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(30))
         .build()
         .unwrap();
     let session: Value = http
         .get(format!("{url}/api/session"))
+        .header("x-typeql-token", token)
         .send()
         .unwrap()
         .json()
         .unwrap();
-    for (provider, expected) in [
-        (&a.endpoint, "abs()"),
-        (&b.endpoint, "substring()"),
-        (&a.endpoint, "abs()"),
-    ] {
-        let response=http.post(format!("{url}/api/code/lsp")).header("x-typeql-token",session["token"].as_str().unwrap())
-            .json(&json!({"operation":"hover","path":"view.lua","position":{"line":5,"character":18},"locator":{"provider":provider}})).send().unwrap();
-        let status = response.status();
-        let body = response.text().unwrap();
-        assert!(
-            status.is_success() && body.contains(expected),
-            "{status}: {body}"
-        );
-    }
-    // Changing a previously observed value invalidates the ready-result cache.
-    a.set_environment(json!({}));
-    let response=http.post(format!("{url}/api/code/lsp")).header("x-typeql-token",session["token"].as_str().unwrap())
-        .json(&json!({"operation":"hover","path":"view.lua","position":{"line":5,"character":18},"locator":{"provider":a.endpoint}})).send().unwrap();
-    assert!(response.text().unwrap().contains("substring()"));
+    assert!(session.get("environment").is_none());
+    let response=http.post(format!("{url}/api/code/lsp")).header("x-typeql-token",token).json(&json!({"operation":"hover","path":"view.lua","source":"local value=true","position":{"line":1,"character":18}})).send().unwrap();
+    let status = response.status();
+    let body = response.text().unwrap();
+    assert!(
+        status.is_success() && body.contains("String"),
+        "{status}: {body}"
+    );
 }
 
 #[test]
-fn failed_and_timed_out_recipes_do_not_block_independent_work_or_retry_unchanged_inputs() {
+fn semantic_errors_commit_but_executor_failures_roll_back_until_retry() {
     for failure in ["error", "timeout", "exit"] {
         let fixture = Fixture::new();
         let model = r#"
@@ -386,12 +373,44 @@ end
         // A native read through the same owner waits for its persistent wave.
         let workspace = Workspace::load(&fixture.0).unwrap();
         let client = Client::connect(&workspace).unwrap();
-        {
+        client
+            .call(
+                "saved",
+                json!({"path":fixture.0.join("lua/demo/model.lua")}),
+            )
+            .unwrap();
+        client
+            .call("saved", json!({"path":fixture.0.join("repair.txt")}))
+            .unwrap();
+        let before = client.call("report", Value::Null).unwrap();
+        let start = Instant::now();
+        let result = client.wait(|| start.elapsed() > Duration::from_secs(20));
+        if failure != "error" {
+            assert!(result.is_err(), "executor {failure} must abort the wave");
+            let failed = client.call("report", Value::Null).unwrap();
+            assert_eq!(failed["attempt"]["status"], "failed");
+            assert_eq!(failed["revision"], before["revision"]);
+            assert_eq!(failed["cells"], before["cells"]);
+            assert!(!failed["pending"].as_object().unwrap().is_empty());
+            let attempts = fs::read(fixture.0.join("bad-runs")).unwrap().len();
+            fs::write(fixture.0.join("repair.txt"), "fixed").unwrap();
+            client
+                .call("saved", json!({"path":fixture.0.join("repair.txt")}))
+                .unwrap();
             let start = Instant::now();
             client
                 .wait(|| start.elapsed() > Duration::from_secs(20))
                 .unwrap();
+            assert_eq!(
+                fs::read(fixture.0.join("bad-runs")).unwrap().len(),
+                attempts + 1
+            );
+            assert!(fs::read(fixture.0.join("good-runs")).unwrap().len() > initial);
+            let repaired = fixture.success(&["--run", "errors.lua"]);
+            assert_eq!(String::from_utf8(repaired.stdout).unwrap().trim(), "[]");
+            continue;
         }
+        result.unwrap();
         let errors = fixture.success(&["--run", "errors.lua"]);
         let report: String = String::from_utf8(errors.stdout).unwrap();
         if failure == "timeout" {
@@ -414,7 +433,9 @@ end
         );
         fs::write(fixture.0.join("repair.txt"), "fixed").unwrap();
         // Saving a model input also wakes the owner for a failed, aborted read.
-        client.call("saved", Value::Null).unwrap();
+        client
+            .call("saved", json!({"path":fixture.0.join("repair.txt")}))
+            .unwrap();
         {
             let start = Instant::now();
             client

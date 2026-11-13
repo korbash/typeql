@@ -222,22 +222,6 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
         let model_factory = Rc::new(Cell::new(false));
         let construction = Rc::new(Cell::new(false));
         let model_project = Rc::new(RefCell::<Option<Table>>::new(None));
-        let model_handles = Rc::new(RefCell::new(std::collections::HashMap::<u64, Table>::new()));
-        let handles = model_handles.clone();
-        let channel = transport.clone();
-        module.set(
-            "project_handle",
-            lua.create_function(move |_, (value, id): (Table, u64)| {
-                if (1 << 60..1 << 61).contains(&id) {
-                    return Ok(value);
-                }
-                Ok(handles
-                    .borrow_mut()
-                    .entry(channel.borrow().engine())
-                    .or_insert(value)
-                    .clone())
-            })?,
-        )?;
         let active = model_factory.clone();
         let project = model_project.clone();
         let building = construction.clone();
@@ -276,15 +260,9 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
                         flush.call::<()>(())?;
                     }
                     channel.borrow_mut().project_created();
-                    let engine = channel.borrow().engine();
-                    let existing = model_factory
-                        .get()
-                        .then(|| model_handles.borrow().get(&engine).cloned())
-                        .flatten();
-                    let value: Table = construct.call((spec, model_factory.get(), existing))?;
+                    let value: Table = construct.call((spec, model_factory.get()))?;
                     if model_factory.get() {
                         *model_project.borrow_mut() = Some(value.clone());
-                        model_handles.borrow_mut().insert(engine, value.clone());
                     }
                     Ok(value)
                 },
@@ -380,10 +358,27 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
             "emit",
             lua.create_function(move |lua, input: LuaValue| {
                 let request = from_lua(lua, input)?;
-                if request["operation"] != "module_graph" && !(request["operation"] == "storage" && request["method"] == "lexical_put" && request["return_id"] == false) {
+                if !(request["operation"] == "transport"
+                    && matches!(
+                        request["method"].as_str(),
+                        Some(
+                            "module_executing"
+                                | "module_finished"
+                                | "factory_executing"
+                                | "factory_finished"
+                        )
+                    ))
+                    && request["operation"] != "module_graph"
+                    && !(request["operation"] == "storage"
+                        && request["method"] == "lexical_put"
+                        && request["return_id"] == false)
+                {
                     return failure(
                         lua,
-                        CoreError::Invalid("only graph and write-only lexical publications support notifications".into()),
+                        CoreError::Invalid(
+                            "only graph and write-only lexical publications support notifications"
+                                .into(),
+                        ),
                     );
                 }
                 let mut channel = channel.borrow_mut();
@@ -597,7 +592,9 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
         let start = Instant::now();
         let before = self.transport.borrow().totals.clone();
         if let Some(engine) = message["engine"].as_u64() {
-            self.transport.borrow_mut().bind(engine);
+            self.transport
+                .borrow_mut()
+                .bind(engine, message["reset_binding"] == true);
         }
         let result = (|| -> mlua::Result<Value> {
             let evaluate: Function = self
@@ -665,7 +662,7 @@ pub fn run(arguments: &[String]) -> Result<i32, String> {
     if arguments.first().is_some_and(|s| s == "--bridge") {
         let evaluate: Function = vm
             .lua
-            .load("return require('typeql.runtime.cli_request')")
+            .load("return require('typeql.runtime.cli_request').new()")
             .eval()
             .map_err(|e| e.to_string())?;
         while let Some(message) = protocol::read_message(&mut input)? {

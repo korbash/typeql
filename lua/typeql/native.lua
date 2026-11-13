@@ -18,13 +18,14 @@ end
 function M.model_factory(factory,publication)
   if publication==false then return native.model_factory(factory) end
   local declarations=package.loaded['typeql.runtime.declarations'];if declarations then declarations.flush() end
+  if publication==true then M.emit{operation='transport',method='factory_executing'} end
   M.emit{operation='module_graph',method='names_begin'}
-  local result=table.pack(native.model_factory(factory))
-  local declarations=package.loaded['typeql.runtime.declarations'];if declarations then declarations.flush() end
+  local result=table.pack(pcall(native.model_factory,factory))
+  if publication==true then M.emit{operation='transport',method='factory_finished',success=result[1]} end
+  if not result[1] then if declarations then declarations.discard_pending() end;error(result[2],0) end
   M.emit{operation='module_graph',method='names_finish'}
-  return table.unpack(result,1,result.n)
+  return table.unpack(result,2,result.n)
 end
-M.project_handle=native.project_handle
 M.construction_scope=native.construction_scope
 M.transmissions=native.transmissions;M.same_store=native.same_store
 M.transport_totals=native.transport_totals
@@ -36,9 +37,9 @@ function M.module_begin(path)
   M.emit{operation='module_graph',method='clear_diagnostics',path=paths.source(path)}
 end
 function M.error_code(value) return type(value)=='table' and value.code or nil end
-function M.observe(path,overlay,loaded_source)
+function M.observe(path,loaded_source)
   path=paths.normalize(path)
-  M.request{operation='storage',method='file',path=path,overlay=overlay,loaded_source=loaded_source}
+  M.request{operation='storage',method='file',path=path,loaded_source=loaded_source}
 end
 function M.observe_bytes(path) M.request{operation='storage',method='file_bytes',path=paths.normalize(path)} end
 function M.scope_index(binary,path,bindings,source) return native.scope_index(path,bindings==true,source) end

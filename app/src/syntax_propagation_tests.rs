@@ -37,6 +37,7 @@ impl Fixture {
         Self(root)
     }
     fn documents(&self, text: &str) -> HashMap<String, Document> {
+        fs::write(self.0.join("lua/sample/models.lua"), text).unwrap();
         HashMap::from([(
             file_uri(&self.0.join("lua/sample/models.lua")),
             Document {
@@ -53,6 +54,7 @@ impl Fixture {
         documents: &HashMap<String, Document>,
     ) -> Value {
         let source=format!("local p = require('sample.project')()\nlocal value = p.base.{name}.field\nlocal result = value\n");
+        fs::write(self.0.join("consumer.lua"), &source).unwrap();
         let position = Position {
             line: 2,
             character: 17,
@@ -64,47 +66,24 @@ impl Fixture {
                 |(uri, doc)| json!({"uri":uri,"source":doc.text,"probe_offsets":doc.probe_offsets})
             )
             .collect::<Vec<_>>());
-        worker.evaluate(&self.0,"hover",json!({"source":source,"uri":file_uri(&self.0.join("consumer.lua")),"position":position,"syntax":probe}),overlays,None).unwrap()
+        worker.evaluate(&self.0,"hover",json!({"source":source,"uri":file_uri(&self.0.join("consumer.lua")),"position":position,"syntax":probe}),None).unwrap()
     }
     fn counts(&self) -> Value {
-        let logs = self.0.join(".typeql/logs");
-        let mut files = fs::read_dir(logs)
-            .unwrap()
-            .map(|f| f.unwrap().path())
-            .collect::<Vec<_>>();
-        files.sort();
-        let rows = files
-            .into_iter()
-            .flat_map(|p| {
-                fs::read_to_string(p)
-                    .unwrap()
-                    .lines()
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            })
-            .filter_map(|s| serde_json::from_str::<Value>(&s).ok())
-            .collect::<Vec<_>>();
-        rows.into_iter()
-            .rev()
-            .find(|v| v["event"] == "wave.end")
-            .unwrap()["details"]["counts"]
-            .clone()
+        let runtime = typeql_lsp::model_builder::ModelBuilder::shared(
+            typeql_lsp::workspace::Workspace::load(&self.0).unwrap(),
+        )
+        .unwrap();
+        runtime.report().unwrap()["attempt"].clone()
     }
     fn published(&self, name: &str) -> Value {
         let runtime = typeql_lsp::model_builder::ModelBuilder::shared(
             typeql_lsp::workspace::Workspace::load(&self.0).unwrap(),
         )
         .unwrap();
-        let stats = runtime.host.stats().unwrap();
-        let pool = stats["contexts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|e| e["pool"].as_u64())
-            .find(|&pool| pool != 0)
-            .unwrap();
+        runtime.wait(|| false).unwrap();
+        let pool = 0;
         let source="local p = require('sample.project')()\nlocal value = p.base.Right.field\nlocal result = value\n";
-        runtime.host.read_model(pool,json!({"path":self.0.join("consumer.lua"),"offset":source.find("local value").unwrap(),"expression":format!("p.base.{name}.field"),"source":source})).unwrap()
+        runtime.host.read_model(json!({"path":self.0.join("consumer.lua"),"offset":source.find("local value").unwrap(),"expression":format!("p.base.{name}.field"),"source":source})).unwrap()
     }
 }
 impl Drop for Fixture {
@@ -129,19 +108,19 @@ fn another_declaration_in_the_changed_file_is_current_before_recalculation() {
         &fixture.hover(&mut writer, "Right", &HashMap::new()),
         "String",
     );
-    let (host, pool) = writer.read_handle().unwrap();
+    let host = writer.read_handle().unwrap();
     let query = |source: &str| json!({"path":path,"offset":source.find("return Right").unwrap(),"expression":"Right.field","source":source});
-    let before = host.read_model(pool, query(source)).unwrap();
-    assert_eq!(before["freshness"]["state"], "current", "{before}");
+    let before = host.read_model(query(source)).unwrap();
     assert_eq!(before["descriptor"]["kind"], "metric", "{before}");
     let edited = source.replacen("tq.String", "tq.Bool", 1);
-    host.signal_buffers(
-        pool,
-        json!({"changed":true,"buffers":[{"uri":file_uri(&path),"source":edited}]}),
+    fs::write(&path, &edited).unwrap();
+    let runtime = typeql_lsp::model_builder::ModelBuilder::shared(
+        typeql_lsp::workspace::Workspace::load(&fixture.0).unwrap(),
     )
     .unwrap();
-    let result = host.read_model(pool, query(&edited)).unwrap();
-    assert_eq!(result["freshness"]["state"], "current", "{result}");
+    runtime.did_save(&path);
+    runtime.wait(|| false).unwrap();
+    let result = host.read_model(query(&edited)).unwrap();
     assert_eq!(result["descriptor"]["kind"], "metric", "{result}");
     assert_eq!(result["descriptor"]["type"], before["descriptor"]["type"]);
 }
@@ -175,16 +154,18 @@ fn a_broken_constructor_keeps_other_constructors_and_their_consumers_current() {
     let documents = fixture.documents(&text);
     worker.recalculate(&fixture.0, &documents).unwrap();
     let counts = fixture.counts();
-    assert_eq!(counts["modules_executed"], 1, "{counts}");
-    assert_eq!(counts["factories_executed"], 1, "{counts}");
-    assert_eq!(counts["model_writes"], 1, "{counts}");
+    assert_eq!(counts["modules"], json!(["sample.models"]), "{counts}");
+    assert_eq!(counts["factory_calls"], 1, "{counts}");
+    assert!(counts["new_cells"].as_u64().unwrap_or(0) > 0, "{counts}");
     current(&fixture.hover(&mut worker, "Right", &documents), "not_()");
     let broken = fixture.published("Left");
-    assert_eq!(broken["freshness"]["state"], "preparing", "{broken}");
+    assert!(
+        broken["descriptor"].is_null() || broken["runtime_required"] == true,
+        "{broken}"
+    );
     let diagnostics = typeql_lsp::requests::evaluate_diagnostic(
         &mut worker,
         &fixture.0,
-        &documents,
         &json!({"textDocument":{"uri":file_uri(&fixture.0.join("lua/sample/models.lua"))}}),
     )
     .unwrap();
@@ -201,13 +182,18 @@ fn an_unclosed_comment_preserves_the_last_module_without_execution() {
     let documents = fixture.documents(&format!("{MODELS}--[[ unfinished"));
     worker.recalculate(&fixture.0, &documents).unwrap();
     let counts = fixture.counts();
-    assert_eq!(counts["modules_executed"], 0, "{counts}");
-    assert_eq!(counts["model_writes"], 0, "{counts}");
+    assert!(
+        !counts["modules"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("sample.models")),
+        "the broken module must retain its last completed declarations without execution: {counts}"
+    );
+    assert_eq!(counts["new_cells"].as_u64().unwrap_or(0), 0, "{counts}");
     current(&fixture.hover(&mut worker, "Right", &documents), "String");
     let diagnostics = typeql_lsp::requests::evaluate_diagnostic(
         &mut worker,
         &fixture.0,
-        &documents,
         &json!({"textDocument":{"uri":file_uri(&fixture.0.join("lua/sample/models.lua"))}}),
     )
     .unwrap();

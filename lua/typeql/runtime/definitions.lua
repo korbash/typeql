@@ -27,7 +27,6 @@ local module_ids=setmetatable({}, {__mode="k"})
 local module_bindings=setmetatable({}, {__mode="k"})
 local module_callables=setmetatable({}, {__mode="k"})
 local module_names=setmetatable({}, {__mode="k"})
-local module_handles={}
 function M.remember(value,id) ids[value]=id;restored[id]=value end
 function M.remember_module(value,id,name,seen,path)
   if type(value)~='table' and type(value)~='function' then return end
@@ -56,19 +55,30 @@ local model_dirty=false
 local publishing=false
 local observing=false
 local registry_inputs
+local registry_publication
 local last_inputs
 local function traceback(err)
   if type(err)=='table' then err.message=debug.traceback(tostring(err),2);return err end
   return debug.traceback(tostring(err),2)
 end
 function M.begin_request()
-  current_registry=nil;registry_module=nil;registry_inputs=nil;last_inputs=nil
+  current_registry=nil;registry_module=nil;registry_inputs=nil;registry_publication=nil;last_inputs=nil
   ready_registries=setmetatable({}, {__mode='k'})
   dirty_values=setmetatable({}, {__mode='k'})
   restored=setmetatable({}, {__mode='v'})
   callable_indexes={};model_dirty=false;publishing=false;observing=false
   M.built=nil;M.factory_fallback=nil;M.executed_recipes=nil;M.executed_constructors=nil;M.constructor_memo_hits=nil
   P.begin_request();require('typeql.runtime.declarations').begin_request();E.begin_request();S.begin_request();T.begin_request();D.scope.begin_request();require('typeql.ast').begin_request()
+end
+-- Weak facade metadata belongs to its live object (including CLI transport
+-- handles); command environments and registries must not retain those objects.
+function M.end_request()
+  current_registry=nil;registry_module=nil;registry_inputs=nil;registry_publication=nil;last_inputs=nil
+  runtime_environment=_G;runtime_require=require;registry_loader=require
+  instrument_callable=nil;module_loader=nil
+  callable_indexes={}
+  D.scope.end_request()
+  local graph=package.loaded['typeql.relationship_graph'];if graph then graph.end_request() end
 end
 local function with_inputs_mode(isolated,fn,...)
   if observing then
@@ -441,7 +451,7 @@ function M.get_reference(id,seen,target)
 end
 function M.get(id,implementation,target)
   local cached=restored[id]
-  if cached and (not target or rawequal(target,cached)) then
+  if cached and not target then
     return cached
   end
   local spec=N.request{operation='storage',method='definition_get',id=id,implementation=implementation==true}
@@ -560,10 +570,7 @@ function M.get(id,implementation,target)
     for _,name in ipairs{'native_id','name','internal','doc','definition','declaration','identity','inverse','formula','imported','result_local'} do state[name]=clean(st[name]) end
     value=D.restore_expression(state,recorded);restored[id]=value
   elseif spec.kind=='Function' then
-    value=spec.module_callable and module_handles[id] or nil
-    if value then spec.bound=functions[value].bound;spec.compiled_source=functions[value].compiled_source end
-    if not value then value=function(...) return M.invoke(value,...) end end
-    if spec.module_callable then module_handles[id]=value end
+    value=function(...) return M.invoke(value,...) end
     restored[id]=value;functions[value]=spec;spec.restored=true
     NS.restore_function(value,clean(spec.native_id) or id)
     if clean(spec.documentation) then require('typeql.function_metadata').describe(value,spec.documentation) end
@@ -713,9 +720,10 @@ function M.load_scope(path,offset)
   return result
 end
 local bind_callable
-function M.load(module,loader,force)
-  if not os.getenv('TYPEQL_STORE_FILE') and not os.getenv('TYPEQL_ROOT') or os.getenv('TYPEQL_STORE_FILE')==':memory:' then return N.model_factory(function() return (loader or require)(module)() end) end
+function M.load(module,loader,force,publication)
+  if not os.getenv('TYPEQL_STORE_FILE') and not os.getenv('TYPEQL_ROOT') or os.getenv('TYPEQL_STORE_FILE')==':memory:' then return N.model_factory(function() return (loader or require)(module)() end,publication) end
   registry_module=module
+  registry_publication=publication
   registry_loader=loader or require
   local id=not force and N.request{operation='storage',method='registry_get',selector=module} or J.null
   if id~=J.null then
@@ -727,7 +735,6 @@ function M.load(module,loader,force)
       ready_registries[current_registry]=true;return current_registry
     end
   end
-  if not force then N.request{operation="storage",method="context_compute",selector=module} end
   id=not force and N.request{operation="storage",method="registry_get",selector=module} or J.null
   if id~=J.null then
     registry_loader(module)
@@ -744,15 +751,25 @@ function M.load(module,loader,force)
     local factory=registry_loader(module)
     factory_id=ids[factory]
     return factory()
-  end)
+  end,publication)
   registry_inputs=last_inputs
-  if not N.request{operation='storage',method='reuse_allowed'} then return current_registry end
+  if publication==false then return current_registry end
   local id=M.publish(current_registry,'')
   N.request{operation='storage',method='registry_put',selector=module,id=id,inputs=registry_inputs,factory_id=factory_id}
   return current_registry
 end
 function M.model_inputs() return registry_inputs end
 function M.is_restored(registry) return ready_registries[registry]==true end
+-- Retained DSL reconstruction, removed with closure replay in steps 4/5.
+-- syntax.callable_bindings returns exactly one AST function expression.
+local function compile_callable(expression,names,values,environment,path,line)
+  for _,name in ipairs(names) do if not name:match('^[%a_][%w_]*$') then return nil end end
+  local loaded_chunk=load(string.rep('\n',line-1)..'return function('..table.concat(names,',')..') return '..expression..' end','@'..path,'t',environment)
+  if not loaded_chunk then return nil end
+  local make_target=loaded_chunk()
+  local target_function=make_target(table.unpack(values,1,#names))
+  return target_function
+end
 bind_callable=function(spec)
   if spec.bound then return spec.bound end
   local compiler=clean(spec.compiler)
@@ -761,6 +778,48 @@ bind_callable=function(spec)
     D.scope.set_source(spec.path,compiler.source)
     N.request{operation='storage',method='runtime_source',path=spec.path,source=compiler.source}
   end
+  if not binding then
+    -- A same-line nested function may share its parent's range. Conservatively
+    -- match saved names and capture count; ambiguous candidates fail closed.
+    local expected={}
+    for _,name in ipairs(spec.upvalues or {}) do
+      if not name:match('^[%a_][%w_]*$') then return nil,'invalid saved upvalue name' end
+      if name~='_ENV' then expected[#expected+1]=name end
+    end
+    for _,candidate in ipairs(D.scope.binding_index(spec.path).functions or {}) do
+      if candidate.first==spec.line and candidate.last==spec.last then
+        local matches=true
+        for _,name in ipairs(expected) do
+          if not candidate.expression:find('%f[%w_]'..name..'%f[^%w_]') then matches=false end
+        end
+        local scopes=matches and M.load_scope(spec.path,candidate.offset) or {}
+        if matches and #scopes~=1 then return nil,'ambiguous source binding' end
+        if #scopes==1 then
+          for _,name in ipairs(expected) do
+            if not scopes[1].__typeql_locals[name] then return nil,'ambiguous source binding' end
+          end
+          local names={}
+          for name in pairs(scopes[1].__typeql_locals) do
+            if not name:match('^[%a_][%w_]*$') then return nil,'ambiguous source binding' end
+            if name~='_ENV' then names[#names+1]=name end
+          end
+          table.sort(names)
+          -- Force one _ENV capture so the metadata count has a known baseline.
+          -- This declaration is compiled only; the candidate body never runs.
+          local label='__typeql_candidate_environment'
+          while candidate.expression:find(label,1,true) do label=label..'_' end
+          local at=#candidate.expression-(candidate['end']-candidate.body_start)
+          if candidate.expression:sub(1,at):find('%f[%w_]_ENV%f[^%w_]') then return nil,'ambiguous source binding' end
+          local expression=candidate.expression:sub(1,at)..';local '..label..'=_ENV;'..candidate.expression:sub(at+1)
+          local ok,probe=pcall(compile_callable,expression,names,{},runtime_environment,spec.path,1)
+          if ok and type(probe)=='function' and debug.getinfo(probe,'u').nups==#expected+1 then
+            if binding then return nil,'ambiguous source binding' end
+            binding=candidate
+          end
+        end
+      end
+    end
+  end
   if not binding then return nil,'no source binding' end
   local scopes=M.load_scope(spec.path,binding.offset)
   -- Multiple executions of a declaration need an occurrence discriminator.
@@ -768,8 +827,14 @@ bind_callable=function(spec)
   if #scopes~=1 then return nil,'lexical scopes: '..#scopes end
   local environment=scopes[1]
   local present=environment.__typeql_locals
+  -- Decode captures exclusively from saved lexical_get records, then preserve
+  -- them as locals so closures created by the target retain their upvalue names.
+  local names,values={},{}
   for _,name in ipairs(spec.upvalues or {}) do
-    if name~='_ENV' and rawget(environment,name)==nil and not present[name] then return nil,'missing upvalue '..name end
+    if name~='_ENV' then
+      if not present[name] then return nil,'missing saved upvalue '..name end
+      names[#names+1]=name;values[#names]=environment[name]
+    end
   end
   environment.require=function(name)
     if name==registry_module then return function(options)
@@ -786,9 +851,7 @@ bind_callable=function(spec)
   end
   if not expression then return nil end
   if instrument_callable and selected then expression=instrument_callable(expression,spec.path,selected,environment) end
-  local chunk=load(string.rep('\n',(compiler and compiler.line or spec.line)-1)..'return '..expression,'@'..spec.path,'t',environment)
-  if not chunk then return nil end
-  local ok,fn=pcall(chunk)
+  local ok,fn=pcall(compile_callable,expression,names,values,environment,spec.path,compiler and compiler.line or spec.line)
   if not ok or type(fn)~='function' then return nil end
   spec.bound=fn
   NS.restore_function(fn,clean(spec.native_id))
@@ -804,33 +867,17 @@ function M.model_changed(value)
   if value then dirty_values[value]=true end
   if current_registry and not publishing then model_dirty=true end
 end
-local module_wrappers=setmetatable({}, {__mode='k'})
-function M.module_reuse(id,seen)
-  seen=seen or {};if seen[id] then return true end;seen[id]=true
-  local spec=N.request{operation='storage',method='definition_get',id=id,implementation=true}
-  -- A saved mutable project is already augmented by its consumers. Replaying
-  -- another constructor module into that facade would duplicate its members.
-  if spec.kind=='Project' or spec.kind=='Namespace' or spec.kind=='Dimension' and clean(spec.owner)
-    or spec.kind=='Expression' and clean(spec.syntax.project) or spec.kind=='Metric' and clean(spec.project) then return false end
-  -- Functions bind their saved lexical environment on invocation. Restoring
-  -- their handles does not require executing the module's top-level code.
-  if spec.kind=='Group' then for _,child in pairs(spec.members) do
-    if not M.module_reuse(child,seen) then return false end
-  end end
-  return true
-end
 function M.wrap_module(value,source,seen)
+  seen=seen or {}
   if type(value)=='function' then
-    if module_wrappers[value] then return module_wrappers[value] end
+    if seen[value] then return seen[value] end
     local id=assert(ids[value])
-    if module_handles[id]==value then return value end
-    local wrapper=module_handles[id]
-    if not wrapper then wrapper=function(...) return M.invoke(wrapper,...) end;module_handles[id]=wrapper end
+    local wrapper;wrapper=function(...) return M.invoke(wrapper,...) end
+    seen[value]=wrapper
     local spec={};for name,field in pairs(assert(functions[value])) do spec[name]=field end
     spec.restored=true;spec.bound=value;spec.compiled_source=source;functions[wrapper]=spec;ids[wrapper]=id
     restored[id]=wrapper
     module_ids[wrapper]=module_ids[value];module_bindings[wrapper]=module_bindings[value]
-    module_wrappers[value]=wrapper
     return wrapper
   elseif require('typeql.util').is_plain(value) then
     seen=seen or {};if seen[value] then return value end;seen[value]=true
@@ -845,7 +892,7 @@ function M.wrap_module(value,source,seen)
 end
 function M.flush()
   publishing=true
-  if not model_dirty or not registry_module then publishing=false;return end
+  if registry_publication==false or not model_dirty or not registry_module then publishing=false;return end
   local changed={};for value in pairs(dirty_values) do changed[#changed+1]=value end
   for _,value in ipairs(changed) do M.publish(value,nil,true) end
   publishing=false;model_dirty=false
@@ -890,8 +937,15 @@ function M.invoke(fn,...)
       return table.unpack(values,1,#memo.results)
     end
     local outcome=table.pack(xpcall(function()
-      local target=spec.bound or bind_callable(spec)
-      if not target then module_loader(name,true);spec=assert(functions[fn]);target=assert(spec.bound,'module implementation is unavailable') end
+      local target,unavailable=bind_callable(spec)
+      if unavailable=='ambiguous source binding' then error(unavailable,0) end
+      if not target then
+        module_loader(name,true)
+        -- Execution publishes a fresh wrapper. Resolve that implementation by
+        -- its existing definition identity rather than mutating the old alias.
+        spec=assert(functions[restored[ids[fn]]],'module callable is unavailable')
+        target=assert(spec.bound,'module implementation is unavailable')
+      end
       if spec.compiled_source then
         D.scope.set_source(spec.path,spec.compiled_source)
         N.request{operation='storage',method='runtime_source',path=spec.path,source=spec.compiled_source}
@@ -940,8 +994,9 @@ function M.invoke(fn,...)
     return target(...)
   end,table.unpack(args,1,args.n))
   if unavailable then
+    if unavailable=='ambiguous source binding' then error(unavailable,0) end
     assert(registry_module,'saved callable environment is unavailable: '..tostring(unavailable))
-    local registry=M.load(registry_module,registry_loader,true)
+    local registry=M.load(registry_module,registry_loader,true,registry_publication)
     M.factory_fallback={reason='saved callable requires a fresh owner: '..tostring(unavailable),inputs={spec.path}}
     local fresh=registry
     for name in spec.selector:gmatch('[^.]+') do fresh=assert(fresh[name],'saved callable export is unavailable') end
@@ -949,10 +1004,6 @@ function M.invoke(fn,...)
     return M.invoke(fresh,table.unpack(args,1,args.n))
   end
   local inputs=last_inputs
-  if not N.request{operation='storage',method='reuse_allowed'} then
-    N.request{operation='storage',method='registry_forget',selector=registry_module}
-    return result
-  end
   if not serializable then return result end
   -- Query-local declarations belong to this result. Its known project and
   -- source objects remain references to the published model; recursively

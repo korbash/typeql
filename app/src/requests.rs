@@ -4,56 +4,44 @@ use crate::{
     worker::Worker,
 };
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::Path};
+use std::path::Path;
 #[derive(Clone, Debug)]
+#[cfg(test)]
 pub struct Document {
     pub text: String,
     pub version: Option<i64>,
     pub probe_offsets: Vec<usize>,
 }
 
-/// Check the document against all synchronized inputs, including other buffers.
+/// Check a saved document against the workspace revision.
 /// Failure is diagnostic data; cancellation is handled by the request queue.
 pub fn evaluate_diagnostic(
     worker: &mut Worker,
     root: &Path,
-    documents: &HashMap<String, Document>,
+    parameters: &Value,
+) -> Result<Value, String> {
+    diagnostic_report(worker, root, parameters).map(|packet| packet["items"].clone())
+}
+
+pub(crate) fn diagnostic_report(
+    worker: &mut Worker,
+    root: &Path,
     parameters: &Value,
 ) -> Result<Value, String> {
     let uri = request_uri(parameters)?;
-    let source = documents
-        .get(uri)
-        .map(|d| Ok(d.text.clone()))
-        .unwrap_or_else(|| {
-            let path = crate::platform::uri_path(uri)?;
-            if !path.starts_with(root) {
-                return Err("Document outside workspace".into());
-            }
-            std::fs::read_to_string(path).map_err(|e| e.to_string())
-        })?;
-    let mut items = syntax::diagnostics(&source)?;
-    if items.is_empty() {
-        let overlays:Vec<_>=documents.iter().map(|(uri,doc)|json!({"uri":crate::platform::canonical_uri(uri).unwrap_or_else(|_|uri.clone()),"source":doc.text,"probe_offsets":doc.probe_offsets})).collect();
-        match worker.evaluate(
-            root,
-            "diagnostic",
-            json!({"uri":crate::platform::canonical_uri(uri)?}),
-            json!(overlays),
-            None,
-        ) {
-            Ok(Value::Array(diagnostics)) => items.extend(diagnostics),
-            Ok(_) => {}
-            Err(failure) => {
-                if failure == crate::worker::REQUEST_CANCELLED
-                    || failure == crate::worker::INPUTS_CHANGED
-                {
-                    return Err(failure);
-                }
-                items.push(json!({"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"severity":1,"source":"TypeQL","message":failure}));
-            }
-        }
+    locator_path(root, uri)?;
+    match worker.evaluate(
+        root,
+        "diagnostic",
+        json!({"uri":crate::platform::canonical_uri(uri)?}),
+        None,
+    ) {
+        Ok(items) => Ok(items),
+        Err(failure) if failure == crate::worker::REQUEST_CANCELLED => Err(failure),
+        Err(failure) => Ok(
+            json!({"items":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":1,"source":"TypeQL","message":failure}]}),
+        ),
     }
-    Ok(json!(items))
 }
 
 fn request_position(parameters: &Value) -> Result<Position, String> {
@@ -73,47 +61,20 @@ fn request_uri(parameters: &Value) -> Result<&str, String> {
         .ok_or_else(|| "request does not contain a document URI".to_string())
 }
 
-/// Reconnection belongs to the background worker; an editor request must not
-/// wait on the owner startup lock or its transport handshake.
-pub(crate) fn preparing_request(
-    documents: &HashMap<String, Document>,
-    operation: &str,
-    parameters: &Value,
-) -> Result<Value, String> {
-    let uri = request_uri(parameters)?;
-    let document = documents.get(uri).ok_or("document is not open")?;
-    let position = request_position(parameters)?;
-    let freshness = json!({"state":"preparing","source":"owner reconnecting"});
-    Ok(match operation {
-        "definition" => match syntax::lexical_definition(&document.text, position)? {
-            Some(range) => json!({"uri":uri,"range":range,"data":{"freshness":freshness}}),
-            None => json!([]),
-        },
-        "completion" => json!({"isIncomplete":true,"items":[],"data":{"freshness":freshness}}),
-        "hover" => {
-            json!({"contents":{"kind":"markdown","value":"Модель подключается; данные ещё не опубликованы."},"data":{"freshness":freshness}})
-        }
-        _ => return Err("TypeQL owner is reconnecting".into()),
-    })
-}
-
 pub fn evaluate_request(
     worker: &mut Worker,
     root: &Path,
-    documents: &HashMap<String, Document>,
     operation: &str,
     parameters: &Value,
     explorer: Option<&Explorer>,
 ) -> Result<Value, String> {
     let uri = request_uri(parameters)?;
-    let document = documents
-        .get(uri)
-        .ok_or_else(|| format!("document is not open: {uri}"))?;
+    let source = std::fs::read_to_string(locator_path(root, uri)?).map_err(|e| e.to_string())?;
     let position = request_position(parameters)?;
     let syntax = if operation != "completion" {
-        serde_json::to_value(syntax::hover(&document.text, position)?)
+        serde_json::to_value(syntax::hover(&source, position)?)
     } else {
-        serde_json::to_value(syntax::completion(&document.text, position)?)
+        serde_json::to_value(syntax::completion(&source, position)?)
     }
     .map_err(|failure| failure.to_string())?;
     if syntax.is_null() {
@@ -123,50 +84,54 @@ pub fn evaluate_request(
             Value::Null
         });
     }
-    let mut overlays: Vec<_> = documents
-        .iter()
-        .filter(|(uri, _)| uri.ends_with(".lua"))
-        .map(|(uri, document)| {
-            json!({
-                "uri": crate::platform::canonical_uri(uri).unwrap_or_else(|_|uri.clone()), "source": document.text, "probe_offsets": document.probe_offsets,
-            })
-        })
-        .collect();
     let uri = crate::platform::canonical_uri(uri)?;
-    if let Some(source) = syntax.get("runtime_source").and_then(Value::as_str) {
-        for overlay in &mut overlays {
-            if overlay["uri"].as_str() == Some(uri.as_str()) {
-                overlay["runtime_source"] = json!(source);
-                overlay["probe_offsets"] = syntax["probe_offsets"].clone();
-            }
-        }
-    }
-    overlays.sort_by(|left, right| left["uri"].as_str().cmp(&right["uri"].as_str()));
-    worker.evaluate(
+    let result = worker.evaluate(
         root,
         operation,
         json!({
-            "source": document.text,
+            "source":source,
             "position": position,
             "uri": uri,
             "syntax": syntax,
-            "locator": locator(&uri, position, &syntax, parameters["editorProvider"].as_str()),
+            "locator": locator(&uri, position, &syntax),
         }),
-        json!(overlays),
         explorer,
-    )
+    )?;
+    if operation == "definition" && result.is_null() && syntax["role"] == "identifier" {
+        let name = syntax["identifier"]["name"].as_str();
+        if let Some(binding) = syntax["bindings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .rev()
+            .find(|b| b["name"].as_str() == name)
+        {
+            if let Some(offset) = binding["declaration_start_offset"]
+                .as_u64()
+                .filter(|o| *o <= source.len() as u64)
+            {
+                let prefix = &source[..offset as usize];
+                let line = prefix.bytes().filter(|b| *b == b'\n').count();
+                let character = prefix.rsplit('\n').next().unwrap().encode_utf16().count();
+                return Ok(
+                    json!({"uri":uri,"range":{"start":{"line":line,"character":character},"end":{"line":line,"character":character}}}),
+                );
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// Saved-model requests use the same dispatch for stdio LSP and HTTP.
-/// The caller owns the worker, independently from editor overlay contexts.
+/// The caller forwards to the workspace owner.
 pub fn evaluate_explorer(
     worker: &mut Worker,
     root: &Path,
     parameters: Value,
     explorer: Option<&Explorer>,
 ) -> Result<Value, String> {
-    let (request, overlays) = prepare_explorer(root, &parameters, &HashMap::new())?;
-    worker.evaluate(root, "explorer", request, overlays, explorer)
+    let request = prepare_explorer(root, &parameters)?;
+    worker.evaluate(root, "explorer", request, explorer)
 }
 
 fn anchor(syntax: &Value) -> String {
@@ -207,35 +172,11 @@ fn anchor(syntax: &Value) -> String {
     .hash(&mut hash);
     format!("{:016x}", hash.finish())
 }
-fn locator(uri: &str, position: Position, syntax: &Value, provider: Option<&str>) -> Value {
-    json!({"uri":uri,"position":position,"anchor":anchor(syntax),"provider":provider})
+fn locator(uri: &str, position: Position, syntax: &Value) -> Value {
+    json!({"uri":uri,"position":position,"anchor":anchor(syntax)})
 }
-fn prepare_explorer(
-    root: &Path,
-    params: &Value,
-    documents: &HashMap<String, Document>,
-) -> Result<(Value, Value), String> {
+fn prepare_explorer(root: &Path, params: &Value) -> Result<Value, String> {
     let mut request = params.clone();
-    // An explicit buffer list belongs to the selected editor owner. Do not
-    // blend it with this LSP's web drafts: closing an external buffer must
-    // return to disk, even when a separate web draft has the same URI.
-    let mut overlays: Vec<Value> = if params.get("buffers").is_some() {
-        Vec::new()
-    } else {
-        documents
-            .iter()
-            .map(|(uri, d)| json!({"uri":uri,"source":d.text,"probe_offsets":d.probe_offsets}))
-            .collect()
-    };
-    if let Some(buffers) = params["buffers"].as_array() {
-        for buffer in buffers {
-            let source = buffer["source"].as_str().ok_or("Invalid editor buffer")?;
-            let mut buffer = buffer.clone();
-            buffer["probe_offsets"] = json!(syntax::probe_offsets(source)?);
-            overlays.retain(|o| o["uri"] != buffer["uri"]);
-            overlays.push(buffer);
-        }
-    }
     let args = params["args"]
         .as_array()
         .ok_or("Missing explorer arguments")?;
@@ -248,15 +189,8 @@ fn prepare_explorer(
                 .map_err(|e| e.to_string())?;
         if let Some(loc) = packet["selector"].get("locator") {
             let uri = loc["uri"].as_str().ok_or("Missing expression file")?;
-            let source = overlays
-                .iter()
-                .find(|o| o["uri"] == uri)
-                .and_then(|o| o["source"].as_str())
-                .map(str::to_owned)
-                .map(Ok)
-                .unwrap_or_else(|| {
-                    std::fs::read_to_string(locator_path(root, uri)?).map_err(|e| e.to_string())
-                })?;
+            let source =
+                std::fs::read_to_string(locator_path(root, uri)?).map_err(|e| e.to_string())?;
             let position: Position =
                 serde_json::from_value(loc["position"].clone()).map_err(|e| e.to_string())?;
             let syntax = serde_json::to_value(
@@ -274,19 +208,7 @@ fn prepare_explorer(
                 json!({"uri":uri,"source":source,"position":position,"syntax":syntax});
         }
     }
-    // Saved buffers already use the worker's captured disk scopes. An unchanged
-    // consumer outside lua/ must not turn a warm workspace into a new generation.
-    // Local target evaluation receives its current source above; retain all
-    // genuinely unsaved buffers so imported dependencies still see editor changes.
-    overlays.retain(|o| {
-        let saved = o["uri"]
-            .as_str()
-            .and_then(|uri| locator_path(root, uri).ok())
-            .and_then(|path| std::fs::read_to_string(path).ok());
-        saved.as_deref() != o["source"].as_str()
-    });
-    overlays.sort_by(|a, b| a["uri"].as_str().cmp(&b["uri"].as_str()));
-    Ok((request, json!(overlays)))
+    Ok(request)
 }
 fn locator_path(root: &Path, uri: &str) -> Result<std::path::PathBuf, String> {
     let path = crate::platform::uri_path(uri)?;

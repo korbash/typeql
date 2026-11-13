@@ -1,10 +1,5 @@
-//! Sparse record layers over a pinned redb read transaction. No database file
-//! is copied, truncated or created for a context. Publication swaps one Arc.
-use redb::ReadableDatabase;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, RwLock},
-};
+//! Sparse staging for the single atomic writer transaction.
+use std::{collections::BTreeMap, sync::Arc};
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Normal {
     pub rows: super::ordered::Rows<Option<Arc<Vec<u8>>>>,
@@ -56,7 +51,6 @@ pub(super) struct Layer {
     pub writes: u64,
     pub proof_writes: u64,
     pub version_writes: u64,
-    pub semantic_base_epoch: u64,
     pub normal: BTreeMap<String, Arc<Normal>>,
     pub multi: BTreeMap<String, Arc<Multi>>,
 }
@@ -77,77 +71,6 @@ impl Layer {
             + self.multi.values().map(|t| t.row_bytes).sum::<u64>()
     }
 }
-pub struct Snapshot {
-    pub(super) database: Arc<redb::Database>,
-    pub(super) transaction: Arc<super::transaction::ReadSnapshot>,
-    pub(super) revision: u64,
-}
-impl Snapshot {
-    pub(super) fn new(database: Arc<redb::Database>) -> Result<Arc<Self>, crate::CoreError> {
-        let transaction = Arc::new(
-            super::transaction::ReadSnapshot::new(
-                database
-                    .begin_read()
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
-            )
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
-        );
-        let revision =
-            transaction
-                .open_table(super::META)
-                .ok()
-                .and_then(|table| {
-                    table.get("project").ok().flatten().map(|v| {
-                        super::decode::<super::Project>(v.value()).map(|p| p.storage_revision)
-                    })
-                })
-                .transpose()?
-                .unwrap_or_default();
-        Ok(Arc::new(Self {
-            database,
-            transaction,
-            revision,
-        }))
-    }
-    /// Extra disk bytes owned by this snapshot: a read transaction pins pages.
-    pub fn bytes(&self) -> u64 {
-        0
-    }
-}
-#[derive(Clone)]
-pub(crate) struct Backend {
-    // The base and its delta are one publication. A reader must never mix a
-    // replacement base with the preceding delta while contexts adopt commits.
-    pub(super) view: Arc<RwLock<(Arc<Snapshot>, Arc<Layer>)>>,
-    pub(super) limit: Arc<std::sync::atomic::AtomicU64>,
-}
-impl Backend {
-    pub(crate) fn shares(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.view, &other.view)
-    }
-    pub(crate) fn base_revision(&self) -> u64 {
-        self.view.read().unwrap().0.revision
-    }
-    pub(crate) fn pinned(&self) -> Self {
-        Self {
-            view: Arc::new(RwLock::new(self.view.read().unwrap().clone())),
-            limit: self.limit.clone(),
-        }
-    }
-    pub(crate) fn semantic_base_epoch(&self) -> u64 {
-        self.view.read().unwrap().1.semantic_base_epoch
-    }
-    pub(super) fn new(base: Arc<Snapshot>) -> Self {
-        Self {
-            view: Arc::new(RwLock::new((base, Arc::new(Layer::default())))),
-            limit: Arc::new(std::sync::atomic::AtomicU64::new(64 * 1024 * 1024)),
-        }
-    }
-    pub(super) fn bytes(&self) -> u64 {
-        self.view.read().unwrap().1.bytes()
-    }
-}
-
 /// Persistent-map differences skip shared subtrees. Accounting touches only
 /// keys changed by the unit, even while older readers retain their snapshots.
 pub(super) fn changed_bytes<V: Clone + PartialEq>(

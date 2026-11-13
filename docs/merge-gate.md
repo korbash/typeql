@@ -16,7 +16,7 @@ force_reason=instruction)`. The reason and caller are persisted with the ticket.
 FIFO order, fresh-main integration, conflict detection and lease protection still
 apply. A routine merge request or a failed test does not itself authorize force.
 
-`make check` adds the isolated cold-start and ignored release responsiveness
+`make check` adds the isolated cold-start and ignored release scaling
 checks. Run it before installing the SDK. A warm gate targets five minutes;
 the first build includes dependency optimization and Angular preparation.
 

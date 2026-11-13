@@ -1,7 +1,6 @@
 pub mod cli;
 mod deadline;
 pub use typeql_protocol::inputs;
-pub mod live;
 pub mod lsp;
 pub mod platform;
 pub use typeql_protocol::protocol;

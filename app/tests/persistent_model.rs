@@ -175,6 +175,7 @@ impl Lsp {
         }
     }
     fn open(&mut self, path: &Path, source: &str) {
+        fs::write(path, source).unwrap();
         write_message(&mut self.input,&json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":file_uri(path),"languageId":"lua","version":1,"text":source}}})).unwrap();
     }
     fn hover(&mut self, path: &Path, line: usize, character: usize) -> String {
@@ -368,64 +369,13 @@ fn default_disk_model_serves_cli_and_restarted_lsp_without_reexecuting_modules()
 }
 
 #[test]
-fn unsaved_model_is_private_and_the_next_client_reuses_saved_semantics() {
-    let fixture = Fixture::new();
-    let sql = fixture.run(&["sql", "rows"]).stdout;
-    let model = fixture.0.join("lua/demo/model.lua");
-    let saved_source = fs::read_to_string(&model).unwrap();
-    let unsaved = saved_source.replace("tq.String", "tq.Bool");
-    let view = fixture.0.join("view.lua");
-    let source = "local m=require('demo.model')()\nlocal result=m.dimensions.Item.field\n";
-    {
-        let mut lsp = Lsp::new(&fixture);
-        lsp.open(&model, &unsaved);
-        lsp.open(&view, source);
-        let hover = lsp.hover(&view, 1, "local result=m.dimensions.Item.f".len());
-        assert!(hover.contains("true"), "{hover}");
-        assert_eq!(sql, fixture.run(&["sql", "rows"]).stdout);
-    }
-    // An interrupted background attempt may already have written its test
-    // counters. Only a completed saved model is reusable by the next client.
-    let after_draft = fixture.runs();
-    assert!(after_draft.0 >= 2 && after_draft.1 >= 2);
-    assert_eq!(fs::read_to_string(&model).unwrap(), saved_source);
-    {
-        let mut lsp = Lsp::new(&fixture);
-        lsp.open(&view, source);
-        assert!(lsp
-            .hover(&view, 1, "local result=m.dimensions.Item.f".len())
-            .contains("String"));
-    }
-    assert_eq!(fixture.runs(), after_draft);
-    // Contexts use memory layers and pin the shared read transaction. No
-    // foundation or private database files are created, even while connected.
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let files: Vec<_> = fs::read_dir(fixture.0.join(".typeql/overlays"))
-            .into_iter()
-            .flatten()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        if files.is_empty() {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "private context files retained: {files:?}"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-#[test]
 fn killing_an_owner_mid_transaction_preserves_the_last_completed_model() {
     let fixture = Fixture::new();
     let script = fixture.0.join("crash.lua");
     fs::write(&script,"local n=require('typeql.native');n.request{operation='allocate'};local f=assert(io.open('.typeql/crash-ready','w'));f:write('ready');f:close();while true do end").unwrap();
     let sql = fixture.run(&["sql", "rows"]).stdout;
     let workspace = typeql_lsp::workspace::Workspace::load(&fixture.0).unwrap();
-    let mut command = Command::new(workspace.syntax_helper_path());
-    workspace.configure(&mut command);
+    let mut command = fixture.command();
     let mut child = command
         .arg("--run")
         .arg(script)
@@ -514,25 +464,6 @@ fn concurrent_cli_processes_share_one_completed_default_model() {
         String::from_utf8_lossy(&second.stderr)
     );
     assert_eq!(first.stdout, second.stdout);
-    assert_eq!(fixture.runs(), (1, 1));
-}
-
-#[test]
-fn first_unsaved_consumer_buffer_still_publishes_a_model_for_the_next_lsp_process() {
-    let fixture = Fixture::new();
-    let view = fixture.0.join("view.lua");
-    for _ in 0..2 {
-        let mut lsp = Lsp::new(&fixture);
-        lsp.open(
-            &view,
-            "local m=require('demo.model')()\nlocal result=m.dimensions.Item.field\n",
-        );
-        assert!(lsp
-            .hover(&view, 1, "local result=m.dimensions.Item.f".len())
-            .contains("String"));
-        assert_eq!(fixture.runs(), (1, 1));
-    }
-    fixture.run(&["sql", "rows"]);
     assert_eq!(fixture.runs(), (1, 1));
 }
 

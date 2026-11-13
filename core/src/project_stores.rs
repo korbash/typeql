@@ -239,7 +239,7 @@ fn control(request: &Value) -> bool {
                 || method.starts_with("context_")
                 || method.starts_with("input_group")
                 || method.starts_with("constructor_")
-                || matches!(method, "environment" | "observe_effect" | "reuse_allowed")
+                || matches!(method, "environment" | "observe_effect")
         })
 }
 pub(crate) fn dispatch(request: Value) -> Result<Value> {
@@ -399,8 +399,7 @@ pub(crate) fn dispatch(request: Value) -> Result<Value> {
     let root_id = request["id"]
         .as_u64()
         .is_some_and(|id| id > 0 && address(id).is_none());
-    let utility =
-        control(&request) || root_id && targets.is_empty();
+    let utility = control(&request) || root_id && targets.is_empty();
     let address = if utility {
         0
     } else {

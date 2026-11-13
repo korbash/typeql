@@ -36,7 +36,7 @@ end
 function M.restore(id,spec)
   if restored[id] then return restored[id] end
   assert(spec,'missing persisted project metadata '..tostring(id))
-  local object=require('typeql.native').project_handle(setmetatable({},metatable),id)
+  local object=setmetatable({},metatable)
   put_state(object,{native_id=id,name=spec.name,dialect=spec.dialect,models={},restored=true})
   restored[id]=object
   return object
@@ -49,8 +49,8 @@ end
 function M.begin_request() restored=setmetatable({}, {__mode='v'}) end
 
 
-local function construct(spec,model,object)
-  object = object or setmetatable({}, metatable)
+local function construct(spec,model)
+  local object = setmetatable({}, metatable)
   local state = {
     name = spec.name or "typeql",
     dialect = spec.dialect or "snowflake",

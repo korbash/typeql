@@ -383,6 +383,18 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         println!("{}", w.lock(check_only)?);
         return Ok(0);
     }
+    if matches!(command, "rebuild" | "check") {
+        if !args.is_empty() {
+            return Err(format!("usage: typeql {command}"));
+        }
+        let model = crate::model_builder::ModelBuilder::shared(w)?;
+        let report = model.rebuild(|| false)?;
+        let errors = report["errors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty());
+        println!("{report}");
+        return Ok(if command == "check" && errors { 1 } else { 0 });
+    }
     if command == "doctor" {
         let read_json = |path| {
             fs::read(path)

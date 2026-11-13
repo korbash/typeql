@@ -440,7 +440,7 @@ describe('Warmup caches',function()
       return p
     end)
     local again=native.model_factory(function() local p=tq.project();records.materialize(p);return p end)
-    expect.equal(model,again)
+    -- Separate executions restore distinct Lua facades for the same saved project.
     expect.equal(require('typeql.project').state(model).native_id,require('typeql.project').state(again).native_id)
     local first,second=tq.project(),tq.project()
     local a=first:dimension('IndependentName',tq.Number)

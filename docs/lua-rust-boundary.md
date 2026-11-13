@@ -218,51 +218,24 @@ presentation is independent of Explorer, and inspection no longer calls the UI.
 Rust embedders create an explicit `Engine`; a production call outside an entered
 engine returns an error instead of silently creating an in-memory database.
 
-## EngineHost performance check
+## Saved-file performance checks
 
-Measured on 2026-10-24 with runtime source snapshot
-`db6a301800182a7c8e96180814cc519c32884b71`, Linux x86_64, Intel Core i5-8250U
-with four visible CPUs. The explicitly selected external model contained 67 Lua
-files; its sources and names are not part of the SDK.
+The old in-process/overlay comparator was removed with migration step 1.
+Saved-file incremental behavior is covered by the active saved_rebuild LSP/CLI
+suite. The isolated 20k budget and measurements are scheduled for step 7 in
+[migration-plan.md](migration-plan.md). The public CLI benchmark command remains
+available for explicit saved-model diagnostics.
 
-The baseline is SDK `56e06d642e5e79adc0d33c60c117f54f30a52d2a` with its compiled
-in-process engine and system Lua 5.4.9. The new path uses the release EngineHost
-and embedded Lua 5.4.8. Each of five paired repetitions copies the model and SDK
-into fresh temporary directories and starts with empty databases. The order of
-cold builds alternates. OS filesystem caches are not flushed. Compilers and
-other test suites are stopped during measurement.
+The retained factory DSL temporarily tags name metadata with `declaration_phase`
+(`module` or `factory`) so replacing a factory preserves top-level declarations.
+Ownership comes from authenticated `declared_by`, never the source location.
+Remove this phase tag with factory replay in migration steps 2/4; it is not a
+separate ownership index or table.
 
-After three warmups that compare normalized hover contents, each repetition
-measures 40 paired hover requests. Every sample appends a unique comment to the
-unsaved buffer before querying the same source position. This measures
-incremental updates to changed buffers. Requests are sequential; cancellation
-and overlapping Explorer/editor commands have separate integration tests.
-The table gives the nearest-rank p95 of those 40 samples.
-
-| Run | Baseline build, s | Host build, s | Build change | Baseline hover p95, ms | Host hover p95, ms | Hover change |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 137.03 | 147.79 | +7.8% | 2848.0 | 3452.0 | +21.2% |
-| 2 | 101.40 | 107.50 | +6.0% | 2029.5 | 2397.0 | +18.1% |
-| 3 | 99.77 | 104.96 | +5.2% | 2112.1 | 2649.6 | +25.4% |
-| 4 | 100.49 | 106.32 | +5.8% | 2033.1 | 2422.7 | +19.2% |
-| 5 | 99.87 | 104.29 | +4.4% | 2026.3 | 2364.6 | +16.7% |
-| Median | 100.49 | 106.32 | +5.8% | 2033.1 | 2422.7 | +19.2% |
-
-The five-run gate compares the median build times and the medians of per-run
-hover p95 values, with a maximum increase of 20% for each. Both aggregate checks
-pass. Individual hover runs 1 and 3 exceed 20%; the table retains them. These
-measurements describe this model and machine, not a universal latency guarantee.
-Every repetition reports one saved-database open, 44 commits and zero aborts.
-
-Reproduce with a separately prepared baseline SDK and a selected external model:
-
-```sh
-make zed-check
-cargo build --manifest-path app/Cargo.toml --release --features sql-check --example engine_host_benchmark
-TYPEQL_LSP_RESTRICT=0 TYPEQL_LSP_TRUST_PROJECT=1 \
-  app/target/release/examples/engine_host_benchmark \
-  MODEL_ROOT EXPORTED_PATH BASELINE_SDK /path/to/lua5.4 40
-```
-
-Leave `TYPEQL_BENCHMARK_SINGLE`, `TYPEQL_BENCHMARK_REMOTE_ONLY`, tracing and engine
-encoding/batching/memo overrides unset for the five-run default comparison.
+The saved-only worker reuses its loaded SDK, while command completion releases
+module environments, registries, source indexes and Explorer registration handles.
+Weak facade metadata follows live command objects or CLI transport handles. The
+retained `bind_callable` bridge reconstructs a selected callable from persisted
+lexical scopes; ambiguous same-line candidates fail closed. It never recovers
+live user upvalues for this selection. This reconstruction and its factory DSL
+metadata are removed in migration steps 4/5, rather than becoming a target resolver.

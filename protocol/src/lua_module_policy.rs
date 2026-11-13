@@ -20,7 +20,11 @@ pub fn constructor_policy(source: &str) -> ModulePolicy {
 }
 fn constructor_effects(root: Node<'_>, source: &str, policy: &mut ModulePolicy) {
     let reasons = &mut policy.conservative;
-    if policy.imports.iter().any(|name| name.starts_with("typeql.")) {
+    if policy
+        .imports
+        .iter()
+        .any(|name| name.starts_with("typeql."))
+    {
         reasons.push("runtime SDK access bypasses declared handles".into());
     }
     fn visit(node: Node<'_>, source: &str, reasons: &mut Vec<String>) {
@@ -308,7 +312,9 @@ fn policy(source: &str, constructors: bool) -> ModulePolicy {
     visit(tree.root_node(), source, &mut policy);
     policy.conservative.sort();
     policy.conservative.dedup();
-    if constructors { policy.module_conservative = Some(policy.conservative.clone()); }
+    if constructors {
+        policy.module_conservative = Some(policy.conservative.clone());
+    }
     if constructors && policy.conservative.is_empty() {
         constructor_effects(tree.root_node(), source, &mut policy);
     }
@@ -324,7 +330,10 @@ mod tests {
     use super::*;
     #[test]
     fn constructor_memo_does_not_hide_mutation_in_another_export_or_external_reads() {
-        assert_eq!(constructor_policy("local other=require('other');return other").imports, ["other"]);
+        assert_eq!(
+            constructor_policy("local other=require('other');return other").imports,
+            ["other"]
+        );
         for source in [
             "local tq=require('typeql');local M={};function M.declare(p) return p:dimension('Item',tq.Number) end;return M",
             "local tq=require('typeql');local helper=tq.Number;return function(p) return p:dimension('Item',helper) end",

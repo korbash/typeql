@@ -3,7 +3,12 @@ use super::*;
 impl Graph {
     pub(in crate::module_graph) fn expression(&self, reference: &Value) -> Result<Expression> {
         let id = integer(&self.resolve(reference)?)?;
-        if let Some(value) = self.expressions.get(&id) {
+        // Method and namespace wrappers use their stored receiver on hot and cold reads.
+        if let Some(value) = self
+            .expressions
+            .get(&id)
+            .filter(|value| value.method.is_none() && value.namespace.is_none())
+        {
             return Ok(value.clone());
         }
         let spec = read(id)?;

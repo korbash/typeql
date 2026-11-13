@@ -124,7 +124,11 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             }
             if ready {
                 db.capture_objects(saved.objects);
-                for binding in saved.names {
+                for mut binding in saved.names {
+                    if let Some(metadata) = binding.value.metadata.as_object_mut() {
+                        metadata.remove("declared_by");
+                        metadata.remove("declaration_phase");
+                    }
                     db.cell_bind(&binding.scope, &binding.name, &binding.value)?;
                 }
                 let namespaces = db

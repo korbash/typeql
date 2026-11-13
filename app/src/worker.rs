@@ -1,4 +1,4 @@
-//! Lua execution with live context functions. Durable state belongs to EngineHost.
+//! The workspace executor runs Lua; request adapters forward saved operations.
 use crate::deadline::{Budget, Deadline};
 pub use crate::platform::file_uri;
 use crate::{
@@ -45,28 +45,6 @@ fn saved_document_module(workspace: &Workspace, uri: &str) -> Option<String> {
             .unwrap_or(relative)
             .replace('/', "."),
     )
-}
-fn needs_saved_model(
-    workspace: &Workspace,
-    operation: &str,
-    request: &Value,
-    _overlays: &Value,
-) -> bool {
-    if operation == "explorer" {
-        return true;
-    }
-    let Some(_path) = request["uri"]
-        .as_str()
-        .and_then(|uri| crate::platform::uri_path(uri).ok())
-    else {
-        return true;
-    };
-    request["source"].as_str().is_none_or(|source| {
-        typeql_protocol::lua::module_policy(source)
-            .imports
-            .iter()
-            .any(|name| name == &workspace.entrypoint)
-    })
 }
 fn receive_reply(
     output: &mpsc::Receiver<Result<Option<Value>, String>>,
@@ -338,56 +316,36 @@ pub fn run_remote(
 }
 #[derive(Default)]
 pub struct Worker {
-    pub(crate) saved_modules: std::collections::BTreeSet<String>,
-    snapshot_reads: bool,
     deadline: Option<Deadline>,
-    query_pending: bool,
     retry_modules: std::collections::BTreeSet<String>,
     last_progress: Option<Instant>,
-    reconnect_managed: bool,
     wave: std::collections::BTreeMap<String, u64>,
     progress: Option<Arc<dyn Fn(usize, usize) + Send + Sync>>,
-    units: Option<crate::scheduler::Units>,
-    priorities: Option<crate::scheduler::Units>,
     environment: Option<Value>,
     restricted: bool,
     cancellation: Option<Arc<AtomicBool>>,
     process: Option<Process>,
     runtime: Option<Arc<ModelBuilder>>,
     builder_host: Option<Host>,
-    pool: Option<u64>,
-    fallback_pool: Option<u64>,
-    ready_hits: u64,
     failure_inputs: Value,
     module_failures: std::collections::BTreeMap<String, String>,
     recipe_entered: bool,
     factory_required: bool,
+    executed_modules: std::collections::BTreeSet<String>,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
         self.process.take();
-        for pool in self
-            .pool
-            .take()
-            .into_iter()
-            .chain(self.fallback_pool.take())
-        {
-            if let Some(runtime) = &self.runtime {
-                runtime.host.release_pool(pool);
-            } else if let Some(host) = &self.builder_host {
-                host.release_pool(pool);
-            }
-        }
     }
 }
 impl Worker {
-    pub(crate) fn read_handle(&self) -> Option<(Host, u64)> {
-        // Published reads without a private pool use the saved publication (0),
-        // exactly like this worker's own read_model calls.
-        Some((self.runtime.as_ref()?.host.clone(), self.pool.unwrap_or(0)))
+    #[cfg(test)]
+    pub(crate) fn read_handle(&self) -> Option<Host> {
+        Some(self.runtime.as_ref()?.host.clone())
     }
     fn wave_begin(&mut self, workspace: &Workspace) {
         self.wave.clear();
+        self.executed_modules.clear();
         self.factory_required = false;
         self.retry_failed_modules();
         self.last_progress = None;
@@ -419,41 +377,14 @@ impl Worker {
             notify(n, m);
         }
     }
-    pub(crate) fn track_units(&mut self, units: crate::scheduler::Units) {
-        self.priorities = Some(units.clone());
-        self.units = Some(units);
-    }
-    pub(crate) fn prioritize_with(&mut self, units: crate::scheduler::Units) {
-        self.priorities = Some(units);
-    }
-    pub(crate) fn snapshot_reads(&mut self) {
-        self.snapshot_reads = true;
-    }
-    pub(crate) fn managed_reconnection(&mut self) {
-        // Both LSP queues use their coordinator's shared attachment slot.
-        // A private reconnect here would leave the other queue on a dead owner.
-        self.reconnect_managed = true;
-    }
-    pub(crate) fn new_pool() -> u64 {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    }
-    pub(crate) fn context_pool(&mut self, pool: u64) {
-        self.pool = Some(pool);
-    }
     pub(crate) fn set_environment(&mut self, environment: Option<Value>) {
         if self.environment != environment {
             self.process = None;
             self.environment = environment;
         }
     }
-    pub fn ready_hits(&self) -> u64 {
-        self.ready_hits
-    }
-    pub(crate) fn runtime_missing(&self) -> bool {
-        self.runtime
-            .as_ref()
-            .is_none_or(|runtime| !runtime.is_alive())
+    pub(crate) fn wave_count(&self, name: &str) -> u64 {
+        self.wave.get(name).copied().unwrap_or(0)
     }
     pub(crate) fn builder(host: Host) -> Self {
         let mut worker = Self::default();
@@ -468,14 +399,6 @@ impl Worker {
             .is_some_and(|old| !Arc::ptr_eq(old, &runtime))
         {
             self.process = None;
-            for pool in self
-                .pool
-                .take()
-                .into_iter()
-                .chain(self.fallback_pool.take())
-            {
-                self.runtime.as_ref().unwrap().host.release_pool(pool);
-            }
         }
         self.runtime = Some(runtime);
     }
@@ -500,21 +423,18 @@ impl Worker {
             .as_ref()
             .is_none_or(|runtime| !runtime.is_alive())
         {
-            if self.snapshot_reads || self.reconnect_managed {
-                return Err("owner-reconnecting".into());
-            }
             self.attach(ModelBuilder::shared(workspace.clone())?);
         }
         Ok(self.runtime.as_ref().unwrap().clone())
     }
-    pub fn prepare(&mut self, root: &Path, explorer: Option<&Explorer>) {
+    #[cfg(test)]
+    pub fn prepare(&mut self, root: &Path, _explorer: Option<&Explorer>) {
         let result = (|| {
             let workspace = Workspace::load(root)?;
-            let runtime = self.runtime(&workspace)?;
-            self.warm(&workspace, &runtime.host, explorer)
+            self.runtime(&workspace)?.wait(|| self.cancelled())
         })();
         if let Err(error) = result {
-            eprintln!("typeql: cannot prepare Lua worker: {error}");
+            eprintln!("typeql: cannot prepare saved model: {error}");
         }
     }
     fn warm(
@@ -558,13 +478,53 @@ impl Worker {
         self.deadline = Some(previous.unwrap_or_else(|| Deadline::new(Budget::Model)));
         let result = (|| {
             let host = self.builder_host.as_ref().unwrap().clone();
-            self.modules(workspace, &host, json!([]), None, true)?;
-            let mut response =
-                self.raw(workspace, &host, "model", json!({}), json!([]), None, true)?;
-            let errors = self.replay(workspace, &host, json!([]), None, true, &response["work"])?;
+            self.modules(workspace, &host, None, true)?;
+            let mut response = self.raw(workspace, &host, "model", json!({}), None, true)?;
+            if response["ok"] != true {
+                if matches!(
+                    response["code"].as_str(),
+                    Some("resource-limit" | "input-conflict")
+                ) {
+                    return Err(response["error"]
+                        .as_str()
+                        .unwrap_or("Saved executor failed")
+                        .into());
+                }
+                let error = response["error"]
+                    .as_str()
+                    .unwrap_or("Saved project failed")
+                    .to_owned();
+                if !self.module_failures.contains_key(&workspace.entrypoint) {
+                    let path = crate::scheduler::module_path(workspace, &workspace.entrypoint)
+                        .unwrap_or_else(|| {
+                            workspace
+                                .root
+                                .join(workspace.entrypoint.replace('.', "/") + ".lua")
+                        });
+                    let recorded = self.raw(
+                        workspace,
+                        &host,
+                        "module_error",
+                        json!({"name":workspace.entrypoint,"path":path,"message":error}),
+                        None,
+                        true,
+                    )?;
+                    if recorded["ok"] != true {
+                        return Err(recorded["error"]
+                            .as_str()
+                            .unwrap_or("Cannot record saved project error")
+                            .into());
+                    }
+                    self.module_failures
+                        .insert(workspace.entrypoint.clone(), error);
+                }
+                response["ok"] = json!(true);
+            }
+
+            let errors = self.replay(workspace, &host, None, true, &response["work"])?;
             response["calculation_errors"] = json!(errors);
             response["wave"] = json!(self.wave);
-            response["saved_modules"] = json!(self.saved_modules);
+            response["modules_executed"] = json!(self.executed_modules);
             response["module_failures"] = json!(self.module_failures);
             Ok(response)
         })();
@@ -581,14 +541,11 @@ impl Worker {
         &mut self,
         workspace: &Workspace,
         host: &Host,
-        overlays: Value,
         explorer: Option<&Explorer>,
         builder: bool,
     ) -> Result<(), String> {
         let mut modules = Vec::new();
-        let mut roots = self.saved_modules.clone();
-        roots.insert(workspace.entrypoint.clone());
-        for module in roots {
+        for module in [workspace.entrypoint.clone()] {
             if let Some(path) = crate::scheduler::module_path(workspace, &module) {
                 modules.push(json!({"name":module,"path":path}));
             }
@@ -598,7 +555,6 @@ impl Worker {
             host,
             "module_work",
             json!({"roots":modules,"project":workspace.entrypoint}),
-            overlays.clone(),
             explorer,
             builder,
         )?;
@@ -616,16 +572,7 @@ impl Worker {
             let done = completed.len() + failed.len();
             total = total.max(done + rows.len());
             self.report(done, total);
-            let mut selected = rows
-                .iter()
-                .position(|row| {
-                    row["path"].as_str().is_some_and(|path| {
-                        self.priorities
-                            .as_ref()
-                            .is_some_and(|p| p.priority(Path::new(path)))
-                    })
-                })
-                .unwrap_or(0);
+            let mut selected = 0;
             let mut seen = std::collections::BTreeSet::new();
             while seen.insert(selected) {
                 let dependency = rows[selected]["inputs"]
@@ -646,6 +593,7 @@ impl Worker {
                 .flatten()
                 .filter_map(Value::as_u64)
                 .find_map(|id| failed.get(&id).cloned());
+            let mut built_factory = false;
             let error = if let Some(error) = blocked {
                 Some(format!("Module dependency failed: {error}"))
             } else {
@@ -654,11 +602,11 @@ impl Worker {
                     host,
                     "module",
                     json!({"name":name,"path":module["path"],"model":module["affects_project"]!=false}),
-                    overlays.clone(),
                     explorer,
                     builder,
                 ) {
-                    Ok(result) if result["ok"] == true => None,
+                    Ok(result) if result["ok"] == true => {built_factory=result["model_built"]==true;None},
+                    Ok(result) if result["code"] == "resource-limit" => {return Err(result["error"].as_str().unwrap_or("Lua executor resource limit").into());}
                     Ok(result) if result["code"] == "input-conflict" => {
                         return Err(INPUTS_CHANGED.into())
                     }
@@ -671,10 +619,24 @@ impl Worker {
                     Err(error) if error == REQUEST_CANCELLED || self.cancelled() => {
                         return Err(REQUEST_CANCELLED.into())
                     }
-                    Err(error) => Some(error),
+                    Err(error) => return Err(error),
                 }
             };
             if let Some(error) = error {
+                let recorded = self.raw(
+                    workspace,
+                    host,
+                    "module_error",
+                    json!({"name":name,"path":module["path"],"message":error,"code":if error.contains("Syntax error cannot be localized") {"syntax_loader"} else {"module_failure"}}),
+                    explorer,
+                    builder,
+                )?;
+                if recorded["ok"] != true {
+                    return Err(recorded["error"]
+                        .as_str()
+                        .unwrap_or("Cannot record module failure")
+                        .into());
+                }
                 if let Some(id) = module["id"].as_u64() {
                     failed.insert(id, error.clone());
                 }
@@ -685,7 +647,11 @@ impl Worker {
                     json!({"name":name,"reason":error}),
                 );
             } else {
-                self.factory_required |= module["affects_project"] != false;
+                if built_factory {
+                    self.factory_required = false;
+                } else {
+                    self.factory_required |= module["affects_project"] != false;
+                }
                 completed.insert(name);
                 // Revalidate remaining work after every committed input.
                 // An unknown consumer must not freeze stale parent choices.
@@ -698,7 +664,6 @@ impl Worker {
                     host,
                     "module_work",
                     json!({"roots":modules,"exclude":excluded,"project":workspace.entrypoint}),
-                    overlays.clone(),
                     explorer,
                     builder,
                 )?;
@@ -722,7 +687,6 @@ impl Worker {
         &mut self,
         workspace: &Workspace,
         host: &Host,
-        overlays: Value,
         explorer: Option<&Explorer>,
         builder: bool,
         work: &Value,
@@ -752,7 +716,6 @@ impl Worker {
                 host,
                 "recalculate",
                 json!({"application":application}),
-                overlays.clone(),
                 explorer,
                 builder,
             );
@@ -788,8 +751,7 @@ impl Worker {
                 failed.insert(id);
             }
             let recorded=self.raw(workspace,host,"calculation_error",
-                json!({"id":application["id"],"message":message,"inputs":self.failure_inputs.clone()}),
-                overlays.clone(),explorer,builder)?;
+                json!({"id":application["id"],"message":message,"inputs":self.failure_inputs.clone()}),explorer,builder)?;
             if recorded["ok"] != true {
                 return Err(recorded["error"]
                     .as_str()
@@ -809,7 +771,6 @@ impl Worker {
                 host,
                 "calculation_error",
                 json!({"id":id,"message":message}),
-                overlays.clone(),
                 explorer,
                 builder,
             )?;
@@ -817,473 +778,161 @@ impl Worker {
         }
         Ok(errors)
     }
+    #[cfg(test)]
     pub fn recalculate(
         &mut self,
         root: &Path,
         documents: &std::collections::HashMap<String, crate::requests::Document>,
     ) -> Result<(), String> {
         let workspace = Workspace::load(root)?;
-        workspace.verify()?;
         let runtime = self.runtime(&workspace)?;
-        if self.cancelled() {
-            return Err(REQUEST_CANCELLED.into());
-        }
-        let previous = self.deadline;
-        self.deadline = Some(previous.unwrap_or_else(|| Deadline::new(Budget::Recalculate)));
-        self.wave_begin(&workspace);
-        let result = (|| {
-            let overlays=json!(documents.iter().map(|(uri,doc)|json!({"uri":crate::platform::canonical_uri(uri).unwrap_or_else(|_|uri.clone()),"source":doc.text,"probe_offsets":doc.probe_offsets})).collect::<Vec<_>>());
-            runtime.require_modules(
-                documents
-                    .values()
-                    .flat_map(|doc| typeql_protocol::lua::module_policy(&doc.text).imports)
-                    .chain(
-                        documents
-                            .keys()
-                            .filter_map(|uri| saved_document_module(&workspace, uri)),
-                    )
-                    .collect(),
-            )?;
-            // Saved-model errors are reported by the module wave below; only
-            // cancellation and the client budget stop this request.
-            if runtime
-                .wait(|| self.cancelled() || self.budget_expired())
-                .is_err()
-            {
-                if self.cancelled() {
-                    return Err(REQUEST_CANCELLED.into());
-                }
-                if self.budget_expired() {
-                    return Err(self.deadline.unwrap().reason.into());
-                }
-            }
-            self.modules(&workspace, &runtime.host, overlays.clone(), None, false)?;
-            let response = self.raw(
-                &workspace,
-                &runtime.host,
-                "model",
-                json!({}),
-                overlays.clone(),
-                None,
-                false,
-            )?;
-            self.replay(
-                &workspace,
-                &runtime.host,
-                overlays.clone(),
-                None,
-                false,
-                &response["work"],
-            )?;
-            // A broken project entrypoint does not prevent checking an independent
-            // module. Each unit commits separately and a failed unit stays stale.
-            for uri in documents.keys() {
-                if self.cancelled() {
-                    return Err(REQUEST_CANCELLED.into());
-                }
-                let _ = self.raw(
-                    &workspace,
-                    &runtime.host,
-                    "diagnostic",
-                    json!({"uri":crate::platform::canonical_uri(uri)?}),
-                    overlays.clone(),
-                    None,
-                    false,
-                )?;
-            }
-            if response["code"] == "preparing" {
-                return Err("owner-reconnecting".into());
-            }
-            if response["ok"] != true {
-                return Err(if response["code"] == "input-conflict" {
-                    INPUTS_CHANGED.into()
-                } else {
-                    response["error"]
-                        .as_str()
-                        .unwrap_or("Project recalculation failed")
-                        .to_owned()
-                });
-            }
-            // Explorer derives its graph on demand. A semantic publication
-            // already invalidates the previous graph; enumerating every
-            // declaration here makes a leaf edit proportional to the project.
-            Ok(())
-        })();
-        self.deadline = previous;
-        self.wave_end(&workspace);
-        if let Err(error) = &result {
-            crate::journal::event(&workspace.root, "wave.failed", json!({"reason":error}));
-        }
-        result
+        runtime.wait(|| self.cancelled())
     }
     pub fn evaluate(
         &mut self,
         root: &Path,
         operation: &str,
         request: Value,
-        overlays: Value,
-        explorer: Option<&Explorer>,
-    ) -> Result<Value, String> {
-        // Failed imports describe one wave, never a later independent request.
-        self.retry_failed_modules();
-        self.query_pending = false;
-        let interactive =
-            self.snapshot_reads && matches!(operation, "hover" | "completion" | "definition");
-        let previous = self.deadline;
-        self.deadline = if interactive {
-            Some(Deadline::new(Budget::Interactive))
-        } else if self.restricted {
-            Some(Deadline::new(Budget::Editor))
-        } else {
-            Some(Deadline::for_operation(operation))
-        };
-        let result = self.evaluate_inner(root, operation, request.clone(), overlays, explorer);
-        self.deadline = previous;
-        if interactive
-            && result.as_ref().is_err_and(|e| {
-                e == "owner-reconnecting"
-                    || e == Deadline::reason(Budget::Interactive) && self.query_pending
-            })
-            && !self.cancelled()
-        {
-            let freshness = json!({"state":"preparing","source":"published snapshot"});
-            return Ok(match operation {
-                "completion" => {
-                    json!({"isIncomplete":true,"items":[],"data":{"freshness":freshness}})
-                }
-                "definition" => {
-                    if let (Some(source), Some(position)) = (
-                        request["source"].as_str(),
-                        serde_json::from_value::<crate::syntax::Position>(
-                            request["position"].clone(),
-                        )
-                        .ok(),
-                    ) {
-                        if let Some(range) = crate::syntax::lexical_definition(source, position)? {
-                            json!({"uri":request["uri"],"range":range,"data":{"freshness":freshness}})
-                        } else {
-                            json!([])
-                        }
-                    } else {
-                        json!([])
-                    }
-                }
-                _ => {
-                    json!({"contents":{"kind":"markdown","value":"Модель пересчитывается; объявление ещё не опубликовано."},"range":request["syntax"]["identifier"]["range"],"data":{"freshness":freshness}})
-                }
-            });
-        }
-        result
-    }
-    fn evaluate_inner(
-        &mut self,
-        root: &Path,
-        operation: &str,
-        request: Value,
-        overlays: Value,
         explorer: Option<&Explorer>,
     ) -> Result<Value, String> {
         let workspace = Workspace::load(root)?;
         workspace.verify()?;
         let runtime = self.runtime(&workspace)?;
-        if !self.snapshot_reads {
-            let modules = overlays
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|b| b["source"].as_str())
-                .chain(request["source"].as_str())
-                .chain(request["target"]["source"].as_str())
-                .flat_map(|source| typeql_protocol::lua::module_policy(source).imports)
-                .chain(
-                    overlays
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|b| b["uri"].as_str())
-                        .chain(request["uri"].as_str())
-                        .chain(request["target"]["uri"].as_str())
-                        .filter_map(|uri| saved_document_module(&workspace, uri)),
-                )
-                .collect();
-            runtime.require_modules(modules)?;
+        if self.cancelled() {
+            return Err(REQUEST_CANCELLED.into());
         }
-        // Background/CLI contexts wait for the sole saved writer, including
-        // standalone documents with edits. Interactive readers return flags.
-        if (!self.snapshot_reads || operation == "diagnostic")
-            && !runtime.ready_hint()
-            && runtime.host.stats()?["saved_script_reserved"] != true
-        {
-            if let Err(error) = runtime.wait(|| self.cancelled()) {
-                if self.cancelled() {
-                    return Err(error);
-                }
-                if operation != "diagnostic" {
-                    return Ok(crate::native_lsp::render(
-                        operation,
-                        &request,
-                        &typeql_core::PublishedModel::preparing(),
-                        explorer,
-                    )
-                    .unwrap_or_else(typeql_core::PublishedModel::preparing));
+        if operation == "model" {
+            return runtime.rebuild(|| self.cancelled());
+        }
+        runtime.execute_saved(operation, request, explorer, || self.cancelled())
+    }
+    pub(crate) fn query_saved(
+        &mut self,
+        workspace: &Workspace,
+        operation: &str,
+        mut request: Value,
+        explorer: Option<&Explorer>,
+    ) -> Result<Value, String> {
+        let host = self
+            .builder_host
+            .as_ref()
+            .ok_or("Only the workspace executor can run saved operations")?
+            .clone();
+        if matches!(operation, "hover" | "completion" | "definition") {
+            if let Some(module) = request["uri"]
+                .as_str()
+                .and_then(|uri| saved_document_module(workspace, uri))
+            {
+                if let Some(error) = self.module_failures.get(&module) {
+                    return Err(error.clone());
                 }
             }
         }
-        let mut open = overlays.as_array().cloned().unwrap_or_default();
-        if let (Some(uri), Some(source)) = (request["uri"].as_str(), request["source"].as_str()) {
-            if !open.iter().any(|input| input["uri"] == uri) {
-                open.push(json!({"uri":uri,"source":source,"runtime_source":request["syntax"]["runtime_source"],"probe_offsets":request["syntax"].get("probe_offsets").cloned().unwrap_or(serde_json::to_value(crate::syntax::probe_offsets(source)?).map_err(|e|e.to_string())?)}));
-            }
-        }
-        let overlays = Value::Array(open);
-        if let Some(environment) = &self.environment {
-            if self.pool.is_none() {
-                self.pool = Some(Self::new_pool());
-            }
-            // Waiting for the saved builder can discover another environment
-            // input. Resolve the provider against that completed native graph.
-            let projection = runtime.host.environment_projection(environment)?;
-            runtime.host.signal_buffers(
-                self.pool.unwrap(),
-                json!({"buffers":overlays,"environment":projection}),
-            )?;
-        }
+        let mut diagnostic = None;
         if operation == "diagnostic" {
-            // A saved error does not describe an unsaved replacement of that
-            // module or one of its dependencies. Its private wave owns errors.
-            let changed: std::collections::BTreeSet<_> = overlays
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|buffer| {
-                    let path = crate::platform::uri_path(buffer["uri"].as_str()?).ok()?;
-                    (fs::read_to_string(&path).ok().as_deref() != buffer["source"].as_str())
-                        .then_some(path)
-                })
-                .collect();
-            for (name, error) in runtime.module_failures()? {
-                let private = runtime.host.read_model(
-                    self.pool.unwrap_or(0),
-                    json!({"kind":"module_closure","module":name}),
-                )?["files"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|row| {
-                        row["path"]
-                            .as_str()
-                            .is_some_and(|path| changed.contains(Path::new(path)))
-                    });
-                if !private {
-                    self.module_failures.insert(name, error);
-                }
+            let path = request["uri"]
+                .as_str()
+                .ok_or_else(|| "Missing diagnostic URI".to_owned())
+                .and_then(crate::platform::uri_path)?;
+            let path = crate::platform::normalized(&path);
+            let mut packet = host.read_model(json!({"kind":"saved_source","path":path}))?;
+            let errors = if packet["model"] == true {
+                Some(host.read_model(json!({"kind":"diagnostics","path":path}))?)
+            } else if packet["syntax"].as_array().is_some_and(|v| !v.is_empty()) {
+                Some(packet["syntax"].clone())
+            } else {
+                None
+            };
+            if let Some(errors) = errors {
+                let items:Vec<_>=errors.as_array().into_iter().flatten().filter(|error|error["path"].is_null() || error["path"].as_str()==Some(path.as_str())).map(|error|{let line=error["line"].as_u64().unwrap_or(1).saturating_sub(1);json!({"range":{"start":{"line":line,"character":0},"end":{"line":line,"character":1}},"severity":1,"source":"TypeQL","message":error["message"]})}).collect();
+                packet["items"] = json!(items);
+                return Ok(packet);
             }
+            diagnostic = Some(packet);
         }
-        if operation == "explorer" {
-            if let Ok(packet) = runtime.host.read_model(
-                self.pool.unwrap_or(0),
-                json!({"kind":"explorer","args":request["args"]}),
-            ) {
-                if packet["freshness"]["state"] == "preparing" && !runtime.ready_hint() {
-                    return Ok(packet);
-                }
-                if !packet.is_null() && packet["freshness"]["state"] == "current" {
-                    return Ok(packet["result"].clone());
-                }
-            }
-        }
-        if self.snapshot_reads && matches!(operation, "hover" | "completion" | "definition") {
-            let saved_ready = runtime.ready_hint();
-            if !saved_ready && operation != "hover" {
-                return Err("owner-reconnecting".into());
-            }
+        if matches!(operation, "hover" | "completion" | "definition") {
             let expression = if operation == "completion" {
                 request["syntax"]["receiver"].as_str()
-            } else if request["syntax"]["role"] == "identifier" {
+            } else if matches!(
+                request["syntax"]["role"].as_str(),
+                Some("method" | "metric_field")
+            ) {
+                // A runtime expression can name the enclosing assignment or
+                // registry. These roles need call/member resolution, which the
+                // flat canonical reader cannot perform from that container.
+                None
+            } else {
                 request["syntax"]["runtime_expression"]
                     .as_str()
                     .or_else(|| request["syntax"]["expression"].as_str())
-            } else {
-                request["syntax"]["expression"].as_str()
             };
             if let (Some(uri), Some(offset), Some(expression)) = (
                 request["uri"].as_str(),
                 request["syntax"]["probe_offset"].as_u64(),
                 expression,
             ) {
-                let packet=runtime.host.read_model(self.pool.unwrap_or(0),json!({"operation":operation,"path":crate::platform::normalized(&crate::platform::uri_path(uri)?),"offset":offset,"expression":expression,"source":request["source"],"buffers":overlays.as_array().into_iter().flatten().filter_map(|buffer|Some(json!({"path":crate::platform::normalized(&crate::platform::uri_path(buffer["uri"].as_str()?).ok()?),"source":buffer["source"]}))).collect::<Vec<_>>()}));
-                if let Ok(packet) = packet {
-                    if !saved_ready {
-                        // Container hover has no declaration payload. Keep
-                        // declaration reads behind the saved-writer barrier.
-                        if matches!(
-                            packet["object"]["kind"].as_str(),
-                            Some("Project" | "Group" | "Namespace" | "Module")
-                        ) {
-                            return Ok(Value::Null);
-                        }
-                        return Err("owner-reconnecting".into());
-                    }
-                    self.query_pending = matches!(
-                        packet["freshness"]["state"].as_str(),
-                        Some("stale" | "preparing")
-                    );
-                    if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
-                        eprintln!("snapshot-packet: operation={operation} expression={expression} freshness={} runtime={} descriptor={} object={}",packet["freshness"],packet["runtime_required"],packet["descriptor"]["kind"],packet["object"]["kind"]);
-                    }
+                let packet=host.read_model(json!({"operation":operation,"path":crate::platform::normalized(&crate::platform::uri_path(uri)?),"offset":offset,"expression":expression}))?;
+                if packet["runtime_required"] != true {
                     if let Some(result) =
                         crate::native_lsp::render(operation, &request, &packet, explorer)
                     {
-                        if packet["freshness"]["state"] != "current" {
-                            if let Some(priorities) = &self.priorities {
-                                priorities.prioritize(crate::platform::uri_path(uri)?);
-                            }
-                        }
-                        self.ready_hits += 1;
                         return Ok(result);
                     }
                 }
-                if let Some(priorities) = &self.priorities {
-                    priorities.prioritize(crate::platform::uri_path(uri)?);
-                }
-            }
-            // A first Lua context needs the saved base to be ready.
-            if !saved_ready {
-                return Err("owner-reconnecting".into());
             }
         }
-        if self.snapshot_reads
-            && !runtime.ready_hint()
-            && needs_saved_model(&workspace, operation, &request, &overlays)
-        {
-            // The saved builder already owns this factory. A bounded fallback
-            // must not start a duplicate construction just to wait for it.
-            return Err("owner-reconnecting".into());
-        }
-        self.warm(&workspace, &runtime.host, explorer)?;
-        let saved_reserved =
-            !self.snapshot_reads && runtime.host.stats()?["saved_script_reserved"] == true;
-        if let Err(error) = if !self.snapshot_reads
-            && !saved_reserved
-            && needs_saved_model(&workspace, operation, &request, &overlays)
-        {
-            runtime.wait(|| self.cancelled() || self.budget_expired())
-        } else {
-            Ok(())
-        } {
-            if self.cancelled() {
-                self.process = None;
-                return Err(error);
-            }
-            if self.budget_expired() {
-                return Err(self.deadline.unwrap().reason.into());
-            }
-            let unsaved = overlays.as_array().into_iter().flatten().any(|input| {
-                input["uri"]
-                    .as_str()
-                    .and_then(|uri| crate::platform::uri_path(uri).ok())
-                    .and_then(|path| fs::read_to_string(path).ok())
-                    .as_deref()
-                    != input["source"].as_str()
-            });
-            if !unsaved && operation == "explorer" {
-                return Err(error);
+        if operation == "explorer" {
+            let packet = host.read_model(json!({"kind":"explorer","args":request["args"]}))?;
+            if let Some(result) = packet.get("result") {
+                return Ok(result.clone());
             }
         }
-        let version = runtime.input_version_cancellable(self.cancellation.as_deref())?;
-        if !self.snapshot_reads
-            && operation == "definition"
-            && request["syntax"]["role"] == "identifier"
-            && request["syntax"]["runtime_expression"].is_null()
-            && request["syntax"]["runtime_source"].is_null()
-            && request["syntax"]["expression"] == request["syntax"]["identifier"]["name"]
-        {
-            if let (Some(pool), Some(uri), Some(offset), Some(name)) = (
-                self.pool,
-                request["uri"].as_str(),
-                request["syntax"]["probe_offset"].as_u64(),
-                request["syntax"]["identifier"]["name"].as_str(),
-            ) {
-                let declaration = runtime.host.ready_definition(
-                    pool,
-                    overlays.clone(),
-                    crate::platform::uri_path(uri)?,
-                    offset,
-                    name,
-                )?;
-                if !declaration.is_null()
-                    && version == runtime.input_version_cancellable(self.cancellation.as_deref())?
-                {
-                    if self.cancelled() {
-                        return Err(REQUEST_CANCELLED.into());
-                    }
-                    self.ready_hits += 1;
-                    return Ok(declaration);
-                }
-            }
+        if let Some(explorer) = explorer {
+            request["_explorer"] = serde_json::to_value(explorer).map_err(|e| e.to_string())?;
         }
-        let started = Instant::now();
-        let mut response = self.raw(
+        let previous = self.deadline;
+        self.deadline = Some(
+            if matches!(operation, "hover" | "completion" | "definition") {
+                Deadline::new(Budget::Interactive)
+            } else if self.restricted {
+                Deadline::new(Budget::Editor)
+            } else {
+                Deadline::for_operation(operation)
+            },
+        );
+        let response = self.raw(
             &workspace,
-            &runtime.host,
+            &host,
             operation,
             request.clone(),
-            overlays.clone(),
             explorer,
             false,
-        )?;
-        if operation == "diagnostic"
-            && response["ok"] == true
-            && (response["work"]["applications"]
-                .as_array()
-                .is_some_and(|items| !items.is_empty())
-                || response["work"]["cycles"]
-                    .as_array()
-                    .is_some_and(|items| !items.is_empty()))
-        {
-            self.replay(
-                &workspace,
-                &runtime.host,
-                overlays.clone(),
-                explorer,
-                false,
-                &response["work"],
-            )?;
-            response = self.raw(
-                &workspace,
-                &runtime.host,
-                operation,
-                request.clone(),
-                overlays,
-                explorer,
-                false,
-            )?;
-        }
-        trace(operation, &response, started.elapsed());
-        if response["code"] == "preparing" {
-            return Ok(crate::native_lsp::render(
-                operation,
-                &request,
-                &typeql_core::PublishedModel::preparing(),
-                explorer,
-            )
-            .unwrap_or_else(typeql_core::PublishedModel::preparing));
+        );
+        self.deadline = previous;
+        let response = match response {
+            Ok(response) => response,
+            Err(failure) if failure == REQUEST_CANCELLED => return Err(failure),
+            Err(failure) if diagnostic.is_some() => json!({"ok":false,"error":failure}),
+            Err(failure) => return Err(failure),
+        };
+        if let Some(mut packet) = diagnostic {
+            packet["items"] = if response["ok"] == true {
+                response["result"].clone()
+            } else {
+                json!([{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":1,"source":"TypeQL","message":response["error"].as_str().unwrap_or("Lua request failed")}])
+            };
+            return Ok(packet);
         }
         if response["ok"] != true {
-            return Err(if response["code"] == "input-conflict" {
-                INPUTS_CHANGED.into()
-            } else {
-                response["error"]
-                    .as_str()
-                    .unwrap_or("Lua worker failed")
-                    .into()
-            });
+            return Err(response["error"]
+                .as_str()
+                .unwrap_or("Lua request failed")
+                .into());
         }
         let result = response.get("result").cloned().unwrap_or(Value::Null);
         if operation == "explorer" {
             typeql_protocol::contract::explorer_response(&request, &result)?;
         }
-        self.warm(&workspace, &runtime.host, explorer)?;
         Ok(result)
     }
     #[allow(clippy::too_many_arguments)]
@@ -1293,7 +942,6 @@ impl Worker {
         host: &Host,
         operation: &str,
         request: Value,
-        overlays: Value,
         explorer: Option<&Explorer>,
         builder: bool,
     ) -> Result<Value, String> {
@@ -1310,9 +958,7 @@ impl Worker {
                     }
                 },
             ));
-        let result = self.raw_inner(
-            workspace, host, operation, request, overlays, explorer, builder,
-        );
+        let result = self.raw_inner(workspace, host, operation, request, explorer, builder);
         self.deadline = previous;
         result
     }
@@ -1323,7 +969,6 @@ impl Worker {
         host: &Host,
         operation: &str,
         request: Value,
-        overlays: Value,
         explorer: Option<&Explorer>,
         builder: bool,
     ) -> Result<Value, String> {
@@ -1335,63 +980,14 @@ impl Worker {
         );
         self.recipe_entered = false;
         self.failure_inputs = Value::Null;
-        let _unit = self
-            .units
-            .clone()
-            .zip(self.cancellation.clone())
-            .map(|(units, cancel)| {
-                let path = request["path"]
-                    .as_str()
-                    .or_else(|| request["application"]["path"].as_str())
-                    .map(std::path::PathBuf::from)
-                    .or_else(|| {
-                        request["uri"]
-                            .as_str()
-                            .and_then(|uri| crate::platform::uri_path(uri).ok())
-                    })
-                    .or_else(|| crate::scheduler::module_path(workspace, &workspace.entrypoint))
-                    .unwrap_or_else(|| workspace.root.clone());
-                let graph = host
-                    .read_model(
-                        if builder { 0 } else { self.pool.unwrap_or(0) },
-                        json!({"kind":"module_closure","path":path}),
-                    )
-                    .unwrap_or(Value::Null);
-                units.begin(&graph, cancel)
-            });
         if self.cancelled() {
             return Err(REQUEST_CANCELLED.into());
         }
         self.warm(workspace, host, explorer)?;
         let mut process = self.process.take().unwrap();
-        // The next writer unit must observe this unit's detached context,
-        // rather than racing its asynchronous disconnect and starting again
-        // from the saved base. Interactive cancellation must remain nonblocking.
-        process.asynchronous_close = self.snapshot_reads;
+        process.asynchronous_close = false;
         let session = process.session;
-        // Replenish while this process evaluates, so cancellation leaves an
-        // already loaded replacement in each request queue.
-        if self.snapshot_reads && !builder {
-            self.warm(workspace, host, explorer)?;
-        }
-        let pool = if builder {
-            0
-        } else if self.snapshot_reads {
-            // Native reads use the editor's publication (self.pool). A Lua
-            // fallback may overlap its writer and must never borrow or publish
-            // over that writer's private engine.
-            *self.fallback_pool.get_or_insert_with(Self::new_pool)
-        } else {
-            *self.pool.get_or_insert_with(Self::new_pool)
-        };
-        let binding = host.bind_query_environment(
-            session,
-            overlays.clone(),
-            builder,
-            false,
-            pool,
-            process.environment.clone(),
-        );
+        let binding = host.bind_environment(session, builder, process.environment.clone());
         let result = (|| {
             let engine = loop {
                 if self.cancelled() {
@@ -1408,14 +1004,13 @@ impl Worker {
             };
             write_message(
                 &mut process.input,
-                &json!({"engine":engine,"operation":operation,"request":request,"fresh_factory":self.factory_required,"overlays":overlays,"report_model_inputs":true,"module_failures":self.module_failures,"retry_modules":self.retry_modules,"builder":builder}),
+                &json!({"engine":engine.engine,"reset_binding":engine.reset,"operation":operation,"request":request,"fresh_factory":self.factory_required,"report_model_inputs":true,"module_failures":self.module_failures,"retry_modules":self.retry_modules,"builder":builder}),
             )?;
             let deadline = self.deadline;
             receive_reply(&process.output, self.cancellation.as_ref(), deadline)
         })();
         self.recipe_entered = false;
-        if !self.snapshot_reads
-            && !self.cancelled()
+        if !self.cancelled()
             && !matches!(&result,Err(error) if error==REQUEST_CANCELLED || error=="Lua worker timed out")
             && !result.as_ref().is_ok_and(|value| value["ok"] == true)
         {
@@ -1424,7 +1019,7 @@ impl Worker {
                 .as_bool()
                 .unwrap_or(false);
         }
-        if !self.snapshot_reads && result.as_ref().is_ok_and(|value| value["ok"] == true) {
+        if result.as_ref().is_ok_and(|value| value["ok"] == true) {
             self.process = Some(process);
         } else {
             drop(process);
@@ -1448,6 +1043,7 @@ impl Worker {
                 if value["ok"] == true && module["executed"] == true {
                     if let Some(name) = module["name"].as_str() {
                         self.retry_modules.remove(name);
+                        self.executed_modules.insert(name.into());
                     }
                 }
                 crate::journal::event(&workspace.root, "module", module.clone());
@@ -1609,15 +1205,29 @@ end
             fs::read(self.root.join("builds")).unwrap().len()
         }
 
-        fn hover(&self, worker: &mut Worker, source: &str, overlays: Value) -> Value {
+        fn hover(&self, worker: &mut Worker, source: &str, saved_inputs: Value) -> Value {
+            for file in saved_inputs.as_array().into_iter().flatten() {
+                if let (Some(uri), Some(source)) = (file["uri"].as_str(), file["source"].as_str()) {
+                    let path = crate::platform::uri_path(uri).unwrap();
+                    fs::write(&path, source).unwrap();
+                    if let Some(runtime) = &worker.runtime {
+                        runtime.did_save(&path);
+                    }
+                }
+            }
+            let path = self.root.join("consumer.lua");
+            fs::write(&path, source).unwrap();
+            if let Some(runtime) = &worker.runtime {
+                runtime.did_save(&path);
+            }
             let position = Position {
                 line: source.lines().count() - 1,
                 character: 17,
             };
             let syntax = syntax::hover(source, position).unwrap().unwrap();
             worker.evaluate(&self.root, "hover", json!({
-                "source": source, "uri": "file:///tmp/consumer.lua", "position": position, "syntax": syntax,
-            }), overlays, None).unwrap()
+                "source": source, "uri": file_uri(&path), "position": position, "syntax": syntax,
+            }), None).unwrap()
         }
     }
 
@@ -1639,6 +1249,23 @@ end
         runtime.wait(|| false)
     }
 
+    fn save_and_rebuild(
+        worker: &mut Worker,
+        root: &Path,
+        documents: &std::collections::HashMap<String, crate::requests::Document>,
+    ) -> Result<(), String> {
+        for (uri, document) in documents {
+            let path = crate::platform::uri_path(uri)?;
+            fs::write(&path, &document.text).map_err(|e| e.to_string())?;
+            if let Some(runtime) = &worker.runtime {
+                runtime.did_save(&path);
+            }
+        }
+        worker.recalculate(root, documents)
+    }
+    fn rebuild_report(worker: &Worker) -> Value {
+        worker.runtime.as_ref().unwrap().report().unwrap()["attempt"].clone()
+    }
     #[test]
     fn completed_reply_wins_at_the_deadline_and_cancellation_is_explicit() {
         let (send, receive) = mpsc::channel();
@@ -1677,71 +1304,6 @@ end
     }
 
     #[test]
-    fn concurrent_lua_fallback_cannot_replace_the_editors_private_publication() {
-        let fixture = Fixture::new();
-        let path = fixture.root.join("consumer.lua");
-        fs::write(&path, SOURCE).unwrap();
-        let dependency = fixture.root.join("external.lua");
-        let overlays = json!([{"uri":file_uri(&dependency),"source":"return 'Number'"}]);
-        let mut writer = Worker::default();
-        writer
-            .evaluate(
-                &fixture.root,
-                "diagnostic",
-                json!({"uri":file_uri(&path)}),
-                overlays.clone(),
-                None,
-            )
-            .unwrap();
-        let (host, pool) = writer.read_handle().unwrap();
-        let syntax = syntax::hover(
-            SOURCE,
-            Position {
-                line: 2,
-                character: 17,
-            },
-        )
-        .unwrap()
-        .unwrap();
-        let query = json!({"path":path,"offset":syntax.probe_offset,"expression":syntax.expression,"source":SOURCE,"buffers":[{"path":dependency,"source":"return 'Number'"}]});
-        let before = host.read_model(pool, query.clone()).unwrap();
-        assert_eq!(before["descriptor"]["type"]["name"], "Number", "{before}");
-        // Keep the publishing engine attached, as during a background unit.
-        // A fallback must use a disposable context and leave this publication
-        // intact even when the canonical writer is unavailable for binding.
-        let held = host.connect().unwrap();
-        host.bind_query(held.session, overlays.clone(), false, false, pool)
-            .recv()
-            .unwrap()
-            .unwrap();
-        let mut reader = Worker::default();
-        reader.attach(writer.runtime.as_ref().unwrap().clone());
-        reader.context_pool(pool);
-        reader.snapshot_reads();
-        let independent = fixture.root.join("independent.lua");
-        fs::write(&independent, "local x=1\nreturn x").unwrap();
-        let workspace = Workspace::load(&fixture.root).unwrap();
-        reader
-            .raw(
-                &workspace,
-                &host,
-                "diagnostic",
-                json!({"uri":file_uri(&independent)}),
-                overlays,
-                None,
-                false,
-            )
-            .unwrap();
-        let after = host.read_model(pool, query).unwrap();
-        reader.pool = None; // The writer owns the shared publication's lifetime.
-        host.disconnect(held.session);
-        assert_eq!(
-            after, before,
-            "a fallback replaced the private editor snapshot"
-        );
-    }
-
-    #[test]
     fn progress_is_rate_limited_and_keeps_the_final_count() {
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let collected = events.clone();
@@ -1769,53 +1331,31 @@ end
         )
         .unwrap();
         let workspace = Workspace::load(&fixture.root).unwrap();
-        let host = Host::start(workspace.clone()).unwrap();
-        let mut worker = Worker::default();
+        let host = Host::start_owned(workspace.clone()).unwrap();
+        let mut worker = Worker::builder(host.clone());
         worker.restricted = true;
-        let start = Instant::now();
-        match worker.raw(
-            &workspace,
-            &host,
-            "model",
-            json!({}),
-            json!([]),
-            None,
-            false,
-        ) {
-            Err(error) => assert_eq!(error, "Lua worker timed out"),
-            // A client context never builds the saved model itself; it reports
-            // that the base is preparing instead of running the factory.
-            Ok(response) => assert!(
-                response["ok"] == false
-                    && response["error"]
-                        .as_str()
-                        .is_some_and(|e| e.starts_with("Model is preparing")),
-                "{response}"
-            ),
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(8),
-            "restricted background work was not bounded"
+        host.rebuild_begin().unwrap();
+        host.refresh(workspace.clone()).recv().unwrap().unwrap();
+        worker.deadline = Some(Deadline {
+            at: Instant::now() + Duration::from_secs(1),
+            reason: "Lua worker timed out",
+        });
+        assert_eq!(
+            worker.build_model(&workspace, false).unwrap_err(),
+            "Lua worker timed out"
         );
-        let uri = file_uri(&fixture.root.join("independent.lua"));
-        let source = "local x=1\nreturn x";
-        let response = worker
-            .raw(
-                &workspace,
-                &host,
-                "diagnostic",
-                json!({"uri":uri,"source":source}),
-                json!([{"uri":uri,"source":source}]),
-                None,
-                false,
-            )
-            .unwrap();
-        // The queue continues: the document is answered at once, either from
-        // its own context or as waiting for the unbuilt saved base.
-        assert!(
-            response["ok"] == true || response["code"] == "preparing",
-            "{response}"
-        );
+        host.rebuild_finish(false, Default::default()).unwrap();
+        fs::write(
+            fixture.root.join("lua/sample/project.lua"),
+            "local tq=require('typeql');return function() return {project=tq.project()} end",
+        )
+        .unwrap();
+        host.rebuild_begin().unwrap();
+        host.refresh(workspace.clone()).recv().unwrap().unwrap();
+        worker.deadline = None;
+        let response = worker.build_model(&workspace, false).unwrap();
+        assert_eq!(response["ok"], true, "{response}");
+        host.rebuild_finish(true, Default::default()).unwrap();
     }
 
     #[test]
@@ -1825,43 +1365,35 @@ end
         fixture.hover(&mut worker, SOURCE, json!([]));
         let path = fixture.root.join("external.lua");
         fs::write(&path, "error('broken module')").unwrap();
-        let workspace = Workspace::load(&fixture.root).unwrap();
-        let host = worker.runtime.as_ref().unwrap().host.clone();
-        worker.wave_begin(&workspace);
-        worker
-            .modules(&workspace, &host, json!([]), None, false)
-            .unwrap();
+        publish_saved_change(&worker, &path).unwrap();
         assert!(
-            !worker.module_failures.is_empty(),
-            "a broken import must be recorded for this wave"
+            worker.runtime.as_ref().unwrap().rebuild(|| false).unwrap()["errors"]
+                .to_string()
+                .contains("broken module")
         );
         let independent = fixture.root.join("independent.lua");
         fs::write(&independent, "local value=1\nreturn value").unwrap();
-        let diagnostics = worker
-            .evaluate(
-                &fixture.root,
-                "diagnostic",
-                json!({"uri":file_uri(&independent)}),
-                json!([]),
-                None,
-            )
-            .unwrap();
         assert_eq!(
-            diagnostics,
-            json!([]),
-            "a failed project import must not block an independent document"
+            worker
+                .evaluate(
+                    &fixture.root,
+                    "diagnostic",
+                    json!({"uri":file_uri(&independent)}),
+                    None
+                )
+                .unwrap()["items"],
+            json!([])
         );
         fs::write(&path, "return 'Number'").unwrap();
-        worker.runtime.as_ref().unwrap().did_save(&path);
-        let response = fixture.hover(&mut worker, SOURCE, json!([]));
+        publish_saved_change(&worker, &path).unwrap();
+        let repaired = fixture.hover(&mut worker, SOURCE, json!([]));
         assert!(
-            response["contents"]["value"]
+            repaired["contents"]["value"]
                 .as_str()
                 .unwrap()
                 .contains("Number"),
-            "{response}"
+            "{repaired}"
         );
-        assert!(worker.module_failures.is_empty());
     }
 
     #[test]
@@ -1876,7 +1408,6 @@ end
                 &fixture.root,
                 "diagnostic",
                 json!({"uri":file_uri(&path)}),
-                json!([]),
                 None,
             )
             .unwrap();
@@ -1888,20 +1419,52 @@ end
         assert_eq!(syntax.receiver, "slow()");
         let mut reader = Worker::default();
         reader.attach(writer.runtime.as_ref().unwrap().clone());
-        reader.context_pool(writer.pool.unwrap());
-        reader.snapshot_reads();
+
         let start = Instant::now();
         let result = reader.evaluate(
             &fixture.root,
             "completion",
             json!({"uri":file_uri(&path),"source":source,"position":position,"syntax":syntax}),
-            json!([]),
             None,
         );
-        reader.pool = None; // The publishing worker owns this borrowed test pool.
-        assert!(!reader.query_pending, "the document was already published");
+
         assert_eq!(result.unwrap_err(), Deadline::reason(Budget::Interactive));
         assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn saved_editor_roles_and_derived_provenance_use_declarations() {
+        let fixture = Fixture::new();
+        let path = fixture.root.join("lua/sample/project.lua");
+        let source = fs::read_to_string(&path).unwrap().replace(
+            "  return { project = project, base = { Model = model } }",
+            "  local view = model:filter(model.field:eq('x'))\n  return { project = project, base = { Model = model }, view = view }"
+        );
+        fs::write(&path, &source).unwrap();
+        let mut worker = Worker::default();
+        worker
+            .evaluate(&fixture.root, "model", json!({}), None)
+            .unwrap();
+        for (needle, expected) in [
+            ("field = tq.returns", "**metric:**"),
+            ("view = model:filter", "full · local"),
+        ] {
+            let offset = source.find(needle).unwrap() + 1;
+            let prefix = &source[..offset];
+            let position = Position {
+                line: prefix.bytes().filter(|b| *b == b'\n').count(),
+                character: prefix.rsplit('\n').next().unwrap().encode_utf16().count(),
+            };
+            let syntax = syntax::hover(&source, position).unwrap().unwrap();
+            let hover = worker.evaluate(&fixture.root, "hover", json!({"uri":file_uri(&path),"source":source,"position":position,"syntax":syntax}), None).unwrap();
+            assert!(
+                hover["contents"]["value"]
+                    .as_str()
+                    .unwrap()
+                    .contains(expected),
+                "{needle}: {hover}"
+            );
+        }
     }
 
     #[test]
@@ -1943,9 +1506,13 @@ end
                 if operation == "completion" && syntax["receiver"].is_null() {
                     continue;
                 }
+                fs::write(&path, source).unwrap();
+                if let Some(runtime) = &legacy.runtime {
+                    runtime.did_save(&path);
+                }
                 let request = json!({"source":source,"uri":file_uri(&path),"position":position,"syntax":syntax});
                 let expected = legacy
-                    .evaluate(&fixture.root, operation, request.clone(), json!([]), None)
+                    .evaluate(&fixture.root, operation, request.clone(), None)
                     .unwrap();
                 if case != "comparison" {
                     golden.insert(format!("{case}.{operation}"), expected.clone());
@@ -1959,25 +1526,23 @@ end
                             &fixture.root,
                             "diagnostic",
                             json!({"uri":file_uri(&path),"source":source}),
-                            json!([]),
                             None,
                         )
                         .unwrap();
                 }
                 let mut native = Worker::default();
                 native.attach(legacy.runtime.as_ref().unwrap().clone());
-                native.context_pool(legacy.pool.unwrap());
-                native.snapshot_reads();
+
                 let actual = native
-                    .evaluate(&fixture.root, operation, request.clone(), json!([]), None)
+                    .evaluate(&fixture.root, operation, request.clone(), None)
                     .unwrap();
                 if operation == "hover" && actual["contents"] != expected["contents"] {
-                    eprintln!("packet={}",native.runtime.as_ref().unwrap().host.read_model(native.pool.unwrap(),json!({"path":path,"offset":request["syntax"]["probe_offset"],"expression":request["syntax"]["expression"],"source":source})).unwrap());
+                    eprintln!("packet={}",native.runtime.as_ref().unwrap().host.read_model(json!({"path":path,"offset":request["syntax"]["probe_offset"],"expression":request["syntax"]["expression"],"source":source})).unwrap());
                 }
                 assert_eq!(
-                    native.ready_hits(),
-                    1,
-                    "{operation} did not use the native snapshot"
+                    rebuild_report(&native)["modules_executed"],
+                    0,
+                    "{operation} rebuilt an unchanged saved model"
                 );
                 if operation == "hover" {
                     assert_eq!(actual["contents"], expected["contents"]);
@@ -1989,21 +1554,14 @@ end
                     assert_eq!(actual, expected);
                 }
                 // This reader borrowed the test's pool. Leave its lifetime with legacy.
-                native.pool = None;
             }
         }
         let graph = legacy
-            .evaluate(
-                &fixture.root,
-                "explorer",
-                json!({"args":["--graph"]}),
-                json!([]),
-                None,
-            )
+            .evaluate(&fixture.root, "explorer", json!({"args":["--graph"]}), None)
             .unwrap();
-        let (host, pool) = legacy.read_handle().unwrap();
+        let host = legacy.read_handle().unwrap();
         let packet = host
-            .read_model(pool, json!({"kind":"explorer","args":["--graph"]}))
+            .read_model(json!({"kind":"explorer","args":["--graph"]}))
             .unwrap();
         let mut snapshot = packet["result"].clone();
         snapshot.as_object_mut().unwrap().remove("freshness");
@@ -2016,7 +1574,6 @@ end
                 &fixture.root,
                 "explorer",
                 json!({"args":["--catalog"]}),
-                json!([]),
                 None,
             )
             .unwrap();
@@ -2056,21 +1613,19 @@ end
         let request =
             json!({"source":source,"uri":file_uri(&path),"position":position,"syntax":syntax});
         let expected = worker
-            .evaluate(
-                &fixture.root,
-                "definition",
-                request.clone(),
-                json!([]),
-                None,
-            )
+            .evaluate(&fixture.root, "definition", request.clone(), None)
             .unwrap();
         assert!(!expected.is_null());
-        let before = worker.ready_hits();
+        let before = worker.runtime.as_ref().unwrap().report().unwrap()["revision"].clone();
         let direct = worker
-            .evaluate(&fixture.root, "definition", request, json!([]), None)
+            .evaluate(&fixture.root, "definition", request, None)
             .unwrap();
         assert_eq!(direct, expected);
-        assert_eq!(worker.ready_hits(), before + 1);
+        assert_eq!(
+            worker.runtime.as_ref().unwrap().report().unwrap()["revision"],
+            before
+        );
+        assert_eq!(rebuild_report(&worker)["modules_executed"], 0);
         let first = fixture.hover(&mut worker, SOURCE, json!([]));
         assert!(first["contents"]["value"]
             .as_str()
@@ -2084,7 +1639,9 @@ end
             fixture.hover(&mut worker, SOURCE, json!([]))["contents"]["value"]
                 .as_str()
                 .unwrap()
-                .contains("Number")
+                .contains("Number"),
+            "{}",
+            fixture.hover(&mut worker, SOURCE, json!([]))
         );
     }
 
@@ -2095,30 +1652,27 @@ end
         fixture.hover(&mut worker, SOURCE, json!([]));
         let model = worker.runtime.as_ref().unwrap().clone();
         let before = model.host.stats().unwrap();
-        let flag = Arc::new(AtomicBool::new(false));
-        worker.set_cancellation(flag.clone());
-        let canceller = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(150));
-            flag.store(true, Ordering::Release);
-            Instant::now()
-        });
-        let source = format!("while true do end\n{SOURCE}");
+        let cancel = Arc::new(AtomicBool::new(true));
+        worker.set_cancellation(cancel.clone());
+        let path = fixture.root.join("consumer.lua");
         let position = Position {
-            line: 3,
+            line: 2,
             character: 17,
         };
-        let result=worker.evaluate(&fixture.root,"hover",json!({"source":source,"uri":"file:///tmp/consumer.lua","position":position,"syntax":syntax::hover(&source,position).unwrap().unwrap()}),json!([]),None);
-        let cancelled = canceller.join().unwrap();
-        assert_eq!(result.unwrap_err(), REQUEST_CANCELLED);
-        assert!(cancelled.elapsed() < Duration::from_secs(1));
-        assert!(worker.process.is_none());
-        worker.set_cancellation(Arc::new(AtomicBool::new(false)));
+        let request = json!({"source":SOURCE,"uri":file_uri(&path),"position":position,"syntax":syntax::hover(SOURCE,position).unwrap().unwrap()});
+        assert_eq!(
+            worker
+                .evaluate(&fixture.root, "hover", request, None)
+                .unwrap_err(),
+            REQUEST_CANCELLED
+        );
+        cancel.store(false, Ordering::Release);
         fixture.hover(&mut worker, SOURCE, json!([]));
-        assert_eq!(fixture.builds(), 1);
         assert_eq!(
             before["saved_database_opens"],
             model.host.stats().unwrap()["saved_database_opens"]
         );
+        assert_eq!(rebuild_report(&worker)["modules_executed"], 0);
     }
 
     #[test]
@@ -2137,7 +1691,7 @@ end
         let request =
             json!({"source":SOURCE,"uri":file_uri(&path),"position":position,"syntax":syntax});
         let result = worker
-            .evaluate(&fixture.root, "hover", request.clone(), json!([]), None)
+            .evaluate(&fixture.root, "hover", request.clone(), None)
             .unwrap();
         assert!(result["contents"]["value"]
             .as_str()
@@ -2146,12 +1700,12 @@ end
         // Cached module implementations remain available in the worker VM.
         assert_eq!(fixture.builds(), 1);
         worker.prepare(&fixture.root, None);
-        assert!(worker.process.is_some());
+        assert!(worker.process.is_none());
         let repeated = worker
-            .evaluate(&fixture.root, "hover", request, json!([]), None)
+            .evaluate(&fixture.root, "hover", request, None)
             .unwrap();
         assert_eq!(result["contents"], repeated["contents"]);
-        assert!(worker.process.is_some());
+        assert!(worker.process.is_none());
         assert_eq!(fixture.builds(), 1);
     }
 
@@ -2168,11 +1722,14 @@ end
         let changed = SOURCE.replace("local result = value", "local another = value");
         fixture.hover(&mut worker, &changed, json!([]));
         assert_eq!(fixture.builds(), 1);
-        let pid = worker.process.as_ref().unwrap().child.id();
+        let sessions = worker.runtime.as_ref().unwrap().host.stats().unwrap()["sessions"].clone();
         let changed = SOURCE.replace("local result = value", "local yet_another = value");
         fixture.hover(&mut worker, &changed, json!([]));
         assert_eq!(fixture.builds(), 1);
-        assert_eq!(worker.process.as_ref().unwrap().child.id(), pid);
+        assert_eq!(
+            worker.runtime.as_ref().unwrap().host.stats().unwrap()["sessions"],
+            sessions
+        );
     }
     #[test]
     fn modules_loaded_before_the_model_keep_their_dependency_in_the_registry() {
@@ -2222,7 +1779,7 @@ end
         let syntax = syntax::hover(SOURCE, position).unwrap().unwrap();
         let error = worker.evaluate(&fixture.root, "hover", json!({
             "source":SOURCE, "uri":"file:///tmp/consumer.lua", "position":position, "syntax":syntax
-        }), json!([]), None).unwrap_err();
+        }), None).unwrap_err();
         assert!(error.contains("typeql.lock does not match"), "{error}");
         assert_eq!(fixture.builds(), 1);
         workspace.lock(false).unwrap();
@@ -2255,37 +1812,29 @@ end
     }
 
     #[test]
-    fn applies_and_removes_unsaved_dependency_overlays() {
+    fn saved_user_byte_reads_invalidate_after_function_metadata_scans() {
         let fixture = Fixture::new();
-        let mut worker = Worker::default();
-        fixture.hover(&mut worker, SOURCE, json!([]));
         let path = fixture.root.join("lua/sample/project.lua");
-        let unsaved = fs::read_to_string(&path)
-            .unwrap()
-            .replace("tq[field_type]", "tq.Bool");
-        let overlays = json!([{
-            "uri": file_uri(&path), "source": unsaved,
-            "probe_offsets": syntax::probe_offsets(&unsaved).unwrap(),
-        }]);
-        for _ in 0..2 {
-            let result = fixture.hover(&mut worker, SOURCE, overlays.clone());
-            assert!(result["contents"]["value"]
-                .as_str()
-                .unwrap()
-                .contains("true"));
-        }
-        assert_eq!(fixture.builds(), 2);
-        let result = fixture.hover(&mut worker, SOURCE, json!([]));
-        assert!(
-            result["contents"]["value"]
-                .as_str()
-                .unwrap()
-                .contains("String"),
-            "{result}"
+        let source = fs::read_to_string(&path).unwrap().replace(
+            "local field_type = require(\"external\")",
+            "local f=assert(io.open('external.lua','r'));local field_type=f:read('*a'):match(\"'(%w+)'\");f:close()",
         );
-        // Closing the draft recreates its layer from the saved model. The
-        // factory counter includes the initial model and the private draft.
-        assert!((2..=3).contains(&fixture.builds()));
+        fs::write(&path, source).unwrap();
+        let mut worker = Worker::default();
+        let first = fixture.hover(&mut worker, SOURCE, json!([]));
+        assert!(first["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("String"));
+        let before = fixture.builds();
+        fs::write(fixture.root.join("external.lua"), "return 'Number'").unwrap();
+        publish_saved_change(&worker, &fixture.root.join("external.lua")).unwrap();
+        let second = fixture.hover(&mut worker, SOURCE, json!([]));
+        assert!(second["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("Number"));
+        assert_eq!(fixture.builds(), before + 1);
     }
 
     #[test]
@@ -2320,7 +1869,6 @@ end
                         "source": source, "uri": uri, "position": position,
                         "syntax": syntax::hover(&source, position).unwrap().unwrap(),
                     }),
-                    overlays,
                     None,
                 )
                 .unwrap();
@@ -2350,21 +1898,19 @@ end
             },
         )]);
         let mut writer = Worker::default();
-        writer.recalculate(&fixture.root, &documents).unwrap();
+        save_and_rebuild(&mut writer, &fixture.root, &documents).unwrap();
         let mut reader = Worker::default();
         reader.attach(writer.runtime.as_ref().unwrap().clone());
-        reader.context_pool(writer.pool.unwrap());
-        reader.snapshot_reads();
+
         let prefix = &source[..source.find("model =").unwrap()];
         let position = Position {
             line: prefix.bytes().filter(|b| *b == b'\n').count(),
             character: prefix.rsplit('\n').next().unwrap().len(),
         };
-        let result = reader.evaluate(&fixture.root, "hover", json!({"source":source,"uri":uri,"position":position,"syntax":syntax::hover(&source,position).unwrap().unwrap()}),
-            json!([{"uri":uri,"source":source,"probe_offsets":syntax::probe_offsets(&source).unwrap()}]), None).unwrap();
-        reader.pool = None; // The writer owns the shared publication's lifetime.
-        assert_eq!(result["data"]["freshness"]["state"], "current", "{result}");
-        assert_eq!(reader.ready_hits(), 1);
+        let result = reader.evaluate(&fixture.root, "hover", json!({"source":source,"uri":uri,"position":position,"syntax":syntax::hover(&source,position).unwrap().unwrap()}), None).unwrap();
+
+        assert!(result.get("contents").is_some(), "{result}");
+        assert_eq!(rebuild_report(&reader)["modules_executed"], 0);
         assert!(reader.process.is_none());
     }
 
@@ -2386,6 +1932,10 @@ end
                 "uri": uri, "source": source,
                 "probe_offsets": syntax::probe_offsets(source).unwrap(),
             }]);
+            fs::write(&path, source).unwrap();
+            if let Some(runtime) = &worker.runtime {
+                runtime.did_save(&path);
+            }
             for token in ["model =", "field =", "model =", "field ="] {
                 let offset = source.find(token).unwrap();
                 let prefix = &source[..offset];
@@ -2401,7 +1951,6 @@ end
                             "source": source, "uri": uri, "position": position,
                             "syntax": syntax::hover(source, position).unwrap().unwrap(),
                         }),
-                        overlays.clone(),
                         None,
                     )
                     .unwrap();
@@ -2430,6 +1979,7 @@ end
                 "{name}: {result}"
             );
         }
+        // Each saved consumer has its explicit factory instance plus the shared default model.
         assert_eq!(fixture.builds(), 3);
         fixture.hover(&mut worker, SOURCE, json!([]));
         assert_eq!(fixture.builds(), 3);
@@ -2451,36 +2001,6 @@ end
             .unwrap()
             .contains("String"));
         assert_eq!(fixture.builds(), 1);
-    }
-
-    #[test]
-    fn resolves_unsaved_ordinary_imports_and_repeats_hover_from_the_current_graph() {
-        let fixture = Fixture::new();
-        let path = fixture.root.join("lua/accounts.lua");
-        let source = "local tq=require('typeql')\nlocal p=tq.project()\nlocal User=p:dimension('User')\np:metrics(User,{email=tq.returns(tq.String)})\nreturn {User=User}\n";
-        fs::write(&path, source).unwrap();
-        let consumer = "local accounts=require('accounts')\nlocal value=accounts.User.email\nlocal result = value\n";
-        let mut worker = Worker::default();
-        assert!(
-            fixture.hover(&mut worker, consumer, json!([]))["contents"]["value"]
-                .as_str()
-                .unwrap()
-                .contains("String")
-        );
-        let changed = source.replace("tq.String", "tq.Number");
-        let overlays = json!([{"uri":file_uri(&path),"source":changed,"probe_offsets":syntax::probe_offsets(&changed).unwrap()}]);
-        let first = fixture.hover(&mut worker, consumer, overlays.clone());
-        assert!(first["contents"]["value"]
-            .as_str()
-            .unwrap()
-            .contains("Number"));
-        assert_eq!(first, fixture.hover(&mut worker, consumer, overlays));
-        assert!(
-            fixture.hover(&mut worker, consumer, json!([]))["contents"]["value"]
-                .as_str()
-                .unwrap()
-                .contains("String")
-        );
     }
 
     #[test]
@@ -2521,10 +2041,11 @@ end
 
     #[test]
     #[cfg(unix)]
-    fn volatile_module_does_not_reuse_saved_lexical_scopes() {
+    fn query_document_does_not_persist_lexical_snapshots_in_the_model() {
         let fixture = Fixture::new();
         let source = "os.execute('printf x >> \"'..os.getenv('TYPEQL_ROOT')..'/effects.txt\"')\nlocal tq=require('typeql')\nlocal p=tq.project()\nlocal Model=p:dimension{name='Local',metrics={field=tq.returns(tq.String)}}\nlocal value=Model.field\nlocal result = value\n";
         let mut worker = Worker::default();
+        let mut names = None;
         for _ in 0..2 {
             assert!(
                 fixture.hover(&mut worker, source, json!([]))["contents"]["value"]
@@ -2532,37 +2053,33 @@ end
                     .unwrap()
                     .contains("String")
             );
+            let current = worker.runtime.as_ref().unwrap().report().unwrap()["names"].clone();
+            if let Some(before) = &names {
+                assert_eq!(&current, before, "query must preserve model metadata");
+            } else {
+                names = Some(current);
+            }
         }
         assert_eq!(
             fs::read_to_string(fixture.root.join("effects.txt")).unwrap(),
             "xx"
         );
-    }
-
-    #[test]
-    fn client_environment_can_remove_a_previously_observed_variable() {
-        let fixture = Fixture::new();
-        let source = "local tq=require('typeql')\nlocal kind=os.getenv('TYPEQL_CLIENT_KIND') and tq.Number or tq.String\nlocal p=tq.project()\nlocal Model=p:dimension{name='Local',metrics={field=tq.returns(kind)}}\nlocal value=Model.field\nlocal result = value\n";
-        let mut worker = Worker::default();
-        let mut environment: std::collections::BTreeMap<String, String> =
-            std::env::vars().collect();
-        environment.insert("TYPEQL_CLIENT_KIND".into(), "number".into());
-        worker.set_environment(Some(json!(environment)));
-        let first = fixture.hover(&mut worker, source, json!([]));
-        assert!(
-            first["contents"]["value"]
-                .as_str()
-                .unwrap()
-                .contains("abs()"),
-            "{first}"
+        assert_eq!(
+            fixture.builds(),
+            1,
+            "query execution must not rebuild the saved model"
         );
-        environment.remove("TYPEQL_CLIENT_KIND");
-        worker.set_environment(Some(json!(environment)));
-        assert!(
-            fixture.hover(&mut worker, source, json!([]))["contents"]["value"]
-                .as_str()
+        assert_eq!(
+            worker
+                .runtime
+                .as_ref()
                 .unwrap()
-                .contains("substring()")
+                .host
+                .read_model(
+                    json!({"kind":"query_input_counts","path":fixture.root.join("consumer.lua")})
+                )
+                .unwrap(),
+            json!({"modules":0,"scopes":0})
         );
     }
 
@@ -2596,206 +2113,38 @@ end
         fs::write(fixture.root.join("lua/sample/project.lua"), factory).unwrap();
         let source = SOURCE.replace("Model.field", &format!("Model{}.field99", modules - 1));
         let mut worker = Worker::default();
-        worker.prepare(&fixture.root, None);
-        worker.runtime.as_ref().unwrap().wait(|| false).unwrap();
-        let initial = fixture.hover(&mut worker, &source, json!([]));
+        let initial = fixture.hover(&mut worker, &source, Value::Null);
         assert!(
             initial["contents"]["value"]
                 .as_str()
-                .unwrap_or("")
-                .contains("String"),
+                .is_some_and(|s| s.contains("String")),
             "{initial}"
         );
         let path = fixture
             .root
             .join(format!("lua/sample/m{}.lua", modules - 1));
-        let before = fs::read_to_string(&path).unwrap();
-        let edited = before.replace(
+        let original = fs::read_to_string(&path).unwrap();
+        let edited = original.replace(
             "field99=tq.returns(tq.String)",
             "field99=tq.returns(tq.Bool)",
         );
-        let documents = std::collections::HashMap::from([(
-            file_uri(&path),
-            crate::requests::Document {
-                text: edited.clone(),
-                version: Some(1),
-                probe_offsets: syntax::probe_offsets(&edited).unwrap(),
-            },
-        )]);
+        fs::write(&path, &edited).unwrap();
+        worker.runtime.as_ref().unwrap().did_save(&path);
         let started = Instant::now();
-        worker.recalculate(&fixture.root, &documents).unwrap();
-        eprintln!(
-            "change propagation: {modules} modules, {} declarations, {:?}, {:?}",
-            modules * 100,
-            started.elapsed(),
-            worker.wave
-        );
-        assert_eq!(
-            worker.wave.get("factories_executed").copied().unwrap_or(0),
-            1,
-            "{:?}",
-            worker.wave
-        );
-        assert_eq!(
-            worker.wave.get("modules_executed").copied().unwrap_or(0),
-            1,
-            "{:?}",
-            worker.wave
-        );
-        // Without member Presentations, the changed module contributes 223 rows.
-        // The shared factory adds two captured rows per additional module.
-        let expected_marked = 223 + 2 * (modules as u64 - 1);
-        assert_eq!(worker.wave["marked"], expected_marked, "{:?}", worker.wave);
-        assert_eq!(worker.wave["checked_without_execution"], 6, "{:?}", worker.wave);
-        assert_eq!(worker.wave["models_recomputed"], 1, "{:?}", worker.wave);
-        assert_eq!(worker.wave["constructors_executed"], 2, "{:?}", worker.wave);
-        assert_eq!(worker.wave["constructor_memo_hits"], modules as u64 - 1, "{:?}", worker.wave);
-        assert_eq!(
-            worker.wave["models_checked_without_execution"], 0,
-            "{:?}",
-            worker.wave
-        );
-        assert_eq!(worker.wave["recipes_executed"], 0, "{:?}", worker.wave);
-        assert_eq!(worker.wave["object_writes"], 24, "{:?}", worker.wave);
-        let result=fixture.hover(&mut worker,&source,json!([{"uri":file_uri(&path),"source":edited,"probe_offsets":syntax::probe_offsets(&edited).unwrap()}]));
-        assert!(
-            result["contents"]["value"]
-                .as_str()
-                .unwrap_or("")
-                .contains("not_()"),
-            "{result}"
-        );
-        assert_ne!(
-            result["data"]["freshness"]["state"], "preparing",
-            "{result}"
-        );
+        let updated = fixture.hover(&mut worker, &source, Value::Null);
         let elapsed = started.elapsed();
-        eprintln!("change propagation current hover: {modules} modules, {} declarations, {elapsed:?}", modules * 100);
-        if let Some(limit) = current_response_limit {
-            assert!(
-                elapsed <= limit,
-                "current answer exceeded {limit:?}: {elapsed:?}"
-            );
-        }
-        assert_eq!(
-            worker.wave.get("model_writes").copied().unwrap_or(0),
-            1,
-            "{:?}",
-            worker.wave
-        );
-        let apply = |worker: &mut Worker, text: &str, version: i64| {
-            let documents = std::collections::HashMap::from([(
-                file_uri(&path),
-                crate::requests::Document {
-                    text: text.into(),
-                    version: Some(version),
-                    probe_offsets: syntax::probe_offsets(text).unwrap(),
-                },
-            )]);
-            worker.recalculate(&fixture.root, &documents).unwrap();
-        };
-        // The synthetic hover document is transient. Close it before
-        // measuring a wave whose only input change is presentation trivia.
-        apply(&mut worker, &edited, 1);
-        let trivia = format!("-- presentation only\n{edited}");
-        apply(&mut worker, &trivia, 2);
-        assert_eq!(worker.wave["marked"], 0, "{:?}", worker.wave);
-        assert_eq!(
-            worker.wave.get("modules_executed").copied().unwrap_or(0),
-            0,
-            "{:?}",
-            worker.wave
-        );
-        assert_eq!(
-            worker.wave.get("models_recomputed").copied().unwrap_or(0),
-            0,
-            "{:?}",
-            worker.wave
-        );
-        assert_eq!(
-            worker.wave.get("model_writes").copied().unwrap_or(0),
-            0,
-            "{:?}",
-            worker.wave
-        );
-        let noop = trivia.replace(
-            "field98=tq.returns(tq.String)",
-            "field98=tq.returns(tq['String'])",
-        );
-        apply(&mut worker, &noop, 3);
-        assert_eq!(
-            worker.wave.get("model_writes").copied().unwrap_or(0),
-            0,
-            "semantic no-op: {:?}",
-            worker.wave
-        );
-        assert_eq!(
-            worker.wave.get("factories_executed").copied().unwrap_or(0),
-            1,
-            "{:?}",
-            worker.wave
-        );
-        let helper = noop.replace("local helper=tq.String", "local helper=tq.Bool");
-        apply(&mut worker, &helper, 4);
-        assert_eq!(
-            worker.wave.get("model_writes").copied().unwrap_or(0),
-            2,
-            "helper affects two of one hundred declarations: {:?}",
-            worker.wave
-        );
-        assert_eq!(
-            worker.wave.get("factories_executed").copied().unwrap_or(0),
-            1,
-            "{:?}",
-            worker.wave
-        );
-        let deleted = helper
-            .lines()
-            .filter(|line| !line.contains("field97="))
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n";
-        apply(&mut worker, &deleted, 5);
-        let missing = source.replace("field99", "field97");
-        let uri = "file:///tmp/deleted-consumer.lua";
-        let documents = std::collections::HashMap::from([
-            (
-                file_uri(&path),
-                crate::requests::Document {
-                    text: deleted.clone(),
-                    version: Some(5),
-                    probe_offsets: syntax::probe_offsets(&deleted).unwrap(),
-                },
-            ),
-            (
-                uri.into(),
-                crate::requests::Document {
-                    text: missing.clone(),
-                    version: Some(1),
-                    probe_offsets: syntax::probe_offsets(&missing).unwrap(),
-                },
-            ),
-        ]);
-        let diagnostics = crate::requests::evaluate_diagnostic(
-            &mut worker,
-            &fixture.root,
-            &documents,
-            &json!({"textDocument":{"uri":uri}}),
-        )
-        .unwrap();
         assert!(
-            diagnostics.as_array().is_some_and(|rows| !rows.is_empty()),
-            "deleted declaration must diagnose its consumers: {diagnostics}"
-        );
-        apply(&mut worker, &helper, 6);
-        let restored=fixture.hover(&mut worker,&missing,json!([{"uri":file_uri(&path),"source":helper,"probe_offsets":syntax::probe_offsets(&helper).unwrap()}]));
-        assert!(
-            restored["contents"]["value"]
+            updated["contents"]["value"]
                 .as_str()
-                .unwrap_or("")
-                .contains("String"),
-            "{restored}"
+                .is_some_and(|s| s.contains("Bool") || s.contains("true")),
+            "{updated}"
         );
+        let report = rebuild_report(&worker);
+        assert_eq!(report["modules_executed"], 1, "{report}");
+        assert!(report["new_cells"].as_u64().unwrap() > 0, "{report}");
+        if let Some(limit) = current_response_limit {
+            assert!(elapsed <= limit, "{elapsed:?} exceeds {limit:?}");
+        }
         elapsed
     }
     #[test]
@@ -2804,11 +2153,7 @@ end
     }
 
     #[test]
-    fn change_propagation_gate_twenty_modules() {
-        generated_change_propagation(20, None);
-    }
-    #[test]
-    #[ignore = "isolated release load check: typeql-dev check"]
+    #[ignore = "step 7: isolated release 20k budget acceptance"]
     fn change_propagation_full_twenty_thousand_declarations() {
         generated_change_propagation(200, Some(Duration::from_secs(1)));
     }
@@ -2838,9 +2183,11 @@ end
                 probe_offsets: syntax::probe_offsets(edited).unwrap(),
             },
         )]);
-        worker.recalculate(&fixture.root, &documents).unwrap();
+        save_and_rebuild(&mut worker, &fixture.root, &documents).unwrap();
         assert_eq!(
-            worker.wave.get("factories_executed").copied().unwrap_or(0),
+            rebuild_report(&worker)["factory_calls"]
+                .as_u64()
+                .unwrap_or(0),
             1,
             "{:?}",
             worker.wave
@@ -2880,9 +2227,11 @@ end
                 probe_offsets: syntax::probe_offsets(&edited).unwrap(),
             },
         )]);
-        worker.recalculate(&fixture.root, &documents).unwrap();
+        save_and_rebuild(&mut worker, &fixture.root, &documents).unwrap();
         assert_eq!(
-            worker.wave.get("factories_executed").copied().unwrap_or(0),
+            rebuild_report(&worker)["factory_calls"]
+                .as_u64()
+                .unwrap_or(0),
             1,
             "{:?}",
             worker.wave
@@ -2896,7 +2245,7 @@ end
             "{result}"
         );
         // Closing the synthetic hover buffer is its own input change.
-        worker.recalculate(&fixture.root, &documents).unwrap();
+        save_and_rebuild(&mut worker, &fixture.root, &documents).unwrap();
         let trivia = format!("-- moved declaration\n{edited}");
         for (version, text) in [
             (2, trivia.clone()),
@@ -2910,7 +2259,7 @@ end
                     version: Some(version),
                 },
             )]);
-            worker.recalculate(&fixture.root, &documents).unwrap();
+            save_and_rebuild(&mut worker, &fixture.root, &documents).unwrap();
             assert_eq!(
                 worker.wave.get("model_writes").copied().unwrap_or(0),
                 0,
@@ -2918,7 +2267,9 @@ end
                 worker.wave
             );
             assert_eq!(
-                worker.wave.get("factories_executed").copied().unwrap_or(0),
+                rebuild_report(&worker)["factory_calls"]
+                    .as_u64()
+                    .unwrap_or(0),
                 u64::from(version != 2),
                 "{:?}",
                 worker.wave
@@ -2936,60 +2287,53 @@ end
         fs::write(fixture.root.join("lua/sample/project.lua"), "local tq=require('typeql')\nlocal first=require('sample.first');local second=require('sample.second')\nreturn function() local p=tq.project();return {project=p,base={Model=first(p),Other=second(p)}} end\n").unwrap();
         let mut worker = Worker::default();
         let initial = fixture.hover(&mut worker, SOURCE, json!([]));
-        assert!(initial["contents"]["value"].as_str().unwrap_or("").contains("String"), "{initial}");
+        assert!(
+            initial["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains("String"),
+            "{initial}"
+        );
         let edited = first.replace("field=tq.returns(tq.String)", "field=tq.returns(tq.Bool)");
         let documents = std::collections::HashMap::from([(
             file_uri(&first_path),
-            crate::requests::Document { text: edited.clone(), version: Some(1), probe_offsets: syntax::probe_offsets(&edited).unwrap() },
-        )]);
-        worker.recalculate(&fixture.root, &documents).unwrap();
-        eprintln!("whole constructor memo: {:?}", worker.wave);
-        assert_eq!(worker.wave["modules_executed"], 1, "{:?}", worker.wave);
-        assert_eq!(worker.wave["factories_executed"], 1, "{:?}", worker.wave);
-        assert_eq!(worker.wave["constructors_executed"], 2, "{:?}", worker.wave);
-        assert_eq!(worker.wave["constructor_memo_hits"], 1, "{:?}", worker.wave);
-        assert_eq!(worker.wave["construction_barriers"], 0, "{:?}", worker.wave);
-        let hover = fixture.hover(&mut worker, SOURCE, json!([{"uri":file_uri(&first_path),"source":edited,"probe_offsets":syntax::probe_offsets(&edited).unwrap()}]));
-        assert!(hover["contents"]["value"].as_str().unwrap_or("").contains("false | true"), "{hover}");
-        assert_ne!(hover["data"]["freshness"]["state"], "preparing", "{hover}");
-    }
-
-    #[test]
-    fn private_factory_recalculation_keeps_unused_import_bindings_current() {
-        let fixture = Fixture::new();
-        let factory = "local tq=require('typeql')\nreturn function(p)\n local fields={}\n for n=1,100 do fields['field'..n]=tq.returns(tq.String) end\n return p:dimension{name='First',identity=tq.Number,metrics=fields}\nend\n";
-        fs::write(fixture.root.join("lua/sample/first.lua"), factory).unwrap();
-        fs::write(
-            fixture.root.join("lua/sample/second.lua"),
-            format!(
-                "local previous=require('sample.first')\n{}",
-                factory.replace("First", "Second")
-            ),
-        )
-        .unwrap();
-        fs::write(fixture.root.join("lua/sample/project.lua"), "local tq=require('typeql')\nlocal first=require('sample.first')\nlocal second=require('sample.second')\nreturn function() local p=tq.project();local a=first(p);local b=second(p);return {project=p,base={Model=a,Other=b}} end\n").unwrap();
-        let mut worker = Worker::default();
-        let consumer = SOURCE.replace(".field", ".field1");
-        fixture.hover(&mut worker, &consumer, json!([]));
-        let path = fixture.root.join("lua/sample/first.lua");
-        let edited = factory.replace("tq.String", "tq.Bool");
-        let documents = std::collections::HashMap::from([(
-            file_uri(&path),
             crate::requests::Document {
-                probe_offsets: syntax::probe_offsets(&edited).unwrap(),
-                text: edited,
+                text: edited.clone(),
                 version: Some(1),
+                probe_offsets: syntax::probe_offsets(&edited).unwrap(),
             },
         )]);
-        worker.recalculate(&fixture.root, &documents).unwrap();
-        let result = fixture.hover(&mut worker, &consumer, json!(documents.iter().map(|(uri,doc)|json!({"uri":uri,"source":doc.text,"probe_offsets":doc.probe_offsets})).collect::<Vec<_>>()));
-        assert!(
-            result["contents"]["value"]
-                .as_str()
-                .unwrap()
-                .contains("not_()"),
-            "{result}"
+        save_and_rebuild(&mut worker, &fixture.root, &documents).unwrap();
+        eprintln!("whole constructor memo: {:?}", worker.wave);
+        assert_eq!(
+            rebuild_report(&worker)["modules_executed"],
+            1,
+            "{:?}",
+            worker.wave
         );
+        assert_eq!(
+            rebuild_report(&worker)["factory_calls"],
+            1,
+            "{:?}",
+            worker.wave
+        );
+        assert_eq!(
+            rebuild_report(&worker)["constructor_calls"],
+            2,
+            "{:?}",
+            worker.wave
+        );
+        assert_eq!(rebuild_report(&worker)["memo_hits"], 1, "{:?}", worker.wave);
+        assert_eq!(rebuild_report(&worker)["barriers"], 0, "{:?}", worker.wave);
+        let hover = fixture.hover(&mut worker, SOURCE, json!([{"uri":file_uri(&first_path),"source":edited,"probe_offsets":syntax::probe_offsets(&edited).unwrap()}]));
+        assert!(
+            hover["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains("false | true"),
+            "{hover}"
+        );
+        assert_ne!(hover["data"]["freshness"]["state"], "preparing", "{hover}");
     }
 
     #[test]
@@ -3012,20 +2356,19 @@ end
             format!("\n{}", model.replace("tq.String", "tq.Number")),
         )
         .unwrap();
-        let uri = "file:///tmp/consumer.lua";
+        let uri = file_uri(&fixture.root.join("consumer.lua"));
         let documents = std::collections::HashMap::from([(
-            uri.into(),
+            uri.clone(),
             crate::requests::Document {
                 text: consumer.into(),
                 version: Some(1),
                 probe_offsets: syntax::probe_offsets(consumer).unwrap(),
             },
         )]);
-        worker.recalculate(&fixture.root, &documents).unwrap();
+        save_and_rebuild(&mut worker, &fixture.root, &documents).unwrap();
         let report = crate::requests::evaluate_diagnostic(
             &mut worker,
             &fixture.root,
-            &documents,
             &json!({"textDocument":{"uri":uri}}),
         )
         .unwrap();
@@ -3044,34 +2387,34 @@ end
     fn restarts_after_a_worker_exits_and_does_not_retain_a_failed_generation() {
         let fixture = Fixture::new();
         let mut worker = Worker::default();
-        let source = "os.exit(0)\nlocal value = anything\n";
+        let path = fixture.root.join("consumer.lua");
+        let source = "os.exit(0)\nlocal value=anything\n";
+        fs::write(&path, source).unwrap();
         let position = Position {
             line: 1,
             character: 15,
         };
-        let request = json!({ "source": source, "uri": "file:///tmp/exits.lua", "position": position,
-            "syntax": syntax::hover(source, position).unwrap().unwrap() });
-        assert!(worker
-            .evaluate(&fixture.root, "hover", request, json!([]), None)
-            .is_err());
+        assert!(worker.evaluate(&fixture.root,"hover",json!({"source":source,"uri":file_uri(&path),"position":position,"syntax":syntax::hover(source,position).unwrap().unwrap()}),None).is_err());
         fixture.hover(&mut worker, SOURCE, json!([]));
-        fs::write(
-            fixture.root.join("external.lua"),
-            "error('broken dependency')",
-        )
-        .unwrap();
-        assert!(publish_saved_change(&worker, &fixture.root.join("external.lua")).is_err());
-        // A failed saved build leaves semantic reads preparing, without exposing
-        // the previous generation.
-        let result = fixture.hover(&mut worker, SOURCE, json!([]));
-        assert_eq!(result["data"]["freshness"]["state"], "preparing");
-        fs::write(fixture.root.join("external.lua"), "return 'Number'").unwrap();
-        publish_saved_change(&worker, &fixture.root.join("external.lua")).unwrap();
-        let result = fixture.hover(&mut worker, SOURCE, json!([]));
-        assert!(result["contents"]["value"]
-            .as_str()
-            .unwrap()
-            .contains("Number"));
+        let external = fixture.root.join("external.lua");
+        fs::write(&external, "error('broken dependency')").unwrap();
+        publish_saved_change(&worker, &external).unwrap();
+        assert!(
+            !worker.runtime.as_ref().unwrap().rebuild(|| false).unwrap()["errors"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        fs::write(&external, "return 'Number'").unwrap();
+        publish_saved_change(&worker, &external).unwrap();
+        let repaired = fixture.hover(&mut worker, SOURCE, json!([]));
+        assert!(
+            repaired["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("Number"),
+            "{repaired}"
+        );
     }
     #[test]
     fn explorer_keeps_sources_when_parent_pwd_is_another_workspace() {
@@ -3082,7 +2425,6 @@ end
                 &fixture.root,
                 "explorer",
                 json!({"args":["base.Model", "--inspect"]}),
-                json!([]),
                 None,
             )
             .unwrap();

@@ -233,6 +233,7 @@ impl Graph {
                 })
                 .and_then(|scope| scope["id"].as_u64())
         });
+        let current_scope = scope;
         while let Some(id) = scope {
             if !ancestors.insert(id) {
                 break;
@@ -305,7 +306,18 @@ impl Graph {
                 let d = &syntax["definition"];
                 if d["path"] == record["scope"]["path"] && lexical_visible(d) {
                     indexed_facades.insert(facade);
-                    indexed_bindings.push(json!({"facade":facade,"reference":binding["reference"],"origin":"outer","syntax":syntax}));
+                    // Restored declarations have numeric references rather
+                    // than live Lua tokens. Their source block still proves
+                    // whether this is a local declaration or an ancestor's.
+                    let origin = if d["scope_id"]
+                        .as_u64()
+                        .is_some_and(|id| Some(id) == current_scope)
+                    {
+                        "local"
+                    } else {
+                        "outer"
+                    };
+                    indexed_bindings.push(json!({"facade":facade,"reference":binding["reference"],"origin":origin,"syntax":syntax}));
                 }
             }
         }
@@ -343,8 +355,12 @@ impl Graph {
         }
         inventory.retain(|entry| {
             !aliases.iter().any(|alias| {
-                alias["facade"] == entry["facade"]
-                    && alias["syntax"]["definition"] == entry["syntax"]["definition"]
+                // A current scope fact replaces indexed metadata for the same
+                // declaration binding, including an updated source origin.
+                // Distinct bindings of one formula retain their own metadata.
+                alias["reference"] == entry["reference"]
+                    || alias["facade"] == entry["facade"]
+                        && alias["syntax"]["definition"] == entry["syntax"]["definition"]
             })
         });
         inventory.extend(aliases);
@@ -398,8 +414,13 @@ impl Graph {
                 .map(read)
                 .transpose()?
                 .and_then(|v| v["syntax"]["native_id"].as_u64());
-            let declaration = crate::context::with(|c| c.catalog.borrow().declarations.get(&integer(&syntax["native_id"])?))?
-                .ok_or(CoreError::Preparing)?;
+            let declaration = crate::context::with(|c| {
+                c.catalog
+                    .borrow()
+                    .declarations
+                    .get(&integer(&syntax["native_id"])?)
+            })?
+            .ok_or(CoreError::Preparing)?;
             let definition = &syntax["definition"];
             let origin = value["origin"].as_str().unwrap_or("import");
             let mut scope = definition["scope_id"].as_u64();

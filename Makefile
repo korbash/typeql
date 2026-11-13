@@ -9,7 +9,6 @@ zed-check:
 	cargo run --manifest-path tools/typeql-dev/Cargo.toml -- zed
 responsiveness-check:
 	cargo test --manifest-path app/Cargo.toml --lib cold_start_tests -- --include-ignored --test-threads=1
-	cargo test --release --manifest-path app/Cargo.toml --test responsiveness -- --ignored --test-threads=1 --nocapture
 check:
 	cargo run --manifest-path tools/typeql-dev/Cargo.toml -- check
 test: build

@@ -18,43 +18,46 @@ impl Graph {
             return self.method(record, receiver, name, false);
         }
         if record["access"].is_null() && matches!(name, "fields" | "ops") {
-            let receiver_type = crate::context::with(|c| c.store.cell_result(&receiver.cell))?
-                .ok_or(CoreError::Preparing)?
-                .type_hash;
-            let cell = complete(
-                CellFormula {
-                    operation: "member-namespace".into(),
-                    inputs: vec![receiver.cell.clone()],
-                    literals: json!(name),
-                },
-                hash(&json!({"namespace":name,"receiver":receiver_type}))?,
-                json!({"namespace":name,"receiver":receiver.cell}),
-            )?;
-            let facade = handle("member-namespace", &cell)?;
-            let dtype = type_facade(
-                &receiver.dtype,
-                &self.type_facades,
-                &self.named_types,
-                None,
-                &Value::Null,
-            )?;
-            definition(
-                facade,
-                json!({"kind":"Expression","cell":cell.0,"syntax":{
-                "value":receiver.raw,"dtype":dtype,"project":receiver.project,"source":receiver.source,"components":[],
-                "member_namespace":name,"namespace_receiver":receiver.facade}}),
-                false,
-            )?;
-            let mut value = receiver;
-            value.namespace = Some(name.into());
-            value.cell = cell;
-            self.expressions.insert(facade, value);
-            self.values
-                .insert(text(&record["ref"])?.into(), json!(facade));
-            return Ok(());
+            return self.member_namespace(record, receiver, name);
         }
         let selected = self.member_choice(record, &receiver)?;
         self.apply_member_choice(record, &receiver, selected)
+    }
+    fn member_namespace(&mut self, record: &Value, receiver: Expression, name: &str) -> Result<()> {
+        let receiver_type = crate::context::with(|c| c.store.cell_result(&receiver.cell))?
+            .ok_or(CoreError::Preparing)?
+            .type_hash;
+        let cell = complete(
+            CellFormula {
+                operation: "member-namespace".into(),
+                inputs: vec![receiver.cell.clone()],
+                literals: json!(name),
+            },
+            hash(&json!({"namespace":name,"receiver":receiver_type}))?,
+            json!({"namespace":name,"receiver":receiver.cell}),
+        )?;
+        let facade = handle("member-namespace", &cell)?;
+        let dtype = type_facade(
+            &receiver.dtype,
+            &self.type_facades,
+            &self.named_types,
+            None,
+            &Value::Null,
+        )?;
+        definition(
+            facade,
+            json!({"kind":"Expression","cell":cell.0,"syntax":{
+            "value":receiver.raw,"dtype":dtype,"project":receiver.project,"source":receiver.source,"components":[],
+            "member_namespace":name,"namespace_receiver":receiver.facade}}),
+            false,
+        )?;
+        let mut value = receiver;
+        value.namespace = Some(name.into());
+        value.cell = cell;
+        self.expressions.insert(facade, value);
+        self.values
+            .insert(text(&record["ref"])?.into(), json!(facade));
+        Ok(())
     }
     pub(super) fn member_choice(
         &self,
@@ -234,15 +237,7 @@ impl Graph {
                     None,
                 )
             }
-            Member::Namespace => {
-                let facade = handle("qualified-member-reference", &(&receiver.cell, name))?;
-                let mut value = receiver.clone();
-                value.namespace = Some(name.into());
-                self.expressions.insert(facade, value);
-                self.values
-                    .insert(text(&record["ref"])?.into(), json!(facade));
-                Ok(())
-            }
+            Member::Namespace => self.member_namespace(record, receiver.clone(), name),
             Member::Operation { hidden } => self.method(record, receiver.clone(), name, hidden),
         }
     }

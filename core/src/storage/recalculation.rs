@@ -398,61 +398,44 @@ impl Store {
                 files.insert(path, hash);
                 continue;
             }
-            let overlay = if mode == "bytes" {
-                None
-            } else {
-                self.explicit_inputs
+            let digest = {
+                #[cfg(unix)]
+                if let Some(file) = self
+                    .failure_disk
                     .borrow()
-                    .as_ref()
-                    .and_then(|inputs| inputs.overlays.get(path).cloned())
-            };
-            let digest = match overlay {
-                Some(source) => source.map(|source| {
-                    if mode == "source" && path.ends_with(".lua") {
-                        typeql_protocol::lua::fingerprint(&source)
+                    .get(path)
+                    .filter(|file| file.unchanged(std::path::Path::new(path)))
+                    .cloned()
+                {
+                    let hash = if mode == "source" {
+                        file.semantic_hash.or(file.hash)
                     } else {
-                        format!("{:x}", Sha256::digest(source.as_bytes()))
-                    }
-                }),
-                None => {
-                    #[cfg(unix)]
-                    if let Some(file) = self
-                        .failure_disk
-                        .borrow()
-                        .get(path)
-                        .filter(|file| file.unchanged(std::path::Path::new(path)))
-                        .cloned()
-                    {
-                        let hash = if mode == "source" {
-                            file.semantic_hash.or(file.hash)
-                        } else {
-                            file.hash
-                        };
-                        files.insert(path, hash.clone());
-                        self.failure_files
-                            .borrow_mut()
-                            .insert(cache_key.clone(), hash);
-                        continue;
-                    }
-                    self.failure_disk_reads
-                        .set(self.failure_disk_reads.get() + 1);
-                    let file = crate::inputs::File::read(std::path::Path::new(path)).ok();
-                    let hash = file.as_ref().and_then(|file| {
-                        if mode == "source" {
-                            file.semantic_hash.clone().or(file.hash.clone())
-                        } else {
-                            file.hash.clone()
-                        }
-                    });
-                    if let Some(file) = file {
-                        let mut cache = self.failure_disk.borrow_mut();
-                        if cache.len() >= 1024 {
-                            cache.clear();
-                        }
-                        cache.insert(path.clone(), file);
-                    }
-                    hash
+                        file.hash
+                    };
+                    files.insert(path, hash.clone());
+                    self.failure_files
+                        .borrow_mut()
+                        .insert(cache_key.clone(), hash);
+                    continue;
                 }
+                self.failure_disk_reads
+                    .set(self.failure_disk_reads.get() + 1);
+                let file = crate::inputs::File::read(std::path::Path::new(path)).ok();
+                let hash = file.as_ref().and_then(|file| {
+                    if mode == "source" {
+                        file.semantic_hash.clone().or(file.hash.clone())
+                    } else {
+                        file.hash.clone()
+                    }
+                });
+                if let Some(file) = file {
+                    let mut cache = self.failure_disk.borrow_mut();
+                    if cache.len() >= 1024 {
+                        cache.clear();
+                    }
+                    cache.insert(path.clone(), file);
+                }
+                hash
             };
             self.failure_files
                 .borrow_mut()
@@ -662,7 +645,7 @@ impl Store {
             Ok(())
         })
     }
-    pub(super) fn work_errors(&self) -> Result<serde_json::Value> {
+    pub(crate) fn work_errors(&self) -> Result<serde_json::Value> {
         use serde_json::{json, Value};
         let mut current = BTreeMap::new();
         for (id, failure) in self.failures()? {

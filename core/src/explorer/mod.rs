@@ -672,9 +672,13 @@ mod tests {
                 call("formula", json!({"expression":id}))["code"],
                 "(2 == 3)"
             );
-            crate::catalog::register_plans(serde_json::from_value(json!([
-                {"id":900,"tag":"filter","name":"Local","input":900,"conditions":[id]}
-            ])).unwrap()).unwrap();
+            crate::catalog::register_plans(
+                serde_json::from_value(json!([
+                    {"id":900,"tag":"filter","name":"Local","input":900,"conditions":[id]}
+                ]))
+                .unwrap(),
+            )
+            .unwrap();
             let result = call(
                 "provenance",
                 json!({"type":"explorer-atom","nodes":[{"key":"explorer-atom","tag":"atom","name":"Model"}],"plan":900,"labels":{"plans":{"900":"local.Model"}}}),

@@ -19,7 +19,14 @@ local materializing=setmetatable({}, {__mode='k'})
 local materialized=setmetatable({}, {__mode='k'})
 local raw_results=setmetatable({}, {__mode='k'})
 local generation=N.reference_generation()
-function M.begin_request() local current=N.reference_generation();if current~=generation then generation=current;symbols=setmetatable({}, {__mode='k'});materialized=setmetatable({}, {__mode='k'}) end end
+function M.begin_request()
+  local current=N.reference_generation()
+  if current~=generation then generation=current;symbols=setmetatable({}, {__mode='k'}) end
+  objects=setmetatable({}, {__mode='v'})
+  materialized=setmetatable({}, {__mode='k'})
+  materializing=setmetatable({}, {__mode='k'})
+  raw_results=setmetatable({}, {__mode='k'})
+end
 local token=N.node_reference
 local function location(value)
   value=value or require('typeql.dimensions.scope').location()
@@ -32,6 +39,7 @@ local function append(record)
   records[#records+1]=record
   if #records>=64 then M.flush() end
 end
+function M.discard_pending() records=J.array();builtin_context=false end
 function M.flush()
   if #records==0 then return end
   local batch=records;records=J.array()

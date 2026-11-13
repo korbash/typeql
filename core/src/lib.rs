@@ -2,8 +2,7 @@
 //! user formulas or asks Lua to resolve a type or render SQL.
 pub use allocations::Allocator;
 pub use error::CoreError;
-pub use storage::overlay::Snapshot as EngineSnapshot;
-pub use storage::SourceLocation;
+pub use storage::{SavedFiles, SourceLocation};
 mod read_model;
 pub use read_model::PublishedModel;
 pub const SEMANTICS_VERSION: u32 = storage::SEMANTICS_VERSION;
@@ -13,16 +12,15 @@ pub const ENGINE_HASH: &str = concat!(env!("TYPEQL_SEMANTIC_HASH"), ":", env!("C
 pub use formula::{Expression, Operator};
 use serde_json::Value;
 /// Inputs owned by an embedding process. No process-global environment changes
-/// are needed when saved and overlay engines coexist on the host thread.
+/// are needed by the workspace owner.
 #[derive(Clone, Default)]
 pub struct EngineInputs {
     pub root: std::path::PathBuf,
     pub library: Option<std::path::PathBuf>,
     pub artifacts: Vec<std::path::PathBuf>,
     pub engine_hash: String,
-    /// Failure rows belong to the saved model or one retained client context.
+    /// Failure rows belong to the saved workspace.
     pub failure_context: String,
-    pub overlays: std::collections::HashMap<String, Option<String>>,
     /// Complete environment of the evaluating client; missing names are unset.
     pub environment: std::collections::HashMap<String, String>,
     /// Digests of client inputs; secret values never cross the owner protocol.
@@ -52,9 +50,16 @@ mod type_presentation;
 /// this engine and its store; independent engines never share hidden state.
 pub struct Engine(std::rc::Rc<context::CoreContext>);
 impl Engine {
-    pub fn snapshot(&self) -> Result<std::sync::Arc<EngineSnapshot>, CoreError> {
-        self.0.store.snapshot()
+    pub fn saved_files(&self) -> Result<SavedFiles, CoreError> {
+        self.0.store.saved_files()
     }
+    pub fn complete_saved(
+        &self,
+        pending: &std::collections::BTreeMap<String, Option<String>>,
+    ) -> Result<u64, CoreError> {
+        self.0.store.complete_saved(pending)
+    }
+
     pub fn published(&self) -> Result<PublishedModel, CoreError> {
         let mut model = self.0.store.published()?;
         model.explorer = self.0.explorer.borrow().snapshot();
@@ -86,40 +91,6 @@ impl Engine {
                 storage::LexicalObject::Value(id) => id.map(ObjectId),
             })
     }
-    pub fn overlay(
-        base: std::sync::Arc<EngineSnapshot>,
-        path: &std::path::Path,
-    ) -> Result<Self, CoreError> {
-        let store = storage::Store::overlay(base, path)?;
-        Ok(Self(std::rc::Rc::new(context::CoreContext::new(store))))
-    }
-    /// Contexts initially share the immutable delta. A later edit detaches only
-    /// changed table pages, so independently owned commands cannot overwrite one another.
-    pub fn fork_context(&self) -> Result<Self, CoreError> {
-        let context = context::CoreContext::new(self.0.store.fork_context()?);
-        if let Some(snapshot) = self.0.explorer.borrow().snapshot() {
-            *context.explorer.borrow_mut() = explorer::State::from_snapshot(snapshot);
-        }
-        Ok(Self(std::rc::Rc::new(context)))
-    }
-    pub fn overlay_bytes(&self) -> u64 {
-        self.0.store.overlay_bytes()
-    }
-    pub fn overlay_records(&self) -> u64 {
-        self.0.store.overlay_records()
-    }
-    /// Hard limit for the complete context delta; exceeding it aborts without eviction.
-
-    pub fn set_context_memory_limit(&self, bytes: u64) {
-        self.0.store.context_memory_limit(bytes);
-    }
-    pub fn reset_context_base(&mut self) -> Result<bool, CoreError> {
-        let Some(store) = self.0.store.fresh_context_base()? else {
-            return Ok(false);
-        };
-        self.0 = std::rc::Rc::new(context::CoreContext::new(store));
-        Ok(true)
-    }
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, CoreError> {
         let store = if path.as_ref() == std::path::Path::new(":memory:") {
             storage::Store::memory()?
@@ -128,11 +99,18 @@ impl Engine {
         };
         Ok(Self(std::rc::Rc::new(context::CoreContext::new(store))))
     }
-    pub fn validate_context_inputs(
-        &self,
-        latest: &std::collections::HashMap<String, Option<String>>,
+    pub fn configure_rebuild(
+        &mut self,
+        inputs: EngineInputs,
+        snapshot: typeql_protocol::inputs::Snapshot,
     ) -> Result<(), CoreError> {
-        self.0.store.validate_context_inputs(latest)
+        let root = inputs.root.to_string_lossy().into_owned();
+        let hash = inputs.engine_hash.clone();
+        *self.0.store.explicit_inputs.borrow_mut() = Some(inputs);
+        self.0.store.configure_snapshot(&root, &hash, snapshot)
+    }
+    pub fn saved_rebuild(&self, active: bool) {
+        self.0.store.saved_rebuild.set(active);
     }
     pub fn configure(&mut self, inputs: EngineInputs) -> Result<(), CoreError> {
         self.configure_inputs(inputs, None)
@@ -151,36 +129,6 @@ impl Engine {
         inputs: EngineInputs,
         snapshot: Option<typeql_protocol::inputs::Snapshot>,
     ) -> Result<(), CoreError> {
-        let same_inputs = self
-            .0
-            .store
-            .explicit_inputs
-            .borrow()
-            .as_ref()
-            .is_some_and(|old| {
-                let environment = |values: &std::collections::HashMap<String, String>| {
-                    values
-                        .iter()
-                        .filter(|(name, _)| {
-                            !matches!(
-                                name.as_str(),
-                                "TYPEQL_ENGINE_SESSION"
-                                    | "TYPEQL_ENGINE_ID"
-                                    | "TYPEQL_EXPLORER_URL"
-                                    | "TYPEQL_EXPLORER_TOKEN"
-                            )
-                        })
-                        .map(|(name, value)| (name.clone(), value.clone()))
-                        .collect::<std::collections::BTreeMap<_, _>>()
-                };
-                old.overlays == inputs.overlays
-                    && old.environment_hashes == inputs.environment_hashes
-                    && environment(&old.environment) == environment(&inputs.environment)
-            });
-        let previous_revision = self.0.store.model_revision();
-        let previous_graph = (same_inputs && self.0.store.is_context())
-            .then(|| self.0.explorer.borrow().snapshot())
-            .flatten();
         let root = inputs.root.to_string_lossy().into_owned();
         let hash = inputs.engine_hash.clone();
         let before = self.0.store.cache_epoch.get();
@@ -202,13 +150,6 @@ impl Engine {
             self.reset_session();
         } else if self.0.store.cache_epoch.get() != before {
             self.reset_session();
-            // Dropping request scratch must not change the generation of an
-            // unchanged model. The next graph ensure still checks its signature.
-            if let Some(graph) =
-                previous_graph.filter(|_| previous_revision == self.0.store.model_revision())
-            {
-                *self.0.explorer.borrow_mut() = explorer::State::from_snapshot(graph);
-            }
         }
         result
     }
@@ -227,12 +168,32 @@ impl Engine {
     pub fn reset_session(&mut self) {
         self.0 = std::rc::Rc::new(context::CoreContext::new(self.0.store.clone()));
     }
+    /// End a failed Lua unit's name staging without aborting the outer writer.
+    pub fn abort_unit_names(&self) {
+        self.0.store.abort_unit_names();
+    }
+    pub fn saved_names_begin(&self, module: &str) -> Result<(), CoreError> {
+        self.0.store.saved_names_begin(module)
+    }
+    pub fn saved_name_scope(&self, module: &str, factory: bool, replace: bool) {
+        self.0.store.saved_name_scope(module, factory, replace);
+    }
+    pub fn saved_name_failure(&self, module: &str, factory: bool) {
+        self.0.store.saved_name_failure(module, factory);
+    }
+    pub fn saved_names_end(&self) {
+        self.0.store.saved_names_end();
+    }
+    pub fn saved_names_finish(&self) -> Result<(), CoreError> {
+        self.0.store.saved_names_end();
+        self.request(serde_json::json!({"operation":"module_graph","method":"names_finish"}))
+            .map(|_| ())
+    }
     pub fn reset_runtime(&mut self) {
         self.0.project_stores.reset();
         self.0.catalog.borrow_mut().sources.reset_runtime();
     }
-    /// A private editor context owns captured project data across fresh VMs.
-    /// Only the source addresses supplied by the previous VM are discarded.
+    /// Discard transient source addresses when the Lua executor changes.
     pub fn reset_query_runtime(&mut self) {
         self.0.project_stores.reset_runtime_aliases();
         self.0.catalog.borrow_mut().sources.reset_runtime();

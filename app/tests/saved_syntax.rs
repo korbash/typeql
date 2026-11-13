@@ -1,6 +1,5 @@
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -16,6 +15,9 @@ use typeql_lsp::{
 struct Fixture(PathBuf);
 impl Drop for Fixture {
     fn drop(&mut self) {
+        if let Ok(workspace) = Workspace::load(&self.0) {
+            let _ = typeql_lsp::workspace_owner::stop(&workspace);
+        }
         if std::thread::panicking() {
             eprintln!("saved syntax fixture retained at {}", self.0.display());
         } else {
@@ -30,7 +32,8 @@ fn hover(worker: &mut Worker, root: &Path) -> Value {
         line: 2,
         character: 17,
     };
-    worker.evaluate(root, "hover", json!({"source":source,"uri":file_uri(&root.join("consumer.lua")),"position":position,"syntax":syntax::hover(source,position).unwrap().unwrap()}), json!([]), None).unwrap()
+    fs::write(root.join("consumer.lua"), source).unwrap();
+    worker.evaluate(root, "hover", json!({"source":source,"uri":file_uri(&root.join("consumer.lua")),"position":position,"syntax":syntax::hover(source,position).unwrap().unwrap()}), None).unwrap()
 }
 fn current(value: &Value, expected: &str) {
     assert_ne!(value["data"]["freshness"]["state"], "preparing", "{value}");
@@ -80,7 +83,6 @@ fn saved_broken_constructor_keeps_other_models_available_to_a_cold_lua_vm() {
     let diagnostics = requests::evaluate_diagnostic(
         &mut cold,
         root,
-        &HashMap::new(),
         &json!({"textDocument":{"uri":file_uri(&path)}}),
     )
     .unwrap();

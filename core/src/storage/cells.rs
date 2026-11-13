@@ -316,8 +316,9 @@ mod tests {
             })
         });
         engine.command("commit").unwrap();
-        let mut fork =
-            crate::Engine::overlay(engine.snapshot().unwrap(), Path::new("cells-context")).unwrap();
+        let mut fork = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
+            engine.0.store.clone(),
+        )));
         fork.command("begin").unwrap();
         fork.with(|| {
             crate::context::with(|c| {

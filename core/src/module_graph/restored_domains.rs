@@ -200,11 +200,9 @@ mod tests {
         let original = get(dimension.clone());
         let alpha_spec = get(alpha.clone());
         engine.command("commit").unwrap();
-        let mut reader = crate::Engine::overlay(
-            engine.snapshot().unwrap(),
-            std::path::Path::new("extend-cached-constructor"),
-        )
-        .unwrap();
+        let mut reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
+            engine.0.store.clone(),
+        )));
         reader.command("begin").unwrap();
         reader
             .request(json!({"operation":"catalog","method":"restore"}))

@@ -105,7 +105,10 @@ fn sql_and_lua(sdk: &Path) -> Result<()> {
         &["examples/dimensions/builtins.lua", "--check"],
         &["spec/construction_barriers.lua", "examples.project"],
         &["spec/construction_barriers.lua", "examples.dimensions.main"],
-        &["spec/construction_barriers.lua", "examples.dimensions.builtins"],
+        &[
+            "spec/construction_barriers.lua",
+            "examples.dimensions.builtins",
+        ],
         &["spec/construction_barriers.lua", "examples.reverse_sources"],
     ] {
         run(Command::new(sdk.join(server("release")))

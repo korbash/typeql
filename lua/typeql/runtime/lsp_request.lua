@@ -1,28 +1,43 @@
 -- Request-local views over the native store and live module implementations.
 local M={}
+local cli_handles={}
 function M.evaluate(message)
   local N=require('typeql.native')
+  if message.operation=='cli' then
+    local packet=message.request;local token=assert(packet.client,'missing CLI transport')
+    if packet.close then
+      cli_handles[token]=nil
+      -- Cleanup must not import the SDK into a fresh worker after failure:
+      -- imports can observe files and open an implicit semantic command.
+      local definitions=package.loaded['typeql.runtime.definitions'];if definitions then definitions.end_request() end
+      local session=package.loaded['typeql.lsp.session'];if session then session.finish() end
+      return {ok=true,result=true}
+    end
+    local execute=cli_handles[token]
+    if not execute then execute=require('typeql.runtime.cli_request').new();cli_handles[token]=execute end
+    local response=execute(packet.request)
+    return response.error and {ok=false,error=response.error,code=response.code} or {ok=true,result=response.result}
+  end
   require('typeql.runtime.definitions').begin_request()
   local session
   local model_inputs
   local inputs,cacheable,work
   local ok,result=xpcall(function()
     local operation=message.operation
-    local complete=operation=='hover' or operation=='completion' or operation=='definition' or operation=='diagnostic' or operation=='explorer'
-      or message.builder and (operation=='model' or operation=='recalculate')
-    N.request{operation='transport',method='publication',complete=complete==true}
     local execute=function() return N.command(function()
       if message.operation=='model' then work=N.request{operation='storage',method='stale_work'} end
       local S=require('typeql.lsp.session')
-      session=S.new(message.overlays,message.module_failures,message.retry_modules,message.operation=='diagnostic')
+      session=S.new(message.module_failures,message.retry_modules,not message.builder)
+      session.builder=message.builder
       local request=message.request;request._session=session
       local operation=message.operation
       local result
       if operation=='prepare' then result=true
       elseif operation=='module_work' then result=N.request{operation='storage',method='module_work',modules=request.modules,roots=request.roots,exclude=request.exclude,project=request.project}
+      elseif operation=='module_error' then result=N.request{operation='module_graph',method='module_failure',name=request.name,path=request.path,message=request.message,code=request.code}
       elseif operation=='module' then
         local run=function() return session.module(request.name) end
-        if request.model then N.model_factory(run,false) else run() end
+        N.model_factory(run,false)
         result=true
       elseif operation=='model' then N.request{operation='storage',method='check_dirty'};session.project(message.fresh_factory);result=true
       elseif operation=='recalculate' then
@@ -74,10 +89,10 @@ function M.evaluate(message)
         model_inputs=N.request{operation='storage',method='registry_inputs',selector=os.getenv('TYPEQL_PROJECT_MODULE') or 'project'}
       end
       inputs=N.request{operation='storage',method='input_versions'}
-      cacheable=N.request{operation='storage',method='reuse_allowed'}
+      cacheable=true
       if operation=='model' then
         -- Publication follows the completed native graph, including captures
-        -- created by a fresh factory. Saved and private writers settle it alike.
+        -- created by a fresh factory. The atomic saved writer settles it.
         N.request{operation='storage',method='check_dirty'}
         work=N.request{operation='storage',method='stale_work'}
       end
@@ -89,7 +104,6 @@ function M.evaluate(message)
     return execute()
   end,debug.traceback)
   local stats=ok and N.request{operation='storage',method='stats'}
-  if ok and session then require('typeql.lsp.session').committed(session) end
   local response=ok and {ok=true,result=result,inputs=inputs,cacheable=cacheable,model_built=require('typeql.runtime.definitions').built==true,recipes_executed=require('typeql.runtime.definitions').executed_recipes or 0,constructors_executed=require('typeql.runtime.definitions').executed_constructors or 0,constructor_memo_hits=require('typeql.runtime.definitions').constructor_memo_hits or 0,factory_fallback=require('typeql.runtime.definitions').factory_fallback,
     storage=stats}
     or {ok=false,error=tostring(result),code=not ok and require('typeql.native').error_code(result) or nil}
@@ -102,6 +116,7 @@ function M.evaluate(message)
   for name in pairs(package.loaded) do local path=package.searchpath(name,package.path);if path then dependencies[path]=true end end
   dependencies[N.library]=true
   for path in pairs(dependencies) do response.dependencies[#response.dependencies+1]=path end
+  require('typeql.runtime.definitions').end_request();require('typeql.lsp.session').finish()
   return response
 end
 return M

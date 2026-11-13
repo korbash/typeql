@@ -1051,7 +1051,8 @@ mod tests {
     fn absent_proofs_after_a_reset_keep_descriptors_dirty() {
         let saved = Store::memory().unwrap();
         saved.commit().unwrap();
-        let db = Store::overlay(saved.snapshot().unwrap(), Path::new(".")).unwrap();
+        let db = saved;
+        db.start_command().unwrap();
         let id = db.allocate().unwrap();
         db.save(
             Role::Definition,
@@ -1077,7 +1078,8 @@ mod tests {
     fn scoped_proofs_revalidate_roots_without_visiting_other_dirty_outputs() {
         let saved = Store::memory().unwrap();
         saved.commit().unwrap();
-        let db = Store::overlay(saved.snapshot().unwrap(), Path::new(".")).unwrap();
+        let db = saved;
+        db.start_command().unwrap();
         let input = db.allocate().unwrap();
         let output = db.allocate().unwrap();
         let independent = db.allocate().unwrap();
@@ -1102,7 +1104,8 @@ mod tests {
     fn refreshed_reference_descriptors_allow_a_later_pass_to_prove_native_consumers() {
         let saved = Store::memory().unwrap();
         saved.commit().unwrap();
-        let db = Store::overlay(saved.snapshot().unwrap(), Path::new(".")).unwrap();
+        let db = saved;
+        db.start_command().unwrap();
         let input = db.allocate().unwrap();
         let group = db.allocate().unwrap();
         let consumer = db.allocate().unwrap();
@@ -1168,7 +1171,8 @@ mod tests {
     fn a_changed_input_invalidates_proofs_retained_across_no_op_registration() {
         let saved = Store::memory().unwrap();
         saved.commit().unwrap();
-        let db = Store::overlay(saved.snapshot().unwrap(), Path::new(".")).unwrap();
+        let db = saved;
+        db.start_command().unwrap();
         let input = db.allocate().unwrap();
         let output = db.allocate().unwrap();
         db.save(Role::Metric, &input, &"before".to_owned()).unwrap();
@@ -1243,7 +1247,14 @@ mod tests {
         use super::super::facade::Definition;
         let db = Store::memory().unwrap();
         let input = db.allocate().unwrap();
-        db.save(Role::Definition, &input, &Definition::Literal { value: serde_json::json!(1) }).unwrap();
+        db.save(
+            Role::Definition,
+            &input,
+            &Definition::Literal {
+                value: serde_json::json!(1),
+            },
+        )
+        .unwrap();
         let capture = serde_json::json!({"method":"lexical_put","path":"/capture.lua","offset":0,"ordinal":1,"return_id":true,
             "bindings":{"input":{"value":{"kind":"Object","value":input},"local":true}}});
         let scope = db.evaluate(&capture).unwrap().as_u64().unwrap();
@@ -1253,12 +1264,25 @@ mod tests {
         let hashes = |body: &Value| db.result_hash(Role::Definition, body, None).unwrap();
         let function_hash = hashes(&function);
         let map_hash = hashes(&map);
-        db.commit().unwrap(); db.reset_request(); db.begin().unwrap();
-        db.save(Role::Definition, &input, &Definition::Literal { value: serde_json::json!(2) }).unwrap();
+        db.commit().unwrap();
+        db.reset_request();
+        db.begin().unwrap();
+        db.save(
+            Role::Definition,
+            &input,
+            &Definition::Literal {
+                value: serde_json::json!(2),
+            },
+        )
+        .unwrap();
         assert!(db.evaluate(&serde_json::json!({"method":"lexical_get","path":"/capture.lua","offset":0,"ordinal":1})).unwrap().is_null());
         let writes = db.row_writes.get();
         db.evaluate(&capture).unwrap();
-        assert_eq!(db.row_writes.get(), writes, "replayed bindings must not rewrite a scope when only its target changed");
+        assert_eq!(
+            db.row_writes.get(),
+            writes,
+            "replayed bindings must not rewrite a scope when only its target changed"
+        );
         assert_eq!(db.semantic_version(scope).unwrap(), scope_hash);
         assert_ne!(hashes(&function), function_hash);
         assert_ne!(hashes(&map), map_hash);

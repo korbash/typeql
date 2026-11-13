@@ -239,7 +239,7 @@ impl Client {
                 // A subscription can be silent throughout a large publication.
                 // Its lifetime is the connection, not an ordinary RPC deadline.
                 "subscribe" => None,
-                "read_model" => Some(Duration::from_millis(1500)),
+                "read_model" | "rebuild" | "wait" | "execute_saved" => None,
                 _ => Some(Duration::from_secs(30)),
             })
             .map_err(|e| e.to_string())?;
@@ -268,10 +268,20 @@ impl Client {
         params: Value,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<Value, String> {
+        self.call_until(method, params, || {
+            cancel.load(std::sync::atomic::Ordering::Acquire)
+        })
+    }
+    pub(crate) fn call_until(
+        &self,
+        method: &str,
+        params: Value,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Value, String> {
         let stream = self.open(method, params)?;
         stream.set_nonblocking(true).map_err(|e| e.to_string())?;
         loop {
-            if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            if cancel() {
                 return Err(crate::worker::REQUEST_CANCELLED.into());
             }
             match local_transport::peek(&stream, &mut [0]) {
@@ -375,7 +385,6 @@ fn relay(mut tcp: Stream, mut unix: std::os::unix::net::UnixStream) {
 #[derive(Default)]
 struct Context {
     sessions: HashSet<u64>,
-    pools: HashMap<u64, u64>,
 }
 type Owners = Arc<Mutex<HashMap<String, Context>>>;
 #[derive(Default)]
@@ -404,9 +413,6 @@ impl Drop for ContextGuard {
         if let Some(context) = context {
             for session in context.sessions {
                 self.host.disconnect(session);
-            }
-            for pool in context.pools.values() {
-                self.host.release_pool(*pool);
             }
         }
     }
@@ -464,7 +470,6 @@ pub fn run(workspace: Workspace) -> Result<i32, String> {
     model.register_owner();
     let service = Arc::new(Service::default());
     let owners: Owners = Default::default();
-    let mut idle = Instant::now();
     let mut tasks = Vec::new();
     while !service.stop.load(std::sync::atomic::Ordering::Acquire) {
         tasks.retain(|task: &std::thread::JoinHandle<()>| !task.is_finished());
@@ -491,31 +496,12 @@ pub fn run(workspace: Workspace) -> Result<i32, String> {
                     };
                     let _ = handle(stream, &token, &workspace, model, owners, service);
                 }));
-                idle = Instant::now();
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 local_transport::wait_for_connection(&listener, Duration::from_millis(10))
                     .map_err(|e| e.to_string())?;
             }
             Err(e) => return Err(e.to_string()),
-        }
-        let web_used = service
-            .web
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|web| web.activity.last_used());
-        if let Some(used) = web_used {
-            idle = idle.max(used);
-        }
-        if !owners.lock().unwrap().is_empty() || !tasks.is_empty() {
-            idle = Instant::now();
-        }
-        // Keep the saved model warm between sequential commands. No client can
-        // prolong another client's context; only its own live hold connection can.
-        if idle.elapsed() >= Duration::from_secs(30) {
-            journal.reason("idle timeout");
-            break;
         }
     }
     if service.stop.load(std::sync::atomic::Ordering::Acquire) {
@@ -619,42 +605,29 @@ fn handle(
             &json!({"error":"Engine session belongs to another client"}),
         );
     }
-    static NEXT_POOL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let pool = if matches!(method, "bind" | "context_inputs_changed") {
-        *owners
-            .lock()
-            .unwrap()
-            .get_mut(owner)
-            .ok_or("Client context closed")?
-            .pools
-            .entry(params["pool"].as_u64().unwrap_or(0))
-            .or_insert_with(|| NEXT_POOL.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-    } else {
-        0
-    };
     let answer: Result<Value, String> = (|| match method {
-        "context_inputs_changed" => model
-            .host
-            .signal_buffers(pool, params["buffers"].clone())
-            .map(|_| json!(true)),
-        "require_modules" => {
-            let modules = serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
-            model.require_modules(modules).map(|_| json!(true))
-        }
         "read_model" => {
-            let pool = owners
-                .lock()
-                .unwrap()
-                .get(owner)
-                .and_then(|context| {
-                    context
-                        .pools
-                        .get(&params["pool"].as_u64().unwrap_or(0))
-                        .copied()
-                })
-                .unwrap_or(0);
-            model.host.read_model(pool, params.clone())
+            model.wait(|| false)?;
+            model.host.read_model(params.clone())
         }
+        "execute_saved" => {
+            let operation = params["operation"]
+                .as_str()
+                .ok_or("Missing saved operation")?;
+            let explorer: Option<crate::protocol::Explorer> =
+                serde_json::from_value(params["explorer"].clone()).map_err(|e| e.to_string())?;
+            stream.set_nonblocking(true).map_err(|e| e.to_string())?;
+            let result = model.execute_saved(
+                operation,
+                params["request"].clone(),
+                explorer.as_ref(),
+                || matches!(local_transport::peek(&stream, &mut [0]), Ok(0)),
+            );
+            stream.set_nonblocking(false).map_err(|e| e.to_string())?;
+            result
+        }
+        "report" => model.report(),
+        "rebuild" => model.rebuild(|| false),
         "explorer" => {
             let mut web = service.web.lock().unwrap();
             if web.as_ref().is_some_and(|service| service.is_finished()) {
@@ -697,13 +670,7 @@ fn handle(
             let environment = params["environment"].clone();
             model
                 .host
-                .bind_context(
-                    session,
-                    params["buffers"].clone(),
-                    params["isolated"].as_bool().unwrap_or(false),
-                    pool,
-                    environment,
-                )
+                .bind_environment(session, false, environment)
                 .recv()
                 .map_err(|e| e.to_string())?
                 .map(|id| json!(id))
@@ -715,17 +682,6 @@ fn handle(
             }
             Ok(Value::Null)
         }
-        "release_pool" => {
-            if let Some(pool) = owners
-                .lock()
-                .unwrap()
-                .get_mut(owner)
-                .and_then(|context| context.pools.remove(&params["pool"].as_u64().unwrap_or(0)))
-            {
-                model.host.release_pool(pool);
-            }
-            Ok(Value::Null)
-        }
         "wait" => {
             stream.set_nonblocking(true).map_err(|e| e.to_string())?;
             model.wait(|| matches!(local_transport::peek(&stream, &mut [0]), Ok(0)))?;
@@ -733,11 +689,16 @@ fn handle(
             Ok(Value::Null)
         }
         "saved" => {
-            model.did_save(&workspace.root);
+            let path = params["path"].as_str().ok_or("Missing saved file path")?;
+            let path = Path::new(path);
+            if !path.starts_with(&workspace.root) {
+                return Err("Saved file is outside workspace".into());
+            }
+            model.did_save(path);
             Ok(Value::Null)
         }
         "stats" => model.host.stats(),
-        "model_state" => Ok(json!({"ready":model.ready_hint()})),
+
         "module_failures" => model.module_failures().map(|failures| json!(failures)),
         "environment_names" => model.host.environment_names(),
         "observed" => model.host.observed_inputs(session),
@@ -749,27 +710,6 @@ fn handle(
                 .map(|id| json!(id))
         }
         "inputs" => model.input_version().map(|value| json!(value)),
-        "definition" => {
-            let pool = owners.lock().unwrap().get(owner).and_then(|context| {
-                context
-                    .pools
-                    .get(&params["pool"].as_u64().unwrap_or(0))
-                    .copied()
-            });
-            match pool {
-                Some(pool) => model.host.ready_definition(
-                    pool,
-                    params["buffers"].clone(),
-                    params["path"]
-                        .as_str()
-                        .ok_or("Missing definition path")?
-                        .into(),
-                    params["offset"].as_u64().ok_or("Missing probe offset")?,
-                    params["name"].as_str().ok_or("Missing identifier")?,
-                ),
-                None => Ok(Value::Null),
-            }
-        }
         _ => Err(format!("Unknown workspace owner operation: {method}")),
     })();
     if method == "connect" && answer.is_ok() {

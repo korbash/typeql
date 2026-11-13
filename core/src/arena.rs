@@ -702,7 +702,9 @@ mod tests {
         let context = std::rc::Rc::new(crate::context::CoreContext::default());
         crate::context::enter(context, || {
             let receiver = put(json!({"tag":"literal","value":"id"}));
-            crate::catalog::register_plans(serde_json::from_value(json!([{"id":904,"tag":"model","schema":[]}])).unwrap())
+            crate::catalog::register_plans(
+                serde_json::from_value(json!([{"id":904,"tag":"model","schema":[]}])).unwrap(),
+            )
             .unwrap();
             crate::catalog::evaluate(&json!({"method":"target","runtime":905,"plan":904})).unwrap();
             let property = put(

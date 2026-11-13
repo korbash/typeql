@@ -232,12 +232,25 @@ fn live_scopes_retain_disposable_projects_without_publishing_them() {
     assert_eq!(restored["Private"]["local"], true);
     assert!(restored["Private"]["temporary_store"].is_string());
     engine.command("commit").unwrap();
-    let mut published = engine.published().unwrap();
+    let published = engine.published().unwrap();
     let query = |expression| json!({"operation":"hover","path":"private.lua","offset":1,"expression":expression});
-    assert_eq!(published.query(&query("Private")).unwrap()["runtime_required"], true);
-    assert_eq!(published.query(&query("module")).unwrap()["object"], json!({"kind":"Group"}));
-    assert_eq!(published.query(&query("module.Private")).unwrap()["runtime_required"], true);
-    for operation in ["completion", "definition"] { let mut request = query("module"); request["operation"] = json!(operation); assert_eq!(published.query(&request).unwrap()["runtime_required"], true); }
+    assert_eq!(
+        published.query(&query("Private")).unwrap()["runtime_required"],
+        true
+    );
+    assert_eq!(
+        published.query(&query("module")).unwrap()["object"],
+        json!({"kind":"Group"})
+    );
+    assert_eq!(
+        published.query(&query("module.Private")).unwrap()["runtime_required"],
+        true
+    );
+    for operation in ["completion", "definition"] {
+        let mut request = query("module");
+        request["operation"] = json!(operation);
+        assert_eq!(published.query(&request).unwrap()["runtime_required"], true);
+    }
     engine.reset_runtime();
     engine.command("begin").unwrap();
     assert_eq!(engine.request(request.clone()).unwrap(), Value::Null);
@@ -250,8 +263,6 @@ fn live_scopes_retain_disposable_projects_without_publishing_them() {
         .unwrap();
     // The same numeric route now names a different disposable database.
     assert_eq!(engine.request(request).unwrap(), Value::Null);
-    published.invalidate_inputs(std::collections::HashMap::from([("private.lua".into(), Some("return 2".into()))])).unwrap();
-    assert_eq!(published.query(&query("module")).unwrap()["freshness"]["state"], "preparing");
 }
 
 #[test]

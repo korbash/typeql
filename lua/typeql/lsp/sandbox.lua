@@ -11,7 +11,7 @@ function M.standard_module(name)
 end
 function M.environment(require_module,values)
   if not M.enabled() then
-    values=values or {};values.require=require_module
+    values=values or {};values.require=require_module;values._G=values
     return setmetatable(values,{__index=base})
   end
   local env=values or {}

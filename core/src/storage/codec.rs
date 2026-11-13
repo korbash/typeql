@@ -10,7 +10,9 @@ pub(super) const CARRIERS: TableDefinition<u64, u64> =
 
 pub(crate) trait Codec: Serialize + DeserializeOwned + Sized {
     type Body: Serialize + DeserializeOwned;
-    fn formula_cell(&self) -> Option<&str> { None }
+    fn formula_cell(&self) -> Option<&str> {
+        None
+    }
     fn stored(&self, store: &Store, role: Role, key: &[u8]) -> Result<Self::Body>;
     fn restored(body: Self::Body, store: &Store, role: Role, id: u64, key: &[u8]) -> Result<Self>;
     fn dependencies(&self, _store: &Store, _role: Role, _key: &[u8]) -> Result<Vec<u64>> {
@@ -272,7 +274,7 @@ impl Codec for catalog::Metric {
             .chain(&self.annotations.source_definition)
             .chain(&self.annotations.materialization_definition)
         {
-            ids.push(s.file(&location.path, None)?);
+            ids.push(s.file(&location.path)?);
         }
         ids.extend(self.plan);
         ids.extend(self.expression.map(|n| n as u64));
@@ -532,7 +534,9 @@ impl FactKey for bool {
 // the declaration boundary; no typed record is converted through JSON here.
 impl Codec for serde_json::Value {
     type Body = Self;
-    fn formula_cell(&self) -> Option<&str> { self["cell"].as_str() }
+    fn formula_cell(&self) -> Option<&str> {
+        self["cell"].as_str()
+    }
     fn stored(&self, s: &Store, r: Role, k: &[u8]) -> Result<Self> {
         let mut body = self.clone();
         if r == Role::Declaration {
@@ -626,7 +630,7 @@ impl Codec for serde_json::Value {
             Store::record_dependencies(r, &decode(k)?, self, |key| s.lookup(Role::Set, key))?;
         if r == Role::Declaration {
             if let Some(path) = self["definition"]["path"].as_str() {
-                ids.push(s.file(path, None)?);
+                ids.push(s.file(path)?);
             }
         }
         Ok(ids)

@@ -71,9 +71,7 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
     .unwrap();
     let mut worker = Worker::default();
     worker.configure_editor_policy();
-    worker
-        .evaluate(&root, "model", json!({}), json!([]), None)
-        .unwrap();
+    worker.evaluate(&root, "model", json!({}), None).unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     worker
         .runtime
@@ -93,20 +91,17 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
     let diagnostics = crate::requests::evaluate_diagnostic(
         &mut worker,
         &root,
-        &documents,
         &json!({"textDocument":{"uri":uri}}),
     )
     .unwrap();
     assert_eq!(diagnostics, json!([]), "fixture {}", root.display());
     let mut reader = Worker::default();
     reader.attach(worker.runtime.as_ref().unwrap().clone());
-    reader.context_pool(worker.pool.unwrap());
-    reader.snapshot_reads();
+
     reader.prepare(&root, None);
     let sdk_hover = crate::requests::evaluate_request(
         &mut reader,
         &root,
-        &documents,
         "hover",
         &json!({"textDocument":{"uri":uri},"position":at("tq.defined",1)}),
         None,
@@ -116,7 +111,6 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
     let completion = crate::requests::evaluate_request(
         &mut reader,
         &root,
-        &documents,
         "completion",
         &json!({"textDocument":{"uri":uri},"position":at("tq.defined",3)}),
         None,
@@ -139,7 +133,6 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
         let hover = crate::requests::evaluate_request(
             &mut reader,
             &root,
-            &documents,
             "hover",
             &json!({"textDocument":{"uri":uri},"position":position}),
             None,
@@ -158,7 +151,6 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
         let hover = crate::requests::evaluate_request(
             &mut reader,
             &root,
-            &documents,
             "hover",
             &json!({"textDocument":{"uri":uri},"position":position}),
             None,
@@ -168,7 +160,7 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
         let metrics = markdown
             .split("**Metrics**\n")
             .nth(1)
-            .unwrap()
+            .unwrap_or_else(|| panic!("missing receiver metrics: {hover}"))
             .split("\n\n")
             .next()
             .unwrap();
@@ -194,7 +186,6 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
     let hover = crate::requests::evaluate_request(
         &mut reader,
         &root,
-        &documents,
         "hover",
         &json!({"textDocument":{"uri":uri},"position":at("print('-- '..name)",1)}),
         None,
@@ -208,7 +199,6 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
     let hover = crate::requests::evaluate_request(
         &mut reader,
         &root,
-        &documents,
         "hover",
         &json!({"textDocument":{"uri":uri},"position":at("print('-- '..name)","print('-- '..".len()+1)}),
         None,
@@ -218,7 +208,7 @@ fn dimensions_entrypoint_replay_keeps_registered_declarations_current() {
         hover.is_null(),
         "a loop string in a conditional branch: {hover}"
     );
-    reader.pool = None;
+
     drop(reader);
     drop(worker);
     fs::remove_dir_all(root).unwrap();
@@ -243,12 +233,10 @@ fn changing_only_realization_refreshes_sql_with_the_same_result_type() {
     fs::write(&path, &source).unwrap();
     let mut worker = Worker::default();
     worker.configure_editor_policy();
-    worker
-        .evaluate(&root, "model", json!({}), json!([]), None)
-        .unwrap();
+    worker.evaluate(&root, "model", json!({}), None).unwrap();
     let compile = |worker: &mut Worker| {
         worker.evaluate(&root, "explorer",
-        json!({"args":["--compile",json!({"selector":{"path":"queries.items"}}).to_string()]}), json!([]), None).unwrap()
+        json!({"args":["--compile",json!({"selector":{"path":"queries.items"}}).to_string()]}), None).unwrap()
     };
     let before = compile(&mut worker);
     assert!(
@@ -263,9 +251,7 @@ fn changing_only_realization_refreshes_sql_with_the_same_result_type() {
     let runtime = worker.runtime.as_ref().unwrap();
     runtime.did_save(&path);
     runtime.wait(|| false).unwrap();
-    worker
-        .evaluate(&root, "model", json!({}), json!([]), None)
-        .unwrap();
+    worker.evaluate(&root, "model", json!({}), None).unwrap();
     let after = compile(&mut worker);
     let sql = after["sql"].as_str().unwrap();
     assert!(
@@ -644,203 +630,6 @@ fn capture(root: &Path, files: &[&str]) -> Value {
         .filter(|request| request["response"]["error"].is_string())
         .count();
     json!({"positions":positions,"requests":requests,"diagnostics":diagnostics,"request_errors":errors})
-}
-
-#[test]
-fn saved_example_and_open_document_share_no_private_declarations() {
-    let root = std::env::temp_dir().join(format!(
-        "typeql-example-contexts-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    example_workspace(&root);
-    let mut worker = Worker::default();
-    worker.configure_editor_policy();
-    let model = worker
-        .evaluate(&root, "model", json!({}), json!([]), None)
-        .unwrap();
-    assert_ne!(model["freshness"]["state"], "preparing", "{model}");
-    for relative in [
-        "examples/project.lua",
-        "examples/dimensions/schema.lua",
-        "examples/dimensions/storage.lua",
-        "examples/dimensions/main.lua",
-    ] {
-        let path = root.join(relative);
-        let source = fs::read_to_string(&path).unwrap();
-        let uri = file_uri(&path);
-        let documents = std::collections::HashMap::from([(
-            uri.clone(),
-            crate::requests::Document {
-                probe_offsets: syntax::probe_offsets(&source).unwrap(),
-                text: source,
-                version: Some(1),
-            },
-        )]);
-        let diagnostics = crate::requests::evaluate_diagnostic(
-            &mut worker,
-            &root,
-            &documents,
-            &json!({"textDocument":{"uri":uri}}),
-        )
-        .unwrap();
-        assert_eq!(
-            diagnostics,
-            json!([]),
-            "{relative}, fixture {}",
-            root.display()
-        );
-        if relative == "examples/project.lua" || relative == "examples/dimensions/storage.lua" {
-            let mut reader = Worker::default();
-            reader.attach(worker.runtime.as_ref().unwrap().clone());
-            reader.context_pool(worker.pool.unwrap());
-            reader.snapshot_reads();
-            reader.prepare(&root, None);
-            let hover = crate::requests::evaluate_request(
-                &mut reader,
-                &root,
-                &documents,
-                "hover",
-                &json!({"textDocument":{"uri":uri},"position":{"line":0,"character":6}}),
-                None,
-            )
-            .unwrap();
-            assert_eq!(
-                hover,
-                Value::Null,
-                "a module table is not an unpublished declaration"
-            );
-            assert!(reader.fallback_pool.is_none(), "container hover must not start a private Lua capture");
-            assert_eq!(reader.wave.get("modules_executed").copied().unwrap_or(0), 0);
-            let positions: &[(usize, usize)] = if relative == "examples/project.lua" {
-                &[(2, 16), (2, 27), (3, 4), (3, 17), (3, 26), (9, 43), (9, 65)]
-            } else {
-                &[(13, 24), (19, 1), (23, 12)]
-            };
-            let mut captured_modules = None;
-            // Check the first real capture, then repeat it with the remaining hovers.
-            for &(line, character) in positions[..1].iter().chain(positions) {
-                let hover = crate::requests::evaluate_request(&mut reader, &root, &documents,
-                    "hover", &json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}}), None).unwrap();
-                assert!(
-                    !hover.is_null(),
-                    "constructor/type hover at {line}:{character}: {hover}"
-                );
-                assert!(
-                    !hover["contents"]["value"]
-                        .as_str()
-                        .is_some_and(|text| text.starts_with("**TypeQL error**")),
-                    "{line}:{character}: {hover}"
-                );
-                assert!(
-                    !matches!(
-                        hover["data"]["freshness"]["state"].as_str(),
-                        Some("preparing" | "stale")
-                    ),
-                    "{hover}"
-                );
-                let modules = reader.wave.get("modules_executed").copied().unwrap_or(0);
-                let captured = *captured_modules.get_or_insert_with(|| {
-                    assert_eq!(modules, if relative == "examples/project.lua" { 0 } else { 2 });
-                    modules
-                });
-                assert_eq!(modules, captured, "unchanged private scopes replayed modules at {relative}:{line}:{character}");
-            }
-            reader.pool = None;
-        }
-    }
-    drop(worker);
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn private_capture_survives_fresh_vms_and_rejects_unsaved_old_types() {
-    let root = std::env::temp_dir().join(format!(
-        "typeql-private-capture-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    example_workspace(&root);
-    fs::write(
-        root.join("project.lua"),
-        "return function() local p=require('typeql').project();return {project=p} end",
-    )
-    .unwrap();
-    fs::write(
-        root.join("typeql.json"),
-        r#"{"entrypoint":"project","library":"."}"#,
-    )
-    .unwrap();
-    let source = "local tq=require('typeql')\nlocal p=tq.project()\nlocal D=p:dimension('Private',tq.Number)\nlocal value=p:metric(D,'value',tq.Number)\nreturn value\n";
-    let path = root.join("consumer.lua");
-    fs::write(&path, source).unwrap();
-    let uri = file_uri(&path);
-    let mut writer = Worker::default();
-    writer.configure_editor_policy();
-    writer
-        .evaluate(&root, "model", json!({}), json!([]), None)
-        .unwrap();
-    let mut reader = Worker::default();
-    reader.configure_editor_policy();
-    reader.attach(writer.runtime.as_ref().unwrap().clone());
-    reader.context_pool(writer.pool.unwrap());
-    reader.snapshot_reads();
-    reader.prepare(&root, None);
-    for (version, dtype, modules) in [
-        (1, "Number", 1),
-        (1, "Number", 1),
-        (2, "String", 2),
-        (2, "String", 2),
-    ] {
-        // The saved file remains Number; only the open buffer changes.
-        let text = source.replacen("'value',tq.Number", &format!("'value',tq.{dtype}"), 1);
-        let documents = std::collections::HashMap::from([(
-            uri.clone(),
-            crate::requests::Document {
-                probe_offsets: syntax::probe_offsets(&text).unwrap(),
-                text,
-                version: Some(version),
-            },
-        )]);
-        let hover = crate::requests::evaluate_request(
-            &mut reader,
-            &root,
-            &documents,
-            "hover",
-            &json!({"textDocument":{"uri":uri},"position":{"line":4,"character":8}}),
-            None,
-        )
-        .unwrap();
-        assert!(
-            !matches!(
-                hover["data"]["freshness"]["state"].as_str(),
-                Some("preparing" | "stale")
-            ),
-            "{hover}"
-        );
-        let title = hover["contents"]["value"]
-            .as_str()
-            .unwrap()
-            .lines()
-            .next()
-            .unwrap();
-        assert!(title.contains(&format!("`{dtype}`")), "{hover}");
-        assert_eq!(
-            reader.wave.get("modules_executed").copied().unwrap_or(0),
-            modules,
-            "{hover}"
-        );
-    }
-    reader.pool = None;
-    drop(reader);
-    drop(writer);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

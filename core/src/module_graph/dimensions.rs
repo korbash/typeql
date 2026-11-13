@@ -132,9 +132,14 @@ impl Graph {
         })?;
         // Cached constructors do not consume the old display counter. A new
         // formula must not replace another model with the same proposed label.
-        let occupied = crate::context::with(|c| c.store.cell_name(crate::storage::PROJECT_MODELS, &proposed))?
-            .is_some_and(|binding| binding.cell != cell);
-        let proposed = if occupied { format!("cell_{}", cell.0) } else { proposed };
+        let occupied =
+            crate::context::with(|c| c.store.cell_name(crate::storage::PROJECT_MODELS, &proposed))?
+                .is_some_and(|binding| binding.cell != cell);
+        let proposed = if occupied {
+            format!("cell_{}", cell.0)
+        } else {
+            proposed
+        };
         let source_name = source_symbol(&cell, &proposed)?;
         let parent_facade = parent
             .as_ref()
@@ -206,7 +211,9 @@ impl Graph {
         let reverse = crate::context::with(|c| c.store.cell_name(&d.cell.0, "@reverse"))?
             .and_then(|binding| binding.metadata["plan"].as_u64())
             .map(|id| id as usize);
-        crate::catalog::register_plans(decode_plans(json!([{"id":d.plan,"tag":"model","name":d.source_name,"identity":d.identity,"variants":d.variants,"reverse":reverse,"fact_domain":if d.identity.is_none(){Some(&d.key)}else{None},"schema":schema}]))?)?;
+        crate::catalog::register_plans(decode_plans(
+            json!([{"id":d.plan,"tag":"model","name":d.source_name,"identity":d.identity,"variants":d.variants,"reverse":reverse,"fact_domain":if d.identity.is_none(){Some(&d.key)}else{None},"schema":schema}]),
+        )?)?;
         let mut fields = BTreeMap::new();
         if let Some(name) = &d.identity {
             let identity = metric(

@@ -6,7 +6,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import './generate-contract.ts';
 const web=fileURLToPath(new URL('../',import.meta.url)),sdk=resolve(web,'..');
 const extension=process.platform==='win32'?'.exe':'';
-const env={...process.env,TYPEQL_LSP_BIN:join(sdk,'bin/typeql'+extension)};
+const env={...process.env,TYPEQL_LSP_BIN:join(sdk,'app/target/release/typeql-lsp'+extension)};
 function run(bin:string,args:string[],extra:Record<string,string>={}){const r=spawnSync(bin,args,{cwd:web,env:{...env,...extra},stdio:'inherit'});if(r.error)throw r.error;if(r.status!==0)throw new Error(`${bin} exited ${r.status}`);}
 const consumer=process.argv[2];
 if(!consumer){

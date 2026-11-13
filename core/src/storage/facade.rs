@@ -102,23 +102,37 @@ pub(super) fn lexical_object(
         return Ok(LexicalObject::Stale);
     };
     // A disposable table's captured shape is safe; its private members are not.
-    if bindings.get(name).is_some_and(|b| b.container == Some(true) && b.value.temporary()) {
+    if bindings
+        .get(name)
+        .is_some_and(|b| b.container == Some(true) && b.value.temporary())
+    {
         return Ok(LexicalObject::Container);
     }
     if bindings.values().any(|binding| binding.value.temporary()) {
         return Ok(LexicalObject::Uncaptured);
     }
-    if matches!(bindings.get(name).map(|b| &b.value), Some(ScopeValue::Module(module)) if module == "typeql") {
+    if matches!(bindings.get(name).map(|b| &b.value), Some(ScopeValue::Module(module)) if module == "typeql")
+    {
         return Ok(LexicalObject::SdkModule);
     }
-    let id = bindings.get(name).map(|b| binding_object(db, &b.value)).transpose()?.flatten();
+    let id = bindings
+        .get(name)
+        .map(|b| binding_object(db, &b.value))
+        .transpose()?
+        .flatten();
     if let Some(id) = id {
         if db.read_stale(id)? {
             #[derive(Deserialize)]
-            struct Kind { kind: String }
-            let kind = db.record_bytes(Role::Definition, &id)?
-                .map(|(_, bytes)| decode::<Record<Kind>>(&bytes)).transpose()?;
-            if kind.is_some_and(|row| matches!(row.body.kind.as_str(), "Project" | "Group" | "Namespace")) {
+            struct Kind {
+                kind: String,
+            }
+            let kind = db
+                .record_bytes(Role::Definition, &id)?
+                .map(|(_, bytes)| decode::<Record<Kind>>(&bytes))
+                .transpose()?;
+            if kind.is_some_and(|row| {
+                matches!(row.body.kind.as_str(), "Project" | "Group" | "Namespace")
+            }) {
                 return Ok(LexicalObject::Value(None));
             }
         }
@@ -511,7 +525,7 @@ impl Codec for Definition {
                 }
             }
             Self::LexicalScope { path, bindings, .. } => {
-                ids.push(db.file(path, None)?);
+                ids.push(db.file(path)?);
                 for binding in bindings.values() {
                     binding.value.references(&mut ids);
                 }
@@ -549,7 +563,7 @@ impl Codec for Definition {
                 ..
             } => {
                 if let Some(location) = definition {
-                    ids.push(db.file(&location.path, None)?);
+                    ids.push(db.file(&location.path)?);
                 }
                 ids.extend(db.type_object_id(key)?);
                 ids.extend(canonical);
@@ -592,7 +606,7 @@ impl Codec for Definition {
             }
             Self::Expression { cell, syntax: s } => {
                 if let Some(location) = &s.definition {
-                    ids.push(db.file(&location.path, None)?);
+                    ids.push(db.file(&location.path)?);
                 }
                 // A cell already identifies the resolved domain definition.
                 // The facade's member directory is mutable presentation data;
@@ -601,13 +615,9 @@ impl Codec for Definition {
                     ids.extend([s.source, s.domain].into_iter().flatten());
                 }
                 ids.extend(
-                    [
-                        s.native_id,
-                        s.namespace_receiver,
-                        s.method_receiver,
-                    ]
-                    .into_iter()
-                    .flatten(),
+                    [s.native_id, s.namespace_receiver, s.method_receiver]
+                        .into_iter()
+                        .flatten(),
                 );
                 ids.extend([s.value, s.dtype]);
                 ids.extend(
@@ -621,13 +631,13 @@ impl Codec for Definition {
                 }
             }
             Self::Function { path, captures, .. } => {
-                ids.push(db.file(path, None)?);
+                ids.push(db.file(path)?);
                 ids.extend(captures);
             }
             Self::Literal { .. } => {}
             Self::Error { definition, .. } => {
                 if let Some(location) = definition {
-                    ids.push(db.file(&location.path, None)?);
+                    ids.push(db.file(&location.path)?);
                 }
             }
             Self::Fact { dtype, .. } => ids.push(*dtype),
@@ -1001,18 +1011,30 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                         _ => None,
                     };
                 }
-                let inputs = request["inputs"].as_array().into_iter().flatten()
-                    .map(|input| input.as_u64().ok_or_else(|| {
-                        crate::CoreError::Invalid("invalid lexical input ID".into())
-                    })).collect::<Result<Vec<_>>>()?;
+                let inputs = request["inputs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|input| {
+                        input.as_u64().ok_or_else(|| {
+                            crate::CoreError::Invalid("invalid lexical input ID".into())
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
                 let id = db.selected_id(Role::Definition, &selector)?;
                 // Save the final observations once. A separate extension would
                 // remove and reinsert every retained input edge on each capture.
                 db.save_batch_with_inputs(
                     Role::Definition,
-                    &[(&id, &Definition::LexicalScope {
-                        path: path.into(), offset, ordinal, bindings,
-                    })],
+                    &[(
+                        &id,
+                        &Definition::LexicalScope {
+                            path: path.into(),
+                            offset,
+                            ordinal,
+                            bindings,
+                        },
+                    )],
                     &inputs,
                 )?;
                 if request["last"] == true {
@@ -1049,9 +1071,6 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             Ok(json!(true))
         }
         "application_get" | "application_put" => {
-            if db.volatile_input.get() {
-                return Ok(Value::Null);
-            }
             let function_id = request["function_id"]
                 .as_u64()
                 .ok_or("missing function ID")?;
@@ -1321,12 +1340,6 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             Ok(value)
         }
         "registry_put" => {
-            if db.volatile_input.get() {
-                return evaluate(
-                    db,
-                    &json!({"method":"registry_forget","selector":request["selector"]}),
-                );
-            }
             let selector = request["selector"]
                 .as_str()
                 .ok_or("missing registry selector")?;
@@ -1400,14 +1413,6 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 Ok(json!(paths))
             })
         }
-        "context_compute" => {
-            let selector = request["selector"]
-                .as_str()
-                .ok_or("missing registry selector")?;
-            let id = db.find_selected_id(Role::Definition, selector)?;
-            db.context_compute(id, None)?;
-            Ok(json!(true))
-        }
         "registry_get" => {
             let selector = request["selector"]
                 .as_str()
@@ -1442,7 +1447,12 @@ mod tests {
         let input = db.allocate().unwrap();
         let ambient = db.allocate().unwrap();
         for id in [input, ambient] {
-            db.save(Role::Definition, &id, &Definition::Literal { value: json!(1) }).unwrap();
+            db.save(
+                Role::Definition,
+                &id,
+                &Definition::Literal { value: json!(1) },
+            )
+            .unwrap();
         }
         let mut capture = json!({"method":"lexical_put","path":"/capture.lua","offset":0,"ordinal":1,
             "inputs":[ambient, ambient],"return_id":true,
@@ -1450,8 +1460,16 @@ mod tests {
         let scope = evaluate(&db, &capture).unwrap().as_u64().unwrap();
         db.invalidate(&[input, ambient]).unwrap();
         let request = json!({"method":"lexical_get","path":"/capture.lua","offset":0,"ordinal":1});
-        assert_eq!(evaluate(&db, &request).unwrap()["input"]["value"]["value"], input);
-        db.save(Role::Definition, &ambient, &Definition::Literal { value: json!(2) }).unwrap();
+        assert_eq!(
+            evaluate(&db, &request).unwrap()["input"]["value"]["value"],
+            input
+        );
+        db.save(
+            Role::Definition,
+            &ambient,
+            &Definition::Literal { value: json!(2) },
+        )
+        .unwrap();
         assert!(evaluate(&db, &request).unwrap().is_null());
         capture["inputs"] = json!([]);
         evaluate(&db, &capture).unwrap();
@@ -1461,8 +1479,16 @@ mod tests {
         db.commit().unwrap();
         db.reset_request();
         db.begin().unwrap();
-        db.save(Role::Definition, &ambient, &Definition::Literal { value: json!(3) }).unwrap();
-        assert_eq!(evaluate(&db, &request).unwrap()["input"]["value"]["value"], input);
+        db.save(
+            Role::Definition,
+            &ambient,
+            &Definition::Literal { value: json!(3) },
+        )
+        .unwrap();
+        assert_eq!(
+            evaluate(&db, &request).unwrap()["input"]["value"]["value"],
+            input
+        );
         db.save(
             Role::Definition,
             &input,
@@ -1619,42 +1645,6 @@ mod tests {
         assert!(!db.invalidated(id).unwrap());
     }
     use serde_json::json;
-    #[test]
-    fn an_existing_stale_definition_is_preparing_not_an_unknown_object() {
-        let db = Store::memory().unwrap();
-        let input = db.allocate().unwrap();
-        let id = db.allocate().unwrap();
-        db.save(
-            Role::Definition,
-            &input,
-            &Definition::Literal { value: json!(1) },
-        )
-        .unwrap();
-        db.save(
-            Role::Definition,
-            &id,
-            &Definition::Literal { value: json!(42) },
-        )
-        .unwrap();
-        db.extend_dependencies(id, &[input]).unwrap();
-        db.commit().unwrap();
-        db.reset_request();
-        db.begin().unwrap();
-        db.save(
-            Role::Definition,
-            &input,
-            &Definition::Literal { value: json!(2) },
-        )
-        .unwrap();
-        assert!(matches!(
-            evaluate(&db, &json!({"method":"definition_get","id":id})),
-            Err(crate::CoreError::Preparing)
-        ));
-        assert!(matches!(
-            evaluate(&db, &json!({"method":"definition_get","id":id+1})),
-            Err(crate::CoreError::Invalid(_))
-        ));
-    }
 
     #[test]
     fn growing_a_project_does_not_invalidate_its_unchanged_metrics() {

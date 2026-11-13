@@ -19,18 +19,6 @@ pub(crate) fn render(
     if packet["runtime_required"] == true {
         return None;
     }
-    if packet["freshness"]["state"] == "preparing" {
-        return Some(match operation {
-            "completion" => {
-                json!({"isIncomplete":true,"items":[],"data":{"freshness":packet["freshness"]}})
-            }
-            "definition" => json!([]),
-            "hover" => {
-                json!({"contents":{"kind":"markdown","value":"Модель пересчитывается; объявление ещё не опубликовано."},"data":{"freshness":packet["freshness"]}})
-            }
-            _ => return None,
-        });
-    }
     if operation == "hover"
         && matches!(
             packet["object"]["kind"].as_str(),
@@ -39,9 +27,13 @@ pub(crate) fn render(
     {
         return Some(Value::Null);
     }
+    // Derived views need the existing owner query renderer to resolve inherited
+    // declarations in their lexical scope; a flat facade catalogue is incomplete.
+    if packet["object"]["kind"] == "Dimension" && packet["object"]["owner"]["view"] == true {
+        return None;
+    }
     let doc = &packet["descriptor"];
     let kind = doc["kind"].as_str()?;
-    let freshness = packet["freshness"].clone();
     if operation == "definition" {
         let location = &doc["definition"];
         let Some((path, line)) = location["path"]
@@ -52,7 +44,7 @@ pub(crate) fn render(
         };
         let line = line - 1;
         return Some(
-            json!({"uri":platform::file_uri(std::path::Path::new(path)),"range":{"start":{"line":line,"character":0},"end":{"line":line,"character":0}},"data":{"freshness":freshness}}),
+            json!({"uri":platform::file_uri(std::path::Path::new(path)),"range":{"start":{"line":line,"character":0},"end":{"line":line,"character":0}}}),
         );
     }
     if operation == "completion" {
@@ -101,9 +93,7 @@ pub(crate) fn render(
             }
         }
         items.sort_by(|a, b| a["sortText"].as_str().cmp(&b["sortText"].as_str()));
-        return Some(
-            json!({"isIncomplete":freshness["state"]=="stale","items":items,"data":{"freshness":freshness}}),
-        );
+        return Some(json!({"isIncomplete":false,"items":items}));
     }
     if operation != "hover" || kind == "namespace" {
         return None;
@@ -208,10 +198,7 @@ pub(crate) fn render(
             text+=&format!("\n\n[Исследовать dimension или метрику в вебе ↗]({})\n\n[Открыть SQL и результат ↗]({})",explorer.browser_link(&(path.clone()+"?inspect=1")),explorer.browser_link(&path));
         }
     }
-    if freshness["state"] == "stale" {
-        text+=&format!("\n\n_Модель пересчитывается, данные опубликованного снимка {} могут быть устаревшими._",freshness["revision"]);
-    }
     Some(
-        json!({"contents":{"kind":"markdown","value":text},"range":request["syntax"]["identifier"]["range"],"data":{"freshness":freshness}}),
+        json!({"contents":{"kind":"markdown","value":text},"range":request["syntax"]["identifier"]["range"]}),
     )
 }

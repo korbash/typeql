@@ -14,7 +14,7 @@ describe('LSP capabilities',function()
     definitions.set_environment(_G,require)
     if not ok then error(failure,0) end
   end)
-  it('keeps draft globals isolated and blocks process, native module and write access',function()
+  it('keeps saved module globals isolated and blocks process, native module and write access',function()
     local enabled=S.enabled;S.enabled=function() return true end
     local ok,failure=xpcall(function()
       local env=S.environment(function(name) S.allow_module(name,nil);return require(name) end)
@@ -27,7 +27,7 @@ describe('LSP capabilities',function()
       expect.equal(pcall(env.io.open,'should-never-exist','w'),false)
       expect.equal(pcall(env.require,'typeql.native'),false)
       expect.equal(pcall(env.require,'socket'),false)
-      -- Mutating the draft's library must not alter the module guard or host.
+      -- Mutating a module's library must not alter the module guard or host.
       local match=string.match
       env.string.match=function() return nil end
       expect.equal(pcall(env.require,'typeql.native'),false)

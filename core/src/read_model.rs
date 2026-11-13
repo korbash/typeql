@@ -7,87 +7,89 @@ use std::{collections::HashSet, sync::Arc};
 #[derive(Clone)]
 pub struct PublishedModel {
     pub(crate) database: Arc<redb::Database>,
-    pub(crate) snapshot: Option<crate::storage::overlay::Backend>,
     pub(crate) explorer: Option<Arc<crate::explorer::Store>>,
     pub(crate) semantic_revision: u64,
-    pub(crate) base_epoch: u64,
-    pub(crate) live_backend: Option<crate::storage::overlay::Backend>,
-    pub(crate) saved_inputs: bool,
+    pub(crate) configuration: Option<(String, String)>,
 }
 impl PublishedModel {
-    pub fn base_revision(&self) -> u64 {
-        self.live_backend
-            .as_ref()
-            .or(self.snapshot.as_ref())
-            .map_or(0, |b| b.base_revision())
-    }
-    pub fn shares_backend(&self, other: &Self) -> bool {
-        match (
-            self.live_backend.as_ref().or(self.snapshot.as_ref()),
-            other.live_backend.as_ref().or(other.snapshot.as_ref()),
-        ) {
-            (Some(a), Some(b)) => a.shares(b),
-            _ => false,
-        }
-    }
-    pub fn accept_signal(&mut self) {
-        self.explorer = None;
-        self.saved_inputs = false;
-    }
-    pub fn detached(&self) -> Self {
-        let mut model = self.clone();
-        model.live_backend = self
-            .live_backend
-            .as_ref()
-            .or(self.snapshot.as_ref())
-            .map(|b| b.pinned());
-        model.snapshot = model.live_backend.as_ref().map(|b| b.pinned());
-        model
-    }
-    pub fn shares_saved_inputs(&self) -> bool {
-        self.saved_inputs
-    }
-    pub fn preparing() -> Value {
-        json!({"freshness":{"state":"preparing","source":"published snapshot"}})
-    }
-    /// Reuse a derived graph only while its semantic revision remains current.
-    pub fn preserve_explorer(&mut self, previous: &Self) {
-        if self.explorer.is_none()
-            && self.semantic_revision == previous.semantic_revision
-            && self.base_epoch == previous.base_epoch
-        {
-            self.explorer = previous.explorer.clone();
-        }
-    }
-    /// Called on editor input changes, before queued recomputation. Readers
-    /// subsequently inspect Current flags without comparing source digests.
-    pub fn invalidate_inputs(
-        &mut self,
-        buffers: std::collections::HashMap<String, Option<String>>,
-    ) -> Result<(), CoreError> {
-        let store = Store::signal_reader(self)?;
-        if store.signal_buffers(&buffers)? {
-            self.saved_inputs = false;
-            self.explorer = None;
-        }
-        Ok(())
-    }
-    pub fn invalidate_environment(&mut self, hashes: &Value) -> Result<(), CoreError> {
-        let store = Store::signal_reader(self)?;
-        if store.signal_environment(hashes)? {
-            self.saved_inputs = false;
-            self.explorer = None;
-        }
-        Ok(())
-    }
     pub fn query(&self, request: &Value) -> Result<Value, CoreError> {
         match self.query_current(request) {
-            Err(CoreError::Preparing) => Ok(Self::preparing()),
+            Err(CoreError::Preparing) => Ok(json!({"runtime_required":true})),
             result => result,
         }
     }
     fn query_current(&self, request: &Value) -> Result<Value, CoreError> {
         let store = Store::reader(self)?;
+        if request["kind"] == "diagnostics" {
+            let mut errors = store
+                .cell_errors(None)?
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            errors.extend(
+                store
+                    .work_errors()?
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .cloned(),
+            );
+            let mut syntax_paths = HashSet::new();
+            for path in store.saved_files()?.paths()? {
+                let state = store.evaluate(&json!({"method":"syntax_state","path":path}))?;
+                for error in state["errors"].as_array().into_iter().flatten() {
+                    syntax_paths.insert(path.clone());
+                    let mut error = error.clone();
+                    error["path"] = json!(path);
+                    errors.push(error);
+                }
+            }
+            errors.retain(|error| {
+                error["code"] != "syntax_loader"
+                    || !error["path"]
+                        .as_str()
+                        .is_some_and(|path| syntax_paths.contains(path))
+            });
+            return Ok(json!(errors));
+        }
+        if request["kind"] == "saved_source" {
+            let path = request["path"]
+                .as_str()
+                .ok_or("missing saved source path")?;
+            return store.saved_source(path);
+        }
+        if request["kind"] == "query_input_counts" {
+            return store.query_input_counts(request["path"].as_str().ok_or("missing query path")?);
+        }
+        if request["kind"] == "inspect_names" {
+            return Ok(json!(store.cell_names()?));
+        }
+        if request["kind"] == "inspect_cells" {
+            let mut cells = std::collections::BTreeMap::<
+                String,
+                std::collections::BTreeMap<String, String>,
+            >::new();
+            for (scope, name, binding) in store.cell_names()? {
+                let location = binding.metadata["facade"]
+                    .as_u64()
+                    .map(|id| store.declaration_location(id))
+                    .transpose()?
+                    .flatten();
+                let path = location
+                    .as_ref()
+                    .map(|l| l.path.as_str())
+                    .or_else(|| binding.metadata["definition"]["path"].as_str())
+                    .or_else(|| binding.metadata["path"].as_str());
+                let module = path
+                    .map(|path| store.module_namespace(path))
+                    .unwrap_or_else(|| scope.clone());
+                cells
+                    .entry(module)
+                    .or_default()
+                    .insert(format!("{scope}::{name}"), binding.cell.0);
+            }
+            return Ok(json!(cells));
+        }
         if request["kind"] == "module_closure" {
             return store.module_closure(request);
         }
@@ -97,19 +99,7 @@ impl PublishedModel {
         if request["kind"] == "module_version" {
             return store.evaluate(&json!({"method":"module_version","id":request["id"]}));
         }
-        let mut inputs = crate::EngineInputs::default();
-        for buffer in request["buffers"].as_array().into_iter().flatten() {
-            if let Some(path) = buffer["path"].as_str() {
-                inputs
-                    .overlays
-                    .insert(path.into(), buffer["source"].as_str().map(str::to_owned));
-            }
-        }
-        if let (Some(path), Some(source)) = (request["path"].as_str(), request["source"].as_str()) {
-            inputs.overlays.insert(path.into(), Some(source.into()));
-        }
-        *store.explicit_inputs.borrow_mut() = Some(inputs);
-        let missing = || json!({"descriptor":null,"freshness":{"state":"current","source":"published snapshot"}});
+        let missing = || json!({"descriptor":null,"revision":store.read_revision()});
         let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
             store.clone(),
         )));
@@ -150,25 +140,14 @@ impl PublishedModel {
                 return Ok(Value::Null);
             }
             let Some(snapshot) = &self.explorer else {
-                return Ok(Self::preparing());
+                return Ok(json!({"runtime_required":true}));
             };
             *engine.0.explorer.borrow_mut() =
                 crate::explorer::State::from_snapshot(snapshot.clone());
-            let base_changed = self
-                .live_backend
-                .as_ref()
-                .is_some_and(|backend| backend.semantic_base_epoch() != self.base_epoch);
-            if base_changed || self.semantic_revision != store.semantic_revision() {
-                return Ok(Self::preparing());
-            }
             let mut packet = packet;
             packet["operation"] = json!("explorer");
             let mut result = engine.request(packet)?;
-            let freshness = json!({"state":"current","revision":store.read_revision(),"source":"published snapshot"});
-            if let Some(object) = result.as_object_mut() {
-                object.insert("freshness".into(), freshness.clone());
-            }
-            return Ok(json!({"result":result,"freshness":freshness}));
+            return Ok(json!({"result":result,"revision":store.read_revision()}));
         }
         let path = request["path"].as_str().ok_or("missing read path")?;
         let offset = request["offset"].as_u64().ok_or("missing read offset")?;
@@ -176,7 +155,7 @@ impl PublishedModel {
             .as_str()
             .ok_or("missing read expression")?;
         let uncaptured = || {
-            let mut packet = Self::preparing();
+            let mut packet = json!({"runtime_required":true});
             packet["runtime_required"] = json!(true);
             packet
         };
@@ -187,7 +166,7 @@ impl PublishedModel {
         {
             return Ok(match store.lexical_object(path, offset, "")? {
                 crate::storage::LexicalObject::Uncaptured => uncaptured(),
-                crate::storage::LexicalObject::Stale => Self::preparing(),
+                crate::storage::LexicalObject::Stale => json!({"runtime_required":true}),
                 crate::storage::LexicalObject::Value(_)
                 | crate::storage::LexicalObject::SdkModule
                 | crate::storage::LexicalObject::Container => missing(),
@@ -195,7 +174,9 @@ impl PublishedModel {
         }
         let mut id = match store.lexical_object(path, offset, parts[0])? {
             crate::storage::LexicalObject::Container => {
-                if request["operation"] != "hover" || parts.len() != 1 { return Ok(uncaptured()); }
+                if request["operation"] != "hover" || parts.len() != 1 {
+                    return Ok(uncaptured());
+                }
                 let mut packet = missing();
                 packet["object"] = json!({"kind":"Group"});
                 return Ok(packet);
@@ -211,11 +192,11 @@ impl PublishedModel {
             crate::storage::LexicalObject::Uncaptured => return Ok(uncaptured()),
             // A function body may not have run yet; let the runtime capture it.
             crate::storage::LexicalObject::Value(None) => return Ok(missing()),
-            crate::storage::LexicalObject::Stale => return Ok(Self::preparing()),
+            crate::storage::LexicalObject::Stale => return Ok(json!({"runtime_required":true})),
         };
         for part in &parts[1..] {
             if store.read_stale(id)? {
-                return Ok(Self::preparing());
+                return Ok(json!({"runtime_required":true}));
             }
             let object = store.read_definition(id)?;
             let Some(child) = member(&store, &object, part)? else {
@@ -224,7 +205,7 @@ impl PublishedModel {
             id = child;
         }
         if store.read_stale(id)? {
-            return Ok(Self::preparing());
+            return Ok(json!({"runtime_required":true}));
         }
         let object = store.read_definition(id)?;
         if object["kind"] == "Error" {
@@ -291,7 +272,7 @@ impl PublishedModel {
             });
         }
         Ok(
-            json!({"id":id,"object":object,"descriptor":descriptor,"freshness":{"state":"current","revision":store.read_revision()}}),
+            json!({"id":id,"object":object,"descriptor":descriptor,"revision":store.read_revision()}),
         )
     }
 }

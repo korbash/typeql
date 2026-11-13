@@ -49,6 +49,19 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
                 graph.refresh_compositions(&compositions)?;
                 Ok(json!(true))
             }
+            "module_failure" => {
+                let record = json!({"kind":"module","name":"failure","declared_by":request["name"],"location":{"path":request["path"],"line":1,"code":request["code"]}});
+                graph.reject(
+                    &record,
+                    CoreError::Invalid(
+                        request["message"]
+                            .as_str()
+                            .unwrap_or("Module failed")
+                            .into(),
+                    ),
+                )?;
+                Ok(json!(true))
+            }
             "diagnostics" => {
                 graph.flush()?;
                 c.store.cell_errors(request["path"].as_str())
@@ -248,13 +261,18 @@ impl Graph {
         let mut diagnostic = record["location"].clone();
         diagnostic["message"] = json!(error.to_string());
         let name = format!("@error:{}:{}", cell.0, hash(&record["location"])?);
+        let mut metadata = json!({"diagnostic":diagnostic});
+        if let Some(module) = record["declared_by"].as_str() {
+            metadata["declared_by"] = json!(module);
+            metadata["declaration_phase"] = json!("module");
+        }
         crate::context::with(|c| {
             c.store.cell_bind(
                 &scope,
                 &name,
                 &CellName {
                     cell: cell.clone(),
-                    metadata: json!({"diagnostic":diagnostic}),
+                    metadata,
                 },
             )
         })?;
@@ -303,7 +321,9 @@ impl Graph {
         }
         loop {
             let projections = crate::context::with(|c| c.store.take_composition_projections());
-            if projections.is_empty() { break; }
+            if projections.is_empty() {
+                break;
+            }
             self.refresh_compositions(&projections)?;
         }
         Ok(())

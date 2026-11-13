@@ -84,7 +84,6 @@ pub(crate) fn decode(value: &str) -> ApiResult<String> {
     String::from_utf8(output).map_err(|_| ApiError::new(400, "Некорректная кодировка URL"))
 }
 struct App {
-    reader: code::SnapshotReader,
     settings: Settings,
     queue: Queue,
     backend: Arc<dyn QueryBackend>,
@@ -112,12 +111,15 @@ impl App {
             access_token: Some(token.clone()),
             directory: settings.preview_dir.to_string_lossy().into(),
         };
-        let contexts = code::Contexts::new(settings.clone(), explorer);
-        let reader = contexts.reader.clone();
+        let mut contexts = code::Contexts::new(settings.clone(), explorer);
+        let model = crate::model_builder::ModelBuilder::shared(
+            crate::workspace::Workspace::load(&settings.root).map_err(ApiError::internal)?,
+        )
+        .map_err(ApiError::internal)?;
+        contexts.workspace.attach(model);
         let queue = Queue::new(contexts);
         let revision = freshness::service_revision(&settings).map_err(ApiError::internal)?;
         Ok(Arc::new(Self {
-            reader,
             settings,
             queue,
             backend,
@@ -130,32 +132,20 @@ impl App {
             activity: None,
         }))
     }
+    fn request_key(&self, key: impl serde::Serialize) -> ApiResult<String> {
+        let model = crate::model_builder::ModelBuilder::shared(
+            crate::workspace::Workspace::load(&self.settings.root).map_err(ApiError::internal)?,
+        )
+        .map_err(ApiError::internal)?;
+        Ok(json!([key, model.input_version().map_err(ApiError::internal)?]).to_string())
+    }
     async fn explore(&self, args: Vec<String>) -> ApiResult<Value> {
-        let key = format!("workspace:{}", json!(args));
-        let reader = self.reader.read().unwrap().clone();
-        if let Some((host, pool)) = reader {
-            let arguments = args.clone();
-            let packet = tokio::task::spawn_blocking(move || {
-                host.read_model(pool, json!({"kind":"explorer","args":arguments}))
-            })
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))?
-            .map_err(ApiError::internal)?;
-            if !packet.is_null() && packet["freshness"]["state"] != "preparing" {
-                return Ok(response_freshness(
-                    address::decorate(packet["result"].clone(), None),
-                    packet["freshness"].clone(),
-                ));
-            }
-            // The derived Explorer graph can be absent after a semantic
-            // publication. The worker builds it on demand once the model is
-            // ready, or returns preparing while the semantic writer is busy.
-        }
+        let key = self.request_key(json!(["workspace", args]))?;
         let result = self
             .queue
             .run(key, move |contexts| contexts.explore(args, None))
             .await?;
-        Ok(evaluated_response(result))
+        Ok(result)
     }
     fn databases(&self) -> ApiResult<Value> {
         if let Some(value) = self.databases.get() {
@@ -179,39 +169,15 @@ impl App {
         if locator.is_none() {
             return self.explore(args).await;
         }
-        let key = format!("current:{}", json!([args, locator]));
-        let context = locator
-            .as_ref()
-            .and_then(|locator| locator["provider"].as_str())
-            .map(|provider| format!("editor:{provider}"))
-            .unwrap_or_else(|| "disk".into());
+        let key = self.request_key(json!([args, locator]))?;
         let result = self
             .queue
-            .run_context(context, key, move |contexts| {
+            .run(key, move |contexts| {
                 contexts.explore(args, locator.as_ref())
             })
             .await?;
-        Ok(evaluated_response(result))
+        Ok(result)
     }
-}
-tokio::task_local! {
-    // Scoped to one HTTP request, including when it moves between executor
-    // threads. Array APIs retain their shape and carry metadata in a header.
-    static RESPONSE_FRESHNESS: std::cell::RefCell<Option<Value>>;
-}
-fn response_freshness(mut result: Value, freshness: Value) -> Value {
-    let _ = RESPONSE_FRESHNESS.try_with(|slot| *slot.borrow_mut() = Some(freshness.clone()));
-    if let Some(object) = result.as_object_mut() {
-        object.insert("freshness".into(), freshness);
-    }
-    result
-}
-fn evaluated_response(result: Value) -> Value {
-    let freshness = result
-        .get("freshness")
-        .cloned()
-        .unwrap_or_else(|| json!({"state":"current","source":"evaluation"}));
-    response_freshness(result, freshness)
 }
 // JavaScript Number.isInteger accepts JSON numbers written as 3.0 as well.
 fn integer(value: &Value) -> Option<u64> {
@@ -282,19 +248,11 @@ async fn handle(
     let _activity = app.activity.as_ref().map(|activity| activity.enter());
     let cancel = connection.child_token();
     let _guard = CancelOnDrop(cancel.clone());
-    let (result,freshness)=RESPONSE_FRESHNESS.scope(std::cell::RefCell::new(None),async {
-        let result = tokio::select! {biased;_ = cancel.cancelled()=>Err(ApiError::new(499,"Запрос отменён")),result=route(app,request,cancel.clone())=>result};
-        (result,RESPONSE_FRESHNESS.with(|slot|slot.borrow().clone()))
-    }).await;
-    let mut response = match result {
+    let result = tokio::select! {biased;_=cancel.cancelled()=>Err(ApiError::new(499,"Запрос отменён")),result=route(app,request,cancel.clone())=>result};
+    let response = match result {
         Ok(response) => response,
         Err(error) => json_response(error.status, json!({"error":error.message})),
     };
-    if let Some(freshness) = freshness {
-        if let Ok(value) = hyper::header::HeaderValue::from_str(&freshness.to_string()) {
-            response.headers_mut().insert("X-TypeQL-Freshness", value);
-        }
-    }
     Ok(response)
 }
 async fn route(
@@ -431,12 +389,9 @@ async fn route(
             let editor = tokio::task::spawn_blocking(move || code::prepare(&settings, input))
                 .await
                 .map_err(ApiError::internal)??;
+            let key = app.request_key(&editor.key)?;
             app.queue
-                .run_context(
-                    editor.context.clone(),
-                    editor.key.clone(),
-                    move |contexts| editor.execute(contexts),
-                )
+                .run(key, move |contexts| editor.execute(contexts))
                 .await?
         }
         (true, _, "/api/databases") => app.databases()?,
@@ -465,22 +420,13 @@ async fn route(
             if let Some(order) = param("order").filter(|s| !s.is_empty()) {
                 packet["order"] = serde_json::from_str(order).map_err(ApiError::internal)?;
             }
-            app.packet_context(
-                "--explorer",
-                packet,
-                param("provider")
-                    .filter(|p| !p.is_empty())
-                    .map(|provider| json!({"provider":provider})),
-            )
-            .await?
+            app.packet_context("--explorer", packet, None).await?
         }
         (_, true, "/api/explorer/navigation") => {
             app.packet_context(
                 "--explorer",
                 json!({"method":"navigation","order":input.get("order").unwrap_or(&json!([]))}),
-                input["provider"]
-                    .as_str()
-                    .map(|provider| json!({"provider":provider})),
+                None,
             )
             .await?
         }
@@ -490,7 +436,6 @@ async fn route(
             let locator = address::locator_context(&selector);
             let mut base = selector.clone();
             for key in [
-                "provider",
                 "reference",
                 "member",
                 "dimension",
@@ -542,9 +487,6 @@ async fn route(
             let preview = app
                 .packet_context("--compile", packet, address::locator_context(&selector))
                 .await?;
-            if preview["freshness"]["state"] == "preparing" {
-                return Ok(json_response(202, preview));
-            }
             if path == "/api/compile" {
                 let arguments = if preview["configuration"]["signature"]["kind"] == "function" {
                     preview["configuration"]["arguments"].clone()
@@ -653,9 +595,6 @@ async fn route(
             return Ok(response(200, &format!("{mime}; charset=utf-8"), bytes));
         }
     };
-    if result["freshness"]["state"] == "preparing" {
-        return Ok(json_response(202, result));
-    }
     let contract = match path {
         "/api/catalog" => Some("Catalog"),
         "/api/databases" => Some("Databases"),

@@ -1,5 +1,5 @@
-//! Editor input values are queried by name over a private local endpoint. Neither
-//! its capability nor environment values appear in the HTTP buffer response.
+//! The owner queries named environment inputs over a private local endpoint.
+//! Neither capabilities nor environment values appear in HTTP responses.
 use crate::{
     local_transport::{self, Listener, Stream},
     protocol,
@@ -18,7 +18,6 @@ pub struct Provider {
     pub descriptor: Value,
     path: PathBuf,
     registration: PathBuf,
-    source: Arc<RwLock<Option<Value>>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -134,13 +133,9 @@ impl Provider {
             descriptor,
             path,
             registration,
-            source,
             stop,
             thread: Some(thread),
         })
-    }
-    pub fn set_source(&self, source: Option<Value>) {
-        *self.source.write().unwrap() = source;
     }
 }
 impl Drop for Provider {
@@ -153,16 +148,6 @@ impl Drop for Provider {
         #[cfg(unix)]
         let _ = std::fs::remove_file(&self.path);
     }
-}
-pub fn lookup(root: &Path, editor: &str) -> Result<Value, String> {
-    let path = root.join(".typeql/editor-inputs").join(format!(
-        "{}.json",
-        crate::web::settings::hash(editor.as_bytes())
-    ));
-    let descriptor: Value =
-        serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-    Ok(json!({"provider":descriptor}))
 }
 pub fn value(source: Option<&Value>, name: &str) -> Result<Option<String>, String> {
     let Some(source) = source else {
@@ -208,10 +193,13 @@ mod tests {
     fn owner_retains_only_observed_values_after_the_launcher_disconnects() {
         let root =
             std::env::temp_dir().join(format!("typeql-observed-env-{}", uuid::Uuid::new_v4()));
-        let parent = Provider::start(&root, "launch").unwrap();
-        parent.set_source(Some(
-            json!({"OBSERVED":"model-value","NEVER_REQUESTED":"unneeded-secret"}),
-        ));
+        let parent = Provider::start_with(
+            &root,
+            "launch",
+            Some(json!({"OBSERVED":"model-value","NEVER_REQUESTED":"unneeded-secret"})),
+            false,
+        )
+        .unwrap();
         let proxy = Provider::cached(&root, json!({"provider":parent.descriptor})).unwrap();
         let source = json!({"provider":proxy.descriptor});
         assert_eq!(

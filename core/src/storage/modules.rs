@@ -22,8 +22,8 @@ mod tests {
         std::fs::write(&parent, "return require('child')\n").unwrap();
         let db = Store::memory().unwrap();
         db.prepare(root.to_str().unwrap(), "engine").unwrap();
-        let child_file = db.file(child.to_str().unwrap(), None).unwrap();
-        let parent_file = db.file(parent.to_str().unwrap(), None).unwrap();
+        let child_file = db.file(child.to_str().unwrap()).unwrap();
+        let parent_file = db.file(parent.to_str().unwrap()).unwrap();
         let value = db.allocate().unwrap();
         db.save(
             Role::Definition,
@@ -120,27 +120,6 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 Ok::<_, crate::CoreError>(roots)
             })
             .transpose()?;
-        // Conservative units invalidate their consumers before selecting work.
-        for &id in candidates.values() {
-            let conservative = read!(db, tx, {
-                let table = tx
-                    .open_table(OBJECTS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                Ok(table
-                    .get(id)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .map(|r| decode::<Record<Value>>(r.value()))
-                    .transpose()?
-                    .is_some_and(|r| {
-                        r.body["conservative"]
-                            .as_array()
-                            .is_some_and(|v| !v.is_empty())
-                    }))
-            })?;
-            if conservative && db.overlay.is_none() {
-                db.invalidate(&[id])?;
-            }
-        }
         // Module selection needs the import/export proof graph. Runtime
         // observations inside construction calls are checked by the following
         // recalculation phase, after these module inputs have settled.
@@ -232,6 +211,9 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                     Ok(reaches_project)
                 })?);
             }
+            if work["affects_project"] == false {
+                continue;
+            }
             pending.insert(id, work);
         }
         let mut ordered = Vec::new();
@@ -265,23 +247,30 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
     let path = request["path"].as_str().ok_or("missing module path")?;
     let id = db.selected_id(Role::Definition, &format!("module:{name}"))?;
     if method == "module_get" {
-        db.file(path, None)?;
+        db.file(path)?;
         let mut file = db.source_record(path)?.ok_or("missing module source")?;
         if !file.syntax.is_empty() && !file.localized {
             let previous = db
                 .record_bytes(Role::Definition, &id)?
                 .map(|(_, bytes)| decode::<Record<Definition>>(&bytes))
                 .transpose()?;
-            if let Some(Record { body: Definition::Module { value, inputs, .. }, .. }) = previous {
-                return Ok(json!({"id":id,"value":value,"inputs":inputs,"last_good":true,"version":db.saved_checks(id)?}));
+            if let Some(Record {
+                body: Definition::Module { value, inputs, .. },
+                ..
+            }) = previous
+            {
+                return Ok(
+                    json!({"id":id,"value":value,"inputs":inputs,"last_good":true,"version":db.saved_checks(id)?}),
+                );
             }
             return Err(format!("Syntax error cannot be localized in {path}").into());
         }
         let mut policy = db.code_policy(&mut file)?;
-        policy.conservative = policy.module_conservative.take().unwrap_or(policy.conservative);
-        let mut cached = if db.overlay.is_some() || policy.conservative.is_empty() {
-            db.load::<_, Definition>(Role::Definition, &id)?
-        } else { None };
+        policy.conservative = policy
+            .module_conservative
+            .take()
+            .unwrap_or(policy.conservative);
+        let mut cached = db.load::<_, Definition>(Role::Definition, &id)?;
         // Export reuse does not imply that every requested lexical capture is
         // current. A change wave must publish those captures before readers run.
         for offset in request["offsets"]
@@ -308,10 +297,9 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             Some(Definition::Module {
                 value,
                 inputs,
-                conservative,
                 path: cached_path,
                 ..
-            }) if (db.overlay.is_some() || conservative.is_empty()) && cached_path == path => {
+            }) if cached_path == path => {
                 json!({"id":id,"value":value,"version":db.saved_checks(id)?,"inputs":inputs,"policy":policy})
             }
             _ => json!({"id":id,"policy":policy}),
@@ -334,7 +322,9 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
     } else if source.syntax.is_empty() {
         db.code_policy(&mut source)?.imports
     } else {
-        source.source.as_deref()
+        source
+            .source
+            .as_deref()
             .map(typeql_protocol::lua::module_policy)
             .map(|policy| policy.imports)
             .unwrap_or_default()
@@ -579,11 +569,7 @@ impl Store {
             {
                 continue;
             }
-            if row.body["opaque"] == true
-                || row.body["conservative"]
-                    .as_array()
-                    .is_some_and(|v| !v.is_empty())
-            {
+            if row.body["opaque"] == true {
                 continue;
             }
             let dependencies = self.dependencies_of(id)?;

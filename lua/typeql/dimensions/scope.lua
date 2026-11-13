@@ -33,6 +33,7 @@ end
 local override
 local indexes={}
 local sources={}
+function M.end_request() modules={};modules_by_name={};indexes={};sources={} end
 function M.set_index(path, scopes) indexes[paths.source(path)]=scopes end
 function M.set_source(path,source)
   path=paths.source(path)

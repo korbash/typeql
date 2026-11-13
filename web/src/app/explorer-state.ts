@@ -83,10 +83,10 @@ export class ExplorerState {
   }
   typeDeclarations(link: InspectionLink) { const id=this.typeId(link);return id && this.scope()?.declarations[id] || []; }
   async loadNavigation(expectedId='') {
-    const order=this.namespaceOrder(),provider=this.provider(),generation=this.generation,version=this.resourceVersion,key=JSON.stringify([provider,version,order]);
+    const order=this.namespaceOrder(),generation=this.generation,version=this.resourceVersion,key=JSON.stringify([version,order]);
     const pending=this.navigationPending.get(key);if(pending)return pending;
-    const request=this.api.request<Navigation>('/explorer/navigation',{order,provider}).then(navigation=>{
-      if(generation===this.generation && version===this.resourceVersion && provider===this.provider() && JSON.stringify(order)===JSON.stringify(this.namespaceOrder()) && (!expectedId || navigation.id===expectedId)) {
+    const request=this.api.request<Navigation>('/explorer/navigation',{order}).then(navigation=>{
+      if(generation===this.generation && version===this.resourceVersion && JSON.stringify(order)===JSON.stringify(this.namespaceOrder()) && (!expectedId || navigation.id===expectedId)) {
         if(navigation.id)this.cacheNavigation(navigation.id,navigation);
         this.catalogNavigation.set(navigation);this.navigationId=navigation.id || '';
       }
@@ -97,9 +97,9 @@ export class ExplorerState {
     if(this.navigationCache.size>=32)this.navigationCache.clear();this.navigationCache.set(id,navigation);
   }
   loadResource():Promise<ExplorerResource> {
-    const provider=this.provider(),generation=this.generation,key=JSON.stringify([provider,generation]);
+    const generation=this.generation,key=JSON.stringify([generation]);
     if(this.resourcePending?.key===key)return this.resourcePending.promise;
-    const pending=this.api.request<ExplorerResource>('/explorer/resource?provider='+encodeURIComponent(provider||'')+'&order='+encodeURIComponent(JSON.stringify(this.savedNamespaceOrder()))).then(resource=>{if(generation===this.generation && provider===this.provider())this.installResource(resource);return resource;});
+    const pending=this.api.request<ExplorerResource>('/explorer/resource?order='+encodeURIComponent(JSON.stringify(this.savedNamespaceOrder()))).then(resource=>{if(generation===this.generation)this.installResource(resource);return resource;});
     this.resourcePending={key,promise:pending};
     void pending.finally(()=>{if(this.resourcePending?.promise===pending)this.resourcePending=undefined;}).catch(()=>{});
     return pending;
@@ -180,7 +180,6 @@ export class ExplorerState {
     }
     return Promise.reject(new Error('Сначала откройте объект Explorer'));
   }
-  private provider():string|undefined {const selector=this.selector();return selector.provider || selector.locator?.provider || undefined;}
   private async openSession(signal:AbortSignal,options?:ViewOptions) {
     const opened=await this.api.request<ExplorerOpened>('/explorer/open',{...this.sessionAddress!,options:options && {...options,order:this.savedNamespaceOrder() ?? (this.namespaces().length?this.namespaceOrder():undefined),disabled:[...this.disabled()]}},signal);
     signal.throwIfAborted();

@@ -1,6 +1,6 @@
 import {randomBytes} from 'node:crypto';
 // Development harness: the browser talks to the actual Rust HTTP server.
-import { spawn } from 'node:child_process';
+import { spawn,spawnSync } from 'node:child_process';
 import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,4 +17,4 @@ const child=spawn(join(sdk,'app/target/debug/examples/explorer_fixture'+(process
 });
 child.on('error',error=>{console.error(error);process.exitCode=1;});
 child.on('exit',code=>{process.exitCode=code || 0;});
-process.on('SIGTERM',async()=>{child.kill('SIGTERM');await rm(directory,{recursive:true,force:true});await rm(marker,{force:true});});
+process.on('SIGTERM',async()=>{child.kill('SIGTERM');spawnSync(join(sdk,'app/target/release/typeql-lsp'+(process.platform==='win32'?'.exe':'')),['owner','stop'],{cwd:root,env:{...process.env,TYPEQL_ROOT:root,TYPEQL_SELECTED_LAUNCHER:'test'},timeout:8000,stdio:'ignore'});await rm(directory,{recursive:true,force:true});await rm(marker,{force:true});});
