@@ -54,6 +54,15 @@ impl PublishedModel {
         }
         // `typeql/inspect`: the candidates of one namespace (architecture §3.4).
         if request["kind"] == "inspect" {
+            if let Some(id) = request["cell"].as_str() {
+                let id = crate::storage::CellId(id.into());
+                let Some(formula) = store.cell_formula(&id)? else {
+                    return Ok(Value::Null);
+                };
+                return Ok(
+                    json!({"formula":formula,"result":store.cell_result_required(&id)?,"users":store.cell_users(&id)?,"refcount":store.cell_refcount(&id)?}),
+                );
+            }
             let namespace = request["namespace"]
                 .as_str()
                 .ok_or("missing inspected namespace")?;
@@ -67,7 +76,7 @@ impl PublishedModel {
                 };
                 let candidate = json!({"cell":binding.cell.0,"location":{"path":location["path"],"line":location["line"]},
                     "declared_by":metadata["declared_by"],"message":if namespace.starts_with("@error/"){json!(store.cell_error_message(&binding)?)}else{Value::Null}});
-                names.insert(name, json!([candidate]));
+                names.entry(name).or_insert_with(||json!([])).as_array_mut().ok_or("invalid candidate list")?.push(candidate);
             }
             return Ok(match request["name"].as_str() {
                 Some(name) => names.remove(name).unwrap_or_else(|| json!([])),
@@ -162,8 +171,11 @@ impl PublishedModel {
             let result = engine.request(packet)?;
             return Ok(json!({"result":result,"revision":store.read_revision()}));
         }
+        // Current Name/Cell projections and their ephemeral SDK views belong
+        // to this explicit reader Engine for the whole query, including saved
+        // definition reads. Nothing is borrowed from a builder's context.
         // An object replaced since publication has no answer, not an error.
-        match read_expression(&store, &engine, request) {
+        match engine.with(|| read_expression(&store, &engine, request)) {
             Err(CoreError::Invalid(message))
                 if message.starts_with("stale ")
                     || message.starts_with("missing SDK definition") =>

@@ -442,7 +442,7 @@ function M.get_reference(id,seen,target)
     project=get(spec.syntax.project)
     value=D.symbol_expression(project);seen[id]=value
     local state=D.state(value)
-    for _,name in ipairs{'native_id','name','doc','definition','declaration','identity','inverse','formula','imported','result_local'} do rawset(state,name,clean(spec.syntax[name])) end
+    for _,name in ipairs{'native_id','name','doc','definition','declaration','identity','inverse','formula','imported','result_local'} do rawset(state,name,(clean(spec.syntax[name]))) end
   elseif spec.kind=='Metric' and clean(spec.cell) then
     project=get(spec.project);value=E.raw_reference(project);seen[id]=value
   else return M.get(id) end
@@ -926,8 +926,27 @@ function M.invoke(fn,...)
       for _,handle in ipairs(memo.handles) do local value=args;for _,key in ipairs(handle.path) do value=value[key] end;seen[handle.id]=value end
       for _,handle in ipairs(memo.handles) do if handle.refresh then M.get_reference(handle.id,seen,seen[handle.id]) end end
       for _,id in ipairs(memo.namespaces) do M.get_reference(id,seen) end
-      for i,id in ipairs(memo.results) do values[i]=clean(M.get_reference(id,seen)) end
-      return table.unpack(values,1,#memo.results)
+      local containers={}
+      local function output(spec)
+        local kind,value=spec.kind,spec.value
+        if kind=='Literal' then return clean(value) end
+        if kind=='Reference' then return clean(M.get_reference(value,seen)) end
+        if kind=='Fact' then
+          if value.value==J.null then return D.null end
+          return D.value(M.get_reference(value.dtype,seen),value.value)
+        end
+        if kind=='Alias' then return assert(containers[J.encode(value)],'missing memo container alias') end
+        assert(kind=='Container','unknown typed memo output '..tostring(kind))
+        local result={};containers[J.encode(value.path)]=result
+        for _,entry in ipairs(value.entries) do
+          local encoded=entry[1];local key=encoded.String
+          if key==nil then key=assert(tonumber(encoded.Number),'invalid memo container key') end
+          result[key]=output(entry[2])
+        end
+        return result
+      end
+      for i,spec in ipairs(memo.outputs) do values[i]=output(spec) end
+      return table.unpack(values,1,#memo.outputs)
     end
     local outcome=table.pack(xpcall(function()
       local target,unavailable=bind_callable(spec)
@@ -943,17 +962,11 @@ function M.invoke(fn,...)
         D.scope.set_source(spec.path,spec.compiled_source)
         N.request{operation='storage',method='runtime_source',path=spec.path,source=spec.compiled_source}
       end
-      local barriers=N.transport_totals().construction_barriers
       local values=table.pack(with_inputs_mode(false,function(...)
         M.executed_constructors=(M.executed_constructors or 0)+1
         N.request{operation='storage',method='definition_observe',id=assert(ids[fn])}
         return D.scope.with_origin(spec.path,spec.line,target,...)
       end,table.unpack(args,1,args.n)))
-      if memo.key and N.transport_totals().construction_barriers~=barriers then
-        N.request{operation='storage',method='constructor_cancel',key=memo.key}
-        N.request{operation='storage',method='constructor_get',reason='semantic query during constructor'}
-        memo.key=nil
-      end
       if memo.key then
         local results=J.array()
         for i=1,values.n do results[i]=M.publish(values[i],'@constructor:'..memo.key..':'..i,true) end

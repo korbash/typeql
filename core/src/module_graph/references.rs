@@ -17,7 +17,7 @@ pub(crate) fn check_references(references: &[Value]) -> Result<()> {
         graph.flush()?;
         for reference in references.iter().filter_map(Value::as_str) {
             if let Some(id) = graph.values.get(reference).and_then(Value::as_u64) {
-                if let Some(message) = c.store.error_message(id)? {
+                if let Some(message) = graph.error_message(id)? {
                     return Err(message.into());
                 }
             }
@@ -26,6 +26,14 @@ pub(crate) fn check_references(references: &[Value]) -> Result<()> {
     })
 }
 impl Graph {
+    /// References diagnose the immutable operation result, including transient views.
+    fn error_message(&self, id: u64) -> Result<Option<String>> {
+        let Some(cell) = self.cells.get(&id) else { return Ok(None); };
+        Ok(match crate::context::with(|c| c.store.cell_result_required(cell))?.value {
+            crate::semantic_plan::values::Value::Error(cause) => Some(cause),
+            _ => None,
+        })
+    }
     pub(crate) fn type_cell(&self, key: &str) -> Result<CellId> {
         type_cell(key, &self.named_types)
     }
@@ -67,7 +75,7 @@ impl Graph {
                     return Ok(value.clone());
                 }
                 if let Some(id) = self.values.get(root).and_then(Value::as_u64) {
-                    if let Some(message) = crate::context::with(|c| c.store.error_message(id))? {
+                    if let Some(message) = self.error_message(id)? {
                         return Err(message.into());
                     }
                 }

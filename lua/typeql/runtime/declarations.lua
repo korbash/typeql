@@ -314,7 +314,7 @@ function M.resolve_member(value,name,context)
   local result=catalogue_request(value,context,{method='resolve_member',name=name})
   if result==J.null then return nil end
   local candidate=result.candidate
-  candidate.value=M.record(candidate.reference) or require('typeql.runtime.definitions').get(candidate.facade)
+  candidate.value=M.record(candidate.reference) or require('typeql.runtime.definitions').get_reference(candidate.facade)
   candidate.entry=require('typeql.dimensions.scope').entry(candidate.value)
   return candidate,result.full
 end
@@ -333,18 +333,18 @@ function M.interface(value,context,options)
   for _,entry in ipairs(result.metrics) do
     for key,child in pairs(entry) do if child==J.null then entry[key]=nil end end
     if entry.declaration then
-      local declaration=M.record(entry.declaration_reference) or definitions.get(entry.declaration)
+      local declaration=M.record(entry.declaration_reference) or definitions.get_reference(entry.declaration)
       entry.definition=D.state(declaration).definition
       entry.declaration=nil;entry.declaration_reference=nil
     end
     if entry.metric then
-      entry.metric=definitions.get(entry.metric)
+      entry.metric=definitions.get_reference(entry.metric)
       if entry.lowering_error then
         local state={};for key,child in pairs(D.state(entry.metric)) do state[key]=child end
         state.lowering_error=entry.lowering_error;entry.metric=D.restore_expression(state)
       end
     end
-    if entry.domain then entry.domain=definitions.get(entry.domain) end
+    if entry.domain then entry.domain=definitions.get_reference(entry.domain) end
   end
   return E.interface_functions(result,not unowned and D.unwrap(value) or nil)
 end

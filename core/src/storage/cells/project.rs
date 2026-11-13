@@ -63,9 +63,18 @@ impl Store {
             self.cell_members(scope)?
                 .into_iter()
                 .map(|(name, binding)| {
-                    let facade = binding.metadata["facade"]
-                        .as_u64()
-                        .ok_or("missing project name reference")?;
+                    let facade = if scope==PROJECT_NAMESPACES {
+                        // Namespace code exports still use their executable SDK
+                        // descriptor; logical values are current Cell projections.
+                        binding.metadata["facade"].as_u64().ok_or("missing namespace code descriptor")?
+                    } else {
+                        crate::context::with(|c| {
+                            let graph = c.module_graph.try_borrow().map_err(|_| crate::CoreError::Internal(
+                                "project name projection requested during active graph construction".into(),
+                            ))?;
+                            graph.name_view(&NameKey{namespace:scope.into(),name:name.clone()})
+                        })?
+                    };
                     Ok((format!("s:{name}"), facade))
                 })
                 .collect()
@@ -118,6 +127,10 @@ mod tests {
                 literals: json!(1),
             })
             .unwrap();
+        let number=crate::semantic_plan::Type::Base(crate::semantic_plan::identity::BaseIdentity::Builtin(crate::semantic_plan::identity::BuiltinKind::Number));
+        db.cell_complete(&cell,&crate::semantic_plan::values::Completed::new(crate::semantic_plan::values::Value::Set{plan:crate::semantic_plan::values::SetPlan::Static(number.clone()),source:None},crate::semantic_plan::values::StaticType::Set(number)).unwrap()).unwrap();
+        let context=std::rc::Rc::new(crate::context::CoreContext::new(db.clone()));
+        crate::context::enter(context.clone(),||{
         let bind = |scope: &str, name: &str, metadata| {
             db.cell_bind(
                 scope,
@@ -146,10 +159,25 @@ mod tests {
         );
         let header = json!({"kind":"Project","native_id":100,"name":"model","dialect":"snowflake",
             "models":{"s:stale":999},"declarations":{"999":999}});
+        let project=db.allocate().unwrap();
+        db.save(Role::Definition,&project,&crate::storage::facade::Definition::Project {
+            native_id:100,name:"model".into(),dialect:"snowflake".into(),namespaces:BTreeMap::new(),namespace_order:vec![],
+            declarations:BTreeMap::new(),models:BTreeMap::from([("stale".into(),999)]),materializations:BTreeMap::new(),reverse:BTreeMap::new(),
+        }).unwrap();
         let before = db.row_writes.get();
+        {
+            let _writing_graph=context.module_graph.borrow_mut();
+            assert!(matches!(db.cell_project_view(header.clone()), Err(crate::CoreError::Internal(message)) if message.contains("active graph construction")));
+            let header=db.read_graph_definition(project).unwrap();
+            assert_eq!(header["native_id"],100);
+            assert!(header.get("models").is_none(),"Graph header cannot carry stale logical roots");
+        }
         let view = db.cell_project_view(header.clone()).unwrap();
-        assert_eq!(view["models"], json!({"s:Source":30}));
-        assert_eq!(view["materializations"], json!({"s:Source":30}));
+        for scope in ["models","materializations"] {
+            let projected=view[scope]["s:Source"].as_u64().unwrap();
+            assert_ne!(projected,30,"persistent facade metadata is not logical authority");
+            assert_eq!(db.read_definition(projected).unwrap()["kind"],"Dimension");
+        }
         assert_eq!(view["namespaces"], json!({"s:first":1,"s:second":2}));
         assert_eq!(view["namespace_order"], json!(["first", "second"]));
         assert_eq!(view["declarations"], json!({"40":41}));
@@ -167,5 +195,6 @@ mod tests {
         assert_eq!(view["declaration_members"], json!({"n:1":42}));
         assert_eq!(view["models"], json!({}));
         assert_eq!(view["reverse"], json!({}));
+        });
     }
 }

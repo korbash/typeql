@@ -68,22 +68,15 @@ impl Graph {
             variants.push(fields);
             formulas.push(names);
         }
-        let input_types = crate::context::with(|c| {
-            inputs
-                .iter()
-                .map(|cell| c.store.cell_result_required(cell).map(|r| r.type_hash))
-                .collect::<Result<Vec<_>>>()
-        })?;
-        let types = json!({"names":formulas,"inputs":input_types});
-        let constraint = complete(
+        let constraint = complete_record(record,
             CellFormula {
                 operation: "variants".into(),
-                inputs,
+                inputs: (inputs)
+                    .into_iter()
+                    .map(crate::storage::CellInput::Cell)
+                    .collect(),
                 literals: json!(formulas),
-            },
-            hash(&types)?,
-            types,
-        )?;
+            })?;
         let p = self.projects.get_mut(project).unwrap();
         let d = p.dimensions.get_mut(&domain).unwrap();
         d.variants = variants.clone();
@@ -131,17 +124,7 @@ impl Graph {
         }
         let result = type_cell(&returns, &self.named_types)?;
         let identity = record["identity"] == true || record["inverse_alias"] == true;
-        let returned = crate::context::with(|c| c.store.cell_result_required(&result))?;
-        let domain_type = crate::context::with(|c| c.store.cell_result_required(&d.cell))?;
-        let value = json!({"domain":domain_type.value,"returns":returned.value,"identity":record["identity"]==true,"unique":record["unique"]==true,"unused":record["unused"]==true});
-        let type_hash = hash(&(
-            &domain_type.type_hash,
-            &returned.type_hash,
-            record["identity"] == true,
-            record["unique"] == true,
-            record["unused"] == true,
-        ))?;
-        let cell = complete(
+        let cell = complete_record(record,
             CellFormula {
                 operation: if record["identity"] == true {
                     "identity-field"
@@ -151,12 +134,12 @@ impl Graph {
                     "source-field"
                 }
                 .into(),
-                inputs: vec![d.cell.clone(), result.clone()],
+                inputs: (vec![d.cell.clone(), result.clone()])
+                    .into_iter()
+                    .map(crate::storage::CellInput::Cell)
+                    .collect(),
                 literals: json!({"column":name,"unique":record["unique"]==true,"unused":record["unused"]==true}),
-            },
-            type_hash,
-            value,
-        )?;
+            })?;
         let facade = handle("cell-field-facade", &cell)?;
         let declaration = handle("cell-field-declaration", &cell)?;
         let internal = if identity {

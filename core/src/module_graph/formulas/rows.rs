@@ -413,7 +413,10 @@ impl Graph {
         }
         let formula = CellFormula {
             operation: "call".into(),
-            inputs,
+            inputs: (inputs)
+                .into_iter()
+                .map(crate::storage::CellInput::Cell)
+                .collect(),
             literals: json!({"method":name,"arguments":syntax}),
         };
         let cell = crate::context::with(|c| c.store.cell_put(&formula))?;
@@ -495,16 +498,7 @@ impl Graph {
         } = output;
         debug_assert_eq!(cell, formula.id()?);
         let mut dtype = text(&info["type"])?.to_owned();
-        let field_types = fields
-            .iter()
-            .map(|(name, _, dtype, _)| {
-                Ok(json!({"name":name,"type":inferred_type_hash(dtype,&self.named_types)?}))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let type_hash = hash(
-            &json!({"base":inferred_type_hash(&dtype,&self.named_types)?,"fields":field_types,"refinement":info["filtered"]==true}),
-        )?;
-        let cell = complete(formula, type_hash, json!({"fields":field_types}))?;
+        let cell = complete_record(record,formula)?;
         let facade = handle("cell-row-view-facade", &cell)?;
         let mut filtered = false;
         if info["filtered"] == true {
@@ -627,17 +621,15 @@ impl Graph {
                 continue;
             }
             let result = type_cell(field_type, &self.named_types)?;
-            let type_hash =
-                crate::context::with(|c| c.store.cell_result_required(&result))?.type_hash;
-            let member = complete(
+            let member = complete_record(record,
                 CellFormula {
                     operation: "row-field".into(),
-                    inputs: vec![cell.clone(), result.clone()],
+                    inputs: (vec![cell.clone(), result.clone()])
+                        .into_iter()
+                        .map(crate::storage::CellInput::Cell)
+                        .collect(),
                     literals: json!(name),
-                },
-                type_hash,
-                json!({"type":result}),
-            )?;
+                })?;
             let member_facade = handle("cell-row-field-facade", &member)?;
             let declaration = handle("cell-row-field-declaration", &member)?;
             let native = *row
@@ -679,14 +671,6 @@ impl Graph {
             catalog.push(member_facade);
             members.push(member);
         }
-        let member_types = members
-            .iter()
-            .zip(&fields)
-            .map(|(cell, (name, _, _, _))| {
-                let result = crate::context::with(|c| c.store.cell_result_required(cell))?;
-                Ok(json!({"name":name,"type":result.type_hash,"value":result.value}))
-            })
-            .collect::<Result<Vec<_>>>()?;
         let composition = if inherited {
             let receiver = read(receiver.facade)?;
             crate::context::with(|c| {
@@ -699,15 +683,15 @@ impl Graph {
         };
         let composition = match composition {
             Some(cell) => cell,
-            None => complete(
+            None => complete_record(record,
                 CellFormula {
                     operation: "composition".into(),
-                    inputs: members,
+                    inputs: (members)
+                        .into_iter()
+                        .map(crate::storage::CellInput::Cell)
+                        .collect(),
                     literals: json!(fields.iter().map(|f| &f.0).collect::<Vec<_>>()),
-                },
-                hash(&member_types)?,
-                json!({"members":member_types}),
-            )?,
+                })?,
         };
         crate::context::with(|c| {
             c.store.cell_bind(

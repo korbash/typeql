@@ -42,6 +42,7 @@ mod metric_operation;
 mod module_graph;
 mod project_stores;
 mod rows;
+mod semantic_plan;
 mod type_presentation;
 
 /// An explicitly owned semantic session for Rust embedders. Handles belong to
@@ -170,14 +171,33 @@ impl Engine {
     pub fn abort_unit_names(&self) {
         self.0.store.abort_unit_names();
     }
+    /// Existing engine-channel metadata marks an actual Lua read; no extra
+    /// exchange, persistent flag or static constructor denylist is involved.
+    pub fn note_construction_barrier(&self) {
+        self.0.store.call_observed_barrier();
+    }
     pub fn saved_names_begin(&self, module: &str) -> Result<(), CoreError> {
         self.0.store.saved_names_begin(module)
     }
-    pub fn saved_name_scope(&self, module: &str, factory: bool, replace: bool) {
-        self.0.store.saved_name_scope(module, factory, replace);
+    pub fn saved_name_scope(&self, module: &str, factory: bool, replace: bool) -> Result<(), CoreError> {
+        self.0.store.saved_name_scope(module, factory, replace)
     }
-    pub fn saved_name_failure(&self, module: &str, factory: bool) {
-        self.0.store.saved_name_failure(module, factory);
+    pub fn saved_name_scope_finish(&self, module: &str, factory: bool) -> Result<(), CoreError> {
+        self.with(|| {
+            self.0.module_graph.borrow_mut().flush()?;
+            let keys = self.0.store.saved_name_scope_finish(module, factory)?;
+            let keys = keys.into_iter().filter_map(|key| {
+                match self.0.store.cell_name(&key.namespace, "*") {
+                    Ok(Some(_)) => Some(Ok(key)),
+                    Ok(None) => None,
+                    Err(error) => Some(Err(error)),
+                }
+            }).collect::<Result<Vec<_>, CoreError>>()?;
+            crate::module_graph::refresh_call_declarations(&keys)
+        })
+    }
+    pub fn saved_name_failure(&self, module: &str, factory: bool) -> Result<(), CoreError> {
+        self.0.store.saved_name_failure(module, factory)
     }
     pub fn saved_names_end(&self) {
         self.0.store.saved_names_end();

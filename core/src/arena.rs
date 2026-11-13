@@ -151,6 +151,9 @@ impl Arena {
     fn next_id(&self) -> Result<usize, crate::CoreError> {
         Ok(self.store.next_id()? as usize)
     }
+    pub(crate) fn insert_view(&mut self, id: usize, node: crate::formula::Expression) -> Result<(),crate::CoreError> {
+        node.validate()?; self.nodes.insert_ephemeral(id,node); Ok(())
+    }
     pub(crate) fn get(&self, n: usize) -> Result<crate::formula::Expression, crate::CoreError> {
         self.nodes
             .get(&n)?

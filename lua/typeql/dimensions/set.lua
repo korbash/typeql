@@ -63,27 +63,33 @@ local function node(s)
 end
 M.empty = node { tag='empty', key='0', name='Empty', base_union=true }
 M.any = node { tag='any', key='1', name='Any' }
-function M.base(name, options)
+local function base(name, options, builtin, actual)
   assert(type(name)=='string' and name:match('^[%a_][%w_]*$'), 'invalid dimension name')
   options = options or {}
-  local definition=options.definition or caller_definition() or {}
+  local definition=options.definition or actual or {}
   local id=require('typeql.native').identity('nominal-dimension',{name=name,project=options.project_id,
-    primitive=options.primitive,module=definition.path},false)
-  return node { tag='atom', key='a'..id, name=name, primitive=options.primitive,
+    primitive=options.primitive,module=(actual or {}).path,builtin=builtin},false)
+  return node { tag='atom', key=id, name=name, primitive=options.primitive,
     base_union=true, definition=definition, description=options.description }
 end
+function M.base(name,options) return base(name,options,nil,caller_definition()) end
+function M.builtin(name,options) return base(name,options,name,caller_definition()) end
 -- Refinements share a carrier with their parent. Siblings may overlap: a
 -- Monday can also be the first day of a month. They are not nominal bases.
 function M.refine(name, parent, options)
   options=options or {}
   assert(options.accepts==nil,'Lua membership callbacks are unsupported; declare a Rust predicate')
-  local definition=options.definition or caller_definition() or {}
+  local actual=caller_definition() or {}
+  local definition=options.definition or actual
   local id=require('typeql.native').identity('refinement',{name=name,parent=state(parent).key,
-    module=definition.path,predicate=options.predicate,temporal=options.temporal,
+    module=actual.path,predicate=options.predicate,temporal=options.temporal,
     unit=options.unit,step=options.step,identity_key=options.identity_key},false)
-  return node { tag='refinement', key='r'..id, name=name, parent=parent,
-    base_union=true, definition=definition, predicate=options.predicate, temporal=options.temporal,
-    unit=options.unit, step=options.step, description=options.description }
+  local shape={tag='refinement',key=id,name=name,parent=parent,base_union=true,definition=definition,
+    predicate=options.predicate,temporal=options.temporal,unit=options.unit,step=options.step,description=options.description}
+  if cache[id] and state(cache[id]).name~=name then
+    shape.key=nil;shape.alias_of=cache[id];local value=node(shape);state(value).key=id;return value
+  end
+  return node(shape)
 end
 local function construction(method,a,b)
   local result=M.request(method,a,b)

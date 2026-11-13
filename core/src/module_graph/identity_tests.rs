@@ -1,4 +1,21 @@
 use super::*;
+pub(super) fn proven_fixture(mut value:Value) -> Value {
+    use crate::semantic_plan::identity::{BaseIdentity,BuiltinKind};
+    let keys=[("string",BuiltinKind::String),("number",BuiltinKind::Number),("null",BuiltinKind::Null),("record",BuiltinKind::Record),("time",BuiltinKind::Time),("duration",BuiltinKind::Duration),("calendar",BuiltinKind::CalendarDuration)].into_iter().map(|(key,kind)|(key,BaseIdentity::Builtin(kind).key().unwrap())).collect::<BTreeMap<_,_>>();
+    fn walk(value:&mut Value,keys:&BTreeMap<&str,String>) {
+        match value {
+            Value::Array(values)=>for value in values {walk(value,keys)},
+            Value::Object(values)=>for (name,value) in values {
+                if matches!(name.as_str(),"key"|"parent"|"left"|"right"|"returns"|"representation"|"record_type"|"null") {
+                    if let Some(key)=value.as_str().and_then(|key|keys.get(key)) {*value=json!(key);continue;}
+                }
+                walk(value,keys);
+            },
+            _=>(),
+        }
+    }
+    walk(&mut value,&keys);value
+}
 
 fn declarations(engine: &mut crate::Engine, line: u32, reversed: bool) -> Vec<Value> {
     let mut records = vec![
@@ -22,7 +39,7 @@ fn declarations(engine: &mut crate::Engine, line: u32, reversed: bool) -> Vec<Va
         );
     }
     engine
-        .request(json!({"operation":"module_graph","method":"append","records":records}))
+        .request(proven_fixture(json!({"operation":"module_graph","method":"append","records":records})))
         .unwrap();
     ["a", "a:field", "b", "b:field"].into_iter().map(|reference| {
         let id = engine.request(json!({"operation":"module_graph","method":"resolve","value":format!("@typeql:{reference}")})).unwrap();
@@ -85,23 +102,17 @@ fn nominal_type_hash_uses_namespace_and_not_a_native_key() {
     engine.command("begin").unwrap();
     engine.with(|| {
         crate::context::with_sets(|sets| {
-            for (key, namespace) in [
-                ("native-1", "models.a"),
-                ("native-2", "models.b"),
-                ("native-99", "models.a"),
-            ] {
-                let mut node = crate::sets::Node::syntax(key.into(), "atom");
-                node.name = "Status".into();
-                node.namespace = namespace.into();
-                sets.insert(node).unwrap();
+            use crate::semantic_plan::{identity::{BaseIdentity,NominalDeclKey},Type};
+            for namespace in ["models.a","models.b"] {
+                Type::Base(BaseIdentity::Declared(NominalDeclKey{namespace:namespace.into(),name:"Status".into()})).restore(sets).unwrap();
             }
             Ok(())
-        })
-        .unwrap();
+        }).unwrap();
+        let key = |namespace:&str| crate::semantic_plan::identity::BaseIdentity::Declared(crate::semantic_plan::identity::NominalDeclKey{namespace:namespace.into(),name:"Status".into()}).key().unwrap();
         let named = BTreeMap::new();
-        let a = type_cell("native-1", &named).unwrap();
-        let b = type_cell("native-2", &named).unwrap();
-        let rebuilt = type_cell("native-99", &named).unwrap();
+        let a = type_cell(&key("models.a"), &named).unwrap();
+        let b = type_cell(&key("models.b"), &named).unwrap();
+        let rebuilt = type_cell(&key("models.a"), &named).unwrap();
         assert_eq!(a, rebuilt);
         assert_ne!(a, b);
         assert_eq!(
@@ -117,23 +128,25 @@ fn inference_shape_reuses_input_types_after_formula_changes() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
     engine.with(|| {
+        let key=crate::context::with_sets(|sets|crate::semantic_plan::Type::Base(crate::semantic_plan::identity::BaseIdentity::Builtin(crate::semantic_plan::identity::BuiltinKind::Number)).restore(sets)).unwrap();
+        let number=type_cell(&key,&BTreeMap::new()).unwrap();
         let literal = |value| {
             complete(
                 CellFormula {
                     operation: "literal".into(),
-                    inputs: vec![],
+                    inputs: vec![crate::storage::CellInput::Cell(number.clone())],
                     literals: json!(value),
-                },
-                "Number".into(),
-                json!({"type":"Number"}),
-            )
+                })
             .unwrap()
         };
         let two = literal(2);
         let three = literal(3);
         let shape = |input| CellFormula {
             operation: "result-domain".into(),
-            inputs: vec![input],
+            inputs: (vec![input])
+                .into_iter()
+                .map(crate::storage::CellInput::Cell)
+                .collect(),
             literals: json!(["amount"]),
         };
         let old = shape(two);
@@ -150,9 +163,14 @@ fn inference_shape_reuses_input_types_after_formula_changes() {
 fn shared_error_cells_preserve_each_references_original_cause() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
+    engine.with(|| crate::context::with(|c| {
+        let mut graph = c.module_graph.borrow_mut();
+        for (reference, cause, line) in [("@typeql:first", "missing-first", 1), ("@typeql:second", "missing-second", 2)] {
+            graph.reject(&json!({"kind":"module","ref":reference,"location":{"path":"errors.lua","line":line}}), CoreError::Invalid(cause.into()))?;
+        }
+        Ok::<_, CoreError>(())
+    })).unwrap();
     engine.request(json!({"operation":"module_graph","method":"append","records":[
-        {"kind":"missing-first","ref":"@typeql:first","location":{"path":"errors.lua","line":1}},
-        {"kind":"missing-second","ref":"@typeql:second","location":{"path":"errors.lua","line":2}},
         {"kind":"member","ref":"@typeql:first-member","receiver":"@typeql:first","name":"value","location":{"path":"errors.lua","line":3}},
         {"kind":"member","ref":"@typeql:second-member","receiver":"@typeql:second","name":"value","location":{"path":"errors.lua","line":4}},
         {"kind":"member","ref":"@typeql:first-dependent","receiver":"@typeql:first-member","name":"next","location":{"path":"errors.lua","line":5}},
@@ -181,7 +199,7 @@ fn error_results_distinguish_causes_and_ignore_declaration_locations() {
                     ("@typeql:moved", "first cause", 40),
                 ] {
                     graph.reject(
-                        &json!({"kind":"member","name":"value","ref":reference,
+                        &json!({"kind":"module","name":"value","ref":reference,
                     "location":{"path":"errors.lua","line":line}}),
                         message.into(),
                     )?;
@@ -191,14 +209,8 @@ fn error_results_distinguish_causes_and_ignore_declaration_locations() {
                 assert_ne!(graph.cells[&a], graph.cells[&b]);
                 let moved = graph.values["@typeql:moved"].as_u64().unwrap();
                 assert_eq!(graph.cells[&a], graph.cells[&moved]);
-                assert_eq!(
-                    c.store.cell_result_required(&graph.cells[&a])?.value,
-                    json!({"error":"first cause"})
-                );
-                assert_eq!(
-                    c.store.cell_result_required(&graph.cells[&b])?.value,
-                    json!({"error":"second cause"})
-                );
+                assert!(matches!(c.store.cell_result_required(&graph.cells[&a])?.value, crate::semantic_plan::values::Value::Error(cause) if cause=="first cause"));
+                assert!(matches!(c.store.cell_result_required(&graph.cells[&b])?.value, crate::semantic_plan::values::Value::Error(cause) if cause=="second cause"));
                 assert_ne!(a, b);
                 Ok::<_, CoreError>(())
             })
@@ -216,7 +228,7 @@ fn error_results_distinguish_causes_and_ignore_declaration_locations() {
 fn changed_binary_formulas_reuse_the_descendants_inferred_type() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
-    engine.request(json!({"operation":"module_graph","method":"append","records":[
+    engine.request(proven_fixture(json!({"operation":"module_graph","method":"append","records":[
         {"kind":"project","ref":"@typeql:p","model":true,"sets":[
             {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
             {"key":"number","tag":"atom","name":"Number","primitive":"number"},
@@ -234,14 +246,14 @@ fn changed_binary_formulas_reuse_the_descendants_inferred_type() {
         {"kind":"member","ref":"@typeql:amount","receiver":"@typeql:d","name":"amount"},
         {"kind":"binary","ref":"@typeql:old","left":{"reference":"@typeql:amount"},"right":{"kind":"number","value":2},"operator":"*"},
         {"kind":"binary","ref":"@typeql:old-child","left":{"reference":"@typeql:old"},"right":{"reference":"@typeql:amount"},"operator":"+"}
-    ]})).unwrap();
+    ] }))).unwrap();
     let before = engine.with(|| crate::context::with(|c| c.store.stats()));
     assert_eq!(before["type_inferences"], 2, "{before}");
     assert_eq!(before["type_inference_hits"], 0, "{before}");
-    engine.request(json!({"operation":"module_graph","method":"append","records":[
+    engine.request(proven_fixture(json!({"operation":"module_graph","method":"append","records":[
         {"kind":"binary","ref":"@typeql:new","left":{"reference":"@typeql:amount"},"right":{"kind":"number","value":3},"operator":"*"},
         {"kind":"binary","ref":"@typeql:new-child","left":{"reference":"@typeql:new"},"right":{"reference":"@typeql:amount"},"operator":"+"}
-    ]})).unwrap();
+    ] }))).unwrap();
     engine
         .request(json!({"operation":"module_graph","method":"validate"}))
         .unwrap();
@@ -266,4 +278,29 @@ fn changed_binary_formulas_reuse_the_descendants_inferred_type() {
             })
         })
         .unwrap();
+}
+
+#[test]
+fn repeated_composition_refresh_keeps_one_root_and_its_original_execution_owner() {
+    let mut engine=crate::Engine::memory().unwrap();engine.command("begin").unwrap();
+    engine.saved_names_begin("entry").unwrap();engine.saved_name_scope("one",false,true).unwrap();
+    let values=declarations(&mut engine,1,false);let scope=values[0]["cell"].as_str().unwrap().to_owned();
+    let original=engine.with(||crate::context::with(|c|c.store.cell_name(&scope,"*"))).unwrap().unwrap();
+    assert_eq!(original.metadata["declared_by"],"one");
+    engine.saved_name_scope("two",false,true).unwrap();
+    engine.request(proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+        {"kind":"field","ref":"@typeql:extra","project":"@typeql:p","domain":"@typeql:a","name":"extra","returns":"number","null":"null","location":{"path":"models/extra.lua","line":1}}
+    ]}))).unwrap();
+    engine.request(json!({"operation":"module_graph","method":"resolve","value":"@typeql:extra"})).unwrap();
+    engine.with(||crate::context::with(|c|{
+        let candidates=c.store.cell_candidates(&scope,"*")?;assert_eq!(candidates.len(),1);
+        assert_eq!(candidates[0].metadata["declared_by"],"one");assert_ne!(candidates[0].cell,original.cell);
+        assert_eq!(c.store.cell_candidates(&scope,"value")?[0].metadata["declared_by"],"one");
+        assert_eq!(c.store.cell_candidates(&scope,"extra")?[0].metadata["declared_by"],"two");
+        let before=candidates[0].cell.clone();
+        let null=crate::semantic_plan::identity::BaseIdentity::Builtin(crate::semantic_plan::identity::BuiltinKind::Null).key()?;
+        for _ in 0..2 {c.module_graph.borrow_mut().finish_dimension("",&scope,&null)?;}
+        let after=c.store.cell_candidates(&scope,"*")?;assert_eq!(after.len(),1);assert_eq!(after[0].cell,before);assert_eq!(after[0].metadata["declared_by"],"one");
+        Ok::<(), CoreError>(())
+    })).unwrap();
 }

@@ -308,7 +308,9 @@ end
             fs::write(fixture.0.join("repair.txt"), text).unwrap();
             fs::write(
                 fixture.0.join("lua/demo/model.lua"),
-                format!("{model}-- {text}\n"),
+                // A real code change keeps rollback coverage independent of
+                // deferred byte-input-only scheduling (migration step 2).
+                format!("local saved_generation={text:?}\n{model}"),
             )
             .unwrap();
             client

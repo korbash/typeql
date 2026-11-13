@@ -138,23 +138,26 @@ impl FormulaSource {
         Ok(())
     }
 }
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Metadata {
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(
+    deny_unknown_fields,
+    bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>")
+)]
+pub struct Metadata<E = Id, P = Id, S = FormulaSource> {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub plan: Option<Id>,
+    pub plan: Option<P>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub named_fields: Option<Vec<NamedField>>,
+    pub named_fields: Option<Vec<NamedField<E>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub origin: Option<Id>,
+    pub origin: Option<E>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub field_parent: Option<Id>,
+    pub field_parent: Option<E>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub dimension_filter: Option<Id>,
+    pub dimension_filter: Option<E>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -174,197 +177,200 @@ pub struct Metadata {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asof: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_type: Option<FormulaSource>,
+    pub source_type: Option<S>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub target_plan: Option<Id>,
+    pub target_plan: Option<P>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Branch {
-    pub when: Id,
-    pub then_value: Id,
+pub struct Branch<E = Id> {
+    pub when: E,
+    pub then_value: E,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct NamedField {
+pub struct NamedField<E = Id> {
     pub name: String,
-    pub value: Id,
+    pub value: E,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(tag = "tag")]
-pub enum Expression {
+#[serde(
+    tag = "tag",
+    bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>")
+)]
+pub enum Expression<E = Id, P = Id, S = FormulaSource> {
     #[serde(rename = "field")]
     Field {
         #[serde(flatten)]
-        meta: Metadata,
-        plan: Id,
+        meta: Metadata<E, P, S>,
+        plan: P,
         name: String,
     },
     #[serde(rename = "literal")]
     Literal {
         #[serde(flatten)]
-        meta: Metadata,
+        meta: Metadata<E, P, S>,
         #[serde(default)]
         value: Value,
     },
     #[serde(rename = "null")]
     Null {
         #[serde(flatten)]
-        meta: Metadata,
+        meta: Metadata<E, P, S>,
     },
     #[serde(rename = "parameter")]
     Parameter {
         #[serde(flatten)]
-        meta: Metadata,
+        meta: Metadata<E, P, S>,
         name: String,
     },
     #[serde(rename = "binary")]
     Binary {
         #[serde(flatten)]
-        meta: Metadata,
+        meta: Metadata<E, P, S>,
         operator: Operator,
-        left: Id,
-        right: Id,
+        left: E,
+        right: E,
     },
     #[serde(rename = "compare")]
     Compare {
         #[serde(flatten)]
-        meta: Metadata,
+        meta: Metadata<E, P, S>,
         operator: Operator,
-        left: Id,
-        right: Id,
+        left: E,
+        right: E,
     },
     #[serde(rename = "boolean")]
     Boolean {
         #[serde(flatten)]
-        meta: Metadata,
+        meta: Metadata<E, P, S>,
         operator: Operator,
-        left: Id,
-        right: Id,
+        left: E,
+        right: E,
     },
     #[serde(rename = "unary")]
     Unary {
         #[serde(flatten)]
-        meta: Metadata,
+        meta: Metadata<E, P, S>,
         operator: Operator,
-        operand: Id,
+        operand: E,
     },
     #[serde(rename = "call")]
     Call {
         #[serde(flatten)]
-        meta: Metadata,
+        meta: Metadata<E, P, S>,
         name: String,
         #[serde(default)]
-        arguments: Vec<Id>,
+        arguments: Vec<E>,
     },
     #[serde(rename = "coalesce")]
     Coalesce {
         #[serde(flatten)]
-        meta: Metadata,
+        meta: Metadata<E, P, S>,
         #[serde(default)]
-        arguments: Vec<Id>,
+        arguments: Vec<E>,
     },
     #[serde(rename = "case")]
     Case {
         #[serde(flatten)]
-        meta: Metadata,
+        meta: Metadata<E, P, S>,
         #[serde(default)]
-        branches: Vec<Branch>,
-        default: Id,
+        branches: Vec<Branch<E>>,
+        default: E,
     },
     #[serde(rename = "in")]
     In {
         #[serde(flatten)]
-        meta: Metadata,
-        value: Id,
+        meta: Metadata<E, P, S>,
+        value: E,
         #[serde(default)]
-        candidates: Vec<Id>,
+        candidates: Vec<E>,
     },
     #[serde(rename = "in_query")]
     InQuery {
         #[serde(flatten)]
-        meta: Metadata,
-        value: Id,
-        candidate: Id,
-        candidate_source: FormulaSource,
+        meta: Metadata<E, P, S>,
+        value: E,
+        candidate: E,
+        candidate_source: S,
     },
     #[serde(rename = "null_check")]
     NullCheck {
         #[serde(flatten)]
-        meta: Metadata,
-        value: Id,
+        meta: Metadata<E, P, S>,
+        value: E,
     },
     #[serde(rename = "range_contains")]
     RangeContains {
         #[serde(flatten)]
-        meta: Metadata,
-        parameter: Id,
-        value: Id,
+        meta: Metadata<E, P, S>,
+        parameter: E,
+        value: E,
     },
     #[serde(rename = "aggregate")]
     Aggregate {
         #[serde(flatten)]
-        meta: Metadata,
+        meta: Metadata<E, P, S>,
         name: String,
-        metric: Id,
+        metric: E,
         #[serde(default)]
-        dimensions: Vec<Id>,
+        dimensions: Vec<E>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        metric_source: Option<FormulaSource>,
+        metric_source: Option<S>,
     },
     #[serde(rename = "window")]
     Window {
         #[serde(flatten)]
-        meta: Metadata,
+        meta: Metadata<E, P, S>,
         name: String,
-        metric: Id,
+        metric: E,
         #[serde(default)]
-        arguments: Vec<Id>,
+        arguments: Vec<E>,
         #[serde(default)]
-        partition_by: Vec<Id>,
+        partition_by: Vec<E>,
         #[serde(default)]
-        order_by: Vec<Id>,
+        order_by: Vec<E>,
     },
     #[serde(rename = "cube")]
     Cube {
         #[serde(flatten)]
-        meta: Metadata,
-        value: Id,
+        meta: Metadata<E, P, S>,
+        value: E,
     },
     #[serde(rename = "grouping_flag")]
     GroupingFlag {
         #[serde(flatten)]
-        meta: Metadata,
-        value: Id,
+        meta: Metadata<E, P, S>,
+        value: E,
     },
     #[serde(rename = "top")]
     Top {
         #[serde(flatten)]
-        meta: Metadata,
-        value: Id,
-        by: Id,
-        other: Id,
+        meta: Metadata<E, P, S>,
+        value: E,
+        by: E,
+        other: E,
         limit: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        input_source: Option<FormulaSource>,
+        input_source: Option<S>,
     },
     #[serde(rename = "pair")]
     Pair {
         #[serde(flatten)]
-        meta: Metadata,
+        meta: Metadata<E, P, S>,
         #[serde(default)]
-        values: Vec<Id>,
+        values: Vec<E>,
     },
     #[serde(rename = "value_union")]
     ValueUnion {
         #[serde(flatten)]
-        meta: Metadata,
+        meta: Metadata<E, P, S>,
         #[serde(default)]
-        alternatives: Vec<Id>,
+        alternatives: Vec<E>,
     },
     #[serde(rename = "relation")]
     Relation {
         #[serde(flatten)]
-        meta: Metadata,
-        parent: Id,
+        meta: Metadata<E, P, S>,
+        parent: E,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         identity: Option<crate::model::Physical>,
         target: crate::model::Physical,
@@ -372,50 +378,650 @@ pub enum Expression {
     #[serde(rename = "metric_relation")]
     MetricRelation {
         #[serde(flatten)]
-        meta: Metadata,
-        parent: Id,
-        key: Id,
-        value: Id,
-        value_source: FormulaSource,
+        meta: Metadata<E, P, S>,
+        parent: E,
+        key: E,
+        value: E,
+        value_source: S,
     },
     #[serde(rename = "record")]
     Record {
         #[serde(flatten)]
-        meta: Metadata,
-        plan: Id,
+        meta: Metadata<E, P, S>,
+        plan: P,
     },
     #[serde(rename = "property")]
     Property {
         #[serde(flatten)]
-        meta: Metadata,
-        parent: Id,
+        meta: Metadata<E, P, S>,
+        parent: E,
         name: String,
     },
     #[serde(rename = "result")]
     Result {
         #[serde(flatten)]
-        meta: Metadata,
+        meta: Metadata<E, P, S>,
     },
     #[serde(rename = "struct")]
     Struct {
         #[serde(flatten)]
-        meta: Metadata,
+        meta: Metadata<E, P, S>,
         name: String,
     },
     #[serde(rename = "unused")]
     Unused {
         #[serde(flatten)]
-        meta: Metadata,
+        meta: Metadata<E, P, S>,
         name: String,
     },
     #[serde(rename = "group")]
     Group {
         #[serde(flatten)]
-        meta: Metadata,
+        meta: Metadata<E, P, S>,
         #[serde(default)]
-        dimensions: Vec<Id>,
+        dimensions: Vec<E>,
     },
 }
+impl<E, P, S> Default for Metadata<E, P, S> {
+    fn default() -> Self {
+        Self {
+            plan: None,
+            field_name: None,
+            named_fields: None,
+            name: None,
+            origin: None,
+            field_parent: None,
+            dimension_filter: None,
+            description: None,
+            value_type: None,
+            value_kind: None,
+            metric_type: None,
+            kind: None,
+            inverse: None,
+            negated: None,
+            nonfinite: None,
+            asof: None,
+            source_type: None,
+            target_plan: None,
+        }
+    }
+}
+impl<E, P, S> Metadata<E, P, S> {
+    fn try_map_refs<E2, P2, S2>(
+        self,
+        expression: &mut impl FnMut(E) -> Result<E2, crate::CoreError>,
+        map_plan: &mut impl FnMut(P) -> Result<P2, crate::CoreError>,
+        source: &mut impl FnMut(S) -> Result<S2, crate::CoreError>,
+    ) -> Result<Metadata<E2, P2, S2>, crate::CoreError> {
+        Ok(Metadata {
+            plan: self.plan.map(&mut *map_plan).transpose()?,
+            field_name: self.field_name,
+            named_fields: self
+                .named_fields
+                .map(|fields| {
+                    fields
+                        .into_iter()
+                        .map(|f| {
+                            Ok(NamedField {
+                                name: f.name,
+                                value: expression(f.value)?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, crate::CoreError>>()
+                })
+                .transpose()?,
+            name: self.name,
+            origin: self.origin.map(&mut *expression).transpose()?,
+            field_parent: self.field_parent.map(&mut *expression).transpose()?,
+            dimension_filter: self.dimension_filter.map(&mut *expression).transpose()?,
+            description: self.description,
+            value_type: self.value_type,
+            value_kind: self.value_kind,
+            metric_type: self.metric_type,
+            kind: self.kind,
+            inverse: self.inverse,
+            negated: self.negated,
+            nonfinite: self.nonfinite,
+            asof: self.asof,
+            source_type: self.source_type.map(&mut *source).transpose()?,
+            target_plan: self.target_plan.map(&mut *map_plan).transpose()?,
+        })
+    }
+}
+impl<E, P, S> Expression<E, P, S> {
+    /// Map typed links without any JSON round-trip. Native ids and owned input
+    /// leaves share the exact same closed operator algebra.
+    pub(crate) fn try_map_refs<E2, P2, S2>(
+        self,
+        expression: &mut impl FnMut(E) -> Result<E2, crate::CoreError>,
+        map_plan: &mut impl FnMut(P) -> Result<P2, crate::CoreError>,
+        source: &mut impl FnMut(S) -> Result<S2, crate::CoreError>,
+    ) -> Result<Expression<E2, P2, S2>, crate::CoreError> {
+        Ok(match self {
+            Expression::Field { meta, plan, name } => Expression::Field {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                plan: map_plan(plan)?,
+                name: name,
+            },
+            Expression::Literal { meta, value } => Expression::Literal {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                value: value,
+            },
+            Expression::Null { meta } => Expression::Null {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+            },
+            Expression::Parameter { meta, name } => Expression::Parameter {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                name: name,
+            },
+            Expression::Binary {
+                meta,
+                operator,
+                left,
+                right,
+            } => Expression::Binary {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                operator: operator,
+                left: expression(left)?,
+                right: expression(right)?,
+            },
+            Expression::Compare {
+                meta,
+                operator,
+                left,
+                right,
+            } => Expression::Compare {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                operator: operator,
+                left: expression(left)?,
+                right: expression(right)?,
+            },
+            Expression::Boolean {
+                meta,
+                operator,
+                left,
+                right,
+            } => Expression::Boolean {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                operator: operator,
+                left: expression(left)?,
+                right: expression(right)?,
+            },
+            Expression::Unary {
+                meta,
+                operator,
+                operand,
+            } => Expression::Unary {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                operator: operator,
+                operand: expression(operand)?,
+            },
+            Expression::Call {
+                meta,
+                name,
+                arguments,
+            } => Expression::Call {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                name: name,
+                arguments: arguments
+                    .into_iter()
+                    .map(&mut *expression)
+                    .collect::<Result<Vec<_>, _>>()?,
+            },
+            Expression::Coalesce { meta, arguments } => Expression::Coalesce {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                arguments: arguments
+                    .into_iter()
+                    .map(&mut *expression)
+                    .collect::<Result<Vec<_>, _>>()?,
+            },
+            Expression::Case {
+                meta,
+                branches,
+                default,
+            } => Expression::Case {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                branches: branches
+                    .into_iter()
+                    .map(|b| {
+                        Ok(Branch {
+                            when: expression(b.when)?,
+                            then_value: expression(b.then_value)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, crate::CoreError>>()?,
+                default: expression(default)?,
+            },
+            Expression::In {
+                meta,
+                value,
+                candidates,
+            } => Expression::In {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                value: expression(value)?,
+                candidates: candidates
+                    .into_iter()
+                    .map(&mut *expression)
+                    .collect::<Result<Vec<_>, _>>()?,
+            },
+            Expression::InQuery {
+                meta,
+                value,
+                candidate,
+                candidate_source,
+            } => Expression::InQuery {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                value: expression(value)?,
+                candidate: expression(candidate)?,
+                candidate_source: source(candidate_source)?,
+            },
+            Expression::NullCheck { meta, value } => Expression::NullCheck {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                value: expression(value)?,
+            },
+            Expression::RangeContains {
+                meta,
+                parameter,
+                value,
+            } => Expression::RangeContains {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                parameter: expression(parameter)?,
+                value: expression(value)?,
+            },
+            Expression::Aggregate {
+                meta,
+                name,
+                metric,
+                dimensions,
+                metric_source,
+            } => Expression::Aggregate {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                name: name,
+                metric: expression(metric)?,
+                dimensions: dimensions
+                    .into_iter()
+                    .map(&mut *expression)
+                    .collect::<Result<Vec<_>, _>>()?,
+                metric_source: metric_source.map(&mut *source).transpose()?,
+            },
+            Expression::Window {
+                meta,
+                name,
+                metric,
+                arguments,
+                partition_by,
+                order_by,
+            } => Expression::Window {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                name: name,
+                metric: expression(metric)?,
+                arguments: arguments
+                    .into_iter()
+                    .map(&mut *expression)
+                    .collect::<Result<Vec<_>, _>>()?,
+                partition_by: partition_by
+                    .into_iter()
+                    .map(&mut *expression)
+                    .collect::<Result<Vec<_>, _>>()?,
+                order_by: order_by
+                    .into_iter()
+                    .map(&mut *expression)
+                    .collect::<Result<Vec<_>, _>>()?,
+            },
+            Expression::Cube { meta, value } => Expression::Cube {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                value: expression(value)?,
+            },
+            Expression::GroupingFlag { meta, value } => Expression::GroupingFlag {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                value: expression(value)?,
+            },
+            Expression::Top {
+                meta,
+                value,
+                by,
+                other,
+                limit,
+                input_source,
+            } => Expression::Top {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                value: expression(value)?,
+                by: expression(by)?,
+                other: expression(other)?,
+                limit: limit,
+                input_source: input_source.map(&mut *source).transpose()?,
+            },
+            Expression::Pair { meta, values } => Expression::Pair {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                values: values
+                    .into_iter()
+                    .map(&mut *expression)
+                    .collect::<Result<Vec<_>, _>>()?,
+            },
+            Expression::ValueUnion { meta, alternatives } => Expression::ValueUnion {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                alternatives: alternatives
+                    .into_iter()
+                    .map(&mut *expression)
+                    .collect::<Result<Vec<_>, _>>()?,
+            },
+            Expression::Relation {
+                meta,
+                parent,
+                identity,
+                target,
+            } => Expression::Relation {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                parent: expression(parent)?,
+                identity: identity,
+                target: target,
+            },
+            Expression::MetricRelation {
+                meta,
+                parent,
+                key,
+                value,
+                value_source,
+            } => Expression::MetricRelation {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                parent: expression(parent)?,
+                key: expression(key)?,
+                value: expression(value)?,
+                value_source: source(value_source)?,
+            },
+            Expression::Record { meta, plan } => Expression::Record {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                plan: map_plan(plan)?,
+            },
+            Expression::Property { meta, parent, name } => Expression::Property {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                parent: expression(parent)?,
+                name: name,
+            },
+            Expression::Result { meta } => Expression::Result {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+            },
+            Expression::Struct { meta, name } => Expression::Struct {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                name: name,
+            },
+            Expression::Unused { meta, name } => Expression::Unused {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                name: name,
+            },
+            Expression::Group { meta, dimensions } => Expression::Group {
+                meta: meta.try_map_refs(expression, map_plan, source)?,
+                dimensions: dimensions
+                    .into_iter()
+                    .map(&mut *expression)
+                    .collect::<Result<Vec<_>, _>>()?,
+            },
+        })
+    }
+}
+
+impl<E, P, S> Metadata<E, P, S> {
+    fn visit_refs<'a>(
+        &'a self,
+        expression: &mut impl FnMut(&'a E) -> Result<(), crate::CoreError>,
+        map_plan: &mut impl FnMut(&'a P) -> Result<(), crate::CoreError>,
+        source: &mut impl FnMut(&'a S) -> Result<(), crate::CoreError>,
+    ) -> Result<(), crate::CoreError> {
+        for value in [&self.origin, &self.field_parent, &self.dimension_filter]
+            .into_iter()
+            .flatten()
+        {
+            expression(value)?;
+        }
+        for value in [&self.plan, &self.target_plan].into_iter().flatten() {
+            map_plan(value)?;
+        }
+        if let Some(fields) = &self.named_fields {
+            for field in fields {
+                expression(&field.value)?;
+            }
+        }
+        if let Some(value) = &self.source_type {
+            source(value)?;
+        }
+        Ok(())
+    }
+}
+impl<E, P, S> Expression<E, P, S> {
+    pub(crate) fn visit_refs<'a>(
+        &'a self,
+        expression: &mut impl FnMut(&'a E) -> Result<(), crate::CoreError>,
+        map_plan: &mut impl FnMut(&'a P) -> Result<(), crate::CoreError>,
+        source: &mut impl FnMut(&'a S) -> Result<(), crate::CoreError>,
+    ) -> Result<(), crate::CoreError> {
+        match self {
+            Expression::Field { meta, plan, .. } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                map_plan(plan)?;
+            }
+            Expression::Literal { meta, .. } => {
+                meta.visit_refs(expression, map_plan, source)?;
+            }
+            Expression::Null { meta, .. } => {
+                meta.visit_refs(expression, map_plan, source)?;
+            }
+            Expression::Parameter { meta, .. } => {
+                meta.visit_refs(expression, map_plan, source)?;
+            }
+            Expression::Binary {
+                meta, left, right, ..
+            } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                expression(left)?;
+                expression(right)?;
+            }
+            Expression::Compare {
+                meta, left, right, ..
+            } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                expression(left)?;
+                expression(right)?;
+            }
+            Expression::Boolean {
+                meta, left, right, ..
+            } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                expression(left)?;
+                expression(right)?;
+            }
+            Expression::Unary { meta, operand, .. } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                expression(operand)?;
+            }
+            Expression::Call {
+                meta, arguments, ..
+            } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                for value in arguments {
+                    expression(value)?;
+                }
+            }
+            Expression::Coalesce {
+                meta, arguments, ..
+            } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                for value in arguments {
+                    expression(value)?;
+                }
+            }
+            Expression::Case {
+                meta,
+                branches,
+                default,
+                ..
+            } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                for branch in branches {
+                    expression(&branch.when)?;
+                    expression(&branch.then_value)?;
+                }
+                expression(default)?;
+            }
+            Expression::In {
+                meta,
+                value,
+                candidates,
+                ..
+            } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                expression(value)?;
+                for value in candidates {
+                    expression(value)?;
+                }
+            }
+            Expression::InQuery {
+                meta,
+                value,
+                candidate,
+                candidate_source,
+                ..
+            } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                expression(value)?;
+                expression(candidate)?;
+                source(candidate_source)?;
+            }
+            Expression::NullCheck { meta, value, .. } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                expression(value)?;
+            }
+            Expression::RangeContains {
+                meta,
+                parameter,
+                value,
+                ..
+            } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                expression(parameter)?;
+                expression(value)?;
+            }
+            Expression::Aggregate {
+                meta,
+                metric,
+                dimensions,
+                metric_source,
+                ..
+            } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                expression(metric)?;
+                for value in dimensions {
+                    expression(value)?;
+                }
+                if let Some(value) = metric_source {
+                    source(value)?;
+                }
+            }
+            Expression::Window {
+                meta,
+                metric,
+                arguments,
+                partition_by,
+                order_by,
+                ..
+            } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                expression(metric)?;
+                for value in arguments {
+                    expression(value)?;
+                }
+                for value in partition_by {
+                    expression(value)?;
+                }
+                for value in order_by {
+                    expression(value)?;
+                }
+            }
+            Expression::Cube { meta, value, .. } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                expression(value)?;
+            }
+            Expression::GroupingFlag { meta, value, .. } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                expression(value)?;
+            }
+            Expression::Top {
+                meta,
+                value,
+                by,
+                other,
+                input_source,
+                ..
+            } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                expression(value)?;
+                expression(by)?;
+                expression(other)?;
+                if let Some(value) = input_source {
+                    source(value)?;
+                }
+            }
+            Expression::Pair { meta, values, .. } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                for value in values {
+                    expression(value)?;
+                }
+            }
+            Expression::ValueUnion {
+                meta, alternatives, ..
+            } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                for value in alternatives {
+                    expression(value)?;
+                }
+            }
+            Expression::Relation { meta, parent, .. } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                expression(parent)?;
+            }
+            Expression::MetricRelation {
+                meta,
+                parent,
+                key,
+                value,
+                value_source,
+                ..
+            } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                expression(parent)?;
+                expression(key)?;
+                expression(value)?;
+                source(value_source)?;
+            }
+            Expression::Record { meta, plan, .. } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                map_plan(plan)?;
+            }
+            Expression::Property { meta, parent, .. } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                expression(parent)?;
+            }
+            Expression::Result { meta, .. } => {
+                meta.visit_refs(expression, map_plan, source)?;
+            }
+            Expression::Struct { meta, .. } => {
+                meta.visit_refs(expression, map_plan, source)?;
+            }
+            Expression::Unused { meta, .. } => {
+                meta.visit_refs(expression, map_plan, source)?;
+            }
+            Expression::Group {
+                meta, dimensions, ..
+            } => {
+                meta.visit_refs(expression, map_plan, source)?;
+                for value in dimensions {
+                    expression(value)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Expression {
     pub fn tag(&self) -> &'static str {
         match self {
@@ -1064,6 +1670,9 @@ pub struct Expressions {
     global_ids: bool,
 }
 impl Expressions {
+    pub(crate) fn standalone() -> Self {
+        Self {nodes:BTreeMap::new(),next:1,global_ids:false}
+    }
     pub fn get(&self, id: usize) -> Option<&Expression> {
         self.nodes.get(&id)
     }

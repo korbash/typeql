@@ -77,14 +77,16 @@ fn saved_broken_constructor_keeps_other_models_available_to_a_cold_lua_vm() {
     fs::write(&path, broken).unwrap();
     runtime.did_save(&path);
     runtime.wait(|| false).unwrap();
-    // The saved file now has a syntax error: its scopes no longer match the
-    // text, so the model has no answer there (returns with migration step 4).
-    // A second reader of the same model answers the same, without Lua.
-    assert!(hover(&mut writer, root).is_null());
+    // Architecture §6.5 preserves the current declaration outside broken Left.
+    let warm = hover(&mut writer, root);
+    current(&warm, "**dimension:** [`Right`]");
+    current(&warm, "): [`Bool`]");
     drop(writer);
     let mut cold = Worker::default();
     cold.attach(runtime);
-    assert!(hover(&mut cold, root).is_null());
+    let restored = hover(&mut cold, root);
+    current(&restored, "**dimension:** [`Right`]");
+    current(&restored, "): [`Bool`]");
     let diagnostics = requests::evaluate_diagnostic(
         &mut cold,
         root,

@@ -52,6 +52,32 @@ impl Registry {
             expansions: std::cell::Cell::new(0),
         }
     }
+    pub(crate) fn insert_view(&mut self, mut data: Source) -> Result<Id> {
+        let input = data
+            .input
+            .take()
+            .map(|value| self.insert_view(*value))
+            .transpose()?;
+        let alternatives = std::mem::take(&mut data.alternatives)
+            .into_iter()
+            .map(|value| self.insert_view(value))
+            .collect::<Result<Vec<_>>>()?;
+        let branches = std::mem::take(&mut data.branches)
+            .into_iter()
+            .map(|value| self.insert_view(value))
+            .collect::<Result<Vec<_>>>()?;
+        let id = crate::context::with(|c| c.view_id());
+        self.records.insert_ephemeral(
+            id,
+            Record {
+                data,
+                input,
+                alternatives,
+                branches,
+            },
+        );
+        Ok(id)
+    }
     fn put_record(&mut self, id: Id, record: Record) -> Result<()> {
         if self
             .records

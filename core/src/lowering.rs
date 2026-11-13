@@ -394,26 +394,6 @@ pub(crate) fn apply(request: &Value) -> Result<Value> {
     result["public"] = crate::set_requests::evaluate(&public)?;
     Ok(result)
 }
-fn storage(dtype: &Value, null_key: &Value) -> Result<Value> {
-    Ok(
-        crate::set_requests::evaluate(&json!({"method":"storage","left":dtype,"null":null_key}))?
-            ["value"]["kind"]
-            .clone(),
-    )
-}
-fn instant(raw: Value, metric: &crate::metric_operation::Operand, null: &Value) -> Result<Value> {
-    let conversion = crate::temporal::evaluate(
-        &json!({"method":"instant_cast","kind":storage(&json!(metric.dtype),null)?}),
-    )?;
-    Ok(if conversion == "cast" {
-        raw
-    } else {
-        call(
-            conversion.as_str().ok_or("missing instant conversion")?,
-            vec![raw],
-        )
-    })
-}
 pub(crate) fn binary(request: &Value) -> Result<Value> {
     binary_inferred(request, None)
 }
@@ -429,40 +409,28 @@ pub(crate) fn binary_inferred(
                    expected: &Value,
                    receiver: &crate::metric_operation::Operand|
      -> Result<crate::metric_operation::Operand> {
-        let kind = arg["kind"].as_str().unwrap_or("");
-        let carrier = match kind {
-            "nil" => "Null",
-            "boolean" => "Bool",
-            "number" => "Number",
-            "string" => "String",
-            _ => return Err(format!("unsupported TypeQL literal type {kind}").into()),
-        };
-        let dtype = if kind == "nil" {
-            expected.clone()
-        } else {
-            semantics["builtins"][carrier].clone()
-        };
-        crate::metrics::evaluate(
-            &json!({"method":"ensure_literal","is_null":kind=="nil","left":{"kind":storage(&dtype,&semantics["null"])?},"right":{"kind":storage(expected,&semantics["null"])?}}),
-        )?;
-        let node = if kind == "nil" {
-            json!({"tag":"null"})
-        } else if arg["literal"]["nonfinite"] == true {
-            json!({"tag":"literal","nonfinite":true})
-        } else {
-            json!({"tag":"literal","value":arg["literal"]})
-        };
-        let id = crate::arena::put(node)?;
+        let kind = crate::semantic_plan::LiteralKind::parse(arg["kind"].as_str().unwrap_or(""))?;
+        let plan = crate::context::with_sets(|engine| {
+            crate::semantic_plan::literal::<usize, usize, crate::formula::FormulaSource>(
+                engine,
+                kind,
+                &arg["literal"],
+                Some(expected.as_str().ok_or("missing expected type")?),
+                &semantics,
+                false,
+            )
+        })?;
+        let id = plan.plan.intern()?;
         Ok(crate::metric_operation::Operand {
             id: None,
             shape: crate::catalog::MetricShape::Scalar,
-            dtype: expected.as_str().ok_or("missing expected type")?.into(),
-            returns: expected.as_str().unwrap().into(),
+            dtype: plan.dtype.clone(),
+            returns: plan.dtype,
             source: receiver.source(),
             source_id: receiver.source_id,
             expression: Some(id),
             formula: Some(id),
-            nullable: kind == "nil",
+            nullable: plan.nullable,
             true_refinements: Vec::new(),
             false_refinements: Vec::new(),
         })
@@ -478,12 +446,12 @@ pub(crate) fn binary_inferred(
             .first()
             .ok_or("binary operation requires a metric")?,
     )?;
-    let mut left = if request["left"]["handle"].is_null() {
+    let left = if request["left"]["handle"].is_null() {
         literal(&request["left"], &json!(first.dtype), &first)?
     } else {
         crate::metric_operation::Operand::metric(&request["left"]["handle"])?
     };
-    let mut right = if request["right"]["handle"].is_null() {
+    let right = if request["right"]["handle"].is_null() {
         literal(&request["right"], &json!(left.dtype), &first)?
     } else {
         crate::metric_operation::Operand::metric(&request["right"]["handle"])?
@@ -502,123 +470,85 @@ pub(crate) fn binary_inferred(
             semantics[key] = json!(node);
         }
     }
-    let temporal = crate::set_requests::evaluate(&semantics)?;
-    let temporal = &temporal["value"];
+    use serde::Deserialize;
     let op = request["operator"]
         .as_str()
         .ok_or("missing binary operator")?;
-    if temporal["swap"] == true {
-        std::mem::swap(&mut left, &mut right);
-    }
-    let receiver =
-        if left.source().is_object() && crate::metric_operation::source(&left)?["key"] != "unit" {
-            left.clone()
-        } else if right.source().is_object()
-            && crate::metric_operation::source(&right)?["key"] != "unit"
-        {
-            right.clone()
-        } else {
-            first.clone()
-        };
-    if !request["right"]["handle"].is_null()
-        && temporal.is_null()
-        && !request["left"]["handle"].is_null()
-    {
-        for operand in [&left, &right] {
-            let tag = crate::arena::node(operand.expression.ok_or("missing binary operand")?)?
-                ["tag"]
-                .clone();
-            crate::metrics::evaluate(
-                &json!({"method":"ensure_source","left":crate::metric_operation::source(operand)?,"right":crate::metric_operation::source(&receiver)?,"has_expected":true,"expression_tag":tag}),
-            )?;
-        }
-    }
-    if temporal.is_null() {
-        let accepted = if op == ".." { "string" } else { "number" };
-        for metric in [&left, &right] {
-            crate::metrics::evaluate(
-                &json!({"method":"kind","name":op,"left":{"shape":json!(metric.shape),"kind":storage(&json!(metric.dtype),&semantics["null"])?},"accepted":{accepted:true}}),
-            )?;
-        }
-    }
-    let nullable = left.nullable || right.nullable;
-    let mut returns = if temporal.is_object() {
-        temporal["type"].clone()
-    } else {
-        semantics["builtins"][if op == ".." { "String" } else { "Number" }].clone()
+    let operator =
+        crate::formula::Operator::deserialize(serde::de::value::StrDeserializer::<
+            serde::de::value::Error,
+        >::new(if op == ".." { "||" } else { op }))
+        .map_err(|e| crate::CoreError::Invalid(format!("invalid binary operator: {e}")))?;
+    let operand = |metric: crate::metric_operation::Operand, key: &str| -> Result<_> {
+        let source_key = crate::metric_operation::source(&metric)?["key"]
+            .as_str()
+            .ok_or("missing binary source key")?
+            .to_owned();
+        let expression = metric.expression.ok_or("missing binary operand")?;
+        let value = &request["semantics"][format!("{key}_literal")];
+        Ok(crate::semantic_plan::Operand {
+            expression,
+            formula: metric.formula.unwrap_or(expression),
+            dtype: metric.dtype,
+            temporal_type: semantics[key].as_str().unwrap_or("0").into(),
+            inference_type: request["semantics"][key].as_str().unwrap_or("0").into(),
+            shape: metric.shape,
+            nullable: metric.nullable,
+            source: (metric.source, metric.source_id, metric.id.or(first.id)),
+            source_key,
+            parameter: crate::arena::typed(expression)?.tag() == "parameter",
+            literal: request[key]["handle"].is_null(),
+            literal_integral: if value.is_null() {
+                None
+            } else {
+                Some(value.as_f64().is_some_and(|v| v.fract() == 0.))
+            },
+        })
     };
-    if temporal.is_null() {
-        let mut inference = semantics.clone();
-        inference["method"] = json!("binary_type");
-        inference["left"] = request["semantics"]["left"].clone();
-        inference["right"] = request["semantics"]["right"].clone();
-        inference["nullable"] = json!(nullable);
-        let infer = || {
-            let value = crate::set_requests::evaluate(&inference)?;
-            serde_json::from_value::<Option<String>>(value["value"].clone()).map_err(|e| {
-                crate::CoreError::Internal(format!("invalid inferred binary type: {e}"))
-            })
-        };
-        let inferred = if let Some(mut key) = inference_key {
-            key.parameters["nullable"] = json!(nullable);
-            crate::context::with(|c| c.store.cell_infer_type(&key, infer))?
-        } else {
-            infer()?
-        };
-        if let Some(inferred) = inferred {
-            returns = json!(inferred);
-        }
-    }
-    let mut nodes = serde_json::Map::new();
-    for key in ["expression", "formula"] {
-        let a = json!(left.node(key));
-        let b = json!(right.node(key));
-        let mut node = match temporal["action"].as_str() {
-            Some("elapsed") => call(
-                "elapsed_seconds",
-                vec![
-                    instant(a, &left, &semantics["null"])?,
-                    instant(b, &right, &semantics["null"])?,
-                ],
-            ),
-            Some("add") => call(
-                temporal["call"]
-                    .as_str()
-                    .ok_or("missing temporal addition")?,
-                vec![
-                    instant(a, &left, &semantics["null"])?,
-                    if temporal["negate"] == true {
-                        json!({"tag":"unary","operator":"-","operand":b})
+    let left = operand(left, "left")?;
+    let right = operand(right, "right")?;
+    let mut inference_key = inference_key;
+    let result: crate::semantic_plan::BinaryValue<_, _, usize, crate::formula::FormulaSource> =
+        crate::context::with_sets(|engine| {
+            crate::semantic_plan::binary(
+                engine,
+                operator,
+                left,
+                right,
+                &semantics,
+                |engine, query| {
+                    if let Some(mut key) = inference_key.take() {
+                        key.parameters["nullable"] = json!(query.nullable);
+                        crate::context::with(|c| {
+                            c.store.cell_infer_type(&key, || {
+                                crate::semantics::binary_type(engine, query)
+                            })
+                        })
                     } else {
-                        b
-                    },
-                ],
-            ),
-            _ => json!({"tag":"binary","operator":if op==".." {"||"}else{op},"left":a,"right":b}),
-        };
-        // Calendar-day results must retain DATE storage. In Snowflake, a DATE
-        // and a midnight timestamp compare differently inside an ARRAY key.
-        if temporal["date_result"] == true {
-            node = call("cast_date", vec![node]);
-        }
-        nodes.insert(key.into(), node);
-    }
+                        crate::semantics::binary_type(engine, query)
+                    }
+                },
+            )
+        })?;
+    let (source, source_id, source_metric) = result.source;
+    let expression = result.expression.intern()?;
+    let formula = result.formula.intern()?;
     let mut scalar = semantics.clone();
     scalar["method"] = json!("scalar_result");
-    scalar["left"] = returns;
+    scalar["left"] = json!(result.returns);
     let draft = crate::metric_create::Draft {
-        source: receiver.source(),
-        source_id: Some(receiver.source_id),
-        nullable: Some(nullable),
+        source,
+        source_id: Some(source_id),
+        nullable: Some(result.nullable),
         parents: parents.iter().filter_map(Value::as_u64).collect(),
         ..Default::default()
     };
     let mut out = crate::metric_create::create(
-        &json!({"scalar":scalar,"expression":nodes.remove("expression").unwrap(),"formula":nodes.remove("formula").unwrap()}),
+        &json!({"scalar":scalar,"expression":expression,"formula":formula}),
         draft,
     )?;
-    out["source"] = crate::context::with(|c| c.catalog.borrow().sources.handle(receiver.source_id));
-    out["source_metric"] = json!(receiver.id.or(first.id));
+    out["source"] = crate::context::with(|c| c.catalog.borrow().sources.handle(source_id));
+    out["source_metric"] = json!(source_metric);
     Ok(out)
 }
 

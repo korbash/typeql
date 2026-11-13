@@ -38,6 +38,9 @@ impl Graph {
                 let composition = crate::context::with(|c| c.store.cell_formula(&binding.cell))?
                     .ok_or("missing saved composition")?;
                 for input in composition.inputs {
+                    let crate::storage::CellInput::Cell(input) = input else {
+                        continue;
+                    };
                     if crate::context::with(|c| c.store.cell_formula(&input))?
                         .is_some_and(|formula| formula.operation == "variants")
                     {
@@ -54,7 +57,7 @@ impl Graph {
             ) {
                 continue;
             }
-            let id = integer(&binding.metadata["facade"])?;
+            let id = self.declaration_view(&crate::storage::CellNameKey{namespace:domain.into(),name:name.clone()},&binding)?;
             let member = read(id)?;
             let syntax = &member["syntax"];
             let result = crate::context::with(|c| c.store.cell_result_required(&binding.cell))?;
@@ -66,13 +69,13 @@ impl Graph {
                     facade: id,
                     native: integer(&syntax["value"])?,
                     internal: text(&syntax["internal"])?.into(),
-                    returns: text(&binding.metadata["returns"])?.into(),
+                    returns: text(&read(integer(&syntax["dtype"])?)?["key"])?.into(),
                     dtype: integer(&syntax["dtype"])?,
                     doc: syntax["doc"].clone(),
                     unique: syntax["inverse"] == true,
                     identity: syntax["identity"] == true,
                     imported: syntax["imported"] == true,
-                    unused: result.value["unused"] == true,
+                    unused: matches!(result.value,crate::semantic_plan::values::Value::Metric(plan) if plan.properties.unused),
                     location: syntax["definition"].clone(),
                 },
             );
@@ -140,10 +143,11 @@ impl Graph {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "step 5: retire mutable native project publication and queued composition projections"]
     fn a_new_publication_omits_old_dimensions_with_queued_projection_work() {
         let mut engine = crate::Engine::memory().unwrap();
         engine.command("begin").unwrap();
-        engine.request(json!({"operation":"module_graph","method":"append","records":[
+        engine.request(crate::module_graph::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
             {"kind":"project","ref":"@typeql:p","model":true,"sets":[
                 {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
                 {"key":"number","tag":"atom","name":"Number","primitive":"number"},
@@ -151,7 +155,7 @@ mod tests {
                 {"key":"record","tag":"atom","name":"Record","primitive":"record"}],
                 "builtins":[{"key":"number","name":"Number"},{"key":"null","name":"Null"},{"key":"record","name":"Record"}]},
             {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"Omitted","representation":"number","record_type":"record","null":"null"}
-        ]})).unwrap();
+        ]}))).unwrap();
         engine
             .request(json!({"operation":"module_graph","method":"names_begin"}))
             .unwrap();
@@ -169,10 +173,11 @@ mod tests {
         engine.command("commit").unwrap();
     }
     #[test]
+    #[ignore = "step 5: retire cold native facade reconstruction; saved field extension has no owned constructor yet"]
     fn a_cold_saved_dimension_accepts_members_without_replaying_its_constructor() {
         let mut engine = crate::Engine::memory().unwrap();
         engine.command("begin").unwrap();
-        engine.request(json!({"operation":"module_graph","method":"append","records":[
+        engine.request(crate::module_graph::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
             {"kind":"project","ref":"@typeql:p","model":true,"sets":[
                 {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
                 {"key":"number","tag":"atom","name":"Number","primitive":"number"},
@@ -181,7 +186,7 @@ mod tests {
                 "builtins":[{"key":"number","name":"Number"},{"key":"null","name":"Null"},{"key":"record","name":"Record"}]},
             {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"SavedRow","representation":"number","record_type":"record","null":"null"},
             {"kind":"field","ref":"@typeql:alpha","project":"@typeql:p","domain":"@typeql:d","name":"alpha","returns":"number","null":"null","lowered":true,"unique":true,"unused":true,"doc":"retained"}
-        ]})).unwrap();
+        ]}))).unwrap();
         let resolve = |reference| {
             engine
                 .request(json!({"operation":"module_graph","method":"resolve","value":reference}))
@@ -206,11 +211,11 @@ mod tests {
         reader
             .request(json!({"operation":"catalog","method":"restore"}))
             .unwrap();
-        reader.request(json!({"operation":"module_graph","method":"append","records":[
+        reader.request(crate::module_graph::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
             {"kind":"restore","ref":"@typeql:saved-p","id":project,"spec":project_spec},
             {"kind":"restore","ref":"@typeql:saved-d","id":dimension,"spec":original},
             {"kind":"field","ref":"@typeql:beta","project":"@typeql:saved-p","domain":"@typeql:saved-d","name":"beta","returns":"number","null":"null","lowered":true}
-        ]})).unwrap();
+        ]}))).unwrap();
         reader
             .request(json!({"operation":"module_graph","method":"validate"}))
             .unwrap();

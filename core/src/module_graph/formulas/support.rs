@@ -163,7 +163,10 @@ impl Graph {
         let fields = self.row_fields(record, &narrowed, &[], &mut inputs)?;
         let formula = CellFormula {
             operation: "defined".into(),
-            inputs,
+            inputs: (inputs)
+                .into_iter()
+                .map(crate::storage::CellInput::Cell)
+                .collect(),
             literals: Value::Null,
         };
         let cell = crate::context::with(|c| c.store.cell_put(&formula))?;

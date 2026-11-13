@@ -307,7 +307,7 @@ impl ModelBuilder {
     pub fn inspect(&self, params: &Value, cancel: impl Fn() -> bool) -> Result<Value, String> {
         self.wait(cancel)?;
         self.host.read_model(
-            json!({"kind":"inspect","namespace":params["namespace"],"name":params["name"]}),
+            json!({"kind":"inspect","namespace":params["namespace"],"name":params["name"],"cell":params["cell"]}),
         )
     }
     pub fn report(&self) -> Result<Value, String> {

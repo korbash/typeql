@@ -1,12 +1,22 @@
 //! Function and method call dispatch; ordinary metric application.
 use super::*;
 impl Graph {
+    /// A method receiver may have several transport facades for one Cell.
+    /// Native invocation and original saved-formula construction normalize it once.
+    pub(super) fn call_arguments(&self,record:&Value,callee:&Expression)->Result<Vec<Value>> {
+        let mut arguments=record["arguments"].as_array().ok_or("missing call arguments")?.clone();
+        if record["builtin"].is_null() && callee.method.is_some() {
+            if let Some(reference)=arguments.first().and_then(|argument|argument.get("reference")) {
+                let id=integer(&self.resolve(reference)?)?;
+                let same_receiver=id==callee.facade || self.reference_cell(reference)?==callee.cell;
+                if same_receiver {arguments.remove(0);}
+            }
+        }
+        Ok(arguments)
+    }
     pub(super) fn call(&mut self, record: &Value) -> Result<()> {
         let callee = self.expression(&record["callee"])?;
-        let mut arguments = record["arguments"]
-            .as_array()
-            .ok_or("missing call arguments")?
-            .clone();
+        let arguments=self.call_arguments(record,&callee)?;
         let mut inputs = vec![callee.cell.clone()];
         if let Some(builtin) = record["builtin"].as_str() {
             let formula = self.argument_formula(&Value::Array(arguments.clone()), &mut inputs)?;
@@ -46,20 +56,6 @@ impl Graph {
         }
         if let Some(method) = callee.method.clone() {
             let name = method.as_str();
-            let first = arguments
-                .first()
-                .and_then(|v| v.get("reference"))
-                .map(|v| self.resolve(v))
-                .transpose()?
-                .as_ref()
-                .and_then(Value::as_u64);
-            if first == Some(callee.facade)
-                || first
-                    .and_then(|id| self.expression(&json!(id)).ok())
-                    .is_some_and(|value| value.namespace.is_some() && value.facade == callee.facade)
-            {
-                arguments.remove(0);
-            }
             let formula_arguments =
                 self.argument_formula(&Value::Array(arguments.clone()), &mut inputs)?;
             if name == "inverse" {

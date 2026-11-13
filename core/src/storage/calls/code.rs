@@ -26,6 +26,13 @@ fn unavailable(reason: impl std::fmt::Display) -> CoreError {
     CoreError::Invalid(format!("constructor memo: {reason}"))
 }
 fn definition(db: &Store, id: u64) -> Result<Definition> {
+    if let Some(value) = crate::context::with(|c| {
+        std::ptr::eq(c.store.as_ref(), db)
+            .then(|| c.views.borrow().get(&id).cloned())
+            .flatten()
+    }) {
+        return serde_json::from_value(value).map_err(|e| CoreError::Internal(e.to_string()));
+    }
     db.record_bytes(Role::Definition, &id)?
         .map(|(_, bytes)| decode::<Record<Definition>>(&bytes))
         .transpose()?
@@ -40,16 +47,22 @@ fn object(db: &Store, id: u64) -> Result<Value> {
     if crate::project_stores::temporary(id) {
         return Err(unavailable("temporary project argument"));
     }
-    match definition(db, id)? {
+    let definition = definition(db, id)?;
+    if matches!(
+        &definition,
+        Definition::Expression { .. } | Definition::NamespaceEntry { .. }
+    ) {
+        if let Some(CellInput::Name(name)) = definition.memo_reference(db)? {
+            return Ok(json!({"name":name}));
+        }
+    }
+    match definition {
         Definition::Project { name, dialect, .. } => {
             Ok(json!({"project":true,"name":name,"dialect":dialect}))
         }
         Definition::Dimension {
             cell: Some(cell), ..
-        } => {
-            let composition = db.cell_name(&cell, "*")?.map(|name| name.cell);
-            Ok(json!({"cell":cell,"composition":composition}))
-        }
+        } => Ok(json!({"cell":cell})),
         Definition::Expression {
             cell: Some(cell), ..
         }
@@ -137,6 +150,9 @@ fn module(db: &Store, name: &str, versions: &mut BTreeMap<String, String>) -> Re
     let id = db
         .find_selected_id(Role::Definition, &format!("module:{name}"))?
         .ok_or_else(|| unavailable(format!("module code unavailable: {name}")))?;
+    if modules::cell_exports(db, id, &mut HashSet::new())? {
+        return Ok(());
+    }
     let Definition::Module { path, .. } = definition(db, id)? else {
         return Err(unavailable("invalid module code"));
     };
@@ -153,9 +169,6 @@ fn source(db: &Store, path: &str, versions: &mut BTreeMap<String, String>) -> Re
         return Err(unavailable("syntax recovery is active"));
     }
     let policy = db.code_policy(&mut file)?;
-    if !policy.conservative.is_empty() {
-        return Err(unavailable(policy.conservative.join("; ")));
-    }
     versions.insert(
         path.into(),
         file.semantic_hash
@@ -234,5 +247,92 @@ pub(super) fn signature(db: &Store, request: &Value) -> Result<String> {
         environment,
         arguments,
     ))?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(format!("{:x}",Sha256::digest(bytes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn named_argument_keeps_its_exact_name_across_rebind_without_merging_aliases() {
+        let db = Store::memory().unwrap();
+        let save = |value: Value| {
+            let id = db.allocate().unwrap();
+            let body: Definition = serde_json::from_value(value).unwrap();
+            db.save(Role::Definition, &id, &body).unwrap();
+            id
+        };
+        let domain = save(
+            json!({"kind":"Dimension","cell":"domain","key":"domain-key","name":"Item","definition":null,"description":null,"alias":false,"literal_variants":null,"owner":null,"metadata":null,"shape":null,"canonical":null}),
+        );
+        let named = |name: &str, cell: &str| {
+            save(
+                json!({"kind":"Expression","cell":cell,"syntax":{"value":1,"dtype":2,"domain":domain,"declaration":true,"name":name}}),
+            )
+        };
+        let a = object(&db, named("a", "old")).unwrap();
+        assert_eq!(a, json!({"name":{"namespace":"domain","name":"a"}}));
+        assert_eq!(a, object(&db, named("a", "new")).unwrap());
+        assert_ne!(
+            a,
+            object(&db, named("b", "old")).unwrap(),
+            "aliases must preserve their selected Name provenance"
+        );
+        let anonymous =
+            save(json!({"kind":"Expression","cell":"old","syntax":{"value":1,"dtype":2}}));
+        assert_eq!(object(&db, anonymous).unwrap(), json!({"cell":"old"}));
+    }
+    #[test]
+    fn write_only_code_does_not_disable_memo_or_add_output_files_to_its_key() {
+        let root = std::env::temp_dir().join(format!(
+            "typeql-call-code-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("consumer.lua");
+        std::fs::write(&path,"return function() local out=assert(io.open('witness','ab'));out:write('x');out:close();return 1 end\n").unwrap();
+        let db = Store::memory().unwrap();
+        db.prepare(root.to_str().unwrap(), "engine").unwrap();
+        db.file(path.to_str().unwrap()).unwrap();
+        let id = db.allocate().unwrap();
+        let function = |opaque| {
+            serde_json::from_value::<Definition>(json!({"kind":"Function","path":path,"selector":"returned","native_id":null,"line":1,"last":1,"parameters":[],"vararg":false,"documentation":null,"opaque":opaque})).unwrap()
+        };
+        db.save(Role::Definition, &id, &function(false)).unwrap();
+        let request = json!({"function_id":id,"arguments":[]});
+        let before = signature(&db, &request).unwrap();
+        std::fs::write(root.join("witness"), "xxx").unwrap();
+        assert_eq!(before, signature(&db, &request).unwrap());
+        assert!(
+            db.source_record(root.join("witness").to_str().unwrap())
+                .unwrap()
+                .is_none(),
+            "write-only outputs are not source inputs"
+        );
+        let group = db.allocate().unwrap();
+        db.save(
+            Role::Definition,
+            &group,
+            &Definition::Group {
+                members: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+        // Validate the same object-argument semantic body without a wire
+        // reference adapter or an unrelated active engine context.
+        assert!(object(&db, group)
+            .unwrap_err()
+            .to_string()
+            .contains("mutable Lua state"));
+        db.save(Role::Definition, &id, &function(true)).unwrap();
+        assert!(signature(&db, &request)
+            .unwrap_err()
+            .to_string()
+            .contains("opaque closure state"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

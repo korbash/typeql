@@ -279,18 +279,17 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             Ok(json!(false))
         }
         "ensure_literal" => {
-            if request["is_null"] != true
-                && !right.is_null()
-                && right["kind"] != "any"
-                && right["kind"] != left["kind"]
-            {
-                return Err(format!(
-                    "literal type {} is incompatible with expected {}",
-                    left["name"].as_str().unwrap_or(""),
-                    right["name"].as_str().unwrap_or("")
-                )
-                .into());
-            }
+            require_literal(
+                request["is_null"] == true,
+                left["kind"].as_str().unwrap_or(""),
+                if right.is_null() {
+                    None
+                } else {
+                    Some(right["kind"].as_str().unwrap_or(""))
+                },
+                left["name"].as_str().unwrap_or(""),
+                right["name"].as_str().unwrap_or(""),
+            )?;
             Ok(Value::Null)
         }
         "scalar" => {
@@ -367,4 +366,20 @@ pub(crate) fn visible(request: &Value) -> bool {
                 .into_iter()
                 .flatten()
                 .any(|v| v == &Value::Bool(true)))
+}
+
+pub(crate) fn require_literal(
+    is_null: bool,
+    actual_kind: &str,
+    expected_kind: Option<&str>,
+    actual_name: &str,
+    expected_name: &str,
+) -> Result<(), crate::CoreError> {
+    if !is_null && expected_kind.is_some_and(|kind| kind != "any" && kind != actual_kind) {
+        return Err(format!(
+            "literal type {actual_name} is incompatible with expected {expected_name}"
+        )
+        .into());
+    }
+    Ok(())
 }

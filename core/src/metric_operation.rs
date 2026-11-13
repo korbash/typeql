@@ -1,5 +1,6 @@
 //! Builtin operations validate, infer and construct formulas in one native call.
 use serde_json::{json, Value};
+mod basic;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 #[derive(serde::Deserialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
@@ -155,34 +156,27 @@ fn argument(
         }
         return Ok(m);
     }
-    let name = match a["kind"].as_str().unwrap_or("") {
-        "nil" => "Null",
-        "boolean" => "Bool",
-        "number" => "Number",
-        "string" => "String",
-        v => return Err(format!("unsupported TypeQL literal type {v}").into()),
-    };
-    let carrier = builtin(s, name)?;
-    let dtype = expected.unwrap_or(&carrier);
-    let is_null = a["kind"] == "nil";
-    crate::metrics::evaluate(
-        &json!({"method":"ensure_literal","is_null":is_null,"left":{"kind":kind(&carrier,s)?,"name":carrier},"right":{"kind":kind(dtype,s)?,"name":dtype}}),
-    )?;
-    let node = if is_null {
-        json!({"tag":"null"})
-    } else if a["value"]["nonfinite"] == true {
-        json!({"tag":"literal","nonfinite":true})
-    } else {
-        json!({"tag":"literal","value":a["value"]})
-    };
-    let id = crate::arena::put(node)?;
-    let dtype = dtype.as_str().ok_or("missing literal type")?.to_owned();
+    let kind = crate::semantic_plan::LiteralKind::parse(a["kind"].as_str().unwrap_or(""))?;
+    let plan = crate::context::with_sets(|engine| {
+        crate::semantic_plan::literal::<usize, usize, crate::formula::FormulaSource>(
+            engine,
+            kind,
+            &a["value"],
+            expected
+                .map(|value| value.as_str().ok_or("missing literal type"))
+                .transpose()?,
+            s,
+            true,
+        )
+    })?;
+    let id = plan.plan.intern()?;
+    let dtype = plan.dtype;
     Ok(Operand {
         id: None,
         shape: crate::catalog::MetricShape::Scalar,
         returns: dtype.clone(),
         dtype,
-        nullable: is_null,
+        nullable: plan.nullable,
         source: receiver.source(),
         source_id: receiver.source_id,
         expression: Some(id),
@@ -196,18 +190,6 @@ fn combine(a: &Value, b: &Value, mode: &str, s: &Value) -> Result<Value> {
         &json!({"method":"merge_metric","left":a,"right":b,"mode":mode,"null":s["null"]}),
     )?["value"]["type"]
         .clone())
-}
-fn refs(
-    op: &str,
-    a: &Operand,
-    b: Option<&Operand>,
-    literal: &Value,
-    negated: bool,
-) -> Result<Value> {
-    crate::metrics::evaluate(
-        &json!({"method":"refinements","operator":op,"literal":literal,"negated":negated,
-        "left_true":a.true_refinements,"left_false":a.false_refinements,"right_true":b.map(|v|&v.true_refinements),"right_false":b.map(|v|&v.false_refinements)}),
-    )
 }
 fn nullable(policy: &str, values: &[Operand]) -> Result<Value> {
     let selected = values.iter().enumerate().filter(|(i, _)| match policy {
@@ -263,6 +245,7 @@ pub(crate) fn apply(
 ) -> Result<Value> {
     crate::set_requests::evaluate(s)?;
     let receiver = Operand::from_id(receiver)?;
+    if let Some(basic)=basic::operation(operation,options)? {return basic::apply(basic,&receiver,args,s,public);}
     let name = operation.name();
     scalar(&receiver, name)?;
     let mut parents = vec![receiver.clone()];
@@ -281,148 +264,7 @@ pub(crate) fn apply(
     let mut partition = Vec::new();
     let mut ordering = Vec::new();
     match operation {
-        Operation::Compare => {
-            let b = argument(
-                args.first().ok_or("missing comparison operand")?,
-                Some(&json!(receiver.dtype)),
-                &receiver,
-                s,
-                true,
-            )?;
-            scalar(&b, name)?;
-            compatible(
-                &receiver,
-                &b,
-                options["operator"].as_str().unwrap_or(name),
-                s,
-            )?;
-            let literal = crate::arena::evaluate(
-                &json!({"method":"get","id":json!(b.expression),"field":"value"}),
-            )?;
-            refinements = refs(
-                options["operator"].as_str().unwrap_or("="),
-                &receiver,
-                None,
-                &literal,
-                false,
-            )?;
-            // Both TRUE and FALSE comparisons require defined operands in
-            // SQL. UNKNOWN is excluded by a filter, but remains a CASE ELSE.
-            for metric in [&receiver, &b] {
-                if metric.id.is_some() {
-                    let target = crate::arena::keys(&[json!(metric.formula)])?[0].clone();
-                    let constraint =
-                        json!({"target":target,"subtype":metric.dtype,"preserve_null":false});
-                    for branch in ["true", "false"] {
-                        refinements[branch]
-                            .as_array_mut()
-                            .ok_or("missing refinements")?
-                            .push(constraint.clone());
-                    }
-                }
-            }
-            if options["operator"] == "=" && !literal.is_null() {
-                let primitive = builtin(
-                    s,
-                    if literal.is_string() {
-                        "String"
-                    } else if literal.is_boolean() {
-                        "Bool"
-                    } else {
-                        "Number"
-                    },
-                )?;
-                let exact = crate::set_requests::evaluate(
-                    &json!({"method":"literal","left":primitive,"value":literal}),
-                )?["value"]["type"]
-                    .clone();
-                if !crate::context::with_sets(|e| {
-                    e.disjoint(
-                        &receiver.dtype,
-                        exact.as_str().ok_or("missing literal type")?,
-                    )
-                })? {
-                    let target = crate::arena::keys(&[json!(receiver.formula)])?[0].clone();
-                    refinements["true"]
-                        .as_array_mut()
-                        .ok_or("missing refinements")?
-                        .push(json!({"target":target,"subtype":exact,"preserve_null":false}));
-                }
-            }
-            returns = builtin(s, "Bool")?;
-            parents.push(b);
-        }
-        Operation::Unary => {
-            if options["operator"] == "-" {
-                check_kind(&receiver, "number", "unary -", s)?;
-                returns = builtin(s, "Number")?;
-            } else if options["operator"] == "NOT" {
-                check_kind(&receiver, "boolean", "not", s)?;
-                returns = builtin(s, "Bool")?;
-            } else {
-                return Err("invalid unary operator".into());
-            }
-            refinements = refs(
-                options["operator"].as_str().unwrap_or("NOT"),
-                &receiver,
-                None,
-                &Value::Null,
-                false,
-            )?;
-        }
-        Operation::Boolean => {
-            check_kind(&receiver, "boolean", name, s)?;
-            let b = argument(&args[0], Some(&builtin(s, "Bool")?), &receiver, s, true)?;
-            check_kind(&b, "boolean", name, s)?;
-            refinements = refs(
-                options["operator"].as_str().unwrap_or("AND"),
-                &receiver,
-                Some(&b),
-                &Value::Null,
-                false,
-            )?;
-            returns = builtin(s, "Bool")?;
-            parents.push(b);
-        }
-        Operation::NullCheck => {
-            returns = builtin(s, "Bool")?;
-            nullable_value = json!(false);
-            let target = crate::arena::keys(&[json!(receiver.formula)])?[0].clone();
-            let mut nonnull = receiver.clone();
-            nonnull.true_refinements = vec![crate::catalog::Refinement {
-                target: target.as_str().ok_or("missing refinement key")?.into(),
-                subtype: receiver.dtype.clone(),
-                preserve_null: false,
-            }];
-            nonnull.false_refinements.clear();
-            refinements = refs(
-                "null_check",
-                &nonnull,
-                None,
-                &Value::Null,
-                options["negated"] == true,
-            )?;
-        }
-        Operation::Call => {
-            let call = options["call"].as_str().ok_or("missing scalar call")?;
-            let (result, min, max) = crate::operations::call_signature(call)?;
-            if !(min..=max).contains(&(args.len() + 1)) {
-                return Err(format!(
-                    "invalid argument count for {call}: got {}, expected {min}..={max}",
-                    args.len() + 1
-                )
-                .into());
-            }
-            if let Some(result) = result.filter(|_| !options["returns"].is_string()) {
-                returns = builtin(s, result)?;
-            }
-            for a in args {
-                parents.push(argument(a, None, &receiver, s, true)?);
-            }
-            if options["call"] == "tuple" {
-                nullable_value = json!(false);
-            }
-        }
+        Operation::Compare | Operation::Unary | Operation::Boolean | Operation::NullCheck | Operation::Call => unreachable!("basic operations use the typed kernel"),
         Operation::Coalesce => {
             for a in args {
                 let b = argument(a, Some(&json!(receiver.dtype)), &receiver, s, true)?;
@@ -677,19 +519,7 @@ pub(crate) fn apply(
         let ids: Vec<_> = parents.iter().map(|m| json!(m.node(key))).collect();
         let value = json!(receiver.node(key));
         let node = match operation {
-            Operation::Compare => {
-                json!({"tag":"compare","operator":options["operator"],"left":ids[0],"right":ids[1]})
-            }
-            Operation::Boolean => {
-                json!({"tag":"boolean","operator":options["operator"],"left":ids[0],"right":ids[1]})
-            }
-            Operation::Unary => {
-                json!({"tag":"unary","operator":options["operator"],"operand":value})
-            }
-            Operation::NullCheck => {
-                json!({"tag":"null_check","value":value,"negated":options["negated"]})
-            }
-            Operation::Call => json!({"tag":"call","name":options["call"],"arguments":ids}),
+            Operation::Compare | Operation::Unary | Operation::Boolean | Operation::NullCheck | Operation::Call => unreachable!("basic operations use the typed kernel"),
             Operation::Coalesce => json!({"tag":"coalesce","arguments":ids}),
             Operation::Where | Operation::Choose => {
                 json!({"tag":"case","branches":[{"when":ids[0],"then_value":ids[1]}],"default":ids[2]})

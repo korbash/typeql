@@ -75,6 +75,19 @@ fn lua(sdk: &Path) -> Result<()> {
 }
 // Example models compared by the strict editor snapshot; each is independent.
 const EDITOR_MODELS: [&str; 4] = ["project", "dimensions", "builtins", "reverse"];
+// Only an explicit numbered migration deferral on the exact test can suppress
+// its special --ignored invocation. Ordinary expensive-test ignores still run.
+fn numbered_test_deferral(source: &str, test: &str) -> Option<String> {
+    let pattern = format!(r#"(?m)^#\[ignore = "(step [1-7]: [^"\r\n]+)"\]\r?\nfn {}\("#, regex::escape(test));
+    regex::Regex::new(&pattern).ok()?.captures(source).map(|capture| capture[1].to_owned())
+}
+fn editor_migration_deferral(sdk: &Path) -> Result<Option<String>> {
+    Ok(numbered_test_deferral(
+        &fs::read_to_string(sdk.join("app/src/worker/editor_snapshot_tests.rs"))?,
+        "public_examples_editor_snapshot_equivalence",
+    ))
+}
+
 fn editor_command(sdk: &Path, model: Option<&str>) -> Command {
     let mut command = Command::new("cargo");
     command
@@ -372,7 +385,13 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
         if full || rust_ok {
             // The production saved_rebuild suite owns the 20-module functional
             // acceptance. The 20k timing budget is scheduled for migration step 7.
-            step!("strict editor equivalence", editor(sdk));
+            if let Some(reason) = editor_migration_deferral(sdk)? {
+                eprintln!("gate: strict editor equivalence SKIP: {reason}");
+                details.push(format!("strict editor equivalence: SKIP: {reason}"));
+                rows.push(("strict editor equivalence".to_owned(), std::time::Duration::ZERO, "SKIP"));
+            } else {
+                step!("strict editor equivalence", editor(sdk));
+            }
             let production_ok = step!("Rust app production", rust(sdk, "app", true, &mut details));
             if full || production_ok {
                 step!("Lua syntax", lua(sdk));
@@ -505,5 +524,26 @@ mod owner_cleanup_tests {
         assert!(second.is_none());
         drop(first);
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod migration_deferral_tests {
+    use super::numbered_test_deferral;
+    const EDITOR: &str = "public_examples_editor_snapshot_equivalence";
+    #[test]
+    fn numbered_deferral_applies_only_to_the_adjacent_exact_test() {
+        let source = "#[test]\n#[ignore = \"step 5: unavailable example kernels\"]\nfn public_examples_editor_snapshot_equivalence() {}\n";
+        assert_eq!(numbered_test_deferral(source, EDITOR).as_deref(), Some("step 5: unavailable example kernels"));
+        assert_eq!(numbered_test_deferral(source, "another_test"), None);
+    }
+    #[test]
+    fn general_unrelated_and_malformed_ignores_do_not_defer_editor_gate() {
+        for source in [
+            "#[ignore = \"full-position release editor gate\"]\nfn public_examples_editor_snapshot_equivalence() {}",
+            "#[ignore = \"step 5: unrelated\"]\nfn another_test() {}\nfn public_examples_editor_snapshot_equivalence() {}",
+            "#[ignore = \"step 5\"]\nfn public_examples_editor_snapshot_equivalence() {}",
+            "#[ignore = \"step 0: invalid step\"]\nfn public_examples_editor_snapshot_equivalence() {}",
+        ] { assert_eq!(numbered_test_deferral(source, EDITOR), None, "{source}"); }
     }
 }

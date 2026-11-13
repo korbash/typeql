@@ -1,0 +1,679 @@
+//! Saved inputs for the same semantic operation bodies as declaration calls.
+//! No Lua, native records, current name lookups or persistent scratch metadata.
+use super::{
+    values::{Completed, ExpressionPlan, MetricPlan, MetricType, Source, StaticType, Value},
+    Expr, LiteralKind, Operand, Type,
+};
+use crate::{
+    formula::{Expression, Operator},
+    storage::{CellFormula, CellId, CellInput},
+};
+use std::collections::BTreeMap;
+type Result<T> = std::result::Result<T, crate::CoreError>;
+mod declarations;
+mod basic;
+mod selection;
+pub(crate) struct Evaluator {
+    sets: crate::sets::Engine,
+    types: crate::temporal::Types,
+}
+struct Input {
+    cell: CellId,
+    formula: CellFormula,
+    value: Completed,
+}
+#[derive(Clone)]
+enum Argument {
+    Cell(CellId),
+    Literal(ExpressionPlan),
+}
+fn expression(value: Expr<Argument, Source, Source>) -> Result<ExpressionPlan> {
+    match value {
+        Expr::Input(Argument::Cell(id)) => Ok(Expr::Input(id)),
+        Expr::Input(Argument::Literal(plan)) => Ok(plan),
+        Expr::Apply{function:Argument::Cell(function),receiver:Argument::Cell(receiver)} => Ok(Expr::Apply{function,receiver}),
+        Expr::Apply{..} => Err("literal cannot be a saved application input".into()),
+        Expr::Node(node) => Ok(Expr::Node(Box::new(node.try_map_refs(
+            &mut expression,
+            &mut Ok,
+            &mut Ok,
+        )?))),
+    }
+}
+fn metric(input: &Input) -> Result<(&MetricPlan, &MetricType)> {
+    match (&input.value.value, &input.value.r#type) {
+        (Value::Metric(plan), StaticType::Metric(dtype)) => Ok((plan, dtype)),
+        _ => Err("binary operation requires a metric".into()),
+    }
+}
+impl Evaluator {
+    pub(crate) fn new(types: &BTreeMap<String, Type>) -> Result<Self> {
+        let mut sets = crate::sets::Engine::default();
+        let types = types
+            .iter()
+            .map(|(name, dtype)| Ok((name.clone(), dtype.restore(&mut sets)?)))
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            sets,
+            types: crate::temporal::Types(types),
+        })
+    }
+    pub(crate) fn evaluate(
+        &mut self,
+        formula: &CellFormula,
+        mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        mut infer: impl FnMut(
+            &mut crate::sets::Engine,
+            crate::semantics::BinaryType<'_>,
+        ) -> Result<Option<String>>,
+    ) -> Result<Completed> {
+        let value = match formula.operation.as_str() {
+            "error" => Completed::new(Value::Error(formula.literals.as_str().ok_or("error has no cause")?.into()), StaticType::Error),
+            "binary" => self.binary(formula, &mut fetch, &mut infer),
+            "unary" | "call" => self.basic(formula,&mut fetch),
+            "lookup-read" | "set" | "dimension" | "source-field" | "identity-field" | "identity-representation" | "literal" | "formula" | "namespace" | "composition" | "member" => self.declaration(formula, &mut fetch),
+            operation => {
+                return Err(crate::CoreError::Internal(format!(
+                    "cell operation {operation} has no saved evaluator"
+                )))
+            }
+        };
+        let value = match value {
+            Err(crate::CoreError::Invalid(cause)) => {
+                Completed::new(Value::Error(cause), StaticType::Error)?
+            }
+            other => other?,
+        };
+        value.validate_inputs(formula)?;
+        Ok(value)
+    }
+    fn binary(
+        &mut self,
+        formula: &CellFormula,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        infer: &mut impl FnMut(
+            &mut crate::sets::Engine,
+            crate::semantics::BinaryType<'_>,
+        ) -> Result<Option<String>>,
+    ) -> Result<Completed> {
+        use crate::temporal::Builtins;
+        let mut inputs = Vec::new();
+        for input in &formula.inputs {
+            let CellInput::Cell(cell) = input else {
+                continue;
+            };
+            let (input_formula, value) = fetch(cell)?;
+            value.validate_inputs(&input_formula)?;
+            if let Value::Error(cause) = &value.value {
+                return Completed::new(Value::Error(cause.clone()), StaticType::Error);
+            }
+            inputs.push(Input {
+                cell: cell.clone(),
+                formula: input_formula,
+                value,
+            });
+        }
+        let first = inputs.first().ok_or("binary operation requires a metric")?;
+        let (_, first_type) = metric(first)?;
+        let null = self.types.get("Null")?;
+        let first_result = first_type.result.restore(&mut self.sets)?;
+        let expected =
+            crate::semantics::scalar_type(&mut self.sets, &first_result, null, false)?.dtype;
+        let literals = formula.literals["literals"]
+            .as_array()
+            .filter(|v| v.len() == 2)
+            .ok_or_else(|| {
+                crate::CoreError::Internal("binary formula has no two operand slots".into())
+            })?;
+        let op = formula.literals["operator"]
+            .as_str()
+            .ok_or("missing binary operator")?;
+        use serde::Deserialize;
+        let operator = Operator::deserialize(serde::de::value::StrDeserializer::<
+            serde::de::value::Error,
+        >::new(if op == ".." { "||" } else { op }))
+        .map_err(|e| crate::CoreError::Invalid(format!("invalid binary operator: {e}")))?;
+        let mut next = inputs.iter();
+        let mut operands = Vec::new();
+        for literal in literals {
+            if literal.is_null() {
+                let input = next.next().ok_or_else(|| {
+                    crate::CoreError::Internal("binary formula lost a cell operand".into())
+                })?;
+                let (plan, dtype) = metric(input)?;
+                let returns = dtype.result.restore(&mut self.sets)?;
+                let scalar = crate::semantics::scalar_type(&mut self.sets, &returns, null, false)?;
+                let resolved = super::values::resolve_source(&plan.source, &input.formula, |id| {
+                    let (formula, value) = fetch(id)?;
+                    value.validate_inputs(&formula)?;
+                    Ok((formula, value.value))
+                })?;
+                operands.push(Operand {
+                    expression:Argument::Cell(input.cell.clone()),formula:Argument::Cell(input.cell.clone()),
+                    dtype:scalar.dtype,temporal_type:returns.clone(),inference_type:returns,
+                    shape:plan.shape,nullable:plan.properties.nullable,
+                    source:Source::Input(input.cell.clone()),source_key:resolved.comparison_key()?,
+                    parameter:matches!(&plan.expression,Expr::Node(node) if matches!(node.as_ref(),Expression::Parameter{..})),
+                    literal:false,literal_integral:None,
+                });
+            } else {
+                let kind = LiteralKind::parse(literal["kind"].as_str().unwrap_or(""))?;
+                let value = &literal["value"];
+                let plan = super::literal(
+                    &mut self.sets,
+                    kind,
+                    value,
+                    Some(&expected),
+                    &self.types,
+                    false,
+                )?;
+                let carrier = self.types.get(kind.builtin())?;
+                let dtype = if matches!(kind, LiteralKind::Null) {
+                    carrier.to_owned()
+                } else {
+                    crate::membership::literal(&mut self.sets, value, carrier)?
+                };
+                let arg = Argument::Literal(plan.plan);
+                operands.push(Operand {
+                    expression: arg.clone(),
+                    formula: arg,
+                    dtype: plan.dtype,
+                    temporal_type: dtype.clone(),
+                    inference_type: dtype,
+                    shape: crate::model::MetricShape::Scalar,
+                    nullable: plan.nullable,
+                    source: Source::Unit,
+                    source_key: Source::Unit.comparison_key()?,
+                    parameter: false,
+                    literal: true,
+                    literal_integral: None,
+                });
+            }
+        }
+        if next.next().is_some() {
+            return Err(crate::CoreError::Internal(
+                "binary formula has extra cell operands".into(),
+            ));
+        }
+        let mut operands = operands.into_iter();
+        let result = super::binary(
+            &mut self.sets,
+            operator,
+            operands.next().unwrap(),
+            operands.next().unwrap(),
+            &self.types,
+            infer,
+        )?;
+        let scalar =
+            crate::semantics::scalar_type(&mut self.sets, &result.returns, null, result.nullable)?;
+        let domain = match &result.source {
+            Source::Input(id) => metric(
+                inputs
+                    .iter()
+                    .find(|i| i.cell == *id)
+                    .ok_or("binary source is not an input")?,
+            )?
+            .1
+            .domain
+            .clone(),
+            Source::Unit => first_type.domain.clone(),
+            _ => {
+                return Err(crate::CoreError::Internal(
+                    "binary produced an undeclared source".into(),
+                ))
+            }
+        };
+        let parents = inputs
+            .iter()
+            .map(|input| {
+                let plan = metric(input)?.0;
+                Ok(crate::metric_create::ParentProperties {
+                    shape: plan.shape,
+                    nullable: plan.properties.nullable,
+                    unused: plan.properties.unused,
+                    unused_origins: plan.properties.unused_origins.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut properties = crate::metric_create::infer_properties(
+            crate::metric_create::PropertyDeclaration {
+                shape: crate::model::MetricShape::Scalar,
+                nullable: Some(result.nullable),
+                explicit_returns: false,
+                unused: false,
+                unused_origins: None,
+                name: None,
+            },
+            &parents,
+        );
+        properties.nullable = scalar.nullable;
+        let value = MetricPlan {
+            shape: crate::model::MetricShape::Scalar,
+            source: result.source,
+            expression: expression(result.expression)?,
+            formula: expression(result.formula)?,
+            properties,
+            unique: false,
+        };
+        Completed::new(
+            Value::Metric(value),
+            StaticType::Metric(MetricType {
+                domain,
+                result: Type::capture(&self.sets, &scalar.returns)?,
+            }),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        formula::Metadata, metric_create::Properties, semantic_plan::values::SetPlan, sets::Node,
+    };
+    use serde_json::{json, Value as Json};
+    fn setup() -> (BTreeMap<String, Type>, Type) {
+        let mut sets = crate::sets::Engine::default();
+        for node in json!([
+            {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
+            {"key":"number","tag":"atom","name":"Number","primitive":"number"},
+            {"key":"integer","tag":"refinement","parent":"number","predicate":"integer"},
+            {"key":"string","tag":"atom","name":"String","primitive":"string"},
+            {"key":"null","tag":"atom","name":"Null","primitive":"null"},
+            {"key":"boolean","tag":"atom","name":"Bool","primitive":"boolean"},
+            {"key":"user","tag":"atom","name":"Item","namespace":"demo","primitive":"number"}
+        ])
+        .as_array()
+        .unwrap()
+        {
+            sets.insert(serde_json::from_value::<Node>(node.clone()).unwrap())
+                .unwrap();
+        }
+        use crate::semantic_plan::identity::{BaseIdentity as B, BuiltinKind as K, NominalDeclKey};
+        let known = BTreeMap::from([
+            ("number".into(), B::Builtin(K::Number)),
+            ("string".into(), B::Builtin(K::String)),
+            ("null".into(), B::Builtin(K::Null)),
+            ("boolean".into(), B::Builtin(K::Bool)),
+            (
+                "user".into(),
+                B::Declared(NominalDeclKey {
+                    namespace: "demo".into(),
+                    name: "Item".into(),
+                }),
+            ),
+        ]);
+        let types = [
+            ("Number", "number"),
+            ("Integer", "integer"),
+            ("String", "string"),
+            ("Null", "null"),
+            ("Bool", "boolean"),
+            ("Time", "0"),
+            ("Duration", "0"),
+            ("CalendarDuration", "0"),
+        ]
+        .into_iter()
+        .map(|(name, key)| {
+            (
+                name.into(),
+                Type::capture_known(&sets, key, &known).unwrap(),
+            )
+        })
+        .collect();
+        (types, Type::capture_known(&sets, "user", &known).unwrap())
+    }
+    type Cells = BTreeMap<CellId, (CellFormula, Completed)>;
+    fn insert(cells: &mut Cells, formula: CellFormula, value: Completed) -> CellId {
+        value.validate_inputs(&formula).unwrap();
+        let id = formula.id().unwrap();
+        cells.insert(id.clone(), (formula, value));
+        id
+    }
+    fn domain(cells: &mut Cells, dtype: &Type) -> CellId {
+        insert(
+            cells,
+            CellFormula {
+                operation: "dimension".into(),
+                inputs: vec![],
+                literals: json!({"namespace":"demo","name":"Item"}),
+            },
+            Completed::new(
+                Value::Set {
+                    plan: SetPlan::Static(dtype.clone()),
+                    source: Some(Source::Nominal {
+                        domain: dtype.clone(),
+                    }),
+                },
+                StaticType::Set(dtype.clone()),
+            )
+            .unwrap(),
+        )
+    }
+    fn constant(
+        cells: &mut Cells,
+        domain: &CellId,
+        domain_type: &Type,
+        returns: &Type,
+        value: i64,
+    ) -> CellId {
+        let expression = Expr::Node(Box::new(Expression::Literal {
+            meta: Metadata::default(),
+            value: json!(value),
+        }));
+        insert(
+            cells,
+            CellFormula {
+                operation: "constant-metric".into(),
+                inputs: vec![CellInput::Cell(domain.clone())],
+                literals: json!({"value":value,"returns":"Integer"}),
+            },
+            Completed::new(
+                Value::Metric(MetricPlan {
+                    shape: crate::model::MetricShape::Scalar,
+                    source: Source::Input(domain.clone()),
+                    formula: expression.clone(),
+                    expression,
+                    properties: Properties {
+                        nullable: false,
+                        unused: false,
+                        unused_origins: None,
+                    },
+                    unique: false,
+                }),
+                StaticType::Metric(MetricType {
+                    domain: domain_type.clone(),
+                    result: returns.clone(),
+                }),
+            )
+            .unwrap(),
+        )
+    }
+    fn add(a: &CellId, b: &CellId) -> CellFormula {
+        CellFormula {
+            operation: "binary".into(),
+            inputs: vec![CellInput::Cell(a.clone()), CellInput::Cell(b.clone())],
+            literals: json!({"operator":"+","literals":[null,null]}),
+        }
+    }
+    fn evaluate(evaluator: &mut Evaluator, formula: &CellFormula, cells: &Cells) -> Completed {
+        evaluator
+            .evaluate(
+                formula,
+                |id| {
+                    cells
+                        .get(id)
+                        .cloned()
+                        .ok_or_else(|| crate::CoreError::Internal("missing test cell".into()))
+                },
+                crate::semantics::binary_type,
+            )
+            .unwrap()
+    }
+    #[test]
+    fn saved_chain_recomputes_values_with_stable_types_and_direct_input_leaves() {
+        let (types, dtype) = setup();
+        let mut evaluator = Evaluator::new(&types).unwrap();
+        let mut cells = Cells::new();
+        let domain = domain(&mut cells, &dtype);
+        let a = constant(&mut cells, &domain, &dtype, &types["Integer"], 1);
+        let b = constant(&mut cells, &domain, &dtype, &types["Integer"], 2);
+        let e = constant(&mut cells, &domain, &dtype, &types["Integer"], 4);
+        let formula_c = add(&a, &b);
+        let result_c = evaluate(&mut evaluator, &formula_c, &cells);
+        assert!(matches!(result_c.value, Value::Metric(_)));
+        let c = insert(&mut cells, formula_c, result_c.clone());
+        let formula_d = add(&c, &e);
+        let result_d = evaluate(&mut evaluator, &formula_d, &cells);
+        result_d.validate_inputs(&formula_d).unwrap();
+        let Value::Metric(plan) = result_d.value else {
+            panic!("successful source-compatible descendant")
+        };
+        assert!(matches!(plan.source,Source::Input(id) if id==c));
+        let Expr::Node(expression) = plan.expression else {
+            panic!("owned binary expression")
+        };
+        let Expression::Binary { left, right, .. } = *expression else {
+            panic!("binary expression")
+        };
+        assert!(matches!(left,Expr::Input(id) if id==c));
+        assert!(matches!(right,Expr::Input(id) if id==e));
+        let changed_a = constant(&mut cells, &domain, &dtype, &types["Integer"], 3);
+        let changed_formula = add(&changed_a, &b);
+        let changed = evaluate(&mut evaluator, &changed_formula, &cells);
+        assert_ne!(changed_formula.id().unwrap(), c);
+        assert_eq!(changed.type_hash, result_c.type_hash);
+    }
+    #[test]
+    fn literal_operands_are_owned_nodes_without_synthetic_cell_edges() {
+        let (types, dtype) = setup();
+        let mut evaluator = Evaluator::new(&types).unwrap();
+        let mut cells = Cells::new();
+        let domain = domain(&mut cells, &dtype);
+        let a = constant(&mut cells, &domain, &dtype, &types["Integer"], 2);
+        let formula = CellFormula {
+            operation: "binary".into(),
+            inputs: vec![CellInput::Cell(a.clone())],
+            literals: json!({"operator":"+","literals":[null,{"kind":"number","value":1}]}),
+        };
+        let result = evaluate(&mut evaluator, &formula, &cells);
+        result.validate_inputs(&formula).unwrap();
+        let Value::Metric(plan) = result.value else {
+            panic!("metric")
+        };
+        let Expr::Node(node) = plan.expression else {
+            panic!("binary")
+        };
+        let Expression::Binary { right, .. } = *node else {
+            panic!("binary")
+        };
+        let Expr::Node(node) = right else {
+            panic!("literal stays owned")
+        };
+        assert!(matches!(*node,Expression::Literal {value,..} if value==json!(1)));
+    }
+    #[test]
+    fn unsupported_and_internal_failures_never_become_completed_model_errors() {
+        let (types,_)=setup();let mut evaluator=Evaluator::new(&types).unwrap();
+        let formula=CellFormula{operation:"not-ported".into(),inputs:vec![],literals:json!(null)};
+        assert!(matches!(evaluator.evaluate(&formula, |_|panic!("unsupported must fail before reading"),crate::semantics::binary_type),Err(crate::CoreError::Internal(_))));
+        let formula=CellFormula{operation:"formula".into(),inputs:vec![CellInput::Cell(CellId("missing".into()))],literals:json!({})};
+        assert!(matches!(evaluator.evaluate(&formula, |_|Err(crate::CoreError::Internal("broken store".into())),crate::semantics::binary_type),Err(crate::CoreError::Internal(cause)) if cause=="broken store"));
+    }
+
+    #[test]
+    fn saved_dependents_keep_the_original_error_without_calling_semantics_again() {
+        let (types, dtype) = setup();
+        let mut evaluator = Evaluator::new(&types).unwrap();
+        let mut cells = Cells::new();
+        let domain = domain(&mut cells, &dtype);
+        let b = constant(&mut cells, &domain, &dtype, &types["Integer"], 2);
+        let cause = "no applicable metric named missing";
+        let broken = insert(
+            &mut cells,
+            CellFormula {
+                operation: "member".into(),
+                inputs: vec![
+                    CellInput::Cell(domain),
+                    CellInput::Name(crate::storage::CellNameKey {
+                        namespace: "demo".into(),
+                        name: "missing".into(),
+                    }),
+                ],
+                literals: json!({"name":"missing"}),
+            },
+            Completed::new(Value::Error(cause.into()), StaticType::Error).unwrap(),
+        );
+        let formula = add(&broken, &b);
+        let result = evaluator
+            .evaluate(
+                &formula,
+                |id| Ok(cells[id].clone()),
+                |_, _| panic!("input error must propagate before type inference"),
+            )
+            .unwrap();
+        assert!(matches!(result.value,Value::Error(message) if message==cause));
+        assert_eq!(formula.operation, "binary");
+        assert!(matches!(formula.literals["literals"], Json::Array(_)));
+    }
+    #[test]
+    fn a_checked_name_miss_repairs_the_saved_member_without_lua_and_losers_can_become_ambiguous() {
+        use crate::storage::CellNameKey;
+        let (types,dtype)=setup();let mut cells=Cells::new();
+        let domain=domain(&mut cells,&dtype);
+        let a=constant(&mut cells,&domain,&dtype,&types["Integer"],2);
+        let b=constant(&mut cells,&domain,&dtype,&types["Integer"],3);
+        let key_a=CellNameKey{namespace:"provider".into(),name:"a".into()};
+        let key_b=CellNameKey{namespace:"other".into(),name:"a".into()};
+        let formula=CellFormula{operation:"member".into(),inputs:vec![CellInput::Cell(domain.clone()),CellInput::Name(key_a.clone()),CellInput::Name(key_b.clone())],
+            literals:json!({"path":null,"lookup":{"name":"a","candidates":[
+                {"key":key_a,"rank":10.0,"namespace":"","export_path":"","result_local":false,"namespace_rank":0},
+                {"key":key_b,"rank":10.0,"namespace":"","export_path":"","result_local":false,"namespace_rank":0}
+            ]}})};
+        let mut evaluator=Evaluator::new(&types).unwrap();
+        let missing=evaluator.evaluate(&formula,|id|Ok(cells[id].clone()),crate::semantics::binary_type).unwrap();
+        assert!(matches!(missing.value,Value::Error(cause) if cause=="no metric a"));
+        let selected=evaluator.select(&formula,|key|Ok((key==&key_a).then(||a.clone()).into_iter().collect()),|id|Ok(cells[id].clone())).unwrap();
+        assert_eq!(selected.inputs[1],CellInput::Cell(a.clone()));
+        assert_ne!(selected.id().unwrap(),formula.id().unwrap());
+        let repaired=evaluator.evaluate(&selected,|id|Ok(cells[id].clone()),crate::semantics::binary_type).unwrap();
+        assert!(matches!(repaired.value,Value::Metric(_)));
+        repaired.validate_inputs(&selected).unwrap();
+        let ambiguous=evaluator.select(&selected,|key|Ok(vec![if key==&key_a {a.clone()}else{b.clone()}]),|id|Ok(cells[id].clone())).unwrap();
+        let failed=evaluator.evaluate(&ambiguous,|id|Ok(cells[id].clone()),crate::semantics::binary_type).unwrap();
+        assert!(matches!(failed.value,Value::Error(cause) if cause=="ambiguous metric a"));
+        // The selected old immutable result did not consult current bindings.
+        assert!(matches!(repaired.value,Value::Metric(_)));
+    }
+
+    #[test]
+    fn direct_input_saved_chain_compiles_like_the_flat_owned_plan_without_native_state() {
+        let (types,dtype)=setup();let mut evaluator=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
+        let domain=domain(&mut cells,&dtype);
+        let field=|cells:&mut Cells,name:&str| {
+            let expression=Expr::Node(Box::new(Expression::Field{meta:Metadata::default(),plan:Source::Input(domain.clone()),name:name.into()}));
+            insert(cells,CellFormula{operation:"source-field".into(),inputs:vec![CellInput::Cell(domain.clone())],literals:json!({"column":name,"returns":types["Integer"]})},
+                Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),formula:expression.clone(),expression,
+                    properties:Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types["Integer"].clone()})).unwrap())
+        };
+        let a=field(&mut cells,"a");let b=field(&mut cells,"b");let e=field(&mut cells,"e");
+        let formula_c=add(&a,&b);let result_c=evaluate(&mut evaluator,&formula_c,&cells);let c=insert(&mut cells,formula_c,result_c);
+        let formula_d=add(&c,&e);let result_d=evaluate(&mut evaluator,&formula_d,&cells);let d=insert(&mut cells,formula_d.clone(),result_d.clone());
+        let mut flat=result_d.clone();let Value::Metric(plan)=&mut flat.value else {panic!("metric")};
+        let expression=Expr::Node(Box::new(Expression::Binary{meta:Metadata::default(),operator:Operator::Add,
+            left:Expr::Node(Box::new(Expression::Binary{meta:Metadata::default(),operator:Operator::Add,left:Expr::Input(a.clone()),right:Expr::Input(b.clone())})),right:Expr::Input(e.clone())}));
+        plan.expression=expression.clone();plan.formula=expression;plan.source=Source::Input(a.clone());
+        let flat=insert(&mut cells,CellFormula{operation:"owned-flat".into(),inputs:vec![CellInput::Cell(a),CellInput::Cell(b),CellInput::Cell(e)],literals:json!(null)},flat);
+        let compile=|id:&CellId,table:&str| {
+            let graph=crate::semantic_plan::presentation::graph(id,"total","snowflake",|id|Ok(cells[id].clone()),|_,_|Ok(serde_json::from_value::<crate::model::Plan>(json!({
+                "id":0,"tag":"table","name":"items","table":table,"identity":"id","schema":[
+                    {"name":"a","kind":"number","physical":{"table":table,"column":"a"}},{"name":"b","kind":"number","physical":{"table":table,"column":"b"}},{"name":"e","kind":"number","physical":{"table":table,"column":"e"}}
+                ]})).unwrap())).unwrap();
+            assert_eq!(graph.plans.len(),1,"same immutable nominal source is shared only in this closed view");
+            crate::sql::compile_graph(graph).unwrap()["sql"].clone()
+        };
+        assert_eq!(compile(&d,"one.items"),compile(&flat,"one.items"));
+        assert_ne!(compile(&d,"one.items"),compile(&d,"two.items"));
+        assert_eq!(cells[&d].0,formula_d);
+        assert_eq!(cells[&d].1.type_hash,result_d.type_hash);
+        assert_eq!(formula_d.inputs,vec![CellInput::Cell(c),formula_d.inputs[1].clone()]);
+        cells[&d].1.validate_inputs(&formula_d).unwrap();
+    }
+
+    #[test]
+    fn lookup_read_keeps_identity_for_losers_and_reselects_a_later_specific_candidate() {
+        use crate::semantic_plan::identity::{BaseIdentity,NominalDeclKey};
+        let (types,broad_type)=setup();let mut cells=Cells::new();
+        let narrow_type=Type::OpaqueSubset{declaration:NominalDeclKey{namespace:"demo".into(),name:"Narrow".into()},parent:Box::new(broad_type.clone())};
+        let other_type=Type::Base(BaseIdentity::Declared(NominalDeclKey{namespace:"demo".into(),name:"Other".into()}));
+        let put_domain=|cells:&mut Cells,dtype:&Type,label:&str|insert(cells,CellFormula{operation:"dimension".into(),inputs:vec![],literals:json!({"namespace":"demo","name":label})},
+            Completed::new(Value::Set{plan:SetPlan::Static(dtype.clone()),source:Some(Source::Nominal{domain:dtype.clone()})},StaticType::Set(dtype.clone())).unwrap());
+        let broad_domain=put_domain(&mut cells,&broad_type,"Broad");let narrow_domain=put_domain(&mut cells,&narrow_type,"Narrow");let other_domain=put_domain(&mut cells,&other_type,"Other");
+        let broad=constant(&mut cells,&broad_domain,&broad_type,&types["Integer"],1);
+        let narrow=constant(&mut cells,&narrow_domain,&narrow_type,&types["Integer"],2);
+        let other1=constant(&mut cells,&other_domain,&other_type,&types["Integer"],1);
+        let other2=constant(&mut cells,&other_domain,&other_type,&types["Integer"],2);
+        let broad_key=crate::storage::CellNameKey{namespace:"arbitrary".into(),name:"broad".into()};
+        let later_key=crate::storage::CellNameKey{namespace:"arbitrary".into(),name:"later".into()};
+        let fact=|key:&crate::storage::CellNameKey|json!({"key":key,"rank":10.0,"namespace":"","export_path":"","result_local":false,"namespace_rank":0});
+        let formula=CellFormula{operation:"lookup-read".into(),inputs:vec![CellInput::Cell(narrow_domain.clone()),CellInput::Name(broad_key.clone()),CellInput::Name(later_key.clone())],
+            literals:json!({"lookup":{"method":"resolve","name":"choice","candidates":[fact(&broad_key),fact(&later_key)]}})};
+        // One public lookup name may come from distinct arbitrary Name keys;
+        // no immutable-domain promise is made about those keys.
+        let mut formula=formula;for fact in formula.literals["lookup"]["candidates"].as_array_mut().unwrap(){fact["name"]=json!("choice");}
+        let mut bindings=BTreeMap::from([(broad_key.clone(),vec![broad.clone()]),(later_key.clone(),vec![])]);
+        let mut evaluator=Evaluator::new(&types).unwrap();
+        let select=|evaluator:&mut Evaluator,formula:&CellFormula,bindings:&BTreeMap<_,Vec<CellId>>|evaluator.select(formula,|key|Ok(bindings.get(key).cloned().unwrap_or_default()),|id|Ok(cells[id].clone())).unwrap();
+        let first=select(&mut evaluator,&formula,&bindings);
+        assert_eq!(first.inputs.iter().filter(|input|matches!(input,CellInput::Cell(_))).count(),2);
+        bindings.insert(later_key.clone(),vec![other1.clone()]);let loser=select(&mut evaluator,&first,&bindings);
+        assert_eq!(first.id().unwrap(),loser.id().unwrap(),"a checked miss becoming inapplicable is still the same read result");
+        bindings.insert(later_key.clone(),vec![other2.clone()]);let changed_loser=select(&mut evaluator,&loser,&bindings);
+        assert_eq!(first.id().unwrap(),changed_loser.id().unwrap(),"unselected body changes cannot change the read CellId");
+        bindings.insert(later_key.clone(),vec![narrow.clone()]);let chosen=select(&mut evaluator,&changed_loser,&bindings);
+        assert_ne!(first.id().unwrap(),chosen.id().unwrap(),"generic Name retarget to a more specific domain must reselect");
+        assert!(chosen.inputs.contains(&CellInput::Cell(narrow.clone())));
+        assert!(!chosen.inputs.contains(&CellInput::Cell(broad.clone())));
+        let value=evaluate(&mut evaluator,&chosen,&cells);
+        assert!(matches!(value.value,Value::Composition{members,..} if members==vec![("choice".into(),narrow.clone())]));
+        // Exercise the real reverse index too: unchanged selection must leave
+        // every checked Name user alive for a later applicable retarget.
+        let db=crate::storage::Store::memory().unwrap();
+        fn save(db:&crate::storage::Store,cells:&Cells,id:&CellId) {
+            if db.cell_formula(id).unwrap().is_some(){return;}
+            for input in &cells[id].0.inputs {if let CellInput::Cell(input)=input {save(db,cells,input);}}
+            assert_eq!(db.cell_put(&cells[id].0).unwrap(),*id);db.cell_complete(id,&cells[id].1).unwrap();
+        }
+        for id in cells.keys(){save(&db,&cells,id);}
+        db.cell_bind(&broad_key.namespace,&broad_key.name,&crate::storage::CellName{cell:broad,metadata:json!({})}).unwrap();
+        let read=db.cell_put(&first).unwrap();let value=evaluate(&mut evaluator,&first,&cells);db.cell_complete(&read,&value).unwrap();db.cell_add_module_user(&read,"reader").unwrap();
+        let wave=|evaluator:&mut Evaluator|db.cell_substitute(BTreeMap::new(),&std::collections::BTreeSet::from([later_key.clone()]),|formula| {
+            let formula=evaluator.select(formula,|key|Ok(db.cell_candidates(&key.namespace,&key.name)?.into_iter().map(|name|name.cell).collect()),|id|Ok((db.cell_formula(id)?.ok_or("missing selection formula")?,db.cell_result_required(id)?)))?;
+            let value=evaluator.evaluate(&formula,|id|Ok((db.cell_formula(id)?.unwrap(),db.cell_result_required(id)?)),crate::semantics::binary_type)?;Ok((formula,value))
+        }).unwrap();
+        db.cell_bind(&later_key.namespace,&later_key.name,&crate::storage::CellName{cell:other1.clone(),metadata:json!({})}).unwrap();
+        assert!(wave(&mut evaluator).modules.is_empty());
+        assert!(db.name_users(&later_key).unwrap().contains(&crate::storage::CellUser::Cell(read.clone())));
+        db.cell_retarget_candidate(&later_key,"",&other1,&other2).unwrap();assert!(wave(&mut evaluator).modules.is_empty());
+        assert!(db.name_users(&later_key).unwrap().contains(&crate::storage::CellUser::Cell(read.clone())));
+        db.cell_retarget_candidate(&later_key,"",&other2,&narrow).unwrap();let changed=wave(&mut evaluator);
+        assert_eq!(changed.modules,std::collections::BTreeSet::from(["reader".to_owned()]));
+        assert_eq!(changed.replacements.get(&read),Some(&chosen.id().unwrap()));
+
+    }
+
+    #[test]
+    fn saved_basic_operations_share_types_plans_and_primary_errors_without_native_state() {
+        let (types,dtype)=setup();let mut evaluator=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
+        let domain=domain(&mut cells,&dtype);let a=constant(&mut cells,&domain,&dtype,&types["Integer"],0);
+        let formula=|operation:&str,literals:Json|CellFormula{operation:operation.into(),inputs:vec![CellInput::Cell(a.clone())],literals};
+        for (formula,expected,tag,nullable) in [
+            (formula("unary",json!("-")),"Number","unary",false),
+            (formula("call",json!({"method":"floor","arguments":[]})),"Integer","call",false),
+            (formula("call",json!({"method":"round","arguments":[]})),"Integer","call",false),
+            (formula("call",json!({"method":"round","arguments":[{"kind":"number","value":2}]})),"Number","call",false),
+            (formula("call",json!({"method":"eq","arguments":[{"kind":"nil","value":null}]})),"Bool","compare",true),
+            (formula("call",json!({"method":"is_null","arguments":[]})),"Bool","null_check",false),
+        ] {
+            let result=evaluate(&mut evaluator,&formula,&cells);result.validate_inputs(&formula).unwrap();
+            let StaticType::Metric(dtype)=&result.r#type else{panic!("{result:?}")};
+            let actual=dtype.result.restore(&mut evaluator.sets).unwrap();let mut wanted=types[expected].restore(&mut evaluator.sets).unwrap();
+            if nullable {wanted=evaluator.sets.combine("union",&wanted,evaluator.types.0.get("Null").unwrap()).unwrap();}
+            assert!(evaluator.sets.subtype(&actual,&wanted).unwrap() && evaluator.sets.subtype(&wanted,&actual).unwrap(),"{actual} != {wanted}");
+            let Value::Metric(plan)=&result.value else{panic!("metric")};assert_eq!(plan.properties.nullable,nullable);
+            let Expr::Node(node)=&plan.expression else{panic!("owned expression")};assert_eq!(match node.as_ref(){Expression::Unary{..}=>"unary",Expression::Compare{..}=>"compare",Expression::NullCheck{..}=>"null_check",Expression::Call{..}=>"call",_=>"other"},tag);
+            let repeated=evaluate(&mut evaluator,&formula,&cells);assert_eq!(result.type_hash,repeated.type_hash);
+        }
+        for (value,returns) in [(json!(false),"Bool"),(json!(0),"Integer"),(json!(""),"String"),(json!(null),"Null")] {
+            let expression=Expr::Node(Box::new(Expression::Literal{meta:Metadata::default(),value:value.clone()}));
+            let cell=insert(&mut cells,CellFormula{operation:"test-value".into(),inputs:vec![CellInput::Cell(domain.clone())],literals:value.clone()},Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),expression:expression.clone(),formula:expression,properties:Properties{nullable:value.is_null(),unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types[returns].clone()})).unwrap());
+            let check=CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(cell.clone())],literals:json!({"method":"is_null","arguments":[]})};
+            let result=evaluate(&mut evaluator,&check,&cells);
+            let Value::Metric(plan)=result.value else{panic!("null check")};assert!(!plan.properties.nullable);
+            assert!(matches!(plan.expression,Expr::Node(node) if matches!(node.as_ref(),Expression::NullCheck{value:Expr::Input(id),..} if id==&cell)));
+            let unary=CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(cell)],literals:json!({"method":"not_","arguments":[]})};
+            if returns=="Bool" {assert!(matches!(evaluate(&mut evaluator,&unary,&cells).value,Value::Metric(_)));}
+        }
+    }
+
+}

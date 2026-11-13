@@ -117,18 +117,10 @@ impl Graph {
         literals: Value,
         declaration: Option<u64>,
     ) -> Result<()> {
-        let type_cell = type_cell(dtype, &self.named_types)?;
-        let type_hash =
-            crate::context::with(|c| c.store.cell_result_required(&type_cell))?.type_hash;
-        let cell = complete(
-            CellFormula {
-                operation: operation.into(),
-                inputs,
-                literals,
-            },
-            type_hash,
-            json!({"type":type_cell}),
-        )?;
+        let formula=if operation=="member" {self.member_formula(record,input,literals)?} else if matches!(operation,"binary"|"unary"|"call") {self.construction_formula(record)?} else {
+            CellFormula{operation:operation.into(),inputs:inputs.into_iter().map(crate::storage::CellInput::Cell).collect(),literals}
+        };
+        let cell = complete_record(record,formula)?;
         let facade = handle("cell-expression-facade", &(&cell, declaration))?;
         let projection = if operation == "member" {
             input.projection.clone()
@@ -195,29 +187,72 @@ impl Graph {
         }
         Ok(())
     }
-    pub(in crate::module_graph) fn rejected_syntax(
-        &self,
-        record: &Value,
-        inputs: &mut Vec<CellId>,
-    ) -> Result<Value> {
-        let syntax = match record["kind"].as_str() {
-            Some("member") => {
-                json!({"receiver":{"reference":record["receiver"]},"name":record["name"]})
+    /// Successful and rejected lookups retain the same operation, checked keys
+    /// and selected Cell inputs. A miss is a result, never a different recipe.
+    pub(super) fn member_formula(&self,record:&Value,input:&Expression,path:Value)->Result<CellFormula> {
+            let (candidates,checked)=self.lexical_candidates_with_names(record,input)?;
+            let mut facts=checked.iter().map(|key|Ok((key.clone(),json!({"key":key,"rank":10.0,"namespace":"","export_path":"","result_local":false,"namespace_rank":0})))).collect::<Result<BTreeMap<_,_>>>()?;
+            for candidate in candidates {
+                if candidate["name_key"].is_null() {continue;}
+                let key:crate::storage::CellNameKey=serde_json::from_value(candidate["name_key"].clone()).map_err(|e|CoreError::Internal(e.to_string()))?;
+                facts.insert(key.clone(),json!({"key":key,"rank":candidate["rank"],"namespace":candidate["namespace"],"export_path":candidate["export_path"],"result_local":candidate["result_local"],"namespace_rank":candidate["namespace_rank"]}));
             }
-            Some("call") => {
-                json!({"callee":{"reference":record["callee"]},"arguments":record["arguments"]})
+            let formula=CellFormula{operation:"member".into(),inputs:std::iter::once(crate::storage::CellInput::Cell(input.cell.clone())).chain(checked.into_iter().map(crate::storage::CellInput::Name)).collect(),
+                literals:json!({"path":path,"lookup":{"name":record["name"],"selected_namespaces":record["scope"]["values"].as_array().into_iter().flatten().any(|entry|entry.get("namespace_rank").is_some()),"candidates":facts.into_values().collect::<Vec<_>>()}})};
+            let mut evaluator=cell_evaluator()?;
+            evaluator.select(&formula,|key|crate::context::with(|c|Ok(c.store.cell_candidates(&key.namespace,&key.name)?.into_iter().map(|name|name.cell).collect())),
+                |id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing selection formula")?,c.store.cell_result_required(id)?))))
+    }
+    pub(super) fn reference_cell(&self,reference:&Value)->Result<CellId> {
+        let id=integer(&self.resolve(reference)?)?;
+        if let Some(cell)=self.cells.get(&id) {return Ok(cell.clone())}
+        let spec=read(id)?;
+        spec["cell"].as_str().map(|s|CellId(s.into())).ok_or_else(||CoreError::Internal("reference has no immutable cell".into()))
+    }
+    /// Original formula construction is shared by normal completion and native
+    /// rejection. Input addresses remain available even when their result is Error.
+    pub(in crate::module_graph) fn construction_formula(&mut self,record:&Value)->Result<CellFormula> {
+        use crate::storage::CellInput::Cell;
+        let operation=text(&record["kind"])?;
+        let (inputs,literals)=match operation {
+            "member"=> {
+                let receiver=self.reference_cell(&record["receiver"])?;
+                if matches!(crate::context::with(|c|c.store.cell_result_required(&receiver))?.value,crate::semantic_plan::values::Value::Error(_)) {
+                    return Ok(CellFormula{operation:operation.into(),inputs:vec![Cell(receiver)],literals:json!({"lookup":{"name":record["name"],"candidates":[]}})});
+                }
+                return self.member_formula(record,&self.expression(&record["receiver"])?,Value::Null);
             }
-            Some("binary") => {
-                json!({"left":record["left"],"right":record["right"],"operator":record["operator"]})
+            "binary"=> {
+                let mut inputs=Vec::new();let mut literals=Vec::new();
+                for value in [&record["left"],&record["right"]] {
+                    if let Some(reference)=value.get("reference") {inputs.push(Cell(self.reference_cell(reference)?));literals.push(Value::Null);}
+                    else if value.get("duration_unit").is_some() {let anchor=self.value_anchor([&record["left"],&record["right"]])?;inputs.push(Cell(self.literal(value,&anchor)?.2));literals.push(Value::Null);}
+                    else {literals.push(value.clone());}
+                }
+                (inputs,json!({"operator":record["operator"],"literals":literals}))
             }
-            Some("unary") => {
-                json!({"value":{"reference":record["value"]},"operator":record["operator"]})
+            "unary"=>(vec![Cell(self.reference_cell(&record["value"])?)],record["operator"].clone()),
+            "call"=> {
+                let callee_id=integer(&self.resolve(&record["callee"])?)?;
+                let callee=match self.expression(&record["callee"]) {Ok(value)=>Some(value),Err(CoreError::Invalid(_))=>None,Err(error)=>return Err(error)};
+                let spec=read(callee_id)?;
+                let arguments=if let Some(callee)=&callee {self.call_arguments(record,callee)?}else{record["arguments"].as_array().ok_or("missing call arguments")?.clone()};
+                let mut inputs=vec![self.reference_cell(&record["callee"]) ?];
+                let arguments=self.argument_formula(&json!(arguments),&mut inputs)?;
+                let method=callee.and_then(|c|c.method).or_else(||spec["syntax"]["method_name"].as_str().map(str::to_owned));
+                let literals=if let Some(builtin)=record["builtin"].as_str(){json!({"builtin":builtin,"arguments":arguments,"options":self.resolve(&record["options"])?})}else{json!({"method":method,"arguments":arguments})};
+                (inputs.into_iter().map(Cell).collect(),literals)
             }
-            Some("formula") => record["formula"].clone(),
-            Some("sdk") => record["fields"].clone(),
-            _ => Value::Null,
+            "formula"=> {
+                let domain=self.expression(&record["domain"])?;
+                let body=if let Some(reference)=record["formula"].get("reference") {self.reference_cell(reference)?} else {self.literal(&record["formula"],&domain)?.2};
+                let mut inputs=vec![Cell(domain.cell),Cell(body)];
+                if let Some(returns)=record.get("returns").filter(|returns|!returns.is_null()) {inputs.push(Cell(type_cell(text(&self.resolve(returns)?)?,&self.named_types)?));}
+                (inputs,json!({"unique":record["unique"]==true}))
+            }
+            _=>return Err(CoreError::Internal(format!("operation {operation} has no owned constructor"))),
         };
-        self.argument_formula(&syntax, inputs)
+        Ok(CellFormula{operation:operation.into(),inputs,literals})
     }
     pub(super) fn argument_formula(
         &self,

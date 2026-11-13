@@ -20,7 +20,11 @@ function M.model_factory(factory,publication)
   local declarations=package.loaded['typeql.runtime.declarations'];if declarations then declarations.flush() end
   if publication==true then M.emit{operation='transport',method='factory_executing'} end
   M.emit{operation='module_graph',method='names_begin'}
-  local result=table.pack(pcall(native.model_factory,factory))
+  local result=table.pack(pcall(function()
+    local values=table.pack(native.model_factory(factory))
+    if declarations then declarations.flush() end
+    return table.unpack(values,1,values.n)
+  end))
   if publication==true then M.emit{operation='transport',method='factory_finished',success=result[1]} end
   if not result[1] then if declarations then declarations.discard_pending() end;error(result[2],0) end
   M.emit{operation='module_graph',method='names_finish'}

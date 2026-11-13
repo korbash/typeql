@@ -181,12 +181,13 @@ impl Graph {
         }
         let formula = CellFormula {
             operation: format!("set-source-{source}"),
-            inputs,
+            inputs: (inputs)
+                .into_iter()
+                .map(crate::storage::CellInput::Cell)
+                .collect(),
             literals: json!({"identity":identity,"values":finite["values"]}),
         };
-        let type_hash =
-            crate::context::with(|c| c.store.cell_result_required(&target_type))?.type_hash;
-        let cell = complete(formula, type_hash, json!({"type":target_type}))?;
+        let cell = complete_record(record,formula)?;
         let plan = handle("set-source-plan", &cell)?;
         let raw = if source == "product" {
             self.cross_source(

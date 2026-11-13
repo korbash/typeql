@@ -28,7 +28,7 @@ pub(super) struct Expression {
     pub(super) projection: Option<BTreeMap<String, u64>>,
 }
 pub(super) fn read(id: u64) -> Result<Value> {
-    crate::context::with(|c| c.store.read_definition(id))
+    crate::context::with(|c| c.store.read_graph_definition(id))
 }
 fn key(id: u64) -> Result<String> {
     Ok(text(&read(id)?["key"])?.into())

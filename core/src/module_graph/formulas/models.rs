@@ -154,7 +154,7 @@ impl Graph {
                 inputs: vec![],
                 literals: json!({"namespace":crate::context::with(|c| c.store.module_namespace(record["location"]["path"].as_str().unwrap_or(""))),"name":name}),
             };
-            let domain = complete(domain_formula.clone(), hash(&domain_formula)?, json!({}))?;
+            let domain = complete_record(record,domain_formula.clone())?;
             let key = format!("r{}", handle("cell-model-type", &domain)?);
             let mut node = crate::sets::Node::syntax(key.clone(), "atom");
             node.name = name.into();
@@ -199,7 +199,10 @@ impl Graph {
         }
         let formula = CellFormula {
             operation: if physical { "physical" } else { "model" }.into(),
-            inputs,
+            inputs: (inputs)
+                .into_iter()
+                .map(crate::storage::CellInput::Cell)
+                .collect(),
             literals: json!({"name":name,"fields":entries.iter().map(|v|&v.0).collect::<Vec<_>>(),"identity":record["identity"],"storage":record["storage"]}),
         };
         let cell = crate::context::with(|c| c.store.cell_put(&formula))?;

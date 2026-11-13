@@ -87,15 +87,12 @@ impl Graph {
         );
         p.namespace_facades.insert(format!("s:{name}"), facade);
         p.namespace_order.push(name.into());
-        let cell = complete(
+        let cell = complete_record(record,
             CellFormula {
                 operation: "namespace".into(),
                 inputs: vec![],
                 literals: json!(name),
-            },
-            hash(&"namespace")?,
-            json!({"name":name}),
-        )?;
+            })?;
         crate::context::with(|c| {
             c.store.cell_bind(
                 crate::storage::PROJECT_NAMESPACES,

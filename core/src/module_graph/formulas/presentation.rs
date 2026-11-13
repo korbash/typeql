@@ -248,18 +248,15 @@ impl Graph {
                     inputs.push(composition.cell);
                 }
             }
-            let type_cell = type_cell(&receiver.dtype, &self.named_types)?;
-            let type_hash =
-                crate::context::with(|c| c.store.cell_result_required(&type_cell))?.type_hash;
-            complete(
+            complete_record(record,
                 CellFormula {
                     operation: method.into(),
-                    inputs,
+                    inputs: (inputs)
+                        .into_iter()
+                        .map(crate::storage::CellInput::Cell)
+                        .collect(),
                     literals: syntax,
-                },
-                type_hash,
-                json!({"type":type_cell}),
-            )?
+                })?
         };
         let raw = self.clone_formula(receiver.raw, &receiver.dtype, &changes)?;
         let metric = handle("cell-presentation-value", &(cell.clone(), method, &label))?;

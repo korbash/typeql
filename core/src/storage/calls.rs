@@ -4,52 +4,50 @@ use crate::CoreError;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 mod code;
+mod outputs;
+pub(super) use outputs::CACHE_PREFIX;
 
 pub(super) const CALLS: TableDefinition<&str, &[u8]> = TableDefinition::new("cells.calls");
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Binding {
-    scope: String,
-    name: String,
-    value: CellName,
-}
-#[derive(Clone, Serialize, Deserialize)]
 struct Saved {
-    results: Vec<u64>,
-    names: Vec<Binding>,
-    objects: Vec<u64>,
+    outputs: Vec<outputs::Output>,
+    names: Vec<(CellNameKey, CellNameKey)>,
 }
 pub(super) struct Frame {
     key: String,
-    cells: BTreeMap<String, CellId>,
-    names: BTreeMap<(String, String), CellName>,
-    objects: BTreeSet<u64>,
+    caller: String,
+    names: BTreeMap<(CellNameKey, CellId), CellName>,
+    observed_barrier: bool,
 }
 impl Store {
-    pub(super) fn capture_cell(&self, cell: &CellId) {
-        for frame in self.call_frames.borrow_mut().iter_mut() {
-            frame.cells.insert(cell.0.clone(), cell.clone());
-        }
+    pub(crate) fn call_observed_barrier(&self) {
+        for frame in self.call_frames.borrow_mut().iter_mut() { frame.observed_barrier=true; }
     }
     pub(super) fn capture_name(&self, scope: &str, name: &str, value: &CellName) {
+        if scope.starts_with(CACHE_PREFIX) || name=="*" { return; }
+        let owner = value.metadata["declared_by"].as_str().unwrap_or("");
         for frame in self.call_frames.borrow_mut().iter_mut() {
-            frame
-                .names
-                .insert((scope.into(), name.into()), value.clone());
-        }
-    }
-    pub(super) fn capture_objects(&self, ids: impl IntoIterator<Item = u64>) {
-        let ids = ids.into_iter().collect::<Vec<_>>();
-        for frame in self.call_frames.borrow_mut().iter_mut() {
-            frame.objects.extend(ids.iter().copied());
+            if owner == frame.caller {
+                frame.names.insert((CellNameKey {
+                    namespace: scope.into(),
+                    name: name.into(),
+                },value.cell.clone()),value.clone());
+            }
         }
     }
     fn call_begin(&self, key: &str) {
+        let caller = self
+            .saved_name_owner
+            .borrow()
+            .as_ref()
+            .map(|(name, _)| name.clone())
+            .unwrap_or_default();
         self.call_frames.borrow_mut().push(Frame {
             key: key.into(),
-            cells: BTreeMap::new(),
+            caller,
             names: BTreeMap::new(),
-            objects: BTreeSet::new(),
+            observed_barrier: false,
         });
     }
     fn call_cancel(&self, key: &str) -> Result<Frame> {
@@ -58,6 +56,41 @@ impl Store {
             return Err("unbalanced exported call memo".into());
         }
         Ok(frames.pop().unwrap())
+    }
+    fn call_name_candidate(
+        &self,
+        key: &CellNameKey,
+        caller: &str,
+        cache: bool,
+    ) -> Result<Option<CellName>> {
+        let mut values = self.cell_candidates(&key.namespace, &key.name)?;
+        if values.is_empty() {
+            values = self.cell_previous_candidates(&key.namespace, &key.name)?;
+        }
+        let cells = values
+            .iter()
+            .map(|value| &value.cell)
+            .collect::<BTreeSet<_>>();
+        if cells.len() > 1 {
+            return Err(CoreError::Invalid(format!(
+                "ambiguous memo name {}.{}",
+                key.namespace, key.name
+            )));
+        }
+        let Some(mut value) = values.into_iter().next() else {
+            return Ok(None);
+        };
+        self.cell_result_required(&value.cell)?;
+        if cache || key.name != "*" {
+            value.metadata["declared_by"] = json!(caller);
+            let factory = self
+                .saved_name_owner
+                .borrow()
+                .as_ref()
+                .is_some_and(|(_, factory)| *factory);
+            value.metadata["declaration_phase"] = json!(if factory { "factory" } else { "module" });
+        }
+        Ok(Some(value))
     }
 }
 
@@ -84,10 +117,10 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             }
             Err(error) => return Err(error),
         };
-        if !db.call_seen.borrow_mut().insert(key.clone()) {
-            let reason = "repeated constructor call in the same build";
-            eprintln!("constructor memo: {reason}");
-            return Ok(json!({"bypass":true,"reason":reason}));
+        if db.call_frames.borrow().iter().any(|frame| frame.key == key) {
+            return Err(CoreError::Invalid(
+                "recursive exported call with identical arguments".into(),
+            ));
         }
         let saved: Option<Saved> = read!(db, tx, {
             tx.open_table(CALLS)
@@ -98,48 +131,63 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 .transpose()
         })?;
         if let Some(saved) = saved {
-            let mut ready = true;
-            // Until native consumers read cells directly, a stale projection
-            // is a conservative miss. Never bless it by changing readiness.
-            for &id in &saved.objects {
-                if db.invalidated(id)? {
-                    ready = false;
-                    if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
-                        let row = read!(db, tx, {
-                            tx.open_table(OBJECTS)
-                                .map_err(|e| CoreError::Storage(e.to_string()))?
-                                .get(id)
-                                .map_err(|e| CoreError::Storage(e.to_string()))?
-                                .map(|bytes| decode::<Record<Value>>(bytes.value()))
-                                .transpose()
-                        })?;
-                        eprintln!(
-                            "constructor memo miss: function={}, object={id}, row={}",
-                            request["function_id"],
-                            json!(row)
-                        );
+            let caller = db
+                .saved_name_owner
+                .borrow()
+                .as_ref()
+                .map(|(name, _)| name.clone())
+                .unwrap_or_default();
+            let mut available = true;
+            let mut bindings = Vec::new();
+            for (public,cache) in &saved.names {
+                match db.call_name_candidate(cache,&caller,true)? {
+                    Some(value)=>{
+                        let mut cache_value=value.clone();
+                        let mut public_value=value;
+                        public_value.metadata.as_object_mut().map(|meta|meta.remove("kind"));
+                        // Presentation remains in ordinary current Name candidates,
+                        // never in the immutable memo entry.
+                        let current=db.cell_candidates(&public.namespace,&public.name)?;
+                        let current=if current.is_empty(){db.cell_previous_candidates(&public.namespace,&public.name)?}else{current};
+                        if let Some(current)=current.iter().find(|value|value.metadata["declared_by"]==caller).or_else(||current.first()) {
+                            for key in ["definition","doc","bindings"] {if let Some(value)=current.metadata.get(key){public_value.metadata[key]=value.clone();cache_value.metadata[key]=value.clone();}}
+                        }
+                        bindings.push((cache.clone(),cache_value));
+                        bindings.push((public.clone(),public_value));
                     }
-                    break;
+                    None=>available=false,
                 }
             }
-            if ready {
-                db.capture_objects(saved.objects);
-                for mut binding in saved.names {
-                    if let Some(metadata) = binding.value.metadata.as_object_mut() {
-                        metadata.remove("declared_by");
-                        metadata.remove("declaration_phase");
-                    }
-                    db.cell_bind(&binding.scope, &binding.name, &binding.value)?;
+            for name in outputs::cache_names(&saved.outputs) {
+                let cache=true;
+                match db.call_name_candidate(&name, &caller, cache)? {
+                    Some(value) => bindings.push((name, value)),
+                    None => available = false,
                 }
+            }
+            if available {
+                for (name, value) in bindings {
+                    db.cell_bind(&name.namespace, &name.name, &value)?;
+                }
+                crate::module_graph::refresh_call_declarations(&saved.names.iter().map(|(key,_)|key.clone()).collect::<Vec<_>>())?;
                 let namespaces = db
                     .cell_members(PROJECT_NAMESPACES)?
                     .into_iter()
-                    .filter_map(|(_, binding)| binding.metadata["facade"].as_u64())
+                    .filter_map(|(_, value)| value.metadata["facade"].as_u64())
                     .collect::<Vec<_>>();
                 return Ok(
-                    json!({"key":key,"hit":true,"results":saved.results,"namespaces":namespaces,"handles":code::argument_handles(db,request)?}),
+                    json!({"key":key,"hit":true,"outputs":outputs::project(db,&saved.outputs)?,"namespaces":namespaces,"handles":code::argument_handles(db,request)?}),
                 );
             }
+            // Collected internal cache roots evict the memo. There is no
+            // readiness/proof check and no saved Cell/native result to replay.
+            db.write(|tx| {
+                tx.open_table(CALLS)
+                    .map_err(|e| CoreError::Storage(e.to_string()))?
+                    .remove(key.as_str())
+                    .map_err(|e| CoreError::Storage(e.to_string()))?;
+                Ok(())
+            })?;
         }
         db.call_begin(&key);
         return Ok(json!({"key":key,"hit":false}));
@@ -151,59 +199,24 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
         .as_str()
         .ok_or("missing constructor memo key")?;
     let frame = db.call_cancel(key)?;
-    for &id in &frame.objects {
-        if let Some(facade::Definition::Namespace { members, .. }) =
-            db.load::<_, facade::Definition>(Role::Definition, &id)?
-        {
-            for member in members.values() {
-                if matches!(
-                    db.load::<_, facade::Definition>(Role::Definition, member)?,
-                    Some(facade::Definition::Function { .. })
-                ) {
-                    eprintln!("constructor memo: call exports a Lua closure");
-                    return Ok(json!({"stored":false,"reason":"call exports a Lua closure"}));
-                }
-            }
-        }
-    }
-    for cell in frame.cells.values() {
-        if db.cell_result(cell)?.is_none() {
-            return Ok(json!({"stored":false,"reason":"call contains rejected or unready cells"}));
-        }
-    }
+    if frame.observed_barrier { return Ok(json!({"stored":false})); }
     let results: Vec<u64> = serde_json::from_value(request["results"].clone())
-        .map_err(|e| CoreError::Storage(format!("invalid constructor results: {e}")))?;
-    fn temporary_output(db: &Store, id: u64, seen: &mut BTreeSet<u64>) -> Result<bool> {
-        if crate::project_stores::temporary(id) {
-            return Ok(true);
+        .map_err(|e| CoreError::Invalid(format!("invalid constructor output references: {e}")))?;
+    let outputs = outputs::capture(db, key, &frame.caller, &results)?;
+    let mut names=Vec::new();
+    for ((public,initial),mut value) in frame.names {
+        // A produced declaration is rooted independently of its mutable public
+        // binding. Borrowed Name outputs do not enter this map.
+        let name=format!("declaration/{:x}",Sha256::digest(canonical_key(&(&public,initial))?));
+        let cache=CellNameKey {namespace:format!("{CACHE_PREFIX}{key}"),name};
+        if let Some(metadata)=value.metadata.as_object_mut() {
+            for key in ["facade","declaration","returns","type"] {metadata.remove(key);}
+            metadata.insert("kind".into(),json!("call-declaration"));
         }
-        if !seen.insert(id) {
-            return Ok(false);
-        }
-        if let Some(facade::Definition::Group { members }) = db.load(Role::Definition, &id)? {
-            for member in members.values() {
-                if temporary_output(db, *member, seen)? {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
+        db.cell_bind(&cache.namespace,&cache.name,&value)?;
+        names.push((public,cache));
     }
-    for &id in &results {
-        if temporary_output(db, id, &mut BTreeSet::new())? {
-            eprintln!("constructor memo: call creates a temporary project");
-            return Ok(json!({"stored":false,"reason":"call creates a temporary project"}));
-        }
-    }
-    let saved = Saved {
-        results,
-        names: frame
-            .names
-            .into_iter()
-            .map(|((scope, name), value)| Binding { scope, name, value })
-            .collect(),
-        objects: frame.objects.into_iter().collect(),
-    };
+    let saved = Saved { outputs, names };
     let bytes = encode(&saved)?;
     db.write(|tx| {
         tx.open_table(CALLS)
@@ -217,4 +230,23 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(json!({"stored":true}))
+}
+
+#[cfg(test)]
+mod barrier_tests {
+    use super::*;
+    #[test]
+    fn rollback_discards_observed_frames_before_the_next_call() {
+        let db=Store::memory().unwrap();db.call_begin("failed");db.call_observed_barrier();db.abort().unwrap();
+        assert!(db.call_frames.borrow().is_empty());db.begin().unwrap();db.call_begin("retry");
+        assert!(!db.call_cancel("retry").unwrap().observed_barrier);
+    }
+    #[test]
+    fn an_actual_inner_barrier_prevents_memo_for_every_active_outer_call() {
+        let db=Store::memory().unwrap();
+        db.call_begin("outer");db.call_begin("inner");
+        db.call_observed_barrier();
+        assert!(db.call_cancel("inner").unwrap().observed_barrier);
+        assert!(db.call_cancel("outer").unwrap().observed_barrier);
+    }
 }

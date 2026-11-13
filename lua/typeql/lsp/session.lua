@@ -206,6 +206,7 @@ function M.new(failures,retry_modules,read_only)
       local chunk=assert(load(source,'@'..path,'t',environment))
       if self.builder then native.emit{operation='transport',method='module_executing',name=name,path=path};executing=true end
       local value=definitions.with_inputs(chunk,name,path)
+      require('typeql.runtime.declarations').flush()
       do
         -- A completed module also proves which top-level branches did not
         -- run. Replace captures from an earlier execution with empty scopes;
@@ -250,9 +251,9 @@ function M.new(failures,retry_modules,read_only)
     self.modules[name]=result;return result
   end
 
-  function self.module(name)
+  function self.module(name,force)
     self.building=true
-    local ok,value=pcall(load_module,name)
+    local ok,value=pcall(load_module,name,force)
     self.building=false
     if not ok then error(value,0) end
     return value

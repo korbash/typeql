@@ -1,63 +1,81 @@
-//! Module rebuild units depend on child results, not their flattened file trees.
+//! Saved module code observations, separate from immutable declaration values.
 use super::facade::Definition;
 use super::*;
 use serde_json::{json, Value};
 pub(super) const MODULES: TableDefinition<&str, u64> = TableDefinition::new("modules.by_name");
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn changing_an_input_preserves_proofs_for_import_pruning() {
-        let root = std::env::temp_dir().join(format!(
-            "typeql-module-proofs-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let child = root.join("child.lua");
-        let parent = root.join("parent.lua");
-        std::fs::write(&child, "return 1\n").unwrap();
-        std::fs::write(&parent, "return require('child')\n").unwrap();
-        let db = Store::memory().unwrap();
-        db.prepare(root.to_str().unwrap(), "engine").unwrap();
-        let child_file = db.file(child.to_str().unwrap()).unwrap();
-        let parent_file = db.file(parent.to_str().unwrap()).unwrap();
-        let value = db.allocate().unwrap();
-        db.save(
-            Role::Definition,
-            &value,
-            &Definition::Literal { value: json!(1) },
-        )
-        .unwrap();
-        let publish = |name: &str, path: &Path, inputs: Vec<u64>| {
-            evaluate(&db, &json!({"method":"module_put","name":name,"path":path,"value":value,"inputs":inputs,"conservative":[]})).unwrap()
-        };
-        let child_id = publish("child", &child, vec![child_file]).as_u64().unwrap();
-        let parent_id = publish("parent", &parent, vec![parent_file, child_id])
-            .as_u64()
-            .unwrap();
-        db.commit().unwrap();
-        std::fs::write(&child, "local unused=2\nreturn 1\n").unwrap();
-        db.start_command().unwrap();
-        db.prepare(root.to_str().unwrap(), "engine").unwrap();
-        db.start_command().unwrap();
-        assert!(db.saved_checks(parent_id).unwrap().is_some());
-        publish("child", &child, vec![child_file]);
-        let work = evaluate(&db, &json!({"method":"module_work"})).unwrap();
-        assert_eq!(
-            work,
-            json!([]),
-            "An unchanged export must prune its importer"
-        );
-        db.commit().unwrap();
-        std::fs::remove_dir_all(root).unwrap();
-    }
+/// Executable observations live in the existing module metadata. Cell exports
+/// are symbolic references; importing them does not observe their current value.
+#[derive(Deserialize)]
+struct ModuleRecord {
+    path: String,
+    code: String,
+    value: Option<u64>,
 }
+fn module_record(db: &Store, id: u64) -> Result<Option<ModuleRecord>> {
+    db.record_bytes(Role::Definition, &id)?
+        .map(|(_, bytes)| decode::<Record<ModuleRecord>>(&bytes))
+        .transpose()
+        .map(|row| row.filter(|row| !row.deleted).map(|row| row.body))
+}
+pub(super) fn cell_exports(db: &Store, id: u64, seen: &mut HashSet<u64>) -> Result<bool> {
+    if !seen.insert(id) {
+        return Ok(true);
+    }
+    let Some((_, bytes)) = db.record_bytes(Role::Definition, &id)? else {
+        return Ok(false);
+    };
+    let row: Record<Definition> = decode(&bytes)?;
+    if row.deleted {
+        return Ok(false);
+    }
+    Ok(match row.body {
+        Definition::Project { .. }
+        | Definition::Dimension { .. }
+        | Definition::Expression { .. }
+        | Definition::Metric { .. } => true,
+        Definition::Module {
+            value: Some(value), ..
+        } => cell_exports(db, value, seen)?,
+        Definition::Group { members } | Definition::Namespace { members, .. } => {
+            let mut cells = true;
+            for member in members.values() {
+                cells &= cell_exports(db, *member, seen)?;
+            }
+            cells
+        }
+        _ => false,
+    })
+}
+pub(super) fn code_version(db: &Store, path: &str, seen: &mut HashSet<String>) -> Result<String> {
+    if !seen.insert(path.into()) {
+        return Ok(String::new());
+    }
+    let Some(mut file) = db.source_record(path)? else {
+        return Ok(String::new());
+    };
+    let mut imports = std::collections::BTreeMap::new();
+    for name in db.code_policy(&mut file)?.imports {
+        let Some(id) = db.find_selected_id(Role::Definition, &format!("module:{name}"))? else {
+            imports.insert(name, None);
+            continue;
+        };
+        if cell_exports(db, id, &mut HashSet::new())? {
+            continue;
+        }
+        if let Some(module) = module_record(db, id)? {
+            imports.insert(name, Some(code_version(db, &module.path, seen)?));
+        }
+    }
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(canonical_key(&(file.semantic_hash, imports))?)
+    ))
+}
+
 pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
     let method = request["method"].as_str().unwrap_or("");
     if method == "module_work" {
+        let graph_modules = crate::module_graph::saved_wave_modules(request["finalize"]==true)?;
         let entries = read!(db, tx, {
             let table = match tx.open_table(MODULES) {
                 Ok(t) => t,
@@ -107,112 +125,43 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             .flatten()
             .filter_map(Value::as_str)
         {
-            candidates.remove(name);
+            if !graph_modules.contains(name) {candidates.remove(name); }
         }
         let mut pending = std::collections::BTreeMap::new();
-        let project_roots = request["project"]
-            .as_str()
-            .map(|name| {
-                let mut roots = vec![db.selected_id(Role::Definition, &format!("module:{name}"))?];
-                if let Some(registry) = db.find_selected_id(Role::Definition, name)? {
-                    roots.push(registry);
-                }
-                Ok::<_, crate::CoreError>(roots)
-            })
-            .transpose()?;
-        // Module selection uses the retained import/export proof graph.
-        db.check_roots(&candidates.values().copied().collect::<Vec<_>>())?;
         for (name, id) in candidates {
             let planned = requested.and_then(|rows| rows.iter().find(|row| row["name"] == name));
-            let row = read!(db, tx, {
-                let table = tx
-                    .open_table(OBJECTS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                Ok(table
-                    .get(id)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .map(|r| decode::<Record<Value>>(r.value()))
-                    .transpose()?)
-            })?;
-            let path_changed = planned.is_some_and(|planned| {
-                row.as_ref()
-                    .is_none_or(|row| row.body["path"] != planned["path"])
-            });
-            if !path_changed && (!db.invalidated(id)? || db.check_current(id)?) {
-                continue;
-            }
-            if row.as_ref().is_some_and(|row| row.deleted) {
-                let path = planned
-                    .and_then(|p| p["path"].as_str())
-                    .or_else(|| row.as_ref().and_then(|r| r.body["path"].as_str()));
-                if path
-                    .map(|path| db.source_record(path))
-                    .transpose()?
-                    .flatten()
-                    .is_none_or(|file| file.active_hash.is_none())
-                {
-                    continue;
-                }
-            }
+            let row = module_record(db, id)?;
             let path = planned
-                .map(|p| p["path"].clone())
-                .or_else(|| row.as_ref().map(|r| r.body["path"].clone()))
-                .unwrap_or(Value::Null);
-            let inputs = row
+                .and_then(|row| row["path"].as_str())
+                .or_else(|| row.as_ref().map(|row| row.path.as_str()));
+            let Some(path) = path else { continue };
+            let current = code_version(db, path, &mut HashSet::new())?;
+            if !graph_modules.contains(&name) && row
                 .as_ref()
-                .map(|r| r.body["inputs"].clone())
-                .unwrap_or_else(|| json!([]));
-            let mut inputs = inputs.as_array().cloned().unwrap_or_default();
-            if let Some(planned) = planned {
-                for dependency in planned["requires"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                {
-                    if let Some(id) = requested_ids.get(dependency) {
-                        if !inputs.contains(&json!(id)) {
-                            inputs.push(json!(id));
-                        }
-                    }
-                }
-            }
-            let mut work =
-                json!({"id":id,"name":name,"path":path,"inputs":inputs,"exists":row.is_some()});
-            if let Some(roots) = &project_roots {
-                work["affects_project"] = json!(read!(db, tx, {
-                    let reverse = tx
-                        .open_multimap_table(DEPENDENTS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    let mut seen = HashSet::new();
-                    let mut todo = vec![id];
-                    let mut reaches_project = false;
-                    while let Some(dependency) = todo.pop() {
-                        if roots.contains(&dependency) {
-                            reaches_project = true;
-                            break;
-                        }
-                        if !seen.insert(dependency) {
-                            continue;
-                        }
-                        for dependent in reverse
-                            .get(dependency)
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        {
-                            todo.push(
-                                dependent
-                                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                                    .value(),
-                            );
-                        }
-                    }
-                    Ok(reaches_project)
-                })?);
-            }
-            if work["affects_project"] == false {
+                .is_some_and(|row| row.path == path && row.code == current)
+            {
                 continue;
             }
-            pending.insert(id, work);
+            if db
+                .source_record(path)?
+                .is_none_or(|file| file.active_hash.is_none())
+            {
+                continue;
+            }
+            let mut file = db.source_record(path)?.ok_or("missing module source")?;
+            let requires = db.code_policy(&mut file)?.imports;
+            let inputs = requires
+                .iter()
+                .filter_map(|name| {
+                    db.find_selected_id(Role::Definition, &format!("module:{name}"))
+                        .transpose()
+                })
+                .collect::<Result<Vec<_>>>()?;
+            pending.insert(
+                id,
+                json!({"id":id,"name":name,"path":path,"inputs":inputs,
+                "exists":row.is_some(),"affects_project":true,"force":graph_modules.contains(&name)}),
+            );
         }
         let mut ordered = Vec::new();
         while !pending.is_empty() {
@@ -253,13 +202,11 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 .map(|(_, bytes)| decode::<Record<Definition>>(&bytes))
                 .transpose()?;
             if let Some(Record {
-                body: Definition::Module { value, inputs, .. },
+                body: Definition::Module { value, .. },
                 ..
             }) = previous
             {
-                return Ok(
-                    json!({"id":id,"value":value,"inputs":inputs,"last_good":true,"version":db.saved_checks(id)?}),
-                );
+                return Ok(json!({"id":id,"value":value,"last_good":true}));
             }
             return Err(format!("Syntax error cannot be localized in {path}").into());
         }
@@ -268,17 +215,18 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             .module_conservative
             .take()
             .unwrap_or(policy.conservative);
-        let cached = db.load::<_, Definition>(Role::Definition, &id)?;
+        let cached = module_record(db, id)?;
+        let current = code_version(db, path, &mut HashSet::new())?;
         // Ordinary imports can progress independently of a failed saved
         // factory. Registry construction owns the saved-builder guard.
         return Ok(match cached {
-            Some(Definition::Module {
+            Some(ModuleRecord {
                 value,
-                inputs,
                 path: cached_path,
+                code,
                 ..
-            }) if cached_path == path => {
-                json!({"id":id,"value":value,"version":db.saved_checks(id)?,"inputs":inputs,"policy":policy})
+            }) if cached_path == path && code == current => {
+                json!({"id":id,"value":value,"policy":policy})
             }
             _ => json!({"id":id,"policy":policy}),
         });
@@ -286,8 +234,6 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
     if method != "module_put" {
         return Err("unknown module operation".into());
     }
-    let inputs = serde_json::from_value(request["inputs"].clone())
-        .map_err(|e| crate::CoreError::Invalid(format!("module inputs: {e}")))?;
     let conservative = serde_json::from_value(request["conservative"].clone())
         .map_err(|e| crate::CoreError::Invalid(format!("module policy: {e}")))?;
     let mut source = db.source_record(path)?.ok_or("missing module source")?;
@@ -307,18 +253,21 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             .map(|policy| policy.imports)
             .unwrap_or_default()
     };
+    let code = code_version(db, path, &mut HashSet::new())?;
     db.save(
         Role::Definition,
         &id,
         &Definition::Module {
             name: name.into(),
             path: path.into(),
+            code,
+            exports: db.cell_module_exports(name)?,
+            barrier_reads: db.module_barrier_reads(name)?,
             requires,
             // Code observations belong to the workspace, but values of a
             // disposable project must never become durable module exports.
             value: Some(request["value"].as_u64().ok_or("missing module value")?)
                 .filter(|id| !crate::project_stores::temporary(*id)),
-            inputs,
             conservative,
         },
     )?;
@@ -334,6 +283,53 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(json!(id))
+}
+
+impl Store {
+    pub(super) fn module_barrier_reads(&self, name: &str) -> Result<Vec<cells::users::ModuleRead>> {
+        if let Some(reads)=self.name_draft.borrow().as_ref().and_then(|draft|draft.barrier_reads.get(name)) { return Ok(reads.iter().cloned().collect()); }
+        let Some(id)=self.find_selected_id(Role::Definition,&format!("module:{name}"))? else { return Ok(vec![]) };
+        let Some((_,bytes))=self.record_bytes(Role::Definition,&id)? else { return Ok(vec![]) };
+        Ok(match decode::<Record<Definition>>(&bytes)?.body {Definition::Module{barrier_reads,..}=>barrier_reads,_=>vec![]})
+    }
+    pub(super) fn module_save_barrier_reads(&self, name: &str, reads: Vec<cells::users::ModuleRead>) -> Result<()> {
+        let Some(id)=self.find_selected_id(Role::Definition,&format!("module:{name}"))? else { return Ok(()) };
+        let Some((_,bytes))=self.record_bytes(Role::Definition,&id)? else { return Ok(()) };
+        let mut row=decode::<Record<Definition>>(&bytes)?;
+        if let Definition::Module{barrier_reads,..}=&mut row.body { if *barrier_reads!=reads { *barrier_reads=reads;self.save(Role::Definition,&id,&row.body)?; } }
+        Ok(())
+    }
+    pub(super) fn module_export_names(&self, name: &str) -> Result<Vec<CellNameKey>> {
+        let Some(id) = self.find_selected_id(Role::Definition, &format!("module:{name}"))? else {
+            return Ok(Vec::new());
+        };
+        let Some((_, bytes)) = self.record_bytes(Role::Definition, &id)? else {
+            return Ok(Vec::new());
+        };
+        Ok(match decode::<Record<Definition>>(&bytes)?.body {
+            Definition::Module { exports, .. } => exports,
+            _ => Vec::new(),
+        })
+    }
+    pub(super) fn module_save_exports(&self, name: &str, exports: Vec<CellNameKey>) -> Result<()> {
+        let Some(id) = self.find_selected_id(Role::Definition, &format!("module:{name}"))? else {
+            return Ok(());
+        };
+        let Some((_, bytes)) = self.record_bytes(Role::Definition, &id)? else {
+            return Ok(());
+        };
+        let mut row = decode::<Record<Definition>>(&bytes)?;
+        if let Definition::Module {
+            exports: previous, ..
+        } = &mut row.body
+        {
+            if *previous != exports {
+                *previous = exports;
+                self.save(Role::Definition, &id, &row.body)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Store {
@@ -666,5 +662,109 @@ impl Store {
             todo.extend(self.dependencies_of(id)?);
         }
         Ok(json!({"files":files,"conservative":conservative}))
+    }
+}
+
+#[cfg(test)]
+mod code_observation_tests {
+    use super::*;
+    struct Fixture {
+        root: std::path::PathBuf,
+        db: std::rc::Rc<Store>,
+        child: std::path::PathBuf,
+        parent: std::path::PathBuf,
+    }
+    impl Fixture {
+        fn new(export: Definition) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "typeql-module-code-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&root).unwrap();
+            let child = root.join("child.lua");
+            let parent = root.join("parent.lua");
+            std::fs::write(&child, "return 1\n").unwrap();
+            std::fs::write(&parent, "local child=require('child');return child\n").unwrap();
+            let db = Store::memory().unwrap();
+            db.prepare(root.to_str().unwrap(), "engine").unwrap();
+            db.file(child.to_str().unwrap()).unwrap();
+            db.file(parent.to_str().unwrap()).unwrap();
+            let value = db.allocate().unwrap();
+            db.save(Role::Definition, &value, &export).unwrap();
+            evaluate(&db,&json!({"method":"module_put","name":"child","path":child,"value":value,"requires":[],"conservative":[]})).unwrap();
+            Self {
+                root,
+                db,
+                child,
+                parent,
+            }
+        }
+        fn version(&self) -> String {
+            code_version(&self.db, self.parent.to_str().unwrap(), &mut HashSet::new()).unwrap()
+        }
+        fn edit(&self) {
+            self.db.commit().unwrap();
+            std::fs::write(&self.child, "return 2\n").unwrap();
+            self.db.start_command().unwrap();
+            self.db
+                .prepare(self.root.to_str().unwrap(), "engine")
+                .unwrap();
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+    fn namespace() -> Definition {
+        serde_json::from_value(json!({"kind":"Namespace","project":1,"native_id":2,"name":"demo","imports":[],"members":{},"definitions":{},"title":null,"description":null,"layer":null})).unwrap()
+    }
+    #[test]
+    fn cell_exports_do_not_change_consumer_executable_version() {
+        let fixture = Fixture::new(namespace());
+        let before = fixture.version();
+        fixture.edit();
+        assert_eq!(before, fixture.version());
+    }
+    #[test]
+    fn scalar_import_changes_consumer_executable_version() {
+        let fixture = Fixture::new(Definition::Literal { value: json!(1) });
+        let before = fixture.version();
+        fixture.edit();
+        assert_ne!(before, fixture.version());
+    }
+    #[test]
+    fn callable_import_changes_consumer_executable_version() {
+        let callable=serde_json::from_value(json!({"kind":"Function","native_id":null,"selector":"helper","path":"helper.lua","line":1,"last":1,"parameters":[],"vararg":false,"documentation":null})).unwrap();
+        let fixture = Fixture::new(callable);
+        let before = fixture.version();
+        fixture.edit();
+        assert_ne!(before, fixture.version());
+    }
+    #[test]
+    fn absent_export_descriptor_is_not_a_cell_export() {
+        let db = Store::memory().unwrap();
+        assert!(!cell_exports(&db, 123, &mut HashSet::new()).unwrap());
+        let id = db.allocate().unwrap();
+        db.save(
+            Role::Definition,
+            &id,
+            &Definition::Module {
+                name: "unknown".into(),
+                path: "missing.lua".into(),
+                code: "unknown".into(),
+                exports: vec![],
+                barrier_reads: vec![],
+                requires: vec![],
+                value: None,
+                conservative: vec![],
+            },
+        )
+        .unwrap();
+        assert!(!cell_exports(&db, id, &mut HashSet::new()).unwrap());
     }
 }

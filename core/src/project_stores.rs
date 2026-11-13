@@ -376,7 +376,15 @@ pub(crate) fn dispatch(request: Value) -> Result<Value> {
         return Ok(json!(true));
     }
     if request["operation"] == "module_graph" && request["method"] == "resolve" {
-        return resolve(&root, &request["value"]);
+        let value=resolve(&root,&request["value"])?;
+        if request["_construction_barrier"]==true {
+            if let Some(symbol)=request["value"].as_str().filter(|symbol|symbol.starts_with("@typeql:")) {
+                let address=root.project_stores.symbol(symbol).ok_or("unknown materialized project reference")?;
+                let target=root.project_stores.context(&root,address)?;
+                context::enter(target,||crate::module_graph::observe_materialized(&value))?;
+            }
+        }
+        return Ok(value);
     }
     let request = resolve(&root, &request)?;
     let mut targets = BTreeSet::new();

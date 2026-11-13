@@ -53,8 +53,9 @@ impl Graph {
         integer(&self.values[&reference])
     }
 
-    pub(in crate::module_graph) fn resolve_member(&self, request: &Value) -> Result<Value> {
+    pub(in crate::module_graph) fn resolve_member(&mut self, request: &Value) -> Result<Value> {
         let receiver = self.expression(&request["receiver"])?;
+        if request["_construction_barrier"]==true {self.observe_lookup(request, &receiver, false)?;}
         let (response, candidates) = self.lookup_record(request, &receiver, "resolve")?;
         let selected = response["value"]["candidates"]
             .as_array()
@@ -77,6 +78,7 @@ impl Graph {
 
     pub(in crate::module_graph) fn member_interface(&mut self, request: &Value) -> Result<Value> {
         let receiver = self.interface_receiver(request)?;
+        if request["_construction_barrier"]==true {self.observe_lookup(request, &receiver, true)?;}
         let raw = crate::catalog::metric_data(receiver.raw)?;
         let (catalogue, candidates) = self.lookup_record(request, &receiver, "interface")?;
         let catalogue = &catalogue["value"];
@@ -193,77 +195,17 @@ impl Graph {
                 let facade = integer(&declaration["facade"])?;
                 let syntax = &read(facade)?["syntax"];
 
-                let reference = format!("@typeql:inspection-type:{}:{name}", receiver.facade);
-                let record = json!({"ref":reference,"decl_reference":declaration["reference"]});
-                let mut lowered = None;
-                let (field, dtype) = match &choice {
-                    crate::lookup::Member::Field {
-                        metric, identity, ..
-                    } => (
-                        *metric,
-                        if *identity {
-                            receiver.dtype.clone()
-                        } else {
-                            crate::catalog::metric_data(*metric)?.returns.clone()
-                        },
-                    ),
-                    crate::lookup::Member::GroupKey { .. } => {
-                        self.apply_member_choice(&member_record, &receiver, choice.clone())?;
-                        let facade = integer(&self.values[text(&member_record["ref"])?])?;
-                        let value = self.expression(&json!(facade))?;
-                        lowered = Some(facade);
-                        (value.raw, value.dtype)
-                    }
-                    crate::lookup::Member::Declaration { .. } => (
-                        match raw
-                            .fields
-                            .get(name)
-                            .or_else(|| raw.semantic_fields.get(name))
-                        {
-                            Some(id) => *id,
-                            None => integer(&syntax["value"])?,
-                        },
-                        text(&entry["result"])?.to_owned(),
-                    ),
-                    crate::lookup::Member::Projection(_) | crate::lookup::Member::Component => {
-                        self.apply_member_choice(&member_record, &receiver, choice)?;
-                        let metric = integer(&self.values[text(&member_record["ref"])?])?;
-                        items.insert(
-                            name.into(),
-                            json!({"name":name,"metric":metric,"origin":"projection","rank":1}),
-                        );
-                        continue;
-                    }
-                    crate::lookup::Member::Namespace | crate::lookup::Member::Operation { .. } => {
-                        continue
-                    }
-                };
-                if lowered.is_none() {
-                    self.expression_result(
-                        &record,
-                        &receiver,
-                        field,
-                        &dtype,
-                        "inspection-member",
-                        vec![receiver.cell.clone(), self.expression(&json!(facade))?.cell],
-                        selected["path"].clone(),
-                        Some(facade),
-                    )?;
-                }
-                let mut metric = match lowered {
-                    Some(metric) => metric,
-                    None => integer(&self.values[&reference])?,
-                };
+                // Inspection reads the same current member as a user access;
+                // it creates no separate logical formula family.
                 let mut lowering_error = Value::Null;
-                if request["semantic"] != true && lowered.is_none() {
-                    match self.apply_member_choice(&member_record, &receiver, choice) {
-                        Ok(()) => metric = integer(&self.values[text(&member_record["ref"])?])?,
-                        Err(error @ CoreError::Invalid(_)) => {
-                            lowering_error = json!(error.to_string())
-                        }
-                        Err(control) => return Err(control),
+                let metric = match self.apply_member_choice(&member_record, &receiver, choice) {
+                    Ok(()) => integer(&self.values[text(&member_record["ref"])?])?,
+                    Err(error @ CoreError::Invalid(_)) => {
+                        lowering_error=json!(error.to_string());
+                        self.name_view(&serde_json::from_value(declaration["name_key"].clone()).map_err(|e|CoreError::Internal(e.to_string()))?)?
                     }
-                }
+                    Err(control)=>return Err(control),
+                };
                 let namespace = declaration["namespace"]
                     .as_str()
                     .filter(|name| !name.is_empty());

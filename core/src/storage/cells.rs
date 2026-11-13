@@ -6,21 +6,40 @@ pub(super) mod inference;
 pub(crate) use inference::Inference;
 mod names;
 mod project;
+pub(super) mod users;
+mod wave;
 pub(super) use names::Draft as NameDraft;
 pub(crate) use project::{
     PROJECT_DECLARATIONS, PROJECT_MATERIALIZATIONS, PROJECT_MODELS, PROJECT_NAMESPACES,
 };
+pub(crate) use wave::Wave;
 
 pub(super) const CELLS: TableDefinition<&str, &[u8]> = TableDefinition::new("cells.formulas");
 pub(super) const RESULTS: TableDefinition<&str, &[u8]> = TableDefinition::new("cells.results");
 pub(super) const CELL_NAMES: TableDefinition<&str, &[u8]> = TableDefinition::new("cells.names");
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(crate) struct CellId(pub String);
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct NameKey {
+    pub namespace: String,
+    pub name: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) enum Input {
+    Cell(CellId),
+    Name(NameKey),
+}
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) enum User {
+    Cell(CellId),
+    Module(String),
+    Name { key: NameKey, declared_by: String },
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Formula {
     pub operation: String,
-    pub inputs: Vec<CellId>,
+    pub inputs: Vec<Input>,
     pub literals: Value,
 }
 impl Formula {
@@ -31,12 +50,7 @@ impl Formula {
         )))
     }
 }
-#[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct CellResult {
-    /// The independent inference key. Formula identity is never a type hash.
-    pub type_hash: String,
-    pub value: Value,
-}
+pub(crate) type CellResult = crate::semantic_plan::values::Completed;
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Name {
     pub cell: CellId,
@@ -45,15 +59,16 @@ pub(crate) struct Name {
 impl Store {
     pub(crate) fn cell_put(&self, formula: &Formula) -> Result<CellId> {
         let id = formula.id()?;
-        self.capture_cell(&id);
         if self.cell_formula(&id)?.is_some() {
             return Ok(id);
         }
         // Inputs must already exist. Construction order is a topological order;
         // unresolved/self references cannot accidentally enter the cell graph.
         for input in &formula.inputs {
-            if self.cell_formula(input)?.is_none() {
-                return Err(format!("unresolved formula input {}", input.0).into());
+            if let Input::Cell(input) = input {
+                if self.cell_formula(input)?.is_none() {
+                    return Err(format!("unresolved formula input {}", input.0).into());
+                }
             }
         }
         let data = encode(formula)?;
@@ -68,6 +83,8 @@ impl Store {
             self.changed.set(true);
             Ok(())
         })?;
+        self.cell_register_inputs(&id, formula)?;
+        self.cell_garbage.borrow_mut().insert(id.clone());
         self.cell_creations.set(self.cell_creations.get() + 1);
         Ok(id)
     }
@@ -103,9 +120,10 @@ impl Store {
         })
     }
     pub(crate) fn cell_complete(&self, id: &CellId, result: &CellResult) -> Result<()> {
-        if self.cell_formula(id)?.is_none() {
-            return Err("result without a formula cell".into());
-        }
+        let formula = self
+            .cell_formula(id)?
+            .ok_or("result without a formula cell")?;
+        result.validate_inputs(&formula)?;
         if let Some(previous) = self.cell_result(id)? {
             if canonical_key(&previous)? != canonical_key(result)? {
                 return Err(crate::CoreError::Internal(format!(
@@ -132,6 +150,41 @@ impl Store {
 }
 
 #[cfg(test)]
+fn test_result(value: Value) -> CellResult {
+    use crate::formula::{Expression, Metadata};
+    use crate::semantic_plan::{
+        identity::{BaseIdentity, BuiltinKind},
+        values::{StaticType, Value as V},
+        Expr, Type,
+    };
+    if let Some(cause) = value["error"].as_str() {
+        return CellResult::new(V::Error(cause.into()), StaticType::Error).unwrap();
+    }
+    CellResult::new(
+        V::Literal {
+            expression: Expr::Node(Box::new(Expression::Literal {
+                meta: Metadata::default(),
+                value,
+            })),
+        },
+        StaticType::Literal(Type::Base(BaseIdentity::Builtin(BuiltinKind::Number))),
+    )
+    .unwrap()
+}
+#[cfg(test)]
+fn test_value(value: &crate::semantic_plan::values::Value) -> Value {
+    use crate::semantic_plan::{values::Value as V, Expr};
+    match value {
+        V::Literal {
+            expression: Expr::Node(node),
+        } => match node.as_ref() {
+            crate::formula::Expression::Literal { value, .. } => value.clone(),
+            _ => panic!("not a test literal"),
+        },
+        _ => panic!("not a test literal"),
+    }
+}
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -145,17 +198,10 @@ mod tests {
                 literals: json!(3),
             })
             .unwrap();
-        db.cell_complete(
-            &cell,
-            &CellResult {
-                type_hash: "integer".into(),
-                value: json!(3),
-            },
-        )
-        .unwrap();
+        db.cell_complete(&cell, &test_result(json!(3))).unwrap();
         let binding = Name {
             cell: cell.clone(),
-            metadata: json!({}),
+            metadata: json!({"declared_by":"model","declaration_phase":"module"}),
         };
         for (scope, name) in [
             ("model", "removed"),
@@ -164,21 +210,56 @@ mod tests {
         ] {
             db.cell_bind(scope, name, &binding).unwrap();
         }
-        let before = db.row_writes.get();
-        db.cell_names_begin();
-        assert!(db.cell_name("model", "removed").unwrap().is_none());
+        let module = db.selected_id(Role::Definition, "module:model").unwrap();
+        db.save(
+            Role::Definition,
+            &module,
+            &crate::storage::facade::Definition::Module {
+                name: "model".into(),
+                path: "/model.lua".into(),
+                code: "test".into(),
+                barrier_reads: vec![],
+                requires: vec![],
+                value: None,
+                conservative: vec![],
+                exports: vec![
+                    NameKey {
+                        namespace: "model".into(),
+                        name: "removed".into(),
+                    },
+                    NameKey {
+                        namespace: "model".into(),
+                        name: "retained".into(),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        let creations = db.cell_creations.get();
+        db.saved_names_begin("entry").unwrap();
+        db.saved_name_scope("model", false, true).unwrap();
+        // Untouched output remains visible during this execution; only the
+        // completed scope proves it was removed by the new code.
+        assert!(db.cell_name("model", "removed").unwrap().is_some());
         assert!(db.cell_previous_name("model", "removed").unwrap().is_some());
         assert!(db.cell_name("@sdk", "Integer").unwrap().is_some());
         db.cell_bind("model", "retained", &binding).unwrap();
+        assert_eq!(db.cell_members("model").unwrap().len(), 2);
+        db.saved_name_scope_finish("model",false).unwrap();
         assert_eq!(db.cell_members("model").unwrap().len(), 1);
         db.cell_names_finish().unwrap();
+        db.saved_names_end();
         assert!(db.cell_name("model", "removed").unwrap().is_none());
         assert_eq!(
             db.cell_name("model", "retained").unwrap().unwrap().cell,
             cell
         );
-        assert_eq!(db.cell_result(&cell).unwrap().unwrap().value, json!(3));
-        assert_eq!(db.row_writes.get() - before, 1);
+        assert_eq!(
+            test_value(&db.cell_result(&cell).unwrap().unwrap().value),
+            json!(3)
+        );
+        assert_eq!(db.cell_creations.get(), creations);
+        assert_eq!(db.cell_refcount(&cell).unwrap(), 2);
         let before = db.row_writes.get();
         db.cell_names_begin();
         db.cell_bind("model", "retained", &binding).unwrap();
@@ -202,14 +283,8 @@ mod tests {
                 literals: json!(3),
             })
             .unwrap();
-        db.cell_complete(
-            &cell,
-            &CellResult {
-                type_hash: "error".into(),
-                value: json!({"error":"failure"}),
-            },
-        )
-        .unwrap();
+        db.cell_complete(&cell, &test_result(json!({"error":"failure"})))
+            .unwrap();
         db.cell_bind(
             "model",
             "saved",
@@ -245,14 +320,7 @@ mod tests {
                 literals: json!(3),
             })
             .unwrap();
-        db.cell_complete(
-            &cell,
-            &CellResult {
-                type_hash: "integer".into(),
-                value: json!(3),
-            },
-        )
-        .unwrap();
+        db.cell_complete(&cell, &test_result(json!(3))).unwrap();
         let binding = Name {
             cell: cell.clone(),
             metadata: json!({}),
@@ -262,7 +330,10 @@ mod tests {
         db.cell_unbind("model", "old").unwrap();
         assert!(db.cell_name("model", "old").unwrap().is_none());
         assert_eq!(db.cell_name("model", "alias").unwrap().unwrap().cell, cell);
-        assert_eq!(db.cell_result(&cell).unwrap().unwrap().value, json!(3));
+        assert_eq!(
+            test_value(&db.cell_result(&cell).unwrap().unwrap().value),
+            json!(3)
+        );
         let writes = db.row_writes.get();
         db.cell_unbind("model", "old").unwrap();
         assert_eq!(db.row_writes.get(), writes);
@@ -281,10 +352,7 @@ mod tests {
                 let old = c.store.cell_put(&formula(2)).unwrap();
                 let new = c.store.cell_put(&formula(3)).unwrap();
                 assert_ne!(old, new);
-                let result = CellResult {
-                    type_hash: "number".into(),
-                    value: json!({"type":"number"}),
-                };
+                let result = test_result(json!({"type":"number"}));
                 c.store.cell_complete(&old, &result).unwrap();
                 assert!(c.store.cell_result(&new).unwrap().is_none());
                 c.store.cell_complete(&new, &result).unwrap();
@@ -296,6 +364,17 @@ mod tests {
                             cell: old.clone(),
                             metadata: json!({"line":10}),
                         },
+                    )
+                    .unwrap();
+                c.store
+                    .cell_retarget_candidate(
+                        &NameKey {
+                            namespace: "sales".into(),
+                            name: "amount".into(),
+                        },
+                        "",
+                        &old,
+                        &new,
                     )
                     .unwrap();
                 c.store
@@ -315,13 +394,7 @@ mod tests {
                 assert!(c.store.cell_result(&old).unwrap().is_some());
                 assert!(c
                     .store
-                    .cell_complete(
-                        &old,
-                        &CellResult {
-                            type_hash: "string".into(),
-                            value: json!({})
-                        }
-                    )
+                    .cell_complete(&old, &test_result(json!({})))
                     .is_err());
                 let independent = Store::memory().unwrap();
                 assert!(independent.cell_formula(&old).unwrap().is_none());
@@ -342,7 +415,7 @@ mod tests {
                 );
                 assert_eq!(
                     c.store.cell_result(&old).unwrap().unwrap().type_hash,
-                    "number"
+                    test_result(json!({"type":"number"})).type_hash
                 );
             })
         });

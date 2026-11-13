@@ -16,7 +16,8 @@ mod calls;
 mod cells;
 mod checks;
 pub(crate) use cells::{
-    CellId, CellResult, Formula as CellFormula, Inference as CellInference, Name as CellName,
+    CellId, CellResult, Formula as CellFormula, Inference as CellInference, Input as CellInput,
+    Name as CellName, NameKey as CellNameKey, User as CellUser, Wave as CellWave,
 };
 pub(crate) use cells::{
     PROJECT_DECLARATIONS, PROJECT_MATERIALIZATIONS, PROJECT_MODELS, PROJECT_NAMESPACES,
@@ -54,23 +55,29 @@ macro_rules! read {
 pub(super) use read;
 
 impl Store {
+    /// Graph internals need only the project's transport/code header. Public
+    /// logical roots are projected separately from current Names; decorating a
+    /// header while Graph is borrowed would reenter that same projection.
+    pub(crate) fn read_graph_definition(&self, id: u64) -> Result<serde_json::Value> {
+        if let Some((_,bytes))=self.record_bytes(Role::Definition,&id)? {
+            let row:Record<facade::Definition>=decode(&bytes)?;
+            if !row.deleted {
+                if let facade::Definition::Project{native_id,name,dialect,..}=row.body {
+                    let mut spaces=self.cell_members(PROJECT_NAMESPACES)?;
+                    spaces.sort_by_key(|(_,binding)|binding.metadata["order"].as_u64().unwrap_or(0));
+                    let order=spaces.iter().map(|(name,_)|name.clone()).collect::<Vec<_>>();
+                    let code=spaces.into_iter().filter_map(|(name,binding)|binding.metadata["facade"].as_u64().map(|id|(format!("s:{name}"),id))).collect::<std::collections::BTreeMap<_,_>>();
+                    return Ok(serde_json::json!({"kind":"Project","native_id":native_id,"name":name,"dialect":dialect,"namespaces":code,"namespace_order":order}));
+                }
+            }
+        }
+        self.read_definition(id)
+    }
     pub(crate) fn read_definition(&self, id: u64) -> Result<serde_json::Value> {
         facade::evaluate(
             self,
             &serde_json::json!({"method":"definition_get","id":id}),
         )
-    }
-    /// An error reference keeps its original cause even without a ready result.
-    /// The immutable saved error is the source of truth, not a runtime error list.
-    pub(crate) fn error_message(&self, id: u64) -> Result<Option<String>> {
-        let Some((_, bytes)) = self.record_bytes(Role::Definition, &id)? else {
-            return Ok(None);
-        };
-        let record: Record<facade::Definition> = decode(&bytes)?;
-        Ok(match record.body {
-            facade::Definition::Error { message, .. } => Some(message),
-            _ => None,
-        })
     }
     pub(crate) fn binding_object(&self, value: &serde_json::Value) -> Result<Option<u64>> {
         let value = serde_json::from_value(value.clone())
@@ -178,7 +185,7 @@ pub(crate) enum LexicalObject {
     Value(Option<u64>),
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 22; // Module error names replace failure rows; old stores are discarded.
+const SCHEMA_VERSION: u32 = 31; // Methods are transport; unary/basic calls complete through the shared kernel.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 6;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -499,10 +506,11 @@ fn has_runtime(role: Role, value: &serde_json::Value) -> bool {
 
 pub(crate) struct Store {
     name_draft: RefCell<Option<cells::NameDraft>>,
+    // Transaction-local candidates, never an additional persisted reverse index.
+    cell_garbage: RefCell<BTreeSet<CellId>>,
     saved_name_owner: RefCell<Option<(String, bool)>>,
     composition_projections: RefCell<std::collections::BTreeSet<u64>>,
     call_frames: RefCell<Vec<calls::Frame>>,
-    call_seen: RefCell<HashSet<String>>,
     pub(crate) explicit_inputs: RefCell<Option<crate::EngineInputs>>,
     pub(crate) database_opens: std::cell::Cell<u64>,
     database: RefCell<Option<std::sync::Arc<Database>>>,
@@ -595,9 +603,9 @@ impl Store {
     }
     pub(crate) fn reset_request(&self) {
         self.name_draft.borrow_mut().take();
+        self.cell_garbage.borrow_mut().clear();
         self.composition_projections.borrow_mut().clear();
         self.call_frames.borrow_mut().clear();
-        self.call_seen.borrow_mut().clear();
         self.input_group.borrow_mut().clear();
         self.group_outputs.borrow_mut().clear();
         self.input_isolation.borrow_mut().clear();
@@ -704,10 +712,10 @@ impl Store {
     ) -> Rc<Self> {
         let store = Rc::new(Self {
             name_draft: Default::default(),
+            cell_garbage: Default::default(),
             saved_name_owner: Default::default(),
             composition_projections: Default::default(),
             call_frames: Default::default(),
-            call_seen: Default::default(),
             explicit_inputs: RefCell::new(None),
             database_opens: std::cell::Cell::new(1),
             database: RefCell::new(Some(database)),
@@ -1290,9 +1298,9 @@ impl Store {
     pub(crate) fn abort(&self) -> Result<()> {
         self.saved_name_owner.borrow_mut().take();
         self.name_draft.borrow_mut().take();
+        self.cell_garbage.borrow_mut().clear();
         self.composition_projections.borrow_mut().clear();
         self.call_frames.borrow_mut().clear();
-        self.call_seen.borrow_mut().clear();
         self.check_cache.borrow_mut().clear();
         self.semantic_versions.borrow_mut().clear();
         self.new_outputs.borrow_mut().clear();
@@ -1973,7 +1981,6 @@ impl Store {
                 self.changed.set(true);
             }
         }
-        self.capture_objects(proofs.iter().map(|(id, _)| *id));
         self.new_outputs
             .borrow_mut()
             .extend(introduced.iter().copied());
@@ -2944,7 +2951,11 @@ impl Store {
                 )
             })?;
             match definition {
-                Some(facade::Definition::Module { inputs, .. }) => todo.extend(inputs),
+                Some(facade::Definition::Module { requires, .. }) => {
+                    for name in requires {
+                        if let Some(id) = self.find_selected_id(Role::Definition, &format!("module:{name}"))? { todo.push(id); }
+                    }
+                },
                 Some(facade::Definition::Registry { value, .. }) => todo.extend(
                     self.dependencies_of(id)?
                         .into_iter()
@@ -3784,6 +3795,22 @@ impl Store {
                         parts["module"] = json!(self.module_namespace(module));
                     }
                 }
+                if matches!(
+                    request["kind"].as_str(),
+                    Some("nominal-dimension" | "refinement")
+                ) {
+                    if request["distinct"] != false {
+                        return Err("call-order identities are no longer supported".into());
+                    }
+                    return crate::context::with(|c| {
+                        crate::semantic_plan::identity::construct(
+                            &mut c.sets.borrow_mut(),
+                            request["kind"].as_str().unwrap(),
+                            &parts,
+                        )
+                        .map(serde_json::Value::String)
+                    });
+                }
                 self.position_definition(&mut parts, true)?;
                 if request["distinct"] != false {
                     return Err("call-order identities are no longer supported".into());
@@ -4281,9 +4308,11 @@ where
             }
         }
         self.dirty.clear();
-        self.pending.clear();
-        self.ephemeral.clear();
-        self.transient_ids.clear();
+        // Read-only views remain usable throughout this command, including
+        // later synchronous reads after a declaration flush. They are never
+        // written; clear_decoded at command end releases their backing rows.
+        self.pending.retain(|key,_|self.ephemeral.contains(key));
+        self.transient_ids.retain(|key,_|self.ephemeral.contains(key));
         Ok(())
     }
     pub(crate) fn clear_decoded(&mut self) {
@@ -5104,9 +5133,11 @@ mod tests {
         let imported = |value| Definition::Module {
             name: "kind".into(),
             path: "kind.lua".into(),
+            code: String::new(),
+            exports: Vec::new(),
+            barrier_reads: vec![],
             requires: Vec::new(),
             value: Some(value),
-            inputs: vec![],
             conservative: vec![],
         };
         store

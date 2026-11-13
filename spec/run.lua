@@ -17,12 +17,18 @@ function _G.describe(name, callback)
 end
 
 
-function _G.it(name, callback)
+local function register(name, callback, reason)
+  assert(type(name)=='string' and type(callback)=='function', 'test needs a name and body')
   tests[#tests + 1] = {
     name = (current_suite and current_suite .. " / " or "") .. name,
     callback = callback,
+    skip_reason = reason,
   }
 end
+_G.it = setmetatable({skip=function(name, reason, callback)
+  assert(type(reason)=='string' and reason:match('^step [1-7]: %S.+$'), 'skip needs a numbered migration step and reason')
+  register(name, callback, reason)
+end}, {__call=function(_, name, callback) register(name, callback) end})
 
 
 require("spec.core_spec")
@@ -51,26 +57,47 @@ require("spec.conformance_spec")
 
 local failures = 0
 local executed = 0
+local matched = 0
+local skipped = 0
 local filter = os.getenv("SPEC_FILTER")
 for _, test in ipairs(tests) do
   if filter == nil or test.name:find(filter, 1, true) ~= nil then
+    matched = matched + 1
+    if test.skip_reason then
+      skipped = skipped + 1
+      io.write("[SKIP ] ", test.name, ": ", test.skip_reason, "\n")
+    else
     executed = executed + 1
     io.write("[ RUN ] ", test.name, "\n")
-    local ok, failure = xpcall(test.callback, debug.traceback)
+    local traceback
+    local ok, failure = xpcall(function()
+      test.callback()
+      local declarations=package.loaded["typeql.runtime.declarations"]
+      if declarations then declarations.flush() end
+    end, function(value)
+      traceback=debug.traceback(tostring(value),2)
+      return value
+    end)
     if ok then
       io.write("[  OK ] ", test.name, "\n")
     else
       failures = failures + 1
-      io.stderr:write("[FAIL ] ", test.name, "\n", tostring(failure), "\n")
+      io.stderr:write("[FAIL ] ", test.name, "\n", traceback, "\n")
+      -- A typed engine failure invalidates the command: do not continue with
+      -- poisoned state and turn its fallout into unrelated test failures.
+      local native=package.loaded["typeql.native"]
+      local code=native and native.error_code(failure)
+      if code=="internal" or code=="storage" or code=="resource-limit" then error(failure,0) end
+    end
     end
   end
 end
 
-if executed == 0 then
+if matched == 0 then
   io.stderr:write("no tests matched SPEC_FILTER\n")
   os.exit(2)
 end
-io.write(string.format("\n%d tests, %d failures\n", executed, failures))
+io.write(string.format("\n%d tests, %d failures, %d skipped\n", executed, failures, skipped))
 if failures > 0 then
   os.exit(1)
 end

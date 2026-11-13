@@ -137,46 +137,17 @@ impl Graph {
                 None,
             );
         }
-        let (operation, options) = match name {
-            "eq" => ("compare", json!({"operator":"="})),
-            "ne" => ("compare", json!({"operator":"<>"})),
-            "lt" => ("compare", json!({"operator":"<"})),
-            "lte" => ("compare", json!({"operator":"<="})),
-            "gt" => ("compare", json!({"operator":">"})),
-            "gte" => ("compare", json!({"operator":">="})),
-            "and_" => ("boolean", json!({"operator":"AND"})),
-            "or_" => ("boolean", json!({"operator":"OR"})),
-            "not_" => ("unary", json!({"operator":"NOT"})),
-            "is_null" => ("null_check", json!({"negated":false})),
-            "is_not_null" => ("null_check", json!({"negated":true})),
+        let basic=crate::semantic_plan::basic::method(name,&kind,args.len());
+        let (operation, options) = if let Some(basic)=basic {
+            if basic.default_zero && (args.is_empty() || args[0]["kind"]=="nil") {args=vec![json!({"kind":"number","value":0})];}
+            basic.operation.transport()
+        } else {match name {
             "coalesce" => ("coalesce", json!({})),
             "where" => ("where", json!({})),
             "choose" => ("choose", json!({})),
             "min" | "max" | "sum" | "avg" | "count" | "uniq" => {
                 ("aggregate", json!({"aggregate":name}))
             }
-            "round" => {
-                if args.is_empty() || args[0]["kind"] == "nil" {
-                    args = vec![json!({"kind":"number","value":0})];
-                }
-                ("call", json!({"call":"round"}))
-            }
-            "lower" | "upper" | "floor" | "ceil" | "abs" | "contains" => {
-                ("call", json!({"call":name}))
-            }
-            "strip" => ("call", json!({"call":"trim"})),
-            "substring" => ("call", json!({"call":"substring"})),
-            "regexp_like" => ("call", json!({"call":"regexp_like"})),
-            "split_part" => ("call", json!({"call":"split_part"})),
-            "to_string" => (
-                "call",
-                json!({"call":if args.is_empty(){"cast_string"}else{"to_varchar"}}),
-            ),
-            "to_number" => (
-                "call",
-                json!({"call":match kind.as_str(){"string"=>"to_number","year"=>"year",_=>"cast_number"}}),
-            ),
-            "to_boolean" => ("call", json!({"call":"cast_boolean"})),
             "to_datetime" | "to_date" | "to_time" => {
                 let call = if kind == "string" {
                     args = arguments
@@ -354,7 +325,7 @@ impl Graph {
                 ("map", json!({"mapping":pairs,"default":default}))
             }
             _ => return Err(format!("unimplemented method {name}").into()),
-        };
+        }};
         let public_args = arguments
             .iter()
             .filter_map(|v| {

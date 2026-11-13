@@ -1,7 +1,7 @@
 //! The module record executor. Legacy requests enter as single-node graphs;
 //! declarations enter as ordered notifications from the Lua syntax adapter.
 use crate::{
-    storage::{CellFormula, CellId, CellName, CellResult},
+    storage::{CellFormula, CellId, CellName},
     CoreError,
 };
 use serde_json::{json, Value};
@@ -89,8 +89,10 @@ struct Field {
     location: Value,
 }
 mod cell_facades;
+mod native_view;
 mod dimensions;
 mod executor;
+pub(crate) use executor::{saved_wave_modules,refresh_call_declarations,observe_materialized};
 mod fields;
 mod project;
 mod references;

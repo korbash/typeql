@@ -178,7 +178,10 @@ impl Graph {
         let storage = original.annotations.materialization.as_ref();
         let formula = CellFormula {
             operation: "physical-read".into(),
-            inputs: vec![source.cell.clone()],
+            inputs: (vec![source.cell.clone()])
+                .into_iter()
+                .map(crate::storage::CellInput::Cell)
+                .collect(),
             literals: json!({"storage":storage,"finite":finite}),
         };
         let cell = crate::context::with(|c| c.store.cell_put(&formula))?;
@@ -512,12 +515,13 @@ impl Graph {
         });
         let formula = CellFormula {
             operation: "reverse".into(),
-            inputs,
+            inputs: (inputs)
+                .into_iter()
+                .map(crate::storage::CellInput::Cell)
+                .collect(),
             literals: json!({"manual":record["manual"],"names":fields.iter().map(|v|&v.0).collect::<Vec<_>>()}),
         };
-        let type_hash =
-            crate::context::with(|c| c.store.cell_result_required(&target.cell))?.type_hash;
-        let cell = complete(formula, type_hash, json!({"type":target.cell}))?;
+        let cell = complete_record(record,formula)?;
         let base = actual.unwrap_or_else(|| reads[0].clone());
         let plan = handle("cell-reverse-plan", &cell)?;
         let restored = self.plan_rows(&base, plan, &fields, &[])?;

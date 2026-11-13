@@ -2,11 +2,7 @@
 use crate::sets::{Engine, Node};
 use serde_json::{json, Value};
 
-fn builtin<'a>(request: &'a Value, name: &str) -> Result<&'a str, crate::CoreError> {
-    request["builtins"][name]
-        .as_str()
-        .ok_or_else(|| crate::CoreError::Invalid(format!("missing membership carrier {name}")))
-}
+fn builtin<'a>(request: &'a impl crate::temporal::Builtins, name: &str) -> Result<&'a str, crate::CoreError> {request.get(name)}
 pub(crate) fn literal(
     engine: &mut Engine,
     value: &Value,
@@ -56,7 +52,7 @@ fn contains(
     engine: &mut Engine,
     target: &str,
     value: &Value,
-    request: &Value,
+    request: &impl crate::temporal::Builtins,
 ) -> Result<bool, crate::CoreError> {
     if value.is_null() {
         return engine
@@ -124,11 +120,11 @@ fn contains(
         }
     }
 }
-fn accepts(
+pub(crate) fn accepts(
     engine: &mut Engine,
     target: &str,
     value: &Value,
-    request: &Value,
+    request: &impl crate::temporal::Builtins,
 ) -> Result<bool, crate::CoreError> {
     let node = engine.node(target)?;
     if node.tag == "union" {
@@ -151,13 +147,7 @@ fn accepts(
         return Ok(value == &node.singleton
             || value["$typeql_fact"]["type"].as_str() == Some(builtin(request, "Unit")?));
     }
-    let mut temporal = request.clone();
-    temporal["method"] = json!("temporal_accepts");
-    temporal["left"] = json!(target);
-    let accepted = crate::temporal::analyze(engine, &temporal)?;
-    if let Some(value) = accepted.as_bool() {
-        return Ok(value);
-    }
+    if let Some(accepted)=crate::temporal::accepts_literal(engine,target,value,request)? {return Ok(accepted);}
     contains(engine, target, value, request)
 }
 fn symbolic(

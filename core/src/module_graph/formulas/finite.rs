@@ -89,7 +89,10 @@ impl Graph {
             }
             let formula = CellFormula {
                 operation: "sum-alternative".into(),
-                inputs,
+                inputs: (inputs)
+                    .into_iter()
+                    .map(crate::storage::CellInput::Cell)
+                    .collect(),
                 literals: json!({"columns":fields.iter().map(|field|&field.0).collect::<Vec<_>>(),"identity":type_cell(&dtype,&self.named_types)?}),
             };
             let cell = crate::context::with(|c| c.store.cell_put(&formula))?;
@@ -194,38 +197,26 @@ impl Graph {
                     .collect::<Result<BTreeMap<_, _>>>()
             })
             .collect::<Result<Vec<_>>>()?;
-        let variant_types = variants
-            .iter()
-            .map(|fields| {
-                fields
-                    .iter()
-                    .map(|(name, dtype)| {
-                        Ok((name.clone(), inferred_type_hash(dtype, &self.named_types)?))
-                    })
-                    .collect::<Result<BTreeMap<_, _>>>()
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let type_hash = hash(&variant_types)?;
-        let constraint = complete(
+        let constraint = complete_record(record,
             CellFormula {
                 operation: "sum-variants".into(),
-                inputs,
+                inputs: (inputs)
+                    .into_iter()
+                    .map(crate::storage::CellInput::Cell)
+                    .collect(),
                 literals: json!(variant_cells),
-            },
-            type_hash.clone(),
-            json!(variant_types),
-        )?;
+            })?;
         let previous = crate::context::with(|c| c.store.cell_name(&result.cell.0, "*"))?
             .ok_or("sum has no composition")?;
-        let composition = complete(
+        let composition = complete_record(record,
             CellFormula {
                 operation: "composition".into(),
-                inputs: vec![previous.cell, constraint],
+                inputs: (vec![previous.cell, constraint])
+                    .into_iter()
+                    .map(crate::storage::CellInput::Cell)
+                    .collect(),
                 literals: Value::Null,
-            },
-            type_hash,
-            json!({"variants":variant_types}),
-        )?;
+            })?;
         crate::context::with(|c| {
             c.store.cell_bind(
                 &result.cell.0,
@@ -332,7 +323,10 @@ impl Graph {
         }
         let formula = CellFormula {
             operation: "enumeration".into(),
-            inputs,
+            inputs: (inputs)
+                .into_iter()
+                .map(crate::storage::CellInput::Cell)
+                .collect(),
             literals: Value::Null,
         };
         let cell = crate::context::with(|c| c.store.cell_put(&formula))?;

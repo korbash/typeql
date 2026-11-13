@@ -34,8 +34,6 @@ impl Graph {
         });
         let representation = text(&representation)?.to_owned();
         let input = type_cell(&representation, &self.named_types)?;
-        let representation_hash =
-            crate::context::with(|c| c.store.cell_result_required(&input))?.type_hash;
         let view_input = view
             .as_ref()
             .map(|value| type_cell(text(value)?, &self.named_types))
@@ -57,44 +55,34 @@ impl Graph {
                 Ok(cell)
             })
             .transpose()?;
-        let type_hash = if let Some(cell) = &view_input {
-            crate::context::with(|c| c.store.cell_result_required(cell))?.type_hash
-        } else {
-            let parent_type = parent_cell
-                .as_ref()
-                .map(|cell| {
-                    crate::context::with(|c| {
-                        c.store.cell_result_required(cell).map(|r| r.type_hash)
-                    })
-                })
-                .transpose()?;
-            hash(&(
-                "nominal",
-                &namespace,
-                name,
-                &representation_hash,
-                &parent_type,
-            ))?
-        };
         let cell = if let Some(cell) = view_input {
             cell
         } else {
-            complete(
+            complete_record(record,
                 CellFormula {
                     operation: "dimension".into(),
-                    inputs: std::iter::once(input).chain(parent_cell).collect(),
+                    inputs: (std::iter::once(input)
+                        .chain(parent_cell)
+                        .collect::<Vec<_>>())
+                    .into_iter()
+                    .map(crate::storage::CellInput::Cell)
+                    .collect(),
                     literals: json!({"namespace":namespace,"source":name,"identity":identity}),
-                },
-                type_hash.clone(),
-                json!({"nominal":name,"representation":representation_hash}),
-            )?
+                })?
         };
-        let address = handle("cell-dimension-address", &type_hash)?;
-        let key = view
-            .as_ref()
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("a{address}"));
+        let declaration = crate::semantic_plan::identity::NominalDeclKey {
+            namespace: namespace.clone(),
+            name: name.into(),
+        };
+        let key = if let Some(view) = view.as_ref().and_then(Value::as_str) {
+            view.into()
+        } else if let Some(parent) = parent.as_ref().and_then(Value::as_str) {
+            let parent =
+                crate::context::with_sets(|e| crate::semantic_plan::Type::capture(e, parent))?;
+            crate::semantic_plan::identity::subset_key(&declaration, &parent.hash()?)?
+        } else {
+            crate::semantic_plan::identity::BaseIdentity::Declared(declaration).key()?
+        };
         let kind = storage(&representation)?["kind"].clone();
         let mut node = crate::sets::Node::syntax(
             key.clone(),
@@ -241,39 +229,10 @@ impl Graph {
             false,
             false,
         )?;
-        let members = d
-            .fields
-            .values()
-            .map(|f| f.cell.clone())
-            .chain(d.constraints.iter().cloned())
-            .collect::<Vec<_>>();
-        let composition = CellFormula {
-            operation: "composition".into(),
-            inputs: members,
-            literals: json!(d.fields.values().map(|f| &f.name).collect::<Vec<_>>()),
-        };
-        let mut member_types = crate::context::with(|c| {
-            d.fields
-                .values()
-                .map(|f| {
-                    let result = c.store.cell_result_required(&f.cell)?;
-                    Ok(json!({"name":f.name,"type":result.type_hash,"value":result.value}))
-                })
-                .collect::<Result<Vec<_>>>()
-        })?;
-        for constraint in &d.constraints {
-            let result = crate::context::with(|c| c.store.cell_result_required(constraint))?;
-            member_types.push(json!({"constraint":result.value,"type":result.type_hash}));
-        }
-        let composition = complete(
-            composition,
-            hash(&member_types)?,
-            json!({"members":member_types}),
-        )?;
+        let composition=compose_current_names(&d.cell.0,d.constraints.iter().cloned())?;
         crate::context::with(|c| {
-            c.store.cell_bind(
+            c.store.cell_bind_composition(
                 &d.cell.0,
-                "*",
                 &CellName {
                     cell: composition.clone(),
                     metadata: json!({"facade":d.facade}),

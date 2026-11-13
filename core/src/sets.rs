@@ -53,6 +53,48 @@ pub(crate) struct Component<T = String> {
     #[serde(default)]
     pub path: Vec<String>,
 }
+impl<T> Node<T> {
+    pub(crate) fn try_map_refs<U>(
+        self,
+        mut map: impl FnMut(T, &str) -> Result<U, crate::CoreError>,
+    ) -> Result<Node<U>, crate::CoreError> {
+        Ok(Node {
+            key: self.key,
+            tag: self.tag,
+            name: self.name,
+            namespace: self.namespace,
+            parts: self
+                .parts
+                .into_iter()
+                .map(|p| map(p, "parts"))
+                .collect::<Result<Vec<_>, _>>()?,
+            parent: map(self.parent, "parent")?,
+            left: map(self.left, "left")?,
+            right: map(self.right, "right")?,
+            primitive: map(self.primitive, "primitive")?,
+            schema: self.schema,
+            storage: self.storage,
+            value: self.value,
+            singleton: self.singleton,
+            temporal: self.temporal,
+            unit: self.unit,
+            step: self.step,
+            predicate: self.predicate,
+            fields: self
+                .fields
+                .into_iter()
+                .map(|f| {
+                    Ok(Component {
+                        name: f.name,
+                        dtype: map(f.dtype, "field")?,
+                        path: f.path,
+                    })
+                })
+                .collect::<Result<Vec<_>, crate::CoreError>>()?,
+            base_union: self.base_union,
+        })
+    }
+}
 impl Node {
     pub(crate) fn syntax(key: String, tag: &str) -> Self {
         Self {

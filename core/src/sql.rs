@@ -1068,6 +1068,9 @@ impl Compiler {
 pub fn compile(value: Value) -> Result<Value> {
     let graph: Graph = serde_json::from_value(value)
         .map_err(|e| crate::CoreError::Invalid(format!("invalid TypeQL graph: {e}")))?;
+    compile_graph(graph)
+}
+pub(crate) fn compile_graph(graph:Graph) -> Result<Value> {
     let mut compiler = Compiler::new(graph)?;
     let sql = if let Some(plan) = compiler.graph.row_plan {
         compiler.compile_plan(plan, None)?

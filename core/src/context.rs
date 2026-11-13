@@ -3,6 +3,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 pub(crate) struct CoreContext {
     pub store: Rc<crate::storage::Store>,
+    // Transport-only projections; never flushed or shared between stores.
+    pub views: RefCell<std::collections::BTreeMap<u64, serde_json::Value>>,
     pub stats: crate::diagnostics::Stats,
     pub arena: RefCell<crate::arena::Arena>,
     pub sets: RefCell<crate::sets::Engine>,
@@ -25,6 +27,7 @@ impl CoreContext {
             arena: RefCell::new(crate::arena::Arena::new(Rc::clone(&store))),
             sets: RefCell::new(crate::sets::Engine::new(Rc::clone(&store))),
             catalog: RefCell::new(crate::catalog::Catalog::new(Rc::clone(&store))),
+            views: Default::default(),
             stats: crate::diagnostics::Stats::default(),
             explorer: RefCell::new(crate::explorer::State::default()),
             module_graph: RefCell::new(crate::module_graph::Graph::default()),
@@ -34,6 +37,15 @@ impl CoreContext {
             poisoned: std::cell::Cell::new(false),
             store,
         }
+    }
+    pub(crate) fn view_id(&self) -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 52);
+        NEXT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed)
+    }
+    pub(crate) fn definition_view(&self, value: serde_json::Value) -> u64 {
+        let id = self.view_id();
+        self.views.borrow_mut().insert(id, value);
+        id
     }
     pub(crate) fn flush(&self) -> Result<(), crate::CoreError> {
         self.module_graph.borrow_mut().flush()?;
@@ -64,6 +76,7 @@ impl CoreContext {
         result
     }
     pub(crate) fn clear_decoded(&self) {
+        self.views.borrow_mut().clear();
         self.arena.borrow_mut().clear_decoded();
         self.sets.borrow_mut().clear_decoded();
         self.catalog.borrow_mut().clear_decoded();
@@ -97,7 +110,9 @@ impl CoreContext {
                 self.project_stores.finish("commit")?;
                 self.store.commit()?;
                 self.command.set(false);
-                self.store.finish_command()
+                self.store.finish_command()?;
+                self.clear_decoded();
+                Ok(())
             }
             "abort" => {
                 self.poisoned.set(true);

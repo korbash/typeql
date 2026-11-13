@@ -67,13 +67,54 @@ pub(super) fn metric(
     }))?;
     integer(&result["id"])
 }
-pub(super) fn complete(formula: CellFormula, type_hash: String, value: Value) -> Result<CellId> {
-    crate::context::with(|c| {
-        let id = c.store.cell_put(&formula)?;
-        c.store
-            .cell_complete(&id, &CellResult { type_hash, value })?;
-        Ok(id)
-    })
+/// The retained composition has one constructor for ordinary declaration
+/// publication and memo restoration. Only current Names supply metric members.
+pub(super) fn compose_current_names(scope: &str, constraints: impl IntoIterator<Item=CellId>) -> Result<CellId> {
+    let mut inputs=Vec::new();let mut names=Vec::new();
+    for (name,binding) in crate::context::with(|c|c.store.cell_members(scope))? {
+        if name=="*" {continue;}
+        if matches!(crate::context::with(|c|c.store.cell_result_required(&binding.cell))?.r#type,crate::semantic_plan::values::StaticType::Metric(_)|crate::semantic_plan::values::StaticType::Error) {
+            names.push(name);inputs.push(crate::storage::CellInput::Cell(binding.cell));
+        }
+    }
+    inputs.extend(constraints.into_iter().map(crate::storage::CellInput::Cell));
+    complete(CellFormula{operation:"composition".into(),inputs,literals:json!(names)})
+}
+pub(super) fn complete(formula: CellFormula) -> Result<CellId> {
+    let id = crate::context::with(|c| c.store.cell_put(&formula))?;
+    if crate::context::with(|c| c.store.cell_result(&id))?.is_some() { return Ok(id); }
+    let mut evaluator=cell_evaluator()?;
+    let result=evaluator.evaluate(&formula,|input| crate::context::with(|c|Ok((
+        c.store.cell_formula(input)?.ok_or("missing immutable input formula")?,c.store.cell_result_required(input)?))),
+        crate::semantics::binary_type)?;
+    crate::context::with(|c|c.store.cell_complete(&id,&result))?;
+    Ok(id)
+}
+/// A constructor publishes its own result directly. Restoring a transport
+/// reference does not compute a cell and cannot create a diagnostic from an
+/// obsolete facade. Structural helper cells inherit the enclosing constructor's
+/// source metadata when their Error reaches that result.
+pub(super) fn complete_record(record:&Value,formula:CellFormula)->Result<CellId> {
+    let scope=if formula.operation=="formula" {formula.inputs.first().and_then(|input|if let crate::storage::CellInput::Cell(cell)=input {Some(cell.0.clone())}else{None}).unwrap_or_default()}else{String::new()};
+    let cell=complete(formula)?;
+    let mut metadata=json!({"diagnostic":record["location"]});
+    if let Some(module)=record["declared_by"].as_str() {metadata["declared_by"]=json!(module);}
+    crate::context::with(|c|c.store.cell_publish_error(&cell,&metadata,&scope,record["name"].as_str().unwrap_or("")))?;
+    Ok(cell)
+}
+pub(super) fn cell_evaluator()->Result<crate::semantic_plan::saved::Evaluator> {
+    use crate::semantic_plan::{identity::{BaseIdentity, BuiltinKind}, values::StaticType, Type};
+    let mut types = [BuiltinKind::String,BuiltinKind::Number,BuiltinKind::Bool,BuiltinKind::Null,
+        BuiltinKind::Unit,BuiltinKind::Time,BuiltinKind::TimeOfDay,BuiltinKind::Duration,
+        BuiltinKind::CalendarDuration,BuiltinKind::Record,BuiltinKind::Pair].into_iter()
+        .map(|kind|(kind.name().to_owned(),Type::Base(BaseIdentity::Builtin(kind))))
+        .collect::<BTreeMap<_,_>>();
+    for (name,binding) in crate::context::with(|c|c.store.cell_members("@sdk"))? {
+        if let StaticType::Set(dtype)=crate::context::with(|c|c.store.cell_result_required(&binding.cell))?.r#type {
+            types.insert(name,dtype);
+        }
+    }
+    crate::semantic_plan::saved::Evaluator::new(&types)
 }
 pub(super) fn cell_type_hash(cell: &CellId) -> Result<String> {
     Ok(crate::context::with(|c| c.store.cell_result_required(cell))?.type_hash)
@@ -105,10 +146,15 @@ pub(super) fn bind_declaration(
     })
     })
 }
+#[cfg(test)]
 pub(super) fn shape_type_hash(formula: &CellFormula) -> Result<String> {
     let inputs = formula
         .inputs
         .iter()
+        .filter_map(|input| match input {
+            crate::storage::CellInput::Cell(id) => Some(id),
+            crate::storage::CellInput::Name(_) => None,
+        })
         .map(cell_type_hash)
         .collect::<Result<Vec<_>>>()?;
     hash(&(&formula.operation, inputs, &formula.literals))
@@ -121,9 +167,12 @@ pub(super) fn type_cell(key: &str, named: &BTreeMap<String, CellId>) -> Result<C
     let mut data =
         serde_json::to_value(node.as_ref()).map_err(|e| CoreError::Internal(e.to_string()))?;
     data.as_object_mut().unwrap().remove("key");
-    if node.tag != "atom" {
-        data.as_object_mut().unwrap().remove("name");
-        data.as_object_mut().unwrap().remove("namespace");
+    data.as_object_mut().unwrap().remove("name");
+    data.as_object_mut().unwrap().remove("namespace");
+    if node.tag == "atom" {
+        data["base_identity"] = serde_json::to_value(crate::semantic_plan::identity::BaseIdentity::from_key(key)?).map_err(|e|CoreError::Internal(e.to_string()))?;
+    } else if node.tag == "refinement" && node.predicate.is_empty() && node.temporal.is_empty() && node.unit.is_empty() && node.step.is_none() {
+        data["declaration"] = serde_json::to_value(crate::semantic_plan::identity::subset_declaration(key)?).map_err(|e|CoreError::Internal(e.to_string()))?;
     }
     let mut inputs = Vec::new();
     for name in ["parent", "left", "right", "primitive"] {
@@ -149,20 +198,15 @@ pub(super) fn type_cell(key: &str, named: &BTreeMap<String, CellId>) -> Result<C
         inputs.push(type_cell(&field.dtype, named)?);
         data["fields"][index]["type"] = json!(inputs.len() - 1);
     }
-    let input_types = crate::context::with(|c| {
-        inputs
-            .iter()
-            .map(|input| c.store.cell_result_required(input).map(|r| r.type_hash))
-            .collect::<Result<Vec<_>>>()
-    })?;
-    let value = json!({"shape":data,"inputs":input_types});
-    let type_hash = hash(&value)?;
     let formula = CellFormula {
         operation: "set".into(),
-        inputs,
+        inputs: (inputs)
+            .into_iter()
+            .map(crate::storage::CellInput::Cell)
+            .collect(),
         literals: data,
     };
-    complete(formula, type_hash, value)
+    complete(formula)
 }
 impl Graph {
     pub(super) fn publish_type(&self, request: &Value) -> Result<Value> {

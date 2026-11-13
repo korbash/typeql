@@ -13,7 +13,10 @@ impl Inputs<'_> {
         crate::context::with(|c| {
             c.store.cell_put(&CellFormula {
                 operation: operation.into(),
-                inputs,
+                inputs: (inputs)
+                    .into_iter()
+                    .map(crate::storage::CellInput::Cell)
+                    .collect(),
                 literals,
             })
         })
@@ -227,16 +230,18 @@ impl Graph {
                 .or(metric.expression)
                 .ok_or("missing formula")?,
         )?;
+        if crate::context::with(|c|c.store.cell_result(&formula))?.is_some_and(|result|matches!(result.r#type,crate::semantic_plan::values::StaticType::Metric(_))) {
+            return Ok(formula);
+        }
         let dtype = type_cell(dtype, &self.named_types)?;
-        let type_hash = crate::context::with(|c| c.store.cell_result_required(&dtype))?.type_hash;
         complete(
             CellFormula {
                 operation: "expression".into(),
-                inputs: vec![formula, dtype.clone()],
+                inputs: (vec![formula, dtype.clone()])
+                    .into_iter()
+                    .map(crate::storage::CellInput::Cell)
+                    .collect(),
                 literals: Value::Null,
-            },
-            type_hash,
-            json!({"type":dtype}),
-        )
+            })
     }
 }

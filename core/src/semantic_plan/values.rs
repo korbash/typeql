@@ -1,0 +1,402 @@
+//! Immutable semantic values. These data carry no native handles, SQL text,
+//! positions or declaration records. All CellId leaves must be formula inputs.
+use super::{Expr, Type};
+use crate::storage::{CellFormula, CellId, CellInput};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+type Result<T> = std::result::Result<T, crate::CoreError>;
+pub(crate) type ExpressionPlan = Expr<CellId, Source, Source>;
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) enum Source {
+    Unit,
+    Input(CellId),
+    Nominal {
+        domain: Type,
+    },
+    Filter {
+        input: Box<Source>,
+        predicate: ExpressionPlan,
+    },
+    Group {
+        input: Box<Source>,
+        dimensions: Vec<ExpressionPlan>,
+    },
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct MetricType {
+    pub domain: Type,
+    pub result: Type,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct MetricPlan {
+    pub shape: crate::model::MetricShape,
+    pub source: Source,
+    pub expression: ExpressionPlan,
+    pub formula: ExpressionPlan,
+    pub properties: crate::metric_create::Properties,
+    pub unique: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) enum SetPlan {
+    Static(Type),
+    Defined(CellId),
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) enum Value {
+    Metric(MetricPlan),
+    Set {
+        plan: SetPlan,
+        source: Option<Source>,
+    },
+    Literal { expression: ExpressionPlan },
+    Namespace(String),
+    Composition { members: Vec<(String, CellId)>, constraints: Vec<CellId> },
+    Error(String),
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) enum StaticType {
+    Metric(MetricType),
+    Set(Type),
+    Literal(Type),
+    Namespace,
+    Composition(Vec<(String, StaticType)>),
+    Error,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Completed {
+    pub value: Value,
+    pub r#type: StaticType,
+    pub type_hash: String,
+}
+impl Completed {
+    pub(crate) fn new(value: Value, r#type: StaticType) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        let type_hash = format!(
+            "{:x}",
+            Sha256::digest(crate::storage::canonical_key(&r#type)?)
+        );
+        Ok(Self {
+            value,
+            r#type,
+            type_hash,
+        })
+    }
+    pub(crate) fn validate_inputs(&self, formula: &CellFormula) -> Result<()> {
+        let allowed = formula
+            .inputs
+            .iter()
+            .filter_map(|input| match input {
+                CellInput::Cell(id) => Some(id),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        self.value.visit_inputs(&mut |id| {
+            if allowed.contains(id) {
+                Ok(())
+            } else {
+                Err(format!("result refers to cell {} outside its formula inputs", id.0).into())
+            }
+        })
+    }
+}
+impl Expr<CellId, Source, Source> {
+    pub(crate) fn visit_inputs(&self, visit: &mut impl FnMut(&CellId) -> Result<()>) -> Result<()> {
+        match self {
+            Expr::Input(id) => visit(id),
+            Expr::Apply{function,receiver} => {visit(function)?;visit(receiver)},
+            Expr::Node(node) => {
+                // Collect borrowed links first so the closures do not borrow the
+                // caller's visitor simultaneously. No subtree is cloned.
+                let mut expressions = Vec::new();
+                let mut sources = Vec::new();
+                let mut plans = Vec::new();
+                node.visit_refs(
+                    &mut |expr| {
+                        expressions.push(expr);
+                        Ok(())
+                    },
+                    &mut |plan| {
+                        plans.push(plan);
+                        Ok(())
+                    },
+                    &mut |source| {
+                        sources.push(source);
+                        Ok(())
+                    },
+                )?;
+                for expr in expressions {
+                    expr.visit_inputs(visit)?;
+                }
+                for source in plans.into_iter().chain(sources) {
+                    source.visit_inputs(visit)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+impl Source {
+    fn visit_inputs(&self, visit: &mut impl FnMut(&CellId) -> Result<()>) -> Result<()> {
+        match self {
+            Source::Unit | Source::Nominal { .. } => Ok(()),
+            Source::Input(id) => visit(id),
+            Source::Filter { input, predicate } => {
+                input.visit_inputs(visit)?;
+                predicate.visit_inputs(visit)
+            }
+            Source::Group { input, dimensions } => {
+                input.visit_inputs(visit)?;
+                for expr in dimensions {
+                    expr.visit_inputs(visit)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+impl Value {
+    fn visit_inputs(&self, visit: &mut impl FnMut(&CellId) -> Result<()>) -> Result<()> {
+        match self {
+            Value::Metric(metric) => {
+                metric.source.visit_inputs(visit)?;
+                metric.expression.visit_inputs(visit)?;
+                metric.formula.visit_inputs(visit)
+            }
+            Value::Set { plan, source } => {
+                if let SetPlan::Defined(id) = plan {
+                    visit(id)?;
+                }
+                if let Some(source) = source {
+                    source.visit_inputs(visit)?;
+                }
+                Ok(())
+            }
+            Value::Literal { expression } => expression.visit_inputs(visit),
+            Value::Composition{members,constraints} => {
+                for id in members.iter().map(|(_,id)|id).chain(constraints) {visit(id)?;}
+                Ok(())
+            }
+            Value::Namespace(_) | Value::Error(_) => Ok(()),
+        }
+    }
+}
+/// Source input resolution walks immutable cells only. It may inspect transitive
+/// inputs, but that expansion never becomes the caller's saved result or edges.
+pub(crate) fn resolve_source(
+    source: &Source,
+    formula: &CellFormula,
+    mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Value)>,
+) -> Result<Source> {
+    fn walk(
+        source: &Source,
+        formula: &CellFormula,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Value)>,
+        active: &mut BTreeSet<CellId>,
+    ) -> Result<Source> {
+        match source {
+            Source::Input(id) => {
+                if !formula
+                    .inputs
+                    .iter()
+                    .any(|input| matches!(input,CellInput::Cell(input) if input==id))
+                {
+                    return Err("source reference outside formula inputs".into());
+                }
+                if !active.insert(id.clone()) {
+                    return Err("cycle in immutable source inputs".into());
+                }
+                let (input_formula, value) = fetch(id)?;
+                let source = match value {
+                    Value::Metric(metric) => metric.source,
+                    Value::Set {
+                        source: Some(source),
+                        ..
+                    } => source,
+                    _ => return Err("input has no logical source".into()),
+                };
+                let resolved = walk(&source, &input_formula, fetch, active)?;
+                active.remove(id);
+                Ok(resolved)
+            }
+            Source::Unit | Source::Nominal { .. } => Ok(source.clone()),
+            Source::Filter { input, predicate } => Ok(Source::Filter {
+                input: Box::new(walk(input, formula, fetch, active)?),
+                predicate: predicate.clone(),
+            }),
+            Source::Group { input, dimensions } => Ok(Source::Group {
+                input: Box::new(walk(input, formula, fetch, active)?),
+                dimensions: dimensions.clone(),
+            }),
+        }
+    }
+    walk(source, formula, &mut fetch, &mut BTreeSet::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        formula::{Expression, Metadata, Operator},
+        metric_create::Properties,
+    };
+    use std::collections::BTreeMap;
+    fn scalar_type(name: &str) -> Type {
+        use crate::semantic_plan::identity::{BaseIdentity, BuiltinKind, NominalDeclKey};
+        Type::Base(if name == "Number" {
+            BaseIdentity::Builtin(BuiltinKind::Number)
+        } else {
+            BaseIdentity::Declared(NominalDeclKey {
+                namespace: "demo".into(),
+                name: name.into(),
+            })
+        })
+    }
+    fn formula(operation: &str, inputs: &[&str]) -> CellFormula {
+        CellFormula {
+            operation: operation.into(),
+            inputs: inputs
+                .iter()
+                .map(|id| CellInput::Cell(CellId((*id).into())))
+                .collect(),
+            literals: serde_json::Value::Null,
+        }
+    }
+    fn metric(source: Source, expression: ExpressionPlan) -> Value {
+        Value::Metric(MetricPlan {
+            shape: crate::model::MetricShape::Scalar,
+            source,
+            formula: expression.clone(),
+            expression,
+            properties: Properties {
+                nullable: false,
+                unused: false,
+                unused_origins: None,
+            },
+            unique: false,
+        })
+    }
+    fn add(left: &str, right: &str) -> ExpressionPlan {
+        Expr::Node(Box::new(Expression::Binary {
+            meta: Metadata::default(),
+            operator: Operator::Add,
+            left: Expr::Input(CellId(left.into())),
+            right: Expr::Input(CellId(right.into())),
+        }))
+    }
+    #[test]
+    fn a_transitive_source_walk_keeps_only_direct_inputs_in_the_saved_descendant() {
+        let domain = scalar_type("Item");
+        let mut cells = BTreeMap::new();
+        cells.insert(
+            CellId("domain".into()),
+            (
+                formula("dimension", &[]),
+                Value::Set {
+                    plan: SetPlan::Static(domain.clone()),
+                    source: Some(Source::Nominal {
+                        domain: domain.clone(),
+                    }),
+                },
+            ),
+        );
+        for name in ["a", "b", "e"] {
+            let expression = Expr::Node(Box::new(Expression::Field {
+                meta: Metadata::default(),
+                plan: Source::Input(CellId("domain".into())),
+                name: name.into(),
+            }));
+            cells.insert(
+                CellId(name.into()),
+                (
+                    formula("field", &["domain"]),
+                    metric(Source::Input(CellId("domain".into())), expression),
+                ),
+            );
+        }
+        cells.insert(
+            CellId("c".into()),
+            (
+                formula("binary", &["a", "b"]),
+                metric(Source::Input(CellId("a".into())), add("a", "b")),
+            ),
+        );
+        let d_formula = formula("binary", &["c", "e"]);
+        let value = metric(Source::Input(CellId("c".into())), add("c", "e"));
+        let completed = Completed::new(
+            value,
+            StaticType::Metric(MetricType {
+                domain: domain.clone(),
+                result: scalar_type("Number"),
+            }),
+        )
+        .unwrap();
+        completed.validate_inputs(&d_formula).unwrap();
+        let source = |id: &str| Source::Input(CellId(id.into()));
+        let mut visited = Vec::new();
+        let mut fetch = |id: &CellId| {
+            visited.push(id.clone());
+            cells
+                .get(id)
+                .cloned()
+                .ok_or_else(|| "missing immutable test input".into())
+        };
+        let c_source = resolve_source(&source("c"), &d_formula, &mut fetch).unwrap();
+        let e_source = resolve_source(&source("e"), &d_formula, &mut fetch).unwrap();
+        assert_eq!(
+            crate::storage::canonical_key(&c_source).unwrap(),
+            crate::storage::canonical_key(&e_source).unwrap()
+        );
+        assert!(
+            visited.contains(&CellId("a".into())) && visited.contains(&CellId("domain".into()))
+        );
+        // Resolution inspected A transitively, but the result still has only C/E.
+        completed.validate_inputs(&d_formula).unwrap();
+        let Value::Metric(mut bad) = completed.value else {
+            panic!("metric result")
+        };
+        bad.source = source("a");
+        let bad = Completed::new(Value::Metric(bad), completed.r#type).unwrap();
+        assert!(bad.validate_inputs(&d_formula).is_err());
+        assert!(resolve_source(&source("a"), &d_formula, |id| Ok(cells[id].clone())).is_err());
+    }
+    #[test]
+    fn a_saved_result_cannot_hide_a_cell_reference_in_an_expression_plan() {
+        let formula = formula("binary", &["a", "b"]);
+        let value = metric(Source::Unit, add("a", "hidden"));
+        let completed = Completed::new(
+            value,
+            StaticType::Metric(MetricType {
+                domain: scalar_type("Item"),
+                result: scalar_type("Number"),
+            }),
+        )
+        .unwrap();
+        assert!(completed.validate_inputs(&formula).is_err());
+    }
+}
+
+/// Lossless comparison data for this computation only. It is never serialized
+/// or persisted, and cannot establish freshness or validate a saved name.
+#[derive(PartialEq, Eq)]
+pub(crate) struct ResolvedSourceKey {
+    bytes: Vec<u8>,
+    unit: bool,
+}
+impl std::fmt::Display for ResolvedSourceKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.unit { "unit" } else { "logical source" })
+    }
+}
+impl super::SourceKey for ResolvedSourceKey {
+    fn is_unit(&self) -> bool {
+        self.unit
+    }
+}
+impl Source {
+    pub(crate) fn comparison_key(&self) -> Result<ResolvedSourceKey> {
+        Ok(ResolvedSourceKey {
+            bytes: crate::storage::canonical_key(self)?,
+            unit: matches!(self, Source::Unit),
+        })
+    }
+}

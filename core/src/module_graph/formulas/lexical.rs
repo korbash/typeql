@@ -6,6 +6,9 @@ impl Graph {
         record: &Value,
         receiver: &Expression,
     ) -> Result<Vec<Value>> {
+        self.lexical_candidates_with_names(record,receiver).map(|(rows,_)|rows)
+    }
+    pub(super) fn lexical_candidates_with_names(&self,record:&Value,receiver:&Expression) -> Result<(Vec<Value>,std::collections::BTreeSet<crate::storage::CellNameKey>)> {
         fn collect(
             graph: &Graph,
             id: u64,
@@ -13,6 +16,7 @@ impl Graph {
             wanted: Option<&str>,
             out: &mut BTreeMap<u64, Value>,
             visited: &mut std::collections::BTreeSet<u64>,
+            checked: &mut std::collections::BTreeSet<crate::storage::CellNameKey>,
         ) -> Result<()> {
             if !visited.insert(id) {
                 return Ok(());
@@ -20,6 +24,18 @@ impl Graph {
             let Ok(value) = read(id) else {
                 return Ok(());
             };
+            if wanted.is_none() && value["kind"]=="Dimension" {
+                if let Some(namespace)=value["cell"].as_str() {checked.insert(crate::storage::CellNameKey{namespace:namespace.into(),name:"*".into()});}
+            }
+            if let Some(name)=wanted {
+                let namespace=match value["kind"].as_str() {
+                    Some("Dimension")=>value["cell"].as_str().map(str::to_owned),
+                    Some("Namespace")=>value["name"].as_str().map(str::to_owned),
+                    Some("Expression") if value["syntax"]["declaration"]==true=>value["syntax"]["domain"].as_u64().and_then(|id|read(id).ok()).and_then(|domain|domain["cell"].as_str().map(str::to_owned)),
+                    _=>None,
+                };
+                if let Some(namespace)=namespace {checked.insert(crate::storage::CellNameKey{namespace,name:name.into()});}
+            }
             match value["kind"].as_str() {
                 Some("Expression")
                     if value["syntax"]["declaration"] == true
@@ -36,7 +52,7 @@ impl Graph {
                         .and_then(|key| graph.type_facades.get(key))
                         .filter(|facade| **facade != id)
                     {
-                        collect(graph, *facade, "import", wanted, out, visited)?;
+                        collect(graph, *facade, "import", wanted, out, visited, checked)?;
                     }
                     for child in [
                         &value["canonical"],
@@ -54,7 +70,7 @@ impl Graph {
                     )
                     .filter_map(Value::as_u64)
                     {
-                        collect(graph, child, "import", wanted, out, visited)?;
+                        collect(graph, child, "import", wanted, out, visited, checked)?;
                     }
                     let catalog = crate::context::with(|c| {
                         c.store.evaluate(
@@ -68,7 +84,7 @@ impl Graph {
                         .filter_map(Value::as_u64)
                     {
                         if member != id {
-                            collect(graph, member, "import", wanted, out, visited)?;
+                            collect(graph, member, "import", wanted, out, visited, checked)?;
                         }
                     }
                     let members = match value["cell"].as_str() {
@@ -79,11 +95,10 @@ impl Graph {
                         if wanted.is_some_and(|wanted| name != wanted) {
                             continue;
                         }
-                        let Some(member) = binding.metadata["facade"].as_u64() else {
-                            continue;
-                        };
+                        if name=="*" {continue;}
+                        let member=graph.declaration_view(&crate::storage::CellNameKey{namespace:value["cell"].as_str().unwrap_or("").into(),name:name.clone()},&binding)?;
                         if member != id {
-                            collect(graph, member, "import", wanted, out, visited)?;
+                            collect(graph, member, "import", wanted, out, visited, checked)?;
                         }
                     }
                 }
@@ -94,7 +109,7 @@ impl Graph {
                         .flat_map(|m| m.values())
                         .filter_map(Value::as_u64)
                     {
-                        collect(graph, member, "import", wanted, out, visited)?;
+                        collect(graph, member, "import", wanted, out, visited, checked)?;
                     }
                 }
                 _ => (),
@@ -106,6 +121,7 @@ impl Graph {
             .map(|name| name.rsplit('.').next().unwrap());
         let mut candidates = BTreeMap::new();
         let mut visited = std::collections::BTreeSet::new();
+        let mut checked = std::collections::BTreeSet::new();
         let mut imported_paths = std::collections::BTreeSet::new();
         for entry in record["scope"]["values"].as_array().into_iter().flatten() {
             if entry.get("namespace_rank").is_some() {
@@ -141,6 +157,7 @@ impl Graph {
                 wanted,
                 &mut candidates,
                 &mut visited,
+                &mut checked,
             )?;
         }
         collect(
@@ -150,6 +167,7 @@ impl Graph {
             wanted,
             &mut candidates,
             &mut visited,
+                &mut checked,
         )?;
         if let Some(source) = receiver.source.filter(|source| *source != receiver.facade) {
             collect(
@@ -159,12 +177,11 @@ impl Graph {
                 wanted,
                 &mut candidates,
                 &mut visited,
+                &mut checked,
             )?;
         }
         if let Some(wanted) = wanted.filter(|_| receiver.dimension) {
-            if let Some(binding) =
-                crate::context::with(|c| c.store.cell_name(&receiver.cell.0, wanted))?
-            {
+            for binding in crate::context::with(|c| c.store.cell_candidates(&receiver.cell.0, wanted))? {
                 let identity_alias = crate::context::with(|c| c.store.cell_formula(&binding.cell))?
                     .is_some_and(|formula| formula.operation == "identity-representation");
                 if identity_alias {
@@ -176,6 +193,7 @@ impl Graph {
                             Some(wanted),
                             &mut candidates,
                             &mut visited,
+                &mut checked,
                         )?;
                     }
                 }
@@ -378,6 +396,7 @@ impl Graph {
             for entry in selected {
                 let namespace = read(integer(&self.resolve(&entry["reference"])?)?)?;
                 let namespace = text(&namespace["name"])?;
+                if let Some(name)=wanted {checked.insert(crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()});}
                 for imported in index["scoped"][namespace].as_array().into_iter().flatten() {
                     let facade = integer(&imported["value"])?;
                     let mut syntax = read(facade)?["syntax"].clone();
@@ -391,6 +410,26 @@ impl Graph {
             }
         }
         inventory.retain(|row| wanted.is_none_or(|name| row["syntax"]["name"] == name));
+        // Native catalogue rows supply scope presentation only. Current Names
+        // decide whether a declaration exists and current CellResults supply it.
+        let mut current_inventory=Vec::new();
+        let mut seen_current=std::collections::BTreeSet::new();
+        for mut row in inventory {
+            let syntax=&row["syntax"];
+            let namespace=if let Some(namespace)=row["namespace"].as_str().filter(|ns|!ns.is_empty()) {Some(namespace.to_owned())}
+                else {syntax["domain"].as_u64().map(read).transpose()?.and_then(|domain|domain["cell"].as_str().map(str::to_owned))};
+            if let (Some(namespace),Some(name))=(namespace,syntax["name"].as_str()) {
+                let key=crate::storage::CellNameKey{namespace,name:name.into()};
+                let original=read(integer(&row["facade"])?)?;
+                let candidates=crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.name))?;
+                let Some(binding)=candidates.into_iter().find(|binding|Some(binding.cell.0.as_str())==original["cell"].as_str()) else {continue};
+                if !seen_current.insert((key.clone(),binding.cell.clone(),crate::storage::canonical_key(&row["syntax"]["definition"])?)) {continue;}
+                let facade=self.declaration_view(&key,&binding)?;
+                row["facade"]=json!(facade);row["syntax"]=read(facade)?["syntax"].clone();
+            }
+            current_inventory.push(row);
+        }
+        let inventory=current_inventory;
         let mut out = Vec::new();
         let owner = if receiver.dimension {
             Some(receiver.facade)
@@ -436,7 +475,13 @@ impl Graph {
                     depth += 1;
                 }
             }
-            out.push(json!({"id":index+1,"facade":value["facade"],"declaration":syntax["native_id"],"name":syntax["name"],"origin":origin,
+            let name_key=if let Some(namespace)=value["namespace"].as_str().filter(|namespace|!namespace.is_empty()) {
+                Some(crate::storage::CellNameKey{namespace:namespace.into(),name:text(&syntax["name"] )?.into()})
+            } else {
+                syntax["domain"].as_u64().map(read).transpose()?.and_then(|domain|domain["cell"].as_str().map(|namespace|crate::storage::CellNameKey{namespace:namespace.into(),name:syntax["name"].as_str().unwrap_or("").into()}))
+            };
+            if let Some(key)=&name_key {checked.insert(key.clone());}
+            out.push(json!({"name_key":name_key,"id":index+1,"facade":value["facade"],"declaration":syntax["native_id"],"name":syntax["name"],"origin":origin,
                 "namespace_rank":value["namespace_rank"].as_u64().unwrap_or(0),"selected_import":value["selected_import"]==true,
                 "namespace":value["namespace"].as_str().unwrap_or(""),"export_path":value["export_path"].as_str().unwrap_or(""),"semantic_id":value["semantic_id"].as_str().unwrap_or(""),
                 "reference":value["reference"],"scope_identity":index+1,"declaration_path":definition["path"],"scope_depth":depth,
@@ -453,7 +498,7 @@ impl Graph {
         let ranked = crate::scope::candidates(
             &json!({"path":record["scope"]["path"],"candidates":scope_rows,"selected_namespaces":selected}),
         )?;
-        ranked
+        let rows = ranked
             .as_array()
             .ok_or("invalid ranked candidates")?
             .iter()
@@ -463,6 +508,7 @@ impl Graph {
                 row["origin"] = ranked["origin"].clone();
                 Ok(row)
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        Ok((rows,checked))
     }
 }

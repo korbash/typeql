@@ -969,7 +969,7 @@ impl State {
         }
         self.collect();
     }
-    fn dispatch(&mut self, session: u64, mut packet: Call) -> Reply {
+    fn dispatch(&mut self, session: u64, packet: Call) -> Reply {
         let start = Instant::now();
         self.calls += 1;
         let key = format!(
@@ -987,11 +987,11 @@ impl State {
                 .is_some_and(|entry| entry.handshake && entry.builder && entry.engine == Some(1));
         let barrier = packet
             .call
-            .as_object_mut()
-            .and_then(|call| call.remove("_construction_barrier"))
-            == Some(json!(true));
+            .get("_construction_barrier")
+            == Some(&json!(true));
         if measured && barrier {
             self.rebuild_barriers += 1;
+            self.engines[&engine].engine.note_construction_barrier();
         }
         let trace = std::env::var_os("TYPEQL_STORAGE_TRACE").is_some();
         let result = self.execute(session, packet);
@@ -1078,7 +1078,7 @@ impl State {
                 if !factory {
                     self.rebuild_modules.push(name.clone());
                 }
-                engine.saved_name_scope(&name, factory, true);
+                engine.saved_name_scope(&name, factory, true).map_err(|e| e.to_string())?;
                 self.name_scopes.push((name, factory));
             } else {
                 let factory = method == "factory_finished";
@@ -1094,13 +1094,15 @@ impl State {
                     .ok_or("unbalanced declaration execution")?;
                 self.name_scopes.pop();
                 if call["success"] == false {
-                    engine.saved_name_failure(&owner.0, owner.1);
+                    engine.saved_name_failure(&owner.0, owner.1).map_err(|e| e.to_string())?;
+                } else {
+                    engine.saved_name_scope_finish(&owner.0,owner.1).map_err(|e|e.to_string())?;
                 }
                 let previous = self
                     .name_scopes
                     .last()
                     .ok_or("missing saved declaration owner")?;
-                engine.saved_name_scope(&previous.0, previous.1, false);
+                engine.saved_name_scope(&previous.0, previous.1, false).map_err(|e| e.to_string())?;
             }
             return Ok(json!(true));
         }

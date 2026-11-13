@@ -39,6 +39,35 @@ pub(crate) fn append(
         }
     })
 }
+pub(crate) fn refresh_call_declarations(keys: &[crate::storage::CellNameKey]) -> Result<()> {
+    let scopes=keys.iter().map(|key|key.namespace.clone()).collect::<std::collections::BTreeSet<_>>();
+    for scope in scopes {
+        let domain=CellId(scope.clone());
+        let current=crate::context::with(|c|c.store.cell_result(&domain))?;
+        if !current.is_some_and(|value|matches!(value.r#type,crate::semantic_plan::values::StaticType::Set(_))) {continue;}
+        let mut constraints=Vec::new();
+        let previous=crate::context::with(|c|c.store.cell_name(&scope,"*"))?;
+        if let Some(previous)=&previous {
+            if let crate::semantic_plan::values::Value::Composition{constraints:old,..}=crate::context::with(|c|c.store.cell_result_required(&previous.cell))?.value {
+                constraints=old;
+            }
+        }
+        let cell=compose_current_names(&scope,constraints)?;
+        crate::context::with(|c|c.store.cell_bind_composition(&scope,&CellName{cell,metadata:previous.map(|name|name.metadata).unwrap_or_else(||json!({}))}))?;
+    }
+    Ok(())
+}
+pub(crate) fn observe_materialized(value: &Value) -> Result<()> {
+    crate::context::with(|c|c.module_graph.borrow_mut().observe_materialization(value))
+}
+pub(crate) fn saved_wave_modules(finalize: bool) -> Result<std::collections::BTreeSet<String>> {
+    crate::context::with(|c| {
+        let mut graph=c.module_graph.borrow_mut();graph.flush()?;
+        if finalize {c.store.cell_names_prepare()?;}
+        let wave=graph.saved_cell_wave()?;
+        let mut modules=c.store.cell_take_module_users();modules.extend(wave.modules);Ok(modules)
+    })
+}
 pub(crate) fn execute(request: &Value) -> Result<Value> {
     if request["method"] == "append" {
         for record in request["records"]
@@ -66,10 +95,16 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
             }
             "names_finish" => {
                 graph.flush()?;
+                let outer=c.store.cell_names_outermost();
+                // Nested Lua publication must not consume a ModuleUser frontier
+                // or collect returned anonymous values before callers bind them.
+                if outer {c.store.cell_names_prepare()?;graph.saved_cell_wave()?;}
                 let compositions = c.store.cell_names_finish()?;
                 graph.refresh_compositions(&compositions)?;
+                if outer {c.store.cell_collect_garbage()?;}
                 Ok(json!(true))
             }
+            "cell_wave" => {graph.flush()?;let wave=graph.saved_cell_wave()?;Ok(json!({"modules":wave.modules,"changed":wave.replacements.len()}))}
             "module_failure" => {
                 let record = json!({"kind":"module","name":"failure","declared_by":request["name"],"location":{"path":request["path"],"line":1,"code":request["code"]}});
                 graph.reject(
@@ -86,7 +121,9 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
             }
             "resolve" => {
                 graph.flush()?;
-                graph.resolve(&request["value"])
+                let value=graph.resolve(&request["value"])?;
+                if request["_construction_barrier"]==true {graph.observe_materialization(&value)?;}
+                Ok(value)
             }
             "type_facade" => {
                 graph.flush()?;
@@ -153,6 +190,23 @@ pub(crate) fn single(request: Value) -> Result<Value> {
     Ok(result)
 }
 impl Graph {
+    fn observe_materialization(&mut self, value: &Value) -> Result<()> {
+        if crate::context::with(|c|c.store.cell_names_active()) {self.saved_cell_wave()?;}
+        let Some(id)=value.as_u64() else {return Ok(())};
+        let Some(cell)=self.cells.get(&id) else {return Ok(())};
+        let spec=formulas::read(id)?;
+        crate::context::with(|c| {
+            c.store.cell_observe_module_read(crate::storage::CellInput::Cell(cell.clone()))?;
+            let name=if let Some(name)=spec["syntax"].get("memo_name").filter(|name|name.is_object()) {
+                Some(serde_json::from_value::<crate::storage::CellNameKey>(name.clone()).map_err(|e|CoreError::Internal(e.to_string()))?)
+            } else if spec["syntax"]["declaration"]==true {
+                let domain=formulas::read(integer(&spec["syntax"]["domain"])?)?;
+                Some(crate::storage::CellNameKey{namespace:text(&domain["cell"])?.into(),name:text(&spec["syntax"]["name"])?.into()})
+            } else {None};
+            if let Some(name)=name {c.store.cell_observe_module_read(crate::storage::CellInput::Name(name))?;}
+            Ok(())
+        })
+    }
     pub(super) fn append(&mut self, record: &mut Value, builtin_context: &Value) -> Result<()> {
         fn include_sets(record: &Value) -> Result<()> {
             if let Some(nodes) = record["sets"]
@@ -232,6 +286,24 @@ impl Graph {
             kind => Err(format!("unknown module declaration {kind}").into()),
         }
     }
+    pub(super) fn saved_cell_wave(&mut self)->Result<crate::storage::CellWave> {
+        let mut evaluator=cell_evaluator()?;
+        crate::context::with(|c| {
+            c.store.cell_sync_draft_roots()?;
+            let changed=c.store.take_cell_name_changes()?;
+            let wave=c.store.cell_substitute(BTreeMap::new(),&changed,|formula| {
+                let formula=evaluator.select(formula,|key|Ok(c.store.cell_candidates(&key.namespace,&key.name)?.into_iter().map(|binding|binding.cell).collect::<std::collections::BTreeSet<_>>().into_iter().collect()),|id|Ok((c.store.cell_formula(id)?.ok_or("missing selection formula")?,c.store.cell_result_required(id)?)))?;
+                let value=evaluator.evaluate(&formula,|id|Ok((c.store.cell_formula(id)?.ok_or("missing saved formula")?,c.store.cell_result_required(id)?)),crate::semantics::binary_type)?;
+                Ok((formula,value))
+            })?;
+            // Rewrites above are part of this wave, not another direct root
+            // assignment. The topological traversal already included its Names.
+            c.store.cell_sync_draft_roots()?;
+            c.store.take_cell_name_changes()?;
+            c.store.cell_queue_module_users(wave.modules.iter().cloned());
+            Ok(wave)
+        })
+    }
     pub(super) fn reject(&mut self, record: &Value, error: CoreError) -> Result<()> {
         if std::env::var("TYPEQL_STORAGE_TRACE").as_deref() == Ok("1") {
             eprintln!(
@@ -244,77 +316,23 @@ impl Graph {
                 error
             );
         }
-        let project = record["project"]
-            .as_str()
-            .and_then(|id| self.projects.get(id))
-            .map(|p| p.facade)
-            .unwrap_or(0);
-        let mut inputs = Vec::new();
-        let mut scope = String::new();
-        if let Some(domain) = record["domain"]
-            .as_str()
-            .and_then(|id| self.dimension_reference(id).ok())
-            .and_then(|id| self.projects.values().find_map(|p| p.dimensions.get(&id)))
-        {
-            inputs.push(domain.cell.clone());
-            scope = domain.cell.0.clone();
+        let formula=if record["kind"]=="module" {
+            CellFormula{operation:"error".into(),inputs:vec![],literals:json!(module_failure_message(&error.to_string()))}
+        } else {self.construction_formula(record)?};
+        let cell=complete_record(record,formula)?;
+        // A rejected public declaration is still the candidate of its original
+        // operation. Its Name and checked inputs keep recovery live without Lua.
+        if record["kind"]=="formula" {
+            let domain=self.expression(&record["domain"])?;
+            crate::context::with(|c|c.store.cell_bind(&domain.cell.0,text(&record["name"])?,&CellName{cell:cell.clone(),
+                metadata:json!({"definition":record["location"],"doc":record["doc"]})}))?;
         }
-        if let Ok(value) = self.resolve(&record["returns"]) {
-            if let Some(key) = value.as_str() {
-                inputs.push(type_cell(key, &self.named_types)?);
-            }
-        }
-        let syntax = self
-            .rejected_syntax(record, &mut inputs)
-            .unwrap_or(Value::Null);
-        // Error causes are semantic literals. Positions remain name metadata.
-        let cause = error.to_string();
-        let cell = crate::context::with(|c| {
-            let cell = c.store.cell_put(&CellFormula {
-                operation: format!("invalid-{}", record["kind"].as_str().unwrap_or("node")),
-                inputs,
-                literals: json!({"name":record["name"],"unique":record["unique"],"identity":record["identity"],"nullable":record["nullable"],"syntax":syntax,"error":cause}),
-            })?;
-            c.store.cell_complete(
-                &cell,
-                &CellResult {
-                    type_hash: hash(&json!({"kind":"error"}))?,
-                    value: json!({"error":cause}),
-                },
-            )?;
-            Ok::<_, CoreError>(cell)
-        })?;
-        let diagnostic = record["location"].clone();
-        let name = format!("{}:{}", cell.0, hash(&record["location"])?);
-        // `scope` and `name` let dependents of a rejected declaration report
-        // this original cause (architecture §3.8).
-        let mut metadata = json!({"diagnostic":diagnostic,"scope":scope,"name":record["name"]});
-        if let Some(module) = record["declared_by"].as_str() {
-            metadata["declared_by"] = json!(module);
-            metadata["declaration_phase"] = json!("module");
-        }
-        crate::context::with(|c| {
-            c.store.cell_bind_error(
-                &name,
-                CellName {
-                    cell: cell.clone(),
-                    metadata,
-                },
-            )
-        })?;
-        // The retained Lua bridge surfaces the cell error through this facade.
-        let facade = handle("cell-error-facade", &(&cell, error.to_string()))?;
-        definition(
-            facade,
-            json!({"kind":"Error","cell":cell.0,"project":project,
-            "definition":record["location"],"message":error.to_string()}),
-            false,
-        )?;
-        self.cells.insert(facade, cell);
-        if let Some(reference) = record["ref"].as_str() {
+        let facade=self.cell_view(&cell,None)?;
+        self.cells.insert(facade,cell);
+        if let Some(reference)=record["ref"].as_str() {
             self.values.remove(&format!("{reference}:native"));
             self.values.remove(&format!("{reference}:type"));
-            self.values.insert(reference.into(), json!(facade));
+            self.values.insert(reference.into(),json!(facade));
         }
         Ok(())
     }

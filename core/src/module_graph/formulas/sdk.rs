@@ -77,7 +77,10 @@ impl Graph {
         if parent.shape == crate::catalog::MetricShape::Row && receiver.dimension {
             let formula = CellFormula {
                 operation: "keys".into(),
-                inputs,
+                inputs: (inputs)
+                    .into_iter()
+                    .map(crate::storage::CellInput::Cell)
+                    .collect(),
                 literals: syntax,
             };
             let cell = crate::context::with(|c| c.store.cell_put(&formula))?;
@@ -447,15 +450,12 @@ impl Graph {
             .map(|field| json!({"name":field["name"],"type":field["type_key"]}))
             .collect::<Vec<_>>());
         crate::set_requests::evaluate(&semantics)?;
-        let domain = complete(
+        let domain = complete_record(record,
             CellFormula {
                 operation: "catalog-domain".into(),
                 inputs: vec![],
                 literals: json!(name),
-            },
-            hash(&json!({"catalog":name}))?,
-            json!({}),
-        )?;
+            })?;
         let dtype = format!("r{}", handle("cell-catalog-type", &domain)?);
         let mut node = crate::sets::Node::syntax(dtype.clone(), "atom");
         node.name = name.into();
@@ -464,7 +464,10 @@ impl Graph {
         self.named_types.insert(dtype.clone(), domain);
         let formula = CellFormula {
             operation: "catalog".into(),
-            inputs,
+            inputs: (inputs)
+                .into_iter()
+                .map(crate::storage::CellInput::Cell)
+                .collect(),
             literals: json!({"name":name,"columns":schema.iter().map(|f|&f["name"]).collect::<Vec<_>>(),"rows":record["rows"]}),
         };
         let cell = crate::context::with(|c| c.store.cell_put(&formula))?;
@@ -574,7 +577,10 @@ impl Graph {
         }
         let formula = CellFormula {
             operation: "one-of".into(),
-            inputs,
+            inputs: (inputs)
+                .into_iter()
+                .map(crate::storage::CellInput::Cell)
+                .collect(),
             literals: Value::Null,
         };
         let cell = crate::context::with(|c| c.store.cell_put(&formula))?;
@@ -808,7 +814,10 @@ impl Graph {
         }
         let formula = CellFormula {
             operation: "result".into(),
-            inputs,
+            inputs: (inputs)
+                .into_iter()
+                .map(crate::storage::CellInput::Cell)
+                .collect(),
             literals: json!(fields.iter().map(|f| &f.0).collect::<Vec<_>>()),
         };
         let cell = crate::context::with(|c| c.store.cell_put(&formula))?;
@@ -829,11 +838,13 @@ impl Graph {
             }
             let shape = CellFormula {
                 operation: "result-domain".into(),
-                inputs: types,
+                inputs: (types)
+                    .into_iter()
+                    .map(crate::storage::CellInput::Cell)
+                    .collect(),
                 literals: json!(fields.iter().map(|f| &f.0).collect::<Vec<_>>()),
             };
-            let type_hash = shape_type_hash(&shape)?;
-            let domain = complete(shape, type_hash, json!({}))?;
+            let domain = complete_record(record,shape)?;
             let key = format!("r{}", handle("cell-result-type", &domain)?);
             let mut node = crate::sets::Node::syntax(key.clone(), "atom");
             node.name = "Result".into();

@@ -7,6 +7,78 @@ fn eq(e: &mut Engine, a: &str, b: &str) -> Result<bool, crate::CoreError> {
 fn clean(e: &mut Engine, t: &str, null: &str) -> Result<String, crate::CoreError> {
     crate::set_ops::nonnull(e, t, null)
 }
+pub(crate) struct BinaryType<'a> {
+    pub operator: Option<crate::formula::Operator>,
+    pub left: &'a str,
+    pub right: &'a str,
+    pub integer: &'a str,
+    pub null: &'a str,
+    /// None means a typed operand; Some records a literal's integrality.
+    pub left_literal_integral: Option<bool>,
+    pub right_literal_integral: Option<bool>,
+    pub nullable: bool,
+}
+/// Native requests and saved formula evaluation use this one set-semantic body.
+pub(crate) fn binary_type(
+    e: &mut Engine,
+    request: BinaryType<'_>,
+) -> Result<Option<String>, crate::CoreError> {
+    use crate::formula::Operator;
+    let a = clean(e, request.left, request.null)?;
+    let b = clean(e, request.right, request.null)?;
+    let integral =
+        |e: &mut Engine, t: &str, literal: Option<bool>| -> Result<bool, crate::CoreError> {
+            match literal {
+                Some(value) => Ok(value),
+                None => e.subtype(t, request.integer),
+            }
+        };
+    if matches!(
+        request.operator,
+        Some(Operator::Add | Operator::Subtract | Operator::Multiply)
+    ) && integral(e, &a, request.left_literal_integral)?
+        && integral(e, &b, request.right_literal_integral)?
+    {
+        Ok(Some(if request.nullable {
+            e.combine("union", request.integer, request.null)?
+        } else {
+            request.integer.into()
+        }))
+    } else {
+        Ok(None)
+    }
+}
+#[derive(serde::Serialize)]
+pub(crate) struct ScalarType {
+    #[serde(rename = "type")]
+    pub dtype: String,
+    pub returns: String,
+    pub nullable: bool,
+}
+pub(crate) fn scalar_type(
+    e: &mut Engine,
+    t: &str,
+    null: &str,
+    add_null: bool,
+) -> Result<ScalarType, crate::CoreError> {
+    let nullable = !e.disjoint(t, null)? || add_null;
+    let value = clean(e, t, null)?;
+    let dtype = if e.is_empty(&value)? {
+        null.into()
+    } else {
+        value
+    };
+    let returns = if add_null {
+        e.combine("union", t, null)?
+    } else {
+        t.into()
+    };
+    Ok(ScalarType {
+        dtype,
+        returns,
+        nullable,
+    })
+}
 fn finite(e: &mut Engine, t: &str, null: &str) -> Result<bool, crate::CoreError> {
     let n = e.node(t)?;
     if n.tag == "literal" || eq(e, t, null)? {
@@ -374,21 +446,7 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
             let kind = storage_kind(e, t)?;
             Ok(json!({"kind":kind,"capabilities":storage_capabilities(e,t,&kind)?}))
         }
-        "scalar_result" => {
-            let nullable = !e.disjoint(t, null)? || r["add_null"] == true;
-            let value = clean(e, t, null)?;
-            let value = if e.is_empty(&value)? {
-                null.to_owned()
-            } else {
-                value
-            };
-            let returns = if r["add_null"] == true {
-                e.combine("union", t, null)?
-            } else {
-                t.to_owned()
-            };
-            Ok(json!({"type":value,"returns":returns,"nullable":nullable}))
-        }
+        "scalar_result" => Ok(json!(scalar_type(e, t, null, r["add_null"] == true)?)),
         "application" | "application_result" => {
             let domain = r["domain"].as_str().ok_or("missing metric domain")?;
             let result = r["result"].as_str().ok_or("missing metric result")?;
@@ -600,8 +658,7 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
             {
                 out = None;
             }
-            if matches!(key, "floor" | "ceil" | "count" | "uniq" | "row_number")
-                || key == "round" && r["precision"].as_f64().unwrap_or(0.) <= 0.
+            if integer_operation(key,r["precision"].as_f64())
             {
                 out = Some(integer.into());
             }
@@ -613,29 +670,34 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
             Ok(json!(out))
         }
         "binary_type" => {
-            let integer = r["integer"].as_str().unwrap_or("");
-            let other = r["right"].as_str().unwrap_or("0");
-            let a = clean(e, t, null)?;
-            let b = clean(e, other, null)?;
-            let integral = |e: &mut Engine, t: &str, v: &Value| -> Result<bool, crate::CoreError> {
-                Ok(if v.is_null() {
-                    e.subtype(t, integer)?
+            use serde::Deserialize;
+            let operator =
+                crate::formula::Operator::deserialize(serde::de::value::StrDeserializer::<
+                    serde::de::value::Error,
+                >::new(
+                    r["operator"].as_str().unwrap_or("")
+                ))
+                .ok();
+            let literal = |v: &Value| {
+                if v.is_null() {
+                    None
                 } else {
-                    v.as_f64().is_some_and(|v| v.fract() == 0.)
-                })
+                    Some(v.as_f64().is_some_and(|v| v.fract() == 0.))
+                }
             };
-            if matches!(r["operator"].as_str(), Some("+" | "-" | "*"))
-                && integral(e, &a, &r["left_literal"])?
-                && integral(e, &b, &r["right_literal"])?
-            {
-                Ok(json!(if r["nullable"] == true {
-                    e.combine("union", integer, null)?
-                } else {
-                    integer.into()
-                }))
-            } else {
-                Ok(Value::Null)
-            }
+            Ok(json!(binary_type(
+                e,
+                BinaryType {
+                    operator,
+                    left: t,
+                    right: r["right"].as_str().unwrap_or("0"),
+                    integer: r["integer"].as_str().unwrap_or(""),
+                    null,
+                    left_literal_integral: literal(&r["left_literal"]),
+                    right_literal_integral: literal(&r["right_literal"]),
+                    nullable: r["nullable"] == true,
+                }
+            )?))
         }
         _ => Err(format!("unknown dimension semantic operation {method}").into()),
     }
@@ -830,4 +892,9 @@ mod storage_tests {
         assert_eq!(result[0]["nullable"], json!(true));
         assert_eq!(result[0]["unique"], json!(false));
     }
+}
+
+/// Public integer result rule shared by declaration and owned operation adapters.
+pub(crate) fn integer_operation(name:&str, precision:Option<f64>)->bool {
+    matches!(name,"floor"|"ceil"|"count"|"uniq"|"row_number") || name=="round" && precision.unwrap_or(0.)<=0.
 }

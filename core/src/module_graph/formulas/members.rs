@@ -1,6 +1,30 @@
 //! Member application uses the same native catalogue as editor inspection.
 use super::*;
 impl Graph {
+    pub(super) fn observe_lookup(&mut self, record: &Value, receiver: &Expression, interface: bool) -> Result<()> {
+        // Flush mutations before recording this read, not after adding its user.
+        if crate::context::with(|c|c.store.cell_names_active()) {self.saved_cell_wave()?;}
+        let (candidates,mut checked)=self.lexical_candidates_with_names(record,receiver)?;
+        if interface {checked.insert(crate::storage::CellNameKey{namespace:receiver.cell.0.clone(),name:"*".into()});}
+        let mut facts=checked.iter().map(|key|(key.clone(),json!({"key":key,"catalog":interface && key.name=="*","rank":10.0,"namespace":"","export_path":"","result_local":false,"namespace_rank":0}))).collect::<BTreeMap<_,_>>();
+        for candidate in candidates {
+            if candidate["name_key"].is_null() {continue;}
+            let key:crate::storage::CellNameKey=serde_json::from_value(candidate["name_key"].clone()).map_err(|e|CoreError::Internal(e.to_string()))?;
+            facts.insert(key.clone(),json!({"key":key,"rank":candidate["rank"],"namespace":candidate["namespace"],"export_path":candidate["export_path"],"result_local":candidate["result_local"],"namespace_rank":candidate["namespace_rank"]}));
+        }
+        let formula=CellFormula {operation:"lookup-read".into(),
+            inputs:std::iter::once(crate::storage::CellInput::Cell(receiver.cell.clone())).chain(checked.into_iter().map(crate::storage::CellInput::Name)).collect(),
+            literals:json!({"lookup":{"method":if interface {"interface"}else{"resolve"},"name":record["name"],"selected_namespaces":record["scope"]["values"].as_array().into_iter().flatten().any(|entry|entry.get("namespace_rank").is_some()),"candidates":facts.into_values().collect::<Vec<_>>()}})};
+        let mut evaluator=cell_evaluator()?;
+        let formula=evaluator.select(&formula,
+            |key|crate::context::with(|c|Ok(c.store.cell_candidates(&key.namespace,&key.name)?.into_iter().map(|name|name.cell).collect::<std::collections::BTreeSet<_>>().into_iter().collect())),
+            |id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing selection formula")?,c.store.cell_result_required(id)?))))?;
+        let cell=complete_record(record,formula)?;
+        // Checked keys belong to this ordinary selection cell. Only its result
+        // is read by Lua; an unchanged selection keeps the same CellId.
+        crate::context::with(|c|c.store.cell_observe_module_read(crate::storage::CellInput::Cell(cell)))
+    }
+
     pub(super) fn member(&mut self, record: &Value) -> Result<()> {
         let receiver = self.expression(&record["receiver"])?;
         if let Some(namespace) = &receiver.namespace {
@@ -24,17 +48,15 @@ impl Graph {
         self.apply_member_choice(record, &receiver, selected)
     }
     fn member_namespace(&mut self, record: &Value, receiver: Expression, name: &str) -> Result<()> {
-        let receiver_type =
-            crate::context::with(|c| c.store.cell_result_required(&receiver.cell))?.type_hash;
-        let cell = complete(
+        let cell = complete_record(record,
             CellFormula {
                 operation: "member-namespace".into(),
-                inputs: vec![receiver.cell.clone()],
+                inputs: (vec![receiver.cell.clone()])
+                    .into_iter()
+                    .map(crate::storage::CellInput::Cell)
+                    .collect(),
                 literals: json!(name),
-            },
-            hash(&json!({"namespace":name,"receiver":receiver_type}))?,
-            json!({"namespace":name,"receiver":receiver.cell}),
-        )?;
+            })?;
         let facade = handle("member-namespace", &cell)?;
         let dtype = type_facade(
             &receiver.dtype,
@@ -276,11 +298,7 @@ impl Graph {
                 .flat_map(|key| available[key].as_array().into_iter().flatten())
                 .any(|v| v["kind"] != "operator" && v["name"] == name)
         {
-            // A rejected declaration of this name reports its original cause.
-            let cause = crate::context::with(|c| c.store.cell_error_cause(&receiver.cell.0, name))?;
-            return Err(if let Some(cause) = cause {
-                cause
-            } else if hidden {
+            return Err(if hidden {
                 format!("metric {name} is not imported")
             } else {
                 format!("no metric or operation {name} in scope")
@@ -288,18 +306,7 @@ impl Graph {
             .into());
         }
         let facade = handle("cell-method-reference", &(receiver.cell.clone(), name))?;
-        let type_hash = hash(
-            &json!({"method":name,"receiver":inferred_type_hash(&receiver.dtype, &self.named_types)?}),
-        )?;
-        let cell = complete(
-            CellFormula {
-                operation: "method".into(),
-                inputs: vec![receiver.cell.clone()],
-                literals: json!(name),
-            },
-            type_hash,
-            json!({"method":name}),
-        )?;
+        let cell=receiver.cell.clone();
         let dtype = type_facade(
             &receiver.dtype,
             &self.type_facades,

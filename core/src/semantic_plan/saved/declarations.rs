@@ -1,0 +1,149 @@
+//! Declaration calls and topological recomputation use these same owned values.
+use super::*;
+use crate::semantic_plan::{identity::{BaseIdentity, NominalDeclKey}, values::SetPlan};
+use crate::formula::Metadata;
+use crate::metric_create::Properties;
+use crate::temporal::Builtins;
+fn set_type(value: &Completed) -> Result<Type> {
+    match &value.r#type {
+        StaticType::Set(dtype) | StaticType::Literal(dtype) => Ok(dtype.clone()),
+        StaticType::Metric(dtype) => Ok(dtype.result.clone()),
+        _ => Err("expected a dimension or metric result type".into()),
+    }
+}
+impl Evaluator {
+    pub(super) fn declaration(&mut self, formula: &CellFormula,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>) -> Result<Completed> {
+        let mut inputs = Vec::new();
+        for input in &formula.inputs {
+            if let CellInput::Cell(id) = input {
+                let (input_formula, value) = fetch(id)?;
+                value.validate_inputs(&input_formula)?;
+                if let Value::Error(cause) = &value.value {
+                    if formula.operation == "composition" || formula.operation=="lookup-read" && formula.literals["lookup"]["method"]=="interface" {inputs.push((id.clone(), value));continue;}
+                    return Completed::new(Value::Error(cause.clone()), StaticType::Error);
+                }
+                inputs.push((id.clone(), value));
+            }
+        }
+        let input = |index:usize| inputs.get(index).ok_or_else(||crate::CoreError::Internal(format!("{} missing input {index}",formula.operation)));
+        let static_set = |dtype:Type,source:Option<Source>| Completed::new(Value::Set{plan:SetPlan::Static(dtype.clone()),source}, StaticType::Set(dtype));
+        match formula.operation.as_str() {
+            "set" => {
+                let dtype = if let Some(identity) = formula.literals.get("base_identity") {
+                    Type::Base(serde_json::from_value::<BaseIdentity>(identity.clone()).map_err(|e|crate::CoreError::Internal(e.to_string()))?)
+                } else if let Some(declaration) = formula.literals.get("declaration") {
+                    Type::OpaqueSubset {
+                        declaration:serde_json::from_value(declaration.clone()).map_err(|e|crate::CoreError::Internal(e.to_string()))?,
+                        parent:Box::new(set_type(&input(0)?.1)?),
+                    }
+                } else {
+                    let node:crate::sets::Node<serde_json::Value> = serde_json::from_value(formula.literals.clone()).map_err(|e|crate::CoreError::Internal(e.to_string()))?;
+                    if node.tag == "atom" { return Err("set atom has no proven identity".into()); }
+                    let node = node.try_map_refs(|value,_| {
+                        if let Some(index)=value.as_u64() {set_type(&input(index as usize)?.1)}
+                        else if value.as_str().is_none_or(str::is_empty) {Ok(Type::Absent)}
+                        else {Err("set formula contains a native type key".into())}
+                    })?;
+                    // Reuse the set algebra's structural normalization, then
+                    // capture only its owned normal form; scratch keys die here.
+                    let key=Type::Set(Box::new(node)).restore(&mut self.sets)?;
+                    Type::capture(&self.sets,&key)?
+                };
+                static_set(dtype,None)
+            }
+            "dimension" => {
+                let declaration=NominalDeclKey{
+                    namespace:formula.literals["namespace"].as_str().ok_or("dimension has no namespace")?.into(),
+                    name:formula.literals["source"].as_str().ok_or("dimension has no declaration name")?.into(),
+                };
+                // Representation is an explicit input but never nominal identity.
+                set_type(&input(0)?.1)?;
+                let dtype=if inputs.len()>1 {Type::OpaqueSubset{declaration,parent:Box::new(set_type(&input(1)?.1)?)}}
+                    else {Type::Base(BaseIdentity::Declared(declaration))};
+                static_set(dtype.clone(),Some(Source::Nominal{domain:dtype}))
+            }
+            "member" => {
+                if inputs.len()!=2 {return Err(format!("{} metric {}",if inputs.len()>2 {"ambiguous"} else {"no"},formula.literals["lookup"]["name"].as_str().unwrap_or("" )).into());}
+                let (receiver_id,receiver)=input(0)?;
+                let (selected_id,selected)=input(1)?;
+                let (plan,dtype)=match (&selected.value,&selected.r#type) {
+                    (Value::Metric(plan),StaticType::Metric(dtype))=>(plan,dtype),
+                    _=>return Err("selected member is not a metric".into()),
+                };
+                let receiver_type=set_type(receiver)?.restore(&mut self.sets)?;
+                let domain=dtype.domain.restore(&mut self.sets)?;
+                let returns=dtype.result.restore(&mut self.sets)?;
+                let result=crate::semantics::evaluate(&mut self.sets,&serde_json::json!({"method":"application_result","left":receiver_type,"domain":domain,"result":returns,
+                    "null":self.types.get("Null")?,"domain_chain":[receiver_type],"dimension":matches!(receiver.r#type,StaticType::Set(_)),"formula":true}))?;
+                let returns=result["type"].as_str().ok_or("member application lost its result type")?;
+                let nullable=!self.sets.disjoint(returns,self.types.get("Null")?)?;
+                let result=Type::capture(&self.sets,returns)?;
+                let domain=match &receiver.r#type {StaticType::Metric(dtype)=>dtype.domain.clone(),StaticType::Set(dtype)=>dtype.clone(),_=>return Err("member receiver is not a dimension or metric".into())};
+                let expression=Expr::Apply{function:selected_id.clone(),receiver:receiver_id.clone()};
+                let mut properties=plan.properties.clone();properties.nullable=nullable;
+                Completed::new(Value::Metric(MetricPlan{shape:plan.shape,source:Source::Input(receiver_id.clone()),formula:expression.clone(),expression,properties,unique:plan.unique}),StaticType::Metric(MetricType{domain,result}))
+            }
+            "lookup-read" => {
+                let names=formula.literals["members"].as_array().ok_or("lookup read has no selected members")?;
+                if inputs.len()!=names.len()+1 {return Err("lookup read has unselected Cell inputs".into());}
+                let mut members=Vec::new();let mut types=Vec::new();
+                for (index,name) in names.iter().enumerate() {
+                    let name=name.as_str().ok_or("lookup member is not text")?.to_owned();
+                    let (id,result)=input(index+1)?;members.push((name.clone(),id.clone()));types.push((name,result.r#type.clone()));
+                }
+                Completed::new(Value::Composition{members,constraints:vec![]},StaticType::Composition(types))
+            }
+            "composition" => {
+                let names=formula.literals.as_array().ok_or("composition has no ordered field names")?;
+                if names.len()>inputs.len() {return Err("composition missing fields".into());}
+                let mut members=Vec::new();let mut types=Vec::new();
+                for (index,name) in names.iter().enumerate() {
+                    let name=name.as_str().ok_or("composition field name is not text")?.to_owned();
+                    let (id,result)=input(index)?;
+                    members.push((name.clone(),id.clone()));types.push((name,result.r#type.clone()));
+                }
+                Completed::new(Value::Composition{members,constraints:inputs[names.len()..].iter().map(|(id,_)|id.clone()).collect()},StaticType::Composition(types))
+            }
+            "namespace" => Completed::new(Value::Namespace(formula.literals.as_str().or_else(||formula.literals["name"].as_str()).ok_or("namespace has no name")?.into()),StaticType::Namespace),
+            "literal" => {
+                let dtype=set_type(&input(0)?.1)?;
+                let key=dtype.restore(&mut self.sets)?;
+                if crate::membership::analyze(&mut self.sets,&serde_json::json!({"method":"accepts_literal","left":key,"value":formula.literals,"builtins":self.types.0,"null":self.types.get("Null")?}))? != true {return Err("literal does not belong to the declared dimension".into());}
+                let expression=if formula.literals.is_null() {Expr::Node(Box::new(Expression::Null{meta:Metadata::default()}))}
+                    else {Expr::Node(Box::new(Expression::Literal{meta:Metadata::default(),value:formula.literals.clone()}))};
+                Completed::new(Value::Literal{expression},StaticType::Literal(dtype))
+            }
+            "source-field" | "identity-field" | "identity-representation" => {
+                let (domain_id,domain)=input(0)?;
+                let domain=set_type(domain)?;
+                let returns=set_type(&input(1)?.1)?;
+                let key=returns.restore(&mut self.sets)?;
+                let nullable=!self.sets.disjoint(&key,self.types.get("Null")?)?;
+                let unique=formula.literals["unique"]==true;
+                if unique && nullable {return Err("invertible metric cannot return null on its domain".into());}
+                let source=Source::Input(domain_id.clone());
+                let expression=Expr::Node(Box::new(Expression::Field{meta:Metadata::default(),plan:source.clone(),name:formula.literals["column"].as_str().ok_or("source field has no column")?.into()}));
+                Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source,formula:expression.clone(),expression,
+                    properties:Properties{nullable,unused:formula.literals["unused"]==true,unused_origins:None},unique}),StaticType::Metric(MetricType{domain,result:returns}))
+            }
+            "formula" => {
+                let (domain_id,domain)=input(0)?;
+                let domain=set_type(domain)?;
+                let (body_id,body)=input(1)?;
+                let returns=if inputs.len()>2 {set_type(&input(2)?.1)?}else{set_type(body)?};
+                let body_type=set_type(body)?.restore(&mut self.sets)?;
+                let returns_key=returns.restore(&mut self.sets)?;
+                if !self.sets.subtype(&body_type,&returns_key)? {return Err("metric formula has incompatible result type".into());}
+                let nullable=!self.sets.disjoint(&returns_key,self.types.get("Null")?)?;
+                let unique=formula.literals["unique"]==true;
+                if unique && nullable {return Err("invertible metric cannot return null on its domain".into());}
+                let unused=matches!(&body.value,Value::Metric(plan) if plan.properties.unused);
+                let expression=Expr::Input(body_id.clone());
+                Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain_id.clone()),formula:expression.clone(),expression,
+                    properties:Properties{nullable,unused,unused_origins:None},unique}),StaticType::Metric(MetricType{domain,result:returns}))
+            }
+            _ => unreachable!(),
+        }
+    }
+}

@@ -65,46 +65,91 @@ impl Default for Draft {
         }
     }
 }
-#[derive(Serialize)]
-struct State {
-    nullable: bool,
-    unused: bool,
+/// Semantic properties of a parent; adapters supply these from native call
+/// inputs or an immutable saved value, with no catalog/handle in the inference.
+#[derive(Clone, Debug)]
+pub(crate) struct ParentProperties {
+    pub shape: MetricShape,
+    pub nullable: bool,
+    pub unused: bool,
+    pub unused_origins: Option<Vec<String>>,
+}
+impl From<&Metric> for ParentProperties {
+    fn from(metric: &Metric) -> Self {
+        Self {
+            shape: metric.shape,
+            nullable: metric.nullable,
+            unused: metric.unused,
+            unused_origins: metric.unused_origins.clone(),
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Properties {
+    pub nullable: bool,
+    pub unused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    unused_origins: Option<Vec<String>>,
+    pub unused_origins: Option<Vec<String>>,
+}
+pub(crate) struct PropertyDeclaration<'a> {
+    pub shape: MetricShape,
+    pub nullable: Option<bool>,
+    pub explicit_returns: bool,
+    pub unused: bool,
+    pub unused_origins: Option<&'a [String]>,
+    pub name: Option<&'a str>,
+}
+/// One semantic body, independent of transport and native storage. An explicit
+/// contract controls nullability; unused origins propagate in stable order.
+pub(crate) fn infer_properties(
+    declaration: PropertyDeclaration<'_>,
+    parents: &[ParentProperties],
+) -> Properties {
+    let nullable = declaration.nullable.unwrap_or_else(|| {
+        !declaration.explicit_returns
+            && declaration.shape == MetricShape::Scalar
+            && parents
+                .iter()
+                .any(|p| p.shape == MetricShape::Scalar && p.nullable)
+    });
+    let mut unused = declaration.unused;
+    let mut origins = declaration.unused_origins.map(<[String]>::to_vec);
+    if unused {
+        if origins.is_none() {
+            origins = Some(vec![declaration.name.unwrap_or("<unused metric>").into()]);
+        }
+    } else {
+        let mut found = BTreeSet::new();
+        for parent in parents.iter().filter(|p| p.unused) {
+            unused = true;
+            found.extend(parent.unused_origins.iter().flatten().cloned());
+        }
+        if unused && !found.is_empty() {
+            origins = Some(found.into_iter().collect());
+        }
+    }
+    Properties {
+        nullable,
+        unused,
+        unused_origins: origins,
+    }
 }
 impl Draft {
-    fn infer(&self, parents: &[std::rc::Rc<Metric>]) -> State {
-        let nullable = self.nullable.unwrap_or_else(|| {
-            !self.explicit_returns
-                && self.shape == MetricShape::Scalar
-                && parents
-                    .iter()
-                    .any(|p| p.shape == MetricShape::Scalar && p.nullable)
-        });
-        let mut unused = self.unused;
-        let mut origins = self.unused_origins.clone();
-        if unused {
-            if origins.is_none() {
-                origins = Some(vec![self
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| "<unused metric>".into())]);
-            }
-        } else {
-            let mut found = BTreeSet::new();
-            for parent in parents.iter().filter(|p| p.unused) {
-                unused = true;
-                found.extend(parent.unused_origins.iter().flatten().cloned());
-            }
-            if unused && !found.is_empty() {
-                origins = Some(found.into_iter().collect());
-            }
-        }
-        State {
-            nullable,
-            unused,
-            unused_origins: origins,
-        }
+    fn infer(&self, parents: &[std::rc::Rc<Metric>]) -> Properties {
+        infer_properties(
+            PropertyDeclaration {
+                shape: self.shape,
+                nullable: self.nullable,
+                explicit_returns: self.explicit_returns,
+                unused: self.unused,
+                unused_origins: self.unused_origins.as_deref(),
+                name: self.name.as_deref(),
+            },
+            &parents
+                .iter()
+                .map(|p| ParentProperties::from(p.as_ref()))
+                .collect::<Vec<_>>(),
+        )
     }
 }
 pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {

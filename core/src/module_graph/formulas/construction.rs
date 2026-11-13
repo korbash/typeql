@@ -91,14 +91,7 @@ impl Graph {
                     None,
                 )?;
                 let raw = integer(&result["id"])?;
-                let temporal = crate::set_requests::evaluate(
-                    &json!({"method":"temporal_info","left":input.dtype,"null":semantics["null"],"builtins":semantics["builtins"]}),
-                )?;
-                let dtype = if temporal["value"].is_object() {
-                    input.dtype.clone()
-                } else {
-                    crate::catalog::metric_data(raw)?.returns.clone()
-                };
+                let dtype=crate::catalog::metric_data(raw)?.returns.clone();
                 self.expression_result(
                     record,
                     &input,
@@ -209,12 +202,12 @@ impl Graph {
         let cell = complete(
             CellFormula {
                 operation: "literal".into(),
-                inputs: vec![input.clone()],
+                inputs: (vec![input.clone()])
+                    .into_iter()
+                    .map(crate::storage::CellInput::Cell)
+                    .collect(),
                 literals: argument["value"].clone(),
-            },
-            cell_type_hash(&input)?,
-            json!({"type":input}),
-        )?;
+            })?;
         Ok((integer(&response["id"])?, dtype, cell))
     }
     pub(super) fn formula_declaration(&mut self, record: &Value) -> Result<()> {
@@ -244,17 +237,7 @@ impl Graph {
         {
             return Err("invertible metric cannot return null on its domain".into());
         }
-        let result = type_cell(dtype, &self.named_types)?;
-        let type_hash = crate::context::with(|c| c.store.cell_result_required(&result))?.type_hash;
-        let cell = complete(
-            CellFormula {
-                operation: "formula".into(),
-                inputs: vec![domain.cell.clone(), body.cell, result.clone()],
-                literals: json!({"unique":record["unique"]==true}),
-            },
-            type_hash,
-            json!({"type":result}),
-        )?;
+        let cell = complete_record(record,self.construction_formula(record)?)?;
         let name = text(&record["name"])?;
         let facade = handle("cell-formula-facade", &(&cell, name))?;
         let native = handle("cell-formula-declaration", &(&cell, name))?;
