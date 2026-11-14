@@ -184,11 +184,12 @@ impl Evaluator {
                 }
             }
         }
-        let expected = match &operation {
-            kernel::Operation::Compare(_) => Some(receiver.value.dtype.clone()),
-            kernel::Operation::Boolean(_) => Some(self.types.get("Bool")?.into()),
-            _ => None,
-        };
+        let expected = kernel::argument_type(
+            &mut self.sets,
+            &operation,
+            &receiver.value.dtype,
+            &self.types,
+        )?;
         let mut operands = Vec::new();
         for argument in &arguments {
             operands.push(if let Some(index) = argument["input"].as_u64() {
@@ -202,7 +203,7 @@ impl Evaluator {
                 self.basic_literal(argument, expected.as_deref(), &inputs)?
             });
         }
-        let output: kernel::Output<_, _, Source, Source, _> = kernel::apply(
+        let mut output: kernel::Output<_, _, Source, Source, _> = kernel::apply(
             &mut self.sets,
             &operation,
             receiver,
@@ -213,6 +214,20 @@ impl Evaluator {
                 precision: arguments.first().and_then(|v| v["value"].as_f64()),
             }),
         )?;
+        if matches!(operation, kernel::Operation::Coalesce) {
+            let initial = crate::semantics::scalar_type(
+                &mut self.sets,
+                &output.value.returns,
+                self.types.get("Null")?,
+                output.value.nullable,
+            )?
+            .returns;
+            let plan = expression(output.value.formula.clone())?;
+            output.value.returns = self.infer_formula(&plan, &initial, fetch)?;
+            output.value.nullable = !self
+                .sets
+                .disjoint(&output.value.returns, self.types.get("Null")?)?;
+        }
         let result = output.value.returns;
         let scalar = crate::semantics::scalar_type(
             &mut self.sets,

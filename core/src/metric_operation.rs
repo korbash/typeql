@@ -254,7 +254,7 @@ pub(crate) fn apply(
         .map(|v| json!(v))
         .unwrap_or_else(|| json!(receiver.dtype));
     let mut nullable_value = Value::Null;
-    let mut refinements = json!({"true":[],"false":[]});
+    let refinements = json!({"true":[],"false":[]});
     let mut nodes = serde_json::Map::new();
     let mut mapped_keys: Vec<Operand> = Vec::new();
     let mut source_id = receiver.source_id;
@@ -265,18 +265,7 @@ pub(crate) fn apply(
     let mut ordering = Vec::new();
     match operation {
         Operation::Compare | Operation::Unary | Operation::Boolean | Operation::NullCheck | Operation::Call => unreachable!("basic operations use the typed kernel"),
-        Operation::Coalesce => {
-            for a in args {
-                let b = argument(a, Some(&json!(receiver.dtype)), &receiver, s, true)?;
-                compatible(&receiver, &b, name, s)?;
-                parents.push(b);
-            }
-            nullable_value = nullable("all", &parents)?;
-            if !receiver.nullable {
-                refinements =
-                    json!({"true":receiver.true_refinements,"false":receiver.false_refinements});
-            }
-        }
+        Operation::Coalesce => unreachable!("coalesce uses the typed kernel"),
         Operation::Where => {
             let condition = argument(&args[0], Some(&builtin(s, "Bool")?), &receiver, s, true)?;
             check_kind(&condition, "boolean", "where condition", s)?;
@@ -520,7 +509,7 @@ pub(crate) fn apply(
         let value = json!(receiver.node(key));
         let node = match operation {
             Operation::Compare | Operation::Unary | Operation::Boolean | Operation::NullCheck | Operation::Call => unreachable!("basic operations use the typed kernel"),
-            Operation::Coalesce => json!({"tag":"coalesce","arguments":ids}),
+            Operation::Coalesce => unreachable!("coalesce uses the typed kernel"),
             Operation::Where | Operation::Choose => {
                 json!({"tag":"case","branches":[{"when":ids[0],"then_value":ids[1]}],"default":ids[2]})
             }
@@ -556,7 +545,7 @@ pub(crate) fn apply(
             | Operation::Where
             | Operation::Case
             | Operation::Map
-            | Operation::Coalesce
+
     ) {
         let formula = crate::arena::put(nodes["formula"].clone())?;
         let initial=crate::set_requests::evaluate(&json!({"method":"scalar_result","left":scalar_request["left"],"null":s["null"],"add_null":nullable_value}))?["value"]["returns"].as_str().ok_or("missing result type")?.to_owned();

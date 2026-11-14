@@ -4,6 +4,7 @@ use crate::formula::{Expression, FormulaSource, Metadata, Operator};
 pub(crate) mod identity;
 pub(crate) mod saved;
 pub(crate) mod basic;
+pub(crate) mod inference;
 pub(crate) mod presentation;
 mod types;
 pub(crate) mod values;

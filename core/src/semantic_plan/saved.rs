@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 mod declarations;
 mod basic;
+mod inference;
 mod selection;
 pub(crate) struct Evaluator {
     sets: crate::sets::Engine,
@@ -409,6 +410,75 @@ mod tests {
                 crate::semantics::binary_type,
             )
             .unwrap()
+    }
+    #[test]
+    fn coalesce_null_fallback_retains_domain_and_distinct_formula_hashes() {
+        use crate::semantic_plan::identity::{BaseIdentity,NominalDeclKey};
+        let (types,dtype)=setup();let mut evaluator=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
+        let domain=domain(&mut cells,&dtype);
+        for (value,kind,carrier) in [(json!(0),"number","Number"),(json!(false),"boolean","Bool"),(json!(""),"string","String")] {
+            let null_expr=Expr::Node(Box::new(Expression::Null{meta:Metadata::default()}));
+            let null=insert(&mut cells,CellFormula{operation:"test-null".into(),inputs:vec![CellInput::Cell(domain.clone())],literals:json!({"carrier":carrier})},
+                Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),formula:null_expr.clone(),expression:null_expr,
+                    properties:Properties{nullable:true,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types["Null"].clone()})).unwrap());
+            let formula=CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(null)],literals:json!({"method":"coalesce","arguments":[{"kind":kind,"value":value}]})};
+            let result=evaluate(&mut evaluator,&formula,&cells);let StaticType::Metric(t)=&result.r#type else{panic!("{result:?}")};assert_eq!(crate::storage::canonical_key(&t.domain).unwrap(),crate::storage::canonical_key(&dtype).unwrap());
+            let actual=t.result.restore(&mut evaluator.sets).unwrap();
+            let expected=crate::membership::literal(&mut evaluator.sets,&value,&evaluator.types.0[carrier]).unwrap();
+            assert!(evaluator.sets.subtype(&actual,&expected).unwrap() && evaluator.sets.subtype(&expected,&actual).unwrap());
+            let Value::Metric(plan)=&result.value else{panic!("metric")};assert!(!plan.properties.nullable);
+            let formula_id=formula.id().unwrap();
+            let type_hash=result.type_hash.clone();
+            let total=insert(&mut cells,formula.clone(),result);
+            let compile=|table:&str| {
+                let graph=crate::semantic_plan::presentation::graph(&total,"fallback","snowflake",|id|Ok(cells[id].clone()),|_,_|Ok(serde_json::from_value::<crate::model::Plan>(json!({
+                    "id":0,"tag":"table","name":"items","table":table,"schema":[]
+                })).unwrap())).unwrap();
+                crate::sql::compile_graph(graph).unwrap()["sql"].clone()
+            };
+            assert_ne!(compile("one.items"),compile("two.items"));
+            assert_eq!(cells[&total].0.id().unwrap(),formula_id);
+            assert_eq!(cells[&total].1.type_hash,type_hash,"physical binding cannot decide logical coalesce type");
+            for receiver_type in [types["Null"].clone(),Type::Base(BaseIdentity::Declared(NominalDeclKey{namespace:"demo".into(),name:"Outside".into()}))] {
+                let receiver=insert(&mut cells,CellFormula{operation:"test-receiver".into(),inputs:vec![],literals:json!({"type":receiver_type})},
+                    Completed::new(Value::Set{plan:SetPlan::Static(receiver_type.clone()),source:Some(Source::Nominal{domain:receiver_type.clone()})},StaticType::Set(receiver_type.clone())).unwrap());
+                let application=CellFormula{operation:"member".into(),inputs:vec![CellInput::Cell(receiver),CellInput::Cell(total.clone())],literals:json!({})};
+                let applied=evaluate(&mut evaluator,&application,&cells);let StaticType::Metric(t)=applied.r#type else{panic!("applied metric")};
+                let actual=t.result.restore(&mut evaluator.sets).unwrap();let null=evaluator.types.0["Null"].clone();
+                assert!(evaluator.sets.subtype(&actual,&null).unwrap() && evaluator.sets.subtype(&null,&actual).unwrap());
+            }
+            let different=CellFormula{literals:json!({"method":"coalesce","arguments":[{"kind":kind,"value":value},{"kind":"nil","value":null}]}),..formula};
+            assert_ne!(different.id().unwrap(),formula_id,"ordered input/literals enter CellId even with the same inferred result");
+        }
+    }
+    #[test]
+    fn saved_coalesce_uses_ordered_inference_without_native_state() {
+        let (types, dtype) = setup();
+        let mut evaluator = Evaluator::new(&types).unwrap();
+        let mut cells = Cells::new();
+        let domain = domain(&mut cells, &dtype);
+        let a = constant(&mut cells, &domain, &dtype, &types["Integer"], 0);
+        let formula = CellFormula {
+            operation: "call".into(), inputs: vec![CellInput::Cell(a)],
+            literals: json!({"method":"coalesce","arguments":[{"kind":"number","value":9}]}),
+        };
+        let result = evaluate(&mut evaluator, &formula, &cells);
+        let StaticType::Metric(t) = &result.r#type else { panic!("metric type") };
+        let actual=t.result.restore(&mut evaluator.sets).unwrap();
+        let null=evaluator.types.0["Null"].clone();
+        assert!(evaluator.sets.disjoint(&actual,&null).unwrap());
+        assert!(crate::membership::accepts(&mut evaluator.sets,&actual,&json!(0),&evaluator.types).unwrap());
+        assert!(!crate::membership::accepts(&mut evaluator.sets,&actual,&json!(9),&evaluator.types).unwrap());
+        let wrong=CellFormula{literals:json!({"method":"coalesce","arguments":[{"kind":"string","value":"bad"}]}),..formula.clone()};
+        let failed=evaluate(&mut evaluator,&wrong,&cells);
+        assert!(matches!(failed.value,Value::Error(_)));
+        assert_eq!(wrong.operation,"call");
+        let primary=insert(&mut cells,wrong,failed.clone());
+        let dependent=CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(primary)],literals:json!({"method":"coalesce","arguments":[{"kind":"number","value":1}]})};
+        assert_eq!(format!("{:?}",evaluate(&mut evaluator,&dependent,&cells).value),format!("{:?}",failed.value));
+        let Value::Metric(plan) = result.value else { panic!("metric plan") };
+        let Expr::Node(n) = plan.expression else { panic!("owned plan") };
+        assert!(matches!(*n,Expression::Coalesce{arguments,..} if arguments.len()==2));
     }
     #[test]
     fn saved_chain_recomputes_values_with_stable_types_and_direct_input_leaves() {

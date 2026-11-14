@@ -491,6 +491,7 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
             if !full || nullable {
                 returns = e.combine("union", &returns, null)?;
             }
+            if action == "null" { returns = null.into(); }
             Ok(
                 json!({"action":action,"type":returns,"identity_input":r["dimension"]==true&&!same,
                 "guard_domain":!full&&r["lifted"]!=true,"guard_null":r["formula"]==true&&nullable}),
@@ -897,4 +898,29 @@ mod storage_tests {
 /// Public integer result rule shared by declaration and owned operation adapters.
 pub(crate) fn integer_operation(name:&str, precision:Option<f64>)->bool {
     matches!(name,"floor"|"ceil"|"count"|"uniq"|"row_number") || name=="round" && precision.unwrap_or(0.)<=0.
+}
+
+#[cfg(test)]
+mod application_tests {
+    use super::*;
+    #[test]
+    fn a_proven_null_application_has_only_null_even_with_an_inferred_fallback() {
+        let mut e=Engine::default();
+        for node in json!([
+            {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
+            {"key":"number","tag":"atom","name":"Number","primitive":"number"},
+            {"key":"null","tag":"atom","name":"Null","primitive":"null"},
+            {"key":"inside","tag":"atom","name":"Inside","namespace":"demo"},
+            {"key":"outside","tag":"atom","name":"Outside","namespace":"demo"}
+        ]).as_array().unwrap(){e.insert(serde_json::from_value(node.clone()).unwrap()).unwrap();}
+        let zero=crate::membership::literal(&mut e,&json!(0),"number").unwrap();
+        for method in ["application","application_result"] {
+            for (receiver,expected) in [("null","null"),("outside","null"),("inside",zero.as_str())] {
+                let result=evaluate(&mut e,&json!({"method":method,"left":receiver,"domain":"inside","result":"number","inferred":zero,"null":"null","formula":true,"dimension":true,"domain_chain":[receiver]})).unwrap();
+                let actual=result["type"].as_str().unwrap();
+                assert!(e.subtype(actual,expected).unwrap() && e.subtype(expected,actual).unwrap(),"{result}");
+                assert_eq!(result["action"]=="null",receiver!="inside");
+            }
+        }
+    }
 }

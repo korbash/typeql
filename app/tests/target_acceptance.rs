@@ -193,12 +193,12 @@ fn c4_fixed_errors_disappear_and_dependents_report_the_original_cause() {
 
 #[test]
 fn c4_unsupported_operation_rolls_back_without_publishing_a_model_error() {
-    assert_engine_failure_rolls_back(cross_module_graph(false),"demo/consumer.lua","i.a+1","i.a:coalesce(0)");
+    assert_engine_failure_rolls_back(cross_module_graph(false),"demo/consumer.lua","i.a+1","i.a:where(i.a:gt(0),0)");
 }
 
 #[test]
 fn c4_unsupported_model_factory_rolls_back_without_publishing_a_model_error() {
-    assert_engine_failure_rolls_back(items(ITEMS),"demo/model.lua","i.a+i.b","i.a:coalesce(0)");
+    assert_engine_failure_rolls_back(items(ITEMS),"demo/model.lua","i.a+i.b","i.a:where(i.a:gt(0),0)");
 }
 
 // Conditional call inference is the next unported kernel. Preserve transactional
@@ -377,6 +377,13 @@ fn assert_saved_basic_operation(expression: &str, returns: &str, operation: &str
     let changed=lsp.inspect(222,json!({"cell":new}));
     assert!(changed["result"]["value"]["Metric"].is_object(),"{changed}");
     assert_eq!(changed["result"]["type_hash"],original["result"]["type_hash"],"changed formula retains its static type");
+}
+
+#[test]
+fn c2_saved_coalesce_recomputes_without_consumer_lua() {
+    for expression in ["i.a:coalesce(0)","(function() local fallback=i.a.coalesce; return fallback(i.a,0) end)()"] {
+        assert_saved_basic_operation(expression,"Number","call",json!({"tag":"coalesce"}));
+    }
 }
 
 #[test]
@@ -1266,17 +1273,27 @@ fn d7_hover_and_execution_choose_the_same_candidate_in_examples() {
 
 #[test]
 fn c4_saved_unary_type_error_keeps_its_cause_and_repairs_without_consumer_lua() {
+    assert_saved_scalar_type_error("-i.a","unary - is not available");
+}
+#[test]
+fn c4_saved_coalesce_type_error_keeps_its_cause_and_repairs_without_consumer_lua() {
+    assert_saved_scalar_type_error("i.a:coalesce(0)","literal type");
+}
+fn assert_saved_scalar_type_error(expression:&str,cause_fragment:&str) {
     let provider="local tq=require('typeql')\nlocal p=tq.project()\nlocal Item=p:dimension('Item',tq.Number)\np:metric(Item,'a',tq.Number)\nreturn {project=p,Item=Item}\n";
-    let consumer="local tq=require('typeql')\nlocal provider=require('demo.provider')\nlocal p,Item=provider.project,provider.Item\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\np:metric(Item,'total',tq.Number,function(i) return -i.a end)\np:metric(Item,'uses',tq.Number,function(i) return i.total+1 end)\nreturn true\n";
+    let consumer=format!("local tq=require('typeql')\nlocal provider=require('demo.provider')\nlocal p,Item=provider.project,provider.Item\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\np:metric(Item,'total',tq.Number,function(i) return {expression} end)\np:metric(Item,'uses',tq.Number,function(i) return i.total+1 end)\nreturn true\n");
     let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn function() return provider end\n";
-    let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/consumer.lua",consumer)]);
+    let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/consumer.lua",&consumer)]);
     assert_clean_rebuild(&lsp);let executions=fs::read(lsp.root.join("consumer-executions")).unwrap();
     lsp.saved("demo/provider.lua",&provider.replace("'a',tq.Number","'a',tq.String"));
     let failed=lsp.rebuild();assert!(!failed["errors"].as_array().unwrap().is_empty(),"{failed}");
     assert_eq!(lsp.report()["attempt"]["modules"],json!(["demo.provider"]));
     let total=module_cell(&lsp.report(),"demo.consumer","total");
     let total=lsp.inspect(225,json!({"cell":total}));let cause=&total["result"]["value"]["Error"];
-    assert!(cause.as_str().is_some_and(|cause|cause.contains("unary - is not available")),"{total}");
+    assert!(cause.as_str().is_some_and(|cause|cause.contains(cause_fragment)),"{total}");
+    let body=lsp.inspect(230,json!({"cell":total["formula"]["inputs"][1]["Cell"]}));
+    assert_eq!(body["formula"]["operation"],if expression.starts_with('-'){"unary"}else{"call"},"Invalid must preserve the original operation formula: {body}");
+    assert_eq!(&body["result"]["value"]["Error"],cause);
     let uses=module_cell(&lsp.report(),"demo.consumer","uses");let uses=lsp.inspect(226,json!({"cell":uses}));
     assert_eq!(&uses["result"]["value"]["Error"],cause,"dependent must preserve primary cause");
     assert_cli_model_error(&lsp,cause.as_str().unwrap());
@@ -1287,4 +1304,34 @@ fn c4_saved_unary_type_error_keeps_its_cause_and_repairs_without_consumer_lua() 
     assert_eq!(fs::read(lsp.root.join("consumer-executions")).unwrap(),executions);
     assert!(lsp.inspect(228,json!({"namespace":"@error/demo.consumer"})).as_object().unwrap().is_empty());
     for cell in old_errors {assert!(lsp.inspect(229,json!({"cell":cell})).is_null());}
+}
+
+#[test]
+fn c2_coalesce_provider_only_nullable_type_change_replaces_consumer_type_and_plan() {
+    assert_coalesce_provider_type_change("i.a:coalesce(i.fallback)");
+}
+
+#[test]
+#[ignore = "step 6: Integer | {0:Number} canonical normalization"]
+fn c2_coalesce_literal_fallback_has_the_canonical_integer_result() {
+    assert_coalesce_provider_type_change("i.a:coalesce(0)");
+}
+
+fn assert_coalesce_provider_type_change(expression:&str) {
+    let provider="local tq=require('typeql')\nlocal p=tq.project()\nlocal Item=p:dimension('Item',tq.Number)\np:metric(Item,'a',tq.Number|tq.Null)\np:metric(Item,'fallback',tq.Integer)\nreturn {project=p,Item=Item}\n";
+    let consumer=format!("local tq=require('typeql')\nlocal provider=require('demo.provider')\nlocal p,Item=provider.project,provider.Item\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\np:metric(Item,'total',function(i) return {expression} end)\nreturn true\n");
+    let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn function() return provider end\n";
+    let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/consumer.lua",&consumer)]);
+    assert_clean_rebuild(&lsp);let executions=fs::read(lsp.root.join("consumer-executions")).unwrap();
+    let old=module_cell(&lsp.report(),"demo.consumer","total");let original=lsp.inspect(231,json!({"cell":old}));
+    lsp.saved("demo/provider.lua",&provider.replace("'a',tq.Number|tq.Null","'a',tq.Integer|tq.Null"));assert_clean_rebuild(&lsp);
+    let after=lsp.report();assert_eq!(after["attempt"]["modules"],json!(["demo.provider"]));
+    assert_eq!(fs::read(lsp.root.join("consumer-executions")).unwrap(),executions);
+    let new=module_cell(&after,"demo.consumer","total");assert_ne!(old,new);
+    let changed=lsp.inspect(232,json!({"cell":new}));assert_ne!(changed["result"]["type_hash"],original["result"]["type_hash"]);
+    let integer=lsp.inspect(233,json!({"namespace":"@sdk","name":"Integer"}));let integer=lsp.inspect(234,json!({"cell":integer[0]["cell"]}));
+    assert_eq!(changed["result"]["type"]["Metric"]["result"],integer["result"]["type"]["Set"]);
+    let body=lsp.inspect(235,json!({"cell":changed["formula"]["inputs"][1]["Cell"]}));
+    assert_eq!(body["result"]["value"]["Metric"]["expression"]["Node"]["tag"],"coalesce");
+    assert_ne!(changed["formula"]["inputs"][1],original["formula"]["inputs"][1]);
 }

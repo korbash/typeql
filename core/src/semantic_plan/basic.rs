@@ -8,6 +8,7 @@ type Result<T> = std::result::Result<T, crate::CoreError>;
 
 #[derive(Clone)]
 pub(crate) enum Operation {
+    Coalesce,
     Compare(Operator),
     Unary(Operator),
     Boolean(Operator),
@@ -26,6 +27,7 @@ pub(crate) fn method(name: &str, kind: &str, argument_count: usize) -> Option<Me
     use Operation::*;
     use Operator as O;
     let operation = match name {
+        "coalesce" => Coalesce,
         "eq" => Compare(O::Equal),
         "ne" => Compare(O::NotEqual),
         "lt" => Compare(O::Less),
@@ -71,6 +73,7 @@ impl Operation {
     pub(crate) fn transport(&self) -> (&'static str, Value) {
         use serde_json::json;
         match self {
+            Self::Coalesce => ("coalesce", json!({})),
             Self::Compare(op) => ("compare", json!({"operator":op})),
             Self::Unary(op) => ("unary", json!({"operator":op})),
             Self::Boolean(op) => ("boolean", json!({"operator":op})),
@@ -104,6 +107,20 @@ pub(crate) struct Input<I, S, K, G> {
     pub target: Option<G>,
     pub literal_value: Value,
 }
+/// Literal anchoring belongs to the same typed operation as its validation.
+pub(crate) fn argument_type(
+    e: &mut crate::sets::Engine,
+    operation: &Operation,
+    receiver: &str,
+    types: &impl Builtins,
+) -> Result<Option<String>> {
+    Ok(match operation {
+        Operation::Coalesce if crate::semantics::storage_kind(e, receiver)? == "null" => None,
+        Operation::Coalesce | Operation::Compare(_) => Some(receiver.into()),
+        Operation::Boolean(_) => Some(types.get("Bool")?.into()),
+        _ => None,
+    })
+}
 pub(crate) struct Public<'a> {
     pub name: &'a str,
     pub precision: Option<f64>,
@@ -132,6 +149,7 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
 ) -> Result<Output<I, S, P, F, G>> {
     use Operation::*;
     let name = match operation {
+        Coalesce => "coalesce",
         Compare(_) => "compare",
         Unary(_) => "unary",
         Boolean(_) => "boolean",
@@ -155,6 +173,24 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
     let mut nullable = receiver.value.nullable || arguments.iter().any(|a| a.value.nullable);
     let mut guards = Guards::default();
     match operation {
+        Coalesce => {
+            for argument in &arguments {
+                crate::metrics::require_scalar(argument.value.shape, name)?;
+                let a = crate::semantics::storage_kind(e, &receiver.value.dtype)?;
+                let b = crate::semantics::storage_kind(e, &argument.value.dtype)?;
+                crate::metrics::require_compatible(
+                    &a,
+                    &b,
+                    &receiver.value.dtype,
+                    &argument.value.dtype,
+                    name,
+                )?;
+            }
+            nullable = receiver.value.nullable && arguments.iter().all(|a| a.value.nullable);
+            if !receiver.value.nullable {
+                guards = receiver.guards.clone();
+            }
+        }
         Compare(operator) => {
             let b = arguments.first().ok_or("missing comparison operand")?;
             crate::metrics::require_scalar(b.value.shape, name)?;
@@ -301,6 +337,12 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
         };
         let a = leaf(&receiver);
         let node = match operation {
+            Coalesce => Expression::Coalesce {
+                meta: Metadata::default(),
+                arguments: std::iter::once(a)
+                    .chain(arguments.iter().map(leaf))
+                    .collect(),
+            },
             Compare(operator) => Expression::Compare {
                 meta: Metadata::default(),
                 operator: *operator,
