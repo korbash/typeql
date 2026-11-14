@@ -268,7 +268,7 @@ fn resolve(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreErr
         let (values, full) = selected_candidates(engine, &declarations, &parts, Some(&name))?;
         let best = winners(engine, &values, &by_id, selected)?;
         let mut entry = json!({"candidates":values,"best":best,"full":full});
-        if request["method"] == "interface" && best.len() == 1 {
+        if request["method"] == "interface" && best.len() == 1 && !by_id[&best[0].id].result.is_empty() {
             let declaration = by_id[&best[0].id];
             let field = &request["receiver_fields"][&name];
             let mut result = declaration.result.clone();

@@ -499,3 +499,40 @@ fn cold_nominal_identities_share_source_path_spellings_but_not_declarations() {
         );
     }
 }
+
+#[test]
+fn cold_product_construction_publishes_owned_cells_and_survives_view_reset() {
+    let mut engine=crate::Engine::memory().unwrap();engine.command("begin").unwrap();
+    engine.request(json!({"operation":"module_graph","method":"append","records":[
+        {"kind":"sdk","name":"tuple","ref":"@typeql:tuple","named":true,"values":[
+            {"name":"note","value":{"kind":"string","value":""}},
+            {"name":"flag","value":{"kind":"boolean","value":false}},
+            {"name":"amount","value":{"kind":"number","value":0}}]},
+        {"kind":"sdk","name":"pair","ref":"@typeql:pair","values":[
+            {"value":{"kind":"number","value":0}},{"value":{"kind":"boolean","value":false}}]}
+    ]})).unwrap();
+    engine.with(||crate::context::with(|c|->Result<()> {
+        let graph=c.module_graph.borrow();
+        let entries=[("tuple",crate::model::MetricShape::Scalar),("pair",crate::model::MetricShape::Pair)].into_iter().map(|(name,shape)| {
+            let view=graph.resolve(&json!(format!("@typeql:{name}")))?;
+            let body=c.store.read_definition(integer(&view)?)?;let cell=CellId(text(&body["cell"])?.into());
+            Ok((name,shape,cell))
+        }).collect::<Result<Vec<_>>>()?;
+        for (name,shape,cell) in entries {
+            let formula=c.store.cell_formula(&cell)?.unwrap();assert_eq!(formula.operation,name);
+            let result=c.store.cell_result_required(&cell)?;
+            let crate::semantic_plan::values::Value::Metric(plan)=result.value else{panic!("metric")};
+            assert_eq!(plan.shape,shape);assert!(matches!(plan.source,crate::semantic_plan::values::Source::Unit));
+            let first=graph.cell_view(&cell,None)?;
+            c.clear_decoded();
+            let restored=Graph::default().cell_view(&cell,None)?;
+            assert_ne!(first,restored);
+            let raw=c.store.read_definition(restored)?["syntax"]["value"].as_u64().unwrap();
+            let metric=crate::catalog::metric_data(raw)?;
+            assert_eq!(metric.shape,shape);
+            let ast=crate::arena::typed(metric.formula.unwrap())?.to_value();
+            if name=="pair" {assert_eq!(ast["tag"],"pair");}else{assert_eq!(ast["tag"],"call");assert_eq!(ast["named_fields"].as_array().unwrap().len(),3);}
+        }
+        Ok(())
+    })).unwrap();
+}

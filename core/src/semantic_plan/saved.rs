@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 mod declarations;
 mod basic;
+mod product;
 mod inference;
 mod selection;
 pub(crate) struct Evaluator {
@@ -71,6 +72,7 @@ impl Evaluator {
         let value = match formula.operation.as_str() {
             "error" => Completed::new(Value::Error(formula.literals.as_str().ok_or("error has no cause")?.into()), StaticType::Error),
             "binary" => self.binary(formula, &mut fetch, &mut infer),
+            "tuple" | "pair" => self.product(formula,&mut fetch),
             "unary" | "call" => self.basic(formula,&mut fetch),
             "lookup-read" | "set" | "dimension" | "source-field" | "identity-field" | "identity-representation" | "literal" | "formula" | "namespace" | "composition" | "member" => self.declaration(formula, &mut fetch),
             operation => {
@@ -410,6 +412,72 @@ mod tests {
                 crate::semantics::binary_type,
             )
             .unwrap()
+    }
+    #[test]
+    fn saved_product_error_without_an_explicit_return_type_remains_selectable() {
+        use crate::temporal::Builtins;
+        let (types,item)=setup();let mut evaluator=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
+        let domain=domain(&mut cells,&item);
+        let cause="product components must have the same source";
+        let body=insert(&mut cells,CellFormula{operation:"tuple".into(),inputs:vec![],literals:json!({"values":[]})},Completed::new(Value::Error(cause.into()),StaticType::Error).unwrap());
+        let declaration=CellFormula{operation:"formula".into(),inputs:vec![CellInput::Cell(domain.clone()),CellInput::Cell(body)],literals:json!({})};
+        let error=evaluate(&mut evaluator,&declaration,&cells);let declaration=insert(&mut cells,declaration,error);
+        let key=crate::storage::CellNameKey{namespace:"demo".into(),name:"broken".into()};
+        let mut optional=item.restore(&mut evaluator.sets).unwrap();optional=evaluator.sets.combine("union",&optional,evaluator.types.get("Null").unwrap()).unwrap();let optional=Type::capture(&evaluator.sets,&optional).unwrap();
+        let receiver=insert(&mut cells,CellFormula{operation:"test-optional-domain".into(),inputs:vec![],literals:json!(null)},Completed::new(Value::Set{plan:SetPlan::Static(optional.clone()),source:None},StaticType::Set(optional)).unwrap());
+        for operation in ["member","lookup-read"] {
+            let formula=CellFormula{operation:operation.into(),inputs:vec![CellInput::Cell(receiver.clone()),CellInput::Name(key.clone())],literals:json!({"lookup":{"name":"broken","method":"interface","candidates":[{"key":key,"rank":10.0,"namespace":"","export_path":"","result_local":false,"namespace_rank":0}]}})};
+            let selected=evaluator.select(&formula,|_|Ok(vec![declaration.clone()]),|id|Ok(cells[id].clone())).unwrap();
+            assert!(selected.inputs.contains(&CellInput::Cell(declaration.clone())));
+            let value=evaluate(&mut evaluator,&selected,&cells);
+            if operation=="member" {assert!(matches!(value.value,Value::Error(message)if message==cause));}
+            else {assert!(matches!(value.value,Value::Composition{members,..}if members==vec![("broken".into(),declaration.clone())]));}
+        }
+    }
+    #[test]
+    fn saved_product_source_guards_and_error_repair_keep_the_original_formula() {
+        use crate::semantic_plan::identity::{BaseIdentity,NominalDeclKey};
+        let (types,item)=setup();let mut evaluator=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
+        let a=domain(&mut cells,&item);let first=constant(&mut cells,&a,&item,&types["Number"],3);
+        let other=Type::Base(BaseIdentity::Declared(NominalDeclKey{namespace:"demo".into(),name:"Other".into()}));
+        let b=insert(&mut cells,CellFormula{operation:"other-domain".into(),inputs:vec![],literals:json!("Other")},Completed::new(
+            Value::Set{plan:SetPlan::Static(other.clone()),source:Some(Source::Nominal{domain:other.clone()})},StaticType::Set(other.clone())).unwrap());
+        let unrelated=constant(&mut cells,&b,&other,&types["Number"],5);
+        let make=|right|CellFormula{operation:"tuple".into(),inputs:vec![CellInput::Cell(first.clone()),CellInput::Cell(right)],literals:json!({"values":[{"value":{"input":0}},{"value":{"input":1}}]})};
+        let invalid=make(unrelated);let rejected=evaluate(&mut evaluator,&invalid,&cells);
+        let Value::Error(cause)=&rejected.value else {panic!("{rejected:?}")};assert!(cause.contains("same source"));
+        let bad=insert(&mut cells,invalid.clone(),rejected.clone());
+        let dependent=CellFormula{operation:"pair".into(),inputs:vec![CellInput::Cell(bad)],literals:json!({"values":[{"value":{"input":0}},{"value":{"kind":"number","value":0}}]})};
+        let inherited=evaluate(&mut evaluator,&dependent,&cells);assert_eq!(crate::storage::canonical_key(&inherited).unwrap(),crate::storage::canonical_key(&rejected).unwrap());
+        let good=constant(&mut cells,&a,&item,&types["Integer"],7);let repaired=make(good);
+        assert_eq!(invalid.operation,repaired.operation);assert_ne!(invalid.id().unwrap(),repaired.id().unwrap());
+        let result=evaluate(&mut evaluator,&repaired,&cells);let StaticType::Metric(dtype)=&result.r#type else {panic!("{result:?}")};
+        assert_eq!(crate::storage::canonical_key(&dtype.domain).unwrap(),crate::storage::canonical_key(&item).unwrap());
+        result.validate_inputs(&repaired).unwrap();
+        let mut pair=repaired.clone();pair.operation="pair".into();assert_ne!(repaired.id().unwrap(),pair.id().unwrap());
+        assert!(matches!(evaluate(&mut evaluator,&pair,&cells).value,Value::Metric(plan) if plan.shape==crate::model::MetricShape::Pair));
+        let mut named=repaired.clone();named.literals["named"]=json!(true);named.literals["values"][0]["name"]=json!("a");named.literals["values"][1]["name"]=json!("a");
+        assert!(matches!(evaluate(&mut evaluator,&named,&cells).value,Value::Error(cause) if cause.contains("duplicate")));
+    }
+    #[test]
+    fn saved_product_preserves_exact_literals_and_ordered_shape() {
+        let (types,_)=setup(); let mut evaluator=Evaluator::new(&types).unwrap();
+        let formula=CellFormula{operation:"tuple".into(),inputs:vec![],literals:json!({"named":true,"values":[
+            {"name":"amount","value":{"kind":"number","value":0}},
+            {"name":"flag","value":{"kind":"boolean","value":false}},
+            {"name":"note","value":{"kind":"string","value":""}}]})};
+        let result=evaluate(&mut evaluator,&formula,&Cells::new());
+        let StaticType::Metric(dtype)=&result.r#type else {panic!("{result:?}")};
+        let key=dtype.result.restore(&mut evaluator.sets).unwrap();
+        let shape=evaluator.sets.node(&key).unwrap();
+        assert_eq!(shape.fields.iter().map(|field|field.name.as_str()).collect::<Vec<_>>(),vec!["amount","flag","note"]);
+        let Value::Metric(plan)=&result.value else {panic!("metric")};
+        assert!(matches!(plan.source,Source::Unit));
+        assert!(!plan.properties.nullable);
+        result.validate_inputs(&formula).unwrap();
+        let mut other=formula.clone();other.literals["values"][1]["value"]["value"]=json!(true);
+        assert_ne!(formula.id().unwrap(),other.id().unwrap());
+        assert_ne!(result.type_hash,evaluate(&mut evaluator,&other,&Cells::new()).type_hash);
     }
     #[test]
     fn coalesce_null_fallback_retains_domain_and_distinct_formula_hashes() {

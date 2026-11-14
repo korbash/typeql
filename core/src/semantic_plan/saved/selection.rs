@@ -86,7 +86,10 @@ impl Evaluator {
                     _=>continue,
                 };
                 let domain = dtype.domain.restore(&mut self.sets)?;
-                let result = dtype.result.restore(&mut self.sets)?;
+                // A failed inferred declaration has a domain but no result
+                // type. Resolution ranks domains only; preserve its candidate
+                // and original Error without inventing a static set type.
+                let result = match &dtype.result {Type::Absent=>String::new(),dtype=>dtype.restore(&mut self.sets)?};
                 let id = cells.len() + 1;
                 declarations.push(serde_json::json!({"id":id,"domain":domain,"result":result,"name":fact["name"].as_str().unwrap_or(&key.name),
                 "namespace":fact["namespace"],"export_path":fact["export_path"],"rank":fact["rank"],

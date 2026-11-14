@@ -211,6 +211,13 @@ impl Graph {
         use crate::storage::CellInput::Cell;
         let operation=text(&record["kind"])?;
         let (inputs,literals)=match operation {
+            "sdk" if matches!(record["name"].as_str(),Some("pair"|"tuple"))=> {
+                let mut inputs=Vec::new();
+                let mut values=record["values"].as_array().ok_or("product expects components")?.clone();
+                if record["named"]==true {values.sort_by(|a,b|a["name"].as_str().cmp(&b["name"].as_str()));}
+                let values=self.argument_formula(&json!(values),&mut inputs)?;
+                return Ok(CellFormula{operation:text(&record["name"])?.into(),inputs:inputs.into_iter().map(Cell).collect(),literals:json!({"named":record["named"]==true,"values":values})});
+            }
             "member"=> {
                 let receiver=self.reference_cell(&record["receiver"])?;
                 if matches!(crate::context::with(|c|c.store.cell_result_required(&receiver))?.value,crate::semantic_plan::values::Value::Error(_)) {

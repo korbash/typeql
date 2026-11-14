@@ -12,6 +12,17 @@ local function rows()
   return p,R
 end
 describe('Lua constants',function()
+  it('constructs owned tuple and pair values with exact falsy literals',function()
+    local tuple=tq.tuple{amount=0,flag=false,note=''}
+    expect.equal(tq.type_of(tuple),tq.product{amount=S.literal(0,tq.Number),flag=tq.False,note=S.literal('',tq.String)})
+    expect.falsy(tq.source_of(tuple))
+    local pair=tq.pair(0,false)
+    expect.equal(tq.type_of(pair),S.literal(0,tq.Number)*tq.False)
+    expect.falsy(tq.source_of(pair))
+    local borrowed=tq.tuple
+    expect.equal(tq.type_of(borrowed(0,false)),S.literal(0,tq.Number)*tq.False)
+  end)
+
   it.skip('keeps exact source-free tuple values including false and empty strings',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local v=tq.tuple{amount=0,currency='usd',flag=false,note=''}
     exact(v.amount,0);exact(v.currency,'usd');exact(v.flag,false);exact(v.note,'')

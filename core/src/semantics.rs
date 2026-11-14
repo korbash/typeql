@@ -552,48 +552,12 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
             )
         }
         "named_product" => {
-            if t == "0" {
-                return Ok(json!({"type":t,"reference":"left"}));
-            }
-            let fields = r["fields"].as_array().ok_or("missing product fields")?;
-            if fields.len() < 2 {
-                return Err("named product expects at least two fields".into());
-            }
-            let mut fields = fields.clone();
-            fields.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-            let mut components = Vec::new();
-            let mut names = Vec::new();
-            for (i, field) in fields.iter().enumerate() {
-                let name = field["name"].as_str().ok_or("missing field name")?;
-                if !identifier(name) {
-                    return Err("product field name must be an identifier".into());
-                }
-                if names.last().is_some_and(|v| v == name) {
-                    return Err(format!("duplicate product field {name}").into());
-                }
-                names.push(name.to_owned());
-                let mut path = vec!["left".into(); fields.len() - (i + 1).max(2)];
-                path.push(if i == 0 { "left" } else { "right" }.into());
-                components.push(Component {
-                    name: name.into(),
-                    dtype: field["type"]
-                        .as_str()
-                        .ok_or("missing component type")?
-                        .into(),
-                    path,
-                });
-            }
-            let binary = e.node(t)?;
-            let mut n = Node::syntax(
-                format!("record({};{})", names.join(","), binary.key),
-                "product",
-            );
-            n.left = binary.left.clone();
-            n.right = binary.right.clone();
-            n.base_union = binary.base_union;
-            n.fields = components;
-            n.schema = names.join(",");
-            Ok(json!({"type":e.insert(n)?,"reference":"new"}))
+            if t=="0" {return Ok(json!({"type":t,"reference":"left"}));}
+            let fields=r["fields"].as_array().ok_or("missing product fields")?.iter().map(|field|Ok((
+                field["name"].as_str().ok_or("missing field name")?.to_owned(),
+                field["type"].as_str().ok_or("missing component type")?.to_owned()))).collect::<Result<Vec<_>,crate::CoreError>>()?;
+            let key=named_product(e,t,&fields)?;
+            Ok(json!({"type":key,"reference":if key==t {"left"}else{"new"}}))
         }
         "operation_type" => {
             let key = r["name"].as_str().unwrap_or("");
@@ -923,4 +887,47 @@ mod application_tests {
             }
         }
     }
+}
+
+/// The named product rule used by set requests and owned value construction.
+pub(crate) fn named_product(e:&mut Engine,t:&str,fields:&[(String,String)])->Result<String,crate::CoreError> {
+    if t == "0" {
+        return Ok(t.into());
+    }
+    if fields.len() < 2 {
+        return Err("named product expects at least two fields".into());
+    }
+    let mut fields = fields.to_vec();
+    fields.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut components = Vec::new();
+    let mut names = Vec::new();
+    for (i, field) in fields.iter().enumerate() {
+        let name = field.0.as_str();
+        if !identifier(name) {
+            return Err("product field name must be an identifier".into());
+        }
+        if names.last().is_some_and(|v| v == name) {
+            return Err(format!("duplicate product field {name}").into());
+        }
+        names.push(name.to_owned());
+        let mut path = vec!["left".into(); fields.len() - (i + 1).max(2)];
+        path.push(if i == 0 { "left" } else { "right" }.into());
+        components.push(Component {
+            name: name.into(),
+            dtype: field.1.clone(),
+            path,
+        });
+    }
+    let binary = e.node(t)?;
+    let mut n = Node::syntax(
+        format!("record({};{})", names.join(","), binary.key),
+        "product",
+    );
+    n.left = binary.left.clone();
+    n.right = binary.right.clone();
+    n.base_union = binary.base_union;
+    n.fields = components;
+    n.schema = names.join(",");
+    e.insert(n)
+
 }

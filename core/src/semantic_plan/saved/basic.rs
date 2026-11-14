@@ -3,7 +3,7 @@ use super::*;
 use crate::semantic_plan::basic as kernel;
 use crate::temporal::Builtins;
 impl Evaluator {
-    fn basic_input(
+    pub(super) fn basic_input(
         &mut self,
         input: &Input,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
@@ -48,7 +48,7 @@ impl Evaluator {
             },
         })
     }
-    fn basic_literal(
+    pub(super) fn basic_literal(
         &mut self,
         literal: &serde_json::Value,
         expected: Option<&str>,
