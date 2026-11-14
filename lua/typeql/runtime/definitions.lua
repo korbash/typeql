@@ -54,15 +54,13 @@ local dirty_values=setmetatable({}, {__mode="k"})
 local model_dirty=false
 local publishing=false
 local observing=false
-local registry_inputs
 local registry_publication
-local last_inputs
 local function traceback(err)
   if type(err)=='table' then err.message=debug.traceback(tostring(err),2);return err end
   return debug.traceback(tostring(err),2)
 end
 function M.begin_request()
-  current_registry=nil;registry_module=nil;registry_inputs=nil;registry_publication=nil;last_inputs=nil
+  current_registry=nil;registry_module=nil;registry_publication=nil
   ready_registries=setmetatable({}, {__mode='k'})
   dirty_values=setmetatable({}, {__mode='k'})
   restored=setmetatable({}, {__mode='v'})
@@ -73,24 +71,21 @@ end
 -- Weak facade metadata belongs to its live object (including CLI transport
 -- handles); command environments and registries must not retain those objects.
 function M.end_request()
-  current_registry=nil;registry_module=nil;registry_inputs=nil;registry_publication=nil;last_inputs=nil
+  current_registry=nil;registry_module=nil;registry_publication=nil
   runtime_environment=_G;runtime_require=require;registry_loader=require
   instrument_callable=nil;module_loader=nil
   callable_indexes={}
   D.scope.end_request()
   local graph=package.loaded['typeql.relationship_graph'];if graph then graph.end_request() end
 end
-local function with_inputs_mode(isolated,fn,...)
+local function with_observations(fn,...)
   if observing then
-    N.request{operation='storage',method='input_group_begin',isolated=isolated}
     local result=table.pack(xpcall(fn,traceback,...))
     if result[1] then N.request{operation='storage',method='flush'} end
-    last_inputs=N.request{operation='storage',method='input_group_end'}
     if not result[1] then error(result[2],0) end
     return table.unpack(result,2,result.n)
   end
   observing=true
-  N.request{operation='storage',method='input_group_begin',isolated=isolated}
   local open,lines,getenv,load,execute,popen,dofile_original,run_process=io.open,io.lines,os.getenv,loadfile,os.execute,io.popen,dofile,N.run_process
   io.open=function(path,mode,...)
     if type(path)=='string' and (mode==nil or mode:sub(1,1)=='r') then N.observe_bytes(require('typeql.paths').absolute(path)) end
@@ -108,12 +103,10 @@ local function with_inputs_mode(isolated,fn,...)
   dofile,N.run_process=dofile_original,run_process
   observing=false
   if result[1] then N.request{operation='storage',method='flush'} end
-  last_inputs=N.request{operation='storage',method='input_group_end'}
   if not result[1] then error(result[2],0) end
   return table.unpack(result,2,result.n)
 end
-local function with_inputs(fn,...) return with_inputs_mode(false,fn,...) end
-M.with_inputs=with_inputs
+M.with_observations=with_observations
 local function location(value)
   return value and {path=value.path,line=value.line,first=type(value.first)=='number' and value.first or nil,last=type(value.last)=='number' and value.last or nil,main=value.main==true}
 end
@@ -400,7 +393,7 @@ function M.publish(value,selector,reuse_known)
       spec={kind='Literal',value=value==nil and J.null or value}
     else error('unsupported SDK export '..tostring(path)..': '..type(value)) end
     if value~=nil then dirty_values[value]=nil end
-    pending[#pending+1]={id=id,definition=spec,reference_only=spec.kind=="Group"}
+    pending[#pending+1]={id=id,definition=spec}
     if #pending>=128 then flush_definitions() end
     return id
   end
@@ -408,8 +401,6 @@ function M.publish(value,selector,reuse_known)
   if ok then
     flush_definitions()
     N.request{operation='storage',method='flush'}
-    local publication=J.array();for _,id in pairs(seen) do publication[#publication+1]=id end
-    N.request{operation='storage',method='definitions_seal',ids=publication}
   end
   if not ok then error(result,0) end
   return result
@@ -608,7 +599,7 @@ local scope_modules
 function M.begin_scopes() scope_maps=setmetatable({}, {__mode='k'});scope_modules=nil end
 -- Lexical bindings contain SDK references and small literal/module bindings,
 -- never a serialized VM, closure or arbitrary metatable.
-function M.save_scope(path,offset,ordinal,snapshot,inputs,return_id,last)
+function M.save_scope(path,offset,ordinal,snapshot,return_id,last)
   local modules=scope_modules
   if not modules then
     modules={}
@@ -674,7 +665,7 @@ function M.save_scope(path,offset,ordinal,snapshot,inputs,return_id,last)
   for name in pairs(locals) do
     if rawget(snapshot,name)==nil and name~='_ENV' then bindings[name]={value={kind='Literal',value=J.null},['local']=true} end
   end
-  return N.request{operation='storage',method='lexical_put',path=path,offset=offset,ordinal=ordinal,bindings=bindings,inputs=inputs,return_id=return_id~=false,last=last==true}
+  return N.request{operation='storage',method='lexical_put',path=path,offset=offset,ordinal=ordinal,bindings=bindings,return_id=return_id~=false,last=last==true}
 end
 decode_scope=function(value)
     if value.kind=='Object' then return M.get(value.value)
@@ -734,24 +725,18 @@ function M.load(module,loader,force,publication)
     id=N.request{operation='storage',method='registry_get',selector=module}
     if id~=J.null then N.request{operation="catalog",method="restore"};current_registry=M.get(id);ready_registries[current_registry]=true;return current_registry end
   end
-  local previous_inputs=N.request{operation="storage",method="registry_inputs",selector=module}
-  if #previous_inputs>0 then M.factory_fallback={reason="factory inputs require execution",inputs=previous_inputs} end
   M.built=true
-  -- A calling document consumes the registry result. Its own observations
-  -- must not become inputs of the factory's construction scopes.
   local factory_id
-  current_registry=with_inputs_mode(true,N.model_factory,function()
+  current_registry=with_observations(N.model_factory,function()
     local factory=registry_loader(module)
     factory_id=ids[factory]
     return factory()
   end,publication)
-  registry_inputs=last_inputs
   if publication==false then return current_registry end
   local id=M.publish(current_registry,'')
-  N.request{operation='storage',method='registry_put',selector=module,id=id,inputs=registry_inputs,factory_id=factory_id}
+  N.request{operation='storage',method='registry_put',selector=module,id=id,factory_id=factory_id}
   return current_registry
 end
-function M.model_inputs() return registry_inputs end
 function M.is_restored(registry) return ready_registries[registry]==true end
 -- Retained DSL reconstruction, removed with closure replay in steps 4/5.
 -- syntax.callable_bindings returns exactly one AST function expression.
@@ -962,9 +947,8 @@ function M.invoke(fn,...)
         D.scope.set_source(spec.path,spec.compiled_source)
         N.request{operation='storage',method='runtime_source',path=spec.path,source=spec.compiled_source}
       end
-      local values=table.pack(with_inputs_mode(false,function(...)
+      local values=table.pack(with_observations(function(...)
         M.executed_constructors=(M.executed_constructors or 0)+1
-        N.request{operation='storage',method='definition_observe',id=assert(ids[fn])}
         return D.scope.with_origin(spec.path,spec.line,target,...)
       end,table.unpack(args,1,args.n)))
       if memo.key then
@@ -990,7 +974,7 @@ function M.invoke(fn,...)
   -- Unsupported closure environments use the explicit fresh-owner fallback.
   local target=fn
   local result,unavailable
-  result=with_inputs_mode(false,function(...)
+  result=with_observations(function(...)
     if spec.restored then
       target,unavailable=bind_callable(spec)
       if not target then unavailable=unavailable or 'no matching source function';return end
@@ -1008,17 +992,12 @@ function M.invoke(fn,...)
     assert(type(fresh)=='function' and fresh~=fn,'saved callable export is unavailable')
     return M.invoke(fresh,table.unpack(args,1,args.n))
   end
-  local inputs=last_inputs
   if not serializable then return result end
   -- Query-local declarations belong to this result. Its known project and
   -- source objects remain references to the published model; recursively
   -- publishing them would grow that model and invalidate its own registry.
-  -- Publishing a child also observes its declaration files. Keep those reads
-  -- inside the child unit, so they cannot flatten into the factory's inputs.
-  N.request{operation='storage',method='input_group_begin',isolated=true}
   local result_id=M.publish(result,"@application:"..tostring(ids[fn]),true)
-  N.request{operation='storage',method='application_put',function_id=ids[fn],arguments=arguments,result=result_id,inputs=inputs}
-  N.request{operation='storage',method='input_group_end'}
+  N.request{operation='storage',method='application_put',function_id=ids[fn],arguments=arguments,result=result_id}
   return result
 end
 function M.call(fn,...) if functions[fn] then return M.invoke(fn,...) end;return fn(...) end

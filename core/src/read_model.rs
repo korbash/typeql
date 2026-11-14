@@ -221,21 +221,14 @@ fn read_expression(
         LexicalObject::Value(Some(id)) => id,
         LexicalObject::Container
         | LexicalObject::Value(None)
-        | LexicalObject::Uncaptured
-        | LexicalObject::Stale => return Ok(missing()),
+        | LexicalObject::Uncaptured => return Ok(missing()),
     };
     for part in &parts[1..] {
-        if store.read_stale(id)? {
-            return Ok(missing());
-        }
         let object = store.read_definition(id)?;
         let Some(child) = member(&store, &object, part)? else {
             return Ok(missing());
         };
         id = child;
-    }
-    if store.read_stale(id)? {
-        return Ok(missing());
     }
     let object = store.read_definition(id)?;
     if object["kind"] == "Error" {

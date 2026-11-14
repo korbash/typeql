@@ -192,12 +192,11 @@ fn anonymous_type_projection_is_identical_at_construction_and_read_barriers() {
             let id=type_facade(&key,&facades,&named,None,&json!({(key.clone()):{"named":false,"definition":{"path":"/virtual/first.lua","line":1}}})).unwrap();
             let before=crate::context::with(|c|c.store.read_definition(id)).unwrap();
             let dependent=handle("type-projection-reader",&()).unwrap();
-            definition(dependent,json!({"kind":"Fact","dtype":id,"value":1}),false).unwrap();
+            definition(dependent,json!({"kind":"Fact","dtype":id,"value":1})).unwrap();
             crate::context::with(|c|c.flush()).unwrap();
             assert_eq!(type_facade(&key,&facades,&named,None,&Value::Null).unwrap(),id);
             assert_eq!(crate::context::with(|c|c.store.read_definition(id)).unwrap(),before);
             crate::context::with(|c|c.store.read_definition(dependent)).unwrap();
-            assert_eq!(crate::context::with(|c|c.store.stats())["marked"],0);
         });
 }
 #[test]
@@ -269,7 +268,6 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
                 .get(&member)
                 .unwrap()
                 .is_some());
-            assert_eq!(c.store.stats()["marked"], 0);
         })
     });
     engine.with(|| {
@@ -298,7 +296,6 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
                 .get(&member)
                 .unwrap()
                 .is_some());
-            assert_eq!(c.store.stats()["marked"], 0);
         })
     });
     engine.command("commit").unwrap();

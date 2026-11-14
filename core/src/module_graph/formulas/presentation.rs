@@ -262,9 +262,7 @@ impl Graph {
         let metric = handle("cell-presentation-value", &(cell.clone(), method, &label))?;
         definition(
             metric,
-            json!({"kind":"Metric","native_id":raw,"project":receiver.project}),
-            false,
-        )?;
+            json!({"kind":"Metric","native_id":raw,"project":receiver.project}))?;
         if method == "materialized_as" {
             let name = parent
                 .name
@@ -318,7 +316,7 @@ impl Graph {
                 &Value::Null
             )?);
         }
-        definition(facade, body, false)?;
+        definition(facade, body)?;
         self.cells.insert(facade, cell.clone());
         self.expressions.insert(
             facade,

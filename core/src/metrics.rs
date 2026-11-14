@@ -205,63 +205,6 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 json!({"key":format!("group({from}:{})",keys.join(",")),"nullable":nullable,"filters":filters}),
             )
         }
-        "refinements" => {
-            let mut yes = request["left_true"].as_array().cloned().unwrap_or_default();
-            let mut no = request["left_false"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            match request["operator"].as_str().unwrap_or("") {
-                "NOT" => std::mem::swap(&mut yes, &mut no),
-                "AND" => {
-                    yes.extend(
-                        request["right_true"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .cloned(),
-                    );
-                    no.clear();
-                }
-                "OR" => {
-                    no.extend(
-                        request["right_false"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .cloned(),
-                    );
-                    yes.clear();
-                }
-                "=" | "<>" => {
-                    if let Some(mut value) = request["literal"].as_bool() {
-                        if request["operator"] == "<>" {
-                            value = !value;
-                        }
-                        if !value {
-                            std::mem::swap(&mut yes, &mut no);
-                        }
-                    } else {
-                        yes.clear();
-                        no.clear();
-                    }
-                }
-                "<" | ">" | "<=" | ">=" => {
-                    yes.clear();
-                    no.clear();
-                }
-                "null_check" => {
-                    if request["negated"] == true {
-                        no.clear();
-                    } else {
-                        no = yes;
-                        yes = Vec::new();
-                    }
-                }
-                _ => {}
-            }
-            Ok(json!({"true":yes,"false":no}))
-        }
 
         "visible" => Ok(json!(visible(request))),
 

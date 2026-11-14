@@ -289,7 +289,6 @@ pub(super) struct Region {
     pub line: u64,
     #[serde(default)]
     location_byte: Option<usize>,
-    pub hash: Option<[u8; 32]>,
 }
 impl Store {
     pub(super) fn source_symbol(&self, owner: u64, proposed: &str) -> Result<String> {
@@ -319,12 +318,11 @@ impl Store {
             Ok(())
         })
     }
-    pub(super) fn region_input(
+    pub(super) fn record_region(
         &self,
         owner: u64,
         role: Role,
         body: &Value,
-        dependencies: &mut Vec<u64>,
     ) -> Result<()> {
         if matches!(role, Role::Binding | Role::Function) {
             if let Some((file, line)) = body["file_id"]
@@ -333,20 +331,19 @@ impl Store {
             {
                 let path = read!(self, tx, {
                     Ok(tx
-                        .open_table(FILE_INPUTS)
+                        .open_table(FILES)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                         .get(file)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        .map(|r| decode::<FileInput>(r.value()))
+                        .map(|r| decode::<FileRecord>(r.value()))
                         .transpose()?
                         .map(|r| r.path))
                 })?;
                 if let Some(path) = path {
-                    return self.region_input(
+                    return self.record_region(
                         owner,
                         Role::Declaration,
                         &serde_json::json!({"definition":{"path":path,"line":line}}),
-                        dependencies,
                     );
                 }
             }
@@ -443,8 +440,6 @@ impl Store {
         let Some(statement) = named.or(nested).or(enclosing) else {
             return Ok(());
         };
-        let code = &source[statement.start..statement.end];
-        let hash = Some(Sha256::digest(typeql_protocol::lua::fingerprint(code).as_bytes()).into());
         let existing = read!(self, tx, {
             Ok(tx
                 .open_table(REGION_IDS)
@@ -467,7 +462,6 @@ impl Store {
                     .map(str::len)
                     .sum(),
             ),
-            hash,
         };
         let bytes = encode(&region)?;
         let same = read!(self, tx, {
@@ -495,319 +489,67 @@ impl Store {
                 Ok(())
             })?;
         }
-        dependencies.retain(|v| *v != file.id);
-        dependencies.push(id);
         Ok(())
     }
-    /// Select graph roots before invoking Lua. A change outside every observed
-    /// declaration invalidates the file and every declaration input in it.
-    pub(super) fn source_changes(
-        &self,
-        file: &FileRecord,
-        next: Option<&str>,
-        persist: bool,
-    ) -> Result<Vec<u64>> {
-        if let Some(recovery) = next
-            .map(|s| {
-                typeql_protocol::lua::recover(
-                    file.last_good.as_deref().or(file.source.as_deref()),
-                    s,
-                )
-            })
-            .filter(|r| r.localized && !r.errors.is_empty())
-        {
-            let mut executable = file.clone();
-            executable.source = file.last_good.clone().or(file.source.clone());
-            executable.locations_source = executable.source.clone();
-            let roots =
-                self.source_changes(&executable, recovery.runtime_source.as_deref(), persist)?;
-            let marked = read!(self, tx, {
-                let mut owners = Vec::new();
-                let regions = tx
-                    .open_table(REGIONS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                for entry in tx
-                    .open_multimap_table(REGION_FILES)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .get(file.id)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                {
-                    let id = entry
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        .value();
-                    if let Some(row) = regions
-                        .get(id)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    {
-                        let region: Region = decode(row.value())?;
-                        if recovery.errors.iter().any(|e| {
-                            e.previous
-                                .as_ref()
-                                .is_some_and(|op| op.start <= region.start && region.end <= op.end)
-                        }) {
-                            owners.push(region.owner);
-                        }
-                    }
-                }
-                for entry in tx
-                    .open_multimap_table(MODULE_FILES)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .get(file.id)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                {
-                    owners.push(
-                        entry
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                            .value(),
-                    );
-                }
-                Ok(owners)
-            })?;
-            self.write(|tx| {
-                for id in marked {
-                    tx.set_readiness(id, State::Stale)?;
-                }
-                Ok(())
-            })?;
-            return Ok(roots);
-        }
-        let (mut regions, mut function_intervals) = read!(self, tx, {
-            let ids = tx
-                .open_multimap_table(REGION_FILES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let table = tx
-                .open_table(REGIONS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let objects = tx
-                .open_table(OBJECTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let mut regions = Vec::new();
-            let mut function_intervals = HashSet::new();
-            for id in ids
-                .get(file.id)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            {
-                let id = id
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .value();
-                if let Some(row) = table
-                    .get(id)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                {
-                    let region: Region = decode(row.value())?;
-                    let function = objects
-                        .inspect(region.owner, |bytes| {
-                            let role = record_field::<Role>(bytes, "role")
-                                .map_err(|e| redb::StorageError::Corrupted(e.to_string()))?
-                                .map(|v| v.0);
-                            Ok(role == Some(Role::Function)
-                                || role == Some(Role::Definition)
-                                    && decode::<Record<Value>>(bytes)
-                                        .map_err(|e| redb::StorageError::Corrupted(e.to_string()))?
-                                        .body["kind"]
-                                        == "Function")
-                        })
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        .unwrap_or(false);
-                    if function {
-                        function_intervals.insert((region.start, region.end));
-                    }
-                    regions.push((id, region));
+    /// Remap saved regions after code edits. This only updates source coordinates;
+    /// semantic changes propagate through the immutable Cell and Name users.
+    pub(super) fn update_source_regions(&self, file: &FileRecord, next: Option<&str>) -> Result<()> {
+        let mut regions = read!(self, tx, {
+            let table = tx.open_table(REGIONS).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let ids = tx.open_multimap_table(REGION_FILES).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let mut rows = Vec::new();
+            for id in ids.get(file.id).map_err(|e| crate::CoreError::Storage(e.to_string()))? {
+                let id = id.map_err(|e| crate::CoreError::Storage(e.to_string()))?.value();
+                if let Some(row) = table.get(id).map_err(|e| crate::CoreError::Storage(e.to_string()))? {
+                    rows.push((id, decode::<Region>(row.value())?));
                 }
             }
-            Ok((regions, function_intervals))
+            Ok(rows)
         })?;
-        if let Some((canonical, active)) = file
-            .locations_source
-            .as_deref()
-            .zip(file.source.as_deref())
+        if let Some((a, b)) = file.locations_source.as_deref().zip(file.source.as_deref())
             .filter(|(a, b)| a != b)
+            .and_then(|(a, b)| Tokens::parse(a).zip(Tokens::parse(b)))
+            .filter(|(a, b)| a.hash == b.hash)
         {
-            if let Some((a, b)) = Tokens::parse(canonical)
-                .zip(Tokens::parse(active))
-                .filter(|(a, b)| a.hash == b.hash)
-            {
-                function_intervals = function_intervals
-                    .into_iter()
-                    .map(|(start, end)| (a.map_byte(&b, start), a.map_end_byte(&b, end)))
-                    .collect();
-                for (_, r) in &mut regions {
-                    r.start = a.map_byte(&b, r.start);
-                    r.end = a.map_end_byte(&b, r.end);
-                    r.location_byte = r.location_byte.map(|byte| a.map_byte(&b, byte));
-                }
+            for (_, region) in &mut regions {
+                region.start = a.map_byte(&b, region.start);
+                region.end = a.map_end_byte(&b, region.end);
+                region.location_byte = region.location_byte.map(|byte| a.map_byte(&b, byte));
             }
         }
-        let edits = (if file.syntax.is_empty() {
-            file.source.as_deref()
-        } else {
-            file.last_good.as_deref()
+        let recovery = next.map(|text| typeql_protocol::lua::recover(file.last_good.as_deref().or(file.source.as_deref()), text));
+        let next = recovery.as_ref().and_then(|r| r.runtime_source.as_deref()).or(next);
+        let edits = file.last_good.as_deref().or(file.source.as_deref()).zip(next)
+            .and_then(|(before, after)| typeql_protocol::lua::token_edits_recover(before, after));
+        let map = |byte: usize, end: bool, empty: bool| {
+            let mut delta = 0isize;
+            for edit in edits.iter().flatten() {
+                if byte < edit.before.start { break; }
+                if edit.before.is_empty() && byte == edit.before.start {
+                    return if empty { if end { edit.after.end } else { edit.after.start } }
+                        else if end { edit.after.start } else { edit.after.end };
+                }
+                if byte == edit.before.end { return edit.after.end; }
+                if byte < edit.before.end { return if end { edit.after.end } else { edit.after.start }; }
+                delta += edit.after.len() as isize - edit.before.len() as isize;
+            }
+            byte.saturating_add_signed(delta)
+        };
+        self.write(|tx| {
+            let mut table = tx.open_table(REGIONS).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            for (id, mut region) in regions {
+                let empty = region.start == region.end;
+                let location = map(region.location_byte.unwrap_or(region.start), false, false);
+                region.start = map(region.start, false, empty);
+                region.end = map(region.end, true, empty);
+                region.location_byte = Some(location);
+                region.line = next.map_or(region.line, |source| source[..location.min(source.len())].bytes().filter(|b| *b == b'\n').count() as u64 + 1);
+                table.insert(id, encode(&region)?.as_slice()).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            }
+            Ok(())
         })
-        .zip(next)
-        .and_then(|(a, b)| typeql_protocol::lua::token_edits_recover(a, b));
-        if edits.as_ref().is_some_and(Vec::is_empty) {
-            return Ok(Vec::new());
-        }
-        let recovery = next.map(|s| {
-            typeql_protocol::lua::recover(file.last_good.as_deref().or(file.source.as_deref()), s)
-        });
-        let broken = recovery.as_ref().is_some_and(|r| !r.errors.is_empty());
-        let mut outside = edits.is_none();
-        let mut roots = HashSet::new();
-        if let Some(edits) = &edits {
-            for edit in edits {
-                if recovery.as_ref().is_some_and(|r| {
-                    r.localized
-                        && r.errors.iter().any(|e| {
-                            e.operator.as_ref().is_some_and(|op| {
-                                op.start <= edit.after.start && edit.after.end <= op.end
-                            })
-                        })
-                }) {
-                    continue;
-                }
-                let matched = regions.iter().filter(|(_, r)| {
-                    r.start <= edit.before.start
-                        && r.end >= edit.before.end
-                        && (if edit.before.is_empty() {
-                            r.start < edit.before.start && edit.before.start < r.end
-                        } else {
-                            edit.before.start < r.end
-                        })
-                });
-                let mut found = false;
-                for (id, region) in matched {
-                    roots.insert(*id);
-                    // A callable's enclosing interval records its code input.
-                    // It must not hide a helper/guard/loop edit outside the
-                    // actual declaration intervals inside that callable.
-                    found |= !function_intervals.contains(&(region.start, region.end));
-                }
-                outside |= !found;
-            }
-        }
-        // Module exports must be refreshed, even when individual declarations
-        // can be selected narrowly. Other modules depend on output identities.
-        let modules = read!(self, tx, {
-            tx.open_multimap_table(MODULE_FILES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .get(file.id)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|id| {
-                    id.map(|v| v.value())
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))
-                })
-                .collect::<Result<Vec<_>>>()
-        })?;
-        if !broken
-            && !modules.is_empty()
-            && next.is_some_and(|source| {
-                !typeql_protocol::lua::module_policy(source)
-                    .conservative
-                    .is_empty()
-            })
-        {
-            outside = true;
-        }
-        if broken {
-            self.write(|tx| {
-                for (_, region) in &regions {
-                    if edits
-                        .as_ref()
-                        .is_none_or(|edits| edits.iter().any(|e| intersects(region, &e.before)))
-                    {
-                        tx.set_readiness(region.owner, State::Stale)?;
-                    }
-                }
-                for id in modules {
-                    tx.set_readiness(id, State::Stale)?;
-                }
-                Ok(())
-            })?;
-            // Execution keeps last-good values. A syntax-only change cannot
-            // invalidate consumers of those unchanged values.
-            return Ok(Vec::new());
-        }
-        roots.extend(modules);
-        if outside {
-            roots.insert(file.id);
-            roots.extend(regions.iter().map(|(id, _)| *id));
-        }
-        if persist {
-            let changes = edits.as_ref();
-            let map = |byte: usize, end: bool, empty: bool| {
-                let mut delta = 0isize;
-                for e in changes.into_iter().flatten() {
-                    if byte < e.before.start {
-                        break;
-                    }
-                    if e.before.is_empty() && byte == e.before.start {
-                        return if empty {
-                            if end {
-                                e.after.end
-                            } else {
-                                e.after.start
-                            }
-                        } else if end {
-                            e.after.start
-                        } else {
-                            e.after.end
-                        };
-                    }
-                    if byte == e.before.end {
-                        return e.after.end;
-                    }
-                    if byte < e.before.end {
-                        return if end { e.after.end } else { e.after.start };
-                    }
-                    delta += e.after.len() as isize - e.before.len() as isize;
-                }
-                byte.saturating_add_signed(delta)
-            };
-            self.write(|tx| {
-                let mut table = tx
-                    .open_table(REGIONS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                for (id, mut region) in regions {
-                    let empty = region.start == region.end;
-                    region.start = map(region.start, false, empty);
-                    region.end = map(region.end, true, empty);
-                    let location = map(region.location_byte.unwrap_or(region.start), false, false);
-                    region.location_byte = Some(location);
-                    region.line = next.map_or(region.line, |s| {
-                        s[..location.min(s.len())]
-                            .bytes()
-                            .filter(|b| *b == b'\n')
-                            .count() as u64
-                            + 1
-                    });
-                    region.hash = next
-                        .and_then(|s| s.get(region.start..region.end))
-                        .map(|code| {
-                            Sha256::digest(typeql_protocol::lua::fingerprint(code).as_bytes())
-                                .into()
-                        });
-                    if outside && roots.contains(&id) {
-                        // An untracked helper can affect any declaration whose
-                        // own tokens stayed identical. Force the module's unit
-                        // to supply a new proof, rather than reviving it early.
-                        region.hash = Some(
-                            Sha256::digest(encode(&(
-                                region.hash,
-                                next.map(typeql_protocol::lua::fingerprint),
-                            ))?)
-                            .into(),
-                        );
-                    }
-                    table
-                        .insert(id, encode(&region)?.as_slice())
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                }
-                Ok(())
-            })?;
-        }
-        Ok(roots.into_iter().collect())
     }
+
 }
 
 impl Store {
@@ -817,11 +559,11 @@ impl Store {
         };
         read!(self, tx, {
             Ok(tx
-                .open_table(FILE_INPUTS)
+                .open_table(FILES)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .get(file)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|r| decode::<FileInput>(r.value()))
+                .map(|r| decode::<FileRecord>(r.value()))
                 .transpose()?
                 .map(|r| r.path))
         })
@@ -913,19 +655,8 @@ mod propagation_tests {
             ids.push(id);
         }
         let record = db.source_record(&path.to_string_lossy()).unwrap().unwrap();
-        let roots = db
-            .source_changes(
-                &record,
-                Some(&before.replace("b=tq.returns(tq.String)", "b=tq.returns(tq.Bool)")),
-                false,
-            )
-            .unwrap();
-        assert!(!roots.contains(&file));
-        db.invalidate(&roots).unwrap();
-        assert!(!db.invalidated(ids[0]).unwrap());
-        assert!(db.invalidated(ids[1]).unwrap());
         let after = before.replace(" a=tq.returns(tq.String),\n", "");
-        db.source_changes(&record, Some(&after), true).unwrap();
+        db.update_source_regions(&record, Some(&after)).unwrap();
         let mut location = serde_json::json!({"path":path,"line":1});
         db.position_owner_line(ids[1], &mut location).unwrap();
         assert_eq!(
@@ -934,109 +665,10 @@ mod propagation_tests {
         );
         std::fs::remove_file(path).unwrap();
     }
-    fn binding(db: &Store, file: u64, line: u64, target: u64) -> u64 {
-        let id = db.allocate().unwrap();
-        db.save(
-            Role::Binding,
-            &id,
-            &Binding {
-                scope_id: 999,
-                name: format!("m{line}"),
-                target_id: target,
-                file_id: Some(file),
-                start_byte: None,
-                end_byte: None,
-                line: Some(line),
-                doc: None,
-            },
-        )
-        .unwrap();
-        id
-    }
-    #[test]
-    fn token_edits_select_one_declaration_and_its_transitive_dependents() {
-        let path = std::env::temp_dir().join(format!(
-            "typeql-source-regions-{}-{:?}.lua",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let before = "model:metric('a',1)\nmodel:metric('b',2)\nmodel:metric('c',3)\n";
-        std::fs::write(&path, before).unwrap();
-        let db = Store::memory().unwrap();
-        let file = db.file(&path.to_string_lossy()).unwrap();
-        let first = binding(&db, file, 1, 900);
-        let dependent = binding(&db, file, 2, first);
-        let independent = binding(&db, file, 3, 901);
-        let record = db.source_record(&path.to_string_lossy()).unwrap().unwrap();
-        let roots = db
-            .source_changes(&record, Some(&before.replace("'a',1", "'a',9")), false)
-            .unwrap();
-        assert!(
-            !roots.contains(&file),
-            "an interior token edit must not invalidate the entire file"
-        );
-        db.invalidate(&roots).unwrap();
-        assert!(db.invalidated(first).unwrap());
-        assert!(db.invalidated(dependent).unwrap());
-        assert!(!db.invalidated(independent).unwrap());
-        std::fs::remove_file(path).unwrap();
-    }
-    #[test]
-    fn trivia_marks_nothing_and_semantic_helper_edits_mark_every_declaration() {
-        let path = std::env::temp_dir().join(format!(
-            "typeql-source-fallback-{}-{:?}.lua",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let before = "local helper=1\nmodel:metric('a',helper)\nmodel:metric('b',helper)\n";
-        std::fs::write(&path, before).unwrap();
-        let db = Store::memory().unwrap();
-        let file = db.file(&path.to_string_lossy()).unwrap();
-        let first = binding(&db, file, 2, 900);
-        let second = binding(&db, file, 3, 901);
-        let record = db.source_record(&path.to_string_lossy()).unwrap().unwrap();
-        assert!(db
-            .source_changes(&record, Some(&format!("-- trivia\n{before}")), false)
-            .unwrap()
-            .is_empty());
-        for after in [Some(before.replace("helper=1", "helper=2")), None] {
-            let roots = db.source_changes(&record, after.as_deref(), false).unwrap();
-            assert!(roots.contains(&file));
-            db.invalidate(&roots).unwrap();
-            assert!(db.invalidated(first).unwrap() && db.invalidated(second).unwrap());
-        }
-        std::fs::remove_file(path).unwrap();
-    }
-    #[test]
-    fn an_enclosing_callable_does_not_mask_a_helper_edit_between_declarations() {
-        let path = std::env::temp_dir().join(format!(
-            "typeql-enclosing-region-{}.lua",
-            std::process::id()
-        ));
-        let before = "return function(model)\nlocal helper=1\nmodel:metric('a',helper)\nmodel:metric('b',helper)\nend\n";
-        std::fs::write(&path, before).unwrap();
-        let db = Store::memory().unwrap();
-        let file = db.file(&path.to_string_lossy()).unwrap();
-        let callable = db.allocate().unwrap();
-        db.save(Role::Definition, &callable, &serde_json::json!({"kind":"Function","path":path,"line":1,"last":5,"captures":[],"literals":{}})).unwrap();
-        let first = binding(&db, file, 3, 900);
-        let second = binding(&db, file, 4, 901);
-        let record = db.source_record(&path.to_string_lossy()).unwrap().unwrap();
-        let roots = db
-            .source_changes(
-                &record,
-                Some(&before.replace("helper=1", "helper=2")),
-                false,
-            )
-            .unwrap();
-        assert!(
-            roots.contains(&file),
-            "the callable interval is not a declaration boundary"
-        );
-        db.invalidate(&roots).unwrap();
-        assert!(db.invalidated(first).unwrap() && db.invalidated(second).unwrap());
-        std::fs::remove_file(path).unwrap();
-    }
+
+
+
+
 }
 
 impl Store {
@@ -1072,48 +704,7 @@ impl Store {
             serde_json::json!({"source":file.source,"last_good_source":file.last_good,"runtime_source": if file.syntax.is_empty() || file.localized { file.last_good.as_ref().or(file.source.as_ref()) } else { None }, "errors":file.syntax,"localized":file.localized}),
         )
     }
-    pub(super) fn mark_syntax(&self, path: &str) -> Result<()> {
-        let Some(file) = self.source_record(path)? else {
-            return Ok(());
-        };
-        if file.syntax.is_empty() {
-            return Ok(());
-        }
-        let failed = syntax_ranges(&file);
-        let owners = read!(self, tx, {
-            let regions = tx
-                .open_table(REGIONS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let files = tx
-                .open_multimap_table(REGION_FILES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let mut owners = Vec::new();
-            for id in files
-                .get(file.id)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            {
-                let id = id
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .value();
-                if let Some(row) = regions
-                    .get(id)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                {
-                    let region: Region = decode(row.value())?;
-                    if failed.iter().any(|range| intersects(&region, range)) {
-                        owners.push(region.owner);
-                    }
-                }
-            }
-            Ok(owners)
-        })?;
-        self.write(|tx| {
-            for id in owners {
-                tx.set_readiness(id, State::Stale)?;
-            }
-            Ok(())
-        })
-    }
+
 }
 impl Store {
     pub(super) fn syntax_failed(&self, id: u64) -> Result<bool> {
@@ -1158,7 +749,7 @@ impl Store {
 mod syntax_signal_tests {
     use super::*;
     #[test]
-    fn a_broken_operator_hides_its_declaration_without_marking_its_descendants() {
+    fn a_broken_operator_is_localized_without_rewriting_other_payloads() {
         let path =
             std::env::temp_dir().join(format!("typeql-syntax-signal-{}.lua", std::process::id()));
         let before = "core.a=foo.value\ncore.b=1\n";
@@ -1174,17 +765,23 @@ mod syntax_signal_tests {
         let descendant = db.allocate().unwrap();
         db.save(Role::Metric, &descendant, &"last good".to_owned())
             .unwrap();
-        db.extend_dependencies(descendant, &[ids[0]]).unwrap();
+        let before_descendant = db.record_bytes(Role::Metric, &descendant).unwrap();
         db.commit().unwrap();
         db.start_command().unwrap();
         std::fs::write(&path, "core.a=foo.\ncore.b=1\n").unwrap();
-        let file = db.source_record(&path.to_string_lossy()).unwrap().unwrap();
+        let mut file = db.source_record(&path.to_string_lossy()).unwrap().unwrap();
         let source = std::fs::read_to_string(&path).unwrap();
-        let changed = db.source_changes(&file, Some(&source), true).unwrap();
-        db.invalidate(&changed).unwrap();
-        assert!(db.invalidated(ids[0]).unwrap());
-        assert!(!db.invalidated(ids[1]).unwrap());
-        assert!(!db.invalidated(descendant).unwrap());
+        let recovery = typeql_protocol::lua::recover(file.source.as_deref(), &source);
+        file.syntax = recovery.errors;
+        file.localized = recovery.localized;
+        file.source = Some(source);
+        db.write(|tx| {
+            tx.open_table(FILES).unwrap().insert(file.id, encode(&file)?.as_slice()).unwrap();
+            Ok(())
+        }).unwrap();
+        assert!(db.syntax_failed(ids[0]).unwrap());
+        assert!(!db.syntax_failed(ids[1]).unwrap());
+        assert_eq!(db.record_bytes(Role::Metric, &descendant).unwrap(), before_descendant);
         std::fs::remove_file(path).unwrap();
     }
 }

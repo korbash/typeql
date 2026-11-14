@@ -353,12 +353,9 @@ fn moving_saved_declaration_only_rewrites_name_locations() {
         "cells.refcount",
         "cells.inferred_types",
         "cells.calls",
-        "dependencies.by_dependency",
-        "dependencies.by_dependent",
         "objects.by_formula",
         "objects.formula_key",
         "objects.type_key",
-        "objects.readiness",
     ];
     let written = report["attempt"]["write_tables"].as_object().unwrap();
     for table in SEMANTIC_CELL_TABLES {

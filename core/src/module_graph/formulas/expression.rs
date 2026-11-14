@@ -132,9 +132,7 @@ impl Graph {
             let metric = handle("cell-projection-metric", &(&cell, name))?;
             definition(
                 metric,
-                json!({"kind":"Metric","native_id":native,"project":input.project}),
-                false,
-            )?;
+                json!({"kind":"Metric","native_id":native,"project":input.project}))?;
             projected.insert(name.clone(), metric);
         }
         let preferred = read(declaration.unwrap_or(input.facade))
@@ -159,9 +157,7 @@ impl Graph {
             facade,
             json!({"kind":"Expression","cell":cell.0,"syntax":{
             "value":raw,"dtype":dtype_facade,"project":if input.project==0{None}else{Some(input.project)},"source":input.source,
-            "decl":declaration,"projection":if projection.is_some(){json!(projected)}else{Value::Null},"declaration":false,"components":[]}}),
-            false,
-        )?;
+            "decl":declaration,"projection":if projection.is_some(){json!(projected)}else{Value::Null},"declaration":false,"components":[]}}))?;
         let value = Expression {
             cell: cell.clone(),
             facade,

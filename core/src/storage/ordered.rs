@@ -83,9 +83,6 @@ impl<V: Clone> Rows<V> {
         let key = self.key(key);
         self.values.entry(key)
     }
-    pub fn keys(&self) -> impl Iterator<Item = &Vec<u8>> {
-        self.values.keys().map(|k| &k.bytes)
-    }
     pub fn range(
         &self,
         lower: Bound<Vec<u8>>,

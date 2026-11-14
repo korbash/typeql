@@ -27,10 +27,9 @@ pub(super) fn source_symbol(cell: &CellId, proposed: &str) -> Result<String> {
     })?;
     Ok(text(&value)?.into())
 }
-pub(super) fn definition(id: u64, value: Value, container: bool) -> Result<()> {
-    let partial = value["kind"] == "Project";
+pub(super) fn definition(id: u64, value: Value) -> Result<()> {
     crate::context::with(|c| {
-        c.store.evaluate(&json!({"method":"definition_put","id":id,"definition":value,"reference_only":container,"partial":partial}))
+        c.store.evaluate(&json!({"method":"definition_put","id":id,"definition":value}))
     })?;
     Ok(())
 }
@@ -448,7 +447,7 @@ pub(super) fn type_facade(
     if let Some(origin) = origin.filter(|origin| *origin != id) {
         body["canonical"] = json!(origin);
     }
-    definition(id, body, false)?;
+    definition(id, body)?;
     Ok(id)
 }
 

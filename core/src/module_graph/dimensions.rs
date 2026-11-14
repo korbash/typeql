@@ -101,7 +101,6 @@ impl Graph {
         }
         let facade = handle("cell-dimension-facade", &cell)?;
         let plan = handle("cell-dimension-plan", &cell)?;
-        crate::context::with(|c| c.store.mark_definition_plan(plan))?;
         crate::context::with(|c| {
             c.store.cell_bind(
                 &namespace,
@@ -242,9 +241,7 @@ impl Graph {
         let row_facade = handle("cell-row-facade", &d.cell)?;
         definition(
             row_facade,
-            json!({"kind":"Metric","cell":composition.0,"native_id":d.row,"project":p.facade}),
-            false,
-        )?;
+            json!({"kind":"Metric","cell":composition.0,"native_id":d.row,"project":p.facade}))?;
         crate::context::with(|c| {
             let previous = c
                 .store
@@ -277,9 +274,7 @@ impl Graph {
             json!({"kind":"Dimension","cell":d.cell.0,"key":d.key,"name":d.name,"named":true,"alias":d.alias,"definition":d.location,
             "description":d.doc,"owner":{"project":p.facade,"dtype":d.facade,"value":row_facade,"representation":repr,"declared_parent":d.parent,"catalog":catalog,"lifted_fields":{},"row_fields":d.row_fields,"declared_fields":d.fields.values().map(|field|(field.name.clone(),true)).collect::<BTreeMap<_,_>>()},
             "metadata":{"name":d.name,"base":repr,"parent":d.parent,"properties":properties},
-            "shape":null,"canonical":null,"literal_variants":null}),
-            false,
-        )?;
+            "shape":null,"canonical":null,"literal_variants":null}))?;
         crate::catalog::evaluate(
             &json!({"method":"source","project":p.native,"type":d.key,"source":{"plan":d.plan,"identity":d.identity}}),
         )?;

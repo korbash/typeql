@@ -61,7 +61,6 @@ impl CoreContext {
             }
             started = std::time::Instant::now();
         };
-        self.store.begin_native_publication();
         let result = (|| {
             self.sets.borrow_mut().flush()?;
             phase("sets");
@@ -71,8 +70,6 @@ impl CoreContext {
             phase("catalog");
             Ok(())
         })();
-        self.store.finish_native_publication(result.is_ok())?;
-        phase("proofs");
         result
     }
     pub(crate) fn clear_decoded(&self) {

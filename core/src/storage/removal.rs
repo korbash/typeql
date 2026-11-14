@@ -1,6 +1,5 @@
 //! Removal of definitions whose saved source no longer declares them.
 use super::*;
-use std::collections::BTreeSet;
 impl Store {
     pub(super) fn delete_object(&self, id: u64) -> Result<()> {
         let bytes = read!(self, tx, {
@@ -31,16 +30,13 @@ impl Store {
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 Ok(())
             })?;
-            self.refresh_name_input(binding.scope_id, &binding.name)?;
         }
         bytes.splice(first..last, encode(&true)?);
-        self.invalidate(&[id])?;
         self.write(|tx| {
             tx.open_table(OBJECTS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .insert(id, bytes.as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.set_readiness(id, State::Stale)?;
             Ok(())
         })?;
         self.changed.set(true);
@@ -90,78 +86,6 @@ impl Store {
         }
         Ok(())
     }
-    pub(super) fn remove_old_functions(
-        &self,
-        paths: &HashSet<String>,
-        current: &BTreeSet<u64>,
-    ) -> Result<()> {
-        self.prune_definitions(|row| {
-            self.invalidated(row.id).unwrap_or(true)
-                && row.body["kind"] == "Function"
-                && row.body["module_callable"] != true
-                && !current.contains(&row.id)
-                && row.body["selector"]
-                    .as_str()
-                    .is_some_and(|selector| !selector.starts_with('#'))
-                && row.body["path"]
-                    .as_str()
-                    .is_some_and(|path| paths.contains(path))
-        })
-    }
-    fn prune_definitions(
-        &self,
-        deleted: impl Fn(&Record<serde_json::Value>) -> bool,
-    ) -> Result<()> {
-        use serde_json::Value;
-        let rows = read!(self, tx, {
-            #[derive(Deserialize)]
-            struct Header {
-                role: Role,
-            }
-            let table = tx
-                .open_table(OBJECTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let mut rows = Vec::new();
-            for row in table
-                .iter()
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            {
-                let (_, bytes) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                if decode::<Header>(bytes.value())?.role == Role::Definition {
-                    rows.push(decode::<Record<Value>>(bytes.value())?);
-                }
-            }
-            Ok(rows)
-        })?;
-        let removed: HashSet<_> = rows
-            .iter()
-            .filter(|row| !row.deleted && deleted(row))
-            .map(|row| row.id)
-            .collect();
-        if removed.is_empty() {
-            return Ok(());
-        }
-        self.invalidate(&removed.iter().copied().collect::<Vec<_>>())?;
-        self.write(|tx| {
-            let mut table = tx
-                .open_table(OBJECTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            for mut row in rows {
-                if removed.contains(&row.id)
-                    || row.body["kind"] == "Application"
-                        && row.body["function_id"]
-                            .as_u64()
-                            .is_some_and(|id| removed.contains(&id))
-                {
-                    row.deleted = true;
-                    tx.set_readiness(row.id, State::Stale)?;
-                    table
-                        .insert(row.id, encode(&row)?.as_slice())
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    self.changed.set(true);
-                }
-            }
-            Ok(())
-        })
-    }
+
+
 }

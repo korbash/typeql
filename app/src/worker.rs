@@ -920,12 +920,8 @@ impl Worker {
             .as_u64()
             .unwrap_or(0);
         for key in [
-            "marked",
-            "checked_without_execution",
             "object_writes",
             "model_writes",
-            "models_recomputed",
-            "models_checked_without_execution",
             "type_inferences",
             "type_inference_hits",
             "record_read_bytes",

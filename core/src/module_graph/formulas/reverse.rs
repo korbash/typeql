@@ -550,9 +550,7 @@ impl Graph {
         let facade = handle("cell-reverse-value", &cell)?;
         definition(
             facade,
-            json!({"kind":"Metric","cell":cell.0,"native_id":final_raw,"project":target.project}),
-            false,
-        )?;
+            json!({"kind":"Metric","cell":cell.0,"native_id":final_raw,"project":target.project}))?;
         let target_facade = read(target.facade)?["owner"]["value"].clone();
         let from = if record["named"] == true {
             let members = record["sources"]
@@ -568,7 +566,7 @@ impl Graph {
                 })
                 .collect::<Result<BTreeMap<_, _>>>()?;
             let group = handle("cell-reverse-sources", &cell)?;
-            definition(group, json!({"kind":"Group","members":members}), true)?;
+            definition(group, json!({"kind":"Group","members":members}))?;
             json!(group)
         } else {
             read(sources[0].facade)?["owner"]["value"].clone()

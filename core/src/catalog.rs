@@ -279,9 +279,6 @@ pub(crate) fn resolve(request: &mut Value) -> Result<(), crate::CoreError> {
                     continue;
                 }
                 if let Some(id) = descriptor["declaration"].as_u64() {
-                    if catalog.declarations.get(&id)?.is_none() {
-                        context.store.check_current(id)?;
-                    }
                     let original = catalog.declarations.get(&id)?.ok_or_else(|| {
                         crate::CoreError::Invalid(format!("unknown registered declaration {id}"))
                     })?;

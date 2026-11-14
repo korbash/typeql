@@ -245,7 +245,11 @@ fn cached_registry_reads_still_guard_their_original_file_inputs_at_commit() {
     );
     storage(
         &engine,
-        json!({"method":"registry_put","selector":"demo","id":value,"inputs":[file]}),
+        json!({"method":"module_put","name":"demo","path":path,"value":value,"conservative":[]}),
+    );
+    storage(
+        &engine,
+        json!({"method":"registry_put","selector":"demo","id":value}),
     );
     engine.command("commit").unwrap();
     engine.command("begin").unwrap();

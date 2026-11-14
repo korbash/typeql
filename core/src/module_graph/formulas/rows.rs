@@ -539,14 +539,12 @@ impl Graph {
             body["literal_variants"] = info["literal_variants"].clone();
             body["definition"] = record["location"].clone();
             dtype_facade = handle("cell-row-public-type", &(&cell, &body["name"]))?;
-            definition(dtype_facade, body, false)?;
+            definition(dtype_facade, body)?;
         }
         let metric_facade = handle("cell-row-value", &cell)?;
         definition(
             metric_facade,
-            json!({"kind":"Metric","native_id":raw,"project":receiver.project}),
-            false,
-        )?;
+            json!({"kind":"Metric","native_id":raw,"project":receiver.project}))?;
         let inherited = info["inherit_catalog"] == true
             || info["action"] == "view" && owner["row_fields"] != true;
         let mut catalog = if inherited {
@@ -655,9 +653,7 @@ impl Graph {
                 member_facade,
                 json!({"kind":"Expression","cell":member.0,"syntax":{"value":native,"dtype":dtype_facade,"project":receiver.project,
                 "source":facade,"domain":facade,"native_id":declaration,"name":name,"internal":name,"doc":doc,"definition":record["location"],
-                "declaration":true,"identity":identity,"inverse":identity,"formula":computed,"imported":true,"result_local":info["result_local"]!=false,"components":[]}}),
-                false,
-            )?;
+                "declaration":true,"identity":identity,"inverse":identity,"formula":computed,"imported":true,"result_local":info["result_local"]!=false,"components":[]}}))?;
             crate::catalog::register_declarations(json!([{"id":declaration,"cell":member.0,"project":read(receiver.project)?["native_id"],"name":name,"domain":dtype,"result":field_type,
                 "definition":record["location"],"identity":identity,"application":{"value":native,"domain":raw,"internal":name,"formula":computed,"identity":identity,
                 "source_type":row.source(),"graph":{"version":1,"arena":true,"plans":[],"source":{"tag":"unit"}}}}]).as_array().unwrap())?;
@@ -719,9 +715,7 @@ impl Graph {
                 "lifted_fields":if inherited{owner["lifted_fields"].as_object().cloned().unwrap_or_default()}else{info["reuse"].as_object().cloned().unwrap_or_default()},
                 "row_fields":if inherited{owner["row_fields"]==true}else{info["row_fields"]!=false},"view":inherited,"physical":info["physical"]==true || info["action"]=="view" && owner["physical"]==true,
                 "masked_fields":info["masked"],"imported_fields":info["imported"],
-                "declared_fields":row.fields.keys().chain(row.semantic_fields.keys()).map(|name|(name,true)).collect::<BTreeMap<_,_>>()},"metadata":null,"shape":info["shape"],"canonical":null,"literal_variants":info["literal_variants"]}),
-            false,
-        )?;
+                "declared_fields":row.fields.keys().chain(row.semantic_fields.keys()).map(|name|(name,true)).collect::<BTreeMap<_,_>>()},"metadata":null,"shape":info["shape"],"canonical":null,"literal_variants":info["literal_variants"]}))?;
         self.cells.insert(facade, cell.clone());
         self.expressions.insert(
             facade,

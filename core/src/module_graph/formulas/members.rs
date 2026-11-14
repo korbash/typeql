@@ -69,9 +69,7 @@ impl Graph {
             facade,
             json!({"kind":"Expression","cell":cell.0,"syntax":{
             "value":receiver.raw,"dtype":dtype,"project":receiver.project,"source":receiver.source,"components":[],
-            "member_namespace":name,"namespace_receiver":receiver.facade}}),
-            false,
-        )?;
+            "member_namespace":name,"namespace_receiver":receiver.facade}}))?;
         let mut value = receiver;
         value.namespace = Some(name.into());
         value.cell = cell;
@@ -319,9 +317,7 @@ impl Graph {
             json!({"kind":"Expression","cell":cell.0,"syntax":{
             "value":receiver.raw,"dtype":dtype,"project":if receiver.project==0{None}else{Some(receiver.project)},
             "source":receiver.source,"method_name":name,"method_receiver":receiver.facade,
-            "raw_call":read(receiver.facade)?["kind"]=="Metric","components":[]}}),
-            false,
-        )?;
+            "raw_call":read(receiver.facade)?["kind"]=="Metric","components":[]}}))?;
         let mut method = receiver;
         method.method = Some(name.into());
         method.cell = cell;

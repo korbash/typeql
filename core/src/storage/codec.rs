@@ -10,22 +10,10 @@ pub(super) const CARRIERS: TableDefinition<u64, u64> =
 
 pub(crate) trait Codec: Serialize + DeserializeOwned + Sized {
     type Body: Serialize + DeserializeOwned;
-    fn formula_cell(&self) -> Option<&str> {
-        None
-    }
     fn stored(&self, store: &Store, role: Role, key: &[u8]) -> Result<Self::Body>;
     fn restored(body: Self::Body, store: &Store, role: Role, id: u64, key: &[u8]) -> Result<Self>;
-    fn dependencies(&self, _store: &Store, _role: Role, _key: &[u8]) -> Result<Vec<u64>> {
-        Ok(Vec::new())
-    }
-    fn stored_dependencies(
-        _body: &Self::Body,
-        _store: &Store,
-        _role: Role,
-        _key: &[u8],
-    ) -> Result<Option<Vec<u64>>> {
-        Ok(None)
-    }
+
+
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -96,35 +84,16 @@ impl Store {
         )
     }
 }
-fn refs(
-    store: &Store,
-    keys: impl IntoIterator<Item = String>,
-    mut ids: Vec<u64>,
-) -> Result<Vec<u64>> {
-    for key in keys {
-        if let TypeRef::Id(id) = store.type_ref(&key)? {
-            ids.push(id);
-        }
-    }
-    ids.retain(|id| *id != 0);
-    ids.sort_unstable();
-    ids.dedup();
-    Ok(ids)
-}
+
 impl<T: Codec> Codec for Rc<T> {
     type Body = T::Body;
-    fn formula_cell(&self) -> Option<&str> {
-        self.as_ref().formula_cell()
-    }
     fn stored(&self, s: &Store, r: Role, k: &[u8]) -> Result<Self::Body> {
         self.as_ref().stored(s, r, k)
     }
     fn restored(b: Self::Body, s: &Store, r: Role, id: u64, k: &[u8]) -> Result<Self> {
         T::restored(b, s, r, id, k).map(Rc::new)
     }
-    fn dependencies(&self, s: &Store, r: Role, k: &[u8]) -> Result<Vec<u64>> {
-        self.as_ref().dependencies(s, r, k)
-    }
+
 }
 
 impl<T> sets::Node<T> {
@@ -174,17 +143,7 @@ impl Codec for sets::Node {
         node.key = decode(k)?;
         Ok(node)
     }
-    fn dependencies(&self, s: &Store, _: Role, _: &[u8]) -> Result<Vec<u64>> {
-        refs(
-            s,
-            self.parts
-                .iter()
-                .chain([&self.parent, &self.left, &self.right, &self.primitive])
-                .chain(self.fields.iter().map(|f| &f.dtype))
-                .cloned(),
-            Vec::new(),
-        )
-    }
+
 }
 impl<T> catalog::Metric<T> {
     fn map_types<U>(self, mut f: impl FnMut(T) -> Result<U>) -> Result<catalog::Metric<U>> {
@@ -265,50 +224,7 @@ impl Codec for catalog::Metric {
         s.position_metric(&mut metric, false)?;
         Ok(metric)
     }
-    fn dependencies(&self, s: &Store, _: Role, _: &[u8]) -> Result<Vec<u64>> {
-        let mut ids = vec![self.source_id];
-        for location in self
-            .annotations
-            .definition
-            .iter()
-            .chain(&self.annotations.source_definition)
-            .chain(&self.annotations.materialization_definition)
-        {
-            ids.push(s.file(&location.path)?);
-        }
-        ids.extend(self.plan);
-        ids.extend(self.expression.map(|n| n as u64));
-        ids.extend(self.formula.map(|n| n as u64));
-        ids.extend(
-            self.parents
-                .iter()
-                .chain(&self.ordered_fields)
-                .chain(self.fields.values())
-                .chain(self.semantic_fields.values())
-                .copied(),
-        );
-        ids.extend(self.annotations.materialization_origin);
-        ids.extend(self.annotations.components.iter());
-        let physical = self
-            .annotations
-            .physical
-            .iter()
-            .flat_map(|p| p.r#type.iter().chain(p.semantic_type.iter()))
-            .cloned();
-        refs(
-            s,
-            [self.dtype.clone(), self.returns.clone()]
-                .into_iter()
-                .chain(physical)
-                .chain(
-                    self.true_refinements
-                        .iter()
-                        .chain(&self.false_refinements)
-                        .flat_map(|r| [r.target.clone(), r.subtype.clone()]),
-                ),
-            ids,
-        )
-    }
+
 }
 impl<T, S> catalog::Plan<T, S> {
     fn map_types<U, R>(
@@ -364,33 +280,7 @@ impl Codec for catalog::Plan {
     fn restored(b: Self::Body, s: &Store, _: Role, _: u64, _: &[u8]) -> Result<Self> {
         b.map_types(|r| s.type_name(r), |id| s.source(id, &mut HashSet::new()))
     }
-    fn dependencies(&self, s: &Store, _: Role, _: &[u8]) -> Result<Vec<u64>> {
-        let mut ids = Vec::new();
-        ids.extend(
-            [self.reverse, self.input, self.left, self.right]
-                .into_iter()
-                .flatten()
-                .map(|id| id as u64),
-        );
-        ids.extend(
-            self.branches
-                .iter()
-                .chain(&self.conditions)
-                .map(|id| *id as u64),
-        );
-        for c in &self.schema {
-            ids.extend(c.expression.map(|id| id as u64));
-            ids.extend(c.formula.map(|id| id as u64));
-        }
-        if let Some(source) = &self.result_source {
-            ids.push(s.snapshot_source(source)?);
-        }
-        refs(
-            s,
-            self.schema.iter().filter_map(|c| c.type_key.clone()),
-            ids,
-        )
-    }
+
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) struct StoredExpression {
@@ -445,36 +335,7 @@ impl Codec for formula::Expression {
         *b.operation.meta_mut() = b.metadata;
         Ok(b.operation)
     }
-    fn dependencies(&self, _: &Store, _: Role, _: &[u8]) -> Result<Vec<u64>> {
-        let mut ids = Vec::new();
-        let mut node = self.clone();
-        node.map_links(true, &mut |id, _| {
-            ids.push(id as u64);
-            Ok(id)
-        })?;
-        ids.extend(node.meta().plan.map(|id| id as u64));
-        ids.extend(node.meta().target_plan.map(|id| id as u64));
-        // Stored source objects are references rather than formula children.
-        use formula::{Expression as E, FormulaSource as S};
-        let source = match &node {
-            E::InQuery {
-                candidate_source, ..
-            } => Some(candidate_source),
-            E::MetricRelation { value_source, .. } => Some(value_source),
-            E::Aggregate { metric_source, .. } => metric_source.as_ref(),
-            E::Top { input_source, .. } => input_source.as_ref(),
-            _ => None,
-        };
-        for source in source.into_iter().chain(node.meta().source_type.as_ref()) {
-            if let S::Stored { source_id } = source {
-                ids.push(*source_id);
-            }
-        }
-        ids.retain(|id| *id != 0);
-        ids.sort_unstable();
-        ids.dedup();
-        Ok(ids)
-    }
+
 }
 
 #[derive(Serialize, Deserialize)]
@@ -507,14 +368,7 @@ impl Codec for bool {
         }
         Ok(b.result)
     }
-    fn dependencies(&self, _: &Store, role: Role, key: &[u8]) -> Result<Vec<u64>> {
-        if role == Role::EmptyFact {
-            Ok(vec![decode(key)?])
-        } else {
-            let (a, b) = decode(key)?;
-            Ok(vec![a, b])
-        }
-    }
+
 }
 trait FactKey {
     fn stored_dummy(&self, role: Role, key: &[u8]) -> Result<(u64, Option<u64>)>;
@@ -534,9 +388,6 @@ impl FactKey for bool {
 // the declaration boundary; no typed record is converted through JSON here.
 impl Codec for serde_json::Value {
     type Body = Self;
-    fn formula_cell(&self) -> Option<&str> {
-        self["cell"].as_str()
-    }
     fn stored(&self, s: &Store, r: Role, k: &[u8]) -> Result<Self> {
         let mut body = self.clone();
         if r == Role::Declaration {
@@ -625,42 +476,18 @@ impl Codec for serde_json::Value {
         s.hydrate(r, &key, &mut b)?;
         Ok(b)
     }
-    fn dependencies(&self, s: &Store, r: Role, k: &[u8]) -> Result<Vec<u64>> {
-        let mut ids =
-            Store::record_dependencies(r, &decode(k)?, self, |key| s.lookup(Role::Set, key))?;
-        if r == Role::Declaration {
-            if let Some(path) = self["definition"]["path"].as_str() {
-                ids.push(s.file(path)?);
-            }
-        }
-        Ok(ids)
-    }
+
 }
 
 macro_rules! plain {
-    ($ty:ty, $deps:expr) => {
-        impl Codec for $ty {
-            type Body = Self;
-            fn stored(&self, _: &Store, _: Role, _: &[u8]) -> Result<Self> {
-                Ok(self.clone())
-            }
-            fn restored(b: Self, _: &Store, _: Role, _: u64, _: &[u8]) -> Result<Self> {
-                Ok(b)
-            }
-            fn dependencies(&self, s: &Store, r: Role, k: &[u8]) -> Result<Vec<u64>> {
-                ($deps)(self, s, r, k)
-            }
-        }
-    };
+    ($ty:ty) => { impl Codec for $ty { type Body=Self;
+        fn stored(&self,_:&Store,_:Role,_:&[u8])->Result<Self>{Ok(self.clone())}
+        fn restored(body:Self,_:&Store,_:Role,_:u64,_:&[u8])->Result<Self>{Ok(body)}
+    }};
 }
-plain!(String, |_: &String, _: &Store, _: Role, _: &[u8]| Ok(
-    Vec::new()
-));
-plain!(Scope, |v: &Scope, _: &Store, _: Role, _: &[u8]| Ok(v
-    .parent_id
-    .into_iter()
-    .chain(v.imports.iter().copied())
-    .collect()));
+plain!(String);
+plain!(Scope);
+plain!(catalog::DimensionSource);
 // Local bindings keep their explicit target when namespace imports change.
 // Lookup computations depend on the scope; the binding itself depends only on
 // its target and source. Rebuilding a scope explicitly removes its old names.
@@ -675,12 +502,7 @@ impl Codec for Binding {
         s.position_native_binding(&mut row, false)?;
         Ok(row)
     }
-    fn dependencies(&self, _: &Store, _: Role, _: &[u8]) -> Result<Vec<u64>> {
-        Ok([Some(self.target_id), self.file_id]
-            .into_iter()
-            .flatten()
-            .collect())
-    }
+
 }
 impl Codec for Function {
     type Body = Self;
@@ -693,27 +515,8 @@ impl Codec for Function {
         s.position_native_function(&mut row, false)?;
         Ok(row)
     }
-    fn dependencies(&self, _: &Store, _: Role, _: &[u8]) -> Result<Vec<u64>> {
-        Ok([Some(self.scope_id), self.file_id, self.returns_id]
-            .into_iter()
-            .flatten()
-            .collect())
-    }
+
 }
-plain!(
-    catalog::DimensionSource,
-    |v: &catalog::DimensionSource, s: &Store, _: Role, k: &[u8]| {
-        let (_, key): (u64, String) = decode(k)?;
-        refs(
-            s,
-            [key],
-            [v.plan, v.expression.map(|id| id as u64), v.source_id]
-                .into_iter()
-                .flatten()
-                .collect(),
-        )
-    }
-);
 impl Codec for sources::Record {
     type Body = Self;
     fn stored(&self, _: &Store, _: Role, _: &[u8]) -> Result<Self> {
@@ -725,19 +528,7 @@ impl Codec for sources::Record {
     fn restored(b: Self, _: &Store, _: Role, _: u64, _: &[u8]) -> Result<Self> {
         Ok(b)
     }
-    fn dependencies(&self, _: &Store, _: Role, _: &[u8]) -> Result<Vec<u64>> {
-        Ok(self
-            .input
-            .into_iter()
-            .chain(self.alternatives.iter().copied())
-            .chain(self.branches.iter().copied())
-            .chain(self.data.id.map(|id| id as u64))
-            .chain(self.data.dimension_filter.map(|id| id as u64))
-            .chain(self.data.dimensions.iter().map(|id| *id as u64))
-            .chain(self.data.dimension_metrics.iter().copied())
-            .chain(self.data.conditions.iter().copied())
-            .collect())
-    }
+
 }
 
 #[cfg(test)]
@@ -745,7 +536,7 @@ mod propagation_metadata_tests {
     use super::*;
     use serde_json::json;
     #[test]
-    fn rebasing_a_declaration_carrier_keeps_its_payload_and_version() {
+    fn rebasing_a_declaration_carrier_keeps_its_payload() {
         let db = Store::memory().unwrap();
         let id = db.allocate().unwrap();
         let mut value = json!({"name":"field","project":900,"domain":"1","result":"1","application":{"domain":700,"value":800}});
@@ -759,7 +550,5 @@ mod propagation_metadata_tests {
         let restored: serde_json::Value = db.load(Role::Declaration, &id).unwrap().unwrap();
         assert_eq!(restored["application"]["domain"], 701);
         assert_eq!(db.stats()["model_writes"], 0);
-        assert!(!db.dependencies_of(id).unwrap().contains(&700));
-        assert!(db.dependencies_of(id).unwrap().contains(&701));
     }
 }

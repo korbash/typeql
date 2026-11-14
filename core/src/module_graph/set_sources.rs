@@ -252,9 +252,7 @@ impl Graph {
         let metric = handle("set-source-row", &cell)?;
         definition(
             metric,
-            json!({"kind":"Metric","native_id":raw,"project":project}),
-            false,
-        )?;
+            json!({"kind":"Metric","native_id":raw,"project":project}))?;
         let ty = type_facade(
             &dtype,
             &self.type_facades,
@@ -265,7 +263,7 @@ impl Graph {
         let mut body = read(ty)?;
         body["cell"] = json!(cell.0);
         body["owner"] = json!({"project":project,"dtype":ty,"value":metric,"catalog":[facade],"lifted_fields":{},"row_fields":false,"operation":source,"enumerated":source!="product" && source!="virtual"});
-        definition(facade, body, false)?;
+        definition(facade, body)?;
         self.cells.insert(facade, cell.clone());
         self.expressions.insert(
             facade,

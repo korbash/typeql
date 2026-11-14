@@ -194,22 +194,9 @@ impl Graph {
             facade,
             json!({"kind":"Expression","cell":cell.0,"syntax":{"value":native,"dtype":dtype,"project":p.facade,
             "source":d.facade,"domain":d.facade,"definition":field.location,"native_id":declaration,"name":name,"internal":internal,"doc":field.doc,
-            "declaration":true,"identity":record["identity"]==true,"inverse":field.unique,"formula":false,"imported":record["lowered"]==false,"result_local":false,"components":[]}}),
-            false,
-        )?;
+            "declaration":true,"identity":record["identity"]==true,"inverse":field.unique,"formula":false,"imported":record["lowered"]==false,"result_local":false,"components":[]}}))?;
         crate::catalog::register_declarations(json!([{"id":declaration,"cell":cell.0,"project":p.native,"name":name,"domain":d.key,"result":returns,"definition":field.location,"doc":field.doc,"identity":record["identity"]==true,
             "application":{"value":native,"domain":d.row,"internal":internal,"formula":false,"identity":record["identity"]==true,"source_type":{"tag":"plan","id":d.plan},"graph":{"version":1,"arena":true,"plans":[{"id":d.plan,"tag":"model","identity":d.identity}],"source":{"tag":"unit"}}}}]).as_array().unwrap())?;
-        crate::context::with(|c| {
-            if let Some(previous) = c
-                .store
-                .cell_previous_name(&d.cell.0, name)?
-                .filter(|binding| binding.cell != cell)
-            {
-                let previous = handle("cell-field-declaration", &previous.cell)?;
-                c.store.recomputed_replacement(previous)?;
-            }
-            Ok::<(), CoreError>(())
-        })?;
         bind_declaration(
             &mut self.declaration_bindings,
             &d.cell.0,

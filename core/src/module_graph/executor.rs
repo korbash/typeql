@@ -343,7 +343,7 @@ impl Graph {
         self.values.insert(token.into(), json!(id));
         let mut body = self.resolve(&record["spec"])?;
         body["native_id"] = json!(id);
-        definition(id, body, false)?;
+        definition(id, body)?;
         self.projections.insert(id, token.into());
         Ok(())
     }

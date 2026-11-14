@@ -237,7 +237,6 @@ fn control(request: &Value) -> bool {
             ) || method.starts_with("module_")
                 || method.starts_with("lexical_")
                 || method.starts_with("context_")
-                || method.starts_with("input_group")
                 || method.starts_with("constructor_")
                 || matches!(method, "environment" | "observe_effect")
         })

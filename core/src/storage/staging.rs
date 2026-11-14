@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, sync::Arc};
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Normal {
     pub rows: super::ordered::Rows<Option<Arc<Vec<u8>>>>,
-    // Object readiness is a column of the delta, not a copy of common payloads.
+    // Table-wide edits remain sparse rather than copying the saved payloads.
     pub cleared: bool,
     pub dropped: bool,
     pub created: bool,
@@ -49,8 +49,6 @@ impl Multi {
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Layer {
     pub writes: u64,
-    pub proof_writes: u64,
-    pub version_writes: u64,
     pub normal: BTreeMap<String, Arc<Normal>>,
     pub multi: BTreeMap<String, Arc<Multi>>,
 }

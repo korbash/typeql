@@ -25,9 +25,7 @@ impl Graph {
         definition(
             facade,
             json!({"kind":"Project","native_id":native,"name":project.name,"dialect":project.dialect,
-            "namespaces":{},"namespace_order":[],"declarations":{},"models":{},"materializations":{},"reverse":{}}),
-            true,
-        )?;
+            "namespaces":{},"namespace_order":[],"declarations":{},"models":{},"materializations":{},"reverse":{}}))?;
         self.register_builtins(record)?;
         self.values.insert(format!("{token}:native"), json!(native));
         self.values.insert(token.into(), json!(facade));
@@ -239,7 +237,7 @@ impl Project {
             let descriptor = json!({"kind":"Namespace","project":self.facade,"native_id":ns.native,"name":ns.name,
                 "imports":ns.imports,"members":members,"definitions":ns.definitions,"title":ns.presentation["title"],"description":ns.presentation["description"],"layer":ns.presentation["layer"]});
             let descriptor = crate::context::with(|c| c.store.cell_namespace_view(descriptor))?;
-            definition(ns.facade, descriptor, true)?;
+            definition(ns.facade, descriptor)?;
         }
         Ok(())
     }

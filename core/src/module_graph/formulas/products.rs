@@ -38,9 +38,7 @@ impl Graph {
                 let facade = handle("cell-unit-product-anchor", &cell)?;
                 definition(
                     facade,
-                    json!({"kind":"Metric","native_id":raw,"project":null}),
-                    false,
-                )?;
+                    json!({"kind":"Metric","native_id":raw,"project":null}))?;
                 Expression {
                     cell,
                     facade,

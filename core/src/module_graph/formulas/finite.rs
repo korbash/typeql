@@ -109,9 +109,7 @@ impl Graph {
             let facade = handle("cell-sum-branch-facade", &cell)?;
             definition(
                 facade,
-                json!({"kind":"Metric","native_id":raw,"project":value.project}),
-                false,
-            )?;
+                json!({"kind":"Metric","native_id":raw,"project":value.project}))?;
             self.expressions.insert(
                 facade,
                 Expression {

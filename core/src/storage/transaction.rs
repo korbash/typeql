@@ -162,8 +162,6 @@ fn equivalent(name: &str, saved: &[u8], incoming: &[u8]) -> Result<bool, E> {
         && saved.kind == incoming.kind
         && saved.role == incoming.role
         && saved.deleted == incoming.deleted
-        && saved.semantic_key == incoming.semantic_key
-        && saved.semantic_hash == incoming.semantic_hash
         && saved.body == incoming.body)
 }
 type E = redb::StorageError;
@@ -191,7 +189,6 @@ impl<V: Value + 'static> Guard<V> {
 type Rows<'a, K, V> = Box<dyn Iterator<Item = Result<(Guard<K>, Guard<V>), E>> + 'a>;
 type Values<V> = std::vec::IntoIter<Result<Guard<V>, E>>;
 type MultiRows<'a, K, V> = Box<dyn Iterator<Item = Result<(Guard<K>, Values<V>), E>> + 'a>;
-pub(super) type VersionSnapshot = std::collections::BTreeMap<String, Arc<Normal>>;
 #[derive(Clone)]
 pub(super) enum Memory {
     Write(Rc<RefCell<Layer>>),
@@ -219,12 +216,6 @@ impl Memory {
                 table.account(&old);
                 if *table != old {
                     s.writes = s.writes.wrapping_add(1);
-                    if super::tables::effect(name) == super::tables::Effect::Version {
-                        s.version_writes = s.version_writes.wrapping_add(1);
-                    }
-                    if super::tables::effect(name) != super::tables::Effect::Other {
-                        s.proof_writes = s.proof_writes.wrapping_add(1);
-                    }
                 }
                 Ok(result)
             }
@@ -240,9 +231,6 @@ impl Memory {
                 table.account(&old);
                 if *table != old {
                     s.writes = s.writes.wrapping_add(1);
-                    if super::tables::effect(name) != super::tables::Effect::Other {
-                        s.proof_writes = s.proof_writes.wrapping_add(1);
-                    }
                 }
                 Ok(result)
             }
@@ -360,88 +348,16 @@ impl WriteTransaction {
         })
     }
 
-    pub(super) fn version_snapshot(&self) -> Option<VersionSnapshot> {
-        match self {
-            Self::Memory { state, .. } => {
-                let state = state.as_ref().borrow();
-                Some(
-                    state
-                        .normal
-                        .iter()
-                        .filter(|(name, _)| {
-                            super::tables::effect(name) == super::tables::Effect::Version
-                        })
-                        .map(|(name, table)| (name.clone(), table.clone()))
-                        .collect(),
-                )
-            }
-            Self::Disk(_) => None,
-        }
-    }
-    pub(super) fn changed_versions(&self, previous: &VersionSnapshot) -> Vec<u64> {
-        let Self::Memory { state, .. } = self else {
-            return vec![0];
-        };
-        let state = state.as_ref().borrow();
-        let mut changed = Vec::new();
-        let names = previous
-            .keys()
-            .chain(
-                state
-                    .normal
-                    .keys()
-                    .filter(|name| super::tables::effect(name) == super::tables::Effect::Version),
-            )
-            .collect::<std::collections::BTreeSet<_>>();
-        for name in names {
-            let before = previous.get(name);
-            let after = state.normal.get(name);
-            if before
-                .as_ref()
-                .is_some_and(|table| table.cleared || table.dropped)
-                != after.is_some_and(|table| table.cleared || table.dropped)
-            {
-                return vec![0];
-            }
-            let keys = match (before, after) {
-                (Some(before), Some(after)) => {
-                    use im::ordmap::DiffItem;
-                    before
-                        .rows
-                        .diff(&after.rows)
-                        .map(|item| match item {
-                            DiffItem::Add(key, _)
-                            | DiffItem::Remove(key, _)
-                            | DiffItem::Update { new: (key, _), .. } => key,
-                        })
-                        .collect::<Vec<_>>()
-                }
-                (None, Some(after)) => after.rows.keys().collect(),
-                (Some(before), None) => before.rows.keys().collect(),
-                (None, None) => Vec::new(),
-            };
-            changed.extend(keys.into_iter().map(|key| <u64 as Value>::from_bytes(key)));
-        }
-        changed
-    }
+
+
     pub(super) fn write_epoch(&self) -> Option<u64> {
         match self {
             Self::Memory { state, .. } => Some(state.as_ref().borrow().writes),
             Self::Disk(_) => None,
         }
     }
-    pub(super) fn proof_write_epoch(&self) -> Option<u64> {
-        match self {
-            Self::Memory { state, .. } => Some(state.as_ref().borrow().proof_writes),
-            Self::Disk(_) => None,
-        }
-    }
-    pub(super) fn version_write_epoch(&self) -> Option<u64> {
-        match self {
-            Self::Memory { state, .. } => Some(state.as_ref().borrow().version_writes),
-            Self::Disk(_) => None,
-        }
-    }
+
+
     #[cfg(test)]
     pub(super) fn private_bytes(&self) -> u64 {
         match self {
@@ -513,8 +429,6 @@ impl WriteTransaction {
             Self::Memory { state, .. } => {
                 let mut state = state.borrow_mut();
                 state.writes = state.writes.wrapping_add(1);
-                state.proof_writes = state.proof_writes.wrapping_add(1);
-                state.version_writes = state.version_writes.wrapping_add(1);
                 Arc::make_mut(state.normal.entry(definition.name().into()).or_default()).clear();
                 Ok(true)
             }
@@ -537,8 +451,6 @@ impl WriteTransaction {
             Self::Memory { state, .. } => {
                 let mut state = state.borrow_mut();
                 state.writes = state.writes.wrapping_add(1);
-                state.proof_writes = state.proof_writes.wrapping_add(1);
-                state.version_writes = state.version_writes.wrapping_add(1);
                 Arc::make_mut(state.multi.entry(definition.name().into()).or_default()).clear();
                 Ok(true)
             }
@@ -836,8 +748,7 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
     }
 }
 impl Table<'_, u64, &'static [u8]> {
-    /// Inspect metadata in place. The flag is separate from the immutable body;
-    /// callers must account for it when reading readiness, never for hashes.
+    /// Inspect saved metadata in place without copying the payload.
     pub(super) fn inspect<T>(
         &self,
         id: u64,
@@ -1303,8 +1214,6 @@ mod tests {
                 role: Role::Definition,
                 deleted: false,
                 built_revision: 0,
-                semantic_hash: None,
-                semantic_key: None,
                 body: serde_json::json!({"kind":"Literal","value":value}),
             })
             .unwrap()
@@ -1318,7 +1227,7 @@ mod tests {
             );
             let saved = disk(database.begin_write().unwrap());
             {
-                let mut edges = saved.open_multimap_table(super::super::DEPENDENTS).unwrap();
+                let mut edges = saved.open_multimap_table(super::super::source::FILE_OBJECTS).unwrap();
                 for value in 0..size {
                     edges.insert(7, value).unwrap();
                 }
@@ -1347,7 +1256,7 @@ mod tests {
                         .unwrap();
                     let target = if index == 0 { 1_999 } else { 19_999 };
                     {
-                        let mut edges = tx.open_multimap_table(super::super::DEPENDENTS).unwrap();
+                        let mut edges = tx.open_multimap_table(super::super::source::FILE_OBJECTS).unwrap();
                         if value % 2 == 0 {
                             edges.remove(7, target).unwrap();
                         } else {
@@ -1454,8 +1363,6 @@ mod tests {
                 role: super::super::Role::Expression,
                 deleted: false,
                 built_revision: revision,
-                semantic_hash: None,
-                semantic_key: None,
                 body: value,
             })
             .unwrap()
@@ -1466,8 +1373,8 @@ mod tests {
         assert!(!equivalent("objects", &saved, &encode(2, 0.0)).unwrap());
     }
     #[test]
-    fn identical_objects_drop_build_stamps_and_encoding_copies_without_reviving_stale_rows() {
-        use super::super::{encode, Record, Role, State, OBJECTS};
+    fn identical_objects_drop_build_stamps_and_encoding_copies() {
+        use super::super::{encode, Record, Role, OBJECTS};
         let database = Arc::new(
             redb::Database::builder()
                 .create_with_backend(redb::backends::InMemoryBackend::new())
@@ -1479,8 +1386,6 @@ mod tests {
             role: Role::Definition,
             deleted: false,
             built_revision: 1,
-            semantic_hash: Some([1; 32]),
-            semantic_key: None,
             body: super::super::facade::Definition::Literal {
                 value: serde_json::json!({"z":1,"a":2}),
             },
@@ -1493,13 +1398,6 @@ mod tests {
             .insert(1, bytes.as_slice())
             .unwrap();
         saved.commit().unwrap();
-        let ready = database.begin_write().unwrap();
-        ready
-            .open_table(super::super::READINESS)
-            .unwrap()
-            .insert(1, State::Current as u8)
-            .unwrap();
-        ready.commit().unwrap();
         let transaction = WriteTransaction::staged(database.clone()).unwrap();
         let mut copy: Record<serde_json::Value> = super::super::decode(&bytes).unwrap();
         copy.built_revision = 2;
@@ -1511,15 +1409,6 @@ mod tests {
             .insert(1, normalized.as_slice())
             .unwrap();
         assert_eq!(transaction.layer_usage(), (0, 0));
-        transaction.set_readiness(1, State::Stale).unwrap();
-        transaction
-            .open_table(OBJECTS)
-            .unwrap()
-            .insert(1, encode(&copy).unwrap().as_slice())
-            .unwrap();
-        assert_eq!(transaction.layer_usage().1, 1);
-        assert_eq!(transaction.readiness(1).unwrap(), Some(State::Stale));
-        transaction.set_readiness(1, State::Current).unwrap();
         copy.body["value"]["z"] = serde_json::json!(3);
         transaction
             .open_table(OBJECTS)
@@ -1584,48 +1473,6 @@ mod tests {
     }
 }
 
-macro_rules! readiness_reader {
-    ($tx:ty) => {
-        impl $tx {
-            pub(super) fn readiness(
-                &self,
-                id: u64,
-            ) -> Result<Option<super::State>, crate::CoreError> {
-                let table = self
-                    .open_table(super::READINESS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                Ok(table
-                    .get(id)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .map(|v| {
-                        if v.value() == 0 {
-                            super::State::Current
-                        } else {
-                            super::State::Stale
-                        }
-                    }))
-            }
-        }
-    };
-}
-readiness_reader!(ReadTransaction);
-readiness_reader!(WriteTransaction);
-impl WriteTransaction {
-    pub(super) fn set_readiness(
-        &self,
-        id: u64,
-        state: super::State,
-    ) -> Result<(), crate::CoreError> {
-        self.open_table(super::READINESS)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            .insert(id, state as u8)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        Ok(())
-    }
-}
-
-// One atomic disk transaction applies the writer's sparse staging records.
-// Pending saves can be recorded while Lua is running: no disk writer is held then.
 fn publish_staged(
     database: &redb::Database,
     layer: &Layer,

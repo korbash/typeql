@@ -105,7 +105,7 @@ local function copy_registries(value, seen, changes)
 end
 
 function M.new(failures,retry_modules,read_only)
-  local self = { modules = {}, module_ids={}, module_inputs={}, module_events={}, loading = {}, paths = {}, snapshots = {}, pending = {}, dependencies = {} }
+  local self = { modules = {}, module_ids={}, module_events={}, loading = {}, paths = {}, snapshots = {}, pending = {}, dependencies = {} }
   self.read_only=read_only==true
   current_session=self
   local retries={};for _,name in ipairs(retry_modules or {}) do retries[name]=true end
@@ -140,7 +140,6 @@ function M.new(failures,retry_modules,read_only)
     if retries[name] then force=true;retries[name]=nil end
     if force then self.modules[name]=nil end
     if self.modules[name]~=nil then
-      native.request{operation='storage',method='input_group_merge',inputs=self.module_ids[name] and {self.module_ids[name]} or self.module_inputs[name] or {}}
       return self.modules[name]
     end
     if self.loading[name] then error('cyclic module dependency '..name,0) end
@@ -149,7 +148,6 @@ function M.new(failures,retry_modules,read_only)
     sandbox.allow_module(name,path)
     local standard=sandbox.standard_module(name);if standard then return standard end
     if name=='typeql' or name:match('^typeql%.') then if path then self.dependencies[path]=true end;return require(name) end
-    native.request{operation='storage',method='input_group_begin',isolated=true}
     -- Resolution is an observed input too: creating an earlier candidate must
     -- invalidate this module even when the previously selected file is intact.
     for template in (name:match('^__typeql_file_') and '' or package.path):gmatch('[^;]+') do
@@ -157,10 +155,10 @@ function M.new(failures,retry_modules,read_only)
       native.observe(candidate)
       if candidate==path then break end
     end
-    if not path then native.request{operation='storage',method='input_group_end'};return require(name) end
+    if not path then return require(name) end
     self.dependencies[path]=true
     native.observe(path)
-    if failures and failures[name] then native.request{operation='storage',method='input_group_end'};error(failures[name],0) end
+    if failures and failures[name] then error(failures[name],0) end
     local info=native.request{operation='storage',method='module_get',name=name,path=path}
     local definitions=require('typeql.runtime.definitions')
     local cached=(info.last_good or not force) and info.value and info.value~=require('typeql.json').null
@@ -172,12 +170,10 @@ function M.new(failures,retry_modules,read_only)
         return value
       end)
       if ok then
-        native.request{operation='storage',method='input_group_end'}
-        native.request{operation='storage',method='input_group_merge',inputs={info.id}}
-        self.modules[name]=value;self.module_ids[name]=info.id;self.module_inputs[name]=info.inputs
+        self.modules[name]=value;self.module_ids[name]=info.id
         return value
       end
-      if info.last_good then native.request{operation='storage',method='input_group_end'};error(value,0) end
+      if info.last_good then error(value,0) end
     end
     self.loading[name]=true
     local compiled_source
@@ -205,7 +201,7 @@ function M.new(failures,retry_modules,read_only)
       end
       local chunk=assert(load(source,'@'..path,'t',environment))
       if self.builder then native.emit{operation='transport',method='module_executing',name=name,path=path};executing=true end
-      local value=definitions.with_inputs(chunk,name,path)
+      local value=definitions.with_observations(chunk,name,path)
       require('typeql.runtime.declarations').flush()
       do
         -- A completed module also proves which top-level branches did not
@@ -225,28 +221,22 @@ function M.new(failures,retry_modules,read_only)
     if not ok then require('typeql.runtime.declarations').discard_pending() end
     if executing then native.emit{operation='transport',method='module_finished',name=name,success=ok} end
     self.loading[name]=nil
-    if not ok then native.request{operation='storage',method='input_group_end'};error(result,0) end
+    if not ok then error(result,0) end
     if result==nil then result=true end
     self.module_events[#self.module_events+1]={name=name,path=path,executed=true,conservative=info.policy and info.policy.conservative or {}}
-    self.module_inputs[name]=native.request{operation='storage',method='input_group_peek'}
     definitions.mark_module(result,name)
     -- Runtime-only modules retain their actual values in this command, not
     -- saved callable facades or constructor memo entries.
     local cacheable,value=false
     if not self.read_only then cacheable,value=pcall(definitions.publish,result,'@module:'..name,true) end
     M.flush(self,path)
-    local inputs=native.request{operation='storage',method='input_group_end'}
-    self.module_inputs[name]=inputs
     if cacheable and not self.read_only then
-      local id=native.request{operation='storage',method='module_put',name=name,path=path,value=value,inputs=inputs,conservative=info.policy.conservative,requires=info.policy.imports}
+      local id=native.request{operation='storage',method='module_put',name=name,path=path,value=value,conservative=info.policy.conservative,requires=info.policy.imports}
       self.module_ids[name]=id;definitions.remember_module(result,id,name)
-      native.request{operation='storage',method='input_group_merge',inputs={id}}
     else
-      native.request{operation='storage',method='input_group_merge',inputs=inputs}
       if not self.read_only then native.request{operation='storage',method='observe_effect',event='module.opaque'} end
       self.module_events[#self.module_events].conservative={'unsupported module result'}
     end
-    native.request{operation='storage',method='syntax_mark',path=path}
     if cacheable and not self.read_only then result=definitions.wrap_module(result,compiled_source) end
     self.modules[name]=result;return result
   end
@@ -264,7 +254,7 @@ function M.new(failures,retry_modules,read_only)
       self.built, self.building = true, true
       local ok, result = xpcall(function() return require('typeql.runtime.definitions').load(entrypoint,load_module,force,not self.read_only) end,debug.traceback)
       self.building = false
-      if ok then self.value = result;self.module_inputs[entrypoint]=require("typeql.runtime.definitions").model_inputs() or self.module_inputs[entrypoint] else self.failure = result end
+      if ok then self.value = result else self.failure = result end
     end
     if self.failure then error(self.failure, 0) end
     return self.value
@@ -312,7 +302,7 @@ function M.flush(self,only_path)
     if not only_path or path==only_path then
       local name=module_name(path) or '__typeql_file_'..path
       for offset,entries in pairs(snapshots) do for ordinal,snapshot in ipairs(entries) do
-        definitions.save_scope(path,offset,ordinal,snapshot,self.module_inputs[name],false,ordinal==#entries)
+        definitions.save_scope(path,offset,ordinal,snapshot,false,ordinal==#entries)
       end end
       -- The VM still needs its live observations for the current
       -- request. Publishing a scope must not force a second execution just to

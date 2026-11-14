@@ -140,7 +140,7 @@ impl Graph {
                 json!({"kind":"Group","members":members}),
             )
         };
-        definition(id, body, record["kind"] == "reference_group")?;
+        definition(id, body)?;
         self.values.insert(token.into(), json!(id));
         Ok(())
     }

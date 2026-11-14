@@ -117,9 +117,7 @@ impl Graph {
             definition(
                 facade,
                 json!({"kind":"Metric","cell":value.cell.0,"native_id":value.raw,
-                "project":if value.project==0{None}else{Some(value.project)}}),
-                false,
-            )?;
+                "project":if value.project==0{None}else{Some(value.project)}}))?;
             self.cells.insert(facade, value.cell.clone());
             self.expressions.insert(
                 facade,
@@ -255,9 +253,7 @@ impl Graph {
             facade,
             json!({"kind":"Expression","cell":cell.0,"syntax":{
             "value":body.raw,"dtype":dtype_facade,"project":domain.project,"source":domain.facade,"domain":domain.facade,"native_id":native,
-            "name":name,"internal":internal,"doc":record["doc"],"definition":record["location"],"declaration":true,"identity":false,"inverse":record["unique"]==true,"formula":true,"components":[]}}),
-            false,
-        )?;
+            "name":name,"internal":internal,"doc":record["doc"],"definition":record["location"],"declaration":true,"identity":false,"inverse":record["unique"]==true,"formula":true,"components":[]}}))?;
         let raw_domain = crate::catalog::metric_data(domain.raw)?;
         crate::catalog::register_declarations(json!([{"id":native,"cell":cell.0,"project":project,"name":name,"domain":domain.dtype,"result":dtype,
             "definition":record["location"],"doc":record["doc"],"identity":false,"application":{"value":body.raw,"domain":domain.raw,"internal":internal,"formula":true,"identity":false,

@@ -190,6 +190,6 @@ impl Graph {
         }
         body["owner"]["view"] = json!(true);
         body["owner"]["dtype"] = owner["dtype"].clone();
-        definition(result.facade, body, false)
+        definition(result.facade, body)
     }
 }

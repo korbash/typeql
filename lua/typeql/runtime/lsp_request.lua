@@ -20,7 +20,6 @@ function M.evaluate(message)
   end
   require('typeql.runtime.definitions').begin_request()
   local session
-  local model_inputs
   local inputs,cacheable
   local ok,result=xpcall(function()
     local operation=message.operation
@@ -37,7 +36,7 @@ function M.evaluate(message)
         local run=function() return session.module(request.name,request.force==true) end
         N.model_factory(run,false)
         result=true
-      elseif operation=='model' then N.request{operation='storage',method='check_dirty'};session.project(message.fresh_factory);result=true
+      elseif operation=='model' then session.project(message.fresh_factory);result=true
       elseif operation=='explorer' then result=require('typeql.explorer').run(session.project(),request.args or {})
       else error('unknown saved operation: '..tostring(operation)) end
       -- A request can add declarations to the restored project. Publish that
@@ -45,14 +44,8 @@ function M.evaluate(message)
       -- it afterward would immediately invalidate the scopes just captured.
       require('typeql.runtime.definitions').flush()
       S.flush(session)
-      if message.report_model_inputs or require('typeql.runtime.definitions').built then
-        model_inputs=N.request{operation='storage',method='registry_inputs',selector=os.getenv('TYPEQL_PROJECT_MODULE') or 'project'}
-      end
       inputs=N.request{operation='storage',method='input_versions'}
       cacheable=true
-      -- Publication follows the completed native graph, including captures
-      -- created by a fresh factory. The atomic saved writer settles it.
-      if operation=='model' then N.request{operation='storage',method='check_dirty'} end
       return result
     end) end
     if message.builder and (operation=='model' or operation=='module' and message.request.model) then
@@ -66,9 +59,7 @@ function M.evaluate(message)
     or {ok=false,error=tostring(result),code=not ok and require('typeql.native').error_code(result) or nil}
   response.dependencies=require('typeql.json').array()
   response.module_events=session and session.module_events
-  response.model_inputs=model_inputs
   local dependencies=session and session.dependencies or {}
-  for _,path in ipairs(model_inputs or {}) do dependencies[path]=true end
   for name in pairs(package.loaded) do local path=package.searchpath(name,package.path);if path then dependencies[path]=true end end
   dependencies[N.library]=true
   for path in pairs(dependencies) do response.dependencies[#response.dependencies+1]=path end

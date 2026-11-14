@@ -398,7 +398,7 @@ impl Graph {
                             declaration["syntax"]["domain"] = json!(receiver.facade);
                         }
                         let native = integer(&declaration["syntax"]["native_id"])?;
-                        definition(id, declaration, false)?;
+                        definition(id, declaration)?;
                         let expression = self.expression(&json!(id))?;
                         crate::context::with(|c| {
                             c.store.cell_bind(crate::storage::PROJECT_DECLARATIONS,&native.to_string(),
@@ -418,7 +418,7 @@ impl Graph {
         body["name"] = read(receiver.facade)?["name"].clone();
         body["owner"]["declared_parent"] =
             read(receiver.facade)?["owner"]["declared_parent"].clone();
-        definition(result.facade, body, false)
+        definition(result.facade, body)
     }
 
     fn sdk_catalog(&mut self, record: &Value) -> Result<()> {

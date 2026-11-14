@@ -93,13 +93,8 @@ pub(super) fn lexical_object(
     let Some(id) = db.find_selected_id(Role::Definition, &selector(1))? else {
         return Ok(LexicalObject::Uncaptured);
     };
-    if db.read_stale(id)? {
-        // Existing captures wait for their writer. A never-executed function
-        // body, unlike a stale capture, may be captured by the runtime.
-        return Ok(LexicalObject::Stale);
-    }
     let Some(Definition::LexicalScope { bindings, .. }) = db.load(Role::Definition, &id)? else {
-        return Ok(LexicalObject::Stale);
+        return Ok(LexicalObject::Uncaptured);
     };
     // A disposable table's captured shape is safe; its private members are not.
     if bindings
@@ -120,23 +115,6 @@ pub(super) fn lexical_object(
         .map(|b| binding_object(db, &b.value))
         .transpose()?
         .flatten();
-    if let Some(id) = id {
-        if db.read_stale(id)? {
-            #[derive(Deserialize)]
-            struct Kind {
-                kind: String,
-            }
-            let kind = db
-                .record_bytes(Role::Definition, &id)?
-                .map(|(_, bytes)| decode::<Record<Kind>>(&bytes))
-                .transpose()?;
-            if kind.is_some_and(|row| {
-                matches!(row.body.kind.as_str(), "Project" | "Group" | "Namespace")
-            }) {
-                return Ok(LexicalObject::Value(None));
-            }
-        }
-    }
     Ok(LexicalObject::Value(id))
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -319,8 +297,6 @@ pub(super) enum Definition {
         value: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         factory_id: Option<u64>,
-        #[serde(default, skip_serializing)]
-        inputs: Vec<u64>,
     },
     Module {
         name: String,
@@ -430,8 +406,6 @@ pub(super) enum Definition {
     },
     Application {
         function_id: u64,
-        #[serde(default, skip_serializing)]
-        inputs: Vec<u64>,
         arguments: Vec<Argument>,
         result: u64,
     },
@@ -443,24 +417,6 @@ pub(super) enum Argument {
     Object(u64),
     List(Vec<Argument>),
     Map(BTreeMap<String, Argument>),
-}
-impl Argument {
-    fn references(&self, ids: &mut Vec<u64>) {
-        match self {
-            Self::Object(id) => ids.push(*id),
-            Self::List(args) => {
-                for a in args {
-                    a.references(ids)
-                }
-            }
-            Self::Map(args) => {
-                for a in args.values() {
-                    a.references(ids)
-                }
-            }
-            _ => (),
-        }
-    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct ScopeBinding {
@@ -490,13 +446,6 @@ pub(super) enum ScopeValue {
 impl ScopeValue {
     fn temporary(&self) -> bool {
         matches!(self, Self::Object(id) | Self::Map(id) if crate::project_stores::temporary(*id))
-    }
-    fn references(&self, ids: &mut Vec<u64>) {
-        match self {
-            Self::Object(id) => ids.push(*id),
-            Self::Map(id) => ids.push(*id),
-            _ => (),
-        }
     }
 }
 impl Definition {
@@ -544,159 +493,7 @@ impl Codec for Definition {
     fn restored(body: Self, _: &Store, _: Role, _: u64, _: &[u8]) -> Result<Self> {
         Ok(body)
     }
-    fn dependencies(&self, db: &Store, _: Role, key: &[u8]) -> Result<Vec<u64>> {
-        // Ownership is an identity reference, not a read of the whole project
-        // catalogue. Native rows carry the observed scope/source dependencies.
-        // Otherwise adding a query result invalidates every existing metric
-        // while that same query is still restoring its inputs.
-        let reference_only = read!(db, tx, {
-            Ok(tx
-                .open_table(REFERENCES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .get(decode::<u64>(key)?)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .is_some_and(|r| r.value() != 0))
-        })?;
-        let mut ids = Vec::new();
-        match self {
-            Self::Environment { .. } => {}
-            Self::FileBytes { .. } => {}
-            Self::LexicalMap { members } => {
-                for value in members.values() {
-                    value.references(&mut ids);
-                }
-            }
-            Self::LexicalScope { path, bindings, .. } => {
-                ids.push(db.file(path)?);
-                for binding in bindings.values() {
-                    binding.value.references(&mut ids);
-                }
-            }
-            Self::Project { native_id, .. } => ids.push(*native_id),
-            Self::Group { members } => {
-                if !reference_only {
-                    ids.extend(members.values());
-                }
-            }
-            Self::Registry { value, inputs, .. } => {
-                ids.push(*value);
-                ids.extend(inputs);
-            }
-            // Module code observations are metadata, never cell/proof edges.
-            Self::Module { .. } => {}
-            Self::Presentation { target, .. } => ids.push(*target),
-            Self::NamespaceEntry { target, .. } => ids.push(*target),
-            Self::Namespace {
-                native_id, members, ..
-            } => {
-                ids.push(*native_id);
-                if !reference_only {
-                    ids.extend(members.values());
-                }
-            }
-            Self::Dimension {
-                key,
-                definition,
-                owner,
-                metadata,
-                shape,
-                canonical,
-                ..
-            } => {
-                if let Some(location) = definition {
-                    ids.push(db.file(&location.path)?);
-                }
-                ids.extend(db.type_object_id(key)?);
-                ids.extend(canonical);
-                if let Some(s) = shape {
-                    ids.extend(
-                        [s.parent, s.left, s.right, s.primitive, s.negated]
-                            .into_iter()
-                            .flatten(),
-                    );
-                    ids.extend(s.parts.iter().flatten());
-                    ids.extend(s.fields.iter().flatten().map(|field| field.dtype));
-                }
-                if let Some(o) = owner {
-                    ids.extend(
-                        [
-                            o.dtype,
-                            o.value,
-                            o.representation,
-                            o.left,
-                            o.right,
-                            o.element_type,
-                            o.scalar_type,
-                            o.declared_parent,
-                        ]
-                        .into_iter()
-                        .flatten(),
-                    );
-                    ids.extend(o.catalog.iter());
-                    ids.extend(o.lifted_fields.values());
-                }
-                if let Some(m) = metadata {
-                    ids.extend([m.base, m.parent].into_iter().flatten());
-                    for p in m.properties.values() {
-                        ids.extend([p.source, p.returns]);
-                    }
-                }
-            }
-            Self::Metric { native_id, .. } => {
-                ids.push(*native_id);
-            }
-            Self::Expression { cell, syntax: s } => {
-                if let Some(location) = &s.definition {
-                    ids.push(db.file(&location.path)?);
-                }
-                // A cell already identifies the resolved domain definition.
-                // The facade's member directory is mutable presentation data;
-                // adding a sibling must not invalidate this expression.
-                if cell.is_none() {
-                    ids.extend([s.source, s.domain].into_iter().flatten());
-                }
-                ids.extend(
-                    [s.native_id, s.namespace_receiver, s.method_receiver]
-                        .into_iter()
-                        .flatten(),
-                );
-                ids.extend([s.value, s.dtype]);
-                ids.extend(
-                    [s.decl, s.identity_owner, s.component]
-                        .into_iter()
-                        .flatten(),
-                );
-                ids.extend(s.components.iter());
-                if let Some(p) = &s.projection {
-                    ids.extend(p.values());
-                }
-            }
-            Self::Function { path, captures, .. } => {
-                ids.push(db.file(path)?);
-                ids.extend(captures);
-            }
-            Self::Literal { .. } => {}
-            Self::Error { definition, .. } => {
-                if let Some(location) = definition {
-                    ids.push(db.file(&location.path)?);
-                }
-            }
-            Self::Fact { dtype, .. } => ids.push(*dtype),
-            Self::Application {
-                function_id,
-                arguments,
-                result,
-                inputs,
-            } => {
-                ids.extend(inputs);
-                ids.extend([*function_id, *result]);
-                for arg in arguments {
-                    arg.references(&mut ids);
-                }
-            }
-        }
-        Ok(ids)
-    }
+
 }
 fn directory(db: &Store, scope: u64, name: &str) -> Result<Vec<u64>> {
     read!(db, tx, {
@@ -769,7 +566,11 @@ fn registry_functions(db: &Store, root: u64) -> Result<std::collections::BTreeSe
         if matches!(definition, Definition::Function { .. }) {
             functions.insert(id);
         }
-        todo.extend(definition.dependencies(db, Role::Definition, &encode(&id)?)?);
+        match definition {
+            Definition::Group { members } | Definition::Namespace { members, .. } => todo.extend(members.values().copied()),
+            Definition::Module { value: Some(value), .. } | Definition::Registry { value, .. } => todo.push(value),
+            _ => {}
+        }
     }
     Ok(functions)
 }
@@ -850,7 +651,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             }
             let mut visible = Vec::new();
             for (target, name, path) in entries {
-                if !db.read_stale(target)? && seen.insert((target, name.clone())) {
+                if seen.insert((target, name.clone())) {
                     visible.push(json!({"id":target,"name":name,"path":path}));
                 }
             }
@@ -925,7 +726,6 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 let Some(id) = db.find_selected_id(Role::Definition, &selector)? else {
                     return Ok(Value::Null);
                 };
-                db.check_roots(&[id])?;
                 let bindings = match db.load(Role::Definition, &id)? {
                     Some(Definition::LexicalScope { bindings, .. }) => bindings,
                     None => return Ok(Value::Null),
@@ -944,7 +744,6 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                         return Ok(Value::Null);
                     }
                 }
-                db.observe_saved_inputs(&[id])?;
                 serde_json::to_value(bindings).map_err(|e| crate::CoreError::Storage(e.to_string()))
             } else {
                 let mut bindings: BTreeMap<String, ScopeBinding> =
@@ -959,20 +758,8 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                         _ => None,
                     };
                 }
-                let inputs = request["inputs"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|input| {
-                        input.as_u64().ok_or_else(|| {
-                            crate::CoreError::Invalid("invalid lexical input ID".into())
-                        })
-                    })
-                    .collect::<Result<Vec<_>>>()?;
                 let id = db.selected_id(Role::Definition, &selector)?;
-                // Save the final observations once. A separate extension would
-                // remove and reinsert every retained input edge on each capture.
-                db.save_batch_with_inputs(
+                db.save_batch(
                     Role::Definition,
                     &[(
                         &id,
@@ -983,7 +770,6 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                             bindings,
                         },
                     )],
-                    &inputs,
                 )?;
                 if request["last"] == true {
                     for extra in ordinal + 1..=8 {
@@ -1042,30 +828,15 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 if stored != function_id || args != arguments {
                     return Err("function application hash collision".into());
                 }
-                if db.invalidated(result)? {
-                    return Ok(Value::Null);
-                }
-                db.observe_saved_inputs(&[id])?;
                 Ok(json!(result))
             } else {
                 let id = db.selected_id(Role::Definition, &selector)?;
-                db.write(|tx| {
-                    tx.open_table(REFERENCES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        .insert(id, 0)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    Ok(())
-                })?;
                 db.save(
                     Role::Definition,
                     &id,
                     &Definition::Application {
                         function_id,
                         arguments,
-                        inputs: request["inputs"]
-                            .as_array()
-                            .map(|files| files.iter().filter_map(Value::as_u64).collect())
-                            .unwrap_or_default(),
                         result: request["result"]
                             .as_u64()
                             .ok_or("missing application result")?,
@@ -1088,14 +859,6 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             let mut definitions = Vec::with_capacity(entries.len());
             for entry in entries {
                 let id = entry["id"].as_u64().ok_or("missing definition ID")?;
-                let reference_only = entry["reference_only"] == true;
-                db.write(|tx| {
-                    tx.open_table(REFERENCES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        .insert(id, u8::from(reference_only))
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    Ok(())
-                })?;
                 let mut definition = entry["definition"].clone();
                 db.position_definition(&mut definition, true)?;
                 let definition: Definition = serde_json::from_value(definition).map_err(|e| {
@@ -1257,72 +1020,12 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 .ok_or("missing registry selector")?;
             let id = db.selected_id(Role::Definition, selector)?;
             let value = request["id"].as_u64().ok_or("missing registry ID")?;
-            let inputs = match request["inputs"].as_array() {
-                Some(values) => values
-                    .iter()
-                    .map(|v| {
-                        v.as_u64()
-                            .ok_or(crate::CoreError::Storage("invalid registry input".into()))
-                    })
-                    .collect::<Result<Vec<_>>>()?,
-                None => match db.load(Role::Definition, &id)? {
-                    Some(Definition::Registry { value, .. }) => db
-                        .dependencies_of(id)?
-                        .into_iter()
-                        .filter(|id| *id != value)
-                        .collect(),
-                    _ => Vec::new(),
-                },
-            };
             let definition = Definition::Registry {
                 value,
                 factory_id: request["factory_id"].as_u64(),
-                inputs: inputs.clone(),
             };
             db.save(Role::Definition, &id, &definition)?;
-            db.extend_dependencies(value, &inputs)?;
-            let functions = registry_functions(db, value)?;
-            let paths = db
-                .input_files()?
-                .into_iter()
-                .filter(|file| inputs.contains(&file.id))
-                .map(|file| file.path)
-                .collect();
-            db.remove_old_functions(&paths, &functions)?;
-            for group in db
-                .input_group
-                .borrow_mut()
-                .iter_mut()
-                .skip(db.input_isolation.borrow().last().copied().unwrap_or(0))
-            {
-                group.insert(id);
-            }
             Ok(json!(true))
-        }
-        "registry_inputs" => {
-            let selector = request["selector"]
-                .as_str()
-                .ok_or("missing registry selector")?;
-            let Some(id) = db.find_selected_id(Role::Definition, selector)? else {
-                return Ok(json!([]));
-            };
-            let ids = db.dependencies_of(id)?;
-            read!(db, tx, {
-                let files = tx
-                    .open_table(super::FILES)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                let mut paths = Vec::new();
-                for id in ids {
-                    if let Some(file) = files
-                        .get(id)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    {
-                        paths.push(decode::<super::FileRecord>(file.value())?.path);
-                    }
-                }
-                paths.sort();
-                Ok(json!(paths))
-            })
         }
         "registry_get" => {
             let selector = request["selector"]
@@ -1334,15 +1037,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             let Some(Definition::Registry { value, .. }) = db.load(Role::Definition, &id)? else {
                 return Ok(Value::Null);
             };
-            db.observe_saved_inputs(&[id])?;
-            for group in db
-                .input_group
-                .borrow_mut()
-                .iter_mut()
-                .skip(db.input_isolation.borrow().last().copied().unwrap_or(0))
-            {
-                group.insert(id);
-            }
+            db.observe_module_sources(selector)?;
             Ok(json!(value))
         }
         _ => Err("unknown SDK definition operation".into()),
@@ -1352,62 +1047,7 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn lexical_reads_recheck_unchanged_inputs_but_reject_changed_results() {
-        let db = Store::memory().unwrap();
-        let input = db.allocate().unwrap();
-        let ambient = db.allocate().unwrap();
-        for id in [input, ambient] {
-            db.save(
-                Role::Definition,
-                &id,
-                &Definition::Literal { value: json!(1) },
-            )
-            .unwrap();
-        }
-        let mut capture = json!({"method":"lexical_put","path":"/capture.lua","offset":0,"ordinal":1,
-            "inputs":[ambient, ambient],"return_id":true,
-            "bindings":{"input":{"value":{"kind":"Object","value":input},"local":true}}});
-        let scope = evaluate(&db, &capture).unwrap().as_u64().unwrap();
-        db.invalidate(&[input, ambient]).unwrap();
-        let request = json!({"method":"lexical_get","path":"/capture.lua","offset":0,"ordinal":1});
-        assert_eq!(
-            evaluate(&db, &request).unwrap()["input"]["value"]["value"],
-            input
-        );
-        db.save(
-            Role::Definition,
-            &ambient,
-            &Definition::Literal { value: json!(2) },
-        )
-        .unwrap();
-        assert!(evaluate(&db, &request).unwrap().is_null());
-        capture["inputs"] = json!([]);
-        evaluate(&db, &capture).unwrap();
-        assert!(!db.dependencies_of(scope).unwrap().contains(&ambient));
-        // Match Engine::command("begin"): published rows are protected until
-        // the command boundary, including scopes captured again in this unit.
-        db.commit().unwrap();
-        db.reset_request();
-        db.begin().unwrap();
-        db.save(
-            Role::Definition,
-            &ambient,
-            &Definition::Literal { value: json!(3) },
-        )
-        .unwrap();
-        assert_eq!(
-            evaluate(&db, &request).unwrap()["input"]["value"]["value"],
-            input
-        );
-        db.save(
-            Role::Definition,
-            &input,
-            &Definition::Literal { value: json!(2) },
-        )
-        .unwrap();
-        assert!(evaluate(&db, &request).unwrap().is_null());
-    }
+
     #[test]
     fn sdk_module_capture_does_not_require_a_model_declaration() {
         let db = Store::memory().unwrap();
@@ -1499,107 +1139,16 @@ mod tests {
             name: "answer".into(),
         };
         assert_eq!(binding_object(&db, &binding).unwrap(), Some(member));
-        db.invalidate(&[module]).unwrap();
+        db.delete_object(module).unwrap();
         assert_eq!(binding_object(&db, &binding).unwrap(), None);
     }
 
-    #[test]
-    fn a_project_container_tracks_member_ids_without_reading_member_contents() {
-        let db = Store::memory().unwrap();
-        let member = db.allocate().unwrap();
-        let project = db.allocate().unwrap();
-        let container: Definition = serde_json::from_value(json!({
-            "kind":"Project","native_id":999,"name":"example","dialect":"snowflake",
-            "namespaces":{},"declarations":{},"models":{"s:Item":member},
-            "materializations":{},"reverse":{}
-        }))
-        .unwrap();
-        db.save(
-            Role::Definition,
-            &member,
-            &Definition::Literal { value: json!(1) },
-        )
-        .unwrap();
-        db.save(Role::Definition, &project, &container).unwrap();
-        let before = db.semantic_version(project).unwrap();
-        db.commit().unwrap();
-        db.reset_request();
-        db.begin().unwrap();
-        db.save(
-            Role::Definition,
-            &member,
-            &Definition::Literal { value: json!(2) },
-        )
-        .unwrap();
-        assert!(!db.invalidated(project).unwrap());
-        db.save(Role::Definition, &project, &container).unwrap();
-        assert_eq!(db.semantic_version(project).unwrap(), before);
-        let mut replaced = container.clone();
-        if let Definition::Project { models, .. } = &mut replaced {
-            models.insert("s:Other".into(), member);
-        }
-        db.save(Role::Definition, &project, &replaced).unwrap();
-        assert_ne!(db.semantic_version(project).unwrap(), before);
-    }
 
-    #[test]
-    #[ignore = "step 2: remove obsolete readiness proof revalidation with check_dirty/check_roots/invalidate"]
-    fn definition_read_checks_an_unchanged_proof_before_rejecting_it() {
-        let db = Store::memory().unwrap();
-        let id = db.allocate().unwrap();
-        let body = Definition::Literal { value: json!(42) };
-        db.save(Role::Definition, &id, &body).unwrap();
-        db.commit().unwrap();
-        db.reset_request();
-        db.begin().unwrap();
-        db.invalidate(&[id]).unwrap();
-        assert!(db.invalidated(id).unwrap());
-        let result = evaluate(&db, &json!({"method":"definition_get","id":id})).unwrap();
-        assert_eq!(result["value"], 42);
-        assert!(!db.invalidated(id).unwrap());
-    }
+
+
     use serde_json::json;
 
-    #[test]
-    fn growing_a_project_does_not_invalidate_its_unchanged_metrics() {
-        let db = Store::memory().unwrap();
-        let native = db.allocate().unwrap();
-        db.save(Role::Metric, &native, &"first".to_owned()).unwrap();
-        let project = db.allocate().unwrap();
-        let metric = db.allocate().unwrap();
-        let mut body = json!({"kind":"Project","native_id":999,"name":"example","dialect":"snowflake","namespaces":{},"declarations":{},"models":{},"materializations":{},"reverse":{}});
-        evaluate(
-            &db,
-            &json!({"method":"definition_put","id":project,"definition":body}),
-        )
-        .unwrap();
-        evaluate(&db,&json!({"method":"definition_put","id":metric,"definition":{"kind":"Metric","native_id":native,"project":project}})).unwrap();
-        let original_metric_hash = db.semantic_version(metric).unwrap();
-        body["name"] = json!("expanded project");
-        evaluate(
-            &db,
-            &json!({"method":"definition_put","id":project,"definition":body}),
-        )
-        .unwrap();
-        assert!(db
-            .load::<_, Definition>(Role::Definition, &metric)
-            .unwrap()
-            .is_some());
-        assert_eq!(db.semantic_version(metric).unwrap(), original_metric_hash);
-        // Change the native input in a subsequent unit; an unfinished
-        // publication cohort deliberately protects its own assembled rows.
-        db.commit().unwrap();
-        db.reset_request();
-        db.begin().unwrap();
-        db.save(Role::Metric, &native, &"changed".to_owned())
-            .unwrap();
-        assert!(db
-            .load::<_, Definition>(Role::Definition, &metric)
-            .unwrap()
-            .is_none());
-        evaluate(&db,&json!({"method":"definition_put","id":metric,"definition":{"kind":"Metric","native_id":native,"project":project}})).unwrap();
-        assert_ne!(db.semantic_version(metric).unwrap(), original_metric_hash);
-    }
+
     #[test]
     #[ignore = "step 4: restore presentation member selection through current names and lexical scopes"]
     fn presentation_reads_select_only_matching_bindings_and_track_renamed_members() {
