@@ -599,12 +599,19 @@ mod tests {
     #[tokio::test]
     async fn cancellation_and_deadline_cancel_pending_statement_with_independent_deadline() {
         for timeout in [false, true] {
-            let mock = Mock::new(|index, call| {
+            let cancel = CancellationToken::new();
+            let stop = cancel.clone();
+            let mock = Mock::new(move |index, call| {
                 if index == 0 {
                     (202, json!({"statementHandle":HANDLE}), Duration::ZERO)
                 } else if call.path.ends_with("/cancel") {
                     (200, json!({}), Duration::ZERO)
                 } else {
+                    // The statement handle is known once polling starts. Cancel here,
+                    // without racing a separately scheduled timer against the deadline.
+                    if !timeout {
+                        stop.cancel();
+                    }
                     (
                         202,
                         json!({"statementHandle":HANDLE}),
@@ -614,15 +621,9 @@ mod tests {
             })
             .await;
             let mut backend = mock.backend();
+            // Key loading and signing are setup, not part of this deadline fixture.
+            backend.auth.token().await.unwrap();
             backend.options.query_timeout = Duration::from_millis(if timeout { 35 } else { 1000 });
-            let cancel = CancellationToken::new();
-            let stop = cancel.clone();
-            if !timeout {
-                tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(35)).await;
-                    stop.cancel();
-                });
-            }
             let error = backend
                 .query("DB".into(), preview(), json!({"amount":1}), 10, cancel)
                 .await
