@@ -452,6 +452,45 @@ mod tests {
         }
     }
     #[test]
+    fn saved_conditionals_preserve_false_zero_empty_and_null_else_paths() {
+        let (types, dtype) = setup();
+        let mut evaluator = Evaluator::new(&types).unwrap();
+        let mut cells = Cells::new();
+        let domain = domain(&mut cells, &dtype);
+        for condition in [json!(true), json!(false), json!(null)] {
+            for (value, kind, carrier) in [(json!(0),"number","Number"),(json!(false),"boolean","Bool"),(json!(""),"string","String")] {
+                let expression=Expr::Node(Box::new(if condition.is_null(){Expression::Null{meta:Metadata::default()}}else{Expression::Literal{meta:Metadata::default(),value:condition.clone()}}));
+                let flag=insert(&mut cells,CellFormula{operation:"test-condition".into(),inputs:vec![CellInput::Cell(domain.clone())],literals:condition.clone()},Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),formula:expression.clone(),expression,properties:Properties{nullable:condition.is_null(),unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types[if condition.is_null(){"Null"}else{"Bool"}].clone()})).unwrap());
+                let expression=Expr::Node(Box::new(Expression::Literal{meta:Metadata::default(),value:value.clone()}));
+                let data=insert(&mut cells,CellFormula{operation:"test-data".into(),inputs:vec![CellInput::Cell(domain.clone())],literals:value.clone()},Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),formula:expression.clone(),expression,properties:Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types[carrier].clone()})).unwrap());
+                for formula in [
+                    CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(flag.clone())],literals:json!({"method":"choose","arguments":[{"kind":kind,"value":value},{"kind":"nil","value":null}]})},
+                    CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(data),CellInput::Cell(flag)],literals:json!({"method":"where","arguments":[{"input":1},{"kind":"nil","value":null}]})}
+                ] {
+                    let result=evaluate(&mut evaluator,&formula,&cells);
+                    let StaticType::Metric(t)=&result.r#type else{panic!("{result:?}")};
+                    assert_eq!(crate::storage::canonical_key(&t.domain).unwrap(),crate::storage::canonical_key(&dtype).unwrap());
+                    let actual=t.result.restore(&mut evaluator.sets).unwrap();
+                    assert_eq!(crate::membership::accepts(&mut evaluator.sets,&actual,&value,&evaluator.types).unwrap(),condition==json!(true));
+                    let null=evaluator.types.0["Null"].clone();
+                    assert_eq!(!evaluator.sets.disjoint(&actual,&null).unwrap(),condition!=json!(true));
+                    let Value::Metric(plan)=&result.value else{panic!("metric")};
+                    assert!(matches!(&plan.expression,Expr::Node(n) if matches!(**n,Expression::Case{..})));
+                    let total=insert(&mut cells,formula,result);
+                    use crate::semantic_plan::identity::{BaseIdentity,NominalDeclKey};
+                    for receiver_type in [types["Null"].clone(),Type::Base(BaseIdentity::Declared(NominalDeclKey{namespace:"demo".into(),name:"Outside".into()}))] {
+                        let receiver=insert(&mut cells,CellFormula{operation:"test-receiver".into(),inputs:vec![],literals:json!({"type":receiver_type})},Completed::new(Value::Set{plan:SetPlan::Static(receiver_type.clone()),source:Some(Source::Nominal{domain:receiver_type.clone()})},StaticType::Set(receiver_type)).unwrap());
+                        let application=CellFormula{operation:"member".into(),inputs:vec![CellInput::Cell(receiver),CellInput::Cell(total.clone())],literals:json!({})};
+                        let applied=evaluate(&mut evaluator,&application,&cells);
+                        let StaticType::Metric(t)=applied.r#type else{panic!("application")};
+                        let actual=t.result.restore(&mut evaluator.sets).unwrap();
+                        assert!(evaluator.sets.subtype(&actual,&null).unwrap() && evaluator.sets.subtype(&null,&actual).unwrap());
+                    }
+                }
+            }
+        }
+    }
+    #[test]
     fn saved_coalesce_uses_ordered_inference_without_native_state() {
         let (types, dtype) = setup();
         let mut evaluator = Evaluator::new(&types).unwrap();

@@ -184,14 +184,12 @@ impl Evaluator {
                 }
             }
         }
-        let expected = kernel::argument_type(
-            &mut self.sets,
-            &operation,
-            &receiver.value.dtype,
-            &self.types,
-        )?;
-        let mut operands = Vec::new();
-        for argument in &arguments {
+        let mut operands: Vec<kernel::Input<Argument, Source, super::super::values::ResolvedSourceKey, CellId>> = Vec::new();
+        for (position, argument) in arguments.iter().enumerate() {
+            let expected = kernel::argument_type(
+                &mut self.sets, &operation, &receiver.value.dtype, position,
+                operands.first().map(|p| p.value.dtype.as_str()), &self.types,
+            )?;
             operands.push(if let Some(index) = argument["input"].as_u64() {
                 self.basic_input(
                     inputs
@@ -214,7 +212,7 @@ impl Evaluator {
                 precision: arguments.first().and_then(|v| v["value"].as_f64()),
             }),
         )?;
-        if matches!(operation, kernel::Operation::Coalesce) {
+        if matches!(operation, kernel::Operation::Coalesce | kernel::Operation::Where | kernel::Operation::Choose) {
             let initial = crate::semantics::scalar_type(
                 &mut self.sets,
                 &output.value.returns,

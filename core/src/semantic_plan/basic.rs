@@ -9,6 +9,8 @@ type Result<T> = std::result::Result<T, crate::CoreError>;
 #[derive(Clone)]
 pub(crate) enum Operation {
     Coalesce,
+    Where,
+    Choose,
     Compare(Operator),
     Unary(Operator),
     Boolean(Operator),
@@ -28,6 +30,8 @@ pub(crate) fn method(name: &str, kind: &str, argument_count: usize) -> Option<Me
     use Operator as O;
     let operation = match name {
         "coalesce" => Coalesce,
+        "where" => Where,
+        "choose" => Choose,
         "eq" => Compare(O::Equal),
         "ne" => Compare(O::NotEqual),
         "lt" => Compare(O::Less),
@@ -74,6 +78,8 @@ impl Operation {
         use serde_json::json;
         match self {
             Self::Coalesce => ("coalesce", json!({})),
+            Self::Where => ("where", json!({})),
+            Self::Choose => ("choose", json!({})),
             Self::Compare(op) => ("compare", json!({"operator":op})),
             Self::Unary(op) => ("unary", json!({"operator":op})),
             Self::Boolean(op) => ("boolean", json!({"operator":op})),
@@ -112,9 +118,19 @@ pub(crate) fn argument_type(
     e: &mut crate::sets::Engine,
     operation: &Operation,
     receiver: &str,
+    position: usize,
+    previous: Option<&str>,
     types: &impl Builtins,
 ) -> Result<Option<String>> {
     Ok(match operation {
+        Operation::Where if position == 0 => Some(types.get("Bool")?.into()),
+        Operation::Where | Operation::Choose => {
+            let dtype = if matches!(operation, Operation::Where) { Some(receiver) } else { previous };
+            match dtype {
+                Some(dtype) if crate::semantics::storage_kind(e, dtype)? != "null" => Some(dtype.into()),
+                _ => None,
+            }
+        }
         Operation::Coalesce if crate::semantics::storage_kind(e, receiver)? == "null" => None,
         Operation::Coalesce | Operation::Compare(_) => Some(receiver.into()),
         Operation::Boolean(_) => Some(types.get("Bool")?.into()),
@@ -150,6 +166,8 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
     use Operation::*;
     let name = match operation {
         Coalesce => "coalesce",
+        Where => "where",
+        Choose => "choose",
         Compare(_) => "compare",
         Unary(_) => "unary",
         Boolean(_) => "boolean",
@@ -173,6 +191,25 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
     let mut nullable = receiver.value.nullable || arguments.iter().any(|a| a.value.nullable);
     let mut guards = Guards::default();
     match operation {
+        Where | Choose => {
+            if arguments.len() != 2 {
+                return Err(format!("{name} expects two arguments").into());
+            }
+            let (condition, yes, no) = if matches!(operation, Where) {
+                (&arguments[0], &receiver, &arguments[1])
+            } else {
+                (&receiver, &arguments[0], &arguments[1])
+            };
+            crate::metrics::require_scalar(condition.value.shape, name)?;
+            let condition_kind = crate::semantics::storage_kind(e, &condition.value.dtype)?;
+            crate::metrics::require_kind(&condition_kind, &["boolean", "null"], &condition.value.dtype, name)?;
+            for branch in [yes, no] { crate::metrics::require_scalar(branch.value.shape, name)?; }
+            let yes_kind = crate::semantics::storage_kind(e, &yes.value.dtype)?;
+            let no_kind = crate::semantics::storage_kind(e, &no.value.dtype)?;
+            crate::metrics::require_compatible(&yes_kind, &no_kind, &yes.value.dtype, &no.value.dtype, name)?;
+            returns = yes.value.dtype.clone();
+            nullable = yes.value.nullable || no.value.nullable;
+        }
         Coalesce => {
             for argument in &arguments {
                 crate::metrics::require_scalar(argument.value.shape, name)?;
@@ -337,6 +374,14 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
         };
         let a = leaf(&receiver);
         let node = match operation {
+            Where | Choose => {
+                let (condition, yes, no) = if matches!(operation, Where) {
+                    (leaf(&arguments[0]), a, leaf(&arguments[1]))
+                } else {
+                    (a, leaf(&arguments[0]), leaf(&arguments[1]))
+                };
+                Expression::Case { meta: Metadata::default(), branches: vec![crate::formula::Branch { when: condition, then_value: yes }], default: no }
+            }
             Coalesce => Expression::Coalesce {
                 meta: Metadata::default(),
                 arguments: std::iter::once(a)

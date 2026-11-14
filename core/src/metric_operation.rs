@@ -265,24 +265,7 @@ pub(crate) fn apply(
     let mut ordering = Vec::new();
     match operation {
         Operation::Compare | Operation::Unary | Operation::Boolean | Operation::NullCheck | Operation::Call => unreachable!("basic operations use the typed kernel"),
-        Operation::Coalesce => unreachable!("coalesce uses the typed kernel"),
-        Operation::Where => {
-            let condition = argument(&args[0], Some(&builtin(s, "Bool")?), &receiver, s, true)?;
-            check_kind(&condition, "boolean", "where condition", s)?;
-            let other = argument(&args[1], Some(&json!(receiver.dtype)), &receiver, s, true)?;
-            compatible(&receiver, &other, name, s)?;
-            nullable_value = nullable("any", &[receiver.clone(), other.clone()])?;
-            parents = vec![condition, receiver.clone(), other];
-        }
-        Operation::Choose => {
-            check_kind(&receiver, "boolean", name, s)?;
-            let yes = argument(&args[0], None, &receiver, s, true)?;
-            let no = argument(&args[1], Some(&json!(yes.dtype)), &receiver, s, true)?;
-            compatible(&yes, &no, name, s)?;
-            returns = json!(yes.dtype);
-            nullable_value = nullable("any", &[yes.clone(), no.clone()])?;
-            parents.extend([yes, no]);
-        }
+        Operation::Coalesce | Operation::Where | Operation::Choose => unreachable!("conditional operations use the typed kernel"),
         Operation::Case => {
             parents.clear();
             returns = builtin(s, "Null")?;
@@ -509,10 +492,7 @@ pub(crate) fn apply(
         let value = json!(receiver.node(key));
         let node = match operation {
             Operation::Compare | Operation::Unary | Operation::Boolean | Operation::NullCheck | Operation::Call => unreachable!("basic operations use the typed kernel"),
-            Operation::Coalesce => unreachable!("coalesce uses the typed kernel"),
-            Operation::Where | Operation::Choose => {
-                json!({"tag":"case","branches":[{"when":ids[0],"then_value":ids[1]}],"default":ids[2]})
-            }
+            Operation::Coalesce | Operation::Where | Operation::Choose => unreachable!("conditional operations use the typed kernel"),
             Operation::Case => {
                 json!({"tag":"case","branches":ids[..ids.len()-1].chunks(2).map(|v|json!({"when":v[0],"then_value":v[1]})).collect::<Vec<_>>(),"default":ids.last()})
             }
@@ -541,9 +521,7 @@ pub(crate) fn apply(
     }
     if matches!(
         operation,
-        Operation::Choose
-            | Operation::Where
-            | Operation::Case
+        Operation::Case
             | Operation::Map
 
     ) {

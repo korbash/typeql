@@ -12,6 +12,8 @@ pub(super) fn operation(
     use kernel::Operation as B;
     Ok(Some(match operation {
         Operation::Coalesce => B::Coalesce,
+        Operation::Where => B::Where,
+        Operation::Choose => B::Choose,
         Operation::Compare => B::Compare(operator(&options["operator"])?),
         Operation::Unary => B::Unary(operator(&options["operator"])?),
         Operation::Boolean => B::Boolean(operator(&options["operator"])?),
@@ -82,12 +84,11 @@ pub(super) fn apply(
     s: &Value,
     public: Option<PublicOperation>,
 ) -> Result<Value> {
-    let expected = crate::context::with_sets(|sets| {
-        kernel::argument_type(sets, &operation, &receiver.dtype, s)
-    })?
-    .map(Value::String);
     let mut parents = vec![receiver.clone()];
-    for arg in args {
+    for (position, arg) in args.iter().enumerate() {
+        let expected = crate::context::with_sets(|sets| {
+            kernel::argument_type(sets, &operation, &receiver.dtype, position, parents.get(1).map(|p| p.dtype.as_str()), s)
+        })?.map(Value::String);
         parents.push(argument(arg, expected.as_ref(), receiver, s, false)?);
     }
     let receiver_input = input(receiver)?;
@@ -120,7 +121,7 @@ pub(super) fn apply(
     let no = refs(output.guards.no);
     let expression = output.value.expression.intern()?;
     let formula = output.value.formula.intern()?;
-    if matches!(operation, kernel::Operation::Coalesce) {
+    if matches!(operation, kernel::Operation::Coalesce | kernel::Operation::Where | kernel::Operation::Choose) {
         let initial = crate::context::with_sets(|sets| {
             Ok(crate::semantics::scalar_type(
                 sets,

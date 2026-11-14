@@ -193,15 +193,15 @@ fn c4_fixed_errors_disappear_and_dependents_report_the_original_cause() {
 
 #[test]
 fn c4_unsupported_operation_rolls_back_without_publishing_a_model_error() {
-    assert_engine_failure_rolls_back(cross_module_graph(false),"demo/consumer.lua","i.a+1","i.a:where(i.a:gt(0),0)");
+    assert_engine_failure_rolls_back(cross_module_graph(false),"demo/consumer.lua","i.a+1","i.a:map({[0]=1},{default=0})");
 }
 
 #[test]
 fn c4_unsupported_model_factory_rolls_back_without_publishing_a_model_error() {
-    assert_engine_failure_rolls_back(items(ITEMS),"demo/model.lua","i.a+i.b","i.a:where(i.a:gt(0),0)");
+    assert_engine_failure_rolls_back(items(ITEMS),"demo/model.lua","i.a+i.b","i.a:map({[0]=1},{default=0})");
 }
 
-// Conditional call inference is the next unported kernel. Preserve transactional
+// Mapping is still unported. Preserve transactional
 // rollback and pending retry when replacing this reachable engine failure.
 fn assert_engine_failure_rolls_back(mut lsp:Lsp,path:&str,original:&str,unsupported:&str) {
     let before=lsp.report();
@@ -377,6 +377,13 @@ fn assert_saved_basic_operation(expression: &str, returns: &str, operation: &str
     let changed=lsp.inspect(222,json!({"cell":new}));
     assert!(changed["result"]["value"]["Metric"].is_object(),"{changed}");
     assert_eq!(changed["result"]["type_hash"],original["result"]["type_hash"],"changed formula retains its static type");
+}
+
+#[test]
+fn c2_saved_conditionals_recompute_without_consumer_lua() {
+    for expression in ["i.a:where(i.a:gt(0),i.a)","i.a:gt(0):choose(i.a,i.a)","(function() local select=i.a.where; return select(i.a,i.a:gt(0),i.a) end)()","(function() local select=i.a:gt(0).choose; return select(i.a:gt(0),i.a,i.a) end)()"] {
+        assert_saved_basic_operation(expression,"Number","call",json!({"tag":"case"}));
+    }
 }
 
 #[test]
@@ -1276,6 +1283,12 @@ fn c4_saved_unary_type_error_keeps_its_cause_and_repairs_without_consumer_lua() 
     assert_saved_scalar_type_error("-i.a","unary - is not available");
 }
 #[test]
+fn c4_saved_conditional_type_errors_keep_their_cause_and_repair_without_consumer_lua() {
+    for expression in ["i.a:where(true,0)","i.a:is_not_null():choose(i.a,0)"] {
+        assert_saved_scalar_type_error(expression,"literal type");
+    }
+}
+#[test]
 fn c4_saved_coalesce_type_error_keeps_its_cause_and_repairs_without_consumer_lua() {
     assert_saved_scalar_type_error("i.a:coalesce(0)","literal type");
 }
@@ -1318,6 +1331,17 @@ fn c2_coalesce_literal_fallback_has_the_canonical_integer_result() {
 }
 
 fn assert_coalesce_provider_type_change(expression:&str) {
+    assert_saved_provider_type_change(expression,"coalesce");
+}
+
+#[test]
+fn c2_conditionals_provider_only_nullable_type_change_replaces_consumer_type_and_plan() {
+    for expression in ["i.a:where(i.a:is_not_null(),i.fallback)","i.a:is_not_null():choose(i.a,i.fallback)"] {
+        assert_saved_provider_type_change(expression,"case");
+    }
+}
+
+fn assert_saved_provider_type_change(expression:&str,plan_tag:&str) {
     let provider="local tq=require('typeql')\nlocal p=tq.project()\nlocal Item=p:dimension('Item',tq.Number)\np:metric(Item,'a',tq.Number|tq.Null)\np:metric(Item,'fallback',tq.Integer)\nreturn {project=p,Item=Item}\n";
     let consumer=format!("local tq=require('typeql')\nlocal provider=require('demo.provider')\nlocal p,Item=provider.project,provider.Item\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\np:metric(Item,'total',function(i) return {expression} end)\nreturn true\n");
     let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn function() return provider end\n";
@@ -1332,6 +1356,6 @@ fn assert_coalesce_provider_type_change(expression:&str) {
     let integer=lsp.inspect(233,json!({"namespace":"@sdk","name":"Integer"}));let integer=lsp.inspect(234,json!({"cell":integer[0]["cell"]}));
     assert_eq!(changed["result"]["type"]["Metric"]["result"],integer["result"]["type"]["Set"]);
     let body=lsp.inspect(235,json!({"cell":changed["formula"]["inputs"][1]["Cell"]}));
-    assert_eq!(body["result"]["value"]["Metric"]["expression"]["Node"]["tag"],"coalesce");
+    assert_eq!(body["result"]["value"]["Metric"]["expression"]["Node"]["tag"],plan_tag);
     assert_ne!(changed["formula"]["inputs"][1],original["formula"]["inputs"][1]);
 }

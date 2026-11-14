@@ -142,8 +142,6 @@ impl Graph {
             if basic.default_zero && (args.is_empty() || args[0]["kind"]=="nil") {args=vec![json!({"kind":"number","value":0})];}
             basic.operation.transport()
         } else {match name {
-            "where" => ("where", json!({})),
-            "choose" => ("choose", json!({})),
             "min" | "max" | "sum" | "avg" | "count" | "uniq" => {
                 ("aggregate", json!({"aggregate":name}))
             }
