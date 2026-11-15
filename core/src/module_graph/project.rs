@@ -111,7 +111,7 @@ impl Graph {
                 name,
                 &CellName {
                     cell,
-                    metadata: json!({"facade":facade,"order":p.namespace_order.len()}),
+                    metadata: json!({"facade":facade,"order":p.namespace_order.len(),"definition":record["location"]}),
                 },
             )
         })?;
@@ -148,6 +148,24 @@ impl Graph {
         let namespace=text(&record["namespace"])?;
         crate::context::with(|c|c.store.cell_bind(namespace,&format!("@include/{}",cell.0),&CellName{cell:cell.clone(),metadata:json!({"definition":record["location"]})}))?;
         Ok(())
+    }
+    /// Read the ordinary selector without publishing an inspection cell or Scope.
+    pub(super) fn editor_candidates(&self, request:&Value)->Result<Value> {
+        let receiver=self.reference_cell(&request["receiver"])?;
+        let key=Self::file_scope_key(request);
+        let formula=CellFormula{operation:"lookup-read".into(),inputs:vec![crate::storage::CellInput::Cell(receiver)],
+            literals:json!({"lookup":{"method":"interface","file_scope":key}})};
+        let mut evaluator=cell_evaluator()?;
+        let decision=evaluator.select_decision(&formula,|key|crate::context::with(|c|c.store.cell_selector_bindings(key)),
+            |cell|crate::context::with(|c|Ok((c.store.cell_formula(cell)?.ok_or("missing editor input")?,c.store.cell_result_required(cell)?))))?;
+        let mut candidates=Vec::new();
+        for (index,(key,cell)) in decision.candidates.iter().enumerate() {
+            let binding=crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.name))?.into_iter().find(|binding|binding.cell==*cell).ok_or("missing editor candidate")?;
+            let mut row=decision.declarations[index].clone();
+            row["reference"]=json!(binding.metadata["facade"].as_u64().filter(|id|crate::context::with(|c|c.store.read_definition(*id)).is_ok_and(|body|body["cell"]==cell.0)));
+            row["definition"]=binding.metadata["definition"].clone();row["doc"]=binding.metadata["doc"].clone();candidates.push(row);
+        }
+        Ok(json!({"response":decision.response,"candidates":candidates}))
     }
     pub(super) fn file_entries(&self,request:&Value)->Result<Value> {
         let scope=self.existing_scope(request)?.map(|(_,scope)|scope).unwrap_or_default();

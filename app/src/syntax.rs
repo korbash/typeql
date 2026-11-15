@@ -632,6 +632,70 @@ fn bindings(
     result
 }
 
+/// Navigate conservative Lua aliases to a namespace declaration. This is only
+/// a source address: the reader must validate the executed Name at that address.
+/// Assignments and parameters are deliberately unsupported, rather than guessed.
+pub(crate) fn saved_namespace_reference(source:&str, offset:usize, expression:&str)->Option<serde_json::Value> {
+    fn clean_string(s:&str)->Option<String> {
+        let s=s.trim();let quote=s.chars().next()?;
+        if !matches!(quote,'\''|'"') || !s.ends_with(quote) || s.len()<2 {return None}
+        let value=&s[1..s.len()-1];
+        (!value.contains(['\\','\n','\r',quote])).then(||value.to_owned())
+    }
+    fn unsafe_name(source:&str,node:Node<'_>,name:&str)->bool {
+        if node.kind()=="parameters" && named_children(node).iter().any(|n|text(source,*n)==name) {return true}
+        if node.kind()=="assignment_statement" && node.parent().is_none_or(|p|p.kind()!="variable_declaration") {
+            if assignment_parts(node).is_some_and(|(vars,_)|named_children(vars).iter().any(|n|text(source,*n)==name)) {return true}
+        }
+        named_children(node).into_iter().any(|child|unsafe_name(source,child,name))
+    }
+    fn walk(source:&str,tree:&Tree,expression:&str,bindings:&[Binding],depth:usize)->Option<serde_json::Value> {
+        if depth>32 {return None}
+        // Parse as an initializer so the expression grammar is unambiguous.
+        let wrapped=format!("local __alias = {expression}");let expr_tree=parse(&wrapped).ok()?;
+        let assignment=named_children(expr_tree.root_node()).into_iter().next()?;
+        let assign=named_children(assignment).into_iter().find(|n|n.kind()=="assignment_statement")?;
+        let (_,values)=assignment_parts(assign)?;let expr=values.named_child(0)?;
+        match expr.kind() {
+            "identifier"=>{
+                let name=text(&wrapped,expr);
+                if unsafe_name(source,tree.root_node(),&name) {return None}
+                let (index,binding)=bindings.iter().enumerate().rev().find(|(_,b)|b.name==name)?;
+                let mut reference=walk(source,tree,&binding.expression,&bindings[..index],depth+1)?;
+                if reference.get("line").is_none() {
+                    reference["line"]=serde_json::json!(source[..binding.declaration_start_offset.saturating_sub(1)].bytes().filter(|b|*b==b'\n').count()+1);
+                }
+                Some(reference)
+            },
+            "dot_index_expression"=>{
+                let table=expr.child_by_field_name("table")?;let field=expr.child_by_field_name("field")?;
+                let mut reference=walk(source,tree,&text(&wrapped,table),bindings,depth+1)?;
+                reference["members"].as_array_mut()?.push(serde_json::json!(text(&wrapped,field)));Some(reference)
+            },
+            "function_call"=>{
+                let call=expr.child_by_field_name("name")?;
+                if call.kind()!="dot_index_expression" {return None}
+                let receiver=text(&wrapped,call.child_by_field_name("table")?);
+                let method=text(&wrapped,call.child_by_field_name("field")?);
+                if method!="namespace" {return None}
+                if unsafe_name(source,tree.root_node(),&receiver) {return None}
+                let tq=bindings.iter().rev().find(|b|b.name==receiver)?;
+                let compact=tq.expression.replace(' ',"");
+                if !matches!(compact.as_str(),"require('typeql')"|"require(\"typeql\")") {return None}
+                let args=expr.child_by_field_name("arguments")?;
+                if args.named_child_count()!=1 {return None}
+                let namespace=clean_string(&text(&wrapped,args.named_child(0)?))?;
+                // The caller binding owns this initializer; locate that exact source.
+                Some(serde_json::json!({"namespace":namespace,"members":[]}))
+            },_=>None
+        }
+    }
+    let tree=parse(source).ok()?;let node=tree.root_node().descendant_for_byte_range(offset.min(source.len()),offset.min(source.len()))?;
+    let bindings=bindings(source,&tree,node,offset);
+    let reference=walk(source,&tree,expression,&bindings,0)?;
+    reference.get("line")?;Some(reference)
+}
+
 fn model_name_hover(source: &str, tree: &Tree, offset: usize) -> Option<HoverSyntax> {
     let node = node_at(tree.root_node(), source.len(), offset)?;
     let token =
@@ -878,7 +942,7 @@ pub fn completion(source: &str, position: Position) -> Result<Option<CompletionS
         return Ok(None);
     }
     let field = text(&completed, identifier);
-    let prefix = field.replace(COMPLETION_SENTINEL, "");
+    let prefix = field.split_once(COMPLETION_SENTINEL).map(|(prefix, _)|prefix).unwrap_or("").to_owned();
     let original_tree = parse(source)?;
     let cursor_node = node_at(
         original_tree.root_node(),

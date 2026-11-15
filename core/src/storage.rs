@@ -78,11 +78,6 @@ impl Store {
             &serde_json::json!({"method":"definition_get","id":id}),
         )
     }
-    pub(crate) fn binding_object(&self, value: &serde_json::Value) -> Result<Option<u64>> {
-        let value = serde_json::from_value(value.clone())
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        facade::binding_object(self, &value)
-    }
     pub(crate) fn saved_source(&self, path: &str) -> Result<serde_json::Value> {
         let file = self
             .source_record(path)?
@@ -176,7 +171,7 @@ pub(crate) enum LexicalObject {
     Value(Option<u64>),
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 34; // Remove the inferred type cache.
+const SCHEMA_VERSION: u32 = 35; // Namespace Names retain executed constructor locations.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 6;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");

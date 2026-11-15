@@ -79,7 +79,7 @@ fn read_editor(host: &Host, operation: &str, request: &Value) -> Result<Value, S
     let declaration = (request["syntax"]["role"] == "member"
         && request["syntax"]["runtime_expression"].as_str() == Some(expression))
         .then(|| request["syntax"]["identifier"].clone());
-    let packet = host.read_model(json!({"operation":operation,"path":crate::platform::normalized(&crate::platform::uri_path(uri)?),"offset":offset,"expression":expression,"declaration":declaration}))?;
+    let packet = host.read_model(json!({"operation":operation,"path":crate::platform::normalized(&crate::platform::uri_path(uri)?),"offset":offset,"expression":expression,"declaration":declaration,"namespace_reference":crate::syntax::saved_namespace_reference(request["source"].as_str().unwrap_or(""),offset as usize,expression)}))?;
     Ok(crate::native_lsp::render(operation, request, &packet).unwrap_or_else(empty))
 }
 fn receive_reply(

@@ -193,7 +193,7 @@ fn read_expression(
 ) -> Result<Value, CoreError> {
     let missing = || json!({"descriptor":null,"revision":store.read_revision()});
     let path = request["path"].as_str().ok_or("missing read path")?;
-    let offset = request["offset"].as_u64().ok_or("missing read offset")?;
+
     let expression = request["expression"]
         .as_str()
         .ok_or("missing read expression")?;
@@ -204,9 +204,9 @@ fn read_expression(
     {
         return Ok(missing());
     }
-    use crate::storage::LexicalObject;
+
     let declaration = &request["declaration"];
-    let mut id = if let (Some(name), Some(line)) = (declaration["name"].as_str(), declaration["range"]["start"]["line"].as_u64()) {
+    let id = if let (Some(name), Some(line)) = (declaration["name"].as_str(), declaration["range"]["start"]["line"].as_u64()) {
         // Positions identify a published export for editor presentation only;
         // they never supply DSL visibility or immutable Cell identity.
         let mut matches = std::collections::BTreeSet::new();
@@ -226,31 +226,29 @@ fn read_expression(
         let facade = engine.request(json!({"operation":"module_graph","method":"namespace_member","namespace":namespace,"name":name}))?;
         let Some(id) = facade.as_u64() else { return Ok(missing()); };
         id
-    } else { match store.lexical_object(path, offset, parts[0])? {
-        LexicalObject::Container if request["operation"] == "hover" && parts.len() == 1 => {
-            let mut packet = missing();
-            packet["object"] = json!({"kind":"Group"});
-            return Ok(packet);
-        }
-        LexicalObject::SdkModule => {
-            let mut packet = missing();
-            if parts.len() == 1 {
-                packet["object"] = json!({"kind":"Module"});
+    } else {
+        let reference=&request["namespace_reference"];
+        let Some(namespace)=reference["namespace"].as_str() else {return Ok(missing())};
+        let line=reference["line"].as_u64();
+        if !store.cell_candidates(crate::storage::PROJECT_NAMESPACES,namespace)?.iter().any(|binding|
+            binding.metadata["definition"]["line"].as_u64()==line && binding.metadata["definition"]["path"].as_str().is_some_and(|p|store.canonical_file_path(p)==store.canonical_file_path(path))) {return Ok(missing())}
+        let members=reference["members"].as_array().ok_or("missing namespace members")?;
+        if members.is_empty() {
+            let mut entries=Vec::new();
+            for name in engine.request(json!({"operation":"module_graph","method":"namespace_names","namespace":namespace}))?.as_array().into_iter().flatten().filter_map(Value::as_str) {
+                let value=engine.request(json!({"operation":"module_graph","method":"namespace_member","namespace":namespace,"name":name}))?;
+                if let Some(id)=value.as_u64() {let child=describe(store,engine,id,name,&mut HashSet::new())?;entries.push(json!({"name":name,"kind":store.read_definition(id)?["kind"],"typeLabel":child["type"]["name"]}));}
             }
-            return Ok(packet);
+            return Ok(json!({"descriptor":{"kind":"namespace","name":namespace,"members":entries},"revision":store.read_revision()}));
         }
-        LexicalObject::Value(Some(id)) => id,
-        LexicalObject::Container
-        | LexicalObject::Value(None)
-        | LexicalObject::Uncaptured => return Ok(missing()),
-    }};
-    for part in parts[if declaration.is_object() { parts.len() } else { 1 }..].iter() {
-        let object = store.read_definition(id)?;
-        let Some(child) = member(&store, &object, part)? else {
-            return Ok(missing());
-        };
-        id = child;
-    }
+        let Some(name)=members[0].as_str() else {return Ok(missing())};
+        let value=engine.request(json!({"operation":"module_graph","method":"namespace_member","namespace":namespace,"name":name}))?;
+        let Some(mut current)=value.as_u64() else {return Ok(missing())};
+        for part in &members[1..] {
+            let Some(child)=member(&store.read_definition(current)?,part.as_str().unwrap_or(""))? else {return Ok(missing())};current=child;
+        }
+        current
+    };
     let object = store.read_definition(id)?;
     if object["kind"] == "Error" {
         return Err(object["message"]
@@ -274,39 +272,31 @@ fn read_expression(
             &mut seen,
         )?
     };
-    let bindings=engine.request(json!({"operation":"storage","method":"lexical_get","path":path,"offset":offset,"ordinal":1}))?;
-    let dtype = if object["kind"] == "Dimension" {
-        object.clone()
-    } else {
-        object["syntax"]["dtype"]
-            .as_u64()
-            .map(|id| store.read_definition(id))
-            .transpose()?
-            .unwrap_or(Value::Null)
+    let dtype=if object["kind"]=="Dimension" {object.clone()} else {
+        object["syntax"]["dtype"].as_u64().map(|id|store.read_definition(id)).transpose()?.unwrap_or(Value::Null)
     };
-    if let Some(key) = dtype["key"].as_str() {
-        let boolean = engine.with(|| {
-            crate::context::with_sets(|sets| {
-                let node = sets.node(key)?;
-                Ok(node.tag == "atom" && node.primitive == "boolean")
-            })
-        })?;
+    if let Some(key)=dtype["key"].as_str() {
+        let boolean=engine.with(||crate::context::with_sets(|sets| {
+            let node=sets.node(key)?;Ok(node.tag=="atom" && node.primitive=="boolean")
+        }))?;
         if boolean {
-            // Use the shared presentation rule before lexical aliases:
-            // a Boolean without a visible alias is false | true in Lua.
-            let form = engine.request(json!({"operation":"sets","method":"display_form","left":key,"bool":key,"aliases":[],"names":{}}))?;
-            descriptor["type"]["name"] = form["value"]["name"].clone();
-        }
-        if let Some((name, definition)) = alias(&engine, &store, &bindings, key)? {
-            descriptor["type"]["name"] = json!(name);
-            descriptor["type"]["definition"] = definition;
+            let form=engine.request(json!({"operation":"sets","method":"display_form","left":key,"bool":key,"aliases":[],"names":{}}))?;
+            descriptor["type"]["name"]=form["value"]["name"].clone();
         }
     }
-    if let Some(key) = descriptor["domain"]["key"].as_str() {
-        if let Some((name, definition)) = alias(&engine, &store, &bindings, key)? {
-            descriptor["domain"]["name"] = json!(name);
-            descriptor["domain"]["definition"] = definition;
+    if matches!(object["kind"].as_str(),Some("Dimension"|"Expression")) {
+        let selection=engine.request(json!({"operation":"module_graph","method":"editor_candidates","receiver":id,"scope":{"path":path}}))?;
+        let mut metrics=Vec::new();
+        for name in selection["response"]["value"]["names"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let entry=&selection["response"]["value"]["entries"][name];
+            let best=entry["best"].as_array().ok_or("missing completion candidates")?;
+            if best.len()!=1 {continue}
+            let Some(candidate)=selection["candidates"].as_array().into_iter().flatten().find(|c|c["id"]==best[0]["id"]) else {continue};
+            let Some(reference)=candidate["reference"].as_u64() else {continue};
+            let child=describe(store,engine,reference,name,&mut HashSet::new())?;
+            metrics.push(json!({"name":name,"typeLabel":child["type"]["name"],"definition":candidate["definition"],"description":candidate["doc"],"applicability":if entry["full"]==true{"full"}else{"partial"}}));
         }
+        descriptor["metrics"]=json!(metrics);
     }
     for metric in descriptor["metrics"].as_array_mut().into_iter().flatten() {
         metric["origin"] = json!(if metric["definition"]["path"].as_str() == Some(path) {
@@ -317,32 +307,14 @@ fn read_expression(
     }
     Ok(json!({"id":id,"object":object,"descriptor":descriptor,"revision":store.read_revision()}))
 }
-fn member(store: &Store, object: &Value, name: &str) -> Result<Option<u64>, CoreError> {
+fn member(object: &Value, name: &str) -> Result<Option<u64>, CoreError> {
     if let Some(id) = object["members"]
         .get(format!("s:{name}"))
         .and_then(Value::as_u64)
     {
         return Ok(Some(id));
     }
-    // Inherited declarations still require application to the view's source;
-    // their catalog entry is not a ready value of this member.
-    let catalog = object["owner"]["catalog"]
-        .as_array()
-        .filter(|_| object["owner"]["view"] != true || object["owner"]["row_fields"] == true);
-    let mut result = None;
-    for id in catalog.into_iter().flatten().filter_map(Value::as_u64) {
-        let entry = store.read_definition(id)?;
-        if entry["syntax"]["name"] == name {
-            if result.is_some() {
-                return Ok(None);
-            }
-            result = Some(id);
-        }
-    }
-    if let Some(dtype) = object["syntax"]["dtype"].as_u64() {
-        return member(store, &store.read_definition(dtype)?, name);
-    }
-    Ok(result)
+    Ok(None)
 }
 fn describe(
     store: &Store,
@@ -390,27 +362,7 @@ fn describe(
         }
         _ => return Ok(Value::Null),
     };
-    let mut metrics = Vec::new();
-    for id in dtype["owner"]["catalog"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|_| dtype["owner"]["view"] != true || dtype["owner"]["row_fields"] == true)
-        .filter_map(Value::as_u64)
-    {
-        let child = store.read_definition(id)?;
-        let syntax = &child["syntax"];
-        if child["kind"] != "Expression" || !syntax["name"].is_string() {
-            continue;
-        }
-        let dtype = syntax["dtype"]
-            .as_u64()
-            .map(|id| store.read_definition(id))
-            .transpose()?
-            .unwrap_or(Value::Null);
-        metrics.push(json!({"name":syntax["name"],"typeLabel":dtype["name"],"typeDefinition":dtype["definition"],"definition":syntax["definition"],"description":syntax["doc"],"applicability":"full","projection":[],"origin":"declared"}));
-    }
-    metrics.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    let metrics: Vec<Value> = Vec::new();
     let mut storage = engine
         .request(json!({"operation":"sets","method":"storage","left":dtype["key"]}))
         .map(|v| v["value"].clone())
@@ -506,73 +458,3 @@ fn published_location(store: &Store, object: &Value) -> Result<Value, CoreError>
     }
 }
 
-/// Resolve presentation aliases through the indexed lexical inventory. A group
-/// is queried by type key, so this does not enumerate a large project graph.
-fn alias(
-    engine: &crate::Engine,
-    store: &Store,
-    bindings: &Value,
-    key: &str,
-) -> Result<Option<(String, Value)>, CoreError> {
-    fn walk(
-        engine: &crate::Engine,
-        store: &Store,
-        id: u64,
-        name: &str,
-        key: &str,
-        depth: usize,
-        seen: &mut HashSet<u64>,
-        out: &mut Vec<(String, Value)>,
-    ) -> Result<(), CoreError> {
-        if depth > 3 || !seen.insert(id) {
-            return Ok(());
-        }
-        let value = store.read_definition(id)?;
-        if value["kind"] == "Dimension" {
-            if value["key"].as_str() == Some(key) {
-                out.push((name.into(), value["definition"].clone()));
-            }
-        } else if matches!(value["kind"].as_str(), Some("Group" | "Namespace")) {
-            let rows=engine.request(json!({"operation":"storage","method":"definition_visible","scope":id,"types":[key]}))?;
-            if let Some(rows) = rows.as_array() {
-                for row in rows {
-                    if let (Some(id), Some(name)) = (row["id"].as_u64(), row["name"].as_str()) {
-                        let child = store.read_definition(id)?;
-                        out.push((name.into(), child["definition"].clone()));
-                    }
-                }
-            } else if let Some(members) = value["members"].as_object() {
-                for (name, id) in members {
-                    if let (Some(name), Some(id)) = (name.strip_prefix("s:"), id.as_u64()) {
-                        walk(engine, store, id, name, key, depth + 1, seen, out)?;
-                    }
-                }
-            }
-        } else if value["kind"] == "LexicalMap" {
-            for (name, entry) in value["members"].as_object().into_iter().flatten() {
-                if let (Some(name), Some(id)) = (name.strip_prefix("s:"), entry["value"].as_u64()) {
-                    walk(engine, store, id, name, key, depth + 1, seen, out)?;
-                }
-            }
-        }
-        seen.remove(&id);
-        Ok(())
-    }
-    let mut out = Vec::new();
-    for (name, binding) in bindings.as_object().into_iter().flatten() {
-        if let Some(id) = store.binding_object(&binding["value"])? {
-            walk(
-                engine,
-                store,
-                id,
-                name,
-                key,
-                0,
-                &mut HashSet::new(),
-                &mut out,
-            )?;
-        }
-    }
-    out.sort_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then(a.cmp(b)));
-    Ok(out.into_iter().next())
-}

@@ -13,7 +13,6 @@ fn large_saved_models_ignore_unsaved_text_with_default_and_overridden_disk_store
 }
 
 #[test]
-#[ignore = "migration step 4: namespace/local saved completion not yet ported"]
 fn large_saved_models_complete_fields_with_default_and_overridden_disk_stores() {
     saved_model_inputs(true);
 }
@@ -34,8 +33,9 @@ fn saved_model_inputs(check_completion: bool) {
             "padding".repeat(40000),
             r#"
 local tq = require('typeql')
+local builds=assert(io.open('builds','a'));builds:write('x');builds:close()
 local ns=tq.namespace('inputs');ns.Item=tq.dimension(tq.Number);ns.field=tq.metric(ns.Item,tq.String)
-tq.use('inputs');local model=ns.Item
+tq.use('inputs');tq.use('inputs',{rename={field='renamed'}});local model=ns.Item
   local value = model.field
 return true
 "#
@@ -76,6 +76,23 @@ return true
                 json!({"jsonrpc":"2.0","id":4,"method":"textDocument/completion","params":{"textDocument":{"uri":model_uri},"position":{"line":completion_line,"character":"  local value = model.".len()}}}),
             );
         }
+        if check_completion {
+            let namespace_line=model[..model.find("tq.use('inputs');").unwrap()].matches('\n').count();
+            // Both namespace and dimension aliases read the same saved Names.
+            for id in [6, 7] {
+                send(json!({"jsonrpc":"2.0","id":id,"method":"textDocument/completion","params":{"textDocument":{"uri":model_uri},"position":{"line":namespace_line,"character":model.lines().nth(namespace_line).unwrap().find("ns.Item").unwrap()+3}}}));
+            }
+            let value_line=model[..model.find("  local value = model.field").unwrap()].matches('\n').count();
+            send(json!({"jsonrpc":"2.0","id":8,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":{"line":value_line,"character":17}}}));
+            send(json!({"jsonrpc":"2.0","id":9,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":{"line":namespace_line,"character":model.lines().nth(namespace_line).unwrap().find("ns.Item").unwrap()+1}}}));
+        }
+        if check_completion {
+            let line=model[..model.find("tq.use('inputs');").unwrap()].matches('\n').count();
+            let character=model.lines().nth(line).unwrap().find("ns.Item").unwrap();
+            send(json!({"id":10,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":{"line":line+2,"character":character+1}}}));
+            send(json!({"id":11,"method":"textDocument/completion","params":{"textDocument":{"uri":model_uri},"position":{"line":line+2,"character":character+3}}}));
+            send(json!({"id":12,"method":"typeql/rebuildReport","params":{}}));
+        }
         send(json!({"jsonrpc":"2.0","id":5,"method":"shutdown","params":null}));
         send(json!({"jsonrpc":"2.0","method":"exit","params":null}));
         let mut command = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"));
@@ -101,6 +118,10 @@ return true
         let mut reader = BufReader::new(child.stdout.take().unwrap());
         let mut replies = Vec::new();
         for message in input {
+            if message["id"]==10 {
+                fs::write(root.join("demo/model.lua"),format!("-- shifted constructor\n\n{model}")).unwrap();
+                write_message(&mut writer,&json!({"jsonrpc":"2.0","method":"textDocument/didSave","params":{"textDocument":{"uri":model_uri}}})).unwrap();
+            }
             write_message(&mut writer, &message).unwrap();
             if message.get("id").is_some() {
                 let reply = loop {
@@ -142,6 +163,27 @@ return true
                 "{completion}"
             );
         }
+        if check_completion {
+            let items=&replies.iter().find(|r|r["id"]==4).unwrap()["result"]["items"];
+            assert!(items.as_array().unwrap().iter().any(|i|i["label"]=="renamed"),"{items}");
+            for id in [6,7,11] {
+                let reply=replies.iter().find(|r|r["id"]==id).unwrap();
+                let items=reply["result"]["items"].as_array().unwrap();
+                assert!(items.iter().any(|i|i["label"]=="Item"),"{reply}");
+                assert!(items.iter().any(|i|i["label"]=="field"),"{reply}");
+                assert!(!items.iter().any(|i|i["label"]=="renamed"),"{reply}");
+            }
+            for (id,expected) in [(8,"dimension"),(9,"namespace"),(10,"namespace")] {
+                let reply=replies.iter().find(|r|r["id"]==id).unwrap();
+                assert!(reply["result"]["contents"]["value"].as_str().is_some_and(|v|v.contains(expected)),"{reply}");
+            }
+        }
+        if check_completion {
+            let report=&replies.iter().find(|r|r["id"]==12).unwrap()["result"];
+            assert_eq!(report["attempt"]["modules_executed"],0,"{report}");
+            assert_eq!(report["attempt"]["new_cells"],0,"{report}");
+        }
+        assert_eq!(fs::read(root.join("builds")).unwrap(),b"x","editor requests must not execute model Lua");
         assert_eq!(root.join(".typeql/graph.redb").is_file(), durable);
         assert_eq!(root.join(".typeql/model.redb").is_file(), !durable);
         if durable {

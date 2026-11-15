@@ -87,7 +87,10 @@ pub(crate) fn render(operation: &str, request: &Value, packet: &Value) -> Option
         items.sort_by(|a, b| a["sortText"].as_str().cmp(&b["sortText"].as_str()));
         return Some(json!({"isIncomplete":false,"items":items}));
     }
-    if operation != "hover" || kind == "namespace" {
+    if operation == "hover" && kind == "namespace" {
+        return Some(json!({"contents":{"kind":"markdown","value":format!("**namespace:** `{}`",doc["name"].as_str().unwrap_or(""))}}));
+    }
+    if operation != "hover" {
         return None;
     }
     let name = doc["name"].as_str().unwrap_or("");

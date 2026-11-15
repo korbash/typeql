@@ -77,6 +77,7 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
     crate::context::with(|c| {
         let mut graph = c.module_graph.borrow_mut();
         match request["method"].as_str().unwrap_or("") {
+            "editor_candidates" => {graph.flush()?;graph.editor_candidates(request)},
             "file_entries" => {graph.flush()?;graph.file_entries(request)},
             "namespace_catalog" => {graph.flush()?;graph.namespace_catalog()},
             "namespace_exports" => {graph.flush()?;graph.namespace_exports(&request["value"])},

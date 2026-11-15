@@ -2,7 +2,7 @@
 //! Namespace exports do not grant visibility and source positions never rank.
 use super::*;
 impl Graph {
-    pub(super) fn file_scope_key(record:&Value)->crate::storage::CellNameKey {
+    pub(in crate::module_graph) fn file_scope_key(record:&Value)->crate::storage::CellNameKey {
         crate::storage::CellNameKey{namespace:crate::scope::FILE_SCOPES.into(),name:crate::context::with(|c|c.store.canonical_file_path(record["scope"]["path"].as_str().or_else(||record["location"]["path"].as_str()).unwrap_or("")))}
     }
     pub(in crate::module_graph) fn existing_scope(&self,record:&Value)->Result<Option<(CellId,crate::scope::FileScope)>> {
