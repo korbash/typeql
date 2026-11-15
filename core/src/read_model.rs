@@ -193,6 +193,7 @@ fn read_expression(
 ) -> Result<Value, CoreError> {
     let missing = || json!({"descriptor":null,"revision":store.read_revision()});
     let path = request["path"].as_str().ok_or("missing read path")?;
+    if !store.source_has_module(path)? { return Ok(missing()); }
 
     let expression = request["expression"]
         .as_str()

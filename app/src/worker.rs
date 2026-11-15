@@ -57,11 +57,11 @@ fn read_editor(host: &Host, operation: &str, request: &Value) -> Result<Value, S
     };
     let expression = if operation == "completion" {
         request["syntax"]["receiver"].as_str()
-    } else if matches!(
-        request["syntax"]["role"].as_str(),
-        Some("method" | "metric_field")
-    ) {
-        // These roles need call/member resolution (migration step 4).
+    } else if request["syntax"]["role"] == "method" {
+        // Describe the saved receiver's interface, never execute the call.
+        request["syntax"]["receiver"].as_str()
+    } else if request["syntax"]["role"] == "metric_field" {
+        // Legacy row/schema fields need the owned source kernels (step 5).
         None
     } else {
         request["syntax"]["runtime_expression"]

@@ -271,6 +271,14 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     }
     let (mut functions, mut common) = (Vec::new(), Vec::new());
     for (_, mut item) in descriptors {
+        if let Ok((result, min, max)) = call_signature(item["name"].as_str().unwrap_or("")) {
+            // Method arity excludes the receiver passed to the scalar call.
+            item["signature"] = json!({
+                "result": result,
+                "min_arguments": min.saturating_sub(1),
+                "max_arguments": if max == usize::MAX { None } else { Some(max.saturating_sub(1)) }
+            });
+        }
         let specific = item.as_object_mut().unwrap().remove("specific") == Some(json!(true));
         if specific {
             functions.push(item)

@@ -58,6 +58,19 @@ local repeated_value=file_alias.short_1
 require('demo.empty')
 -- helper namespace scenario
 local chain_value=chain_again.renamed
+local standard_value=ns.Item
+local short=tq.ns('inputs')
+local short_value=short.Item
+if false then
+  local emoji='😀';local numeric=ns.number_field:abs()
+  local bad=ns.field:abs()
+  local unknown=ns.number_field:missing_method()
+  local anonymous=(function() return ns.number_field end)():abs()
+  local textual=file_alias.short_1:upper()
+  local dynamic=file_alias.short_1:abs()
+  local missing_ns=tq.ns('missing.saved')
+  local missing_value=missing_ns.Item
+end
 local imported=tq.import('inputs','Item')
 local imported_alias=imported
 local imported_value=imported_alias.renamed
@@ -73,7 +86,7 @@ return true
             "local foreign=require('demo.helper')()\nlocal foreign_value=foreign.Item"
         } else { "" });
         fs::write(root.join("demo/model.lua"), &model).unwrap();
-        let source = "local s = require('demo.model')()\nlocal value = s.Model.field\n";
+        let source = "local s = require('demo.model')()\nlocal value = s.Model.field\nlocal tq=require('typeql')\nlocal outside=tq.ns('inputs')\nlocal ref=outside.Item\n";
         fs::write(root.join("view.lua"), source).unwrap();
         let uri = typeql_lsp::platform::file_uri(&root.join("view.lua"));
         let mut input = Vec::new();
@@ -135,6 +148,30 @@ return true
                 let line=model[..model.find(needle).unwrap()].matches('\n').count();
                 send(json!({"id":id,"method":method,"params":{"textDocument":{"uri":model_uri},"position":{"line":line,"character":character}}}));
             }
+            for (id,needle,token,method) in [
+                (29,"local short_value=short.Item","Item","hover"),
+                (30,"local short_value=short.Item","Item","definition"),
+                (31,"local short_value=short.Item","Item","completion"),
+                (32,"local numeric=ns.number_field:abs()","abs","hover"),
+                (33,"local bad=ns.field:abs()","abs","hover"),
+                (34,"local unknown=ns.number_field:missing_method()","missing_method","hover"),
+                (35,"local dynamic=file_alias.short_1:abs()","abs","hover"),
+                (36,"local missing_value=missing_ns.Item","Item","hover"),
+                (38,"local missing_value=missing_ns.Item","Item","definition"),
+                (39,"local missing_value=missing_ns.Item","Item","completion"),
+                (40,"local anonymous=(function() return ns.number_field end)():abs()","abs","hover"),
+                (41,"local short_value=short.Item","short.Item","hover"),
+                (42,"local standard_value=ns.Item","Item","definition"),
+                (43,"local textual=file_alias.short_1:upper()","upper","hover"),
+            ] {
+                let line=model[..model.find(needle).unwrap()].matches('\n').count();
+                let text=model.lines().nth(line).unwrap();
+                let character=text[..text.find(token).unwrap()].encode_utf16().count();
+                send(json!({"id":id,"method":format!("textDocument/{method}"),"params":{"textDocument":{"uri":model_uri},"position":{"line":line,"character":character}}}));
+            }
+            for (id,method) in [(45,"hover"),(46,"definition"),(47,"completion")] {
+                send(json!({"id":id,"method":format!("textDocument/{method}"),"params":{"textDocument":{"uri":uri},"position":{"line":4,"character":"local ref=outside.".len()}}}));
+            }
             let empty_uri=typeql_lsp::platform::file_uri(&root.join("demo/empty.lua"));
             send(json!({"id":27,"method":"textDocument/completion","params":{"textDocument":{"uri":empty_uri},"position":{"line":3,"character":"local value=absent.".len()}}}));
             send(json!({"id":28,"method":"textDocument/hover","params":{"textDocument":{"uri":uri},"position":{"line":1,"character":15}}}));
@@ -147,6 +184,12 @@ return true
             send(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":model_uri}}}));
             send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":model_uri,"languageId":"lua","version":2,"text":"ignored unsaved text"}}}));
             send(json!({"id":25,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":{"line":repeated_line,"character":"local repeated_value=file_alias.short".len()}}}));
+            let line=model[..model.find("local dynamic=file_alias.short_1:abs()").unwrap()].matches('\n').count()+2;
+            let character=model.lines().nth(line-2).unwrap().find("abs").unwrap();
+            send(json!({"id":37,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":{"line":line,"character":character}}}));
+            let line=model[..model.find("local textual=file_alias.short_1:upper()").unwrap()].matches('\n').count()+2;
+            let character=model.lines().nth(line-2).unwrap().find("upper").unwrap();
+            send(json!({"id":44,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":{"line":line,"character":character}}}));
             send(json!({"id":12,"method":"typeql/rebuildReport","params":{}}));
         }
         if helper_namespace {
@@ -230,6 +273,24 @@ return true
             );
         }
         if check_completion {
+            let result=|id| &replies.iter().find(|r|r["id"]==id).unwrap()["result"];
+            assert!(result(29)["contents"]["value"].as_str().is_some_and(|s|s.contains("dimension") && s.contains("Number")),"{}",result(29));
+            assert!(!result(30).is_null(),"{}",result(30));
+            assert_eq!(result(30),result(42));
+            assert_eq!(result(31),result(6));
+            for (id,needle,shift) in [(32,"local numeric=ns.number_field:abs()",0),(37,"local dynamic=file_alias.short_1:abs()",2)] {
+                let line=model[..model.find(needle).unwrap()].matches('\n').count();
+                let text=model.lines().nth(line).unwrap();
+                let start=text[..text.find("abs").unwrap()].encode_utf16().count();
+                assert_eq!(result(id)["range"],json!({"start":{"line":line+shift,"character":start},"end":{"line":line+shift,"character":start+3}}));
+                let value=result(id)["contents"]["value"].as_str().unwrap_or("");
+                assert!(value.contains("abs()") && value.contains("Number") && value.contains("typeql.number") && value.contains("**Arguments:** 0"),"{}",result(id));
+                assert_eq!(result(id)["range"]["end"]["character"].as_u64().unwrap()-result(id)["range"]["start"]["character"].as_u64().unwrap(),3);
+            }
+            assert_eq!(result(41),result(9));
+            for id in [39,47] { assert!(result(id)["items"].as_array().unwrap().is_empty()); }
+            assert!(result(43)["contents"]["value"].as_str().is_some_and(|s|s.contains("upper()") && s.contains("String") && s.contains("typeql.string")),"{}",result(43));
+            for id in [33,34,35,36,38,40,44,45,46] { assert!(result(id).is_null(),"{}",result(id)); }
             let items=&replies.iter().find(|r|r["id"]==4).unwrap()["result"]["items"];
             assert!(items.as_array().unwrap().iter().any(|i|i["label"]=="renamed"),"{items}");
             for id in [6,7,11] {

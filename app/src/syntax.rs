@@ -673,7 +673,7 @@ pub(crate) fn saved_namespace_reference(source:&str, offset:usize, expression:&s
                 if call.kind()!="dot_index_expression" {return None}
                 let receiver=text(&wrapped,call.child_by_field_name("table")?);
                 let method=text(&wrapped,call.child_by_field_name("field")?);
-                if !matches!(method.as_str(),"namespace"|"file_namespace"|"import") {return None}
+                if !matches!(method.as_str(),"namespace"|"ns"|"file_namespace"|"import") {return None}
                 if unsafe_name(source,tree.root_node(),&receiver) {return None}
                 let tq=bindings.iter().rev().find(|b|b.name==receiver)?;
                 let compact=tq.expression.replace(' ',"");
@@ -1004,6 +1004,26 @@ mod tests {
     fn at(source: &str, needle: &str, inside: usize) -> Position {
         let offset = source.find(needle).unwrap() + inside;
         utf16_position(source, offset)
+    }
+
+    #[test]
+    fn saved_namespace_short_alias_uses_the_same_literal_address() {
+        for call in ["namespace", "ns"] {
+            let source = format!("local tq=require('typeql')\nlocal ns=tq.{call}('demo')\nlocal x=ns.amount:abs()\n");
+            let syntax = hover(&source, at(&source, "abs", 1)).unwrap().unwrap();
+            assert_eq!(syntax.role, HoverRole::Method);
+            assert_eq!(syntax.receiver.as_deref(), Some("ns.amount"));
+            assert_eq!(
+                saved_namespace_reference(
+                    &source,
+                    source.find("abs").unwrap(),
+                    syntax.receiver.as_deref().unwrap()
+                ),
+                Some(serde_json::json!({"namespace":"demo","members":["amount"],"name_reference":true}))
+            );
+        }
+        let source="local tq=require('typeql')\nlocal ns=tq.ns('demo'):only{'amount'}\nlocal x=ns.amount\n";
+        assert_eq!(saved_namespace_reference(source, source.len(), "ns.amount"), None);
     }
 
     #[test]

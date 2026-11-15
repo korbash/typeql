@@ -26,6 +26,42 @@ pub(crate) fn render(operation: &str, request: &Value, packet: &Value) -> Option
     }
     let doc = &packet["descriptor"];
     let kind = doc["kind"].as_str()?;
+    if request["syntax"]["role"] == "method" {
+        if operation != "hover" {
+            return Some(Value::Null);
+        }
+        let name = request["syntax"]["identifier"]["name"].as_str()?;
+        let entry = ["functions", "commonFunctions"]
+            .into_iter()
+            .flat_map(|field| doc[field].as_array().into_iter().flatten())
+            .find(|entry| entry["name"] == name && entry["kind"] == "function")?;
+        let arguments = if entry["signature"]["max_arguments"] == 0 {
+            "()"
+        } else if entry["signature"].is_object() {
+            "(...)"
+        } else {
+            ""
+        };
+        let mut text = format!(
+            "**method:** `{name}{arguments}`\n\n**Capability:** `{}`",
+            entry["capability"].as_str()?
+        );
+        if let Some(result) = entry["signature"]["result"].as_str() {
+            text += &format!("\n\n**Result:** `{result}`");
+        }
+        if let Some(min) = entry["signature"]["min_arguments"].as_u64() {
+            let max = entry["signature"]["max_arguments"].as_u64();
+            text += &format!(
+                "\n\n**Arguments:** {}",
+                match max {
+                    Some(max) if max == min => min.to_string(),
+                    Some(max) => format!("{min}–{max}"),
+                    None => format!("{min} or more"),
+                }
+            );
+        }
+        return Some(json!({"contents":{"kind":"markdown","value":text},"range":request["syntax"]["identifier"]["range"]}));
+    }
     if operation == "definition" {
         let location = &doc["definition"];
         let Some((path, line)) = location["path"]
