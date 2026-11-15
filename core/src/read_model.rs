@@ -206,6 +206,7 @@ fn read_expression(
         return Ok(missing());
     }
 
+    let types = TypePresentation::current(engine, store, path)?;
     let declaration = &request["declaration"];
     let id = if let (Some(name), Some(line)) = (declaration["name"].as_str(), declaration["range"]["start"]["line"].as_u64()) {
         // Positions identify a published export for editor presentation only;
@@ -250,7 +251,7 @@ fn read_expression(
             let mut entries=Vec::new();
             for name in engine.request(json!({"operation":"module_graph","method":"namespace_names","namespace":namespace}))?.as_array().into_iter().flatten().filter_map(Value::as_str) {
                 let value=engine.request(json!({"operation":"module_graph","method":"namespace_member","namespace":namespace,"name":name}))?;
-                if let Some(id)=value.as_u64() {let child=describe(store,engine,id,name,&mut HashSet::new())?;entries.push(json!({"name":name,"kind":store.read_definition(id)?["kind"],"typeLabel":child["type"]["name"]}));}
+                if let Some(id)=value.as_u64() {let child=describe(store,engine,&types,id,name,&mut HashSet::new())?;entries.push(json!({"name":name,"kind":store.read_definition(id)?["kind"],"typeLabel":child["type"]["name"]}));}
             }
             return Ok(json!({"descriptor":{"kind":"namespace","name":namespace,"members":entries},"revision":store.read_revision()}));
         }
@@ -287,23 +288,12 @@ fn read_expression(
         describe(
             &store,
             &engine,
+            &types,
             id,
             parts.last().copied().unwrap_or(""),
             &mut seen,
         )?
     };
-    let dtype=if object["kind"]=="Dimension" {object.clone()} else {
-        object["syntax"]["dtype"].as_u64().map(|id|store.read_definition(id)).transpose()?.unwrap_or(Value::Null)
-    };
-    if let Some(key)=dtype["key"].as_str() {
-        let boolean=engine.with(||crate::context::with_sets(|sets| {
-            let node=sets.node(key)?;Ok(node.tag=="atom" && node.primitive=="boolean")
-        }))?;
-        if boolean {
-            let form=engine.request(json!({"operation":"sets","method":"display_form","left":key,"bool":key,"aliases":[],"names":{}}))?;
-            descriptor["type"]["name"]=form["value"]["name"].clone();
-        }
-    }
     if matches!(object["kind"].as_str(),Some("Dimension"|"Expression")) {
         let selection=engine.request(json!({"operation":"module_graph","method":"editor_candidates","receiver":id,"scope":{"path":path}}))?;
         let mut metrics=Vec::new();
@@ -313,7 +303,7 @@ fn read_expression(
             if best.len()!=1 {continue}
             let Some(candidate)=selection["candidates"].as_array().into_iter().flatten().find(|c|c["id"]==best[0]["id"]) else {continue};
             let Some(reference)=candidate["reference"].as_u64() else {continue};
-            let child=describe(store,engine,reference,name,&mut HashSet::new())?;
+            let child=describe(store,engine,&types,reference,name,&mut HashSet::new())?;
             metrics.push(json!({"name":name,"typeLabel":child["type"]["name"],"definition":candidate["definition"],"description":candidate["doc"],"applicability":if entry["full"]==true{"full"}else{"partial"}}));
         }
         descriptor["metrics"]=json!(metrics);
@@ -327,9 +317,49 @@ fn read_expression(
     }
     Ok(json!({"id":id,"object":object,"descriptor":descriptor,"revision":store.read_revision()}))
 }
+/// One transient inventory per pinned request, from current file Scope and Names.
+/// Lua locals and declaration source names never supply visible aliases.
+struct TypePresentation {
+    aliases: Vec<Value>,
+    boolean: String,
+}
+impl TypePresentation {
+    fn current(engine: &crate::Engine, store: &Store, path: &str) -> Result<Self, CoreError> {
+        let entries = engine.request(json!({"operation":"module_graph","method":"file_entries","scope":{"path":path},"types":true}))?;
+        let mut aliases = Vec::new();
+        for entry in entries.as_array().into_iter().flatten() {
+            let Some(id) = entry["reference"].as_u64() else {continue};
+            let dtype = store.read_definition(id)?;
+            if let Some(key) = dtype["key"].as_str() {
+                aliases.push(json!({"type":key,"name":entry["name"],"definition":entry["definition"]}));
+            }
+        }
+        let boolean = engine.with(|| crate::context::with_sets(|sets| sets.with_scratch(|sets| {
+            crate::semantic_plan::Type::Base(crate::semantic_plan::identity::BaseIdentity::Builtin(
+                crate::semantic_plan::identity::BuiltinKind::Bool,
+            )).restore(sets)
+        })))?;
+        Ok(Self { aliases, boolean })
+    }
+    fn describe(&self, engine: &crate::Engine, dtype: &Value) -> Result<Value, CoreError> {
+        let Some(key) = dtype["key"].as_str() else {return Ok(Value::Null)};
+        // Presentation consumes scratch type keys; the construction transport's
+        // promote_value boundary must never persist them from a pinned reader.
+        let form = engine.with(|| crate::context::with_sets(|sets| {
+            crate::type_presentation::evaluate(sets, &json!({"left":key,"bool":self.boolean,"aliases":self.aliases,"names":{}}))
+        }))?;
+        let definition = form["alias_index"].as_u64()
+            .and_then(|index| self.aliases.get(index as usize - 1))
+            .map(|alias| alias["definition"].clone())
+            .unwrap_or_else(|| dtype["definition"].clone());
+        Ok(json!({"key":key,"name":form["name"],"definition":definition}))
+    }
+}
+
 fn describe(
     store: &Store,
     engine: &crate::Engine,
+    types: &TypePresentation,
     id: u64,
     name: &str,
     seen: &mut HashSet<u64>,
@@ -365,8 +395,10 @@ fn describe(
             for (key, id) in object["members"].as_object().into_iter().flatten() {
                 if let (Some(name), Some(id)) = (key.strip_prefix("s:"), id.as_u64()) {
                     let child = store.read_definition(id)?;
-                    members
-                        .push(json!({"name":name,"kind":child["kind"],"typeLabel":child["name"]}));
+                    let label = if matches!(child["kind"].as_str(), Some("Dimension" | "Expression")) {
+                        describe(store, engine, types, id, name, seen)?["type"]["name"].clone()
+                    } else {child["name"].clone()};
+                    members.push(json!({"name":name,"kind":child["kind"],"typeLabel":label}));
                 }
             }
             return Ok(json!({"kind":"namespace","name":name,"members":members}));
@@ -375,7 +407,7 @@ fn describe(
     };
     let metrics: Vec<Value> = Vec::new();
     let mut storage = engine
-        .request(json!({"operation":"sets","method":"storage","left":dtype["key"]}))
+        .with(|| crate::set_requests::evaluate(&json!({"method":"storage","left":dtype["key"]})))
         .map(|v| v["value"].clone())
         .unwrap_or(Value::Null);
     let metric = if kind == "Expression" {
@@ -413,7 +445,7 @@ fn describe(
         }
     }
     let interface=crate::operations::evaluate(&json!({"method":"interface","shape":shape,"kind":storage["kind"],"groups":storage["capabilities"],"dimension_kind":if kind=="Expression"{"metric"}else{"dimension"}})).unwrap_or(Value::Null);
-    let mut descriptor = json!({"kind":if kind=="Expression"{"metric"}else{"dimension"},"name":name,"type":{"name":dtype["name"],"definition":dtype["definition"]},"definition":definition,"description":description,"metrics":metrics,"functions":interface["functions"],"commonFunctions":interface["common_functions"],"raw":object});
+    let mut descriptor = json!({"kind":if kind=="Expression"{"metric"}else{"dimension"},"name":name,"type":types.describe(engine, &dtype)?,"definition":definition,"description":description,"metrics":metrics,"functions":interface["functions"],"commonFunctions":interface["common_functions"],"raw":object});
     if kind == "Expression" {
         if let Some(id) = object["syntax"]["domain"]
             .as_u64()
@@ -429,7 +461,7 @@ fn describe(
                     .transpose()?
                     .unwrap_or(Value::Null)
             };
-            descriptor["domain"] = json!({"key":source["key"],"name":source["name"],"definition":source["definition"]});
+            descriptor["domain"] = types.describe(engine, &source)?;
         }
         descriptor["invertible"] = object["syntax"]["inverse"].clone();
         if let Some(id) = metric {

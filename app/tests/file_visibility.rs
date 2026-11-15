@@ -379,3 +379,79 @@ fn shared_unused_scope_conflicts_belong_to_both_readers_and_repair_without_repla
     let body=base.replace("tq.String","tq.Number");let unchanged=model.save("demo/provider.lua",&body);assert_eq!(unchanged["errors"],json!([]));assert_eq!(scopes(&unchanged),shared);
     let extra=body.replace("return true","b.unique=tq.Number;return true");let new_name=model.save("demo/provider.lua",&extra);assert_eq!(new_name["errors"],json!([]));assert_eq!(scopes(&new_name),shared);
 }
+
+// Read exact type text through the production renderer. Backticks delimit the
+// same label whether it has a declaration navigation link or not.
+fn hover_type(model: &Model, path: &str, source: &str, needle: &str) -> (String, String) {
+    let offset=source.find(needle).unwrap()+needle.len()-1;
+    let prefix=&source[..offset];
+    let reply=model.rpc("textDocument/hover",json!({"textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join(path))},"position":{"line":prefix.matches('\n').count(),"character":prefix.rsplit('\n').next().unwrap().len()}}));
+    let text=reply["contents"]["value"].as_str().unwrap_or_else(||panic!("missing hover: {reply}"));
+    (text.split('`').nth(1).unwrap().to_owned(),text.to_owned())
+}
+#[test]
+fn saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_context() {
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.LongName=tq.dimension(tq.Number)\nns.ZZ=ns.LongName;ns.AA=ns.LongName;ns.Longer=ns.LongName\nns.value=tq.metric(ns.LongName,ns.LongName)\ntq.use('demo',{hide={'LongName'}})\nlocal item=ns.LongName\nlocal read=item.value\nreturn true\n";
+    let model=Model::new(&[("demo/model.lua",source)]);let report=model.rebuild();assert_eq!(report["errors"],json!([]));
+    assert_eq!(named(&report,"demo","LongName"),named(&report,"demo","AA"));
+    assert_eq!(hover_type(&model,"demo/model.lua",source,"ns.LongName").0,"AA");
+    let (label,text)=hover_type(&model,"demo/model.lua",source,"item.value");assert_eq!(label,"AA");
+    assert_eq!(text.split("**Domain:** ").nth(1).unwrap().lines().next().unwrap().split('`').filter(|s|*s=="AA").count(),2,"{text}");
+    let line=source.lines().position(|line|line.contains("local read=")).unwrap();
+    let completion=model.rpc("textDocument/completion",json!({"textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join("demo/model.lua"))},"position":{"line":line,"character":"local read=item.".len()}}));
+    assert_eq!(completion["items"].as_array().unwrap().iter().find(|item|item["label"]=="value").unwrap()["detail"],"AA · full · local");
+    let before=model.rpc("typeql/inspect",json!({"cell":named(&report,"demo","value")}));
+    for _ in 0..3 {assert_eq!(hover_type(&model,"demo/model.lua",source,"item.value").0,"AA");}
+    assert_eq!(model.rpc("typeql/inspect",json!({"cell":named(&report,"demo","value")})),before);
+    let unchanged=model.rebuild();assert_eq!(unchanged["attempt"]["modules_executed"],0);assert_eq!(unchanged["attempt"]["new_cells"],0);
+}
+#[test]
+fn saved_type_alias_views_and_provider_edits_read_current_names_without_lua_on_requests() {
+    let provider="local tq=require('typeql');local ns=tq.namespace('types');ns.LongName=tq.dimension(tq.Number);ns.Alias=ns.LongName;return true";
+    let source="local tq=require('typeql')\nlocal f=assert(io.open('calls','ab'));f:write('x');f:close()\ntq.use('types',{only={'Alias'},rename={Alias='Visible'}})\nlocal ns=tq.namespace('demo')\nassert(select('#',tq.import('types','LongName'))==1);ns.field=tq.metric(tq.import('types','LongName'),tq.import('types','LongName'))\nreturn true\n";
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/consumer.lua",source),("demo/provider.lua",provider)]);assert_eq!(model.rebuild()["errors"],json!([]));
+    assert_eq!(hover_type(&model,"demo/consumer.lua",source,"ns.field").0,"Visible");
+    let renamed=source.replace("Alias='Visible'","Alias='V'");assert_eq!(model.save("demo/consumer.lua",&renamed)["errors"],json!([]));
+    assert_eq!(hover_type(&model,"demo/consumer.lua",&renamed,"ns.field").0,"V");
+    let changed=provider.replace("ns.Alias=ns.LongName","ns.Alias=tq.String");assert_eq!(model.save("demo/provider.lua",&changed)["errors"],json!([]));
+    assert_eq!(hover_type(&model,"demo/consumer.lua",&renamed,"ns.field").0,"LongName");
+    assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"xx","initial load and saved consumer rename; provider alias edits and reader requests do not replay consumer Lua");
+    let unchanged=model.rebuild();assert_eq!(unchanged["attempt"]["modules_executed"],0);assert_eq!(unchanged["attempt"]["new_cells"],0);
+}
+#[test]
+fn saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports() {
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Wide=tq.dimension(tq.Number)\nns.Narrow=tq.dimension(tq.Number,{parent=ns.Wide})\nns.X=ns.Wide\nns.value=tq.metric(ns.Wide,ns.Narrow)\ntq.use('demo',{only={'X','Narrow'}})\nreturn true\n";
+    let model=Model::new(&[("demo/model.lua",source)]);assert_eq!(model.rebuild()["errors"],json!([]));
+    let (label,text)=hover_type(&model,"demo/model.lua",source,"ns.value");assert_eq!(label,"Narrow");assert!(text.contains("**Domain:** [`X`]"),"{text}");
+    let plain="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Input=tq.dimension(tq.Number);ns.Boolean=tq.Bool\nns.flag=tq.metric(ns.Input,tq.Bool)\nreturn true\n";
+    let model=Model::new(&[("demo/model.lua",plain)]);assert_eq!(model.rebuild()["errors"],json!([]));assert_eq!(hover_type(&model,"demo/model.lua",plain,"ns.flag").0,"false | true");
+    let visible=plain.replace("return true","tq.use('demo',{only={'Boolean'}});return true");assert_eq!(model.save("demo/model.lua",&visible)["errors"],json!([]));assert_eq!(hover_type(&model,"demo/model.lua",&visible,"ns.flag").0,"Boolean");
+    let hidden=visible.replace("only={'Boolean'}","hide={'Boolean'}");assert_eq!(model.save("demo/model.lua",&hidden)["errors"],json!([]));assert_eq!(hover_type(&model,"demo/model.lua",&hidden,"ns.flag").0,"false | true");
+}
+#[test]
+fn saved_type_aliases_format_exact_nullable_and_shortest_union_covers() {
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Input=tq.dimension(tq.Number);ns.A=tq.String;ns.B=tq.Number;ns.C=tq.Time;ns.D=tq.Duration;ns.N=tq.Null\nns.Good=tq.String|tq.Number|tq.Time\nns.AB=tq.String|tq.Number;ns.BC=tq.Number|tq.Time;ns.CD=tq.Time|tq.Duration\nns.nullable=tq.metric(ns.Input,tq.String|tq.Number|tq.Time|tq.Null)\nns.narrow=tq.metric(ns.Input,tq.String|tq.Number)\nns.all=tq.metric(ns.Input,tq.String|tq.Number|tq.Time|tq.Duration)\ntq.use('demo',{only={'A','B','C','D','N','Good'}})\nreturn true\n";
+    let model=Model::new(&[("demo/model.lua",source)]);let first=model.rebuild();assert_eq!(first["errors"],json!([]));
+    assert_eq!(hover_type(&model,"demo/model.lua",source,"ns.nullable").0,"Good | N");
+    assert_eq!(hover_type(&model,"demo/model.lua",source,"ns.narrow").0,"A | B");
+    let expanded=source.replace("'N','Good'","'N'");assert_eq!(model.save("demo/model.lua",&expanded)["errors"],json!([]));
+    assert_eq!(hover_type(&model,"demo/model.lua",&expanded,"ns.nullable").0,"A | B | C | N");
+    let covered=source.replace("'A','B','C','D','N','Good'","'AB','BC','CD'");assert_eq!(model.save("demo/model.lua",&covered)["errors"],json!([]));
+    assert_eq!(hover_type(&model,"demo/model.lua",&covered,"ns.all").0,"AB | CD");
+    assert_eq!(hover_type(&model,"demo/model.lua",&covered,"ns.narrow").0,"AB");
+    assert_eq!(named(&first,"demo","all"),named(&model.rebuild(),"demo","all"));
+    let complete=source.replace("'A','B','C','D','N','Good'","'Input','A','B','C','D','N','Good','nullable','narrow','all'").replace("return true","local input=ns.Input\nlocal value=input.nullable\nreturn true");
+    assert_eq!(model.save("demo/model.lua",&complete)["errors"],json!([]));
+    assert_eq!(hover_type(&model,"demo/model.lua",&complete,"ns.nullable").0,"Good | N");
+    let line=complete.lines().position(|line|line.contains("local value=")).unwrap();
+    let reply=model.rpc("textDocument/completion",json!({"textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join("demo/model.lua"))},"position":{"line":line,"character":"local value=input.".len()}}));
+    assert_eq!(reply["items"].as_array().unwrap().iter().find(|item|item["label"]=="nullable").unwrap()["detail"],"Good | N · full · local");
+}
+#[test]
+fn saved_type_aliases_use_executed_include_and_map_views() {
+    let source="local tq=require('typeql')\nlocal base=tq.namespace('base');base.Text=tq.String;base.Hidden=tq.Number\nlocal all=tq.namespace('all');all:include(tq.ns('base'):hide{'Hidden'}:rename{Text='Word'}:prefix('p_'):suffix('_s'))\ntq.use('all',{map=function(name) local f=assert(io.open('maps','ab'));f:write('x');f:close();return name:upper() end})\nlocal ns=tq.namespace('demo');ns.Input=tq.dimension(tq.Number);ns.field=tq.metric(ns.Input,tq.String);ns.hidden=tq.metric(ns.Input,tq.Number)\nreturn true\n";
+    let model=Model::new(&[("demo/model.lua",source)]);assert_eq!(model.rebuild()["errors"],json!([]));let maps=fs::read(model.0.join("maps")).unwrap();assert!(!maps.is_empty());
+    for _ in 0..3 {assert_eq!(hover_type(&model,"demo/model.lua",source,"ns.field").0,"P_WORD_S");assert_eq!(hover_type(&model,"demo/model.lua",source,"ns.hidden").0,"Number");}
+    assert_eq!(fs::read(model.0.join("maps")).unwrap(),maps,"reader requests do not execute map callbacks");
+    let unchanged=model.rebuild();assert_eq!(unchanged["attempt"]["modules_executed"],0);assert_eq!(unchanged["attempt"]["new_cells"],0);
+}

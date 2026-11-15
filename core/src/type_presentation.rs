@@ -1,4 +1,4 @@
-//! Exact type presentation over aliases supplied by the Lua lexical scope.
+//! Exact type presentation over an explicit inventory of visible aliases.
 use crate::sets::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -10,7 +10,6 @@ struct Alias {
     #[serde(rename = "type")]
     dtype: String,
     name: String,
-    rank: f64,
     #[serde(skip)]
     index: usize,
 }
@@ -303,9 +302,7 @@ fn evaluate_inner(engine: &mut Engine, request: &Value) -> Result<Value, crate::
         a.index = i + 1;
     }
     aliases.sort_by(|a, b| {
-        b.rank
-            .total_cmp(&a.rank)
-            .then(a.name.len().cmp(&b.name.len()))
+        a.name.len().cmp(&b.name.len())
             .then(a.name.cmp(&b.name))
     });
     let mut memo = HashMap::new();

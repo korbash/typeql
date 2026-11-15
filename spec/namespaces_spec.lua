@@ -84,6 +84,7 @@ describe('Project namespaces',function()
     local dynamic='Text';core[dynamic]=tq.String
     expect.equal(tq.import('NamespaceValidation','Number'),tq.Number)
     expect.equal(tq.import('NamespaceValidation','Text'),tq.String)
+    expect.equal(select('#',tq.import('NamespaceValidation','Text')),1)
     expect.raises('no namespace export',function() tq.import('NamespaceValidation','absent') end)
     local members={};for name,value in pairs(core) do members[name]=value end
     expect.equal(members.Number,tq.Number);expect.equal(members.Text,tq.String)

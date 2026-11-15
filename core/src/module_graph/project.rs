@@ -174,8 +174,19 @@ impl Graph {
     pub(super) fn file_entries(&self,request:&Value)->Result<Value> {
         let scope=self.existing_scope(request)?.map(|(_,scope)|scope).unwrap_or_default();
         let (names,_)=self.file_scope_names(&scope)?;let mut entries=Vec::new();
+        // A type alias spelling must name one Cell, even when two conflicting
+        // objects happen to have equivalent types. Scope diagnostics stay intact.
+        let mut visible = BTreeMap::<String, std::collections::BTreeSet<CellId>>::new();
+        if request["types"]==true {
+            for (key,name) in &names {
+                for binding in crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.name))? {
+                    visible.entry(name.clone()).or_default().insert(binding.cell);
+                }
+            }
+        }
         for (key,name) in names {
             if request["name"].as_str().is_some_and(|wanted|wanted!=name) {continue;}
+            if request["types"]==true && visible.get(&name).is_some_and(|cells|cells.len()!=1) {continue;}
             for binding in crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.name))? {
                 let result=crate::context::with(|c|c.store.cell_result_required(&binding.cell))?;
                 let kind=match result.r#type {crate::semantic_plan::values::StaticType::Set(_)=>"dimension",crate::semantic_plan::values::StaticType::Metric(_)=>"metric",_=>continue};

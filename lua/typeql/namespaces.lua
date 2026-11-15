@@ -68,7 +68,7 @@ function M.namespace(name)
 end
 function M.get(_,name) return M.namespace(name) end
 function M.import(namespace,name)
-  return assert(M.namespace(namespace)[name],'no namespace export '..namespace..'.'..tostring(name))
+  return (assert(M.namespace(namespace)[name],'no namespace export '..namespace..'.'..tostring(name)))
 end
 M.file_namespace=require('typeql.native').file_context(function(name)
   return M.namespace(name)
