@@ -229,6 +229,16 @@ fn module_barrier_single_closing_read_diagnoses_the_whole_fanout_component() {
     let report=model.save("demo/writer.lua",&writer(1,&[4],"a"));module_cycle(&report,&["demo.writer","demo.left","demo.right","demo.join"]);
     assert_eq!(report["attempt"]["modules"],json!(["demo.writer"]),"one closing edge diagnoses the already observed component without Lua replay");
     assert!(!report["names"].as_array().unwrap().iter().any(|row|row[0]=="out"&&matches!(row[1].as_str(),Some("a"|"b1"|"b2"|"c"))));
+    // Retrying a failed closing writer must retain every participant's error
+    // and recovery subscriptions, even as its significant body changes.
+    for value in [2,3] {
+        let closing=writer(1,&[4],"a").replace("*0+1",&format!("*0+{value}"));
+        let repeated=model.save("demo/writer.lua",&closing);
+        module_cycle(&repeated,&["demo.writer","demo.left","demo.right","demo.join"]);
+        assert!(!repeated["names"].as_array().unwrap().iter().any(|row|row[0]=="out"&&matches!(row[1].as_str(),Some("a"|"b1"|"b2"|"c"))),"republication leaked partial outputs: {}",repeated["attempt"]);
+        let unchanged=model.rebuild();module_cycle(&unchanged,&["demo.writer","demo.left","demo.right","demo.join"]);
+        assert_eq!(unchanged["attempt"]["modules_executed"],0,"failed modules replayed without external input: {}",unchanged["attempt"]);
+    }
     let partial=model.save("demo/left.lua",&writer(2,&[],"b1"));module_cycle(&partial,&["demo.writer","demo.right","demo.join"]);
     let recovered=model.save("demo/writer.lua",&initial);assert_eq!(recovered["errors"],json!([]));for name in ["a","b1","b2","c"] {named(&recovered,"out",name);}
 }
