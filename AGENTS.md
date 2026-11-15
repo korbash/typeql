@@ -24,10 +24,11 @@ Key rules:
   Export alone does not make a metric name visible, even in its exporting file.
   Mutual namespace imports do not execute files or form a loading cycle.
 - Metric application uses only `x.name`; `x[metric]` and `metric(x)` are absent.
-  Builder methods such as `User.deals:count()` remain. Selection uses the receiver
-  domain: fully applicable before partial, then most specific. Competing candidates
-  with equal or incomparable domains conflict with both locations; source and
-  block proximity have no priority. The choice is fixed in the expression.
+  Builder methods such as `User.deals:count()` remain. Each namespace key and each
+  visible file-scope name binds exactly one metric; different metrics with the
+  same name conflict with both locations, regardless of domains or origin.
+  Resolve the unique binding before checking the receiver domain; outside that
+  domain the result is null. The binding is fixed in the expression.
 - Physical tables are bindings that restore base metrics. They are not dimensions;
   logical cells and types never depend on them. SQL = plan + bindings.
 - The model is a graph of immutable cells: `CellId = hash(op, input cells,
