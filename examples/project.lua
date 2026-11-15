@@ -12,4 +12,5 @@ example.next_amount = Item.amount + 1
 -- Anonymous intermediate values need no declaration name.
 local doubled = Item.amount * 2
 example.adjusted = doubled + 1
+require('examples.metrics')
 return true

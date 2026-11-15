@@ -2,6 +2,10 @@ local assert = require('spec.support')
 local tq = require('typeql')
 local core = require('typeql.dimensions.core')
 local sets = core.sets
+tq.use('example', { only = { 'amount', 'adjusted' }, prefix = 'example_' })
+tq.use('DimensionBroad', { only = { 'label' }, rename = { label = 'scope_label' } })
+tq.use('DimensionNarrow', { only = { 'label' }, rename = { label = 'scope_label' } })
+tq.use('DimensionCaller', { only = { 'raw_amount' } })
 
 local function user_project()
   local project = tq.project()
@@ -301,74 +305,63 @@ describe('Dimension and independent metric core', function()
     end)
   end)
 
-  it.skip('prefers full coverage, then narrower domains, then lexical scope',"step 4: legacy lexical/import candidate lookup does not preserve the checked declaration or captured scope: unresolved graph reference @typeql:2:318", function()
-    local p = tq.project()
-    local Human, Bot = p:dimension('Human'), p:dimension('Bot')
-    local User = p:dimension(Human | Bot, 'User')
-    local broad = p:metric(User, 'label', tq.String)
-    local narrow = p:metric(Bot, 'label', tq.String)
-    assert.equal(core.state(User.label).decl, broad)
-    assert.equal(core.state(Bot.label).decl, narrow)
-    local function catalogue_label(value,domain)
-      local found
-      for _,entry in ipairs(value:interface().metrics) do
-        if entry.name=='label' then
-          assert.falsy(found,'duplicate label in catalogue')
-          found=entry
-        end
+  it('uses one imported binding for a dimension and its subtype', function()
+    require('examples.project')
+    local Item = tq.import('example', 'Item')
+    local ns = tq.namespace('DimensionSubtype')
+    ns.SpecialItem = tq.dimension(tq.Number, { parent = Item })
+    assert.truthy(sets.equal(tq.type_of(Item.example_amount), tq.Number))
+    assert.truthy(sets.equal(tq.type_of(ns.SpecialItem.example_amount), tq.Number))
+    assert.truthy(sets.equal(tq.type_of(Item.example_adjusted), tq.Number))
+  end)
+
+  it('keeps namespace values separate from transformed file names and Lua locals', function()
+    require('examples.project')
+    local Item = tq.import('example', 'Item')
+    local raw = tq.namespace('example')
+    local example_amount = raw.label
+    local nested = { example_amount = raw.label }
+    assert.truthy(example_amount);assert.truthy(nested.example_amount)
+    assert.truthy(sets.equal(tq.type_of(Item.example_amount), tq.Number))
+    assert.truthy(sets.equal(tq.type_of(raw.label), tq.String))
+    assert.raises('no metric amount', function() return tq.type_of(Item.amount) end)
+  end)
+
+  it('reports both declarations before considering broad and narrow domains', function()
+    local broad, narrow = tq.namespace('DimensionBroad'), tq.namespace('DimensionNarrow')
+    broad.Row = tq.dimension(tq.Number)
+    narrow.Row = tq.dimension(tq.Number, { parent = broad.Row })
+    local broad_line = debug.getinfo(1, 'l').currentline + 1
+    broad.label = tq.metric(broad.Row, tq.String)
+    local narrow_line = debug.getinfo(1, 'l').currentline + 1
+    narrow.label = tq.metric(narrow.Row, tq.Number)
+    assert.raises('ambiguous metric scope_label', function() return tq.type_of(broad.Row.scope_label) end)
+    assert.raises('ambiguous metric scope_label', function() return tq.type_of(narrow.Row.scope_label) end)
+    local diagnostics = require('typeql.native').request { operation = 'module_graph', method = 'diagnostics' }
+    local places = {}
+    for _, diagnostic in ipairs(diagnostics) do
+      if diagnostic.message == 'ambiguous metric scope_label' then
+        for _, place in ipairs(diagnostic.related or {}) do places[place.name] = place end
       end
-      assert.truthy(found)
-      assert.truthy(sets.equal(found.domain,domain))
-      assert.equal(found.rank,1)
-      assert.truthy(sets.equal(tq.type_of(found.metric),tq.String))
     end
-    catalogue_label(User,User)
-    catalogue_label(Bot,Bot)
-    local bots=User:filter(User:in_(Bot))
-    assert.truthy(sets.equal(tq.type_of(bots),Bot))
-    assert.equal(core.state(bots.label).decl,narrow)
-    catalogue_label(bots,Bot)
-    do
-      local local_broad = p:metric(User, 'label', tq.String)
-      assert.equal(core.state(User.label).decl, local_broad)
-      assert.equal(core.state(Bot.label).decl, narrow)
-    end
-    assert.equal(core.state(User.label).decl, broad)
+    assert.truthy(places['DimensionBroad.label']);assert.truthy(places['DimensionNarrow.label'])
+    assert.equal(places['DimensionBroad.label'].line, broad_line)
+    assert.equal(places['DimensionNarrow.label'].line, narrow_line)
+    assert.contains(places['DimensionBroad.label'].path, 'spec/dimensions_spec.lua')
+    assert.contains(places['DimensionNarrow.label'].path, 'spec/dimensions_spec.lua')
   end)
 
-  it.skip('keeps declarations reached through an imported table below local ones',"step 4: legacy lexical/import candidate lookup does not preserve the checked declaration or captured scope: ./spec/dimensions_spec.lua:349: expected User.email, got User.email", function()
-    local p, User, id = user_project()
-    local imported = p:metric(User, 'email', tq.String)
-    local local_email = p:metric(User, 'email', tq.String)
-    local saved=core.scope.entry(imported).definition.path
-    core.scope.entry(imported).definition.path='imported_schema.lua'
-    local context=core.scope.capture()
-    context.values={schema={email=imported},local_email=local_email}
-    context.locals={schema=true,local_email=true}
-    local selected=core.resolve(User,'email',context)
-    assert.equal(selected.value,local_email)
-    assert.equal(selected.origin,'local')
-    core.scope.entry(imported).definition.path=saved
-  end)
-
-  it.skip('queries genuine ambiguity with both declaration locations',"step 4: legacy lexical/import candidate lookup does not preserve the checked declaration or captured scope: ./spec/dimensions_spec.lua:358: expected callback to fail", function()
-    local p, User, id = user_project()
-    local a = p:metric(User, 'email', tq.String)
-    local b = p:metric(User, 'email', tq.String)
-    assert.raises('ambiguous metric email', function() return User.email end)
-  end)
-
-  it.skip('captures lexical declarations for closures and excludes sibling blocks',"step 4: legacy lexical/import candidate lookup does not preserve the checked declaration or captured scope: missing SDK definition 4503599627367816", function()
-    local p, User, id = user_project()
-    local name = p:metric(User, 'label', tq.String)
-    local get
-    do
-      local inner = p:metric(User, 'label', tq.String)
-      get = function() return User.label end
-      assert.equal(core.state(get()).decl, inner)
-    end
-    local outside = function() return User.label end
-    assert.equal(core.state(outside()).decl, name)
+  it('resolves a helper in its definition file rather than its caller', function()
+    require('examples.project')
+    local Item = tq.import('example', 'Item')
+    local caller = tq.namespace('DimensionCaller')
+    caller.raw_amount = tq.metric(Item, tq.String)
+    local helper = require('examples.metrics')
+    assert.truthy(sets.equal(tq.type_of(Item.raw_amount), tq.String))
+    assert.truthy(sets.equal(tq.type_of(helper.amount(Item)), tq.Number))
+    local report = tq.namespace('example_report')
+    assert.truthy(sets.equal(tq.type_of(report.double_amount), tq.Number))
+    assert.truthy(sets.equal(tq.type_of(report.adjusted_amount), tq.Number))
   end)
 
   it.skip('selects an explicit physical source and recovers projections automatically',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()

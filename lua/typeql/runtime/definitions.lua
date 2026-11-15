@@ -412,12 +412,14 @@ function M.get_reference(id,seen,target)
   seen=seen or {};if seen[id] and not target then return seen[id] end
   local spec=N.request{operation='storage',method='definition_get',id=id}
   local records=require('typeql.runtime.declarations')
+  -- Project owners are ordinary transport handles, already restored by M.get.
+  -- Reading them as deferred declarations would project every logical root again.
   local value,project
   local function get(id) return clean(id) and M.get_reference(id,seen) end
   if spec.kind=='Group' then
     value=group(spec.members,nil,get);seen[id]=value
   elseif spec.kind=='Namespace' then
-    project=get(spec.project)
+    project=M.get(spec.project)
     value=NS.project(project).spaces[spec.name] or NS.restore{project=project,name=spec.name,id=spec.native_id,
       imports=spec.imports,definitions=spec.definitions,title=clean(spec.title),description=clean(spec.description),layer=clean(spec.layer),values={}}
     seen[id]=value
@@ -425,17 +427,17 @@ function M.get_reference(id,seen,target)
     NS.state(value).values=group(spec.members,function(name,member) NS.restore_member(value,name,member) end,get)
   elseif spec.kind=='Dimension' and clean(spec.owner) and clean(spec.cell) then
     value=target or S.symbol(spec.name,nil,clean(spec.definition));seen[id]=value
-    project=get(spec.owner.project)
+    project=M.get(spec.owner.project)
     D.symbol_dimension(value,{project=project,type=value,representation=get(spec.owner.representation),
       row_fields=spec.owner.row_fields,catalog={value},declared_fields=clean(spec.owner.declared_fields)})
     if clean(spec.definition) then D.scope.restore(value,{kind='dimension',dimension=value,name=spec.name,definition=spec.definition}) end
   elseif spec.kind=='Expression' and clean(spec.cell) then
-    project=get(spec.syntax.project)
+    project=M.get(spec.syntax.project)
     value=D.symbol_expression(project);seen[id]=value
     local state=D.state(value)
     for _,name in ipairs{'native_id','name','doc','definition','declaration','identity','inverse','formula','imported','result_local'} do rawset(state,name,(clean(spec.syntax[name]))) end
   elseif spec.kind=='Metric' and clean(spec.cell) then
-    project=get(spec.project);value=E.raw_reference(project);seen[id]=value
+    project=M.get(spec.project);value=E.raw_reference(project);seen[id]=value
   else return M.get(id) end
   records.restore(value,id,spec,project,true)
   return value
