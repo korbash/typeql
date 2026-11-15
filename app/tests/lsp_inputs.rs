@@ -36,6 +36,21 @@ local tq = require('typeql')
 local builds=assert(io.open('builds','a'));builds:write('x');builds:close()
 local ns=tq.namespace('inputs');ns.Item=tq.dimension(tq.Number);ns.field=tq.metric(ns.Item,tq.String)
 tq.use('inputs');tq.use('inputs',{rename={field='renamed'}});local model=ns.Item
+local file=tq.file_namespace()
+file.Item=ns.Item
+for i=1,2 do file['short_'..i]=ns.field end
+local file_alias=file
+local chained=file_alias.Item
+local chain_again=chained
+local file_value=file_alias.Item
+local chain_value=chain_again.renamed
+local imported=tq.import('inputs','Item')
+local imported_alias=imported
+local imported_value=imported_alias.renamed
+if false then
+  local missing=tq.import('no.such.provider','Item')
+  local missing_value=missing.field
+end
   local value = model.field
 return true
 "#
@@ -87,6 +102,18 @@ return true
             send(json!({"jsonrpc":"2.0","id":9,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":{"line":namespace_line,"character":model.lines().nth(namespace_line).unwrap().find("ns.Item").unwrap()+1}}}));
         }
         if check_completion {
+            for (id,needle,character,method) in [
+                (13,"local file_value=file_alias.Item","local file_value=file_alias.".len(),"textDocument/completion"),
+                (14,"local file_value=file_alias.Item","local file_value=file_".len(),"textDocument/hover"),
+                (15,"local chain_value=chain_again.renamed","local chain_value=chain_again.".len(),"textDocument/completion"),
+                (16,"local chain_value=chain_again.renamed","local chain_value=chain_again.ren".len(),"textDocument/hover"),
+                (17,"local imported_value=imported_alias.renamed","local imported_value=imported_alias.".len(),"textDocument/completion"),
+                (18,"local imported_value=imported_alias.renamed","local imported_value=imported_alias.ren".len(),"textDocument/hover"),
+                (19,"  local missing_value=missing.field","  local missing_value=missing.".len(),"textDocument/completion"),
+            ] {
+                let line=model[..model.find(needle).unwrap()].matches('\n').count();
+                send(json!({"id":id,"method":method,"params":{"textDocument":{"uri":model_uri},"position":{"line":line,"character":character}}}));
+            }
             let line=model[..model.find("tq.use('inputs');").unwrap()].matches('\n').count();
             let character=model.lines().nth(line).unwrap().find("ns.Item").unwrap();
             send(json!({"id":10,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":{"line":line+2,"character":character+1}}}));
@@ -179,6 +206,18 @@ return true
             }
         }
         if check_completion {
+            for (id,expected) in [(14,"namespace"),(16,"String"),(18,"String")] {
+                let reply=replies.iter().find(|r|r["id"]==id).unwrap();
+                assert!(reply["result"]["contents"]["value"].as_str().is_some_and(|s|s.contains(expected)),"{reply}");
+            }
+            for (id,expected) in [(13,"short_1"),(13,"short_2"),(15,"renamed"),(17,"renamed")] {
+                let reply=replies.iter().find(|r|r["id"]==id).unwrap();
+                assert!(reply["result"]["items"].as_array().unwrap().iter().any(|i|i["label"]==expected),"{reply}");
+            }
+            let missing=&replies.iter().find(|r|r["id"]==19).unwrap()["result"];
+            assert!(missing["items"].as_array().is_none_or(|items|items.is_empty()),"{missing}");
+            let items=&replies.iter().find(|r|r["id"]==17).unwrap()["result"]["items"];
+            assert!(!items.as_array().unwrap().iter().any(|i|i["label"]=="short_1"),"file_namespace exports do not implicitly import names: {items}");
             let report=&replies.iter().find(|r|r["id"]==12).unwrap()["result"];
             assert_eq!(report["attempt"]["modules_executed"],0,"{report}");
             assert_eq!(report["attempt"]["new_cells"],0,"{report}");

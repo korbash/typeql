@@ -632,8 +632,8 @@ fn bindings(
     result
 }
 
-/// Navigate conservative Lua aliases to a namespace declaration. This is only
-/// a source address: the reader must validate the executed Name at that address.
+/// Navigate conservative Lua aliases to saved global Names. Literal SDK calls
+/// supply addresses; file_namespace requires its saved declaration position.
 /// Assignments and parameters are deliberately unsupported, rather than guessed.
 pub(crate) fn saved_namespace_reference(source:&str, offset:usize, expression:&str)->Option<serde_json::Value> {
     fn clean_string(s:&str)->Option<String> {
@@ -677,16 +677,26 @@ pub(crate) fn saved_namespace_reference(source:&str, offset:usize, expression:&s
                 if call.kind()!="dot_index_expression" {return None}
                 let receiver=text(&wrapped,call.child_by_field_name("table")?);
                 let method=text(&wrapped,call.child_by_field_name("field")?);
-                if method!="namespace" {return None}
+                if !matches!(method.as_str(),"namespace"|"file_namespace"|"import") {return None}
                 if unsafe_name(source,tree.root_node(),&receiver) {return None}
                 let tq=bindings.iter().rev().find(|b|b.name==receiver)?;
                 let compact=tq.expression.replace(' ',"");
                 if !matches!(compact.as_str(),"require('typeql')"|"require(\"typeql\")") {return None}
                 let args=expr.child_by_field_name("arguments")?;
+                if method=="file_namespace" {
+                    if args.named_child_count()!=0 {return None}
+                    return Some(serde_json::json!({"file_namespace":true,"members":[]}))
+                }
+                if method=="import" {
+                    if args.named_child_count()!=2 {return None}
+                    let namespace=clean_string(&text(&wrapped,args.named_child(0)?))?;
+                    let name=clean_string(&text(&wrapped,args.named_child(1)?))?;
+                    return Some(serde_json::json!({"namespace":namespace,"members":[name],"name_reference":true}))
+                }
                 if args.named_child_count()!=1 {return None}
                 let namespace=clean_string(&text(&wrapped,args.named_child(0)?))?;
-                // The caller binding owns this initializer; locate that exact source.
-                Some(serde_json::json!({"namespace":namespace,"members":[]}))
+                // A literal namespace is an address of an existing global Name.
+                Some(serde_json::json!({"namespace":namespace,"members":[],"name_reference":true}))
             },_=>None
         }
     }

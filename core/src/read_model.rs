@@ -228,10 +228,26 @@ fn read_expression(
         id
     } else {
         let reference=&request["namespace_reference"];
-        let Some(namespace)=reference["namespace"].as_str() else {return Ok(missing())};
         let line=reference["line"].as_u64();
-        if !store.cell_candidates(crate::storage::PROJECT_NAMESPACES,namespace)?.iter().any(|binding|
-            binding.metadata["definition"]["line"].as_u64()==line && binding.metadata["definition"]["path"].as_str().is_some_and(|p|store.canonical_file_path(p)==store.canonical_file_path(path))) {return Ok(missing())}
+        // Recover the already executed namespace declaration, including its
+        // canonical file-derived name. Never reconstruct that name from source.
+        let mut namespaces=std::collections::BTreeSet::new();
+        if reference["name_reference"]==true {
+            // A literal import addresses a global Name; it does not construct
+            // a namespace or require a provider. namespace_member below reads
+            // the current saved candidate and returns empty for a missing Name.
+            if let Some(name)=reference["namespace"].as_str() {
+                if !store.cell_candidates(crate::storage::PROJECT_NAMESPACES,name)?.is_empty() {namespaces.insert(name.to_owned());}
+            }
+        } else {for (name,binding) in store.cell_members(crate::storage::PROJECT_NAMESPACES)? {
+            if (reference["namespace"].as_str()==Some(name.as_str()) || (reference["file_namespace"]==true && name.starts_with("file:")))
+                && binding.metadata["definition"]["line"].as_u64()==line
+                && binding.metadata["definition"]["path"].as_str().is_some_and(|p|store.canonical_file_path(p)==store.canonical_file_path(path)) {
+                namespaces.insert(name);
+            }
+        }}
+        if namespaces.len()!=1 {return Ok(missing())}
+        let namespace=namespaces.iter().next().unwrap().as_str();
         let members=reference["members"].as_array().ok_or("missing namespace members")?;
         if members.is_empty() {
             let mut entries=Vec::new();
@@ -245,7 +261,14 @@ fn read_expression(
         let value=engine.request(json!({"operation":"module_graph","method":"namespace_member","namespace":namespace,"name":name}))?;
         let Some(mut current)=value.as_u64() else {return Ok(missing())};
         for part in &members[1..] {
-            let Some(child)=member(&store.read_definition(current)?,part.as_str().unwrap_or(""))? else {return Ok(missing())};current=child;
+            let name=part.as_str().unwrap_or("");
+            let receiver=store.read_definition(current)?;
+            if !matches!(receiver["kind"].as_str(),Some("Dimension"|"Expression")) {return Ok(missing())}
+            let selection=engine.request(json!({"operation":"module_graph","method":"editor_candidates","receiver":current,"scope":{"path":path}}))?;
+            let best=selection["response"]["value"]["entries"][name]["best"].as_array();
+            let Some(best)=best.filter(|items|items.len()==1) else {return Ok(missing())};
+            let Some(child)=selection["candidates"].as_array().into_iter().flatten().find(|c|c["id"]==best[0]["id"]).and_then(|c|c["reference"].as_u64()) else {return Ok(missing())};
+            current=child;
         }
         current
     };
@@ -306,15 +329,6 @@ fn read_expression(
         });
     }
     Ok(json!({"id":id,"object":object,"descriptor":descriptor,"revision":store.read_revision()}))
-}
-fn member(object: &Value, name: &str) -> Result<Option<u64>, CoreError> {
-    if let Some(id) = object["members"]
-        .get(format!("s:{name}"))
-        .and_then(Value::as_u64)
-    {
-        return Ok(Some(id));
-    }
-    Ok(None)
 }
 fn describe(
     store: &Store,
