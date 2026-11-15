@@ -103,6 +103,9 @@ impl Graph {
         let token = text(&record["ref"])?;
         let returns = self.resolve(&record["returns"])?;
         let mut returns = text(&returns)?.to_owned();
+        let formula=self.construction_formula(record)?;
+        let key=metric_declaration_key(record,&CellId(domain.clone()))?;
+        crate::context::with(|c|c.store.cell_check_metric_declaration(&key,&record["ref"]))?;
         let p = self.projects.get_mut(project).ok_or("unknown project")?;
         let proposed = if record["lowered"] == true {
             p.display_sequence += 1;
@@ -122,24 +125,8 @@ impl Graph {
         if record["unique"] == true && !crate::context::with_sets(|e| e.disjoint(&returns, null))? {
             return Err("invertible metric cannot return null on its domain".into());
         }
-        let result = type_cell(&returns, &self.named_types)?;
-        let identity = record["identity"] == true || record["inverse_alias"] == true;
-        let cell = complete_record(record,
-            CellFormula {
-                operation: if record["identity"] == true {
-                    "identity-field"
-                } else if record["inverse_alias"] == true {
-                    "identity-representation"
-                } else {
-                    "source-field"
-                }
-                .into(),
-                inputs: (vec![d.cell.clone(), result.clone()])
-                    .into_iter()
-                    .map(crate::storage::CellInput::Cell)
-                    .collect(),
-                literals: json!({"column":name,"unique":record["unique"]==true,"unused":record["unused"]==true}),
-            })?;
+        let identity=record["identity"]==true || record["inverse_alias"]==true;
+        let cell=complete_record(record,formula)?;
         let facade = handle("cell-field-facade", &cell)?;
         let declaration = handle("cell-field-declaration", &cell)?;
         let internal = if identity {
@@ -199,7 +186,7 @@ impl Graph {
             "application":{"value":native,"domain":d.row,"internal":internal,"formula":false,"identity":record["identity"]==true,"source_type":{"tag":"plan","id":d.plan},"graph":{"version":1,"arena":true,"plans":[{"id":d.plan,"tag":"model","identity":d.identity}],"source":{"tag":"unit"}}}}]).as_array().unwrap())?;
         bind_declaration(
             &mut self.declaration_bindings,
-            &d.cell.0,
+            text(&record["namespace"] )?,
             name,
             &cell,
             facade,

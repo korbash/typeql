@@ -239,6 +239,9 @@ pub(super) fn signature(db: &Store, request: &Value) -> Result<String> {
         .unwrap_or_default();
     let bytes = canonical_key(&(
         SEMANTICS_VERSION,
+        // The actual declaring module is an implicit canonical argument.
+        // Its identity, not its code version, separates nominal construction.
+        db.saved_name_context().map(|v|v.0),
         sdk,
         path,
         selector,
@@ -262,26 +265,25 @@ mod tests {
             db.save(Role::Definition, &id, &body).unwrap();
             id
         };
-        let domain = save(
-            json!({"kind":"Dimension","cell":"domain","key":"domain-key","name":"Item","definition":null,"description":null,"alias":false,"literal_variants":null,"owner":null,"metadata":null,"shape":null,"canonical":null}),
-        );
-        let named = |name: &str, cell: &str| {
-            save(
-                json!({"kind":"Expression","cell":cell,"syntax":{"value":1,"dtype":2,"domain":domain,"declaration":true,"name":name}}),
-            )
+        let literal=|number| {
+            use crate::semantic_plan::{Expr,identity::{BaseIdentity,BuiltinKind},values::{Completed,StaticType,Value as V}};
+            let cell=db.cell_put(&CellFormula{operation:"literal".into(),inputs:vec![],literals:json!(number)}).unwrap();
+            let expression=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(number)}));
+            db.cell_complete(&cell,&Completed::new(V::Literal{expression},StaticType::Literal(crate::semantic_plan::Type::Base(BaseIdentity::Builtin(BuiltinKind::Number)))).unwrap()).unwrap();cell
         };
-        let a = object(&db, named("a", "old")).unwrap();
-        assert_eq!(a, json!({"name":{"namespace":"domain","name":"a"}}));
-        assert_eq!(a, object(&db, named("a", "new")).unwrap());
-        assert_ne!(
-            a,
-            object(&db, named("b", "old")).unwrap(),
-            "aliases must preserve their selected Name provenance"
-        );
-        let anonymous =
-            save(json!({"kind":"Expression","cell":"old","syntax":{"value":1,"dtype":2}}));
-        assert_eq!(object(&db, anonymous).unwrap(), json!({"cell":"old"}));
+        let old=literal(1);let new=literal(2);
+        let key=CellNameKey{namespace:"core".into(),name:"a".into()};
+        for name in ["a","b"] {db.cell_bind("core",name,&CellName{cell:old.clone(),metadata:json!({})}).unwrap();}
+        let named=|name:&str,cell:&CellId|save(json!({"kind":"Expression","cell":cell.0,"syntax":{"value":1,"dtype":2,"memo_name":{"namespace":"core","name":name}}}));
+        let a=object(&db,named("a",&old)).unwrap();
+        assert_eq!(a,json!({"name":{"namespace":"core","name":"a"}}));
+        db.cell_retarget_candidate(&key,"",&old,&new).unwrap();
+        assert_eq!(a,object(&db,named("a",&new)).unwrap());
+        assert_ne!(a,object(&db,named("b",&old)).unwrap(),"aliases preserve their exact selected Name context");
+        let anonymous=save(json!({"kind":"Expression","cell":old.0,"syntax":{"value":1,"dtype":2}}));
+        assert_eq!(object(&db,anonymous).unwrap(),json!({"cell":old.0}));
     }
+
     #[test]
     fn write_only_code_does_not_disable_memo_or_add_output_files_to_its_key() {
         let root = std::env::temp_dir().join(format!(

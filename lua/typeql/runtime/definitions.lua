@@ -66,7 +66,7 @@ function M.begin_request()
   restored=setmetatable({}, {__mode='v'})
   callable_indexes={};model_dirty=false;publishing=false;observing=false
   M.built=nil;M.factory_fallback=nil;M.executed_constructors=nil;M.constructor_memo_hits=nil
-  P.begin_request();require('typeql.runtime.declarations').begin_request();E.begin_request();S.begin_request();T.begin_request();D.scope.begin_request();require('typeql.ast').begin_request()
+  P.begin_request();NS.begin_request();require('typeql.runtime.declarations').begin_request();E.begin_request();S.begin_request();T.begin_request();D.scope.begin_request();require('typeql.ast').begin_request()
 end
 -- Weak facade metadata belongs to its live object (including CLI transport
 -- handles); command environments and registries must not retain those objects.
@@ -705,7 +705,7 @@ function M.load_scope(path,offset)
 end
 local bind_callable
 function M.load(module,loader,force,publication)
-  if not os.getenv('TYPEQL_STORE_FILE') and not os.getenv('TYPEQL_ROOT') or os.getenv('TYPEQL_STORE_FILE')==':memory:' then return N.model_factory(function() return (loader or require)(module)() end,publication) end
+  if not os.getenv('TYPEQL_STORE_FILE') and not os.getenv('TYPEQL_ROOT') or os.getenv('TYPEQL_STORE_FILE')==':memory:' then return N.model_factory(function() (loader or require)(module);local p=P.implicit();return {project=p,namespaces=NS.project(p).spaces} end,publication) end
   registry_module=module
   registry_publication=publication
   registry_loader=loader or require
@@ -730,7 +730,8 @@ function M.load(module,loader,force,publication)
   current_registry=with_observations(N.model_factory,function()
     local factory=registry_loader(module)
     factory_id=ids[factory]
-    return factory()
+    local p=P.implicit()
+    return {project=p,namespaces=NS.project(p).spaces}
   end,publication)
   if publication==false then return current_registry end
   local id=M.publish(current_registry,'')
@@ -848,6 +849,8 @@ end
 function M.wrap_module(value,source,seen)
   seen=seen or {}
   if type(value)=='function' then
+    -- A re-export preserves the existing executable wrapper and its source.
+    if functions[value] and functions[value].restored then return value end
     if seen[value] then return seen[value] end
     local id=assert(ids[value])
     local wrapper;wrapper=function(...) return M.invoke(wrapper,...) end

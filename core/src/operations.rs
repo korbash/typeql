@@ -187,9 +187,6 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 .ok_or("missing filter predicate")? as usize,
         )?));
     }
-    if request["method"] == "scope_candidates" {
-        return crate::scope::candidates(request);
-    }
     let groups = applicable(request)?;
     if request["method"] != "interface" {
         return Ok(json!(groups));

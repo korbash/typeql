@@ -5,10 +5,8 @@ impl Graph {
     pub(super) fn dimension(&mut self, record: &Value) -> Result<()> {
         let project = text(&record["project"])?;
         let token = text(&record["ref"])?;
-        let namespace = crate::context::with(|c| {
-            c.store
-                .module_namespace(record["location"]["path"].as_str().unwrap_or(""))
-        });
+        let namespace=text(&record["namespace"])?.to_owned();
+        crate::context::with(|c|c.store.cell_check_dimension_declaration(&namespace,text(&record["name"])?,&record["ref"]))?;
         let representation = self.resolve(&record["representation"])?;
         let view = record
             .get("view")
@@ -107,7 +105,7 @@ impl Graph {
                 name,
                 &CellName {
                     cell: cell.clone(),
-                    metadata: json!({"facade":facade,"type":key,"definition":record["location"]}),
+                    metadata: json!({"kind":"dimension-declaration","facade":facade,"type":key,"definition":record["location"]}),
                 },
             )
         })?;

@@ -1,0 +1,331 @@
+//! Active file-scope/namespace acceptance against the matching executable.
+use serde_json::{json,Value};
+use std::{fs,path::PathBuf,process::{Command,Output}};
+struct Model(PathBuf);
+impl Model {
+    fn new(files:&[(&str,&str)])->Self {
+        let root=std::env::temp_dir().join(format!("typeql-file-scope-{}",uuid::Uuid::new_v4()));fs::create_dir_all(&root).unwrap();
+        let sdk=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        fs::write(root.join("typeql.json"),json!({"library":sdk,"entrypoint":"demo.model"}).to_string()).unwrap();
+        for (path,source) in files {let path=root.join(path);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::write(path,source).unwrap();}
+        Self(root)
+    }
+    fn command(&self,args:&[&str])->Output {
+        Command::new(env!("CARGO_BIN_EXE_typeql-lsp")).args(args).current_dir(&self.0)
+            .env("TYPEQL_SELECTED_LAUNCHER","test").env("TYPEQL_EXPLORER_AUTOSTART","0").env("TYPEQL_EDITOR_BRIDGE","0")
+            .env_remove("TYPEQL_ROOT").env_remove("TYPEQL_STORE_FILE").output().unwrap()
+    }
+    fn rebuild(&self)->Value {
+        let output=self.command(&["rebuild"]);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));serde_json::from_slice(&output.stdout).unwrap()
+    }
+    fn rpc(&self,method:&str,params:Value)->Value {
+        use std::io::BufReader;use std::process::Stdio;use typeql_lsp::protocol::{read_message,write_message};
+        let mut child=Command::new(env!("CARGO_BIN_EXE_typeql-lsp")).arg("--stdio").current_dir(&self.0)
+            .env("TYPEQL_SELECTED_LAUNCHER","test").env("TYPEQL_EXPLORER_AUTOSTART","0").env("TYPEQL_EDITOR_BRIDGE","0")
+            .env_remove("TYPEQL_ROOT").env_remove("TYPEQL_STORE_FILE").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+        let mut input=child.stdin.take().unwrap();let mut output=BufReader::new(child.stdout.take().unwrap());
+        write_message(&mut input,&json!({"id":1,"method":"initialize","params":{}})).unwrap();
+        loop {let reply=read_message(&mut output).unwrap().expect("initialize reply");if reply["id"]==1 {break;}}
+        write_message(&mut input,&json!({"method":"initialized","params":{}})).unwrap();
+        write_message(&mut input,&json!({"id":2,"method":method,"params":params})).unwrap();
+        let reply=loop {let reply=read_message(&mut output).unwrap().expect("request reply");if reply["id"]==2 {break reply;}if reply["method"]=="window/workDoneProgress/create" {write_message(&mut input,&json!({"id":reply["id"],"result":null})).unwrap();}};
+        let _=child.kill();let _=child.wait();assert!(reply.get("error").is_none(),"{reply}");reply["result"].clone()
+    }
+    fn save(&self,path:&str,source:&str)->Value {
+        fs::write(self.0.join(path),source).unwrap();
+        self.rpc("typeql/rebuild",json!({}))
+    }
+    fn raw(&self,source:&str)->Output {fs::write(self.0.join("script.lua"),source).unwrap();self.command(&["--run","script.lua"])}
+}
+impl Drop for Model {fn drop(&mut self) {let _=self.command(&["owner","stop"]);if !std::thread::panicking(){let _=fs::remove_dir_all(&self.0);}else{eprintln!("retained {}",self.0.display());}}}
+const BASE:&str="local tq=require('typeql');local ns=tq.namespace('demo');ns.Item=tq.dimension(tq.Number);local Item=ns.Item;ns.a=tq.metric(Item,tq.Number);";
+fn named(report:&Value,namespace:&str,name:&str)->String {
+    report["names"].as_array().unwrap().iter().find(|row|row[0]==namespace&&row[1]==name).unwrap_or_else(||panic!("missing {namespace}.{name}: {}",report["errors"]))[2]["cell"].as_str().unwrap().to_owned()
+}
+#[test]
+fn whole_file_use_before_and_after_expression_has_the_same_cell() {
+    let before=format!("{BASE}ns.total=Item.a+1;tq.use('demo')");let after=format!("{BASE}tq.use('demo');ns.total=Item.a+1");
+    let a=Model::new(&[("demo/model.lua",&before)]).rebuild();let b=Model::new(&[("demo/model.lua",&after)]).rebuild();
+    assert_eq!(a["errors"],json!([]));assert_eq!(b["errors"],json!([]));assert_eq!(named(&a,"demo","a"),named(&b,"demo","a"));
+    assert_eq!(named(&a,"demo","total"),named(&b,"demo","total"));
+    assert!(a["names"].as_array().unwrap().iter().filter(|row|row[0]=="@project/file-scopes").count()==1);
+}
+#[test]
+fn own_export_without_use_is_not_visible_and_equal_domains_have_no_priority() {
+    let source=format!("{BASE}ns.total=Item.a+1");let report=Model::new(&[("demo/model.lua",&source)]).rebuild();
+    assert!(report["errors"].to_string().contains("no metric a"),"{}",report["errors"]);
+    let source=format!("{BASE}local other=tq.namespace('other');other.a=tq.metric(Item,tq.Number);tq.use('demo');tq.use('other');ns.total=Item.a+1");
+    let report=Model::new(&[("demo/model.lua",&source)]).rebuild();assert!(report["errors"].to_string().contains("ambiguous metric a"),"{}",report["errors"]);assert!(report["errors"].as_array().unwrap().iter().any(|error|error["related"].as_array().is_some_and(|places|places.len()>=2)),"{}",report["errors"]);
+}
+#[test]
+fn independent_virtual_declarations_conflict_but_alias_and_structural_cse_survive() {
+    let source=format!("{BASE}ns.a=tq.metric(Item,tq.Number)");let report=Model::new(&[("demo/model.lua",&source)]).rebuild();assert!(report["errors"].to_string().contains("conflicting metric declaration"),"{}",report["errors"]);
+    let source=format!("{BASE}tq.use('demo');local x=Item.a+1;ns.one=x;ns.two=x;ns.three=Item.a+1;local other=tq.namespace('other');other.a=ns.a");
+    let report=Model::new(&[("demo/model.lua",&source)]).rebuild();assert_eq!(report["errors"],json!([]));assert_eq!(named(&report,"demo","one"),named(&report,"demo","two"));assert_eq!(named(&report,"demo","one"),named(&report,"demo","three"));assert_eq!(named(&report,"demo","a"),named(&report,"other","a"));
+}
+#[test]
+fn top_level_use_checks_the_actual_frame_including_tail_calls_and_aliases() {
+    let model=Model::new(&[]);
+    for source in ["local tq=require('typeql');tq.use 'demo'","local tq=require('typeql');local use=tq.use;return use('demo')","local tq=require('typeql');local function f() tq.use('demo');return true end;local ok,e=pcall(f);assert(not ok and tostring(e):find('file top level',1,true))","local tq=require('typeql');local use=tq.use;local function f() return use('demo') end;local ok,e=pcall(f);assert(not ok and tostring(e):find('file top level',1,true))"] {
+        let output=model.raw(source);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+    }
+}
+#[test]
+fn file_namespace_is_an_ordinary_global_namespace_with_dynamic_exports() {
+    let source=format!("{BASE}tq.use('demo');local loc=tq.file_namespace();for i=1,3 do loc['share_'..i]=Item.a/i end;tq.use(loc);ns.answer=Item.share_2+1");
+    let report=Model::new(&[("demo/model.lua",&source)]).rebuild();assert_eq!(report["errors"],json!([]));
+    assert!(report["names"].as_array().unwrap().iter().any(|row|row[0]=="file:demo/model" && row[1]=="share_2"));
+    let shifted=Model::new(&[("demo/model.lua",&format!("\n\n-- shifted\n{source}"))]).rebuild();
+    assert_eq!(named(&report,"file:demo/model","share_2"),named(&shifted,"file:demo/model","share_2"));
+}
+#[test]
+fn explicit_views_and_include_preserve_the_chosen_object() {
+    let source=format!("{BASE}local other=tq.namespace('other');other.a=tq.metric(Item,tq.Number);tq.use(tq.ns('demo'):only{{'a'}}:suffix('_demo'));tq.use('other',{{rename={{a='a_other'}}}});local all=tq.namespace('all');all:include(tq.ns('demo'):only{{'a'}}:prefix('shared_'));tq.use('all');ns.one=Item.a_demo;ns.two=Item.a_other;ns.three=Item.shared_a");
+    let report=Model::new(&[("demo/model.lua",&source)]).rebuild();assert_eq!(report["errors"],json!([]));
+    assert_ne!(named(&report,"demo","a"),named(&report,"other","a"));
+    let rows=report["names"].as_array().unwrap();
+    // Reexport is a view fact, not copied metric candidates in all.a.
+    assert!(!rows.iter().any(|row|row[0]=="all" && row[1]=="shared_a"));
+    assert!(rows.iter().any(|row|row[0]=="all" && row[1].as_str().unwrap().starts_with("@include/")));
+    assert!(!rows.iter().any(|row|matches!(row[0].as_str(),Some("all"|"demo"|"other"))&&row[1]=="*"),"direct namespace exports live only in Names");
+}
+#[test]
+fn namespace_import_does_not_require_a_file_and_mutual_use_is_not_a_loading_cycle() {
+    let common="local tq=require('typeql');local core=tq.namespace('core');core.Input=tq.dimension(tq.Number);return true";
+    let left="local tq=require('typeql');tq.use('right');local core=tq.namespace('core');local left=tq.namespace('left');left.a=tq.metric(tq.import('core','Input'),tq.Number);return true";
+    let right="local tq=require('typeql');tq.use('left');local right=tq.namespace('right');right.b=tq.metric(tq.import('core','Input'),tq.Number);return true";
+    let model="local tq=require('typeql');require('demo.common');require('demo.left');require('demo.right');tq.use('left');tq.use('right');local User=tq.import('core','Input');local ns=tq.namespace('result');ns.total=User.a+User.b";
+    let report=Model::new(&[("demo/model.lua",model),("demo/common.lua",common),("demo/left.lua",left),("demo/right.lua",right),("left.lua","error('namespace imported a file')"),("right.lua","error('namespace imported a file')"),("core.lua","error('namespace imported a file')")]).rebuild();
+    assert_eq!(report["errors"],json!([]));let modules=report["attempt"]["modules"].as_array().unwrap();assert_eq!(modules.len(),4,"{modules:?}");
+}
+#[test]
+fn a_helper_uses_its_definition_file_scope_including_tail_returns() {
+    let helper="local tq=require('typeql');tq.use('foreign');local function read(x) return x.a end;return {read=read,loc=function() return tq.file_namespace() end}";
+    let model=format!("{BASE}local foreign=tq.namespace('foreign');foreign.a=tq.metric(Item,tq.String);tq.use('demo');local helper=require('demo.helper');ns.answer=helper.read(Item);local loc=helper.loc();loc.saved=ns.answer");
+    let report=Model::new(&[("demo/model.lua",&model),("demo/helper.lua",helper)]).rebuild();assert_eq!(report["errors"],json!([]));
+    assert!(report["names"].as_array().unwrap().iter().any(|row|row[0]=="file:demo/helper"&&row[1]=="saved"));
+    // The helper picks String from its source file, rather than caller Number.
+    let raw=format!("{BASE}local foreign=tq.namespace('foreign');foreign.a=tq.metric(Item,tq.String);tq.use('demo');local helper=require('demo.helper');assert(tq.is_subtype(tq.type_of(helper.read(Item)),tq.String));assert(tq.is_subtype(tq.type_of(Item.a),tq.Number))");
+    let output=Model::new(&[("demo/helper.lua",helper)]).raw(&raw);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+}
+#[test]
+fn dot_only_api_rejects_named_local_signature_brackets_and_metric_calls() {
+    let model=Model::new(&[]);
+    let source=format!("{BASE}tq.use('demo');local ok=pcall(function() return Item[ns.a] end);assert(not ok);ok=pcall(function() return tq.metric(Item,'named',tq.Number) end);assert(not ok);local N=require('typeql.native');local bad=ns.a(Item);local errors=N.request{{operation='module_graph',method='diagnostics'}};assert(#errors>0 and errors[1].message:find('call',1,true));assert(tq.project==nil)");
+    let output=model.raw(&source);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+}
+#[test]
+fn strict_domain_specificity_wins_independently_of_namespace() {
+    let model=Model::new(&[]);
+    let source="local tq=require('typeql');local core=tq.namespace('core');core.User=tq.dimension(tq.Number);local User=core.User;core.Bot=tq.dimension(tq.Number,{parent=User});local Bot=core.Bot;local broad=tq.namespace('broad');local narrow=tq.namespace('narrow');broad.a=tq.metric(User,tq.Number);narrow.a=tq.metric(Bot,tq.String);tq.use('narrow');tq.use('broad');assert(tq.is_subtype(tq.type_of(Bot.a),tq.String));assert(tq.is_subtype(tq.type_of(User.a),tq.Number));local number=User.a:round();assert(tq.is_subtype(tq.type_of(number),tq.Number))";
+    let output=model.raw(source);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+}
+#[test]
+fn incomparable_domains_conflict_with_both_declaration_places() {
+    let source="local tq=require('typeql');local core=tq.namespace('core');core.User=tq.dimension(tq.Number);local User=core.User;core.Left=tq.dimension(tq.Number,{parent=User});core.Right=tq.dimension(tq.Number,{parent=User});local a=tq.namespace('a');local b=tq.namespace('b');a.value=tq.metric(core.Left,tq.Number);b.value=tq.metric(core.Right,tq.String);tq.use('a');tq.use('b');local out=tq.namespace('out');out.answer=User.value";
+    let report=Model::new(&[("demo/model.lua",source)]).rebuild();assert!(report["errors"].to_string().contains("ambiguous metric value"),"{}",report["errors"]);assert!(report["errors"].as_array().unwrap().iter().any(|error|error["related"].as_array().is_some_and(|places|places.len()>=2)),"{}",report["errors"]);
+}
+#[test]
+fn same_namespace_virtual_dimensions_conflict_and_distinct_namespaces_remain_nominal() {
+    let source="local tq=require('typeql');local ns=tq.namespace('demo');ns.User=tq.dimension(tq.Number);ns.User=tq.dimension(tq.Number)";
+    let report=Model::new(&[("demo/model.lua",source)]).rebuild();assert!(report["errors"].to_string().contains("conflicting dimension declaration"),"{}",report["errors"]);
+    let source="local tq=require('typeql');local ns=tq.namespace('demo');local other=tq.namespace('other');ns.User=tq.dimension(tq.Number);other.User=tq.dimension(tq.Number);other.Alias=ns.User";
+    let report=Model::new(&[("demo/model.lua",source)]).rebuild();assert_eq!(report["errors"],json!([]));assert_ne!(named(&report,"demo","User"),named(&report,"other","User"));assert_eq!(named(&report,"demo","User"),named(&report,"other","Alias"));
+}
+fn cycle_names(report:&Value,names:&[&str]) {
+    let errors=report["errors"].to_string();assert!(errors.contains("cyclic metric names"),"{errors}");for name in names {assert!(errors.contains(name),"missing {name}: {errors}");}
+    for name in names {assert!(report["names"].as_array().unwrap().iter().any(|row|row[0].as_str().unwrap().starts_with("@error/") && row[2]["metadata"]["name"]==*name),"no original metric diagnostic {name}: {errors}");}
+}
+#[test]
+fn name_cycle_self_and_pair_are_original_operations_with_closed_chains_and_stable_cutoff() {
+    for (body,names) in [("ns.a=Item.a+1",vec!["a"]),("ns.a=Item.b+1;ns.b=Item.a+1;ns.dependent=Item.a+2",vec!["a","b"])] {
+        let source=format!("{BASE}tq.use('demo');{body}");
+        // BASE.a is removed: independent virtual declarations may not be silently
+        // replaced by an expression while constructing a recursive definition.
+        let source=source.replace("ns.a=tq.metric(Item,tq.Number);","");
+        let model=Model::new(&[("demo/model.lua",&source)]);let first=model.rebuild();cycle_names(&first,&names);
+        let original=model.rpc("typeql/inspect",json!({"cell":named(&first,"demo",names[0])}));assert_eq!(original["formula"]["operation"],"binary","{original}");
+        let second=model.rebuild();assert_eq!(first["revision"],second["revision"]);for name in &names {assert_eq!(named(&first,"demo",name),named(&second,"demo",name));}
+        assert_eq!(second["attempt"]["modules_executed"],0,"{}",second["attempt"]);
+        assert!(!first["errors"].to_string().contains("no metric"),"{}",first["errors"]);
+    }
+}
+#[test]
+fn name_cycle_long_and_fanout_components_diagnose_every_metric() {
+    for (body,names) in [("ns.a=Item.b+1;ns.b=Item.c+1;ns.c=Item.a+1",vec!["a","b","c"]),("ns.a=Item.b+Item.c;ns.b=Item.d+1;ns.c=Item.d+2;ns.d=Item.a+1",vec!["a","b","c","d"])] {
+        let source=format!("{BASE}tq.use('demo');{body}").replace("ns.a=tq.metric(Item,tq.Number);","");
+        let report=Model::new(&[("demo/model.lua",&source)]).rebuild();cycle_names(&report,&names);
+        assert!(report["errors"].as_array().unwrap().iter().any(|error|error["related"].as_array().is_some_and(|places|places.len()>=names.len())),"{}",report["errors"]);
+    }
+}
+#[test]
+fn name_cycle_unselected_narrow_overload_does_not_poison_fully_applicable_wide_read() {
+    let source="local tq=require('typeql');local ns=tq.namespace('demo');ns.User=tq.dimension(tq.Number);local User=ns.User;ns.Bot=tq.dimension(tq.Number,{parent=User});local Bot=ns.Bot;tq.use('demo');ns.a=tq.metric(User,tq.Number);ns.a=Bot.a+1;local out=tq.namespace('out');out.answer=User.a+1";
+    let report=Model::new(&[("demo/model.lua",source)]).rebuild();cycle_names(&report,&["a"]);
+    assert!(!report["names"].as_array().unwrap().iter().any(|row|row[0].as_str().unwrap().starts_with("@error/") && row[2]["metadata"]["scope"]=="out"),"{}",report["errors"]);
+}
+#[test]
+fn namespace_map_receives_rust_transformed_names_after_only_hide_rename_prefix_suffix() {
+    let source=format!("{BASE}ns.bad=tq.metric(Item,tq.String);local calls=0;tq.use('demo',{{only={{'a','bad'}},hide={{'bad'}},rename={{a='money'}},prefix='p_',suffix='_s',map=function(name) assert(name=='p_money_s');calls=calls+1;return name:upper() end}});assert(calls==1);ns.answer=Item.P_MONEY_S+1");
+    let report=Model::new(&[("demo/model.lua",&source)]).rebuild();assert_eq!(report["errors"],json!([]));
+}
+const FOREIGN:&str="local tq=require('typeql');local core=tq.namespace('core');core.Input=tq.dimension(tq.Number);core.a=tq.metric(core.Input,tq.Number);return true";
+fn module_cycle(report:&Value,modules:&[&str]) {
+    assert!(report["errors"].to_string().contains("cyclic module barrier dependency"),"{}",report["errors"]);
+    for module in modules {assert!(report["names"].as_array().unwrap().iter().any(|row|row[0]==format!("@error/{module}")),"no module diagnostic {module}: {}",report["errors"]);}
+}
+#[test]
+fn module_barrier_own_unnamed_binary_fails_atomically_and_code_edit_recovers() {
+    let bad="local tq=require('typeql');require('demo.provider');local Input=tq.import('core','Input');local ns=tq.namespace('own');local a=tq.metric(Input,tq.Number);ns.a=a;local value=a+1;local kind=tq.type_of(value);return true";
+    let model=Model::new(&[("demo/model.lua",bad),("demo/provider.lua",FOREIGN)]);let report=model.rebuild();module_cycle(&report,&["demo.model"]);
+    assert!(!report["names"].as_array().unwrap().iter().any(|row|row[0]=="own"&&row[1]=="a"),"own output survived: {}",report["names"]);
+    let clean=bad.replace("local kind=tq.type_of(value);","");let recovered=model.save("demo/model.lua",&clean);assert_eq!(recovered["errors"],json!([]),"attempt={} names={}",recovered["attempt"],recovered["names"].as_array().unwrap().iter().filter(|row| row[0]=="own").cloned().collect::<Vec<_>>().len());assert!(recovered["names"].as_array().unwrap().iter().any(|row|row[0]=="own"&&row[1]=="a"));
+}
+#[test]
+fn module_barrier_same_key_foreign_reexport_and_foreign_chosen_cse_alias_are_clean() {
+    for body in ["local a=tq.import('core','a');local ns=tq.namespace('core');ns.a=a;local kind=tq.type_of(a+1)","local a=tq.import('core','a');local own=tq.namespace('own');own.alias=a;tq.use('core');tq.use('own');local Input=tq.import('core','Input');local kind=tq.type_of(Input.a+1)"] {
+        let source=format!("local tq=require('typeql');require('demo.provider');{body};return true");
+        let report=Model::new(&[("demo/model.lua",&source),("demo/provider.lua",FOREIGN)]).rebuild();assert_eq!(report["errors"],json!([]));assert_eq!(report["attempt"]["modules_executed"],2,"{}",report["attempt"]);
+    }
+}
+const TWO_DOMAINS:&str="local tq=require('typeql');local core=tq.namespace('core');core.D1=tq.dimension(tq.Number);core.D2=tq.dimension(tq.Number);core.base1=tq.metric(core.D1,tq.Number);core.base2=tq.metric(core.D2,tq.Number);return true";
+fn structural_writer(domain:&str,read_domain:Option<&str>,name:&str,base:&str)->String {
+    let read=read_domain.map(|domain|format!("local read={domain}:interface();")).unwrap_or_default();
+    format!("local tq=require('typeql');local D1=tq.import('core','D1');local D2=tq.import('core','D2');tq.use('core');tq.use('out');{read}local ns=tq.namespace('out');ns.{name}={domain}.{base}*0+1;return true")
+}
+#[test]
+fn module_barrier_mixed_structural_outputs_cycle_and_break_edge_recover_without_replay() {
+    let left=structural_writer("D1",None,"a","base1");let right=structural_writer("D2",Some("D1"),"b","base2");
+    let model=Model::new(&[("demo/model.lua","require('demo.common');require('demo.left');require('demo.right');return true"),("demo/common.lua",TWO_DOMAINS),("demo/left.lua",&left),("demo/right.lua",&right)]);
+    assert_eq!(model.rebuild()["errors"],json!([]));
+    let closing=structural_writer("D1",Some("D2"),"a","base1");let report=model.save("demo/left.lua",&closing);module_cycle(&report,&["demo.left","demo.right"]);
+    assert!(!report["names"].as_array().unwrap().iter().any(|row|row[0]=="out"&&matches!(row[1].as_str(),Some("a"|"b"))),"outputs survived {}",report["names"]);
+    assert!(report["attempt"]["modules_executed"].as_u64().unwrap()<=1,"self replay: {}",report["attempt"]);
+    let recovered=model.save("demo/left.lua",&left);assert_eq!(recovered["errors"],json!([]));assert!(recovered["names"].as_array().unwrap().iter().any(|row|row[0]=="out"&&row[1]=="a"));assert!(recovered["names"].as_array().unwrap().iter().any(|row|row[0]=="out"&&row[1]=="b"));
+}
+#[test]
+fn name_cycle_cross_module_break_edge_repairs_dependents_and_collects_rejections() {
+    let common="local tq=require('typeql');local core=tq.namespace('core');core.Input=tq.dimension(tq.Number);return true";
+    let left="local tq=require('typeql');local Input=tq.import('core','Input');local ns=tq.namespace('cycle');tq.use('cycle');ns.a=Input.b+1;return true";
+    let right="local tq=require('typeql');local Input=tq.import('core','Input');local ns=tq.namespace('cycle');tq.use('cycle');ns.b=Input.a+1;return true";
+    let dependent="local tq=require('typeql');local Input=tq.import('core','Input');local ns=tq.namespace('dependent');tq.use('cycle');ns.value=Input.a+2;return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.common');require('demo.left');require('demo.right');require('demo.dependent');return true"),("demo/common.lua",common),("demo/left.lua",left),("demo/right.lua",right),("demo/dependent.lua",dependent)]);
+    let first=model.rebuild();cycle_names(&first,&["a","b"]);for module in ["demo.left","demo.right","demo.dependent"] {assert!(first["names"].as_array().unwrap().iter().any(|row|row[0]==format!("@error/{module}")),"{}",first["errors"]);}
+    let old=named(&first,"cycle","a");let fixed=right.replace("Input.a+1","tq.metric(Input,tq.Number)");let report=model.save("demo/right.lua",&fixed);assert_eq!(report["errors"],json!([]));assert_ne!(old,named(&report,"cycle","a"));
+    assert!(model.rpc("typeql/inspect",json!({"cell":old})).is_null(),"rejected cell still rooted after ordinary repair");
+}
+#[test]
+fn module_barrier_single_closing_read_diagnoses_the_whole_fanout_component() {
+    let common=(1..=4).fold(String::from("local tq=require('typeql');local core=tq.namespace('core');"),|s,i|format!("{s}core.D{i}=tq.dimension(tq.Number);core.base{i}=tq.metric(core.D{i},tq.Number);"));
+    let writer=|i,reads:&[u32],name:&str| {
+        let mut s=String::from("local tq=require('typeql');local out=tq.namespace('out');tq.use('out');tq.use('core');");
+        for n in 1..=4 {s.push_str(&format!("local D{n}=tq.import('core','D{n}');"));}
+        for n in reads {s.push_str(&format!("local read{n}=D{n}:interface();"));}
+        format!("{s}out.{name}=D{i}.base{i}*0+1;return true")
+    };
+    let initial=writer(1,&[],"a");let left=writer(2,&[1],"b1");let right=writer(3,&[1],"b2");let join=writer(4,&[2,3],"c");
+    let model=Model::new(&[("demo/model.lua","require('demo.common');require('demo.writer');require('demo.left');require('demo.right');require('demo.join');return true"),("demo/common.lua",&common),("demo/writer.lua",&initial),("demo/left.lua",&left),("demo/right.lua",&right),("demo/join.lua",&join)]);
+    assert_eq!(model.rebuild()["errors"],json!([]));
+    let report=model.save("demo/writer.lua",&writer(1,&[4],"a"));module_cycle(&report,&["demo.writer","demo.left","demo.right","demo.join"]);
+    assert_eq!(report["attempt"]["modules"],json!(["demo.writer"]),"one closing edge diagnoses the already observed component without Lua replay");
+    assert!(!report["names"].as_array().unwrap().iter().any(|row|row[0]=="out"&&matches!(row[1].as_str(),Some("a"|"b1"|"b2"|"c"))));
+    let partial=model.save("demo/left.lua",&writer(2,&[],"b1"));module_cycle(&partial,&["demo.writer","demo.right","demo.join"]);
+    let recovered=model.save("demo/writer.lua",&initial);assert_eq!(recovered["errors"],json!([]));for name in ["a","b1","b2","c"] {named(&recovered,"out",name);}
+}
+#[test]
+fn module_barrier_consumed_retiring_own_metric_is_not_erased_by_cleanup() {
+    let first="local tq=require('typeql');local D1=tq.import('core','D1');local ns=tq.namespace('out');ns.a=tq.metric(D1,tq.Number);return true";
+    let later="local tq=require('typeql');local D1=tq.import('core','D1');local D2=tq.import('core','D2');tq.use('out');tq.use('core');local found=false;for _,e in ipairs(D1:interface().metrics) do if e.name=='a' then found=true end end;local ns=tq.namespace('out');ns.branch=D2.base2*0+(found and 1 or 2);return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.common');require('demo.reader');return true"),("demo/common.lua",TWO_DOMAINS),("demo/reader.lua",first)]);assert_eq!(model.rebuild()["errors"],json!([]));
+    let report=model.save("demo/reader.lua",later);module_cycle(&report,&["demo.reader"]);assert_eq!(report["attempt"]["modules"],json!(["demo.reader"]));assert!(!report["names"].as_array().unwrap().iter().any(|row|row[0]=="out"&&matches!(row[1].as_str(),Some("a"|"branch"))));
+}
+#[test]
+fn module_barrier_same_read_external_candidate_change_recovers_and_late_writer_reexecutes() {
+    for own in [false,true] {
+        let declaration=if own {"if not external then ns.own=tq.metric(D1,tq.Number) end;"}else{"ns.seen=D2.base2*0+(external and 2 or 1);"};
+        let reader=format!("local tq=require('typeql');local D1=tq.import('core','D1');local D2=tq.import('core','D2');tq.use('core');tq.use('out');local external=false;for _,e in ipairs(D1:interface().metrics) do if e.name=='external' then external=true end end;local f=assert(io.open('branches','ab'));f:write(external and '2' or '1');f:close();local ns=tq.namespace('out');{declaration}return true");
+        let writer="local tq=require('typeql');local ns=tq.namespace('out');ns.external=tq.metric(tq.import('core','D1'),tq.Number);return true";
+        let initial=if own {"return true"}else{writer};let model=Model::new(&[("demo/model.lua","require('demo.common');require('demo.reader');require('demo.writer');return true"),("demo/common.lua",TWO_DOMAINS),("demo/reader.lua",&reader),("demo/writer.lua",initial)]);
+        let first=model.rebuild();if own {module_cycle(&first,&["demo.reader"]);let report=model.save("demo/writer.lua",writer);assert_eq!(report["errors"],json!([]),"same failed read must retain its external repair subscriptions");}else {assert_eq!(first["errors"],json!([]));named(&first,"out","seen");}
+        assert_eq!(fs::read(model.0.join("branches")).unwrap(),b"12","only an external writer causes the reader's second Lua execution");
+    }
+}
+#[test]
+fn owner_only_raw_binary_barrier_remains_supported() {
+    let model=Model::new(&[]);let output=model.raw("local tq=require('typeql');local ns=tq.namespace('raw');ns.Input=tq.dimension(tq.Number);local a=tq.metric(ns.Input,tq.Number);ns.a=a;local value=a+1;assert(tq.type_of(value)==tq.Number)");assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+}
+#[test]
+fn late_file_use_after_actual_barrier_cannot_replay_a_stale_lua_branch() {
+    let provider=format!("{FOREIGN};local other=tq.namespace('other');other.a=tq.metric(core.Input,tq.Number);local alias=tq.namespace('alias');alias.a=core.a").replace(";return true;",";");
+    let prefix="local tq=require('typeql');require('demo.provider');local Input=tq.import('core','Input');tq.use('core');local view=Input:interface();local count=#view.metrics;";
+    let clean=format!("{prefix}tq.use('core');return true");let model=Model::new(&[("demo/model.lua",&clean),("demo/provider.lua",&provider)]);assert_eq!(model.rebuild()["errors"],json!([]));
+    let equivalent=format!("{prefix}tq.use('alias');return true");let same=model.save("demo/model.lua",&equivalent);assert_eq!(same["errors"],json!([]));assert_eq!(same["attempt"]["modules"],json!(["demo.model"]));
+    let changed=format!("{prefix}tq.use('other');return true");let report=model.save("demo/model.lua",&changed);module_cycle(&report,&["demo.model"]);assert_eq!(report["attempt"]["modules"],json!(["demo.model"]),"file-wide imports cannot trigger self replay after an already consumed barrier");
+}
+// These preserve the former project/factory fixtures' goals through the file
+// namespace contract. The implicit declaring module is a canonical memo argument
+// (§3.1/§4.3); two callers execute twice while structural formulas still CSE.
+fn call_roots(report:&Value)->Vec<Value> {report["names"].as_array().unwrap().iter().filter(|row|row[0].as_str().is_some_and(|ns|ns.starts_with("@project/calls/"))&&row[2]["metadata"]["kind"]=="call-output").cloned().collect()}
+#[test]
+fn namespace_memo_canonical_arguments_recreate_collected_nominal_results() {
+    let declare="local tq=require('typeql');return function(Input,kind) local f=assert(io.open('calls','ab'));f:write('x');f:close();local ns=tq.namespace('memo');local a=tq.metric(Input,kind=='integer' and tq.Integer or tq.Number);ns.a=a;return a end";
+    let caller=|kind|format!("local tq=require('typeql');local Input=tq.import('core','Input');require('demo.declare')(Input,'{kind}');return true");
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.caller');return true"),("demo/provider.lua",FOREIGN),("demo/declare.lua",declare),("demo/caller.lua",&caller("number"))]);
+    let first=model.rebuild();assert_eq!(first["errors"],json!([]));let original=named(&first,"memo","a");let number=model.rpc("typeql/inspect",json!({"cell":original}));assert_eq!(number["result"]["type"]["Metric"]["result"],json!({"Base":{"Builtin":"Number"}}));
+    let second=model.save("demo/caller.lua",&caller("integer"));assert_eq!(second["errors"],json!([]));let integer=named(&second,"memo","a");assert_ne!(integer,original);assert!(model.rpc("typeql/inspect",json!({"cell":original})).is_null());
+    let third=model.save("demo/caller.lua",&caller("number"));assert_eq!(third["errors"],json!([]));assert_eq!(named(&third,"memo","a"),original);assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"xxx","number, integer, then the collected number result each execute once");
+}
+#[test]
+fn namespace_memo_structural_cse_keeps_both_caller_roots_until_last_removal() {
+    let factory="local tq=require('typeql');tq.use('core');return function(Input) local f=assert(io.open('calls','ab'));f:write('x');f:close();return Input.a+1 end";
+    let caller=|name|format!("local tq=require('typeql');local Input=tq.import('core','Input');local value=require('demo.factory')(Input);local ns=tq.namespace('out');ns.{name}=value;return true");
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.left');require('demo.right');return true"),("demo/provider.lua",FOREIGN),("demo/factory.lua",factory),("demo/left.lua",&caller("left")),("demo/right.lua",&caller("right"))]);
+    let first=model.rebuild();assert_eq!(first["errors"],json!([]));assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"xx");assert_eq!(named(&first,"out","left"),named(&first,"out","right"));let cell=named(&first,"out","right");let roots=call_roots(&first);assert_eq!(roots.len(),2);assert_ne!(roots[0][0],roots[1][0]);assert_eq!(roots[0][2]["cell"],roots[1][2]["cell"]);
+    let second=model.save("demo/left.lua","return true");assert_eq!(second["errors"],json!([]));assert_eq!(call_roots(&second).len(),1);assert!(!model.rpc("typeql/inspect",json!({"cell":cell})).is_null());
+    let last=model.save("demo/right.lua","return true");assert_eq!(last["errors"],json!([]));assert!(call_roots(&last).is_empty());let retired=model.rpc("typeql/inspect",json!({"cell":cell}));assert!(retired.is_null(),"last caller left roots: {retired}");assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"xx");
+}
+#[test]
+fn namespace_memo_retained_second_caller_does_not_retain_the_first_nominal() {
+    let declare="local tq=require('typeql');return function(namespace,kind) local f=assert(io.open('calls','ab'));f:write('x');f:close();local ns=tq.namespace(namespace);ns[kind]=tq.dimension(tq.Number);local a=tq.metric(ns[kind],kind=='IntegerItem' and tq.Integer or tq.Number);ns.a=a;return a end";
+    let caller=|ns,kind|format!("require('demo.declare')('{ns}','{kind}');return true");
+    let model=Model::new(&[("demo/model.lua","require('demo.left');require('demo.right');return true"),("demo/declare.lua",declare),("demo/left.lua",&caller("left","NumberItem")),("demo/right.lua",&caller("right","NumberItem"))]);let first=model.rebuild();assert_eq!(first["errors"],json!([]));let left=named(&first,"left","a");let right=named(&first,"right","a");assert_ne!(left,right,"independent namespace declarations are nominally distinct");
+    let second=model.save("demo/left.lua",&caller("left","IntegerItem"));assert_eq!(second["errors"],json!([]));let integer=named(&second,"left","a");assert_ne!(integer,left);assert!(model.rpc("typeql/inspect",json!({"cell":left})).is_null());let retained=model.rpc("typeql/inspect",json!({"cell":right}));assert!(retained["users"].as_array().unwrap().iter().any(|user|user["Name"]["declared_by"]=="demo.right"&&user["Name"]["key"]["namespace"].as_str().is_some_and(|ns|ns.starts_with("@project/calls/"))));
+    let last=model.save("demo/left.lua",&caller("left","NumberItem"));assert_eq!(last["errors"],json!([]));assert_eq!(named(&last,"left","a"),left);assert_eq!(named(&last,"right","a"),right);assert!(model.rpc("typeql/inspect",json!({"cell":integer})).is_null());assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"xxxx","left.Number + right.Number + left.Integer + recreated left.Number, one execution for each actual key lifetime");
+}
+#[test]
+fn namespace_barrier_null_metadata_and_nil_return_slots_keep_the_nonnull_type() {
+    let factory="local tq=require('typeql');tq.use('core');return function(Input) for _,e in ipairs(Input:interface().metrics) do if e.name=='a' then return e.metric,nil,{metric=e.metric,flag=false},nil end end;error('missing a') end";
+    let caller="local tq=require('typeql');local Input=tq.import('core','Input');local values=table.pack(require('demo.factory')(Input));assert(values.n==4 and values[2]==nil and values[4]==nil and values[3].flag==false and values[1]==values[3].metric);assert(tq.type_of(values[1])==tq.Number);return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.caller');return true"),("demo/provider.lua",FOREIGN),("demo/factory.lua",factory),("demo/caller.lua",caller)]);assert_eq!(model.rebuild()["errors"],json!([]));
+}
+#[test]
+fn namespace_mid_module_foreign_barrier_keeps_early_published_and_not_yet_republished_outputs() {
+    let provider="local tq=require('typeql');local Input=tq.import('core','Input');local ns=tq.namespace('provider');ns.Item=tq.dimension(tq.Number);local Item=ns.Item;ns.a=tq.metric(Item,tq.Number);tq.use('core');local foreign=Input:interface();ns.b=tq.metric(Item,tq.Number);return true";
+    let consumer="local tq=require('typeql');tq.use('provider');local Item=tq.import('provider','Item');local f=assert(io.open('calls','ab'));f:write('x');f:close();tq.namespace('out').total=Item.b+1;return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.input');require('demo.provider');require('demo.consumer');return true"),("demo/input.lua",FOREIGN),("demo/provider.lua",provider),("demo/consumer.lua",consumer)]);let first=model.rebuild();assert_eq!(first["errors"],json!([]));let total=named(&first,"out","total");let second=model.save("demo/provider.lua",&provider.replace("ns.a=tq.metric(Item,tq.Number)","ns.a=tq.metric(Item,tq.Integer)"));assert_eq!(second["errors"],json!([]));assert_eq!(named(&second,"out","total"),total);assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x","foreign barrier must not expose the temporary absence of b");
+}
+#[test]
+fn namespace_memo_presentation_tracks_current_source_without_changing_identity() {
+    let declare="local tq=require('typeql')\nreturn function(Input)\nlocal f=assert(io.open('calls','ab'));f:write('x');f:close()\nlocal ns=tq.namespace('memo');local a=tq.metric(Input,tq.Number,{doc='old documentation'});ns.a=a;return a\nend";
+    let caller="local tq=require('typeql');require('demo.declare')(tq.import('core','Input'));return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.caller');return true"),("demo/provider.lua",FOREIGN),("demo/declare.lua",declare),("demo/caller.lua",caller)]);let first=model.rebuild();assert_eq!(first["errors"],json!([]));let original=named(&first,"memo","a");let moved=format!("-- moved\n\n--- presentation comment\n{declare}");assert_eq!(model.save("demo/declare.lua",&moved)["errors"],json!([]));let stopped=model.command(&["owner","stop"]);assert!(stopped.status.success());let report=model.save("demo/caller.lua",&format!("local marker=1;{caller}"));assert_eq!(report["errors"],json!([]));assert_eq!(named(&report,"memo","a"),original);let public=model.rpc("typeql/inspect",json!({"namespace":"memo","name":"a"}));assert_eq!(public[0]["location"]["line"],7);assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x");
+    let updated=moved.replace("old documentation","current documentation");assert_eq!(model.save("demo/declare.lua",&updated)["errors"],json!([]));let report=model.save("demo/caller.lua",&format!("local marker=2;{caller}"));assert_eq!(report["errors"],json!([]));assert_eq!(named(&report,"memo","a"),original);let public=report["names"].as_array().unwrap().iter().find(|row|row[0]=="memo"&&row[1]=="a").unwrap();assert_eq!(public[2]["metadata"]["doc"],"current documentation");assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"xx");
+}
+#[test]
+fn namespace_memo_replayed_helper_declaration_still_causes_its_actual_owners_barrier_cycle() {
+    let helper="local tq=require('typeql');return function(Input) local f=assert(io.open('calls','ab'));f:write('x');f:close();local a=tq.metric(Input,tq.Number);tq.namespace('own').a=a;return a end";
+    let clean="local tq=require('typeql');local Input=tq.import('core','Input');local a=require('demo.helper')(Input);return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.reader');return true"),("demo/provider.lua",FOREIGN),("demo/helper.lua",helper),("demo/reader.lua",clean)]);assert_eq!(model.rebuild()["errors"],json!([]));let report=model.save("demo/reader.lua",&clean.replace("return true","local kind=tq.type_of(a+1);return true"));module_cycle(&report,&["demo.reader"]);assert!(!report["names"].as_array().unwrap().iter().any(|row|row[0]=="own"&&row[1]=="a"));assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x","the barrier must recognize the real declaration after a memo hit");
+}
+#[test]
+fn namespace_saved_provider_substitution_repairs_original_errors_without_consumer_lua() {
+    let provider=FOREIGN.replace("core.a=tq.metric(core.Input,tq.Number)","core.a=tq.metric(core.Input,tq.String)");
+    let consumer="local tq=require('typeql');tq.use('core');local Input=tq.import('core','Input');local f=assert(io.open('calls','ab'));f:write('x');f:close();local ns=tq.namespace('out');ns.a=Input.a+1;ns.dependent=ns.a+1;return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/provider.lua",&provider),("demo/consumer.lua",consumer)]);let first=model.rebuild();assert!(!first["errors"].as_array().unwrap().is_empty());let original=named(&first,"out","a");let bad=model.rpc("typeql/inspect",json!({"cell":original}));assert_eq!(bad["formula"]["operation"],"binary");let dependent=model.rpc("typeql/inspect",json!({"cell":named(&first,"out","dependent")}));assert_eq!(dependent["result"]["value"]["Error"],bad["result"]["value"]["Error"]);
+    let report=model.save("demo/provider.lua",FOREIGN);assert_eq!(report["errors"],json!([]));assert_ne!(named(&report,"out","a"),original);assert!(model.rpc("typeql/inspect",json!({"cell":original})).is_null());assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x","ordinary Name substitution repairs downstream original operations without Lua");
+}
+#[test]
+fn namespace_disjoint_own_publication_keeps_the_same_observed_read_without_lua_replay() {
+    let reader="local tq=require('typeql');tq.use('core');tq.use('out');local D1=tq.import('core','D1');local D2=tq.import('core','D2');local read=D1:interface();local f=assert(io.open('calls','ab'));f:write('x');f:close();tq.namespace('out').seen=D2.base2*0+1;return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.common');require('demo.reader');return true"),("demo/common.lua",TWO_DOMAINS),("demo/reader.lua",reader)]);let report=model.rebuild();assert_eq!(report["errors"],json!([]));assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x","adding an own disjoint Name changes only the checked inventory, not the observed result");
+}

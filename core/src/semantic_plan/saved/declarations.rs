@@ -14,6 +14,10 @@ fn set_type(value: &Completed) -> Result<Type> {
 impl Evaluator {
     pub(super) fn declaration(&mut self, formula: &CellFormula,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>) -> Result<Completed> {
+        if let Some(condition)=formula.literals["lookup"].get("condition") {
+            let condition:super::SelectionCondition=serde_json::from_value(condition.clone()).map_err(|error|crate::CoreError::Internal(error.to_string()))?;
+            return Completed::new(Value::Error(condition.message()),StaticType::Error);
+        }
         let mut inputs = Vec::new();
         for input in &formula.inputs {
             if let CellInput::Cell(id) = input {
@@ -23,6 +27,7 @@ impl Evaluator {
                     if formula.operation == "composition" || formula.operation=="lookup-read" && formula.literals["lookup"]["method"]=="interface" {inputs.push((id.clone(), value));continue;}
                     return Completed::new(Value::Error(cause.clone()), StaticType::Error);
                 }
+                if matches!(value.value,Value::Scope(_)) && matches!(formula.operation.as_str(),"member"|"lookup-read") {continue;}
                 inputs.push((id.clone(), value));
             }
         }
@@ -105,6 +110,7 @@ impl Evaluator {
                 }
                 Completed::new(Value::Composition{members,constraints:inputs[names.len()..].iter().map(|(id,_)|id.clone()).collect()},StaticType::Composition(types))
             }
+            "scope" => Completed::new(Value::Scope(serde_json::from_value(formula.literals.clone()).map_err(|error|crate::CoreError::Invalid(error.to_string()))?),StaticType::Scope),
             "namespace" => Completed::new(Value::Namespace(formula.literals.as_str().or_else(||formula.literals["name"].as_str()).ok_or("namespace has no name")?.into()),StaticType::Namespace),
             "literal" => {
                 let dtype=set_type(&input(0)?.1)?;

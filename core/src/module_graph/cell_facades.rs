@@ -95,8 +95,24 @@ pub(super) fn complete(formula: CellFormula) -> Result<CellId> {
 /// source metadata when their Error reaches that result.
 pub(super) fn complete_record(record:&Value,formula:CellFormula)->Result<CellId> {
     let scope=if formula.operation=="formula" {formula.inputs.first().and_then(|input|if let crate::storage::CellInput::Cell(cell)=input {Some(cell.0.clone())}else{None}).unwrap_or_default()}else{String::new()};
+    let selection=matches!(formula.operation.as_str(),"member"|"lookup-read").then(||formula.clone());
     let cell=complete(formula)?;
     let mut metadata=json!({"diagnostic":record["location"]});
+    if let Some(formula)=selection {
+        if matches!(crate::context::with(|c|c.store.cell_result_required(&cell))?.value,crate::semantic_plan::values::Value::Error(ref cause) if cause.starts_with("ambiguous metric")) {
+            let mut evaluator=cell_evaluator()?;
+            let (_,chosen)=evaluator.select_with_names(&formula,
+                |key|crate::context::with(|c|c.store.cell_selector_bindings(key)),
+                |id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing ambiguity input")?,c.store.cell_result_required(id)?))))?;
+            let mut related=Vec::new();
+            for (key,cell) in chosen {
+                for binding in crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.name))?.into_iter().filter(|binding|binding.cell==cell) {
+                    if binding.metadata["definition"].is_object() {let mut place=binding.metadata["definition"].clone();place["name"]=json!(format!("{}.{}",key.namespace,key.name));related.push(place);}
+                }
+            }
+            metadata["related"]=json!(related);
+        }
+    }
     if let Some(module)=record["declared_by"].as_str() {metadata["declared_by"]=json!(module);}
     crate::context::with(|c|c.store.cell_publish_error(&cell,&metadata,&scope,record["name"].as_str().unwrap_or("")))?;
     Ok(cell)
@@ -121,6 +137,12 @@ pub(super) fn cell_type_hash(cell: &CellId) -> Result<String> {
 pub(super) fn inferred_type_hash(key: &str, named: &BTreeMap<String, CellId>) -> Result<String> {
     cell_type_hash(&type_cell(key, named)?)
 }
+/// Nominal identity is the namespace binding and domain. Execution ownership
+/// remains Name metadata and never changes an exported alias's identity.
+pub(super) fn metric_declaration_key(record:&Value,domain:&CellId)->Result<crate::semantic_plan::identity::MetricDeclKey> {
+    if record["kind"]!="field" && !(record["kind"]=="formula" && record["declaration"]==true) {return Err(CoreError::Internal("nominal key requested for a non-declaration".into()))}
+    Ok(crate::semantic_plan::identity::MetricDeclKey {namespace:text(&record["namespace"])?.into(),name:text(&record["name"])?.into(),domain:domain.clone()})
+}
 pub(super) fn bind_declaration(
     bindings: &mut BTreeMap<u64, Vec<Value>>,
     scope: &str,
@@ -141,7 +163,7 @@ pub(super) fn bind_declaration(
         .collect::<Vec<_>>();
     crate::context::with(|c| {
         c.store.cell_bind(scope, name, &CellName {
-        cell:cell.clone(), metadata:json!({"facade":facade,"declaration":declaration,"definition":record["location"],"doc":record["doc"],"returns":returns,"bindings":metadata})
+        cell:cell.clone(), metadata:json!({"kind":"metric-declaration","facade":facade,"declaration":declaration,"definition":record["location"],"doc":record["doc"],"returns":returns,"bindings":metadata,"declaration_ref":record["ref"]})
     })
     })
 }
@@ -159,6 +181,17 @@ pub(super) fn shape_type_hash(formula: &CellFormula) -> Result<String> {
     hash(&(&formula.operation, inputs, &formula.literals))
 }
 pub(super) fn type_cell(key: &str, named: &BTreeMap<String, CellId>) -> Result<CellId> {
+    type_cell_with(key, named, &mut complete)
+}
+/// Compute the same canonical formula identity without publishing any cells.
+pub(super) fn type_cell_id(key: &str, named: &BTreeMap<String, CellId>) -> Result<CellId> {
+    type_cell_with(key, named, &mut |formula| formula.id())
+}
+fn type_cell_with(
+    key: &str,
+    named: &BTreeMap<String, CellId>,
+    finish: &mut impl FnMut(CellFormula) -> Result<CellId>,
+) -> Result<CellId> {
     if let Some(cell) = named.get(key) {
         return Ok(cell.clone());
     }
@@ -181,7 +214,7 @@ pub(super) fn type_cell(key: &str, named: &BTreeMap<String, CellId>) -> Result<C
         }
         let key = data[name].as_str().unwrap_or("").to_owned();
         if !key.is_empty() && crate::context::with_sets(|e| e.node(&key)).is_ok() {
-            inputs.push(type_cell(&key, named)?);
+            inputs.push(type_cell_with(&key, named, finish)?);
             data[name] = json!(inputs.len() - 1);
         }
     }
@@ -190,11 +223,11 @@ pub(super) fn type_cell(key: &str, named: &BTreeMap<String, CellId>) -> Result<C
             .map(|i| i + inputs.len())
             .collect::<Vec<_>>());
         for key in &node.parts {
-            inputs.push(type_cell(key, named)?);
+            inputs.push(type_cell_with(key, named, finish)?);
         }
     }
     for (index, field) in node.fields.iter().enumerate() {
-        inputs.push(type_cell(&field.dtype, named)?);
+        inputs.push(type_cell_with(&field.dtype, named, finish)?);
         data["fields"][index]["type"] = json!(inputs.len() - 1);
     }
     let formula = CellFormula {
@@ -205,7 +238,7 @@ pub(super) fn type_cell(key: &str, named: &BTreeMap<String, CellId>) -> Result<C
             .collect(),
         literals: data,
     };
-    complete(formula)
+    finish(formula)
 }
 impl Graph {
     pub(super) fn publish_type(&self, request: &Value) -> Result<Value> {

@@ -3,7 +3,10 @@ local schema = require("typeql.dimensions.schema")
 local metric = require("typeql.metric")
 local project = require("typeql.project")
 local M = {
-  project = project.new,
+  namespace = require("typeql.namespaces").namespace,
+  ns = require("typeql.namespaces").ns,
+  file_namespace = require("typeql.namespaces").file_namespace,
+  import = require("typeql.namespaces").import,
   fields = require("typeql.fields").new,
   tuple = dimensions.tuple,
   product = dimensions.product,
@@ -35,12 +38,11 @@ for _, period in ipairs { "second", "minute", "hour", "day", "week", "month", "q
   M[period] = function(value) value=dimensions.expression(value);return value["to_" .. period](value) end
 end
 
-function M.dimension(name, representation)
-  return M.project():dimension(name, representation)
+function M.dimension(representation,options)
+  return require('typeql.runtime.declarations').virtual_dimension(representation,options)
 end
-function M.metric(domain, name, returns, options)
-  assert(dimensions.sets.is(domain), "tq.metric expects a dimension, name and return dimension")
-  return dimensions.declare(dimensions.state(domain).project, domain, name, returns, options)
+function M.metric(domain,returns,options)
+  return require('typeql.runtime.declarations').virtual_metric(domain,returns,options)
 end
 M.case=require('typeql.runtime.declarations').case
 function M.type_of(value)

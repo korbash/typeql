@@ -52,6 +52,13 @@ pub(crate) struct NominalDeclKey {
     pub namespace: String,
     pub name: String,
 }
+/// Identity of a metric declaration; exports and aliases preserve it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct MetricDeclKey {
+    pub namespace: String,
+    pub name: String,
+    pub domain: crate::storage::CellId,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum BaseIdentity {
     Builtin(BuiltinKind),

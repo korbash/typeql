@@ -4,25 +4,11 @@ impl Graph {
     pub(super) fn observe_lookup(&mut self, record: &Value, receiver: &Expression, interface: bool) -> Result<()> {
         // Flush mutations before recording this read, not after adding its user.
         if crate::context::with(|c|c.store.cell_names_active()) {self.saved_cell_wave()?;}
-        let (candidates,mut checked)=self.lexical_candidates_with_names(record,receiver)?;
-        if interface {checked.insert(crate::storage::CellNameKey{namespace:receiver.cell.0.clone(),name:"*".into()});}
-        let mut facts=checked.iter().map(|key|(key.clone(),json!({"key":key,"catalog":interface && key.name=="*","rank":10.0,"namespace":"","export_path":"","result_local":false,"namespace_rank":0}))).collect::<BTreeMap<_,_>>();
-        for candidate in candidates {
-            if candidate["name_key"].is_null() {continue;}
-            let key:crate::storage::CellNameKey=serde_json::from_value(candidate["name_key"].clone()).map_err(|e|CoreError::Internal(e.to_string()))?;
-            facts.insert(key.clone(),json!({"key":key,"rank":candidate["rank"],"namespace":candidate["namespace"],"export_path":candidate["export_path"],"result_local":candidate["result_local"],"namespace_rank":candidate["namespace_rank"]}));
-        }
-        let formula=CellFormula {operation:"lookup-read".into(),
-            inputs:std::iter::once(crate::storage::CellInput::Cell(receiver.cell.clone())).chain(checked.into_iter().map(crate::storage::CellInput::Name)).collect(),
-            literals:json!({"lookup":{"method":if interface {"interface"}else{"resolve"},"name":record["name"],"selected_namespaces":record["scope"]["values"].as_array().into_iter().flatten().any(|entry|entry.get("namespace_rank").is_some()),"candidates":facts.into_values().collect::<Vec<_>>()}})};
-        let mut evaluator=cell_evaluator()?;
-        let formula=evaluator.select(&formula,
-            |key|crate::context::with(|c|Ok(c.store.cell_candidates(&key.namespace,&key.name)?.into_iter().map(|name|name.cell).collect::<std::collections::BTreeSet<_>>().into_iter().collect())),
-            |id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing selection formula")?,c.store.cell_result_required(id)?))))?;
+        let formula=self.lookup_formula(record,receiver,Some(if interface {"interface"}else{"resolve"}))?;
         let cell=complete_record(record,formula)?;
         // Checked keys belong to this ordinary selection cell. Only its result
         // is read by Lua; an unchanged selection keeps the same CellId.
-        crate::context::with(|c|c.store.cell_observe_module_read(crate::storage::CellInput::Cell(cell)))
+        self.observe_read(crate::storage::CellInput::Cell(cell))
     }
 
     pub(super) fn member(&mut self, record: &Value) -> Result<()> {
@@ -109,7 +95,7 @@ impl Graph {
                 semantics: &semantics,
                 namespaces: &namespaces,
             },
-            || self.lookup_record(record, receiver, "resolve"),
+            || self.lookup_record_with_formula(record, receiver, "resolve"),
         )
     }
     pub(super) fn apply_member_choice(
@@ -212,36 +198,23 @@ impl Graph {
                     None,
                 )
             }
-            Member::Declaration {
-                descriptor,
-                selected,
-            } => {
-                let mut input = receiver.clone();
-                for side in selected["path"]
-                    .as_array()
-                    .ok_or("missing member projection")?
-                {
-                    input = self.project_component(&input, text(side)?, true)?;
+            Member::Declaration {descriptor,selected,formula} => {
+                // The private dot lowering already handles narrowing/rebase.
+                // It does not reintroduce public metric(receiver) application.
+                if descriptor["declaration"].is_u64() && formula.literals["lookup"].get("condition").is_none() {
+                    let mut input=receiver.clone();
+                    for side in selected["path"].as_array().ok_or("missing member projection")? {input=self.project_component(&input,text(side)?,true)?;}
+                    let applied=self.apply_member_declaration(&input,&descriptor)?;
+                    let native=metric_id(&applied)?;
+                    let dtype=applied["public"]["value"]["returns"].as_str().unwrap_or_else(||descriptor["result"].as_str().unwrap());
+                    return self.expression_result_formula(record,receiver,native,dtype,"member",formula,None);
                 }
-                let applied = self.apply_member_declaration(&input, &descriptor)?;
-                let native = metric_id(&applied)?;
-                let dtype = applied["public"]["value"]["returns"]
-                    .as_str()
-                    .unwrap_or_else(|| descriptor["result"].as_str().unwrap());
-                let facade = integer(&descriptor["facade"])?;
-                let cell = self.expression(&json!(facade))?.cell;
-                let mut record = record.clone();
-                record["decl_reference"] = descriptor["reference"].clone();
-                self.expression_result(
-                    &record,
-                    receiver,
-                    native,
-                    dtype,
-                    "member",
-                    vec![receiver.cell.clone(), cell],
-                    selected["path"].clone(),
-                    Some(facade),
-                )
+                let cell=complete_record(record,formula)?;
+                let facade=self.cell_view(&cell,None)?;
+                self.cells.insert(facade,cell);
+                self.values.insert(text(&record["ref"])?.into(),json!(facade));
+                self.projections.insert(facade,text(&record["ref"])?.into());
+                Ok(())
             }
             Member::Component => {
                 let input = self.project_component(receiver, name, false)?;
@@ -260,23 +233,12 @@ impl Graph {
             Member::Operation { hidden } => self.method(record, receiver.clone(), name, hidden),
         }
     }
-    fn apply_member_declaration(&self, receiver: &Expression, descriptor: &Value) -> Result<Value> {
-        let raw = crate::catalog::metric_data(receiver.raw)?;
-        let mut request = self.semantics()?;
-        request["left"] = json!(self.member_receiver_type(receiver)?);
-        request["receiver_metric"] = json!(receiver.raw);
-        let fact = if receiver.dimension {
-            raw.fields
-                .get("__fact")
-                .or_else(|| raw.fields.get("id"))
-                .copied()
-        } else {
-            Some(receiver.raw)
-        };
-        request["application"] = json!({"dimension":receiver.dimension,"domain_chain":[receiver.dtype],"builtins":request["builtins"],"fact":fact,
-            "projection":receiver.projection.is_some(),"projection_fields":receiver.projection});
-        crate::lookup::apply_member(&request, descriptor)?
-            .ok_or_else(|| "metric declaration has no application".into())
+    fn apply_member_declaration(&self,receiver:&Expression,descriptor:&Value)->Result<Value> {
+        let raw=crate::catalog::metric_data(receiver.raw)?;let mut request=self.semantics()?;
+        request["left"]=json!(self.member_receiver_type(receiver)?);request["receiver_metric"]=json!(receiver.raw);
+        let fact=if receiver.dimension {raw.fields.get("__fact").or_else(||raw.fields.get("id")).copied()}else{Some(receiver.raw)};
+        request["application"]=json!({"dimension":receiver.dimension,"domain_chain":[receiver.dtype],"builtins":request["builtins"],"fact":fact,"projection":receiver.projection.is_some(),"projection_fields":receiver.projection});
+        crate::lookup::apply_member(&request,descriptor)?.ok_or_else(||"metric declaration has no dot application".into())
     }
     fn method(
         &mut self,
@@ -366,34 +328,15 @@ impl Graph {
         receiver: &Expression,
         method: &str,
     ) -> Result<(Value, Vec<Value>)> {
-        let mut semantics = self.semantics()?;
-        let candidates = self.lexical_candidates(record, receiver)?;
-        let raw = crate::catalog::metric_data(receiver.raw)?;
-        let lookup_type = self.member_receiver_type(receiver)?;
-        semantics["method"] = json!(method);
-        semantics["left"] = json!(lookup_type);
-        semantics["name"] = record["name"].clone();
-        semantics["receiver_metric"] = json!(receiver.raw);
-        semantics["declarations"] = json!(candidates);
-        semantics["selected_namespaces"] = json!(record["scope"]["values"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|entry| entry.get("namespace_rank").is_some()));
-        if method == "interface" {
-            let fields = raw
-                .fields
-                .iter()
-                .chain(raw.semantic_fields.iter())
-                .map(|(name, id)| {
-                    Ok((
-                        name.clone(),
-                        json!({"returns":crate::catalog::metric_data(*id)?.returns}),
-                    ))
-                })
-                .collect::<Result<serde_json::Map<_, _>>>()?;
-            semantics["receiver_fields"] = Value::Object(fields);
+        let (response,candidates,_)=self.lookup_record_with_formula(record,receiver,method)?;Ok((response,candidates))
+    }
+    fn lookup_record_with_formula(&self,record:&Value,receiver:&Expression,method:&str)->Result<(Value,Vec<Value>,CellFormula)> {
+        let decision=self.lookup_decision(record,receiver,if method=="resolve" {None}else{Some(method)})?;
+        if let Some(condition)=decision.formula.literals["lookup"].get("condition") {
+            let condition:crate::semantic_plan::saved::SelectionCondition=serde_json::from_value(condition.clone()).map_err(|error|CoreError::Internal(error.to_string()))?;
+            return Err(condition.message().into());
         }
-        Ok((crate::lookup::evaluate(&semantics)?, candidates))
+        let candidates=self.selection_descriptors(&decision)?;
+        Ok((decision.response,candidates,decision.formula))
     }
 }

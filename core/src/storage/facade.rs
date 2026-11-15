@@ -456,13 +456,9 @@ impl Definition {
             Self::Expression{cell:Some(cell),syntax}=>{
                 if let Some(name)=&syntax.memo_name {return Ok(Some(CellInput::Name(name.clone())));}
                 if syntax.declaration {
-                    if let (Some(domain),Some(name))=(syntax.domain,syntax.name.as_ref()) {
-                        if let Some((_,bytes))=db.record_bytes(Role::Definition,&domain)? {
-                            if let Self::Dimension{cell:Some(domain),..}=decode::<Record<Self>>(&bytes)?.body {
-                                return Ok(Some(CellInput::Name(CellNameKey{namespace:domain,name:name.clone()})));
-                            }
-                        }
-                    }
+                    let formula=db.cell_formula(&CellId(cell.clone()))?.ok_or("memo declaration has no immutable formula")?;
+                    let key:crate::semantic_plan::identity::MetricDeclKey=serde_json::from_value(formula.literals["declaration"].clone()).map_err(|error|crate::CoreError::Internal(format!("memo declaration has no namespace identity: {error}")))?;
+                    return Ok(Some(CellInput::Name(CellNameKey{namespace:key.namespace,name:key.name})));
                 }
                 cell.clone()
             }

@@ -25,12 +25,12 @@ impl Drop for Fixture {
         }
     }
 }
-/// Queries read only the model (architecture §7): hover `Right` where the saved
-/// models.lua returns it; its metric list shows the `field` type.
+/// Queries read only the model (architecture §7): hover the field that saved
+/// models.lua publishes; local return values are not editor bindings.
 fn hover(worker: &mut Worker, root: &Path) -> Value {
     let path = root.join("models.lua");
     let source = fs::read_to_string(&path).unwrap();
-    let offset = source.find("return Right").unwrap() + "return ".len() + 1;
+    let offset = source.find("r.field=").unwrap() + "r.f".len();
     let prefix = &source[..offset];
     let position = Position {
         line: prefix.matches('\n').count(),
@@ -58,8 +58,8 @@ fn saved_broken_constructor_keeps_other_models_available_to_a_cold_lua_vm() {
         json!({"library":sdk,"entrypoint":"project"}).to_string(),
     )
     .unwrap();
-    fs::write(root.join("project.lua"),"local tq=require('typeql')\nlocal build=require('models')\nreturn function() local p=tq.project();return {project=p,base={Left=build.left(p),Right=build.right(p)}} end\n").unwrap();
-    let models="local tq=require('typeql')\nlocal function left(p) local Left=p:dimension{name='Left',metrics={field=tq.returns(tq.String)}};return Left end\nlocal function right(p) local Right=p:dimension{name='Right',metrics={field=tq.returns(tq.String)}};return Right end\nreturn {left=left,right=right}\n";
+    fs::write(root.join("project.lua"),"local tq=require('typeql')\nlocal build=require('models')\nbuild.left();build.right();return true\n").unwrap();
+    let models="local tq=require('typeql');tq.use('left');tq.use('right')\nlocal function left(p) local Left=tq.dimension(tq.Number);local l=tq.namespace('left');l.Left=Left;l.field=tq.metric(Left,tq.String);return Left end\nlocal function right(p) local Right=tq.dimension(tq.Number);local r=tq.namespace('right');r.Right=Right;r.field=tq.metric(Right,tq.String);return Right end\nreturn {left=left,right=right}\n";
     let path = root.join("models.lua");
     fs::write(&path, models).unwrap();
     let mut writer = Worker::default();
@@ -67,26 +67,26 @@ fn saved_broken_constructor_keeps_other_models_available_to_a_cold_lua_vm() {
     let runtime = ModelBuilder::shared(Workspace::load(root).unwrap()).unwrap();
     let broken = models
         .replace(
-            "name='Left',metrics={field=tq.returns(tq.String)}",
-            "name='Left',metrics={field=foo.}",
+            "l.field=tq.metric(Left,tq.String)",
+            "l.field=foo.",
         )
         .replace(
-            "name='Right',metrics={field=tq.returns(tq.String)}",
-            "name='Right',metrics={field=tq.returns(tq.Bool)}",
+            "r.field=tq.metric(Right,tq.String)",
+            "r.field=tq.metric(Right,tq.Bool)",
         );
     fs::write(&path, broken).unwrap();
     runtime.did_save(&path);
     runtime.wait(|| false).unwrap();
     // Architecture §6.5 preserves the current declaration outside broken Left.
     let warm = hover(&mut writer, root);
-    current(&warm, "**dimension:** [`Right`]");
-    current(&warm, "): [`Bool`]");
+    current(&warm, "**metric:** [`false | true`]");
+    current(&warm, "**Domain:** [`Right`]");
     drop(writer);
     let mut cold = Worker::default();
     cold.attach(runtime);
     let restored = hover(&mut cold, root);
-    current(&restored, "**dimension:** [`Right`]");
-    current(&restored, "): [`Bool`]");
+    current(&restored, "**metric:** [`false | true`]");
+    current(&restored, "**Domain:** [`Right`]");
     let diagnostics = requests::evaluate_diagnostic(
         &mut cold,
         root,

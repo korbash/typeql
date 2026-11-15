@@ -16,8 +16,8 @@ struct Lsp {
     replies: mpsc::Receiver<Value>,
     reader: Option<std::thread::JoinHandle<()>>,
 }
-const MODEL: &str = "local tq=require('typeql'); return function() local p=tq.project(); local Model=p:dimension{name='Item',identity=tq.Number,metrics={field=tq.returns(tq.String)}}; return {Model=Model} end";
-const SOURCE: &str = "local s=require('demo.model')()\nlocal value=s.Model.field\n";
+const MODEL: &str = "local tq=require('typeql');local ns=tq.namespace('demo');ns.Item=tq.dimension(tq.Number);ns.field=tq.metric(ns.Item,tq.String);return true";
+const SOURCE: &str = "require('demo.model');local tq=require('typeql');tq.use('demo')\nlocal value=tq.import('demo','Item').field\n";
 impl Lsp {
     fn new(trusted: bool) -> Self {
         Self::configured(trusted, true)
@@ -116,7 +116,7 @@ impl Lsp {
     fn hover(&mut self, id: i64) -> Value {
         let path = self.root.join("demo/model.lua");
         let source = fs::read_to_string(&path).unwrap();
-        let offset = source.find("local Model=").unwrap() + "local M".len();
+        let offset = source.find("ns.field=").unwrap() + 3;
         let line = source[..offset].matches('\n').count();
         let character = offset - source[..offset].rfind('\n').map_or(0, |i| i + 1);
         let uri = typeql_lsp::platform::file_uri(&path);
@@ -221,12 +221,18 @@ assert(not pcall(require,'debug'))
 fn opening_a_dependency_remains_responsive_while_the_builder_is_busy() {
     let mut lsp = Lsp::configured(false, false);
     lsp.open();
+    let path = lsp.root.join("demo/model.lua");
     fs::write(
-        lsp.root.join("demo/model.lua"),
-        "local f=assert(io.open('running','w'));f:close();while true do end",
+        &path,
+        format!("local f=assert(io.open('running','w'));f:close();while true do end\n{MODEL}"),
     )
     .unwrap();
-    lsp.send(json!({"id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":lsp.uri()},"position":{"line":1,"character":22}}}));
+    // Query a saved export in the model: a consumer-local hover has no model
+    // answer and cannot serve as the lazy rebuild trigger.
+    let uri = typeql_lsp::platform::file_uri(&path);
+    let character = MODEL.find("ns.field=").unwrap() + 3;
+    lsp.send(json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":uri}}}));
+    lsp.send(json!({"id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":uri},"position":{"line":1,"character":character}}}));
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while !lsp.root.join("running").exists() {
         assert!(
@@ -250,7 +256,7 @@ fn opening_a_dependency_remains_responsive_while_the_builder_is_busy() {
 fn edits_and_explicit_cancellation_do_not_wait_for_unrelated_explorer_work() {
     let mut lsp = Lsp::new(true);
     lsp.open();
-    fs::write(lsp.root.join("demo/model.lua"),"return function() local f=assert(io.open('running','w')); f:close(); while true do end end").unwrap();
+    fs::write(lsp.root.join("demo/model.lua"),"local f=assert(io.open('running','w')); f:close(); while true do end").unwrap();
     lsp.send(json!({"id":2,"method":"typeql/explorer","params":{"args":["--namespaces"]}}));
     // Precondition only: a cold owner, engine and Lua start precede the build.
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
@@ -292,7 +298,7 @@ fn a_full_queue_keeps_edits_and_cancellation_responsive() {
     let mut lsp = Lsp::new(true);
     fs::write(
         lsp.root.join("demo/model.lua"),
-        "return function() local f=assert(io.open('running','w'));f:close();while true do end end",
+        "local f=assert(io.open('running','w'));f:close();while true do end",
     )
     .unwrap();
     lsp.open();

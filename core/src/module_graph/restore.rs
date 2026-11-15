@@ -5,7 +5,7 @@ fn map<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T> {
     serde_json::from_value(value.clone()).map_err(|e| CoreError::Storage(e.to_string()))
 }
 impl Graph {
-    pub(super) fn restore(&mut self, record: &Value) -> Result<()> {
+    pub(crate) fn restore(&mut self, record: &Value) -> Result<()> {
         let token = text(&record["ref"])?;
         let id = integer(&record["id"])?;
         let spec = &record["spec"];
@@ -104,6 +104,14 @@ impl Graph {
                 }
             }
             kind => return Err(format!("cannot restore module record {kind}").into()),
+        }
+        if spec["kind"]=="Dimension" && spec["owner"]["value"].is_u64() {
+            if let Some(cell)=spec["cell"].as_str() {
+                if crate::context::with(|c|c.store.cell_formula(&CellId(cell.into())))?.is_some_and(|formula|formula.operation=="dimension")
+                    && self.projects.get("").is_some_and(|project|!project.dimensions.contains_key(cell)) {
+                    self.editable_saved_domain("",id,cell)?;
+                }
+            }
         }
         self.values.insert(token.into(), json!(id));
         self.projections.insert(id, token.into());

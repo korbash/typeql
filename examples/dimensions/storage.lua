@@ -1,3 +1,5 @@
+-- step 5: retained physical/SQL fixture uses removed project/named-local/application syntax;
+-- port its complete binding/query behavior through namespaces before re-enabling it.
 local schema = require('examples.dimensions.schema')
 local project, User, Bot, Deal = schema.project, schema.User, schema.Bot, schema.Deal
 

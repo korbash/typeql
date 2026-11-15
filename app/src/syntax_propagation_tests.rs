@@ -25,7 +25,7 @@ impl Fixture {
             json!({"library":sdk,"entrypoint":"sample.project"}).to_string(),
         )
         .unwrap();
-        fs::write(root.join("lua/sample/project.lua"),"local tq=require('typeql')\nlocal build=require('sample.alias')\nreturn function() local p=tq.project();return {project=p,base={Left=build.left(p),Right=build.right(p)}} end\n").unwrap();
+        fs::write(root.join("lua/sample/project.lua"),"local tq=require('typeql')\nlocal build=require('sample.alias')\nbuild.left();build.right();return true\n").unwrap();
         fs::write(
             root.join("lua/sample/alias.lua"),
             "return require('sample.models')\n",
@@ -43,12 +43,13 @@ impl Fixture {
         .unwrap()
         .did_save(&path);
     }
-    /// Queries read only the model (architecture §7): hover the named dimension
-    /// where models.lua returns it; its metric list shows the `field` type.
+    /// Queries read only the model (architecture §7): hover the published metric
+    /// at its namespace assignment; local return values are not editor bindings.
     fn hover(&self, worker: &mut Worker, name: &str) -> Value {
         let path = self.0.join("lua/sample/models.lua");
         let source = fs::read_to_string(&path).unwrap();
-        let offset = source.find(&format!("return {name}")).unwrap() + "return ".len() + 1;
+        let namespace = if name == "Right" { "r" } else { "l" };
+        let offset = source.find(&format!("{namespace}.field=")).unwrap() + namespace.len() + 2;
         let prefix = &source[..offset];
         let position = Position {
             line: prefix.matches('\n').count(),
@@ -81,18 +82,23 @@ impl Drop for Fixture {
         }
     }
 }
-const MODELS:&str="local tq=require('typeql')\nlocal function left(p) local Left=p:dimension{name='Left',metrics={field=tq.returns(tq.String)}};return Left end\nlocal function right(p) local Right=p:dimension{name='Right',metrics={field=tq.returns(tq.String)}};return Right end\nreturn {left=left,right=right}\n";
+const MODELS:&str="local tq=require('typeql');tq.use('left');tq.use('right')\nlocal function left(p) local Left=tq.dimension(tq.Number);local l=tq.namespace('left');l.Left=Left;l.field=tq.metric(Left,tq.String);return Left end\nlocal function right(p) local Right=tq.dimension(tq.Number);local r=tq.namespace('right');r.Right=Right;r.field=tq.metric(Right,tq.String);return Right end\nreturn {left=left,right=right}\n";
 
 #[test]
 fn another_declaration_in_the_changed_file_is_current_after_saved_rebuild() {
     let fixture = Fixture::new();
     let path = fixture.0.join("lua/sample/models.lua");
-    let source = "local tq=require('typeql')\nlocal function left(p)\n local Left=p:dimension{name='Left',metrics={field=tq.returns(tq.String)}}\n return Left\nend\nlocal function right(p)\n local Right=p:dimension{name='Right',metrics={field=tq.returns(tq.String)}}\n return Right\nend\nreturn {left=left,right=right}\n";
+    let source = "local tq=require('typeql');tq.use('left');tq.use('right')\nlocal function left(p)\n local Left=tq.dimension(tq.Number);local l=tq.namespace('left');l.Left=Left;l.field=tq.metric(Left,tq.String)\n return Left\nend\nlocal function right(p)\n local Right=tq.dimension(tq.Number);local r=tq.namespace('right');r.Right=Right;r.field=tq.metric(Right,tq.String)\n return Right\nend\nreturn {left=left,right=right}\n";
     fs::write(&path, source).unwrap();
     let mut writer = Worker::default();
     current(&fixture.hover(&mut writer, "Right"), "String");
     let host = writer.read_handle().unwrap();
-    let query = |source: &str| json!({"path":path,"offset":source.find("return Right").unwrap(),"expression":"Right.field","source":source});
+    let query = |source: &str| {
+        let offset = source.find("r.field=").unwrap();
+        let line = source[..offset].matches('\n').count();
+        json!({"path":path,"offset":offset,"expression":"r.field","source":source,
+            "declaration":{"name":"field","range":{"start":{"line":line}}}})
+    };
     let before = host.read_model(query(source)).unwrap();
     assert_eq!(before["descriptor"]["kind"], "metric", "{before}");
     let edited = source.replacen("tq.String", "tq.Bool", 1);
@@ -122,12 +128,12 @@ fn broken_constructor_rebuild() -> (Fixture, Worker, Value) {
     current(&fixture.hover(&mut worker, "Right"), "String");
     let text = MODELS
         .replace(
-            "name='Left',metrics={field=tq.returns(tq.String)}",
-            "name='Left',metrics={field=foo.}",
+            "l.field=tq.metric(Left,tq.String)",
+            "l.field=foo.",
         )
         .replace(
-            "name='Right',metrics={field=tq.returns(tq.String)}",
-            "name='Right',metrics={field=tq.returns(tq.Bool)}",
+            "r.field=tq.metric(Right,tq.String)",
+            "r.field=tq.metric(Right,tq.Bool)",
         );
     fixture.save(&text);
     worker
@@ -148,8 +154,8 @@ fn a_broken_constructor_keeps_other_constructors_and_their_consumers_current() {
     assert!(counts["new_cells"].as_u64().unwrap_or(0) > 0, "{counts}");
     // Architecture §6.5 preserves declarations outside the broken constructor.
     let hover = fixture.hover(&mut worker, "Right");
-    current(&hover, "**dimension:** [`Right`]");
-    current(&hover, "): [`Bool`]");
+    current(&hover, "**metric:** [`false | true`]");
+    current(&hover, "**Domain:** [`Right`]");
     let diagnostics = typeql_lsp::requests::evaluate_diagnostic(
         &mut worker,
         &fixture.0,

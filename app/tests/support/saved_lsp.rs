@@ -12,7 +12,7 @@ use typeql_lsp::{
     protocol::{read_message, write_message},
 };
 const SOURCE: &str =
-    "local p=require('demo.model')()\nlocal value=p.Model.field\nlocal result=value\n";
+    "require('demo.model');local tq=require('typeql');tq.use('demo')\nlocal value=tq.import('demo','Item').field\nlocal result=value\n";
 struct Lsp {
     root: PathBuf,
     target: Option<(PathBuf, usize, usize)>,
@@ -51,7 +51,7 @@ impl Lsp {
             .unwrap();
             format!(
                 "local field_type=require('demo.types');{}",
-                source.replace("tq.returns(tq.String)", "tq.returns(field_type)")
+                source.replace("tq.String", "field_type")
             )
         } else {
             source
@@ -181,7 +181,7 @@ impl Lsp {
         let (path, line, character) = self
             .target
             .clone()
-            .unwrap_or_else(|| (self.root.join("demo/model.lua"), 4, 8));
+            .unwrap_or_else(|| (self.root.join("demo/model.lua"), 4, 4));
         self.send(json!({"id":id,"method":"textDocument/hover","params":{"textDocument":{"uri":file_uri(&path)},"position":{"line":line,"character":character}}}));
     }
     fn hover_ready(&mut self, id: i64) -> Value {
@@ -255,7 +255,7 @@ fn model(delay: f64, dtype: &str) -> String {
     } else {
         format!("local until_time=os.clock()+{delay};while os.clock()<until_time do end;")
     };
-    format!("local tq=require('typeql');\nreturn function()\nlocal f=assert(io.open('builds','a'));f:write('x');f:close();{delay}\nlocal p=tq.project();\nlocal Model=p:dimension{{name='Item',identity=tq.Number,metrics={{field=tq.returns(tq.{dtype})}}}}\nreturn {{project=p,Model=Model}}\nend\n")
+    format!("local tq=require('typeql');\ntq.use('demo')\nlocal f=assert(io.open('builds','a'));f:write('x');f:close();{delay}\nlocal ns=tq.namespace('demo');ns.Item=tq.dimension(tq.Number)\nns.field=tq.metric(ns.Item,tq.{dtype})\nreturn true\n")
 }
 
 fn string_hover(reply: &Value) {
@@ -294,7 +294,7 @@ impl Lsp {
     fn baseline() -> Self {
         let mut lsp = Self::new(0.);
         lsp.open(SOURCE);
-        lsp.target = Some((lsp.root.join("demo/model.lua"), 4, 8));
+        lsp.target = Some((lsp.root.join("demo/model.lua"), 4, 4));
         string_hover(&lsp.hover_ready(2));
         lsp
     }

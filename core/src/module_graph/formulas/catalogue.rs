@@ -179,6 +179,7 @@ impl Graph {
                 let (selected, declaration) = if let crate::lookup::Member::Declaration {
                     descriptor,
                     selected,
+                    ..
                 } = &choice
                 {
                     (selected.clone(), descriptor.clone())

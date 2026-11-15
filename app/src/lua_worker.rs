@@ -11,8 +11,28 @@ use std::{
 };
 use typeql_core::CoreError;
 
-pub const ABI: u64 = 3;
+pub const ABI: u64 = 4;
 type Channel = Rc<RefCell<Transport>>;
+// A C boundary retains a tail-calling Lua frame while reading its source.
+// No source positions, block identity or local values enter this fact.
+fn file_fact(lua:&Lua,callback:Function,top_level:bool)->mlua::Result<Function> {
+            lua.create_function(move |lua, mut arguments:MultiValue| {
+                let mut caller=None;
+                for level in 0..64 {
+                    let Some((what,source))=lua.inspect_stack(level,|frame| {
+                        let source=frame.source();(source.what,source.source.map(|source|source.into_owned()))
+                    }) else {break};
+                    let Some(source)=source else {continue};
+                    let path=source.trim_start_matches('@').replace('\\',"/");
+                    if what=="C" || path.contains("/lua/typeql/") || path.starts_with("lua/typeql/") || path.contains("/share/lua/") && path.contains("/typeql/") {continue;}
+                    caller=Some((what,path));break;
+                }
+                let Some((what,path))=caller else {return Err(mlua::Error::runtime("missing access file"));};
+                if top_level && what!="main" {return Err(mlua::Error::runtime("tq.use must be called at file top level"));}
+                arguments.push_front(LuaValue::String(lua.create_string(path)?));
+                callback.call::<MultiValue>(arguments)
+            })
+}
 struct CommandGuard(Rc<Cell<bool>>);
 impl Drop for CommandGuard {
     fn drop(&mut self) {
@@ -219,6 +239,8 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
         }
         let module = lua.create_table()?;
         module.set("abi", ABI)?;
+        module.set("file_use",lua.create_function(|lua,callback:Function|file_fact(lua,callback,true))?)?;
+        module.set("file_context",lua.create_function(|lua,callback:Function|file_fact(lua,callback,false))?)?;
         let model_factory = Rc::new(Cell::new(false));
         let construction = Rc::new(Cell::new(false));
         let model_project = Rc::new(RefCell::<Option<Table>>::new(None));

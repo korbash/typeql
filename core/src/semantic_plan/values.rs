@@ -50,6 +50,7 @@ pub(crate) enum Value {
     },
     Literal { expression: ExpressionPlan },
     Namespace(String),
+    Scope(crate::scope::FileScope),
     Composition { members: Vec<(String, CellId)>, constraints: Vec<CellId> },
     Error(String),
 }
@@ -59,6 +60,7 @@ pub(crate) enum StaticType {
     Set(Type),
     Literal(Type),
     Namespace,
+    Scope,
     Composition(Vec<(String, StaticType)>),
     Error,
 }
@@ -176,7 +178,7 @@ impl Value {
                 for id in members.iter().map(|(_,id)|id).chain(constraints) {visit(id)?;}
                 Ok(())
             }
-            Value::Namespace(_) | Value::Error(_) => Ok(()),
+            Value::Namespace(_) | Value::Scope(_) | Value::Error(_) => Ok(()),
         }
     }
 }

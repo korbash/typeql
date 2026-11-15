@@ -92,7 +92,7 @@ mod cell_facades;
 mod native_view;
 mod dimensions;
 mod executor;
-pub(crate) use executor::{saved_wave_modules,refresh_call_declarations,observe_materialized};
+pub(crate) use executor::{saved_wave_modules,observe_materialized};
 mod fields;
 mod project;
 mod references;

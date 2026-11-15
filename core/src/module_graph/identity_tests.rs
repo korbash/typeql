@@ -3,6 +3,15 @@ pub(super) fn proven_fixture(mut value:Value) -> Value {
     use crate::semantic_plan::identity::{BaseIdentity,BuiltinKind};
     let keys=[("string",BuiltinKind::String),("number",BuiltinKind::Number),("null",BuiltinKind::Null),("record",BuiltinKind::Record),("time",BuiltinKind::Time),("duration",BuiltinKind::Duration),("calendar",BuiltinKind::CalendarDuration)].into_iter().map(|(key,kind)|(key,BaseIdentity::Builtin(kind).key().unwrap())).collect::<BTreeMap<_,_>>();
     fn walk(value:&mut Value,keys:&BTreeMap<&str,String>) {
+        if let Some(object)=value.as_object_mut() {
+            if matches!(object.get("kind").and_then(Value::as_str),Some("field"|"dimension"|"formula")) {object.entry("declared_by").or_insert(json!("fixture"));
+                let location=object.entry("location").or_insert(json!({}));
+                let location=location.as_object_mut().unwrap();
+                location.entry("path").or_insert(json!("fixture.lua"));location.entry("line").or_insert(json!(1));
+                let namespace=object.get("declared_by").cloned().unwrap_or(json!("fixture"));
+                object.entry("namespace").or_insert(namespace);
+                if object.get("kind").and_then(Value::as_str)==Some("formula") {object.insert("declaration".into(),json!(true));}}
+        }
         match value {
             Value::Array(values)=>for value in values {walk(value,keys)},
             Value::Object(values)=>for (name,value) in values {
@@ -30,12 +39,12 @@ fn declarations(engine: &mut crate::Engine, line: u32, reversed: bool) -> Vec<Va
         records.push(
             json!({"kind":"dimension","ref":format!("@typeql:{module}"),"project":"@typeql:p",
             "name":"Status","representation":"number","record_type":"record","null":"null",
-            "location":{"path":format!("models/{module}.lua"),"line":line}}),
+            "declared_by":format!("models.{module}"),"location":{"path":format!("models/{module}.lua"),"line":line}}),
         );
         records.push(
             json!({"kind":"field","ref":format!("@typeql:{module}:field"),"project":"@typeql:p",
             "domain":format!("@typeql:{module}"),"name":"value","returns":"number","null":"null",
-            "location":{"path":format!("models/{module}.lua"),"line":line+1}}),
+            "declared_by":format!("models.{module}"),"location":{"path":format!("models/{module}.lua"),"line":line+1}}),
         );
     }
     engine
@@ -249,16 +258,15 @@ fn changed_binary_formulas_reuse_the_descendants_inferred_type() {
                 {"key":"time","name":"Time"},{"key":"duration","name":"Duration"},{"key":"calendar","name":"CalendarDuration"}]},
         {"kind":"dimension","ref":"@typeql:d","project":"@typeql:p","name":"Row","representation":"number","record_type":"record","null":"null"},
         {"kind":"field","ref":"@typeql:field","project":"@typeql:p","domain":"@typeql:d","name":"amount","returns":"number","null":"null"},
-        {"kind":"member","ref":"@typeql:amount","receiver":"@typeql:d","name":"amount"},
-        {"kind":"binary","ref":"@typeql:old","left":{"reference":"@typeql:amount"},"right":{"kind":"number","value":2},"operator":"*"},
-        {"kind":"binary","ref":"@typeql:old-child","left":{"reference":"@typeql:old"},"right":{"reference":"@typeql:amount"},"operator":"+"}
+        {"kind":"binary","ref":"@typeql:old","left":{"reference":"@typeql:field"},"right":{"kind":"number","value":2},"operator":"*"},
+        {"kind":"binary","ref":"@typeql:old-child","left":{"reference":"@typeql:old"},"right":{"reference":"@typeql:field"},"operator":"+"}
     ] }))).unwrap();
     let before = engine.with(|| crate::context::with(|c| c.store.stats()));
     assert_eq!(before["type_inferences"], 2, "{before}");
     assert_eq!(before["type_inference_hits"], 0, "{before}");
     engine.request(proven_fixture(json!({"operation":"module_graph","method":"append","records":[
-        {"kind":"binary","ref":"@typeql:new","left":{"reference":"@typeql:amount"},"right":{"kind":"number","value":3},"operator":"*"},
-        {"kind":"binary","ref":"@typeql:new-child","left":{"reference":"@typeql:new"},"right":{"reference":"@typeql:amount"},"operator":"+"}
+        {"kind":"binary","ref":"@typeql:new","left":{"reference":"@typeql:field"},"right":{"kind":"number","value":3},"operator":"*"},
+        {"kind":"binary","ref":"@typeql:new-child","left":{"reference":"@typeql:new"},"right":{"reference":"@typeql:field"},"operator":"+"}
     ] }))).unwrap();
     engine
         .request(json!({"operation":"module_graph","method":"validate"}))
@@ -287,26 +295,32 @@ fn changed_binary_formulas_reuse_the_descendants_inferred_type() {
 }
 
 #[test]
-fn repeated_composition_refresh_keeps_one_root_and_its_original_execution_owner() {
+fn namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue() {
     let mut engine=crate::Engine::memory().unwrap();engine.command("begin").unwrap();
     engine.saved_names_begin("entry").unwrap();engine.saved_name_scope("one",false,true).unwrap();
-    let values=declarations(&mut engine,1,false);let scope=values[0]["cell"].as_str().unwrap().to_owned();
-    let original=engine.with(||crate::context::with(|c|c.store.cell_name(&scope,"*"))).unwrap().unwrap();
-    assert_eq!(original.metadata["declared_by"],"one");
+    declarations(&mut engine,1,false);
     engine.saved_name_scope("two",false,true).unwrap();
     engine.request(proven_fixture(json!({"operation":"module_graph","method":"append","records":[
-        {"kind":"field","ref":"@typeql:extra","project":"@typeql:p","domain":"@typeql:a","name":"extra","returns":"number","null":"null","location":{"path":"models/extra.lua","line":1}}
+        {"kind":"field","ref":"@typeql:extra","project":"@typeql:p","domain":"@typeql:a","namespace":"models.a","name":"extra","returns":"number","null":"null","location":{"path":"models/extra.lua","line":1}}
     ]}))).unwrap();
-    engine.request(json!({"operation":"module_graph","method":"resolve","value":"@typeql:extra"})).unwrap();
-    engine.with(||crate::context::with(|c|{
-        let candidates=c.store.cell_candidates(&scope,"*")?;assert_eq!(candidates.len(),1);
-        assert_eq!(candidates[0].metadata["declared_by"],"one");assert_ne!(candidates[0].cell,original.cell);
-        assert_eq!(c.store.cell_candidates(&scope,"value")?[0].metadata["declared_by"],"one");
-        assert_eq!(c.store.cell_candidates(&scope,"extra")?[0].metadata["declared_by"],"two");
-        let before=candidates[0].cell.clone();
-        let null=crate::semantic_plan::identity::BaseIdentity::Builtin(crate::semantic_plan::identity::BuiltinKind::Null).key()?;
-        for _ in 0..2 {c.module_graph.borrow_mut().finish_dimension("",&scope,&null)?;}
-        let after=c.store.cell_candidates(&scope,"*")?;assert_eq!(after.len(),1);assert_eq!(after[0].cell,before);assert_eq!(after[0].metadata["declared_by"],"one");
-        Ok::<(), CoreError>(())
+    engine.with(||crate::context::with(|c| {
+        assert_eq!(c.store.cell_candidates("models.a","value")?[0].metadata["declared_by"],"one");
+        assert_eq!(c.store.cell_candidates("models.a","extra")?[0].metadata["declared_by"],"two");
+        assert!(c.store.cell_candidates("models.a","*")?.is_empty());
+        let writes=c.store.stats()["writes"].clone();
+        for _ in 0..2 {let names=c.store.cell_selector_bindings(&crate::storage::CellNameKey{namespace:"models.a".into(),name:"*".into()})?;assert!(names.iter().any(|(name,_)|name=="value"));assert!(names.iter().any(|(name,_)|name=="extra"));}
+        assert_eq!(c.store.stats()["writes"],writes,"range reads create no catalogue or copied roots");
+        Ok::<(),CoreError>(())
     })).unwrap();
+}
+
+#[test]
+fn a_memory_engine_with_its_own_saved_module_frame_diagnoses_a_real_barrier_cycle() {
+    let mut engine=crate::Engine::memory().unwrap();engine.command("begin").unwrap();
+    engine.saved_names_begin("model").unwrap();engine.saved_name_scope("model",false,false).unwrap();
+    declarations(&mut engine,1,false);
+    let error=engine.request(json!({"operation":"module_graph","method":"resolve","value":"@typeql:a:field","_construction_barrier":true})).unwrap_err();
+    assert!(error.to_string().contains("cyclic module barrier dependency model"));
+    let errors=engine.request(json!({"operation":"module_graph","method":"diagnostics"})).unwrap();
+    assert!(errors.to_string().contains("cyclic module barrier dependency model"));
 }

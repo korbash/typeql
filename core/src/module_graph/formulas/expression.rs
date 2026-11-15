@@ -120,6 +120,10 @@ impl Graph {
         let formula=if operation=="member" {self.member_formula(record,input,literals)?} else if matches!(operation,"binary"|"unary"|"call") {self.construction_formula(record)?} else {
             CellFormula{operation:operation.into(),inputs:inputs.into_iter().map(crate::storage::CellInput::Cell).collect(),literals}
         };
+        self.expression_result_formula(record,input,raw,dtype,operation,formula,declaration)
+    }
+    /// Native lowering presents exactly the already selected semantic recipe.
+    pub(super) fn expression_result_formula(&mut self,record:&Value,input:&Expression,raw:u64,dtype:&str,operation:&str,formula:CellFormula,declaration:Option<u64>)->Result<()> {
         let cell = complete_record(record,formula)?;
         let facade = handle("cell-expression-facade", &(&cell, declaration))?;
         let projection = if operation == "member" {
@@ -185,22 +189,15 @@ impl Graph {
     }
     /// Successful and rejected lookups retain the same operation, checked keys
     /// and selected Cell inputs. A miss is a result, never a different recipe.
-    pub(super) fn member_formula(&self,record:&Value,input:&Expression,path:Value)->Result<CellFormula> {
-            let (candidates,checked)=self.lexical_candidates_with_names(record,input)?;
-            let mut facts=checked.iter().map(|key|Ok((key.clone(),json!({"key":key,"rank":10.0,"namespace":"","export_path":"","result_local":false,"namespace_rank":0})))).collect::<Result<BTreeMap<_,_>>>()?;
-            for candidate in candidates {
-                if candidate["name_key"].is_null() {continue;}
-                let key:crate::storage::CellNameKey=serde_json::from_value(candidate["name_key"].clone()).map_err(|e|CoreError::Internal(e.to_string()))?;
-                facts.insert(key.clone(),json!({"key":key,"rank":candidate["rank"],"namespace":candidate["namespace"],"export_path":candidate["export_path"],"result_local":candidate["result_local"],"namespace_rank":candidate["namespace_rank"]}));
-            }
-            let formula=CellFormula{operation:"member".into(),inputs:std::iter::once(crate::storage::CellInput::Cell(input.cell.clone())).chain(checked.into_iter().map(crate::storage::CellInput::Name)).collect(),
-                literals:json!({"path":path,"lookup":{"name":record["name"],"selected_namespaces":record["scope"]["values"].as_array().into_iter().flatten().any(|entry|entry.get("namespace_rank").is_some()),"candidates":facts.into_values().collect::<Vec<_>>()}})};
-            let mut evaluator=cell_evaluator()?;
-            evaluator.select(&formula,|key|crate::context::with(|c|Ok(c.store.cell_candidates(&key.namespace,&key.name)?.into_iter().map(|name|name.cell).collect())),
-                |id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing selection formula")?,c.store.cell_result_required(id)?))))
-    }
-    pub(super) fn reference_cell(&self,reference:&Value)->Result<CellId> {
-        let id=integer(&self.resolve(reference)?)?;
+    pub(super) fn member_formula(&self,record:&Value,input:&Expression,_path:Value)->Result<CellFormula> {self.lookup_formula(record,input,None)}
+    pub(in crate::module_graph) fn reference_cell(&self,reference:&Value)->Result<CellId> {
+        let resolved = self.resolve(reference)?;
+        // Canonical type keys and symbolic/numeric views share one identity
+        // boundary. Reading a type identity never publishes its formula cells.
+        if let Some(key) = resolved.as_str() {
+            return super::super::cell_facades::type_cell_id(key, &self.named_types);
+        }
+        let id=integer(&resolved)?;
         if let Some(cell)=self.cells.get(&id) {return Ok(cell.clone())}
         let spec=read(id)?;
         spec["cell"].as_str().map(|s|CellId(s.into())).ok_or_else(||CoreError::Internal("reference has no immutable cell".into()))
@@ -246,12 +243,21 @@ impl Graph {
                 let literals=if let Some(builtin)=record["builtin"].as_str(){json!({"builtin":builtin,"arguments":arguments,"options":self.resolve(&record["options"])?})}else{json!({"method":method,"arguments":arguments})};
                 (inputs.into_iter().map(Cell).collect(),literals)
             }
+            "field"=> {
+                let domain=self.reference_cell(&record["domain"])?;
+                let mut returns=text(&self.resolve(&record["returns"])?)?.to_owned();
+                if record["nullable"]==true {returns=crate::context::with_sets(|e|e.combine("union",&returns,text(&record["null"])?))?;}
+                let result=type_cell(&returns,&self.named_types)?;
+                let operation=if record["identity"]==true {"identity-field"}else if record["inverse_alias"]==true {"identity-representation"}else{"source-field"};
+                return Ok(CellFormula{operation:operation.into(),inputs:vec![Cell(domain.clone()),Cell(result)],
+                    literals:json!({"declaration":metric_declaration_key(record,&domain)?,"column":record["name"],"unique":record["unique"]==true,"unused":record["unused"]==true})});
+            }
             "formula"=> {
                 let domain=self.expression(&record["domain"])?;
                 let body=if let Some(reference)=record["formula"].get("reference") {self.reference_cell(reference)?} else {self.literal(&record["formula"],&domain)?.2};
-                let mut inputs=vec![Cell(domain.cell),Cell(body)];
+                let mut inputs=vec![Cell(domain.cell.clone()),Cell(body)];
                 if let Some(returns)=record.get("returns").filter(|returns|!returns.is_null()) {inputs.push(Cell(type_cell(text(&self.resolve(returns)?)?,&self.named_types)?));}
-                (inputs,json!({"unique":record["unique"]==true}))
+                (inputs,json!({"declaration":metric_declaration_key(record,&domain.cell)?,"unique":record["unique"]==true}))
             }
             _=>return Err(CoreError::Internal(format!("operation {operation} has no owned constructor"))),
         };

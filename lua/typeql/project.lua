@@ -46,7 +46,8 @@ function M.resolve(value,id)
   get_state(value).native_id=id;restored[id]=value
   require('typeql.dimensions.core').resolve_project(value,id)
 end
-function M.begin_request() restored=setmetatable({}, {__mode='v'}) end
+local implicit
+function M.begin_request() restored=setmetatable({}, {__mode='v'});implicit=nil end
 
 
 local function construct(spec,model)
@@ -62,44 +63,13 @@ local function construct(spec,model)
 
   return object
 end
+function M.implicit()
+  if not implicit then implicit=construct({},true) end
+  return implicit
+end
 function M.new(spec)
   spec = spec or {}
   return require('typeql.native').project(spec,construct)
-end
-
-function methods:export(spec) return require('typeql.namespaces').export(self,spec) end
-function methods:import_namespaces(spec) return require('typeql.namespaces').import_namespaces(self,spec) end
-function methods:namespace(name)
-  return require('typeql.namespaces').namespace(self,name)
-end
-function methods:describe_namespaces(spec)
-  return require('typeql.namespaces').describe(self,spec)
-end
-
-function methods:dimension(name, representation)
-  local d = require("typeql.dimensions.core")
-  if type(name)=='table' and not d.sets.is(name) then
-    return require('typeql.dimensions.schema').dimension(self,name)
-  end
-  if d.sets.is(name) then return declarations.adopt(self, name, representation) end
-  return declarations.dimension(self,name,representation)
-end
-
-function methods:derive(spec)
-  return require('typeql.dimensions.schema').derive(self,spec)
-end
-function methods:catalog(spec)
-  return require('typeql.dimensions.schema').catalog(self,spec)
-end
-
-function methods:metrics(domain,spec)
-  return declarations.metrics(self,domain,spec)
-end
-function methods:metric(domain, name, returns, options)
-  if require('typeql.dimensions.set').is(returns) and (options==nil or type(options)=='table' and not options.formula) then
-    return declarations.metric(self,domain,name,returns,options)
-  end
-  return require("typeql.dimensions.core").declare(self, domain, name, returns, options)
 end
 
 function methods:values(name, dtype, values)

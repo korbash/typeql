@@ -87,16 +87,17 @@ fn script_exit_code_and_stdout_pass_through_the_host() {
 }
 
 #[test]
-fn explicit_scripts_keep_scoped_construction_errors_in_independent_projects() {
+fn explicit_scripts_keep_scoped_construction_errors_in_independent_namespaces() {
     let fixture=Fixture::new();
     let output=fixture.run(r#"
 local tq=require('typeql')
 local expect=require('spec.native_support')
 local n=require('typeql.native')
-local first,second=tq.project(),tq.project()
-assert(first~=second,'explicit scripts must retain independent temporary projects')
-for _,p in ipairs{first,second} do
- local Row=p:dimension{name='ErrorScopeRow',identity=tq.Number,metrics={text=tq.returns(tq.String)}}
+local first,second=tq.namespace('first'),tq.namespace('second')
+assert(first~=second,'independent namespace declarations must remain distinct')
+tq.use('first');tq.use('second')
+for _,ns in ipairs{first,second} do
+ ns.Row=tq.dimension(tq.Number);local Row=ns.Row;ns.text=tq.metric(Row,tq.String)
  expect.raises('no metric missing_one',function() return Row.text.missing_one end)
  expect.raises('no metric missing_one',function() return Row.text.missing_one end)
  expect.raises('expected callback to fail',function() expect.raises(nil,function() return Row.text end) end)
@@ -109,7 +110,7 @@ io.write('script-errors-ready\n')
 "#);
     assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.stdout,b"script-errors-ready\n");
-    let failed=fixture.run("local tq=require('typeql');local p=tq.project();local Row=p:dimension{name='Row',identity=tq.Number,metrics={text=tq.returns(tq.String)}};local value=Row.text.missing;require('typeql.native').request{operation='module_graph',method='validate'}");
+    let failed=fixture.run("local tq=require('typeql');local ns=tq.namespace('first');ns.Row=tq.dimension(tq.Number);ns.text=tq.metric(ns.Row,tq.String);tq.use(ns);local value=ns.Row.text.missing;require('typeql.native').request{operation='module_graph',method='validate'}");
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("no metric missing"),"{}",String::from_utf8_lossy(&failed.stderr));
 }
@@ -477,4 +478,24 @@ return {
         let error = third.call(&stale, vec![]).unwrap_err();
         assert!(error.contains("unknown object"), "{error}");
     }
+}
+
+#[test]
+fn explicit_script_binary_barriers_keep_owner_only_namespaces_outside_the_model_user_graph() {
+    let fixture=Fixture::new();
+    let output=fixture.run(r#"
+local tq=require('typeql');local N=require('typeql.native');local S=require('typeql.dimensions.set')
+local first,second=tq.namespace('first'),tq.namespace('second')
+for _,ns in ipairs{first,second} do
+ ns.Input=tq.dimension(tq.Number);local Input=ns.Input
+ local a=tq.metric(Input,tq.Number);ns.a=a
+ local value=a+1
+ local before=N.transport_totals().construction_barriers
+ N.construction_scope(function() assert(S.equal(tq.type_of(value),tq.Number)) end)
+ assert(N.transport_totals().construction_barriers>before,'the native binary type barrier really executed')
+end
+io.write('raw-binary-barriers-ready\n')
+"#);
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout,b"raw-binary-barriers-ready\n");
 }

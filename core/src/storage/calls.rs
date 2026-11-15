@@ -142,18 +142,33 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 .unwrap_or_default();
             let mut available = true;
             let mut bindings = Vec::new();
+            let mut domains = BTreeMap::new();
             for (public,cache) in &saved.names {
                 match db.call_name_candidate(cache,&caller,true)? {
                     Some(value)=>{
                         let mut cache_value=value.clone();
                         let mut public_value=value;
-                        public_value.metadata.as_object_mut().map(|meta|meta.remove("kind"));
                         // Presentation remains in ordinary current Name candidates,
                         // never in the immutable memo entry.
                         let current=db.cell_candidates(&public.namespace,&public.name)?;
                         let current=if current.is_empty(){db.cell_previous_candidates(&public.namespace,&public.name)?}else{current};
                         if let Some(current)=current.iter().find(|value|value.metadata["declared_by"]==caller).or_else(||current.first()) {
-                            for key in ["definition","doc","bindings"] {if let Some(value)=current.metadata.get(key){public_value.metadata[key]=value.clone();cache_value.metadata[key]=value.clone();}}
+                            // Memo outputs are logical Names. Reattach only this
+                            // call's saved dimension transport views before a raw
+                            // metric output asks for its source adapter.
+                            if let Some(facade) = current.metadata["facade"].as_u64() {
+                                let spec = db.read_definition(facade)?;
+                                if spec["kind"] == "Dimension"
+                                    && spec["cell"].as_str() == Some(public_value.cell.0.as_str())
+                                    && spec["owner"]["value"].is_u64()
+                                {
+                                    domains.insert(facade, spec);
+                                }
+                            }
+                            for key in ["definition","doc","bindings","facade","order"] {
+                                if matches!(key,"facade"|"order") && public.namespace!=PROJECT_NAMESPACES {continue;}
+                                if let Some(value)=current.metadata.get(key){public_value.metadata[key]=value.clone();cache_value.metadata[key]=value.clone();}
+                            }
                         }
                         bindings.push((cache.clone(),cache_value));
                         bindings.push((public.clone(),public_value));
@@ -169,10 +184,14 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 }
             }
             if available {
+                for (facade, spec) in domains {
+                    crate::context::with(|c| c.module_graph.borrow_mut().restore(&json!({
+                        "ref":format!("@typeql:memo-domain:{facade}"),"id":facade,"spec":spec
+                    })))?;
+                }
                 for (name, value) in bindings {
                     db.cell_bind(&name.namespace, &name.name, &value)?;
                 }
-                crate::module_graph::refresh_call_declarations(&saved.names.iter().map(|(key,_)|key.clone()).collect::<Vec<_>>())?;
                 let namespaces = db
                     .cell_members(PROJECT_NAMESPACES)?
                     .into_iter()
@@ -214,8 +233,12 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
         let name=format!("declaration/{:x}",Sha256::digest(canonical_key(&(&public,initial))?));
         let cache=CellNameKey {namespace:format!("{CACHE_PREFIX}{key}"),name};
         if let Some(metadata)=value.metadata.as_object_mut() {
-            for key in ["facade","declaration","returns","type"] {metadata.remove(key);}
-            metadata.insert("kind".into(),json!("call-declaration"));
+            // Namespace code descriptors are existing mutable transport metadata.
+            // Stripping their facade would overwrite the public Name with an
+            // unusable descriptor on replay. It is never a logical cache key.
+            for key in ["facade","declaration","returns","type"] {if public.namespace!=PROJECT_NAMESPACES || key!="facade" {metadata.remove(key);}}
+            // Preserve real declaration flags; the cache namespace/key already
+            // identifies this call root and aliases must not invent nominality.
         }
         db.cell_bind(&cache.namespace,&cache.name,&value)?;
         names.push((public,cache));

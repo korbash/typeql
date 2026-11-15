@@ -21,15 +21,22 @@ impl Store {
     fn cell_retarget_roots(&self, old: &CellId, new: &CellId) -> Result<BTreeSet<NameKey>> {
         let mut changed = BTreeSet::new();
         let roots=self.cell_root_users(old)?;
-        let error_owners=roots.iter().filter(|(key,_)|key.namespace.starts_with("@error/")).map(|(_,module)|module).collect::<BTreeSet<_>>();
         for (key, module) in &roots {
-            if key.namespace.starts_with("@error/") && !matches!(self.cell_result_required(new)?.value,crate::semantic_plan::values::Value::Error(_)) {
+            if key.namespace.starts_with("@error/") {
+                // Diagnostic keys contain the current erroneous CellId. Retarget
+                // by ordinary remove+publish, so a public root and its existing
+                // diagnostic converge on one canonical Name/refcount.
+                let diagnostics=self.cell_candidates(&key.namespace,&key.name)?.into_iter().filter(|value|value.cell==*old && value.metadata["declared_by"]==*module).collect::<Vec<_>>();
                 self.cell_remove_candidate(key,module,old)?;
-                changed.insert(key.clone());
-                continue;
+                if matches!(self.cell_result_required(new)?.value,crate::semantic_plan::values::Value::Error(_)) {
+                    for value in diagnostics {
+                        self.cell_publish_error(new,&value.metadata,value.metadata["scope"].as_str().unwrap_or(""),value.metadata["name"].as_str().unwrap_or(""))?;
+                    }
+                }
+                changed.insert(key.clone());continue;
             }
             if self.cell_retarget_candidate(key, module, old, new)? {
-                if !key.namespace.starts_with("@error/") && !error_owners.contains(module) {
+                if !key.namespace.starts_with("@error/") {
                     for candidate in self.cell_candidates(&key.namespace,&key.name)?.into_iter().filter(|candidate|candidate.cell==*new && candidate.metadata["declared_by"]==*module) {
                         self.cell_publish_error(new,&candidate.metadata,&key.namespace,&key.name)?;
                     }
@@ -62,9 +69,13 @@ impl Store {
         &self,
         replacements: BTreeMap<CellId, CellId>,
         changed_names: &BTreeSet<NameKey>,
+        mut select: impl FnMut(&Formula) -> Result<Formula>,
         mut evaluate: impl FnMut(&Formula) -> Result<(Formula, CellResult)>,
     ) -> Result<Wave> {
         let mut updated_names = changed_names.clone();
+        // Namespace range readers subscribe in the same names.users index.
+        // No bound wildcard Cell or materialized export catalogue is needed.
+        updated_names.extend(changed_names.iter().filter(|key|key.name!="*").map(|key|NameKey{namespace:key.namespace.clone(),name:"*".into()}));
         let mut frontier = BTreeSet::new();
         // Explicit replacements are already evaluated formulas, never inferred
         // from rebinding one alias. A direct A rebind only seeds names.users[A].
@@ -88,82 +99,49 @@ impl Store {
             }
             frontier.extend(self.cell_formula_users(&id)?);
         }
-        let mut waiting = BTreeMap::new();
-        let mut ready = BTreeSet::new();
+        // These are temporary scheduler waits for recipes not materialized
+        // yet, not model readiness or another saved dependency graph. Checked
+        // Names trigger work but never make unselected candidate bodies waits.
+        let mut waiting=BTreeMap::<CellId,BTreeSet<CellId>>::new();
+        let mut wake=BTreeMap::<CellId,BTreeSet<CellId>>::new();
+        let mut ready=BTreeSet::new();let mut done=BTreeSet::new();
         for id in &affected {
-            let formula = self
-                .cell_formula(id)?
-                .ok_or("user without a formula cell")?;
-            let mut dependencies = BTreeSet::new();
+            let formula=self.cell_formula(id)?.ok_or("user without a formula cell")?;
+            let lookup=matches!(formula.operation.as_str(),"member"|"lookup-read");
+            let receiver=formula.inputs.iter().find_map(|input|if let Input::Cell(cell)=input {Some(cell)}else{None});
+            let mut dependencies=BTreeSet::new();
             for input in &formula.inputs {
-                match input {
-                    Input::Cell(input) => {
-                        if affected.contains(input) {
-                            dependencies.insert(input.clone());
-                        }
-                    }
-                    Input::Name(key) => {
-                        for candidate in self.cell_candidates(&key.namespace, &key.name)? {
-                            if affected.contains(&candidate.cell) {
-                                dependencies.insert(candidate.cell);
-                            }
-                        }
-                    }
-                }
+                let Input::Cell(input)=input else {continue};
+                if lookup && Some(input)!=receiver && !matches!(self.cell_result_required(input)?.value,crate::semantic_plan::values::Value::Scope(_)) {continue;}
+                if affected.contains(input) {dependencies.insert(input.clone());}
             }
-            let count = dependencies.len();
-            if count == 0 {
-                ready.insert(id.clone());
-            }
-            waiting.insert(id.clone(), count);
+            for dependency in &dependencies {wake.entry(dependency.clone()).or_default().insert(id.clone());}
+            if dependencies.is_empty() {ready.insert(id.clone());}
+            waiting.insert(id.clone(),dependencies);
         }
-        let mut wave = Wave {
-            replacements,
-            modules: BTreeSet::new(),
-        };
-        let mut completed = 0;
-        for key in changed_names {
-            for user in self.name_users(key)? {
-                if let User::Module(module) = user {
-                    wave.modules.insert(module);
-                }
-            }
-        }
-        while let Some(old) = ready.pop_first() {
-            let users = self.cell_formula_users(&old)?;
-            let mut formula = self.cell_formula(&old)?.ok_or("missing affected cell")?;
-            let mut substituted = false;
-            for input in &mut formula.inputs {
-                if let Input::Cell(id) = input {
-                    if let Some(new) = wave.replacements.get(id) {
-                        if id != new {
-                            *id = new.clone();
-                            substituted = true;
-                        }
-                    }
-                }
-            }
-            let name_changed = formula
-                .inputs
-                .iter()
-                .any(|input| matches!(input,Input::Name(key)if updated_names.contains(key)));
+        let mut wave=Wave{replacements,modules:BTreeSet::new()};
+        for key in changed_names {for user in self.name_users(key)? {if let User::Module(module)=user {wave.modules.insert(module);}}}
+        let mut completed=0;
+        while let Some(old)=ready.pop_first() {
+            if done.contains(&old) {continue;}
+            let mut formula=self.cell_formula(&old)?.ok_or("missing affected cell")?;
+            let mut substituted=false;
+            for input in &mut formula.inputs {if let Input::Cell(cell)=input {if let Some(new)=wave.replacements.get(cell) {if cell!=new {*cell=new.clone();substituted=true;}}}}
+            let name_changed=formula.inputs.iter().any(|input|matches!(input,Input::Name(key) if updated_names.contains(key)));
             if substituted || name_changed {
-                let (formula, result) = evaluate(&formula)?;
-                let new = self.cell_put(&formula)?;
-                self.cell_complete(&new, &result)?;
-                if old != new {
-                    updated_names.extend(self.cell_retarget_roots(&old, &new)?);
-                    wave.replacements.insert(old.clone(), new);
+                let selected=select(&formula)?;
+                let dependencies=selected.inputs.iter().filter_map(|input|if let Input::Cell(cell)=input {Some(cell)}else{None}).filter(|cell|affected.contains(*cell) && !done.contains(*cell)).cloned().collect::<BTreeSet<_>>();
+                if !dependencies.is_empty() {
+                    for dependency in &dependencies {wake.entry(dependency.clone()).or_default().insert(old.clone());}
+                    waiting.insert(old,dependencies);continue;
                 }
+                let (formula,result)=evaluate(&selected)?;
+                let new=self.cell_put(&formula)?;self.cell_complete(&new,&result)?;
+                if old!=new {updated_names.extend(self.cell_retarget_roots(&old,&new)?);wave.replacements.insert(old.clone(),new);}
             }
-            completed += 1;
-            for child in users {
-                if let Some(count) = waiting.get_mut(&child) {
-                    *count -= 1;
-                    if *count == 0 {
-                        ready.insert(child);
-                    }
-                }
+            done.insert(old.clone());completed+=1;
+            for child in wake.remove(&old).unwrap_or_default() {
+                if let Some(dependencies)=waiting.get_mut(&child) {dependencies.remove(&old);if dependencies.is_empty() {ready.insert(child);}}
             }
         }
         if completed != affected.len() {
@@ -214,7 +192,7 @@ mod tests {
         let db=Store::memory().unwrap();
         let first=put(&db,"literal",vec![],1);
         let root=put(&db,"derived",vec![Input::Cell(first.clone())],1);
-        db.cell_bind("@block/consumer/local","total",&Name{cell:root.clone(),metadata:json!({"declared_by":"consumer","definition":{"path":"consumer.lua","line":4}})}).unwrap();
+        db.cell_bind("consumer","total",&Name{cell:root.clone(),metadata:json!({"declared_by":"consumer","definition":{"path":"consumer.lua","line":4}})}).unwrap();
         let unrelated=db.cell_put(&Formula{operation:"error".into(),inputs:vec![],literals:json!("other cause")}).unwrap();
         db.cell_complete(&unrelated,&Completed::new(OwnedValue::Error("other cause".into()),StaticType::Error).unwrap()).unwrap();
         db.cell_publish_error(&unrelated,&json!({"declared_by":"other","definition":{"path":"other.lua","line":2}}),"","other").unwrap();
@@ -223,7 +201,7 @@ mod tests {
         let mut previous=root;
         for value in [-1,-2,1,-1,1] {
             let next=put(&db,"literal",vec![],value);
-            let wave=db.cell_substitute(BTreeMap::from([(input,next.clone())]),&BTreeSet::new(),|formula| {
+            let wave=db.cell_substitute(BTreeMap::from([(input,next.clone())]),&BTreeSet::new(),|formula|Ok(formula.clone()),|formula| {
                 let Input::Cell(input)=&formula.inputs[0] else{panic!("cell input")};
                 let value=super::test_value(&db.cell_result_required(input)?.value).as_i64().unwrap();
                 let result=if value<0 {Completed::new(OwnedValue::Error(format!("cause {value}")),StaticType::Error)?}else{super::test_result(json!(value))};
@@ -274,6 +252,7 @@ mod tests {
             .cell_substitute(
                 BTreeMap::from([(a.clone(), new_a)]),
                 &BTreeSet::new(),
+                |formula|Ok(formula.clone()),
                 |formula| {
                     *calls.entry(formula.operation.clone()).or_default() += 1;
                     let mut sum = 0;
@@ -323,7 +302,7 @@ mod tests {
         .unwrap();
         let candidate = put(&db, "literal", vec![], 9);
         let wave = db
-            .cell_substitute(BTreeMap::new(), &BTreeSet::from([key]), |formula| {
+            .cell_substitute(BTreeMap::new(), &BTreeSet::from([key]), |formula|Ok(formula.clone()), |formula| {
                 let mut formula = formula.clone();
                 formula.inputs.push(Input::Cell(candidate.clone()));
                 Ok((formula, super::test_result(json!(9))))
@@ -388,7 +367,7 @@ mod tests {
         assert!(db.cell_retarget_candidate(&key_a, "", &old, &new).unwrap());
         let mut calls = 0;
         let wave = db
-            .cell_substitute(BTreeMap::new(), &BTreeSet::from([key_a]), |formula| {
+            .cell_substitute(BTreeMap::new(), &BTreeSet::from([key_a]), |formula|Ok(formula.clone()), |formula| {
                 calls += 1;
                 let mut formula = formula.clone();
                 for input in &mut formula.inputs {

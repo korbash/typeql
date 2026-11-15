@@ -17,7 +17,7 @@ impl Graph {
         )?;
         self.editable_saved_domain(project, facade, &domain)
     }
-    fn editable_saved_domain(
+    pub(super) fn editable_saved_domain(
         &mut self,
         project: &str,
         facade: u64,

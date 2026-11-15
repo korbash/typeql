@@ -75,7 +75,11 @@ fn read_editor(host: &Host, operation: &str, request: &Value) -> Result<Value, S
     ) else {
         return Ok(empty());
     };
-    let packet = host.read_model(json!({"operation":operation,"path":crate::platform::normalized(&crate::platform::uri_path(uri)?),"offset":offset,"expression":expression}))?;
+    // Export LHS positions describe current Names, independently of Lua locals.
+    let declaration = (request["syntax"]["role"] == "member"
+        && request["syntax"]["runtime_expression"].as_str() == Some(expression))
+        .then(|| request["syntax"]["identifier"].clone());
+    let packet = host.read_model(json!({"operation":operation,"path":crate::platform::normalized(&crate::platform::uri_path(uri)?),"offset":offset,"expression":expression,"declaration":declaration}))?;
     Ok(crate::native_lsp::render(operation, request, &packet).unwrap_or_else(empty))
 }
 fn receive_reply(
@@ -624,6 +628,7 @@ impl Worker {
                 .flatten()
                 .filter_map(Value::as_u64)
                 .find_map(|id| failed.get(&id).cloned());
+            let before_start=blocked.is_some();
             let mut built_factory = false;
             let error = if let Some(error) = blocked {
                 Some(format!("Module dependency failed: {error}"))
@@ -658,7 +663,7 @@ impl Worker {
                     workspace,
                     host,
                     "module_error",
-                    json!({"name":name,"path":module["path"],"message":error,"code":if error.contains("Syntax error cannot be localized") {"syntax_loader"} else {"module_failure"}}),
+                    json!({"name":name,"path":module["path"],"message":error,"blocked":before_start,"code":if error.contains("Syntax error cannot be localized") {"syntax_loader"} else {"module_failure"}}),
                     explorer,
                     builder,
                 )?;
@@ -1042,19 +1047,12 @@ mod tests {
                 r#"
 local tq = require("typeql")
 local field_type = require("external")
-return function(options)
-  local count = io.open("builds", "a"); count:write("x"); count:close()
-  print("builder diagnostic")
-  local project = tq.project()
-  local model = project:dimension {
-    name = options and options.name or "Fixture",
-    doc = options and options.name,
-    identity = tq.String,
-    metrics = { field = tq.returns(tq[field_type]) },
-  }
-
-  return { project = project, base = { Model = model } }
-end
+local count = io.open("builds", "a"); count:write("x"); count:close()
+print("builder diagnostic")
+local ns=tq.namespace('fixture')
+ns.Model=tq.dimension(tq.String)
+ns.field=tq.metric(ns.Model,tq[field_type])
+return true
 "#,
             )
             .unwrap();
@@ -1103,7 +1101,7 @@ end
             } else {
                 "sample/project.lua"
             };
-            self.request_at(file, "model }")
+            self.request_at(file, "field=tq.metric")
         }
         /// A request at the second character of `needle` in a saved model file.
         fn request_at(&self, file: &str, needle: &str) -> Value {
@@ -1216,7 +1214,7 @@ end
         let fixture = Fixture::new();
         fs::write(
             fixture.root.join("lua/sample/project.lua"),
-            "return function() while true do end end",
+            "while true do end",
         )
         .unwrap();
         let workspace = Workspace::load(&fixture.root).unwrap();
@@ -1236,7 +1234,7 @@ end
         host.rebuild_finish(false, Default::default()).unwrap();
         fs::write(
             fixture.root.join("lua/sample/project.lua"),
-            "local tq=require('typeql');return function() return {project=tq.project()} end",
+            "local tq=require('typeql');tq.namespace('fixture');return true",
         )
         .unwrap();
         host.rebuild_begin().unwrap();
@@ -1604,7 +1602,7 @@ end
             let path = fixture.root.join(directory).join("project.lua");
             let source = fs::read_to_string(&path).unwrap();
             let uri = file_uri(&path);
-            let offset = source.find("model =").unwrap();
+            let offset = source.find("field=tq.metric").unwrap();
             let prefix = &source[..offset];
             let position = Position {
                 line: prefix.bytes().filter(|byte| *byte == b'\n').count(),
@@ -1642,7 +1640,7 @@ end
         worker
             .evaluate(&fixture.root, "model", json!({}), None)
             .unwrap();
-        let prefix = &source[..source.find("model =").unwrap()];
+        let prefix = &source[..source.find("field=tq.metric").unwrap()];
         let position = Position {
             line: prefix.bytes().filter(|b| *b == b'\n').count(),
             character: prefix.rsplit('\n').next().unwrap().len(),
@@ -1661,28 +1659,26 @@ end
         for module in 0..modules {
             factory.push_str(&format!("require('sample.m{module}'),\n"));
         }
-        factory.push_str("}\nreturn function() local p=tq.project();local base={}\n");
+        factory.push_str("}\nreturn true\n");
         for module in 0..modules {
-            factory.push_str(&format!("base.Model{module}=modules[{}](p)\n", module + 1));
-            let mut source=format!("local tq=require('typeql')\nlocal helper=tq.String\nreturn function(p)\n local Model=p:dimension('M{module}')\n");
+            let mut source=format!("local tq=require('typeql')\nlocal helper=tq.String\nlocal ns=tq.namespace('m{module}');ns.Model=tq.dimension(tq.Number)\n");
             for field in 0..100 {
                 let kind = if field < 2 { "helper" } else { "tq.String" };
                 source.push_str(&format!(
-                    " p:metrics(Model,{{field{field}=tq.returns({kind})}})\n"
+                    "ns.field{field}=tq.metric(ns.Model,{kind})\n"
                 ));
             }
-            source.push_str(" return Model\nend\n");
+            source.push_str("return true\n");
             fs::write(
                 fixture.root.join(format!("lua/sample/m{module}.lua")),
                 source,
             )
             .unwrap();
         }
-        factory.push_str("return {project=p,base=base} end\n");
         fs::write(fixture.root.join("lua/sample/project.lua"), factory).unwrap();
         let module = format!("lua/sample/m{}.lua", modules - 1);
         let mut worker = Worker::default();
-        let initial = fixture.hover_at(&mut worker, &module, "Model\nend");
+        let initial = fixture.hover_at(&mut worker, &module, "field99=tq.metric");
         assert!(
             initial["contents"]["value"]
                 .as_str()
@@ -1694,13 +1690,13 @@ end
             .join(format!("lua/sample/m{}.lua", modules - 1));
         let original = fs::read_to_string(&path).unwrap();
         let edited = original.replace(
-            "field99=tq.returns(tq.String)",
-            "field99=tq.returns(tq.Bool)",
+            "field99=tq.metric(ns.Model,tq.String)",
+            "field99=tq.metric(ns.Model,tq.Bool)",
         );
         fs::write(&path, &edited).unwrap();
         worker.runtime.as_ref().unwrap().did_save(&path);
         let started = Instant::now();
-        let updated = fixture.hover_at(&mut worker, &module, "Model\nend");
+        let updated = fixture.hover_at(&mut worker, &module, "field99=tq.metric");
         let elapsed = started.elapsed();
         assert!(
             updated["contents"]["value"]
@@ -1781,12 +1777,12 @@ end
     #[test]
     fn module_change_runs_the_project_factory_with_cached_imports() {
         let fixture = Fixture::new();
-        let model = "local tq=require('typeql')\nreturn function(p)\n local Model=p:dimension{name='First',identity=tq.Number,metrics={field=tq.returns(tq.String)}}\n p:export{base={Model=Model}}\n return Model\nend\n";
+        let model = "local tq=require('typeql')\nlocal ns=tq.namespace('first');ns.Model=tq.dimension(tq.Number)\nns.field=tq.metric(ns.Model,tq.String)\nreturn ns.Model\n";
         let path = fixture.root.join("lua/sample/first.lua");
         fs::write(&path, model).unwrap();
-        fs::write(fixture.root.join("lua/sample/project.lua"),"local tq=require('typeql')\nlocal first=require('sample.first')\nreturn function() local p=tq.project();local Model=first(p);return {project=p,base={Model=Model}} end\n").unwrap();
+        fs::write(fixture.root.join("lua/sample/project.lua"),"require('sample.first');return true\n").unwrap();
         let mut worker = Worker::default();
-        let first = fixture.hover_at(&mut worker, "lua/sample/first.lua", "Model\nend");
+        let first = fixture.hover_at(&mut worker, "lua/sample/first.lua", "field=tq.metric");
         assert!(
             first["contents"]["value"]
                 .as_str()
@@ -1812,12 +1808,12 @@ end
             "{:?}",
             worker.wave
         );
-        let result = fixture.hover_at(&mut worker, "lua/sample/first.lua", "Model\nend");
+        let result = fixture.hover_at(&mut worker, "lua/sample/first.lua", "field=tq.metric");
         assert!(
             result["contents"]["value"]
                 .as_str()
                 .unwrap_or("")
-                .contains("Bool"),
+                .contains("false | true"),
             "{result}"
         );
         let trivia = format!("-- moved declaration\n{edited}");
@@ -1854,12 +1850,12 @@ end
     fn changed_constructor_outputs() -> (Fixture, Worker) {
         let fixture = Fixture::new();
         let first_path = fixture.root.join("lua/sample/first.lua");
-        let first = "local tq=require('typeql')\nreturn function(p) local Row=p:dimension('Model',tq.String);p:metrics(Row,{field=tq.returns(tq.String)});return Row end\n";
+        let first = "local tq=require('typeql')\nreturn function() local ns=tq.namespace('first');ns.Row=tq.dimension(tq.String);ns.field=tq.metric(ns.Row,tq.String);return ns.field end\n";
         fs::write(&first_path, first).unwrap();
-        fs::write(fixture.root.join("lua/sample/second.lua"), "local tq=require('typeql')\nreturn function(p) local Row=p:dimension('Other',tq.String);p:metrics(Row,{field=tq.returns(tq.String)});return Row end\n").unwrap();
-        fs::write(fixture.root.join("lua/sample/project.lua"), "local tq=require('typeql')\nlocal first=require('sample.first');local second=require('sample.second')\nreturn function() local p=tq.project();return {project=p,base={Model=first(p),Other=second(p)}} end\n").unwrap();
+        fs::write(fixture.root.join("lua/sample/second.lua"), "local tq=require('typeql')\nreturn function() local ns=tq.namespace('second');ns.Row=tq.dimension(tq.String);ns.field=tq.metric(ns.Row,tq.String);return ns.field end\n").unwrap();
+        fs::write(fixture.root.join("lua/sample/project.lua"), "local first=require('sample.first');local second=require('sample.second');first();second();return true\n").unwrap();
         let mut worker = Worker::default();
-        let initial = fixture.hover_at(&mut worker, "lua/sample/first.lua", "Row end");
+        let initial = fixture.hover_at(&mut worker, "lua/sample/first.lua", "field=tq.metric");
         assert!(
             initial["contents"]["value"]
                 .as_str()
@@ -1867,7 +1863,7 @@ end
                 .contains("String"),
             "{initial}"
         );
-        let edited = first.replace("field=tq.returns(tq.String)", "field=tq.returns(tq.Bool)");
+        let edited = first.replace("field=tq.metric(ns.Row,tq.String)", "field=tq.metric(ns.Row,tq.Bool)");
         let documents = std::collections::HashMap::from([(
             file_uri(&first_path),
             crate::requests::Document {
@@ -1909,12 +1905,12 @@ end
     #[test]
     fn unchanged_module_constructors_reuse_saved_cell_outputs() {
         let (fixture, mut worker) = changed_constructor_outputs();
-        let hover = fixture.hover_at(&mut worker, "lua/sample/first.lua", "Row end");
+        let hover = fixture.hover_at(&mut worker, "lua/sample/first.lua", "field=tq.metric");
         assert!(
             hover["contents"]["value"]
                 .as_str()
                 .unwrap_or("")
-                .contains("Bool"),
+                .contains("false | true"),
             "{hover}"
         );
     }

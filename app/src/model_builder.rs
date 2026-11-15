@@ -622,7 +622,7 @@ mod tests {
             .unwrap();
             std::fs::write(
                 root.join("project.lua"),
-                "local tq=require('typeql');return function() return {project=tq.project()} end",
+                "local tq=require('typeql');tq.namespace('fixture');return true",
             )
             .unwrap();
             let model = ModelBuilder::owned(Workspace::load(&root).unwrap()).unwrap();
@@ -641,7 +641,7 @@ mod tests {
         fixture.model.wait(|| false).unwrap();
         let revision = fixture.model.report().unwrap()["revision"].clone();
         let path = fixture.root.join("project.lua");
-        std::fs::write(&path,"local tq=require('typeql');return function() return {project=tq.project(),value=tq.String} end").unwrap();
+        std::fs::write(&path,"local tq=require('typeql');tq.namespace('fixture').value=tq.String;return true").unwrap();
         fixture.model.did_save(&path);
         fixture.model.wait(|| false).unwrap();
         assert!(fixture.model.report().unwrap()["revision"].as_u64() > revision.as_u64());

@@ -1,3 +1,5 @@
+-- step 5: retained physical/SQL fixture uses removed project/named-local/application syntax;
+-- port its complete binding/query behavior through namespaces before re-enabling it.
 -- Полный пример встроенных типов, множеств и точности времени.
 package.path='./lua/?.lua;./lua/?/init.lua;./?.lua;'..package.path
 local tq=require('typeql')

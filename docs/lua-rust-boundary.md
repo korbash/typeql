@@ -138,7 +138,7 @@ built from plans and bindings). Cancellation kills the active process group.
 
 The SDK uses one backend: native.lua requires typeql._host, registered by Rust
 in a worker process using mlua. Lua 5.4.8 is vendored into the executable, with all
-standard libraries including debug. The Lua-source/binary ABI is 3. Engine IPC
+standard libraries including debug. The Lua-source/binary ABI is 4. Engine IPC
 uses version 2, a JSON handshake negotiating MessagePack (or JSON) and ordered
 arrays of calls/results on an
 inherited socketpair (Unix) or named pipe (Windows). Only Rust opens the channel.

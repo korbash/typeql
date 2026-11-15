@@ -26,115 +26,15 @@ function M.executing(path)
   return current_session and (current_session.building or current_session.loading[module_name(path) or '__typeql_file_'..path]) or false
 end
 
--- Called by a probe in the original lexical scope. Injected statements add no
--- newlines, so declaration locations and SQL snapshot links keep their lines.
-local function environment_at(level, info)
-  local values, present = {}, {}
-  local index = 1
-  while true do
-    local name, value = debug.getlocal(level, index)
-    if name == nil then break end
-    if not name:match("^%(") then
-      values[name], present[name] = value, true
-    end
-    index = index + 1
-  end
-  index = 1
-  while true do
-    local name, value = debug.getupvalue(info.func, index)
-    if name == nil then break end
-    if not present[name] then values[name], present[name] = value, true end
-    index = index + 1
-  end
-  local parent = values._ENV or _G
-  values._ENV = nil
-  -- A reconstructed callable resolves its original captures through _ENV.
-  -- Preserve those lexical bindings in nested probes as well: pairs(snapshot)
-  -- cannot see values inherited through the environment's metatable.
-  for name in pairs(rawget(parent, '__typeql_locals') or {}) do
-    if not present[name] then values[name], present[name] = parent[name], true end
-  end
-  values.__typeql_locals=present
-  return setmetatable(values, { __index = function(_, key)
-    if not present[key] then return parent[key] end
-  end })
-end
-
-local function instrument(source, offsets, name)
-  local chunks, previous = {}, 0
-  for _, offset in ipairs(offsets or {}) do
-    assert(type(offset) == "number" and offset >= previous and offset <= #source,
-      "invalid runtime probe offset")
-    chunks[#chunks + 1] = source:sub(previous + 1, offset)
-    chunks[#chunks + 1] = ";" .. name .. "(" .. offset .. ");"
-    previous = offset
-  end
-  chunks[#chunks + 1] = source:sub(previous + 1)
-  return table.concat(chunks)
-end
-
-local function copy_registries(value, seen, changes)
-  if not require('typeql.util').is_plain(value) then return value end
-  if seen[value] then return seen[value] end
-  changes=changes or {dirty=false}
-  local result,loaded,values={},{},{}
-  seen[value] = result
-  local function lookup(name)
-    if not loaded[name] then loaded[name]=true;values[name]=copy_registries(value[name],seen,changes) end
-    return values[name]
-  end
-  setmetatable(result,{
-    __index=function(_,name) return lookup(name) end,
-    __newindex=function(_,name,child) changes.dirty=true;loaded[name]=true;values[name]=child end,
-    __len=function() local n=0;while lookup(n+1)~=nil do n=n+1 end;return n end,
-    __pairs=function()
-      local names={};for name in pairs(value) do names[name]=true end
-      for name in pairs(loaded) do names[name]=values[name]~=nil or nil end
-      local name
-      return function()
-        while true do
-          name=next(names,name);if name==nil then return end
-          local value=lookup(name);if value~=nil then return name,value end
-        end
-      end
-    end,
-    __metatable='TypeQL registry',
-  })
-  require('typeql.runtime.definitions').scope_alias(result,value,function() return not changes.dirty end)
-  return result
-end
-
 function M.new(failures,retry_modules,read_only)
-  local self = { modules = {}, module_ids={}, module_events={}, loading = {}, paths = {}, snapshots = {}, pending = {}, dependencies = {} }
+  local self = { modules = {}, module_ids={}, module_events={}, loading = {}, paths = {}, dependencies = {} }
   self.read_only=read_only==true
   current_session=self
   local retries={};for _,name in ipairs(retry_modules or {}) do retries[name]=true end
   local entrypoint=os.getenv("TYPEQL_PROJECT_MODULE") or "project"
   local namespace=entrypoint:match("^(.*)%.")
   self.namespace=namespace
-  function self.capture(path,offset)
-    require('typeql.dimensions.scope').note_location(path,debug.getinfo(3,'l').currentline)
-    local snapshots=self.snapshots[path] or {};self.snapshots[path]=snapshots
-    local entries=snapshots[offset] or {};snapshots[offset]=entries
-    if #entries<8 then
-      entries[#entries+1]=environment_at(4,debug.getinfo(3,'f'))
-      local pending=self.pending[path] or {};self.pending[path]=pending;pending[offset]=entries
-    end
-  end
-  function self.instrument_callable(expression,path,binding,environment)
-    local offsets={}
-    for _,offset in ipairs(require('typeql.dimensions.scope').binding_index(path).offsets or {}) do
-      if offset>=(binding.body_start or binding.start) and offset<binding['end'] then offsets[#offsets+1]=offset end
-    end
-    local probe='__typeql_lsp_bound_capture';while expression:find(probe,1,true) do probe=probe..'_' end
-    environment[probe]=function(offset) self.capture(path,offset) end
-    local chunks,previous={},0
-    for _,offset in ipairs(offsets) do
-      local relative=#expression-(binding['end']-offset)
-      if relative>=previous and relative<=#expression then chunks[#chunks+1]=expression:sub(previous+1,relative);chunks[#chunks+1]=';'..probe..'('..offset..');';previous=relative end
-    end
-    chunks[#chunks+1]=expression:sub(previous+1);return table.concat(chunks)
-  end
+  function self.instrument_callable(expression) return expression end
   local function load_module(name,force)
     local native=require('typeql.native')
     if retries[name] then force=true;retries[name]=nil end
@@ -191,31 +91,11 @@ function M.new(failures,retry_modules,read_only)
       local environment=self.environment()
       compiled_source=source
       require('typeql.dimensions.scope').set_source(path,source)
-      local index=require('typeql.dimensions.scope').binding_index(path)
-      local offsets=index.offsets
-      require('typeql.dimensions.scope').set_index(path,index.scopes)
-      if offsets then
-        local probe='__typeql_lsp_capture';while source:find(probe,1,true) do probe=probe..'_' end
-        environment[probe]=function(offset) self.capture(path,offset) end
-        source=instrument(source,offsets,probe)
-      end
       local chunk=assert(load(source,'@'..path,'t',environment))
       if self.builder then native.emit{operation='transport',method='module_executing',name=name,path=path};executing=true end
+      require('typeql.namespaces').begin_file(path)
       local value=definitions.with_observations(chunk,name,path)
       require('typeql.runtime.declarations').flush()
-      do
-        -- A completed module also proves which top-level branches did not
-        -- run. Replace captures from an earlier execution with empty scopes;
-        -- uncalled function bodies still acquire captures through invocation.
-        local snapshots=self.snapshots[path] or {};self.snapshots[path]=snapshots
-        local pending=self.pending[path] or {};self.pending[path]=pending
-        for _,offset in ipairs(index.module_offsets) do
-          if not snapshots[offset] then
-            local entries={setmetatable({}, {__index=environment})}
-            snapshots[offset]=entries;pending[offset]=entries
-          end
-        end
-      end
       return value
     end)
     if not ok then require('typeql.runtime.declarations').discard_pending() end
@@ -260,18 +140,7 @@ function M.new(failures,retry_modules,read_only)
     return self.value
   end
 
-  local function project_factory(options)
-    -- Option tables can contain mixin functions and mutable values. They
-    -- deliberately use a fresh project instead of an unsafe cache key.
-    if options ~= nil then return require("typeql.runtime.definitions").fresh_call(load_module(entrypoint),options) end
-    -- Registry tables are ordinary mutable Lua tables. A consumer may rename
-    -- or replace their entries without changing another buffer's namespace;
-    -- only immutable metrics and the project graph are shared.
-    return copy_registries(self.project(), {})
-  end
-
   function self.require(name)
-    if name == entrypoint then return project_factory end
     return load_module(name)
   end
   function self.document(uri)
@@ -295,21 +164,6 @@ function M.new(failures,retry_modules,read_only)
 end
 function M.finish() current_session=nil end
 
-function M.flush(self,only_path)
-  if self.read_only then return end
-  local definitions=require('typeql.runtime.definitions');definitions.begin_scopes()
-  for path,snapshots in pairs(self.pending) do
-    if not only_path or path==only_path then
-      local name=module_name(path) or '__typeql_file_'..path
-      for offset,entries in pairs(snapshots) do for ordinal,snapshot in ipairs(entries) do
-        definitions.save_scope(path,offset,ordinal,snapshot,false,ordinal==#entries)
-      end end
-      -- The VM still needs its live observations for the current
-      -- request. Publishing a scope must not force a second execution just to
-      -- recover those same locals from storage.
-      self.pending[path]=nil
-    end
-  end
-end
+function M.flush() end
 
 return M

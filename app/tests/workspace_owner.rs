@@ -19,7 +19,7 @@ impl Fixture {
             json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
         )
         .unwrap();
-        fs::write(root.join("lua/demo/model.lua"),"local tq=require('typeql');return function() return {project=tq.project{name='owner'}} end").unwrap();
+        fs::write(root.join("lua/demo/model.lua"),"local tq=require('typeql');tq.namespace('owner');return true").unwrap();
         Self(root)
     }
     fn command(&self) -> Command {
@@ -245,7 +245,7 @@ fn stale_tcp_discovery_is_never_contacted_and_socket_is_private() {
 fn http_uses_saved_files_and_exposes_no_environment() {
     let fixture = Fixture::new();
     // Queries read only the model (architecture §7): hover a model declaration.
-    let source = "local tq=require('typeql')\nreturn function()\nlocal p=tq.project{name='owner'}\nlocal Model=p:dimension{name='Item',identity=tq.Number,metrics={field=tq.returns(tq.String)}}\nreturn {project=p,Model=Model}\nend\n";
+    let source = "local tq=require('typeql')\nlocal ns=tq.namespace('owner')\nns.Item=tq.dimension(tq.Number)\nns.field=tq.metric(ns.Item,tq.String)\nreturn true\n";
     fs::write(fixture.0.join("lua/demo/model.lua"), source).unwrap();
     let explorer: Value =
         serde_json::from_slice(&fixture.success(&["--web-start"]).stdout).unwrap();
@@ -263,7 +263,7 @@ fn http_uses_saved_files_and_exposes_no_environment() {
         .json()
         .unwrap();
     assert!(session.get("environment").is_none());
-    let response=http.post(format!("{url}/api/code/lsp")).header("x-typeql-token",token).json(&json!({"operation":"hover","path":"lua/demo/model.lua","source":source,"position":{"line":3,"character":8}})).send().unwrap();
+    let response=http.post(format!("{url}/api/code/lsp")).header("x-typeql-token",token).json(&json!({"operation":"hover","path":"lua/demo/model.lua","source":source,"position":{"line":3,"character":4}})).send().unwrap();
     let status = response.status();
     let body = response.text().unwrap();
     assert!(
@@ -278,14 +278,13 @@ fn semantic_errors_commit_but_executor_failures_roll_back_until_retry() {
         let fixture = Fixture::new();
         let model = r#"
 local tq=require('typeql')
-return function()
-  local input=assert(io.open('repair.txt')):read('*a')
+local input=assert(io.open('repair.txt')):read('*a')
   local log=assert(io.open('runs','a'));log:write('x');log:close()
   if input=='error' then error('deliberately broken model') end
   if input=='timeout' then while true do end end
   if input=='exit' then os.exit(7) end
-  return {project=tq.project{name='failures'}}
-end
+  tq.namespace('failures')
+return true
 "#;
         fs::write(fixture.0.join("lua/demo/model.lua"), model).unwrap();
         fs::write(fixture.0.join("repair.txt"), "ok").unwrap();

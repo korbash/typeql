@@ -44,6 +44,39 @@ impl Store {
     pub(crate) fn saved_name_context(&self) -> Option<(String, bool)> {
         self.saved_name_owner.borrow().clone()
     }
+    /// An error/declaration owner alone (for example --run) is not a model
+    /// execution frame. Only the local saved wave owns ModuleUser subscriptions.
+    pub(crate) fn saved_model_context(&self)->Option<(String,bool)> {
+        self.name_draft.borrow().as_ref().filter(|draft|draft.wave)?;
+        self.saved_name_context()
+    }
+    pub(crate) fn cell_declaration_retiring(&self,module:&str,key:&NameKey)->bool {
+        self.name_draft.borrow().as_ref().is_some_and(|draft|draft.retiring.iter().any(|((owner,_),keys)|owner==module && keys.contains(key)))
+    }
+    pub(crate) fn cell_check_metric_declaration(&self,key:&crate::semantic_plan::identity::MetricDeclKey,reference:&Value)->Result<()> {
+        let name=NameKey{namespace:key.namespace.clone(),name:key.name.clone()};
+        for candidate in self.cell_candidates(&name.namespace,&name.name)? {
+            if self.saved_name_context().is_some_and(|(module,_)|owner(&candidate)==module && self.cell_declaration_retiring(&module,&name)) {continue;}
+            let Some(formula)=self.cell_formula(&candidate.cell)? else{continue};
+            if formula.literals["declaration"]==json!(key)
+                && candidate.metadata["declaration_ref"].is_string() && candidate.metadata["declaration_ref"]!=*reference {
+                return Err(crate::CoreError::Invalid(format!("conflicting metric declaration {} in namespace {}",key.name,key.namespace)));
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn cell_check_dimension_declaration(&self,namespace:&str,name:&str,reference:&Value)->Result<()> {
+        let key=NameKey{namespace:namespace.into(),name:name.into()};
+        for candidate in self.cell_candidates(namespace,name)? {
+            if self.saved_name_context().is_some_and(|(module,_)|owner(&candidate)==module && self.cell_declaration_retiring(&module,&key)) {continue;}
+            let Some(formula)=self.cell_formula(&candidate.cell)? else {continue};
+            if formula.operation=="dimension" && formula.literals["namespace"]==namespace && formula.literals["source"]==name
+                && candidate.metadata["declaration_ref"].is_string() && candidate.metadata["declaration_ref"]!=*reference {
+                return Err(format!("conflicting dimension declaration {name} in namespace {namespace}").into());
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn saved_names_begin(&self, module: &str) -> Result<()> {
         if self.name_draft.borrow().is_some() {
             return Err("name publication already active".into());
@@ -132,6 +165,7 @@ impl Store {
     }
     pub(crate) fn saved_name_failure(&self, module: &str, factory: bool) -> Result<()> {
         for key in self.cell_module_export_keys(module)? {
+            if key.namespace.starts_with(ERRORS) {continue;}
             let mut values = self.cell_candidates(&key.namespace, &key.name)?;
             values.retain(|value| {
                 owner(value) != module
@@ -218,6 +252,9 @@ impl Store {
         // This transient frontier is consumed by the current rebuild. The
         // durable subscriptions remain solely in cells.users/names.users.
         if let Some(draft)=self.name_draft.borrow_mut().as_mut() {draft.pending_modules.extend(modules);}
+    }
+    pub(crate) fn cell_ack_module_work(&self,module:&str) {
+        if let Some(draft)=self.name_draft.borrow_mut().as_mut() {draft.pending_modules.remove(module);}
     }
     pub(crate) fn cell_take_module_users(&self) -> BTreeSet<String> {
         self.name_draft.borrow_mut().as_mut().map(|draft|std::mem::take(&mut draft.pending_modules)).unwrap_or_default()
@@ -558,11 +595,46 @@ impl Store {
         value.metadata["declared_by"] = json!(module);
         self.cell_bind(&error_namespace(&module), name, &value)
     }
+    pub(crate) fn cell_publish_module_cycle(&self,module:&str,metadata:&Value)->Result<()> {
+        use crate::semantic_plan::values::{Completed,StaticType,Value as OwnedValue};
+        let cause=format!("cyclic module barrier dependency {module}");
+        let cell=self.cell_put(&Formula{operation:"error".into(),inputs:vec![],literals:json!(cause)})?;
+        self.cell_complete(&cell,&Completed::new(OwnedValue::Error(cause),StaticType::Error)?)?;
+        let diagnostic=metadata.get("definition").or_else(||metadata.get("diagnostic")).filter(|v|v.is_object()).cloned().unwrap_or_else(||json!({}));
+        self.cell_publish_error(&cell,&json!({"declared_by":module,"diagnostic":diagnostic}),"","failure")
+    }
     /// A diagnostic is an ordinary Name user of the erroneous operation.
     /// Location and owner remain metadata; no error recipe or reverse index.
     pub(crate) fn cell_publish_error(&self, cell:&CellId, metadata:&Value, scope:&str, name:&str)->Result<()> {
         if !matches!(self.cell_result_required(cell)?.value,crate::semantic_plan::values::Value::Error(_)) {return Ok(())}
-        let diagnostic=metadata.get("diagnostic").or_else(||metadata.get("definition")).cloned().unwrap_or(Value::Null);
+        let mut cycle_metrics=BTreeSet::new();
+        let mut pending=vec![cell.clone()];let mut seen=BTreeSet::new();
+        let cause=match self.cell_result_required(cell)?.value {crate::semantic_plan::values::Value::Error(cause)=>cause,_=>return Ok(())};
+        while let Some(input)=pending.pop() {
+            if !seen.insert(input.clone()) {continue;}
+            let formula=self.cell_formula(&input)?.ok_or("diagnostic without original formula")?;
+            if let Some(condition)=formula.literals["lookup"].get("condition") {
+                let condition:crate::semantic_plan::saved::SelectionCondition=serde_json::from_value(condition.clone()).map_err(|error|crate::CoreError::Internal(error.to_string()))?;
+                if condition.message()==cause {cycle_metrics.extend(condition.metrics());}
+            }
+            for input in formula.inputs {if let Input::Cell(input)=input {
+                if matches!(self.cell_result_required(&input)?.value,crate::semantic_plan::values::Value::Error(ref input_cause) if input_cause==&cause) {pending.push(input);}
+            }}
+        }
+        let mut diagnostic=metadata.get("diagnostic").or_else(||metadata.get("definition")).cloned().unwrap_or(Value::Null);
+        if !cycle_metrics.is_empty() && diagnostic.is_object() {
+            let mut places=Vec::new();
+            for key in &cycle_metrics {
+                for candidate in self.cell_candidates(&key.namespace,&key.name)? {
+                    let shape=crate::semantic_plan::saved::Evaluator::metric_shape(&candidate.cell,|id|Ok((self.cell_formula(id)?.ok_or("missing diagnostic candidate")?,self.cell_result_required(id)?)))?;
+                    if !shape.is_some_and(|shape|shape.domain.hash().is_ok_and(|domain|domain==key.domain)) {continue;}
+                    if candidate.metadata["definition"].is_object() {let mut place=candidate.metadata["definition"].clone();place["name"]=json!(format!("{}.{}",key.namespace,key.name));places.push(place);}
+                }
+                if key.namespace==scope && key.name==name {diagnostic["metric"]=json!(format!("{scope}.{name}"));}
+            }
+            diagnostic["related"]=json!(places);
+        }
+        if cycle_metrics.is_empty() && metadata["related"].is_array() && diagnostic.is_object() {diagnostic["related"]=metadata["related"].clone();}
         if !diagnostic.is_object() {return Ok(())}
         let key=format!("{}:{:x}",cell.0,Sha256::digest(canonical_key(&diagnostic)?));
         let mut metadata=metadata.clone();metadata["diagnostic"]=diagnostic;metadata["scope"]=json!(scope);metadata["name"]=json!(name);
@@ -591,6 +663,12 @@ impl Store {
             }
         }
         Ok(Value::Array(diagnostics.into_values().collect()))
+    }
+    /// One selector source for leaf candidates and namespace range facts.
+    /// '*' is an unbound names.users subscription, never a copied catalogue Cell.
+    pub(crate) fn cell_selector_bindings(&self,key:&NameKey)->Result<Vec<(String,CellId)>> {
+        let rows=if key.name=="*" {self.cell_members(&key.namespace)?.into_iter().map(|(name,value)|(name,value.cell)).collect::<Vec<_>>()}else {self.cell_candidates(&key.namespace,&key.name)?.into_iter().map(|value|(key.name.clone(),value.cell)).collect()};
+        Ok(rows.into_iter().collect::<BTreeSet<_>>().into_iter().collect())
     }
     pub(crate) fn cell_members(&self, scope: &str) -> Result<Vec<(String, Name)>> {
         let prefix = format!(

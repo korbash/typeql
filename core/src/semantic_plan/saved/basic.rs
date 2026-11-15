@@ -139,6 +139,9 @@ impl Evaluator {
                 value,
             });
         }
+        if formula.operation=="call" && formula.literals["method"].as_str().is_none() && formula.literals["builtin"].as_str().is_none() {
+            return Err("metric call has been removed; apply metrics through receiver.name".into());
+        }
         let first = inputs.first().ok_or("scalar operation requires a metric")?;
         let mut receiver = self.basic_input(first, fetch)?;
         let kind = crate::semantics::storage_kind(&mut self.sets, &receiver.value.dtype)?;

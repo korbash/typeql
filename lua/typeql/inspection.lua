@@ -271,7 +271,7 @@ function M.describe(value,options)
     doc.exports=namespaces.metadata(context.project,st.decl or v)
     doc.semanticId=namespaces.semantic_id(st.decl or v)
     doc.identityReference=D.is_identity_reference(st.decl or v) or nil
-    if depth==0 then doc.nameAliases=namespaces.aliases(st.decl or v,context.scope) end
+    if depth==0 then doc.nameAliases=doc.exports end
     local group_source=raw and (E.state(raw).plan or E.state(raw).source)
     local branches,grouped
     if raw then branches,grouped=D.group_info(group_source) end

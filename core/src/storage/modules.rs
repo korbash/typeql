@@ -218,6 +218,17 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             .unwrap_or(policy.conservative);
         let cached = module_record(db, id)?;
         let current = code_version(db, path, &mut HashSet::new())?;
+        if cached.is_none() && !db.read_only {
+            // A first execution can fail after observing a barrier. Its existing
+            // Module row must already own the direct facts needed to detach
+            // ModuleUsers on retry; successful module_put supplies the value.
+            db.save(Role::Definition, &id, &Definition::Module {
+                name:name.into(), path:path.into(), code:current.clone(), value:None,
+                exports:Vec::new(), barrier_reads:Vec::new(),
+                requires:policy.imports.clone(), conservative:policy.conservative.clone(),
+            })?;
+            index_module(db,name,file.id,id)?;
+        }
         // Ordinary imports can progress independently of a failed saved
         // factory. Registry construction owns the saved-builder guard.
         return Ok(match cached {
@@ -272,6 +283,11 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             conservative,
         },
     )?;
+    index_module(db,name,source.id,id)?;
+    Ok(json!(id))
+}
+
+fn index_module(db:&Store,name:&str,file_id:u64,id:u64)->Result<()> {
     db.write(|tx| {
         tx.open_table(MODULES)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -279,11 +295,11 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         tx.open_multimap_table(source::MODULE_FILES)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            .insert(source.id, id)
+            .insert(file_id, id)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         Ok(())
     })?;
-    Ok(json!(id))
+    Ok(())
 }
 
 impl Store {
@@ -388,7 +404,44 @@ impl Store {
 }
 
 impl Store {
-    /// Source membership follows saved module imports, without native record edges.
+    /// Editor declarations follow saved source regions and current Name users,
+    /// including exports created by a constructor for its calling module.
+    pub(crate) fn source_export_names(&self, path: &str) -> Result<Vec<CellNameKey>> {
+        let owners = read!(self, tx, {
+            let mut owners = Vec::new();
+            if let Some(file) = tx.open_table(FILE_PATHS).map_err(|e| crate::CoreError::Storage(e.to_string()))?.get(path).map_err(|e| crate::CoreError::Storage(e.to_string()))? {
+                let regions = tx.open_table(source::REGIONS).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                for row in tx.open_multimap_table(source::REGION_FILES).map_err(|e| crate::CoreError::Storage(e.to_string()))?.get(file.value()).map_err(|e| crate::CoreError::Storage(e.to_string()))? {
+                    let id = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?.value();
+                    if let Some(region) = regions.get(id).map_err(|e| crate::CoreError::Storage(e.to_string()))? {
+                        owners.push(decode::<source::Region>(region.value())?.owner);
+                    }
+                }
+            }
+            Ok(owners)
+        })?;
+        let mut names = std::collections::BTreeSet::new();
+        for owner in owners {
+            let Some((_, bytes)) = self.record_bytes(Role::Definition, &owner)? else { continue };
+            let row: Record<Definition> = decode(&bytes)?;
+            if row.deleted { continue; }
+            let cell = match row.body {
+                Definition::Dimension { cell, .. } | Definition::Expression { cell, .. }
+                | Definition::Metric { cell, .. } => cell,
+                _ => None,
+            };
+            let Some(cell) = cell.map(CellId) else { continue };
+            for user in self.cell_users(&cell)? {
+                if let CellUser::Name { key, declared_by } = user {
+                    if self.cell_candidates(&key.namespace, &key.name)?.iter().any(|candidate|
+                        candidate.cell == cell && candidate.metadata["declared_by"].as_str() == Some(&declared_by)) {
+                        names.insert(key);
+                    }
+                }
+            }
+        }
+        Ok(names.into_iter().collect())
+    }
     pub(crate) fn module_closure(&self, request: &Value) -> Result<Value> {
         let roots = read!(self, tx, {
             let mut roots = Vec::new();
@@ -506,6 +559,22 @@ mod code_observation_tests {
     }
     fn namespace() -> Definition {
         serde_json::from_value(json!({"kind":"Namespace","project":1,"native_id":2,"name":"demo","imports":[],"members":{},"definitions":{},"title":null,"description":null,"layer":null})).unwrap()
+    }
+    #[test]
+    fn first_failed_module_preserves_direct_reads_and_repeated_get_is_noop() {
+        let fixture=Fixture::new(namespace());let db=&fixture.db;
+        let path=fixture.root.join("fresh.lua");std::fs::write(&path,"return true").unwrap();
+        let request=json!({"method":"module_get","name":"fresh","path":path});
+        evaluate(db,&request).unwrap();let writes=db.row_writes.get();
+        evaluate(db,&request).unwrap();assert_eq!(db.row_writes.get(),writes,"existing module registration is read-only");
+        db.saved_names_begin("fresh").unwrap();db.saved_name_scope("fresh",false,true).unwrap();
+        let scope=crate::scope::FileScope::default();let cell=db.cell_put(&cells::Formula{operation:"scope".into(),inputs:vec![],literals:json!(scope)}).unwrap();
+        db.cell_complete(&cell,&crate::semantic_plan::values::Completed::new(crate::semantic_plan::values::Value::Scope(scope),crate::semantic_plan::values::StaticType::Scope).unwrap()).unwrap();
+        db.cell_observe_module_read(cells::Input::Cell(cell.clone())).unwrap();db.saved_name_failure("fresh",false).unwrap();
+        db.cell_names_finish().unwrap();db.saved_names_end();db.commit().unwrap();db.begin().unwrap();
+        assert_eq!(db.module_barrier_reads("fresh").unwrap().len(),1);assert_eq!(db.cell_refcount(&cell).unwrap(),1);
+        db.saved_names_begin("fresh").unwrap();db.saved_name_scope("fresh",false,true).unwrap();
+        assert!(db.module_barrier_reads("fresh").unwrap().is_empty());assert!(db.cell_users(&cell).unwrap().is_empty());
     }
     #[test]
     fn cell_exports_do_not_change_consumer_executable_version() {

@@ -205,7 +205,28 @@ fn read_expression(
         return Ok(missing());
     }
     use crate::storage::LexicalObject;
-    let mut id = match store.lexical_object(path, offset, parts[0])? {
+    let declaration = &request["declaration"];
+    let mut id = if let (Some(name), Some(line)) = (declaration["name"].as_str(), declaration["range"]["start"]["line"].as_u64()) {
+        // Positions identify a published export for editor presentation only;
+        // they never supply DSL visibility or immutable Cell identity.
+        let mut matches = std::collections::BTreeSet::new();
+        for key in store.source_export_names(path)? {
+          for binding in store.cell_candidates(&key.namespace, &key.name)? {
+            let namespace = &key.namespace;
+            let location = &binding.metadata["definition"];
+            if !namespace.starts_with('@') && key.name == name
+                && location["line"].as_u64() == Some(line + 1)
+                && location["path"].as_str().is_some_and(|p| store.canonical_file_path(p) == store.canonical_file_path(path)) {
+                matches.insert((namespace.clone(), key.name.clone(), binding.cell));
+            }
+          }
+        }
+        if matches.len() != 1 { return Ok(missing()); }
+        let (namespace, name, _) = matches.into_iter().next().unwrap();
+        let facade = engine.request(json!({"operation":"module_graph","method":"namespace_member","namespace":namespace,"name":name}))?;
+        let Some(id) = facade.as_u64() else { return Ok(missing()); };
+        id
+    } else { match store.lexical_object(path, offset, parts[0])? {
         LexicalObject::Container if request["operation"] == "hover" && parts.len() == 1 => {
             let mut packet = missing();
             packet["object"] = json!({"kind":"Group"});
@@ -222,8 +243,8 @@ fn read_expression(
         LexicalObject::Container
         | LexicalObject::Value(None)
         | LexicalObject::Uncaptured => return Ok(missing()),
-    };
-    for part in &parts[1..] {
+    }};
+    for part in parts[if declaration.is_object() { parts.len() } else { 1 }..].iter() {
         let object = store.read_definition(id)?;
         let Some(child) = member(&store, &object, part)? else {
             return Ok(missing());

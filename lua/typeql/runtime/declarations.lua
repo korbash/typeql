@@ -7,6 +7,7 @@ local records=J.array()
 local builtin_context=false
 local builtins
 local sequence=0
+local unbound=setmetatable({}, {__mode='k'})
 local error_scopes={}
 function M.error_scope()
   local references=J.array();error_scopes[#error_scopes+1]=references
@@ -30,7 +31,7 @@ end
 local token=N.node_reference
 local function location(value)
   value=value or require('typeql.dimensions.scope').location()
-  return {path=value.path,line=value.line,first=value.first,last=value.last,main=value.main,scope_id=value.scope and value.scope.id}
+  return {path=value.path,line=value.line}
 end
 local function append(record)
   local references=error_scopes[#error_scopes]
@@ -50,6 +51,7 @@ function M.symbol(value) return symbols[value] end
 function M.record(ref) return objects[ref] end
 function M.reference(value,slot)
   if value==nil then return nil end
+  assert(not unbound[value],'virtual declarations must be exported to a namespace before use')
   local symbol=symbols[value]
   if symbol then return symbol..(slot and ':'..slot or '') end
   if type(value)=='function' then return M.callable(value) end
@@ -172,21 +174,56 @@ function M.project_member(project,kind,name,value)
   if not symbols[project] then return end
   append{kind='project_member',project=symbols[project],slot=kind,name=name,value=metric_reference(value,project)}
 end
+function M.virtual_dimension(representation,options)
+  local D=require('typeql.dimensions.core');local project=require('typeql.project').implicit()
+  representation=representation or D.sets.String;assert(D.sets.is(representation),'dimension representation must be a dimension')
+  local ref=token();local where=D.scope.location();local value=D.sets.symbol('',ref,where)
+  remember(value,ref);D.symbol_dimension(value,{project=project,type=value,representation=representation,catalog={value}})
+  unbound[value]=function(namespace,name,location)
+    local spec={};for key,child in pairs(options or {}) do spec[key]=child end
+    spec.value=value;spec.namespace=namespace;spec.definition=location
+    return M.dimension(project,name,representation,spec)
+  end
+  return value
+end
+function M.virtual_metric(domain,returns,options)
+  local D=require('typeql.dimensions.core');assert(D.sets.is(domain),'metric domain must be a dimension')
+  assert(D.sets.is(returns),'metric result must be a dimension; named metric signatures have been removed')
+  local project=require('typeql.project').implicit();local where=D.scope.location()
+  local value=D.symbol_declaration{declaration=true,domain=domain,declared_type=returns,source=domain,project=project,definition=where}
+  remember(value,token())
+  unbound[value]=function(namespace,name,location)
+    local spec={};for key,child in pairs(options or {}) do spec[key]=child end
+    spec.value=value;spec.namespace=namespace;spec.definition=location
+    return M.metric(project,domain,name,returns,spec)
+  end
+  return value
+end
+function M.bind_virtual(value,namespace,name,where)
+  local bind=unbound[value];if not bind then return end
+  unbound[value]=nil;bind(namespace,name,where)
+end
+function M.namespace_include(namespace,view,where)
+  local ns=require('typeql.namespaces').state(namespace)
+  append{kind='namespace_include',project=assert(symbols[ns.project]),namespace=ns.name,view=view,location=location(where)}
+end
 function M.dimension(project,name,representation,options)
   local D=require('typeql.dimensions.core')
   local S=D.sets
   assert(type(name)=='string' and name:match('^[%a_][%w_]*$'),'invalid dimension name')
   representation=representation or S.String
   assert(S.is(representation),'dimension representation must be a dimension')
-  local ref=token()
-  local loc=D.scope.location()
-  local value=S.symbol(name,ref,loc)
+  local value=options and options.value
+  local ref=value and assert(symbols[value]) or token()
+  local loc=options and options.definition or D.scope.location()
+  value=value or S.symbol(name,ref,loc)
+  S.state(value).name=name;S.state(value).definition=loc
   S.state(value).description=options and options.doc
   remember(value,ref)
   D.symbol_dimension(value,{project=project,type=value,representation=representation,catalog={value},row_fields=options and options.row_fields})
   local record_type=require('typeql.types').record
   local inputs={record_type};if options and options.view then inputs[#inputs+1]=options.view end;if options and options.parent and not symbols[options.parent] then inputs[#inputs+1]=options.parent end;if not symbols[representation] then inputs[#inputs+1]=representation end
-  append{kind='dimension',ref=ref,project=assert(symbols[project]),name=name,view=options and options.view and M.reference(options.view,'type'),
+  append{kind='dimension',ref=ref,project=assert(symbols[project]),namespace=options and options.namespace,name=name,view=options and options.view and M.reference(options.view,'type'),
     parent=options and options.parent and M.reference(options.parent,'type'),representation=M.reference(representation,'type'),representation_project=D.stored_owner(representation) and M.reference(D.stored_owner(representation).project),sets=sets(nil,{types=inputs}),
     record_type=S.state(record_type).key,null=S.state(S.Null).key,
     location=location(loc),identity_name=options and options.identity_name,simple=not options or options.simple~=false,
@@ -243,15 +280,17 @@ function M.metric(project,domain,name,returns,options)
   assert(D.sets.is(returns),'source metric requires a declared result dimension')
   options=options or {}
   changed_dimension(domain)
-  local ref=token();local loc=options.definition or D.scope.location()
-  local value=D.symbol_declaration{declaration=true,domain=domain,type=not options.nullable and returns or nil,
+  local value=options.value
+  local ref=value and assert(symbols[value]) or token();local loc=options.definition or D.scope.location()
+  value=value or D.symbol_declaration{declaration=true,domain=domain,type=not options.nullable and returns or nil,
     declared_type=returns,nullable=options.nullable==true,implementation=options.implementation,
     source=domain,project=project,name=name,definition=loc,doc=options.doc,inverse=options.inverse==true}
+  local state=D.state(value);state.name=name;state.definition=loc;state.doc=options.doc
   if options.lowered==false or options.identity then
     local owner=D.state(domain);owner.declared_fields=owner.declared_fields or {};owner.declared_fields[name]=true
   end
   remember(value,ref)
-  append{kind='field',ref=ref,project=assert(symbols[project]),domain=assert(symbols[domain]),name=name,
+  append{kind='field',ref=ref,project=assert(symbols[project]),namespace=options.namespace,domain=M.reference(domain),name=name,
     returns=M.reference(returns,'type'),returns_project=D.stored_owner(returns) and M.reference(D.stored_owner(returns).project),sets=sets(returns),null=D.sets.state(D.sets.Null).key,
     location=location(loc),doc=options.doc,unique=options.inverse==true or options.unique==true,
     nullable=options.nullable==true,unused=options.unused==true,identity=options.identity==true,lowered=options.lowered~=false,
@@ -272,36 +311,13 @@ function M.metrics(project,domain,spec)
   return domain
 end
 local function lexical(project,context)
-  local D=require('typeql.dimensions.core')
-  context=context or D.scope.capture()
-  local definitions=package.loaded['typeql.runtime.definitions']
-  local values,seen=J.array(),{}
-  local function visit(value,origin,depth)
-    if type(value)~='table' then return end
-    local owner=D.stored_owner(value) or D.is_expr(value) and D.state(value)
-      or require('typeql.namespaces').state(value)
-    if not project and owner then project=owner.project end
-    if owner and owner.roots and rawequal(owner.project,project) then
-      for rank,namespace in ipairs(owner.order) do
-        values[#values+1]={reference=M.reference(namespace),origin='import',namespace_rank=rank,serial=owner.serial}
-      end
-      return
-    end
-    local ref=symbols[value] or definitions and definitions.known_id(value)
-    if ref and owner and rawequal(owner.project,project) then
-      local entry=D.scope.entry(value)
-      values[#values+1]={reference=ref,token=type(ref)=='string' and ref:sub(2) or nil,origin=origin,definition=entry and entry.definition and location(entry.definition)};return
-    end
-    if D.is(value) or owner then return end
-    if type(ref)=='number' and N.same_store(ref) then values[#values+1]={reference=ref,origin=origin};return end
-    if depth<3 and require('typeql.util').is_plain(value) and not seen[value] then
-      seen[value]=true
-      for _,child in next,value do visit(child,origin,depth+1) end
-    end
-  end
-  for name,value in pairs(context.values or {}) do visit(value,context.locals and context.locals[name] and 'local' or 'outer',0) end
-  return {values=values,path=context.path,line=context.line,first=context.first,last=context.last,
-    scope_id=context.scope and context.scope.id,scopes=context.path and D.scope.scopes(context.path)},project
+  -- Caller-supplied display/capture metadata never selects a DSL file scope.
+  local actual=require('typeql.dimensions.scope').capture()
+  return {path=actual.path},project or require('typeql.project').implicit()
+end
+function M.file_scope(path,imports)
+  local project=require('typeql.project').implicit()
+  append{kind='file_scope',project=assert(symbols[project]),path=path,scope={imports=imports}}
 end
 local function catalogue_request(value,context,fields)
   local D=require('typeql.dimensions.core')
@@ -634,6 +650,7 @@ function M.union(values,options,raw)
     label=options.name or 'Union',description=options.doc,dimension_result=not raw,raw_result=raw,scope=lexical()})
 end
 function M.member(receiver,name,access)
+  assert(type(name)=='string','metric application uses receiver.name; receiver[metric] has been removed')
   local D=require('typeql.dimensions.core')
   local owner=D.stored_owner(receiver)
   if access=='fields' then
@@ -702,17 +719,6 @@ function M.builtin(value,name,values,options)
   local arguments=J.array();for i=1,values.n or #values do arguments[i]=argument(values[i]) end
   local parameters=J.object();for key,value in pairs(options or {}) do parameters[key]=key=='returns' and M.reference(value,'type') or value end
   return node('call',state.project,{callee=M.reference(value),builtin=name,arguments=arguments,options=parameters,raw_result=true})
-end
-function M.formula(project,domain,name,returns,options)
-  local D=require('typeql.dimensions.core')
-  local loc=D.scope.location()
-  local formula=options.formula(domain)
-  local value=node('formula',project,{domain=M.reference(domain),name=name,returns=returns and M.reference(returns,'type'),formula=argument(formula),unique=options.inverse==true,doc=options.doc})
-  local state=D.state(value)
-  rawset(state,'declaration',true);rawset(state,'name',name);rawset(state,'definition',loc);rawset(state,'doc',options.doc);rawset(state,'implementation',options.implementation)
-  D.project_state(project).declarations[#D.project_state(project).declarations+1]=value
-  D.scope.register(value,{kind='metric',name=name,domain=domain,definition=loc})
-  return value
 end
 local function load_projection(value,symbol)
   M.flush()

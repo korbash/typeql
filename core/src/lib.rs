@@ -190,19 +190,22 @@ impl Engine {
     }
     pub fn saved_name_scope_finish(&self, module: &str, factory: bool) -> Result<(), CoreError> {
         self.with(|| {
-            self.0.module_graph.borrow_mut().flush()?;
-            let keys = self.0.store.saved_name_scope_finish(module, factory)?;
-            let keys = keys.into_iter().filter_map(|key| {
-                match self.0.store.cell_name(&key.namespace, "*") {
-                    Ok(Some(_)) => Some(Ok(key)),
-                    Ok(None) => None,
-                    Err(error) => Some(Err(error)),
-                }
-            }).collect::<Result<Vec<_>, CoreError>>()?;
-            crate::module_graph::refresh_call_declarations(&keys)
+            {
+                let mut graph=self.0.module_graph.borrow_mut();graph.flush()?;
+                // Pending file-use edits must reach already consumed reads
+                // before retirement detaches them for output cleanup.
+                graph.saved_cell_wave()?;
+            }
+            let reads=self.0.store.cell_detach_module_reads(module)?;
+            self.0.store.saved_name_scope_finish(module, factory)?;
+            let mut graph=self.0.module_graph.borrow_mut();
+            let wave=graph.saved_cell_wave()?;
+            self.0.store.cell_restore_module_reads(module,reads,&wave.replacements)?;
+            graph.check_module_barriers(module).map(|_|())
         })
     }
     pub fn saved_name_failure(&self, module: &str, factory: bool) -> Result<(), CoreError> {
+        self.with(||self.0.module_graph.borrow_mut().check_module_barriers(module))?;
         self.0.store.saved_name_failure(module, factory)
     }
     pub fn saved_names_end(&self) {
@@ -290,7 +293,6 @@ mod inspection;
 mod membership;
 pub mod metrics;
 mod model;
-pub mod namespaces;
 mod operations;
 mod presentation;
 mod reverse;
@@ -378,7 +380,6 @@ fn dispatch_data(request: &Value) -> Result<Value, crate::CoreError> {
         "row_members" => rows::members(request),
         "ir" => ir::evaluate(request),
         "dependencies" => dependencies::evaluate(request),
-        "namespaces" => namespaces::evaluate(request),
         "explorer" => explorer::evaluate(request),
         operation => Err(format!("unknown TypeQL core operation {operation}").into()),
     }

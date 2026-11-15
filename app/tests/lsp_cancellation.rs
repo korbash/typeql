@@ -19,7 +19,7 @@ fn cancellation_and_shutdown_interrupt_busy_workers_and_queued_requests() {
         json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
     )
     .unwrap();
-    fs::write(root.join("demo/model.lua"), "return function() local f=assert(io.open('running','w')); f:write('x'); f:close(); local last=os.clock();while true do if os.clock()-last>0.05 then local tick=assert(io.open('heartbeat','w'));tick:write(os.clock());tick:close();last=os.clock() end end end").unwrap();
+    fs::write(root.join("demo/model.lua"), "local f=assert(io.open('running','w')); f:write('x'); f:close(); local last=os.clock();while true do if os.clock()-last>0.05 then local tick=assert(io.open('heartbeat','w'));tick:write(os.clock());tick:close();last=os.clock() end end").unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
         .arg("--stdio")
         .current_dir(&root)

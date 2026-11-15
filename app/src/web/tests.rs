@@ -373,7 +373,7 @@ async fn http_request_after_recorded_save_does_not_share_older_work() {
     let path = root.join("project.lua");
     fs::write(
         &path,
-        "local tq=require('typeql');return function() return {project=tq.project()} end",
+        "local tq=require('typeql');tq.namespace('fixture');return true",
     )
     .unwrap();
     let settings = Settings::with_environment(root, Default::default()).unwrap();
@@ -405,7 +405,7 @@ async fn http_request_after_recorded_save_does_not_share_older_work() {
             .await
     });
     started.recv().await.unwrap();
-    fs::write(&path,"local tq=require('typeql');return function() return {project=tq.project(),changed=true} end").unwrap();
+    fs::write(&path,"local tq=require('typeql');tq.namespace('fixture').changed=tq.Number;return true").unwrap();
     model.did_save(&path);
     let new_key = app.request_key("same expression").unwrap();
     let mut second = Box::pin(app.queue.run(new_key, |_| Ok(json!("new"))));

@@ -335,7 +335,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("typeql-package-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("typeql.json"), r#"{"library":"."}"#).unwrap();
-        fs::write(root.join("sdk.json"), json!({"version":env!("CARGO_PKG_VERSION"),"abi":3,"development":false,"revision":"abc"}).to_string()).unwrap();
+        fs::write(root.join("sdk.json"), json!({"version":env!("CARGO_PKG_VERSION"),"abi":crate::lua_worker::ABI,"development":false,"revision":"abc"}).to_string()).unwrap();
         fs::write(root.join("model.lua"), b"original").unwrap();
         fs::write(
             root.join("checksums.json"),

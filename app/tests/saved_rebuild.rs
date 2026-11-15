@@ -3,7 +3,7 @@ include!("support/saved_lsp.rs");
 fn did_change_without_save_uses_disk_hover() {
     let mut lsp = Lsp::baseline();
     let before = lsp.builds();
-    lsp.change(2, &SOURCE.replace("p.Model.field", "true"));
+    lsp.change(2, &SOURCE.replace("tq.import('demo','Item').field", "true"));
     string_hover(&lsp.hover_ready(3));
     assert_eq!(lsp.builds(), before);
     let r = lsp.report();
@@ -127,7 +127,7 @@ fn save_during_rebuild_waits_for_the_next_revision() {
         let mut lsp = Lsp::baseline();
         let before = lsp.report();
         let gated = model(0., "Number")
-            .replace("local p=tq.project();", &(gate() + "local p=tq.project();"));
+            .replace("local ns=tq.namespace('demo');", &(gate() + "local ns=tq.namespace('demo');"));
         lsp.saved("demo/model.lua", &gated);
         lsp.hover(3);
         stopped_executor(&lsp);
@@ -175,7 +175,7 @@ fn rebuild_and_check_build_saved_files_and_check_fails() {
 ",
     );
     assert!(!lsp.cli("check").status.success());
-    lsp.saved("demo/model.lua","local tq=require('typeql');return function() local p=tq.project();error('semantic factory failure') end");
+    lsp.saved("demo/model.lua","local tq=require('typeql');error('semantic factory failure')");
     let semantic = lsp.cli("check");
     assert!(
         !semantic.status.success(),
@@ -195,7 +195,7 @@ fn rebuild_and_check_build_saved_files_and_check_fails() {
 fn failed_rebuild_rolls_back_and_next_request_retries_pending() {
     let mut lsp = Lsp::baseline();
     let first = |kind: &str| {
-        format!("local tq=require(\'typeql\');local p=tq.project();return p:dimension{{name=\'First\',metrics={{value=tq.returns(tq.{kind})}}}}")
+        format!("local tq=require('typeql');local ns=tq.namespace('first');ns.First=tq.dimension(tq.Number);ns.value=tq.metric(ns.First,tq.{kind});return ns.First")
     };
     fs::write(lsp.root.join("demo/first.lua"), first("String")).unwrap();
     lsp.saved(
@@ -206,7 +206,7 @@ fn failed_rebuild_rolls_back_and_next_request_retries_pending() {
     let before = lsp.report();
     lsp.saved("demo/first.lua", &first("Bool"));
     let gated =
-        model(0., "Number").replace("local p=tq.project();", &(gate() + "local p=tq.project();"));
+        model(0., "Number").replace("local ns=tq.namespace('demo');", &(gate() + "local ns=tq.namespace('demo');"));
     lsp.saved(
         "demo/model.lua",
         &(String::from("local a=require('demo.first');") + &gated),
@@ -245,30 +245,15 @@ fn failed_rebuild_rolls_back_and_next_request_retries_pending() {
     assert!(lsp.report()["pending"].as_object().unwrap().is_empty());
 }
 fn twenty() -> Lsp {
-    let lsp = Lsp::new(0.);
-    let mut factory = String::from("local tq=require('typeql')\nlocal modules={\n");
+    let lsp=Lsp::new(0.);let mut entry=String::new();
     for i in 0..20 {
-        factory += &format!("require('demo.m{i}'),\n");
-        let mut source = format!(
-            "local tq=require('typeql')\nreturn function(p)\nlocal Model=p:dimension('M{i}')\n"
-        );
-        for j in 0..100 {
-            source += &format!("p:metrics(Model,{{field{j}=tq.returns(tq.String)}})\n");
-        }
-        source += "return Model\nend\n";
-        fs::write(lsp.root.join(format!("demo/m{i}.lua")), source).unwrap();
+        entry+=&format!("require('demo.m{i}');\n");
+        let mut source=format!("local tq=require('typeql')\nlocal ns=tq.namespace('m{i}');ns.Item=tq.dimension(tq.Number)\n");
+        for j in 0..100 {source+=&format!("ns.field{j}=tq.metric(ns.Item,tq.String)\n");}
+        source+="return true\n";fs::write(lsp.root.join(format!("demo/m{i}.lua")),source).unwrap();
     }
-    factory += "}\nreturn function() local p=tq.project();local base={}\n";
-    for i in 0..20 {
-        factory += &format!("base.Model{i}=modules[{}](p)\n", i + 1);
-    }
-    factory += "return {project=p,Model=base.Model0,base=base} end\n";
-    fs::write(lsp.root.join("demo/model.lua"), factory).unwrap();
-    let mut lsp = lsp;
-    lsp.open(&SOURCE.replace("Model.field", "Model.field0"));
-    lsp.target = Some((lsp.root.join("demo/m0.lua"), 2, 8));
-    string_hover(&lsp.hover_ready(2));
-    lsp
+    entry+="return true\n";fs::write(lsp.root.join("demo/model.lua"),entry).unwrap();
+    let mut lsp=lsp;lsp.open(&SOURCE);lsp.target=Some((lsp.root.join("demo/m0.lua"),2,4));string_hover(&lsp.hover_ready(2));lsp
 }
 
 fn edited_twenty_module_model() -> (Lsp, Value, Value) {
@@ -276,14 +261,14 @@ fn edited_twenty_module_model() -> (Lsp, Value, Value) {
     let before = lsp.report();
     let path = lsp.root.join("demo/m0.lua");
     let source = fs::read_to_string(path).unwrap().replacen(
-        "tq.returns(tq.String)",
-        "tq.returns(tq.Bool)",
+        "tq.metric(ns.Item,tq.String)",
+        "tq.metric(ns.Item,tq.Bool)",
         1,
     );
     lsp.saved("demo/m0.lua", &source);
     let reply = lsp.hover_ready(3);
     assert!(reply.get("error").is_none(), "{reply}");
-    assert!(reply["result"]["contents"]["value"].as_str().is_some_and(|text| text.contains("): [`Bool`]")), "{reply}");
+    assert!(reply["result"]["contents"]["value"].as_str().is_some_and(|text| text.contains("**metric:** [`false | true`]")), "{reply}");
     let report = lsp.report();
     (lsp, before, report)
 }
@@ -396,14 +381,14 @@ fn unchanged_owner_restart_creates_no_cells() {
 fn a_created_module_is_discovered_and_built_on_the_next_request() {
     let mut lsp = Lsp::baseline();
     let extra = lsp.root.join("demo/extra.lua");
-    fs::write(&extra, "local tq=require('typeql')\nreturn function(p) return p:dimension{name='Extra',identity=tq.Number,metrics={tag=tq.returns(tq.String)}} end\n").unwrap();
+    fs::write(&extra, "local tq=require('typeql');local ns=tq.namespace('extra');ns.Extra=tq.dimension(tq.Number);ns.tag=tq.metric(ns.Extra,tq.String);return true\n").unwrap();
     // The entry point now requires the new module; only the created file is
     // reported, so the edited entry point must be found by rehashing known paths.
     fs::write(
         lsp.root.join("demo/model.lua"),
         model(0., "String").replace(
-            "return {project=p,Model=Model}",
-            "local Extra=require('demo.extra')(p)\nreturn {project=p,Model=Model,Extra=Extra}",
+            "return true",
+            "require('demo.extra');return true",
         ),
     )
     .unwrap();

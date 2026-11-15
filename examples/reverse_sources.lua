@@ -1,3 +1,5 @@
+-- step 5: retained physical/SQL fixture uses removed project/named-local/application syntax;
+-- port its complete binding/query behavior through namespaces before re-enabling it.
 -- Public API only. No database connection is needed to compile this model.
 local tq = require('typeql')
 local p = tq.project { name = 'reverse-sources' }

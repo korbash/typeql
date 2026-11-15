@@ -235,6 +235,8 @@ impl Graph {
         {
             return Err("invertible metric cannot return null on its domain".into());
         }
+        let key=metric_declaration_key(record,&domain.cell)?;
+        crate::context::with(|c|c.store.cell_check_metric_declaration(&key,&record["ref"]))?;
         let cell = complete_record(record,self.construction_formula(record)?)?;
         let name = text(&record["name"])?;
         let facade = handle("cell-formula-facade", &(&cell, name))?;

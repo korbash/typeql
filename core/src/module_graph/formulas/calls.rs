@@ -81,77 +81,7 @@ impl Graph {
                 _ => self.type_call(record, callee, arguments, inputs, formula_arguments),
             }
         } else {
-            self.apply_call(record, callee, arguments, inputs)
+            Err("metric application uses receiver.name; metric(receiver) has been removed".into())
         }
-    }
-    pub(super) fn apply_call(
-        &mut self,
-        record: &Value,
-        callee: Expression,
-        arguments: Vec<Value>,
-        mut inputs: Vec<CellId>,
-    ) -> Result<()> {
-        let declaration = callee.declaration.ok_or("expression is not callable")?;
-        let spec = read(declaration)?;
-        let syntax = &spec["syntax"];
-        let domain = self.expression(&syntax["domain"])?;
-        if arguments.len() != 1 {
-            return Err("metric application expects one argument".into());
-        }
-        if arguments[0]["kind"] == "nil" {
-            let (raw, dtype, cell) = self.literal(&arguments[0], &domain)?;
-            inputs.push(cell);
-            return self.expression_result(
-                record,
-                &domain,
-                raw,
-                &dtype,
-                "apply",
-                inputs,
-                Value::Null,
-                Some(declaration),
-            );
-        }
-        let receiver = if let Some(reference) = arguments[0].get("reference") {
-            self.expression(reference)?
-        } else {
-            return Err("metric application expects a symbolic receiver".into());
-        };
-        let mut semantics = self.semantics()?;
-        semantics["method"] = json!("application");
-        semantics["left"] = json!(receiver.dtype);
-        semantics["domain"] = json!(domain.dtype);
-        semantics["result"] = json!(callee.dtype);
-        semantics["domain_chain"] = json!([receiver.dtype]);
-        semantics["dimension"] = json!(receiver.dimension);
-        semantics["identity"] = syntax["identity"].clone();
-        semantics["formula"] = syntax["formula"].clone();
-        let raw_receiver = crate::catalog::metric_data(receiver.raw)?;
-        let raw_domain = crate::catalog::metric_data(domain.raw)?;
-        let fact = if receiver.dimension {
-            raw_receiver
-                .fields
-                .get("__fact")
-                .or_else(|| raw_receiver.fields.get("id"))
-                .copied()
-        } else {
-            Some(receiver.raw)
-        };
-        let response = crate::lowering::apply(
-            &json!({"semantics":semantics,"project":read(callee.project)?["native_id"],"receiver":receiver.raw,"value":callee.raw,
-            "domain":domain.raw,"fact":fact,"internal":syntax["internal"],"name":syntax["name"],"source_type":raw_domain.source(),"graph":{"version":1,"arena":true,"plans":[],"source":{"tag":"unit"}}}),
-        )?;
-        let raw = metric_id(&response)?;
-        inputs.push(receiver.cell.clone());
-        self.expression_result(
-            record,
-            &receiver,
-            raw,
-            &callee.dtype,
-            "apply",
-            inputs,
-            Value::Null,
-            Some(declaration),
-        )
     }
 }

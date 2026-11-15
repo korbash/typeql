@@ -340,22 +340,6 @@ wrap=function(raw,dtype,source,extra)
   es[x]=s; return x
 end
 M.wrap=wrap
-function M.declare(p,domain,name,returns,options)
-  assert(sets.is(domain),'metric domain must be a dimension')
-  if type(returns)=='function' then
-    assert(options==nil,'inferred metric formula does not accept a fourth argument')
-    options={formula=returns};returns=nil
-  elseif type(returns)=='table' and not sets.is(returns) then
-    assert(options==nil,'inferred metric options do not accept a fourth argument')
-    options=returns;returns=nil
-  end
-  assert(returns==nil or sets.is(returns),'metric result must be a dimension')
-  assert(type(name)=='string' and name:match('^[%a_][%w_]*$'),'invalid metric name')
-  if type(options)=='function' then options={formula=options} end
-  options=options or {}
-  if not options.formula then return require('typeql.runtime.declarations').metric(p,domain,name,returns,options) end
-  return require('typeql.runtime.declarations').formula(p,domain,name,returns,options)
-end
 -- Access through products is distinct from inclusion of tuple facts. Each
 -- path records its carrier and whether it exists on every union alternative.
 function M.accessible_types(dtype)
@@ -533,6 +517,7 @@ end
 function methods:metrics() return read_fields(self,'metrics') end
 function methods:storage_fields() return read_fields(self,'storage_fields') end
 member=function(receiver,key)
+  assert(type(key)=='string','metric application uses receiver.name; receiver[metric] has been removed')
   local state=es[receiver]
   if state and rawget(state,'member_namespace') then
     return require('typeql.runtime.declarations').member(state.namespace_receiver,key,state.member_namespace)

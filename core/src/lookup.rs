@@ -17,6 +17,7 @@ pub(crate) enum Member {
     Declaration {
         descriptor: Value,
         selected: Value,
+        formula: crate::storage::CellFormula,
     },
     Component,
     Namespace,
@@ -37,7 +38,7 @@ pub(crate) struct MemberQuery<'a> {
 /// the same decision; lexical declaration precedence remains in evaluate().
 pub(crate) fn member(
     query: MemberQuery<'_>,
-    declarations: impl FnOnce() -> Result<(Value, Vec<Value>), crate::CoreError>,
+    declarations: impl FnOnce() -> Result<(Value, Vec<Value>, crate::storage::CellFormula), crate::CoreError>,
 ) -> Result<Member, crate::CoreError> {
     let MemberQuery {
         name,
@@ -94,7 +95,7 @@ pub(crate) fn member(
                 .collect::<Result<_, crate::CoreError>>()?,
         ));
     }
-    let (response, candidates) = declarations()?;
+    let (response, candidates, formula) = declarations()?;
     let selected = response["value"]["candidates"]
         .as_array()
         .ok_or("missing member candidates")?;
@@ -110,35 +111,10 @@ pub(crate) fn member(
         return Ok(Member::Declaration {
             descriptor,
             selected: selected.clone(),
+            formula,
         });
     }
-    let hidden = owner["imported_fields"].is_object() && owner["imported_fields"][name] != true;
-    if (hidden || owner["masked_fields"][name] == true)
-        && (!candidates.is_empty()
-            || receiver.fields.contains_key(name)
-            || receiver.semantic_fields.contains_key(name))
-    {
-        return Err(if hidden {
-            format!("metric {name} is not imported")
-        } else {
-            format!("no metric {name} in scope")
-        }
-        .into());
-    }
-    if let Some(metric) = receiver
-        .fields
-        .get(name)
-        .or_else(|| receiver.semantic_fields.get(name))
-    {
-        let identity = owner["enumerated"] == true
-            && crate::context::with(|c| c.catalog.borrow().plans.get(&receiver.plan.unwrap_or(0)))?
-                .is_some_and(|plan| plan.identity.as_deref() == Some(name));
-        return Ok(Member::Field {
-            metric: *metric,
-            direct: false,
-            identity,
-        });
-    }
+    let hidden = false;
     if name == "left" || name == "right" {
         let mut component = semantics.clone();
         component["method"] = json!("component");

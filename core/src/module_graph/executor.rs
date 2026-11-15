@@ -39,33 +39,21 @@ pub(crate) fn append(
         }
     })
 }
-pub(crate) fn refresh_call_declarations(keys: &[crate::storage::CellNameKey]) -> Result<()> {
-    let scopes=keys.iter().map(|key|key.namespace.clone()).collect::<std::collections::BTreeSet<_>>();
-    for scope in scopes {
-        let domain=CellId(scope.clone());
-        let current=crate::context::with(|c|c.store.cell_result(&domain))?;
-        if !current.is_some_and(|value|matches!(value.r#type,crate::semantic_plan::values::StaticType::Set(_))) {continue;}
-        let mut constraints=Vec::new();
-        let previous=crate::context::with(|c|c.store.cell_name(&scope,"*"))?;
-        if let Some(previous)=&previous {
-            if let crate::semantic_plan::values::Value::Composition{constraints:old,..}=crate::context::with(|c|c.store.cell_result_required(&previous.cell))?.value {
-                constraints=old;
-            }
-        }
-        let cell=compose_current_names(&scope,constraints)?;
-        crate::context::with(|c|c.store.cell_bind_composition(&scope,&CellName{cell,metadata:previous.map(|name|name.metadata).unwrap_or_else(||json!({}))}))?;
-    }
-    Ok(())
-}
 pub(crate) fn observe_materialized(value: &Value) -> Result<()> {
     crate::context::with(|c|c.module_graph.borrow_mut().observe_materialization(value))
 }
 pub(crate) fn saved_wave_modules(finalize: bool) -> Result<std::collections::BTreeSet<String>> {
+    // A frontier can contain a module already run in this rebuild: a later
+    // external writer still requires a fresh Lua branch. Cycles are diagnosed
+    // from the actual read, never hidden by an executed-modules filter.
     crate::context::with(|c| {
         let mut graph=c.module_graph.borrow_mut();graph.flush()?;
         if finalize {c.store.cell_names_prepare()?;}
         let wave=graph.saved_cell_wave()?;
-        let mut modules=c.store.cell_take_module_users();modules.extend(wave.modules);Ok(modules)
+        let mut modules=c.store.cell_take_module_users();modules.extend(wave.modules);
+        // Enumeration does not execute work. Keep unchosen rows in the existing
+        // transient frontier until module scope entry (or failure) acknowledges it.
+        c.store.cell_queue_module_users(modules.iter().cloned());Ok(modules)
     })
 }
 pub(crate) fn execute(request: &Value) -> Result<Value> {
@@ -89,6 +77,16 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
     crate::context::with(|c| {
         let mut graph = c.module_graph.borrow_mut();
         match request["method"].as_str().unwrap_or("") {
+            "file_entries" => {graph.flush()?;graph.file_entries(request)},
+            "namespace_catalog" => {graph.flush()?;graph.namespace_catalog()},
+            "namespace_exports" => {graph.flush()?;graph.namespace_exports(&request["value"])},
+            "namespace_member" => {graph.flush()?;graph.namespace_member(text(&request["namespace"])?,text(&request["name"])?)},
+            "namespace_names" => {
+                graph.flush()?;
+                let scope=crate::scope::FileScope{imports:vec![crate::scope::Import{namespace:text(&request["namespace"])?.into(),views:serde_json::from_value(request.get("views").cloned().unwrap_or_else(||json!([]))).map_err(|error|CoreError::Invalid(error.to_string()))?}]};
+                let (names,_)=graph.file_scope_names(&scope)?;Ok(json!(names.into_iter().map(|(_,name)|name).collect::<std::collections::BTreeSet<_>>()))
+            },
+            "cell_identity" => {graph.flush()?;Ok(json!(graph.reference_cell(&request["value"])?.0))},
             "names_begin" => {
                 c.store.cell_names_begin();
                 Ok(json!(true))
@@ -106,6 +104,7 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
             }
             "cell_wave" => {graph.flush()?;let wave=graph.saved_cell_wave()?;Ok(json!({"modules":wave.modules,"changed":wave.replacements.len()}))}
             "module_failure" => {
+                if request["blocked"]==true {c.store.cell_ack_module_work(text(&request["name"])?);}
                 let record = json!({"kind":"module","name":"failure","declared_by":request["name"],"location":{"path":request["path"],"line":1,"code":request["code"]}});
                 graph.reject(
                     &record,
@@ -190,24 +189,64 @@ pub(crate) fn single(request: Value) -> Result<Value> {
     Ok(result)
 }
 impl Graph {
+    fn fail_module_cycle(&mut self,cycle:Vec<(String,Value)>)->Result<()> {
+        let mut failed=std::collections::BTreeMap::new();
+        for (module,metadata) in cycle {failed.entry(module).or_insert(metadata);}
+        let reads=crate::context::with(|c|->Result<_> {
+            let mut reads=Vec::new();
+            for module in failed.keys() {reads.push((module.clone(),c.store.cell_detach_module_reads(module)?));}
+            for module in failed.keys() {c.store.saved_name_failure(module,false)?;}
+            Ok(reads)
+        })?;
+        // No Lua runs during cleanup. Ordinary selection/cell substitution
+        // retargets detached reads, preserving external recovery subscriptions.
+        let cleanup=self.saved_cell_wave()?;
+        crate::context::with(|c|->Result<()> {
+            for (module,reads) in reads {c.store.cell_restore_module_reads(&module,reads,&cleanup.replacements)?;}
+            for (module,metadata) in &failed {c.store.cell_publish_module_cycle(module,metadata)?;}
+            let mut modules=c.store.cell_take_module_users();modules.retain(|module|!failed.contains_key(module));c.store.cell_queue_module_users(modules);Ok(())
+        })
+    }
+    pub(crate) fn check_module_barriers(&mut self,module:&str)->Result<bool> {Ok(!self.module_barrier_failures(module)?.is_empty())}
+    fn module_barrier_failures(&mut self,module:&str)->Result<std::collections::BTreeSet<String>> {
+        let mut evaluator=cell_evaluator()?;
+        let cycle=crate::context::with(|c|->Result<_> {
+            c.store.cell_sync_draft_roots()?;
+            c.store.cell_module_cycle(module,|formula|Ok(evaluator.select_with_names(formula,
+                |key|c.store.cell_selector_bindings(key),
+                |id|Ok((c.store.cell_formula(id)?.ok_or("missing barrier formula")?,c.store.cell_result_required(id)?)))?.1))
+        })?;
+        if let Some(cycle)=cycle {let failed=cycle.iter().map(|(module,_)|module.clone()).collect();self.fail_module_cycle(cycle)?;return Ok(failed)}
+        Ok(std::collections::BTreeSet::new())
+    }
+    pub(super) fn observe_read(&mut self,input:crate::storage::CellInput)->Result<()> {
+        crate::context::with(|c|c.store.cell_observe_module_read(input.clone()))?;
+        let Some((module,_))=crate::context::with(|c|c.store.saved_model_context()) else{return Ok(())};
+        let mut evaluator=cell_evaluator()?;
+        let direct=crate::context::with(|c|c.store.cell_barrier_cycle(&input,&module,|formula|Ok(evaluator.select_with_names(formula,
+            |key|c.store.cell_selector_bindings(key),
+            |id|Ok((c.store.cell_formula(id)?.ok_or("missing barrier formula")?,c.store.cell_result_required(id)?)))?.1)))?;
+        let failed=if self.check_module_barriers(&module)? {true}else if let Some(metadata)=direct {self.fail_module_cycle(vec![(module.clone(),metadata)])?;true}else{false};
+        if failed {return Err(CoreError::Invalid(format!("cyclic module barrier dependency {module}")))}
+        Ok(())
+    }
     fn observe_materialization(&mut self, value: &Value) -> Result<()> {
         // Finish earlier mutations before attaching this read. They must not
         // schedule the new reader retroactively.
         if crate::context::with(|c|c.store.cell_names_active()) {self.saved_cell_wave()?;}
         let Some(id)=value.as_u64() else {return Ok(())};
-        let Some(cell)=self.cells.get(&id) else {return Ok(())};
+        let Some(cell)=self.cells.get(&id).cloned() else {return Ok(())};
         let spec=formulas::read(id)?;
-        crate::context::with(|c| {
-            c.store.cell_observe_module_read(crate::storage::CellInput::Cell(cell.clone()))?;
-            let name=if let Some(name)=spec["syntax"].get("memo_name").filter(|name|name.is_object()) {
+        let name=if let Some(name)=spec["syntax"].get("memo_name").filter(|name|name.is_object()) {
                 Some(serde_json::from_value::<crate::storage::CellNameKey>(name.clone()).map_err(|e|CoreError::Internal(e.to_string()))?)
             } else if spec["syntax"]["declaration"]==true {
                 let domain=formulas::read(integer(&spec["syntax"]["domain"])?)?;
                 Some(crate::storage::CellNameKey{namespace:text(&domain["cell"])?.into(),name:text(&spec["syntax"]["name"])?.into()})
             } else {None};
-            if let Some(name)=name {c.store.cell_observe_module_read(crate::storage::CellInput::Name(name))?;}
-            Ok(())
-        })
+        // The facade supplies a binding context for a directly materialized
+        // declaration. Cell users alone cannot distinguish equal CSE aliases.
+        if let Some(name)=name {crate::context::with(|c|c.store.cell_observe_module_read(crate::storage::CellInput::Name(name)))?;}
+        self.observe_read(crate::storage::CellInput::Cell(cell))
     }
     pub(super) fn append(&mut self, record: &mut Value, builtin_context: &Value) -> Result<()> {
         fn include_sets(record: &Value) -> Result<()> {
@@ -282,26 +321,61 @@ impl Graph {
             "metric_view" | "reference_group" => self.reference_view(record),
             "project_member" => self.project_metadata(record),
             "namespace" => self.namespace(record),
+            "file_scope" => self.file_scope(record),
             "callable" => self.callable(record),
             "namespace_metadata" => self.namespace_metadata(record),
+            "namespace_include" => self.namespace_include(record),
             "export" => self.export(record),
             kind => Err(format!("unknown module declaration {kind}").into()),
         }
     }
-    pub(super) fn saved_cell_wave(&mut self)->Result<crate::storage::CellWave> {
-        let mut evaluator=cell_evaluator()?;
+    pub(crate) fn saved_cell_wave(&mut self)->Result<crate::storage::CellWave> {
+        let evaluator=std::cell::RefCell::new(cell_evaluator()?);
         crate::context::with(|c| {
             c.store.cell_sync_draft_roots()?;
             let changed=c.store.take_cell_name_changes()?;
-            let wave=c.store.cell_substitute(BTreeMap::new(),&changed,|formula| {
-                let formula=evaluator.select(formula,|key|Ok(c.store.cell_candidates(&key.namespace,&key.name)?.into_iter().map(|binding|binding.cell).collect::<std::collections::BTreeSet<_>>().into_iter().collect()),|id|Ok((c.store.cell_formula(id)?.ok_or("missing selection formula")?,c.store.cell_result_required(id)?)))?;
-                let value=evaluator.evaluate(&formula,|id|Ok((c.store.cell_formula(id)?.ok_or("missing saved formula")?,c.store.cell_result_required(id)?)),crate::semantics::binary_type)?;
-                Ok((formula,value))
+            let mut wave=c.store.cell_substitute(BTreeMap::new(),&changed,|formula| {
+                evaluator.borrow_mut().select(formula,|key|c.store.cell_selector_bindings(key),|id|Ok((c.store.cell_formula(id)?.ok_or("missing selection formula")?,c.store.cell_result_required(id)?)))
+            },|formula| {
+                let value=evaluator.borrow_mut().evaluate(formula,|id|Ok((c.store.cell_formula(id)?.ok_or("missing saved formula")?,c.store.cell_result_required(id)?)),crate::semantics::binary_type)?;
+                Ok((formula.clone(),value))
             })?;
+            // A later declaration can close a cycle after Lua already read an
+            // earlier selection. Inspect the changed read results through the
+            // same selector before scheduling any module again. External late
+            // writers remain ordinary work, even for an already-run reader.
             // Rewrites above are part of this wave, not another direct root
             // assignment. The topological traversal already included its Names.
             c.store.cell_sync_draft_roots()?;
             c.store.take_cell_name_changes()?;
+            let mut scope_failures=BTreeMap::new();let mut read_changes=BTreeMap::<String,bool>::new();
+            let mut direct_names=std::collections::BTreeSet::new();
+            for key in &changed {for user in c.store.name_users(key)? {if let crate::storage::CellUser::Module(module)=user {direct_names.insert(module);}}}
+            for (old,new) in &wave.replacements {
+                let users=c.store.cell_users(old)?.into_iter().filter_map(|user|if let crate::storage::CellUser::Module(module)=user {Some(module)}else{None}).collect::<Vec<_>>();
+                if users.is_empty() {continue;}
+                let changed_read=!c.store.cell_equivalent_observation(old,new)?;
+                let owners=c.store.cell_consumed_scope_owners(old,&changed)?;
+                for module in users {
+                    *read_changes.entry(module.clone()).or_default()|=changed_read;
+                    if changed_read {if let Some(metadata)=owners.get(&module) {scope_failures.insert(module,metadata.clone());}}
+                }
+            }
+            wave.modules.extend(c.store.cell_retarget_module_reads(&wave.replacements)?);
+            let mut failed=std::collections::BTreeSet::new();
+            for module in wave.modules.clone() {
+                if !failed.contains(&module) {failed.extend(self.module_barrier_failures(&module)?);}
+            }
+            scope_failures.retain(|module,_|!failed.contains(module));
+            if !scope_failures.is_empty() {
+                failed.extend(scope_failures.keys().cloned());
+                self.fail_module_cycle(scope_failures.into_iter().collect())?;
+            }
+            // Check the entire affected module graph before the observation
+            // cutoff: an equal value can still close a module cycle. Moving a
+            // read subscription never implies that Lua must replay unchanged
+            // chosen computations merely because checked inventory changed.
+            wave.modules.retain(|module|!failed.contains(module) && (direct_names.contains(module) || read_changes.get(module)!=Some(&false)));
             c.store.cell_queue_module_users(wave.modules.iter().cloned());
             Ok(wave)
         })
@@ -318,7 +392,7 @@ impl Graph {
                 error
             );
         }
-        let formula=if record["kind"]=="module" {
+        let formula=if record["kind"]=="module" || error.to_string().starts_with("conflicting metric declaration ") || error.to_string().starts_with("conflicting dimension declaration ") {
             CellFormula{operation:"error".into(),inputs:vec![],literals:json!(module_failure_message(&error.to_string()))}
         } else {self.construction_formula(record)?};
         let cell=complete_record(record,formula)?;
@@ -377,6 +451,18 @@ impl Graph {
 #[cfg(test)]
 mod error_tests {
     use super::*;
+    #[test]
+    fn module_work_enumeration_retains_unstarted_rows_and_a_later_external_event() {
+        let mut engine=crate::Engine::memory().unwrap();engine.command("begin").unwrap();engine.saved_names_begin("entry").unwrap();
+        engine.with(||crate::context::with(|c|c.store.cell_queue_module_users(["a".into(),"b".into()])));
+        let both=std::collections::BTreeSet::from(["a".to_owned(),"b".to_owned()]);
+        for _ in 0..2 {assert_eq!(engine.with(||saved_wave_modules(false)).unwrap(),both);}
+        engine.saved_name_scope("a",false,true).unwrap();
+        assert_eq!(engine.with(||saved_wave_modules(false)).unwrap(),std::collections::BTreeSet::from(["b".into()]));
+        engine.with(||crate::context::with(|c|c.store.cell_queue_module_users(["a".into()])));
+        assert_eq!(engine.with(||saved_wave_modules(false)).unwrap(),both,"a new external event after start remains work");
+        engine.command("abort").unwrap();
+    }
     #[test]
     fn module_errors_keep_semantic_causes_without_source_prefixes_or_tracebacks() {
         for message in [

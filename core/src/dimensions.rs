@@ -114,10 +114,6 @@ struct Declaration {
     #[serde(default)]
     result_local: bool,
     #[serde(default)]
-    rank: f64,
-    #[serde(default)]
-    namespace_rank: usize,
-    #[serde(default)]
     semantic_id: String,
     eligible: bool,
     #[serde(default)]
@@ -181,7 +177,7 @@ fn winners(
     engine: &mut Engine,
     values: &[Candidate],
     declarations: &HashMap<usize, &Declaration>,
-    selected: bool,
+    _selected: bool,
 ) -> Result<Vec<Candidate>, crate::CoreError> {
     let mut best = Vec::new();
     for (index, a) in values.iter().enumerate() {
@@ -193,9 +189,7 @@ fn winners(
             }
             let bd = declarations[&b.id];
             if engine.subtype(&bd.domain, &ad.domain)?
-                && (!engine.subtype(&ad.domain, &bd.domain)?
-                    || b.result_local && !a.result_local
-                    || b.result_local == a.result_local && bd.rank > ad.rank)
+                && !engine.subtype(&ad.domain, &bd.domain)?
             {
                 dominated = true;
                 break;
@@ -205,8 +199,7 @@ fn winners(
             best.push(a.clone());
         }
     }
-    if best.len() > 1 && selected {
-        best.sort_by_key(|c| declarations[&c.id].namespace_rank);
+    if best.len() > 1 {
         let mut seen: HashMap<(String, Vec<String>), usize> = HashMap::new();
         let mut unique: Vec<Candidate> = Vec::new();
         for candidate in best {

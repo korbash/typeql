@@ -1,3 +1,5 @@
+-- step 5: retained physical/SQL fixture uses removed project/named-local/application syntax;
+-- port its complete binding/query behavior through namespaces before re-enabling it.
 -- Explicit verification for the executable examples, outside model construction.
 local tq=require('typeql')
 local M={}

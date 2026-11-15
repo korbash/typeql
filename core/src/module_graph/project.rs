@@ -2,6 +2,20 @@
 use super::*;
 
 impl Graph {
+    pub(super) fn file_scope(&mut self, record:&Value)->Result<()> {
+        let mut scope:crate::scope::FileScope=serde_json::from_value(record["scope"].clone()).map_err(|error|CoreError::Invalid(error.to_string()))?;
+        scope.canonicalize();
+        let cell=complete(CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(scope)})?;
+        crate::context::with(|c| {
+            let key=crate::storage::CellNameKey{namespace:crate::scope::FILE_SCOPES.into(),name:c.store.canonical_file_path(text(&record["path"])?)};
+            let owner=c.store.saved_name_context().map(|(module,_)|module).unwrap_or_default();
+            for old in c.store.cell_candidates(&key.namespace,&key.name)?.into_iter().filter(|old|old.metadata["declared_by"].as_str().unwrap_or("")==owner) {
+                c.store.cell_retarget_candidate(&key,&owner,&old.cell,&cell)?;
+            }
+            c.store.cell_bind(&key.namespace,&key.name,&CellName{cell,metadata:json!({"definition":{"path":record["path"],"line":1}})})
+        })?;
+        Ok(())
+    }
     pub(super) fn project(&mut self, record: &Value) -> Result<()> {
         self.declaration_bindings.clear();
         let token = text(&record["ref"])?;
@@ -128,6 +142,60 @@ impl Graph {
             .insert((project.into(), text(&record["namespace"])?.into()));
         Ok(())
     }
+    pub(super) fn namespace_include(&self,record:&Value)->Result<()> {
+        let import:crate::scope::Import=serde_json::from_value(record["view"].clone()).map_err(|error|CoreError::Invalid(error.to_string()))?;
+        let cell=complete(CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(crate::scope::FileScope{imports:vec![import]})})?;
+        let namespace=text(&record["namespace"])?;
+        crate::context::with(|c|c.store.cell_bind(namespace,&format!("@include/{}",cell.0),&CellName{cell:cell.clone(),metadata:json!({"definition":record["location"]})}))?;
+        Ok(())
+    }
+    pub(super) fn file_entries(&self,request:&Value)->Result<Value> {
+        let scope=self.existing_scope(request)?.map(|(_,scope)|scope).unwrap_or_default();
+        let (names,_)=self.file_scope_names(&scope)?;let mut entries=Vec::new();
+        for (key,name) in names {
+            if request["name"].as_str().is_some_and(|wanted|wanted!=name) {continue;}
+            for binding in crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.name))? {
+                let result=crate::context::with(|c|c.store.cell_result_required(&binding.cell))?;
+                let kind=match result.r#type {crate::semantic_plan::values::StaticType::Set(_)=>"dimension",crate::semantic_plan::values::StaticType::Metric(_)=>"metric",_=>continue};
+                if request["types"]==true && kind!="dimension" {continue;}
+                entries.push(json!({"reference":self.cell_view(&binding.cell,Some(&key))?,"name":name,"kind":kind,"definition":binding.metadata["definition"]}));
+            }
+        }
+        Ok(json!(entries))
+    }
+    pub(super) fn namespace_catalog(&self)->Result<Value> {
+        let mut spaces=Vec::new();
+        for (name,_) in crate::context::with(|c|c.store.cell_members(crate::storage::PROJECT_NAMESPACES))? {
+            let exports=crate::context::with(|c|c.store.cell_members(&name))?.into_iter().filter(|(name,_)|name!="*" && !name.starts_with("@include/")).map(|(member,binding)|json!({"name":member,"path":format!("namespaces.{name}.{member}"),"definition":binding.metadata["definition"]})).collect::<Vec<_>>();
+            spaces.push(json!({"name":name,"exports":exports}));
+        }
+        Ok(json!(spaces))
+    }
+    pub(super) fn namespace_exports(&self,reference:&Value)->Result<Value> {
+        let cell=self.reference_cell(reference)?;
+        let mut exports=Vec::new();
+        for user in crate::context::with(|c|c.store.cell_users(&cell))? {
+            let crate::storage::CellUser::Name{key,..}=user else {continue};
+            if key.namespace.starts_with('@') || key.name=="*" {continue;}
+            for binding in crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.name))?.into_iter().filter(|binding|binding.cell==cell) {
+                exports.push(json!({"namespace":key.namespace,"name":key.name,"path":format!("namespaces.{}.{}",key.namespace,key.name),"definition":binding.metadata["definition"]}));
+            }
+        }
+        Ok(json!(exports))
+    }
+    pub(super) fn namespace_member(&self,namespace:&str,name:&str)->Result<Value> {
+        let candidates=crate::context::with(|c|c.store.cell_candidates(namespace,name))?;
+        let unique=candidates.iter().map(|binding|binding.cell.clone()).collect::<std::collections::BTreeSet<_>>();
+        if unique.len()>1 {return Err(format!("ambiguous namespace export {namespace}.{name}").into());}
+        match unique.into_iter().next() {
+            Some(cell)=>{
+                if let Some(facade)=candidates.iter().find_map(|binding|binding.metadata["facade"].as_u64()) {
+                    if crate::context::with(|c|c.store.read_definition(facade)).is_ok_and(|body|body["cell"]==cell.0) {return Ok(json!(facade));}
+                }
+                Ok(json!(self.cell_view(&cell,Some(&crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()}))?))
+            },None=>Ok(Value::Null)
+        }
+    }
     pub(super) fn export(&mut self, record: &Value) -> Result<()> {
         let target = self.resolve(&record["value"])?;
         let value = if let Some(id) = target.as_u64() {
@@ -174,7 +242,13 @@ impl Graph {
                     name,
                     &CellName {
                         cell: cell.clone(),
-                        metadata: json!({"facade":value,"definition":record["location"]}),
+                        metadata: {
+                            let module=c.store.saved_name_context().map(|(module,_)|module).unwrap_or_default();
+                            let mut metadata=c.store.cell_candidates(&ns.name,name)?.into_iter().find(|candidate|candidate.cell==cell && candidate.metadata["declared_by"].as_str().unwrap_or("")==module).map(|candidate|candidate.metadata).unwrap_or_else(||json!({"kind":"export"}));
+                            metadata["facade"]=json!(value);metadata["definition"]=record["location"].clone();
+                            if metadata.get("declaration_ref").is_none() {metadata["declaration_ref"]=record["value"].clone();}
+                            metadata
+                        },
                     },
                 )
             })?;
@@ -191,19 +265,6 @@ impl Project {
         &self,
         changed: &std::collections::BTreeSet<String>,
     ) -> Result<()> {
-        let spaces = self
-            .namespace_order
-            .iter()
-            .map(|name| {
-                let ns = self
-                    .namespaces
-                    .values()
-                    .find(|ns| &ns.name == name)
-                    .unwrap();
-                json!({"name":ns.name,"imports":ns.imports})
-            })
-            .collect::<Vec<_>>();
-        crate::namespaces::evaluate(&json!({"method":"imports","spaces":spaces}))?;
         for ns in changed.iter().filter_map(|key| self.namespaces.get(key)) {
             let imports = ns
                 .imports

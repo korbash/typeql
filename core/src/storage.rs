@@ -18,7 +18,6 @@ pub(crate) use cells::{
     CellId, Formula as CellFormula, Inference as CellInference, Input as CellInput,
     Name as CellName, NameKey as CellNameKey, Wave as CellWave,
 };
-#[cfg(test)]
 pub(crate) use cells::User as CellUser;
 pub(crate) use cells::{
     PROJECT_DECLARATIONS, PROJECT_MATERIALIZATIONS, PROJECT_MODELS, PROJECT_NAMESPACES,
@@ -177,7 +176,7 @@ pub(crate) enum LexicalObject {
     Value(Option<u64>),
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 32; // Native dependency, readiness and input-proof tables removed.
+const SCHEMA_VERSION: u32 = 33; // Namespace nominal bindings and one immutable file Scope.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 6;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -818,6 +817,15 @@ impl Store {
         self.prepare(root, engine)?;
         *self.configuration.borrow_mut() = Some((root.into(), engine.into()));
         Ok(())
+    }
+    /// File scope names use a canonical path relative to this store's project.
+    /// The path selects mutable scope facts; it is not a nominal declaration key.
+    pub(crate) fn canonical_file_path(&self,path:&str)->String {
+        let path=path.trim_start_matches('@').replace('\\',"/");
+        let root=self.configuration.borrow().as_ref().map(|(root,_)|root.clone())
+            .or_else(||self.project.borrow().as_ref().map(|project|project.root.clone()));
+        let relative=root.as_ref().and_then(|root|Path::new(&path).strip_prefix(root).ok()).unwrap_or_else(||Path::new(&path));
+        relative.to_string_lossy().trim_start_matches("./").to_owned()
     }
     /// Module namespaces are relative to the model, independent of checkout and
     /// source positions. The call site's module owns its nominal declarations.
