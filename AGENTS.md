@@ -16,19 +16,28 @@ Key rules:
   not metrics. Null grouping keys are dropped before aggregation.
 - Distinct base virtual dimensions are disjoint. Subtyping is semantic:
   `A <: B ⇔ Empty(A ∩ ¬B)`. Without a provable narrowing the wider type stays.
-- Namespaces are exports (assignment `ns.x = ...` exports; anything else is local
-  to its block). `tq.use(ns, {only, hide, rename, prefix, suffix, map})` imports into
-  the enclosing Lua block; files and `require` do not control visibility. `x.name`
-  selects by receiver domain: fully applicable before partial, most specific, then
-  nearest block. The choice is fixed in the expression.
+- Named metrics belong to namespaces; assignment `ns.x = ...` exports. Ordinary Lua
+  values do not introduce metric names. `tq.file_namespace()` returns an ordinary
+  globally available namespace derived from the file path.
+- `tq.use(ns, {only, hide, rename, prefix, suffix, map})` is written at file top
+  level and imports into the whole file. Calling it inside a function is an error.
+  Export alone does not make a metric name visible, even in its exporting file.
+  Mutual namespace imports do not execute files or form a loading cycle.
+- Metric application uses only `x.name`; `x[metric]` and `metric(x)` are absent.
+  Builder methods such as `User.deals:count()` remain. Selection uses the receiver
+  domain: fully applicable before partial, then most specific. Competing candidates
+  with equal or incomparable domains conflict with both locations; source and
+  block proximity have no priority. The choice is fixed in the expression.
 - Physical tables are bindings that restore base metrics. They are not dimensions;
   logical cells and types never depend on them. SQL = plan + bindings.
 - The model is a graph of immutable cells: `CellId = hash(op, input cells,
   literals)`, with no positions, UUIDs or ordinals. Names are the only mutable part.
 - The only reverse structures are `cells.users` and `names.users`. No readiness
   flags, separate dependency graph, derived copy tables or JSON inside the core.
-- Lua executes user code and sends declarations and scope facts (executed
-  `tq.use`, access file and line); it never reads locals. All semantics live in Rust.
+- Lua executes user code and sends declarations and file-scope facts (executed
+  top-level `tq.use`, access file through `debug.getinfo.source`); positions serve
+  diagnostics and navigation, not visibility. It never reads locals. All semantics
+  live in Rust.
 - Only saved files are modelled; there are no unsaved buffers or client layers.
   A save is only recorded; the builder rebuilds on the next client request or an
   explicit `rebuild`, proportionally to the affected cells.
