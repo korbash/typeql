@@ -1197,11 +1197,17 @@ local outside = value.metric
                 .unwrap()
                 .is_none());
         }
+        // Completion filters by text before the caret, including when an
+        // existing identifier continues to its right. The full saved member
+        // and its range must still be available to hover/source navigation.
         for (needle, offset, prefix, method) in [
-            ("row.amount", 5, "amount", false),
-            ("row:round", 6, "round", true),
-            ("row.amount", 4, "amount", false),
+            ("row.amount", 4, "", false),
+            ("row.amount", 5, "a", false),
+            ("row.amount", 7, "amo", false),
             ("row.amount", 10, "amount", false),
+            ("row:round", 4, "", true),
+            ("row:round", 6, "ro", true),
+            ("row:round", 9, "round", true),
         ] {
             let syntax = completion(source, at(source, needle, offset))
                 .unwrap()
@@ -1210,6 +1216,10 @@ local outside = value.metric
             assert_eq!(syntax.prefix, prefix);
             assert_eq!(syntax.method_access, method);
             assert!(syntax.runtime_source.is_none());
+            let member = hover(source, at(source, needle, 4)).unwrap().unwrap();
+            assert_eq!(member.identifier.name, if method { "round" } else { "amount" });
+            assert_eq!(member.identifier.range.start, at(source, needle, 4));
+            assert_eq!(member.identifier.range.end, at(source, needle, needle.len()));
         }
     }
     #[test]
