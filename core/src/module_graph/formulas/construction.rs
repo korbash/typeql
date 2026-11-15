@@ -46,24 +46,8 @@ impl Graph {
                 semantics["right"] = types[1].clone();
                 semantics["integer"] = semantics["builtins"]["Integer"].clone();
                 semantics["operator"] = record["operator"].clone();
-                let mut type_inputs = types
-                    .iter()
-                    .map(|dtype| inferred_type_hash(text(dtype)?, &self.named_types))
-                    .collect::<Result<Vec<_>>>()?;
-                for builtin in ["Integer", "Null"] {
-                    type_inputs.push(inferred_type_hash(
-                        text(&semantics["builtins"][builtin])?,
-                        &self.named_types,
-                    )?);
-                }
-                let inference = crate::storage::CellInference {
-                    operation: "binary".into(),
-                    inputs: type_inputs,
-                    parameters: json!({"operator":record["operator"],"left_literal":semantics["left_literal"],"right_literal":semantics["right_literal"]}),
-                };
-                let result = crate::lowering::binary_inferred(
+                let result = crate::lowering::binary(
                     &json!({"semantics":semantics,"operator":record["operator"],"left":arguments[0],"right":arguments[1]}),
-                    Some(inference),
                 )?;
                 let raw = integer(&result["id"])?;
                 let dtype = crate::catalog::metric_data(raw)?.returns.clone();

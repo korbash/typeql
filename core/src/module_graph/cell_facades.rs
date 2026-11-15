@@ -131,11 +131,9 @@ pub(super) fn cell_evaluator()->Result<crate::semantic_plan::saved::Evaluator> {
     }
     crate::semantic_plan::saved::Evaluator::new(&types)
 }
+#[cfg(test)]
 pub(super) fn cell_type_hash(cell: &CellId) -> Result<String> {
     Ok(crate::context::with(|c| c.store.cell_result_required(cell))?.type_hash)
-}
-pub(super) fn inferred_type_hash(key: &str, named: &BTreeMap<String, CellId>) -> Result<String> {
-    cell_type_hash(&type_cell(key, named)?)
 }
 /// Nominal identity is the namespace binding and domain. Execution ownership
 /// remains Name metadata and never changes an exported alias's identity.

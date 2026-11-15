@@ -15,7 +15,7 @@ mod tables;
 mod calls;
 mod cells;
 pub(crate) use cells::{
-    CellId, Formula as CellFormula, Inference as CellInference, Input as CellInput,
+    CellId, Formula as CellFormula, Input as CellInput,
     Name as CellName, NameKey as CellNameKey, Wave as CellWave,
 };
 pub(crate) use cells::User as CellUser;
@@ -176,7 +176,7 @@ pub(crate) enum LexicalObject {
     Value(Option<u64>),
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 33; // Namespace nominal bindings and one immutable file Scope.
+const SCHEMA_VERSION: u32 = 34; // Remove the inferred type cache.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 6;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -494,8 +494,6 @@ pub(crate) struct Store {
     committed_writes: std::cell::Cell<u64>,
     committed_tables: RefCell<std::collections::BTreeMap<String, u64>>,
     cell_deletions: std::cell::Cell<u64>,
-    type_inferences: std::cell::Cell<u64>,
-    type_inference_hits: std::cell::Cell<u64>,
     model_writes: std::cell::Cell<u64>,
     row_write_bytes: std::cell::Cell<u64>,
     scratch_next: std::cell::Cell<u64>,
@@ -546,8 +544,6 @@ impl Store {
         self.committed_writes.set(0);
         self.committed_tables.borrow_mut().clear();
         self.cell_deletions.set(0);
-        self.type_inferences.set(0);
-        self.type_inference_hits.set(0);
         self.model_writes.set(0);
         self.row_write_bytes.set(0);
         self.commits.set(0);
@@ -653,8 +649,6 @@ impl Store {
             committed_writes: Default::default(),
             committed_tables: Default::default(),
             cell_deletions: Default::default(),
-            type_inferences: Default::default(),
-            type_inference_hits: Default::default(),
             model_writes: Default::default(),
             row_write_bytes: Default::default(),
             scratch_next: std::cell::Cell::new(usize::MAX as u64),
@@ -1587,7 +1581,7 @@ impl Store {
             .as_ref()
             .map(WriteTransaction::staged_tables)
             .unwrap_or_else(|| self.committed_tables.borrow().clone());
-        serde_json::json!({"write_tables":write_tables,"object_reads":self.reads.get(),"decoded_bytes":self.decoded_bytes.get(),"record_read_bytes":self.decoded_bytes.get(),"record_write_bytes":self.row_write_bytes.get(),"object_writes":self.row_writes.get(),"cells_created":self.cell_creations.get(),"writes":writes,"cells_deleted":deleted,"type_inferences":self.type_inferences.get(),"type_inference_hits":self.type_inference_hits.get(),"model_writes":self.model_writes.get(),"commits":self.commits.get(),"write_transactions":self.write_transactions.get(),"durable_commit_ns":self.commit_ns.get()})
+        serde_json::json!({"write_tables":write_tables,"object_reads":self.reads.get(),"decoded_bytes":self.decoded_bytes.get(),"record_read_bytes":self.decoded_bytes.get(),"record_write_bytes":self.row_write_bytes.get(),"object_writes":self.row_writes.get(),"cells_created":self.cell_creations.get(),"writes":writes,"cells_deleted":deleted,"model_writes":self.model_writes.get(),"commits":self.commits.get(),"write_transactions":self.write_transactions.get(),"durable_commit_ns":self.commit_ns.get()})
     }
     fn audit(&self) -> Result<serde_json::Value> {
         use serde_json::json;

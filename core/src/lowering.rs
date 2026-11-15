@@ -395,12 +395,6 @@ pub(crate) fn apply(request: &Value) -> Result<Value> {
     Ok(result)
 }
 pub(crate) fn binary(request: &Value) -> Result<Value> {
-    binary_inferred(request, None)
-}
-pub(crate) fn binary_inferred(
-    request: &Value,
-    inference_key: Option<crate::storage::CellInference>,
-) -> Result<Value> {
     let mut semantics = request["semantics"].clone();
     semantics["method"] = json!("temporal_binary");
     // Register syntax before inspecting handles or literal carriers.
@@ -507,7 +501,6 @@ pub(crate) fn binary_inferred(
     };
     let left = operand(left, "left")?;
     let right = operand(right, "right")?;
-    let mut inference_key = inference_key;
     let result: crate::semantic_plan::BinaryValue<_, _, usize, crate::formula::FormulaSource> =
         crate::context::with_sets(|engine| {
             crate::semantic_plan::binary(
@@ -516,18 +509,7 @@ pub(crate) fn binary_inferred(
                 left,
                 right,
                 &semantics,
-                |engine, query| {
-                    if let Some(mut key) = inference_key.take() {
-                        key.parameters["nullable"] = json!(query.nullable);
-                        crate::context::with(|c| {
-                            c.store.cell_infer_type(&key, || {
-                                crate::semantics::binary_type(engine, query)
-                            })
-                        })
-                    } else {
-                        crate::semantics::binary_type(engine, query)
-                    }
-                },
+                crate::semantics::binary_type,
             )
         })?;
     let (source, source_id, source_metric) = result.source;

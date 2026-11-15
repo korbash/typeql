@@ -10,7 +10,6 @@ macro_rules! tables {
         $normal!(crate::storage::cells::users::REFCOUNT, Other, reset);
         $multi!(crate::storage::cells::users::CELL_USERS, Other, reset);
         $multi!(crate::storage::cells::users::NAME_USERS, Other, reset);
-        $normal!(crate::storage::cells::inference::TYPES, Other, reset);
         $normal!(crate::storage::cells::CELL_NAMES, Other, reset);
         $normal!(crate::storage::calls::CALLS, Other, reset);
         $normal!(crate::storage::OBJECTS, Other, reset);

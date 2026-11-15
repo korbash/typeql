@@ -927,8 +927,6 @@ impl Worker {
         for key in [
             "object_writes",
             "model_writes",
-            "type_inferences",
-            "type_inference_hits",
             "record_read_bytes",
             "record_write_bytes",
         ] {
