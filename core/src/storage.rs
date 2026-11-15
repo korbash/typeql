@@ -810,11 +810,9 @@ impl Store {
     /// File scope names use a canonical path relative to this store's project.
     /// The path selects mutable scope facts; it is not a nominal declaration key.
     pub(crate) fn canonical_file_path(&self,path:&str)->String {
-        let path=path.trim_start_matches('@').replace('\\',"/");
         let root=self.configuration.borrow().as_ref().map(|(root,_)|root.clone())
             .or_else(||self.project.borrow().as_ref().map(|project|project.root.clone()));
-        let relative=root.as_ref().and_then(|root|Path::new(&path).strip_prefix(root).ok()).unwrap_or_else(||Path::new(&path));
-        relative.to_string_lossy().trim_start_matches("./").to_owned()
+        canonical_project_path(path, root.as_deref())
     }
     /// Module namespaces are relative to the model, independent of checkout and
     /// source positions. The call site's module owns its nominal declarations.
@@ -4036,4 +4034,13 @@ impl Store {
         self.changed.set(true);
         Ok(revision)
     }
+}
+
+/// Common project-relative path address for file scopes and file namespaces.
+pub(crate) fn canonical_project_path(path: &str, root: Option<&str>) -> String {
+    let path = path.trim_start_matches('@').replace('\\', "/");
+    let root = root.map(|root| root.replace('\\', "/"));
+    let relative = root.as_ref().and_then(|root| Path::new(&path).strip_prefix(root).ok())
+        .unwrap_or_else(|| Path::new(&path));
+    relative.to_string_lossy().trim_start_matches("./").to_owned()
 }

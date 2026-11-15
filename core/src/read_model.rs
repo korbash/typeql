@@ -228,24 +228,20 @@ fn read_expression(
         id
     } else {
         let reference=&request["namespace_reference"];
-        let line=reference["line"].as_u64();
-        // Recover the already executed namespace declaration, including its
-        // canonical file-derived name. Never reconstruct that name from source.
+        // SDK calls supply addresses of current saved Names, never declaration
+        // positions. Repeated file_namespace calls share the same address.
         let mut namespaces=std::collections::BTreeSet::new();
-        if reference["name_reference"]==true {
+        if reference["file_namespace"]==true {
+            let name=crate::file_namespace_name(&store.canonical_file_path(path), "");
+            if !store.cell_candidates(crate::storage::PROJECT_NAMESPACES,&name)?.is_empty() {namespaces.insert(name);}
+        } else if reference["name_reference"]==true {
             // A literal import addresses a global Name; it does not construct
             // a namespace or require a provider. namespace_member below reads
             // the current saved candidate and returns empty for a missing Name.
             if let Some(name)=reference["namespace"].as_str() {
                 if !store.cell_candidates(crate::storage::PROJECT_NAMESPACES,name)?.is_empty() {namespaces.insert(name.to_owned());}
             }
-        } else {for (name,binding) in store.cell_members(crate::storage::PROJECT_NAMESPACES)? {
-            if (reference["namespace"].as_str()==Some(name.as_str()) || (reference["file_namespace"]==true && name.starts_with("file:")))
-                && binding.metadata["definition"]["line"].as_u64()==line
-                && binding.metadata["definition"]["path"].as_str().is_some_and(|p|store.canonical_file_path(p)==store.canonical_file_path(path)) {
-                namespaces.insert(name);
-            }
-        }}
+        }
         if namespaces.len()!=1 {return Ok(missing())}
         let namespace=namespaces.iter().next().unwrap().as_str();
         let members=reference["members"].as_array().ok_or("missing namespace members")?;

@@ -29,7 +29,14 @@ fn file_fact(lua:&Lua,callback:Function,top_level:bool)->mlua::Result<Function> 
                 }
                 let Some((what,path))=caller else {return Err(mlua::Error::runtime("missing access file"));};
                 if top_level && what!="main" {return Err(mlua::Error::runtime("tq.use must be called at file top level"));}
-                arguments.push_front(LuaValue::String(lua.create_string(path)?));
+                let address = if top_level { path } else {
+                    let cwd = std::env::current_dir().map_err(mlua::Error::external)?;
+                    let absolute = |path: &Path| crate::platform::normalized(&if path.is_absolute() {path.to_path_buf()} else {cwd.join(path)});
+                    let path = absolute(Path::new(&path));
+                    let root = absolute(Path::new(&std::env::var("TYPEQL_ROOT").unwrap_or_else(|_| ".".into())));
+                    typeql_core::file_namespace_name(&path, &root)
+                };
+                arguments.push_front(LuaValue::String(lua.create_string(address)?));
                 callback.call::<MultiValue>(arguments)
             })
 }

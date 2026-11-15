@@ -70,12 +70,8 @@ function M.get(_,name) return M.namespace(name) end
 function M.import(namespace,name)
   return assert(M.namespace(namespace)[name],'no namespace export '..namespace..'.'..tostring(name))
 end
-M.file_namespace=require('typeql.native').file_context(function(path)
-  path=require('typeql.paths').absolute(path)
-  local root=require('typeql.paths').absolute(os.getenv('TYPEQL_ROOT') or '.')
-  if path:sub(1,#root+1)==root..'/' then path=path:sub(#root+2) end
-  path=path:gsub('^%./',''):gsub('%.lua$','')
-  return M.namespace('file:'..path)
+M.file_namespace=require('typeql.native').file_context(function(name)
+  return M.namespace(name)
 end)
 local function as_view(value)
   if type(value)=='string' then value=M.namespace(value) end

@@ -633,7 +633,7 @@ fn bindings(
 }
 
 /// Navigate conservative Lua aliases to saved global Names. Literal SDK calls
-/// supply addresses; file_namespace requires its saved declaration position.
+/// supply addresses; file_namespace uses the canonical access-file address.
 /// Assignments and parameters are deliberately unsupported, rather than guessed.
 pub(crate) fn saved_namespace_reference(source:&str, offset:usize, expression:&str)->Option<serde_json::Value> {
     fn clean_string(s:&str)->Option<String> {
@@ -661,11 +661,7 @@ pub(crate) fn saved_namespace_reference(source:&str, offset:usize, expression:&s
                 let name=text(&wrapped,expr);
                 if unsafe_name(source,tree.root_node(),&name) {return None}
                 let (index,binding)=bindings.iter().enumerate().rev().find(|(_,b)|b.name==name)?;
-                let mut reference=walk(source,tree,&binding.expression,&bindings[..index],depth+1)?;
-                if reference.get("line").is_none() {
-                    reference["line"]=serde_json::json!(source[..binding.declaration_start_offset.saturating_sub(1)].bytes().filter(|b|*b==b'\n').count()+1);
-                }
-                Some(reference)
+                walk(source,tree,&binding.expression,&bindings[..index],depth+1)
             },
             "dot_index_expression"=>{
                 let table=expr.child_by_field_name("table")?;let field=expr.child_by_field_name("field")?;
@@ -702,8 +698,7 @@ pub(crate) fn saved_namespace_reference(source:&str, offset:usize, expression:&s
     }
     let tree=parse(source).ok()?;let node=tree.root_node().descendant_for_byte_range(offset.min(source.len()),offset.min(source.len()))?;
     let bindings=bindings(source,&tree,node,offset);
-    let reference=walk(source,&tree,expression,&bindings,0)?;
-    reference.get("line")?;Some(reference)
+    walk(source,&tree,expression,&bindings,0)
 }
 
 fn model_name_hover(source: &str, tree: &Tree, offset: usize) -> Option<HoverSyntax> {

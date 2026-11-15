@@ -3,6 +3,12 @@
 pub use allocations::Allocator;
 pub use error::CoreError;
 pub use storage::{SavedFiles, SourceLocation};
+/// Pure address normalization shared by the Lua file-context bridge and readers.
+/// This addresses a Name; it does not create a namespace or import its exports.
+pub fn file_namespace_name(path: &str, root: &str) -> String {
+    let path = storage::canonical_project_path(path, Some(root));
+    format!("file:{}", path.strip_suffix(".lua").unwrap_or(&path))
+}
 mod read_model;
 pub use read_model::PublishedModel;
 pub const SEMANTICS_VERSION: u32 = storage::SEMANTICS_VERSION;

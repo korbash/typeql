@@ -9,20 +9,30 @@ use typeql_lsp::protocol::{read_message, write_message};
 
 #[test]
 fn large_saved_models_ignore_unsaved_text_with_default_and_overridden_disk_stores() {
-    saved_model_inputs(false);
+    saved_model_inputs(false, false);
 }
 
 #[test]
 fn large_saved_models_complete_fields_with_default_and_overridden_disk_stores() {
-    saved_model_inputs(true);
+    saved_model_inputs(true, false);
 }
 
-fn saved_model_inputs(check_completion: bool) {
+#[test]
+fn saved_namespace_helpers_are_not_inferred_from_the_caller_file() {
+    // Namespace call-output replay is a separate boundary; this fixture never
+    // saves or rebuilds the helper, and only checks its saved editor answer.
+    saved_model_inputs(false, true);
+}
+
+fn saved_model_inputs(check_completion: bool, helper_namespace: bool) {
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     for durable in [false, true] {
         let root =
             std::env::temp_dir().join(format!("typeql large inputs {}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("demo")).unwrap();
+        let absent = "local tq=require('typeql')\nif false then\nlocal absent=tq.file_namespace()\nlocal value=absent.Item\nend\nreturn true\n";
+        fs::write(root.join("demo/empty.lua"), absent).unwrap();
+        fs::write(root.join("demo/helper.lua"), "local tq=require('typeql')\nreturn function() local ns=tq.file_namespace();ns.Item=tq.dimension(tq.String);return ns end\n").unwrap();
         fs::write(
             root.join("typeql.json"),
             json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
@@ -34,15 +44,19 @@ fn saved_model_inputs(check_completion: bool) {
             r#"
 local tq = require('typeql')
 local builds=assert(io.open('builds','a'));builds:write('x');builds:close()
-local ns=tq.namespace('inputs');ns.Item=tq.dimension(tq.Number);ns.field=tq.metric(ns.Item,tq.String)
-tq.use('inputs');tq.use('inputs',{rename={field='renamed'}});local model=ns.Item
+local ns=tq.namespace('inputs');ns.Item=tq.dimension(tq.Number);ns.field=tq.metric(ns.Item,tq.String);ns.number_field=tq.metric(ns.Item,tq.Number)
+tq.use('inputs');tq.use('inputs',{rename={field='renamed'}});local model=ns.Item;tq.namespace('file:demo/model')
 local file=tq.file_namespace()
 file.Item=ns.Item
 for i=1,2 do file['short_'..i]=ns.field end
-local file_alias=file
+local first_value=file.Item
+local file_alias=tq.file_namespace()
 local chained=file_alias.Item
 local chain_again=chained
 local file_value=file_alias.Item
+local repeated_value=file_alias.short_1
+require('demo.empty')
+-- helper namespace scenario
 local chain_value=chain_again.renamed
 local imported=tq.import('inputs','Item')
 local imported_alias=imported
@@ -55,6 +69,9 @@ end
 return true
 "#
         );
+        let model=model.replace("-- helper namespace scenario",if helper_namespace {
+            "local foreign=require('demo.helper')()\nlocal foreign_value=foreign.Item"
+        } else { "" });
         fs::write(root.join("demo/model.lua"), &model).unwrap();
         let source = "local s = require('demo.model')()\nlocal value = s.Model.field\n";
         fs::write(root.join("view.lua"), source).unwrap();
@@ -110,14 +127,31 @@ return true
                 (17,"local imported_value=imported_alias.renamed","local imported_value=imported_alias.".len(),"textDocument/completion"),
                 (18,"local imported_value=imported_alias.renamed","local imported_value=imported_alias.ren".len(),"textDocument/hover"),
                 (19,"  local missing_value=missing.field","  local missing_value=missing.".len(),"textDocument/completion"),
+                (20,"local first_value=file.Item","local first_value=file.".len(),"textDocument/completion"),
+                (21,"local first_value=file.Item","local first_value=fi".len(),"textDocument/hover"),
+                (22,"local file_value=file_alias.Item","local file_value=file_alias.It".len(),"textDocument/definition"),
+                (23,"local first_value=file.Item","local first_value=file.It".len(),"textDocument/definition"),
             ] {
                 let line=model[..model.find(needle).unwrap()].matches('\n').count();
                 send(json!({"id":id,"method":method,"params":{"textDocument":{"uri":model_uri},"position":{"line":line,"character":character}}}));
             }
+            let empty_uri=typeql_lsp::platform::file_uri(&root.join("demo/empty.lua"));
+            send(json!({"id":27,"method":"textDocument/completion","params":{"textDocument":{"uri":empty_uri},"position":{"line":3,"character":"local value=absent.".len()}}}));
+            send(json!({"id":28,"method":"textDocument/hover","params":{"textDocument":{"uri":uri},"position":{"line":1,"character":15}}}));
             let line=model[..model.find("tq.use('inputs');").unwrap()].matches('\n').count();
             let character=model.lines().nth(line).unwrap().find("ns.Item").unwrap();
             send(json!({"id":10,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":{"line":line+2,"character":character+1}}}));
             send(json!({"id":11,"method":"textDocument/completion","params":{"textDocument":{"uri":model_uri},"position":{"line":line+2,"character":character+3}}}));
+            let repeated_line=model[..model.find("local repeated_value=file_alias.short_1").unwrap()].matches('\n').count()+2;
+            send(json!({"id":24,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":{"line":repeated_line,"character":"local repeated_value=file_alias.short".len()}}}));
+            send(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":model_uri}}}));
+            send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":model_uri,"languageId":"lua","version":2,"text":"ignored unsaved text"}}}));
+            send(json!({"id":25,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":{"line":repeated_line,"character":"local repeated_value=file_alias.short".len()}}}));
+            send(json!({"id":12,"method":"typeql/rebuildReport","params":{}}));
+        }
+        if helper_namespace {
+            let line=model[..model.find("local foreign_value=foreign.Item").unwrap()].matches('\n').count();
+            send(json!({"id":26,"method":"textDocument/completion","params":{"textDocument":{"uri":model_uri},"position":{"line":line,"character":"local foreign_value=foreign.".len()}}}));
             send(json!({"id":12,"method":"typeql/rebuildReport","params":{}}));
         }
         send(json!({"jsonrpc":"2.0","id":5,"method":"shutdown","params":null}));
@@ -146,7 +180,10 @@ return true
         let mut replies = Vec::new();
         for message in input {
             if message["id"]==10 {
-                fs::write(root.join("demo/model.lua"),format!("-- shifted constructor\n\n{model}")).unwrap();
+                // A saved rebind replaces the current dynamic Name; neither
+                // the original alias nor reopening may keep its old Cell.
+                let changed=model.replace("file['short_'..i]=ns.field", "file['short_'..i]=ns.number_field");
+                fs::write(root.join("demo/model.lua"),format!("-- shifted constructor\n\n{changed}")).unwrap();
                 write_message(&mut writer,&json!({"jsonrpc":"2.0","method":"textDocument/didSave","params":{"textDocument":{"uri":model_uri}}})).unwrap();
             }
             write_message(&mut writer, &message).unwrap();
@@ -169,6 +206,8 @@ return true
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        typeql_lsp::workspace_owner::stop(&typeql_lsp::workspace::Workspace::load(&root).unwrap())
+            .unwrap();
         for (id, expected) in [(2, "String"), (3, "String")] {
             let reply = replies.iter().find(|r| r["id"] == id).unwrap();
             assert!(
@@ -195,7 +234,7 @@ return true
             assert!(items.as_array().unwrap().iter().any(|i|i["label"]=="renamed"),"{items}");
             for id in [6,7,11] {
                 let reply=replies.iter().find(|r|r["id"]==id).unwrap();
-                let items=reply["result"]["items"].as_array().unwrap();
+                let items=reply["result"]["items"].as_array().unwrap_or_else(||panic!("{reply}"));
                 assert!(items.iter().any(|i|i["label"]=="Item"),"{reply}");
                 assert!(items.iter().any(|i|i["label"]=="field"),"{reply}");
                 assert!(!items.iter().any(|i|i["label"]=="renamed"),"{reply}");
@@ -206,7 +245,12 @@ return true
             }
         }
         if check_completion {
-            for (id,expected) in [(14,"namespace"),(16,"String"),(18,"String")] {
+            assert_eq!(replies.iter().find(|r|r["id"]==13).unwrap()["result"], replies.iter().find(|r|r["id"]==20).unwrap()["result"]);
+            assert_eq!(replies.iter().find(|r|r["id"]==14).unwrap()["result"], replies.iter().find(|r|r["id"]==21).unwrap()["result"]);
+            let definition=&replies.iter().find(|r|r["id"]==22).unwrap()["result"];
+            assert!(!definition.is_null(),"{definition}");
+            assert_eq!(definition,&replies.iter().find(|r|r["id"]==23).unwrap()["result"]);
+            for (id,expected) in [(14,"namespace"),(16,"String"),(18,"String"),(24,"Number"),(25,"Number")] {
                 let reply=replies.iter().find(|r|r["id"]==id).unwrap();
                 assert!(reply["result"]["contents"]["value"].as_str().is_some_and(|s|s.contains(expected)),"{reply}");
             }
@@ -214,15 +258,27 @@ return true
                 let reply=replies.iter().find(|r|r["id"]==id).unwrap();
                 assert!(reply["result"]["items"].as_array().unwrap().iter().any(|i|i["label"]==expected),"{reply}");
             }
-            let missing=&replies.iter().find(|r|r["id"]==19).unwrap()["result"];
-            assert!(missing["items"].as_array().is_none_or(|items|items.is_empty()),"{missing}");
+            for id in [19,27] {
+                let missing=&replies.iter().find(|r|r["id"]==id).unwrap()["result"];
+                assert!(missing["items"].as_array().is_none_or(|items|items.is_empty()),"{missing}");
+            }
+            assert!(replies.iter().find(|r|r["id"]==28).unwrap()["result"].is_null());
             let items=&replies.iter().find(|r|r["id"]==17).unwrap()["result"]["items"];
             assert!(!items.as_array().unwrap().iter().any(|i|i["label"]=="short_1"),"file_namespace exports do not implicitly import names: {items}");
             let report=&replies.iter().find(|r|r["id"]==12).unwrap()["result"];
             assert_eq!(report["attempt"]["modules_executed"],0,"{report}");
             assert_eq!(report["attempt"]["new_cells"],0,"{report}");
         }
-        assert_eq!(fs::read(root.join("builds")).unwrap(),b"x","editor requests must not execute model Lua");
+        if helper_namespace {
+            let reply=replies.iter().find(|r|r["id"]==26).unwrap();
+            assert!(reply.get("error").is_none(),"{reply}");
+            assert!(reply["result"]["items"].as_array().unwrap().is_empty(),"{reply}");
+            let report=&replies.iter().find(|r|r["id"]==12).unwrap()["result"];
+            assert_eq!(report["attempt"]["modules_executed"],0,"{report}");
+            assert_eq!(report["attempt"]["new_cells"],0,"{report}");
+        }
+        let builds=fs::read(root.join("builds")).unwrap();
+        assert_eq!(builds,if check_completion { b"xx".as_slice() } else { b"x".as_slice() },"only initial construction and the saved rebind execute model Lua");
         assert_eq!(root.join(".typeql/graph.redb").is_file(), durable);
         assert_eq!(root.join(".typeql/model.redb").is_file(), !durable);
         if durable {
@@ -234,8 +290,6 @@ return true
                     .to_string_lossy()
                     .starts_with("worker-inputs-")));
         }
-        typeql_lsp::workspace_owner::stop(&typeql_lsp::workspace::Workspace::load(&root).unwrap())
-            .unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 }
