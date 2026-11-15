@@ -3,6 +3,15 @@ local D=require('typeql.dimensions.core')
 local N=require('typeql.namespaces')
 local I=require('typeql.inspection')
 local expect=require('spec.native_support')
+local S=require('typeql.dimensions.set')
+-- Imports belong to this definition file, including its test callbacks. Each
+-- family uses distinct public names so the file has no accidental candidates.
+tq.use('NamespaceLate', {prefix='late_'})
+tq.use('NamespaceResolutionRaw', {prefix='raw_'})
+tq.use('NamespaceResolutionCore', {prefix='core_'})
+tq.use('NamespaceResolutionReport', {prefix='report_'})
+tq.use('NamespaceResolutionReport', {only={'value'},rename={value='conflicting_value'}})
+tq.use('NamespaceResolutionCore', {only={'value'},rename={value='conflicting_value'}})
 local function model()
   local p=tq.project()
   local raw,core=p:namespace('raw'),p:namespace('core')
@@ -15,20 +24,23 @@ local function named(list,name)
   error('missing entry '..name)
 end
 describe('Project namespaces',function()
-  it.skip('retains each same-name export origin when type cells are shared and replay order changes',"step 4: removed project/named-local or lexical-catalogue fixture; file namespace selection is active in app/tests/file_visibility.rs",function()
+  it('retains each same-name export origin when type cells are shared and replay order changes',function()
+    local left,right=tq.namespace('NamespaceOriginLeft'),tq.namespace('NamespaceOriginRight')
+    local function bind_left() left.Code=tq.String end
+    local function bind_right() right.Code=tq.String end
     local function build(reverse)
-      local p=tq.project();local left,right=p:namespace('left'),p:namespace('right')
-      local function bind_left() left.Code=tq.String:named('Code') end
-      local function bind_right() right.Code=tq.String:named('Code') end
       if reverse then bind_right();bind_left() else bind_left();bind_right() end
-      local catalog=N.catalog(p)
-      local a=named(named(catalog,'left').exports,'Code')
-      local b=named(named(catalog,'right').exports,'Code')
-      expect.truthy(a.exportDefinition.line~=b.exportDefinition.line)
-      expect.equal(tq.type_of(left.Code),tq.type_of(right.Code))
-      return a.exportDefinition,b.exportDefinition
+      local catalog=N.catalog()
+      local a=named(named(catalog,'NamespaceOriginLeft').exports,'Code')
+      local b=named(named(catalog,'NamespaceOriginRight').exports,'Code')
+      expect.truthy(a.definition.line~=b.definition.line)
+      expect.equal(N.semantic_id(left.Code),N.semantic_id(right.Code))
+      expect.equal(tq.import('NamespaceOriginLeft','Code'),tq.String)
+      expect.equal(tq.import('NamespaceOriginRight','Code'),tq.String)
+      return a.definition,b.definition
     end
     local a,b=build(false);local c,d=build(true)
+    expect.contains(a.path,'spec/namespaces_spec.lua')
     expect.equal(a.path,c.path);expect.equal(a.line,c.line)
     expect.equal(b.path,d.path);expect.equal(b.line,d.line)
   end)
@@ -46,26 +58,34 @@ describe('Project namespaces',function()
       expect.contains(p:compile_sql(result),'"raw"')
     end)
   end)
-  it.skip('creates stable project namespaces and validates names and values',"step 4: removed project/named-local or lexical-catalogue fixture; file namespace selection is active in app/tests/file_visibility.rs",function()
-    local p=tq.project()
-    local core=p:namespace('core')
-    expect.truthy(rawequal(core,p:namespace('core')))
+  it('creates stable global namespaces and validates names and values',function()
+    local core=tq.namespace('NamespaceValidation')
+    expect.truthy(rawequal(core,tq.namespace('NamespaceValidation')))
+    expect.truthy(rawequal(core,tq.ns('NamespaceValidation')))
     expect.equal(core.absent,nil)
-    expect.equal(#N.catalog(p),1)
-    expect.raises('identifier',function() p:namespace('bad.name') end)
-    expect.raises('identifier',function() p:namespace(nil) end)
+    expect.equal(#named(N.catalog(),'NamespaceValidation').exports,0)
+    for _,invalid in ipairs{false,1,{}} do
+      expect.raises('non-empty string',function() tq.namespace(invalid) end)
+    end
+    expect.raises('non-empty string',function() tq.namespace(nil) end)
+    expect.raises('non-empty string',function() tq.namespace('') end)
+    expect.raises('non-empty string',function() tq.namespace('bad\0name') end)
     expect.raises('identifier',function() core['bad.name']=tq.Number end)
     expect.raises('identifier',function() core[1]=tq.Number end)
-    for _,invalid in ipairs{false,1,'value',{},p,core} do
+    for _,invalid in ipairs{false,1,'value',{},core} do
       expect.raises('dimensions, metrics or functions',function() core.invalid=invalid end)
     end
     expect.raises('dimensions, metrics or functions',function() core.invalid=nil end)
     expect.equal(core.invalid,nil)
-    expect.equal(#N.catalog(p)[1].exports,0)
+    expect.equal(#named(N.catalog(),'NamespaceValidation').exports,0)
     core.Number=tq.Number
-    expect.equal(core.Number,tq.Number)
+    local dynamic='Text';core[dynamic]=tq.String
+    expect.equal(tq.import('NamespaceValidation','Number'),tq.Number)
+    expect.equal(tq.import('NamespaceValidation','Text'),tq.String)
+    expect.raises('no namespace export',function() tq.import('NamespaceValidation','absent') end)
     local members={};for name,value in pairs(core) do members[name]=value end
-    expect.equal(members.Number,tq.Number)
+    expect.equal(members.Number,tq.Number);expect.equal(members.Text,tq.String)
+    expect.equal(#named(N.catalog(),'NamespaceValidation').exports,2)
   end)
   it.skip('publishes dimensions, metrics and functions directly to inspection and imports',"step 4: legacy project namespace publication/lookup cannot resolve its native export descriptor: unknown project reference @typeql:2:2843",function()
     local p,raw,core=model()
@@ -142,49 +162,54 @@ describe('Project namespaces',function()
     expect.truthy(tq.compile_sql(core1.query()))
     expect.truthy(tq.compile_sql(core2.query()))
   end)
-  it.skip('refreshes imports and declaration indexes after direct registration',"step 4: legacy project namespace publication/lookup cannot resolve its native export descriptor: unknown project reference @typeql:2:2877",function()
-    local p=tq.project()
-    local raw,core=p:namespace('raw'),p:namespace('core')
-    p:import_namespaces{core={'raw'}}
-    local use=tq.use{core}
-    local context={values={use=use}}
-    local before=N.import_index(context)
-    expect.equal(use.double,nil)
-    require('spec.namespace_sources_fixture').declare(p,raw)
-    require('spec.namespace_fixture').declare(p,raw,core,{raw.Items,raw.Archive})
-    expect.truthy(rawequal(use.Items,core.Items))
-    expect.truthy(rawequal(use.double,core.double))
-    expect.falsy(rawequal(before,N.import_index(context)))
-    expect.equal(#D.scope.candidates(context,'core.double'),1)
-    expect.equal(N.import_index(context).by_name['raw.Items.amount'][1].namespace,'raw')
-    D.scope.with(context,function()
-      expect.equal(tq.type_of(raw.Items.double),tq.Number)
-    end)
+  it('refreshes file imports and receiver lookup after direct registration',function()
+    local ns=tq.namespace('NamespaceLate')
+    ns.Row=tq.dimension(tq.Number)
+    local Row=tq.import('NamespaceLate','Row')
+    expect.equal(ns.double,nil)
+    expect.raises('no metric late_double',function() return tq.type_of(Row.late_double) end)
+    ns.amount=tq.metric(Row,tq.Number)
+    ns.double=Row.late_amount*2
+    expect.truthy(S.equal(tq.type_of(Row.late_double),tq.Number))
+    expect.equal(N.semantic_id(tq.import('NamespaceLate','double')),N.semantic_id(ns.double))
+    local exports=named(N.catalog(),'NamespaceLate').exports
+    expect.contains(named(exports,'double').definition.path,'spec/namespaces_spec.lua')
+    expect.truthy(named(exports,'double').definition.line>named(exports,'amount').definition.line)
   end)
-  it.skip('preserves inherited provenance, precedence and qualified metric resolution',"step 4: legacy project namespace publication/lookup cannot resolve its native export descriptor: unknown project reference @typeql:2:2890",function()
-    local p=tq.project()
-    local Row=p:dimension('NamespaceResolutionRow')
-    local raw,core,report=p:namespace('raw'),p:namespace('core'),p:namespace('report')
-    raw.Row=Row
-    raw.value=p:metric(Row,'value',tq.Number)
-    core.value=p:metric(Row,'value',tq.String)
-    p:import_namespaces{report={'raw'}}
-    report.Row=Row
+  it('requires explicit reexports and resolves equal-domain conflicts by renamed file imports',function()
+    local raw=tq.namespace('NamespaceResolutionRaw')
+    local core=tq.namespace('NamespaceResolutionCore')
+    local report=tq.namespace('NamespaceResolutionReport')
+    raw.Row=tq.dimension(tq.Number)
+    local Row=raw.Row
+    local first_line=debug.getinfo(1,'l').currentline+1
+    raw.value=tq.metric(Row,tq.Number)
+    local second_line=debug.getinfo(1,'l').currentline+1
+    core.value=tq.metric(Row,tq.String)
+    report:include(tq.ns('NamespaceResolutionRaw'):only{'value'})
     report.inherited=raw.value
-    local use=tq.use{report,core}
-    expect.equal(use.value,core.value) -- Direct namespaces precede inherited ones.
-    local context={values={use=use}}
-    D.scope.with(context,function()
-      expect.equal(tq.type_of(Row.raw.value),tq.Number)
-      expect.equal(tq.type_of(Row.core.value),tq.String)
-    end)
-    local aliases=N.aliases(raw.value,context)
-    expect.equal(aliases[1].namespace,'raw')
-    local inherited=named(N.catalog(p),'report')
-    expect.equal(inherited.metricCount,0)
-    local ambiguous=tq.use{raw,core}
-    expect.raises('ambiguous export value',function() return ambiguous.value end)
-    expect.equal(ambiguous.raw.value,raw.value)
-    expect.equal(ambiguous.core.value,core.value)
+    expect.truthy(S.equal(tq.type_of(Row.raw_value),tq.Number))
+    expect.truthy(S.equal(tq.type_of(Row.core_value),tq.String))
+    expect.truthy(S.equal(tq.type_of(Row.report_value),tq.Number))
+    expect.truthy(S.equal(tq.type_of(Row.report_inherited),tq.Number))
+    -- A reexport does not acquire priority over another equal-domain candidate.
+    local close=require('typeql.runtime.declarations').error_scope()
+    local ok,message=pcall(function() return tq.type_of(Row.conflicting_value) end)
+    close()
+    expect.falsy(ok)
+    expect.contains(message,'ambiguous')
+    local diagnostics=require('typeql.native').request{operation='module_graph',method='diagnostics'}
+    local conflict
+    for _,diagnostic in ipairs(diagnostics) do
+      if diagnostic.message=='ambiguous metric conflicting_value' then conflict=diagnostic end
+    end
+    expect.truthy(conflict)
+    local origins={}
+    for _,place in ipairs(conflict.related) do origins[place.name]=place end
+    local first=origins['NamespaceResolutionRaw.value']
+    local second=origins['NamespaceResolutionCore.value']
+    expect.truthy(first);expect.truthy(second)
+    expect.contains(first.path,'spec/namespaces_spec.lua');expect.equal(first.line,first_line)
+    expect.contains(second.path,'spec/namespaces_spec.lua');expect.equal(second.line,second_line)
   end)
 end)
