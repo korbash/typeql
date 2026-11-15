@@ -15,6 +15,7 @@ mod basic;
 mod product;
 mod inference;
 mod selection;
+mod scopes;
 mod name_cycles;
 pub(crate) use selection::{SelectionCondition,Selection};
 pub(crate) struct Evaluator {
@@ -814,7 +815,7 @@ mod tests {
     }
 
     #[test]
-    fn lookup_read_keeps_identity_for_losers_and_reselects_a_later_specific_candidate() {
+    fn lookup_conflicts_precede_domains_and_conflict_body_edits_keep_identity() {
         use crate::semantic_plan::identity::{BaseIdentity,NominalDeclKey};
         let (types,broad_type)=setup();let mut cells=Cells::new();
         let narrow_type=Type::OpaqueSubset{declaration:NominalDeclKey{namespace:"demo".into(),name:"Narrow".into()},parent:Box::new(broad_type.clone())};
@@ -835,16 +836,14 @@ mod tests {
         let select=|evaluator:&mut Evaluator,formula:&CellFormula,bindings:&BTreeMap<_,Vec<CellId>>|evaluator.select(formula,|key|Ok(name_rows(key,bindings)),|id|Ok(cells[id].clone())).unwrap();
         let first=select(&mut evaluator,&formula,&bindings);
         assert_eq!(first.inputs.iter().filter(|input|matches!(input,CellInput::Cell(_))).count(),3);
-        bindings.insert(later_key.clone(),vec![other1.clone()]);let loser=select(&mut evaluator,&first,&bindings);
-        assert_eq!(first.id().unwrap(),loser.id().unwrap(),"a checked miss becoming inapplicable is still the same read result");
-        bindings.insert(later_key.clone(),vec![other2.clone()]);let changed_loser=select(&mut evaluator,&loser,&bindings);
-        assert_eq!(first.id().unwrap(),changed_loser.id().unwrap(),"unselected body changes cannot change the read CellId");
-        bindings.insert(later_key.clone(),vec![narrow.clone()]);let chosen=select(&mut evaluator,&changed_loser,&bindings);
-        assert_ne!(first.id().unwrap(),chosen.id().unwrap(),"generic Name retarget to a more specific domain must reselect");
-        assert!(chosen.inputs.contains(&CellInput::Cell(narrow.clone())));
-        assert!(!chosen.inputs.contains(&CellInput::Cell(broad.clone())));
-        let value=evaluate(&mut evaluator,&chosen,&cells);
-        assert!(matches!(value.value,Value::Composition{members,..} if members==vec![("choice".into(),narrow.clone())]));
+        bindings.insert(later_key.clone(),vec![other1.clone()]);let conflict=select(&mut evaluator,&first,&bindings);
+        assert_ne!(first.id().unwrap(),conflict.id().unwrap(),"disjoint domains cannot hide a name collision");
+        assert!(matches!(evaluate(&mut evaluator,&conflict,&cells).value,Value::Error(cause) if cause.contains("ambiguous metric choice")));
+        bindings.insert(later_key.clone(),vec![other2.clone()]);let changed=select(&mut evaluator,&conflict,&bindings);
+        assert_eq!(conflict.id().unwrap(),changed.id().unwrap(),"conflict identity contains semantic name keys, not candidate bodies");
+        bindings.insert(later_key.clone(),vec![narrow.clone()]);let nested=select(&mut evaluator,&changed,&bindings);
+        assert_eq!(conflict.id().unwrap(),nested.id().unwrap(),"narrower domains cannot resolve a collision");
+        bindings.insert(later_key.clone(),vec![]);assert_eq!(first.id().unwrap(),select(&mut evaluator,&nested,&bindings).id().unwrap());
         // Exercise the real reverse index too: unchanged selection must leave
         // every checked Name user alive for a later applicable retarget.
         let db=crate::storage::Store::memory().unwrap();
@@ -857,18 +856,19 @@ mod tests {
         db.cell_bind(&scope_key.namespace,&scope_key.name,&crate::storage::CellName{cell:scope_cell,metadata:json!({})}).unwrap();
         db.cell_bind(&broad_key.namespace,&broad_key.name,&crate::storage::CellName{cell:broad,metadata:json!({})}).unwrap();
         let read=db.cell_put(&first).unwrap();let value=evaluate(&mut evaluator,&first,&cells);db.cell_complete(&read,&value).unwrap();db.cell_add_module_user(&read,"reader").unwrap();
-        let wave=|evaluator:&mut Evaluator|db.cell_substitute(BTreeMap::new(),&std::collections::BTreeSet::from([later_key.clone()]),|formula|Ok(formula.clone()),|formula| {
+        let wave=|evaluator:&mut Evaluator|db.cell_substitute(BTreeMap::new(),&std::collections::BTreeSet::from([later_key.clone()]),|formula,_|Ok(formula.clone()),|formula| {
             let formula=evaluator.select(formula,|key|db.cell_selector_bindings(key),|id|Ok((db.cell_formula(id)?.ok_or("missing selection formula")?,db.cell_result_required(id)?)))?;
             let value=evaluator.evaluate(&formula,|id|Ok((db.cell_formula(id)?.unwrap(),db.cell_result_required(id)?)),crate::semantics::binary_type)?;Ok((formula,value))
         }).unwrap();
         db.cell_bind(&later_key.namespace,&later_key.name,&crate::storage::CellName{cell:other1.clone(),metadata:json!({})}).unwrap();
-        assert!(wave(&mut evaluator).modules.is_empty());
-        assert!(db.name_users(&later_key).unwrap().contains(&crate::storage::CellUser::Cell(read.clone())));
+        let changed=wave(&mut evaluator);assert_eq!(changed.modules,std::collections::BTreeSet::from(["reader".to_owned()]));
+        assert_eq!(changed.replacements.get(&read),Some(&conflict.id().unwrap()));
+        db.cell_remove_module_user(&read,"reader").unwrap();db.cell_add_module_user(&conflict.id().unwrap(),"reader").unwrap();
+        assert!(db.name_users(&later_key).unwrap().contains(&crate::storage::CellUser::Cell(conflict.id().unwrap())));
         db.cell_retarget_candidate(&later_key,"",&other1,&other2).unwrap();assert!(wave(&mut evaluator).modules.is_empty());
-        assert!(db.name_users(&later_key).unwrap().contains(&crate::storage::CellUser::Cell(read.clone())));
-        db.cell_retarget_candidate(&later_key,"",&other2,&narrow).unwrap();let changed=wave(&mut evaluator);
-        assert_eq!(changed.modules,std::collections::BTreeSet::from(["reader".to_owned()]));
-        assert_eq!(changed.replacements.get(&read),Some(&chosen.id().unwrap()));
+        db.cell_unbind(&later_key.namespace,&later_key.name).unwrap();let repaired=wave(&mut evaluator);
+        assert_eq!(repaired.replacements.get(&conflict.id().unwrap()),Some(&first.id().unwrap()));
+
 
     }
 

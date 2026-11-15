@@ -5,7 +5,11 @@ impl Graph {
     pub(super) fn file_scope(&mut self, record:&Value)->Result<()> {
         let mut scope:crate::scope::FileScope=serde_json::from_value(record["scope"].clone()).map_err(|error|CoreError::Invalid(error.to_string()))?;
         scope.canonicalize();
-        let cell=complete(CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(scope)})?;
+        let formula=cell_evaluator()?.select(&CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(scope)},
+            |key|crate::context::with(|c|c.store.cell_selector_bindings(key)),
+            |id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing scope input")?,c.store.cell_result_required(id)?))))?;
+        let mut declaration=record.clone();declaration["location"]=json!({"path":record["path"],"line":1});
+        let cell=complete_record(&declaration,formula)?;
         crate::context::with(|c| {
             let key=crate::storage::CellNameKey{namespace:crate::scope::FILE_SCOPES.into(),name:c.store.canonical_file_path(text(&record["path"])?)};
             let owner=c.store.saved_name_context().map(|(module,_)|module).unwrap_or_default();
@@ -201,6 +205,11 @@ impl Graph {
         }
         Ok(json!(exports))
     }
+    pub(super) fn namespace_code_binding(&self,namespace:&str,name:&str)->Result<Option<Value>> {
+        let Some(ns)=self.projects.values().flat_map(|p|p.namespaces.values()).find(|ns|ns.name==namespace) else{return Ok(None)};
+        let rows=crate::context::with(|c|c.store.evaluate(&json!({"method":"name","scope_id":ns.native,"name":name})))?;
+        Ok(rows.as_array().and_then(|rows|rows.first()).map(|row|row["binding"].clone()))
+    }
     pub(super) fn namespace_member(&self,namespace:&str,name:&str)->Result<Value> {
         let candidates=crate::context::with(|c|c.store.cell_candidates(namespace,name))?;
         let unique=candidates.iter().map(|binding|binding.cell.clone()).collect::<std::collections::BTreeSet<_>>();
@@ -211,11 +220,30 @@ impl Graph {
                     if crate::context::with(|c|c.store.read_definition(facade)).is_ok_and(|body|body["cell"]==cell.0) {return Ok(json!(facade));}
                 }
                 Ok(json!(self.cell_view(&cell,Some(&crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()}))?))
-            },None=>Ok(Value::Null)
+            },None=>Ok(self.namespace_code_binding(namespace,name)?.map(|binding|binding["target_id"].clone()).unwrap_or(Value::Null))
         }
     }
     pub(super) fn export(&mut self, record: &Value) -> Result<()> {
+        let namespace=self.projects.get(text(&record["project"])?)
+            .and_then(|p|p.namespaces.get(record["namespace"].as_str()?)).ok_or("unknown export namespace")?.name.clone();
+        let name=record["name"].as_str().filter(|name| {
+            let mut chars=name.chars();chars.next().is_some_and(|c|c.is_ascii_alphabetic() || c=='_') && chars.all(|c|c.is_ascii_alphanumeric() || c=='_')
+        }).ok_or("export name must be an identifier")?;
+        let code=self.namespace_code_binding(&namespace,name)?;
+        if record["invalid"]==true {
+            if code.is_some() {return Err(format!("duplicate export {namespace}.{name}; step 5: callable replacement is unsupported").into());}
+            crate::context::with(|c|c.store.cell_check_export(&namespace,name,None,&Value::Null))?;
+            return Err("namespace exports must be dimensions, metrics or functions".into());
+        }
         let target = self.resolve(&record["value"])?;
+        let target_cell=if let Some(id)=target.as_u64(){self.cells.get(&id).cloned()}else if let Some(key)=target.as_str(){Some(type_cell_id(key,&self.named_types)?)}else{None};
+        if let Some(code)=code {
+            if target.as_u64()==code["target_id"].as_u64() {return Ok(());}
+            return Err(format!("duplicate export {namespace}.{name}; step 5: callable replacement is unsupported").into());
+        }
+        if let Some(previous)=crate::context::with(|c|c.store.cell_check_export(&namespace,name,target_cell.as_ref(),&record["value"]))? {
+            if previous.metadata["kind"]=="export" {return Ok(());}
+        }
         let value = if let Some(id) = target.as_u64() {
             id
         } else {

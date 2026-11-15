@@ -152,9 +152,17 @@ function M.namespace_metadata(namespace,imports,presentation)
 end
 function M.export(namespace,name,value,where)
   local ns=require('typeql.namespaces').state(namespace)
-  append{kind='export',project=assert(symbols[ns.project]),namespace=assert(symbols[namespace]),
-    name=name,value=type(value)=='function' and M.callable(value,'namespaces.'..ns.name..'.'..name) or M.reference(value),location=location(where)}
+  local valid_name=type(name)=='string' and name:match('^[%a_][%w_]*$')~=nil
+  local valid=require('typeql.dimensions.core').is(value) or type(value)=='function'
+  -- Unsupported Lua keys are shape facts, never serialized tables/functions.
+  -- Rust validates the write and publishes its diagnostic through this ref.
+  if valid_name and valid then M.bind_virtual(value,ns.name,name,where) end
+  append{kind='export',ref=token(),project=assert(symbols[ns.project]),namespace=assert(symbols[namespace]),
+    name=type(name)=='string' and name or nil,invalid_name=not valid_name,invalid=not valid,
+    value=valid_name and valid and (type(value)=='function' and M.callable(value,'namespaces.'..ns.name..'.'..name) or M.reference(value)) or nil,location=location(where)}
+  return valid_name and valid
 end
+
 local function metric_reference(value,project)
   if symbols[value] then return symbols[value] end
   local E=require('typeql.metric')

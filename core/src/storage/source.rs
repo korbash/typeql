@@ -553,7 +553,7 @@ impl Store {
 }
 
 impl Store {
-    fn native_source_path(&self, file: Option<u64>) -> Result<Option<String>> {
+    pub(crate) fn native_source_path(&self, file: Option<u64>) -> Result<Option<String>> {
         let Some(file) = file else {
             return Ok(None);
         };

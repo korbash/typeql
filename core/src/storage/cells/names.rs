@@ -34,8 +34,8 @@ pub(in crate::storage) struct Draft {
     retiring: BTreeMap<(String,bool),BTreeSet<NameKey>>,
     modules_replaced: std::collections::HashSet<String>,
     factories_replaced: std::collections::HashSet<String>,
-    // Sparse overrides, including empty vectors for removed keys.
-    names: BTreeMap<(String, String), Vec<Name>>,
+    // Sparse single-binding overrides; None removes a key.
+    names: BTreeMap<(String, String), Option<Name>>,
     exports: BTreeMap<String, BTreeSet<NameKey>>,
     pub(in crate::storage) barrier_reads: BTreeMap<String, BTreeSet<super::users::ModuleRead>>,
     changes: BTreeMap<(String, String), BTreeSet<CellId>>,
@@ -53,29 +53,18 @@ impl Store {
     pub(crate) fn cell_declaration_retiring(&self,module:&str,key:&NameKey)->bool {
         self.name_draft.borrow().as_ref().is_some_and(|draft|draft.retiring.iter().any(|((owner,_),keys)|owner==module && keys.contains(key)))
     }
+    pub(crate) fn cell_check_export(&self,namespace:&str,name:&str,cell:Option<&CellId>,reference:&Value)->Result<Option<Name>> {
+        let key=NameKey{namespace:namespace.into(),name:name.into()};
+        let Some(candidate)=self.cell_name(namespace,name)? else {return Ok(None)};
+        if self.saved_name_context().is_some_and(|(module,_)|owner(&candidate)==module && self.cell_declaration_retiring(&module,&key)) {return Ok(None);}
+        if cell.is_some_and(|cell|*cell==candidate.cell) || reference.is_string() && candidate.metadata["declaration_ref"]==*reference {return Ok(Some(candidate));}
+        Err(format!("duplicate export {namespace}.{name}").into())
+    }
     pub(crate) fn cell_check_metric_declaration(&self,key:&crate::semantic_plan::identity::MetricDeclKey,reference:&Value)->Result<()> {
-        let name=NameKey{namespace:key.namespace.clone(),name:key.name.clone()};
-        for candidate in self.cell_candidates(&name.namespace,&name.name)? {
-            if self.saved_name_context().is_some_and(|(module,_)|owner(&candidate)==module && self.cell_declaration_retiring(&module,&name)) {continue;}
-            let Some(formula)=self.cell_formula(&candidate.cell)? else{continue};
-            if formula.literals["declaration"]==json!(key)
-                && candidate.metadata["declaration_ref"].is_string() && candidate.metadata["declaration_ref"]!=*reference {
-                return Err(crate::CoreError::Invalid(format!("conflicting metric declaration {} in namespace {}",key.name,key.namespace)));
-            }
-        }
-        Ok(())
+        self.cell_check_export(&key.namespace,&key.name,None,reference).map(|_|())
     }
     pub(crate) fn cell_check_dimension_declaration(&self,namespace:&str,name:&str,reference:&Value)->Result<()> {
-        let key=NameKey{namespace:namespace.into(),name:name.into()};
-        for candidate in self.cell_candidates(namespace,name)? {
-            if self.saved_name_context().is_some_and(|(module,_)|owner(&candidate)==module && self.cell_declaration_retiring(&module,&key)) {continue;}
-            let Some(formula)=self.cell_formula(&candidate.cell)? else {continue};
-            if formula.operation=="dimension" && formula.literals["namespace"]==namespace && formula.literals["source"]==name
-                && candidate.metadata["declaration_ref"].is_string() && candidate.metadata["declaration_ref"]!=*reference {
-                return Err(format!("conflicting dimension declaration {name} in namespace {namespace}").into());
-            }
-        }
-        Ok(())
+        self.cell_check_export(namespace,name,None,reference).map(|_|())
     }
     pub(crate) fn saved_names_begin(&self, module: &str) -> Result<()> {
         if self.name_draft.borrow().is_some() {
@@ -210,7 +199,7 @@ impl Store {
             self.cell_store_candidates(
                 &key.0,
                 &key.1,
-                draft.names.get(key).map(Vec::as_slice).unwrap_or(&[]),
+                draft.names.get(key).and_then(Option::as_ref).map(std::slice::from_ref).unwrap_or(&[]),
             )?;
         }
         Ok(())
@@ -226,7 +215,7 @@ impl Store {
                 let after = draft
                     .names
                     .get(&key)
-                    .map(|values| cells(values))
+                    .map(|value| value.iter().map(|value| value.cell.clone()).collect())
                     .unwrap_or_default();
                 (before != after).then_some(NameKey {
                     namespace: key.0,
@@ -335,7 +324,7 @@ impl Store {
             self.cell_store_candidates(
                 &key.0,
                 &key.1,
-                draft.names.get(key).map(Vec::as_slice).unwrap_or(&[]),
+                draft.names.get(key).and_then(Option::as_ref).map(std::slice::from_ref).unwrap_or(&[]),
             )?;
         }
         for (module, reads) in draft.barrier_reads {
@@ -396,6 +385,17 @@ impl Store {
             values.retain(|old|owner(old)!=owner(&value) || (old.metadata["declaration_phase"]=="factory")!=factory);
             self.cell_replace_candidates(scope,name,values)?;
         }
+        let previous=self.cell_name(scope,name)?;
+        if let Some(previous)=previous {
+            if previous.cell==value.cell && !scope.starts_with('@') {
+                // Idempotent assignment preserves the first declaration and its owner.
+                self.capture_name(scope,name,&previous);
+                return Ok(());
+            }
+            if previous.cell!=value.cell && !scope.starts_with('@') && name!="*" {
+                self.cell_check_export(scope,name,Some(&value.cell),&value.metadata["declaration_ref"])?;
+            }
+        }
         self.capture_name(scope, name, &value);
         if scope != "@sdk" && !scope.starts_with(ERRORS) && !owner(&value).is_empty() {
             if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
@@ -409,13 +409,7 @@ impl Store {
                     });
             }
         }
-        let mut values = self.cell_candidates(scope, name)?;
-        if let Some(previous) = values.iter_mut().find(|old| same_candidate(old, &value)) {
-            *previous = value;
-        } else {
-            values.push(value);
-        }
-        self.cell_replace_candidates(scope, name, values)
+        self.cell_replace_candidates(scope,name,vec![value])
     }
     /// The retained composition adapter updates one internal metadata slot;
     /// this is not public declaration insertion or global Cell replacement.
@@ -448,16 +442,15 @@ impl Store {
         &self,
         scope: &str,
         name: &str,
-        mut values: Vec<Name>,
+        values: Vec<Name>,
     ) -> Result<()> {
-        values.sort_by(|a, b| owner(a).cmp(owner(b)).then(a.cell.cmp(&b.cell)));
-        values.dedup_by(|a, b| same_candidate(a, b));
+        if values.len()>1 {return Err(crate::CoreError::Internal(format!("multiple bindings for {scope}.{name}")));}
         let before = cells(&self.cell_candidates(scope, name)?);
         if scope != "@sdk" {
             if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
                 let key = (scope.into(), name.into());
                 draft.changes.entry(key.clone()).or_insert(before);
-                draft.names.insert(key, values);
+                draft.names.insert(key, values.into_iter().next());
                 return Ok(());
             }
         }
@@ -532,8 +525,8 @@ impl Store {
         }
         let key = serde_json::to_string(&(scope, name))
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        let mut stored=values.to_vec();
-        for value in &mut stored {self.position_definition(&mut value.metadata,true)?;}
+        let mut stored=values.first().cloned();
+        if let Some(value)=stored.as_mut() {self.position_definition(&mut value.metadata,true)?;}
         let data = encode(&stored)?;
         self.write(|tx| {
             let mut table = tx
@@ -621,6 +614,17 @@ impl Store {
                 if matches!(self.cell_result_required(&input)?.value,crate::semantic_plan::values::Value::Error(ref input_cause) if input_cause==&cause) {pending.push(input);}
             }}
         }
+        let mut conflicts=Vec::new();
+        let formula=self.cell_formula(cell)?.ok_or("error without a formula")?;
+        if let Some(condition)=formula.literals["lookup"].get("condition") {
+            if let crate::semantic_plan::saved::SelectionCondition::RejectedNameConflict{conflicts:groups}=serde_json::from_value(condition.clone()).map_err(|e|crate::CoreError::Internal(e.to_string()))? {
+                for group in groups {for key in group.bindings {
+                    if let Some(binding)=self.cell_name(&key.namespace,&key.name)? {
+                        if binding.metadata["definition"].is_object() {let mut place=binding.metadata["definition"].clone();place["name"]=json!(format!("{}.{}",key.namespace,key.name));conflicts.push(place);}
+                    }
+                }}
+            }
+        }
         let mut diagnostic=metadata.get("diagnostic").or_else(||metadata.get("definition")).cloned().unwrap_or(Value::Null);
         if !cycle_metrics.is_empty() && diagnostic.is_object() {
             let mut places=Vec::new();
@@ -634,6 +638,7 @@ impl Store {
             }
             diagnostic["related"]=json!(places);
         }
+        if !conflicts.is_empty() && diagnostic.is_object() {diagnostic["related"]=json!(conflicts);}
         if cycle_metrics.is_empty() && metadata["related"].is_array() && diagnostic.is_object() {diagnostic["related"]=metadata["related"].clone();}
         if !diagnostic.is_object() {return Ok(())}
         let key=format!("{}:{:x}",cell.0,Sha256::digest(canonical_key(&diagnostic)?));
@@ -682,9 +687,9 @@ impl Store {
             .collect())
     }
     fn cell_name_range(&self, lower: &str, upper: &str) -> Result<Vec<(String, String, Name)>> {
-        let mut names = BTreeMap::<_, Vec<_>>::new();
+        let mut names = BTreeMap::<_, Option<Name>>::new();
         for (scope, name, value) in self.cell_saved_range(lower, upper)? {
-            names.entry((scope, name)).or_default().push(value);
+            names.insert((scope, name),Some(value));
         }
         if let Some(draft) = self.name_draft.borrow().as_ref() {
             for (key, values) in &draft.names {
@@ -717,8 +722,8 @@ impl Store {
                 let (key, data) = item.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 let (scope, name): (String, String) = serde_json::from_str(key.value())
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                let mut values: Vec<Name> = decode(data.value())?;
-                for value in &mut values {self.position_definition(&mut value.metadata,false)?;}
+                let mut values: Option<Name> = decode(data.value())?;
+                if let Some(value)=values.as_mut() {self.position_definition(&mut value.metadata,false)?;}
                 rows.extend(
                     values
                         .into_iter()
@@ -739,7 +744,7 @@ impl Store {
                 .as_ref()
                 .and_then(|draft| draft.names.get(&(scope.into(), name.into())))
             {
-                return Ok(values.clone());
+                return Ok(values.iter().cloned().collect());
             }
         }
         self.cell_previous_candidates(scope, name)
@@ -757,7 +762,7 @@ impl Store {
     ) -> Result<Vec<Name>> {
         let key = serde_json::to_string(&(scope, name))
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        let mut values: Vec<Name>=read!(self, tx, {
+        let mut values: Option<Name>=read!(self, tx, {
             tx.open_table(CELL_NAMES)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .get(key.as_str())
@@ -766,8 +771,8 @@ impl Store {
                 .transpose()
                 .map(|value| value.unwrap_or_default())
         })?;
-        for value in &mut values {self.position_definition(&mut value.metadata,false)?;}
-        Ok(values)
+        if let Some(value)=values.as_mut() {self.position_definition(&mut value.metadata,false)?;}
+        Ok(values.into_iter().collect())
     }
 }
 

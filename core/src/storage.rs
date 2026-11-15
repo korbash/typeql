@@ -171,7 +171,7 @@ pub(crate) enum LexicalObject {
     Value(Option<u64>),
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 35; // Namespace Names retain executed constructor locations.
+const SCHEMA_VERSION: u32 = 36; // Each Name stores one binding, never an overload list.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 6;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");

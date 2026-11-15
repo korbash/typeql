@@ -294,19 +294,30 @@ mod tests {
     #[test]
     fn anonymous_aliases_share_one_cache_name_and_caller_roots_retire_atomically() {
         let db = Store::memory().unwrap();
+        let code_root=std::env::temp_dir().join(format!("typeql-memo-callers-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&code_root).unwrap();let path=code_root.join("factory.lua");std::fs::write(&path,"return function() return 1 end").unwrap();
+        db.prepare(code_root.to_str().unwrap(),"engine").unwrap();db.file(path.to_str().unwrap()).unwrap();
+        let function=save(&db,serde_json::from_value(json!({"kind":"Function","path":path,"selector":"returned","native_id":null,"line":1,"last":1,"parameters":[],"vararg":false,"documentation":null,"opaque":false})).unwrap());
+        let request=json!({"function_id":function,"arguments":[]});
         let (value, cell) = expression(&db);
         for name in ["a", "b"] {
             module(&db, name);
         }
         db.saved_names_begin("entry").unwrap();
         db.saved_name_scope("a", true, true).unwrap();
-        let first = capture(&db, "same-key", "a", &[value, value]).unwrap();
+        let first_key=super::super::code::signature(&db,&request).unwrap();
+        let first = capture(&db, &first_key, "a", &[value, value]).unwrap();
         let roots = cache_names(&first);
         assert_eq!(roots.len(), 1);
         let root = roots.iter().next().unwrap();
         assert!(matches!((&first[0],&first[1]),(Output::Name(a),Output::Name(b))if a==b));
         db.saved_name_scope("b", true, true).unwrap();
-        capture(&db, "same-key", "b", &[value, value]).unwrap();
+        // code::signature includes the actual caller module. Distinct callers
+        // have distinct existing memo Names while sharing one immutable cell.
+        let second_key=super::super::code::signature(&db,&request).unwrap();assert_ne!(first_key,second_key);
+        let second=capture(&db, &second_key, "b", &[value, value]).unwrap();
+        let second_root=cache_names(&second).into_iter().next().unwrap();
+        assert_ne!(*root,second_root);
         db.cell_names_finish().unwrap();
         db.saved_names_end();
         assert_eq!(db.cell_refcount(&cell).unwrap(), 2);
@@ -314,7 +325,7 @@ mod tests {
             db.cell_candidates(&root.namespace, &root.name)
                 .unwrap()
                 .len(),
-            2
+            1
         );
         db.commit().unwrap();
         db.begin().unwrap();
@@ -329,7 +340,7 @@ mod tests {
         db.cell_collect_garbage().unwrap();
         assert_eq!(db.cell_refcount(&cell).unwrap(), 1);
         assert_eq!(
-            db.cell_candidates(&root.namespace, &root.name).unwrap()[0].metadata["declared_by"],
+            db.cell_candidates(&second_root.namespace, &second_root.name).unwrap()[0].metadata["declared_by"],
             "b"
         );
         db.commit().unwrap();
@@ -339,11 +350,10 @@ mod tests {
         db.cell_names_finish().unwrap();
         db.saved_names_end();
         db.cell_collect_garbage().unwrap();
-        assert!(db
-            .cell_candidates(&root.namespace, &root.name)
-            .unwrap()
-            .is_empty());
+        assert!(db.cell_candidates(&root.namespace, &root.name).unwrap().is_empty());
+        assert!(db.cell_candidates(&second_root.namespace, &second_root.name).unwrap().is_empty());
         assert!(db.cell_result(&cell).unwrap().is_none());
+        std::fs::remove_dir_all(code_root).unwrap();
     }
 }
 

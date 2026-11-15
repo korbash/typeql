@@ -8,7 +8,9 @@ impl Graph {
     pub(in crate::module_graph) fn existing_scope(&self,record:&Value)->Result<Option<(CellId,crate::scope::FileScope)>> {
         let key=Self::file_scope_key(record);
         if let Some(binding)=crate::context::with(|c|c.store.cell_name(&key.namespace,&key.name))? {
-            if let crate::semantic_plan::values::Value::Scope(scope)=crate::context::with(|c|c.store.cell_result_required(&binding.cell))?.value {return Ok(Some((binding.cell,scope)));}
+            if let Some(formula)=crate::context::with(|c|c.store.cell_formula(&binding.cell))? {
+                if let Some(scope)=crate::semantic_plan::saved::Evaluator::scope_context(&formula)? {return Ok(Some((binding.cell,scope)));}
+            }
         }
         Ok(None)
     }

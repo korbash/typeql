@@ -335,8 +335,8 @@ impl Graph {
         crate::context::with(|c| {
             c.store.cell_sync_draft_roots()?;
             let changed=c.store.take_cell_name_changes()?;
-            let mut wave=c.store.cell_substitute(BTreeMap::new(),&changed,|formula| {
-                evaluator.borrow_mut().select(formula,|key|c.store.cell_selector_bindings(key),|id|Ok((c.store.cell_formula(id)?.ok_or("missing selection formula")?,c.store.cell_result_required(id)?)))
+            let mut wave=c.store.cell_substitute(BTreeMap::new(),&changed,|formula,changed| {
+                evaluator.borrow_mut().select_changed(formula,changed,|key|c.store.cell_selector_bindings(key),|id|Ok((c.store.cell_formula(id)?.ok_or("missing selection formula")?,c.store.cell_result_required(id)?)))
             },|formula| {
                 let value=evaluator.borrow_mut().evaluate(formula,|id|Ok((c.store.cell_formula(id)?.ok_or("missing saved formula")?,c.store.cell_result_required(id)?)),crate::semantics::binary_type)?;
                 Ok((formula.clone(),value))
@@ -393,13 +393,24 @@ impl Graph {
                 error
             );
         }
-        let formula=if record["kind"]=="module" || error.to_string().starts_with("conflicting metric declaration ") || error.to_string().starts_with("conflicting dimension declaration ") {
+        let formula=if record["kind"]=="module" || record["kind"]=="export" || error.to_string().starts_with("duplicate export ") {
             CellFormula{operation:"error".into(),inputs:vec![],literals:json!(module_failure_message(&error.to_string()))}
         } else {self.construction_formula(record)?};
-        let cell=complete_record(record,formula)?;
+        let mut diagnostic=record.clone();
+        if error.to_string().starts_with("duplicate export ") {
+            let namespace=record["namespace"].as_str().unwrap_or("");
+            let namespace=self.projects.get("").and_then(|p|p.namespaces.get(namespace)).map(|ns|ns.name.as_str()).unwrap_or(namespace);
+            if let Some(previous)=crate::context::with(|c|c.store.cell_name(namespace,record["name"].as_str().unwrap_or("")))? {
+                diagnostic["related"]=json!([previous.metadata["definition"],record["location"]]);
+            } else if let Some(binding)=self.namespace_code_binding(namespace,record["name"].as_str().unwrap_or(""))? {
+                let path=crate::context::with(|c|c.store.native_source_path(binding["file_id"].as_u64()))?;
+                diagnostic["related"]=json!([{"path":path,"line":binding["line"]},record["location"]]);
+            }
+        }
+        let cell=complete_record(&diagnostic,formula)?;
         // A rejected public declaration is still the candidate of its original
         // operation. Its Name and checked inputs keep recovery live without Lua.
-        if record["kind"]=="formula" {
+        if record["kind"]=="formula" && !error.to_string().starts_with("duplicate export ") {
             let domain=self.expression(&record["domain"])?;
             crate::context::with(|c|c.store.cell_bind(&domain.cell.0,text(&record["name"])?,&CellName{cell:cell.clone(),
                 metadata:json!({"definition":record["location"],"doc":record["doc"]})}))?;

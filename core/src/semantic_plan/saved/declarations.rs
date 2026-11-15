@@ -23,11 +23,11 @@ impl Evaluator {
             if let CellInput::Cell(id) = input {
                 let (input_formula, value) = fetch(id)?;
                 value.validate_inputs(&input_formula)?;
+                if input_formula.operation=="scope" && matches!(formula.operation.as_str(),"member"|"lookup-read") {continue;}
                 if let Value::Error(cause) = &value.value {
                     if formula.operation == "composition" || formula.operation=="lookup-read" && formula.literals["lookup"]["method"]=="interface" {inputs.push((id.clone(), value));continue;}
                     return Completed::new(Value::Error(cause.clone()), StaticType::Error);
                 }
-                if matches!(value.value,Value::Scope(_)) && matches!(formula.operation.as_str(),"member"|"lookup-read") {continue;}
                 inputs.push((id.clone(), value));
             }
         }

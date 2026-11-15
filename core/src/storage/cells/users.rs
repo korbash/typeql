@@ -480,97 +480,30 @@ mod tests {
         .unwrap();
     }
     #[test]
-    fn name_candidates_keep_separate_module_ownership_and_deduplicate_assignment() {
-        let db = Store::memory().unwrap();
-        let value = cell(&db, 1, vec![]);
-        let candidate = |module: &str| Name {
-            cell: value.clone(),
-            metadata: json!({"declared_by":module,"declaration_phase":"module"}),
-        };
-        db.cell_bind("shared", "value", &candidate("one")).unwrap();
-        db.cell_bind("shared", "value", &candidate("one")).unwrap();
-        assert_eq!(
-            db.cell_refcount(&value).unwrap(),
-            1,
-            "same module assigning the same object twice is one candidate"
-        );
-        db.cell_bind("shared", "value", &candidate("two")).unwrap();
-        assert_eq!(
-            db.cell_refcount(&value).unwrap(),
-            2,
-            "each declaring module owns a separate candidate"
-        );
-        assert_eq!(db.cell_members("shared").unwrap().len(), 2);
-        for name in ["one", "two"] {
-            module(
-                &db,
-                name,
-                vec![NameKey {
-                    namespace: "shared".into(),
-                    name: "value".into(),
-                }],
-            );
-        }
-        db.saved_names_begin("entry").unwrap();
-        db.saved_name_scope("one", false, true).unwrap();
-        db.cell_names_finish().unwrap();
-        db.saved_names_end();
-        let remaining = db.cell_members("shared").unwrap();
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].1.metadata["declared_by"], "two");
-        assert_eq!(db.cell_refcount(&value).unwrap(), 1);
-        db.cell_collect_garbage().unwrap();
-        assert!(db.cell_formula(&value).unwrap().is_some());
+    fn one_name_keeps_one_owner_and_reference_on_idempotent_assignment() {
+        let db=Store::memory().unwrap();let value=cell(&db,1,vec![]);
+        for module in ["one","one","two"] {db.cell_bind("shared","value",&Name{cell:value.clone(),metadata:json!({"declared_by":module,"declaration_phase":"module"})}).unwrap();}
+        assert_eq!(db.cell_refcount(&value).unwrap(),1);
+        assert_eq!(db.cell_members("shared").unwrap().len(),1);
+        assert_eq!(db.cell_name("shared","value").unwrap().unwrap().metadata["declared_by"],"one");
+        module(&db,"one",vec![NameKey{namespace:"shared".into(),name:"value".into()}]);
+        db.saved_names_begin("entry").unwrap();db.saved_name_scope("one",false,true).unwrap();db.cell_names_finish().unwrap();db.saved_names_end();
+        assert!(db.cell_name("shared","value").unwrap().is_none());
+        db.cell_collect_garbage().unwrap();assert!(db.cell_formula(&value).unwrap().is_none());
     }
     #[test]
-    fn retarget_collision_merges_one_candidate_without_collecting_target() {
-        let db = Store::memory().unwrap();
-        let a = cell(&db, 1, vec![]);
-        let b = cell(&db, 2, vec![]);
-        let target = cell(&db, 3, vec![]);
-        let key = NameKey {
-            namespace: "shared".into(),
-            name: "value".into(),
-        };
-        for cell in [&a, &b] {
-            db.cell_bind(
-                &key.namespace,
-                &key.name,
-                &Name {
-                    cell: cell.clone(),
-                    metadata: json!({"declared_by":"one"}),
-                },
-            )
-            .unwrap();
-        }
-        assert!(
-            db.cell_name(&key.namespace, &key.name).is_err(),
-            "native transport cannot select a first ambiguous candidate"
-        );
-        assert_eq!(
-            db.cell_candidates(&key.namespace, &key.name).unwrap().len(),
-            2
-        );
-        db.cell_retarget_candidate(&key, "one", &a, &target)
-            .unwrap();
-        db.cell_retarget_candidate(&key, "one", &b, &target)
-            .unwrap();
-        assert_eq!(
-            db.cell_candidates(&key.namespace, &key.name).unwrap().len(),
-            1
-        );
-        assert_eq!(db.cell_refcount(&target).unwrap(), 1);
-        assert_eq!(
-            db.cell_users(&target).unwrap(),
-            vec![User::Name {
-                key: key.clone(),
-                declared_by: "one".into()
-            }]
-        );
-        db.cell_collect_garbage().unwrap();
-        assert!(db.cell_result(&target).unwrap().is_some());
-        assert!(db.cell_formula(&a).unwrap().is_none());
-        assert!(db.cell_formula(&b).unwrap().is_none());
+    fn rejected_replacement_preserves_users_and_retarget_releases_old_cell() {
+        let db=Store::memory().unwrap();let a=cell(&db,1,vec![]);let b=cell(&db,2,vec![]);
+        let key=NameKey{namespace:"shared".into(),name:"value".into()};
+        db.cell_bind(&key.namespace,&key.name,&Name{cell:a.clone(),metadata:json!({"declared_by":"one"})}).unwrap();
+        let error=db.cell_bind(&key.namespace,&key.name,&Name{cell:b.clone(),metadata:json!({"declared_by":"two"})}).unwrap_err();
+        assert!(error.to_string().contains("duplicate export shared.value"));
+        assert_eq!(db.cell_name("shared","value").unwrap().unwrap().cell,a);
+        assert_eq!(db.cell_refcount(&a).unwrap(),1);assert_eq!(db.cell_refcount(&b).unwrap(),0);
+        assert!(db.cell_retarget_candidate(&key,"one",&a,&b).unwrap());
+        assert_eq!(db.cell_name("shared","value").unwrap().unwrap().cell,b);
+        assert_eq!(db.cell_refcount(&b).unwrap(),1);assert_eq!(db.cell_refcount(&a).unwrap(),0);
+        db.cell_collect_garbage().unwrap();assert!(db.cell_formula(&a).unwrap().is_none());assert!(db.cell_formula(&b).unwrap().is_some());
     }
     #[test]
     fn candidate_retarget_and_cascade_rollback_restore_names_and_user_edges() {

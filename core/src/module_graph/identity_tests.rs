@@ -76,7 +76,7 @@ fn imported_field(engine: &mut crate::Engine, facade: &Value) -> CellId {
 }
 
 #[test]
-fn module_names_and_cells_survive_reordering_and_moving_declarations() {
+fn same_execution_replay_preserves_first_position_and_cell_identity() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
     let before = declarations(&mut engine, 1, false);
@@ -90,7 +90,7 @@ fn module_names_and_cells_survive_reordering_and_moving_declarations() {
             for (namespace, index) in [("models.a", 0), ("models.b", 2)] {
                 let binding = c.store.cell_name(namespace, "Status").unwrap().unwrap();
                 assert_eq!(binding.cell.0, before[index]["cell"].as_str().unwrap());
-                assert_eq!(binding.metadata["definition"]["line"], 40);
+                assert_eq!(binding.metadata["definition"]["line"], 1,"reassigning the same object preserves its first binding");
             }
         })
     });

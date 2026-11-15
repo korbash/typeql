@@ -1,4 +1,4 @@
-//! Applicability, product projections, narrowing and declaration precedence.
+//! Unique visible names, then applicability and product projections.
 use crate::set_ops::{nonnull, product};
 use crate::sets::{Component, Engine, Node};
 use serde::{Deserialize, Serialize};
@@ -108,10 +108,6 @@ struct Declaration {
     #[serde(default)]
     identity: bool,
     #[serde(default)]
-    namespace: String,
-    #[serde(default)]
-    export_path: String,
-    #[serde(default)]
     result_local: bool,
     #[serde(default)]
     semantic_id: String,
@@ -127,96 +123,27 @@ struct Candidate {
     aliases: Vec<usize>,
 }
 fn selected_candidates(
-    engine: &mut Engine,
-    declarations: &[Declaration],
-    parts: &[Access],
-    wanted: Option<&str>,
+    engine: &mut Engine, declarations: &[Declaration], parts: &[Access], wanted: Option<&str>, empty_applies:bool,
 ) -> Result<(Vec<Candidate>, bool), crate::CoreError> {
-    let qualified = wanted.and_then(|v| v.split_once('.'));
-    let export = qualified
-        .filter(|(_, member)| member.contains('.'))
-        .map(|_| format!("namespaces.{}", wanted.unwrap()));
-    let mut full = Vec::new();
-    let mut partial = Vec::new();
+    // Bind the visible name before consulting its domain. Equal immutable
+    // identities are reexports of one object, never competing overloads.
+    let mut unique: Vec<&Declaration> = Vec::new();
+    let mut aliases: BTreeMap<usize,Vec<usize>> = BTreeMap::new();
+    for declaration in declarations.iter().filter(|d|d.eligible && wanted.is_none_or(|name|d.name==name)) {
+        if let Some(first)=unique.iter().find(|first| !declaration.semantic_id.is_empty() && first.semantic_id==declaration.semantic_id) {
+            aliases.entry(first.id).or_default().push(declaration.id);
+        } else {unique.push(declaration);}
+    }
+    let candidate=|d:&Declaration,path:Vec<String>|Candidate{id:d.id,path,result_local:d.result_local,aliases:aliases.get(&d.id).cloned().unwrap_or_default()};
+    if unique.len()>1 {return Ok((unique.iter().map(|d|candidate(d,vec![])).collect(),false));}
+    let Some(declaration)=unique.first() else {return Ok((vec![],false));};
+    let mut values=Vec::new();let mut full=false;
     for part in parts {
-        for declaration in declarations {
-            if !declaration.eligible {
-                continue;
-            }
-            if let Some(name) = wanted {
-                let matches = if let Some(ref path) = export {
-                    &declaration.export_path == path
-                } else {
-                    declaration.name == qualified.map(|(_, m)| m).unwrap_or(name)
-                        && qualified.is_none_or(|(n, _)| n == declaration.namespace)
-                };
-                if !matches {
-                    continue;
-                }
-            }
-            if engine.disjoint(&part.dtype, &declaration.domain)? {
-                continue;
-            }
-            let candidate = Candidate {
-                id: declaration.id,
-                path: part.projection.clone(),
-                result_local: declaration.result_local,
-                aliases: Vec::new(),
-            };
-            if part.complete && engine.subtype(&part.dtype, &declaration.domain)? {
-                full.push(candidate);
-            } else {
-                partial.push(candidate);
-            }
-        }
+        if engine.disjoint(&part.dtype,&declaration.domain)? && !(empty_applies && engine.is_empty(&part.dtype)?) {continue;}
+        full |= part.complete && engine.subtype(&part.dtype,&declaration.domain)?;
+        values.push(candidate(declaration,part.projection.clone()));
     }
-    let complete = !full.is_empty();
-    Ok((if complete { full } else { partial }, complete))
-}
-fn winners(
-    engine: &mut Engine,
-    values: &[Candidate],
-    declarations: &HashMap<usize, &Declaration>,
-    _selected: bool,
-) -> Result<Vec<Candidate>, crate::CoreError> {
-    let mut best = Vec::new();
-    for (index, a) in values.iter().enumerate() {
-        let ad = declarations[&a.id];
-        let mut dominated = false;
-        for (other, b) in values.iter().enumerate() {
-            if index == other || a.path != b.path {
-                continue;
-            }
-            let bd = declarations[&b.id];
-            if engine.subtype(&bd.domain, &ad.domain)?
-                && !engine.subtype(&ad.domain, &bd.domain)?
-            {
-                dominated = true;
-                break;
-            }
-        }
-        if !dominated {
-            best.push(a.clone());
-        }
-    }
-    if best.len() > 1 {
-        let mut seen: HashMap<(String, Vec<String>), usize> = HashMap::new();
-        let mut unique: Vec<Candidate> = Vec::new();
-        for candidate in best {
-            let key = (
-                declarations[&candidate.id].semantic_id.clone(),
-                candidate.path.clone(),
-            );
-            if let Some(&index) = seen.get(&key) {
-                unique[index].aliases.push(candidate.id);
-            } else {
-                seen.insert(key, unique.len());
-                unique.push(candidate);
-            }
-        }
-        best = unique;
-    }
-    Ok(best)
+    Ok((values,full))
 }
 fn resolve(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
     let mut declarations: Vec<Declaration> =
@@ -233,15 +160,10 @@ fn resolve(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreErr
         request["null"].as_str().unwrap_or(""),
     )?;
     let by_id: HashMap<_, _> = declarations.iter().map(|d| (d.id, d)).collect();
-    let selected = request["selected_namespaces"] == true;
     if request["method"] != "catalog" && request["method"] != "interface" {
         let (values, full) =
-            selected_candidates(engine, &declarations, &parts, request["name"].as_str())?;
-        let best = if request["method"] == "candidates" {
-            values
-        } else {
-            winners(engine, &values, &by_id, selected)?
-        };
+            selected_candidates(engine, &declarations, &parts, request["name"].as_str(),request["method"]=="resolve")?;
+        let best = values;
         return Ok(json!({"candidates":best,"full":full}));
     }
     let mut names = std::collections::BTreeSet::new();
@@ -249,17 +171,11 @@ fn resolve(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreErr
     for d in &declarations {
         public.insert(d.name.clone());
         names.insert(d.name.clone());
-        if !d.namespace.is_empty() {
-            names.insert(format!("{}.{}", d.namespace, d.name));
-        }
-        if !d.export_path.is_empty() {
-            names.insert(d.export_path.trim_start_matches("namespaces.").to_owned());
-        }
     }
     let mut entries = BTreeMap::new();
     for name in names {
-        let (values, full) = selected_candidates(engine, &declarations, &parts, Some(&name))?;
-        let best = winners(engine, &values, &by_id, selected)?;
+        let (values, full) = selected_candidates(engine, &declarations, &parts, Some(&name),false)?;
+        let best = values.clone();
         let mut entry = json!({"candidates":values,"best":best,"full":full});
         if request["method"] == "interface" && best.len() == 1 && !by_id[&best[0].id].result.is_empty() {
             let declaration = by_id[&best[0].id];
@@ -284,41 +200,6 @@ fn resolve(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreErr
             entry["result"] = json!(result);
         }
         entries.insert(name, entry);
-    }
-    if selected {
-        let mut conflicts = std::collections::BTreeSet::new();
-        public.retain(|name| {
-            let entry = &entries[name];
-            if entry["best"].as_array().is_some_and(|v| v.len() > 1) {
-                for c in entry["candidates"].as_array().into_iter().flatten() {
-                    let d = by_id[&(c["id"].as_u64().unwrap() as usize)];
-                    if !d.namespace.is_empty() {
-                        conflicts.insert(format!("{}.{}", d.namespace, name));
-                    }
-                }
-                false
-            } else {
-                true
-            }
-        });
-        for name in conflicts {
-            let entry = &entries[&name];
-            if entry["best"].as_array().is_none_or(|v| v.len() <= 1) {
-                public.insert(name);
-            } else {
-                let mut qualified = false;
-                for c in entry["candidates"].as_array().into_iter().flatten() {
-                    let d = by_id[&(c["id"].as_u64().unwrap() as usize)];
-                    if !d.export_path.is_empty() {
-                        public.insert(d.export_path.trim_start_matches("namespaces.").into());
-                        qualified = true;
-                    }
-                }
-                if !qualified {
-                    public.insert(name);
-                }
-            }
-        }
     }
     Ok(json!({"names":public,"entries":entries}))
 }

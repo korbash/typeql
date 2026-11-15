@@ -9,10 +9,12 @@ use crate::storage::CellNameKey;
 pub(crate) struct MetricKey {pub namespace:String,pub name:String,pub domain:String}
 #[derive(Clone,Debug,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
 #[serde(tag="kind")]
-pub(crate) enum SelectionCondition {RejectedNameCycle{cycles:Vec<Vec<MetricKey>>}}
+pub(crate) enum SelectionCondition {RejectedNameCycle{cycles:Vec<Vec<MetricKey>>},RejectedNameConflict{conflicts:Vec<NameConflict>},RejectedNameDomain{name:String}}
+#[derive(Clone,Debug,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
+pub(crate) struct NameConflict {pub name:String,pub bindings:Vec<CellNameKey>}
 impl SelectionCondition {
-    pub(crate) fn message(&self)->String {match self {Self::RejectedNameCycle{cycles}=>format!("cyclic metric names: {}",cycles.iter().map(|cycle|cycle.iter().map(|key|format!("{}.{}",key.namespace,key.name)).collect::<Vec<_>>().join(" -> ")).collect::<Vec<_>>().join("; "))}}
-    pub(crate) fn metrics(&self)->std::collections::BTreeSet<MetricKey> {match self {Self::RejectedNameCycle{cycles}=>cycles.iter().flatten().cloned().collect()}}
+    pub(crate) fn message(&self)->String {match self {Self::RejectedNameDomain{name}=>format!("metric {name} is not applicable to receiver domain"),Self::RejectedNameConflict{conflicts}=>format!("ambiguous metric {}",conflicts.iter().map(|conflict|conflict.name.as_str()).collect::<Vec<_>>().join(", ")),Self::RejectedNameCycle{cycles}=>format!("cyclic metric names: {}",cycles.iter().map(|cycle|cycle.iter().map(|key|format!("{}.{}",key.namespace,key.name)).collect::<Vec<_>>().join(" -> ")).collect::<Vec<_>>().join("; "))}}
+    pub(crate) fn metrics(&self)->std::collections::BTreeSet<MetricKey> {match self {Self::RejectedNameCycle{cycles}=>cycles.iter().flatten().cloned().collect(),Self::RejectedNameConflict{..}|Self::RejectedNameDomain{..}=>Default::default()}}
 }
 /// Transient selector output shared by execution, native presentation and LSP.
 /// The response/descriptor rows are not persisted or used as an origin index.
@@ -41,15 +43,17 @@ impl Evaluator {
         mut name:impl FnMut(&CellNameKey)->Result<Vec<(String,CellId)>>,
         mut fetch:impl FnMut(&CellId)->Result<(CellFormula,Completed)>,
     )->Result<Selection> {
+        if formula.operation=="scope" {return self.select_scope(formula,None,name,fetch);}
         let mut base=formula.clone();
         if let Some(lookup)=base.literals.get_mut("lookup").and_then(serde_json::Value::as_object_mut) {lookup.remove("condition");}
         let mut decision=self.select_candidates(&base,&mut name,&mut fetch)?;
+        if decision.formula.literals["lookup"]["condition"].is_object() {return Ok(decision);}
         let selected=&mut decision.formula;
         if let Some(condition)=self.name_cycle_condition(&decision.names,&mut name,&mut fetch)? {
             let receiver=selected.inputs.iter().find_map(|input|if let CellInput::Cell(cell)=input {Some(cell.clone())}else{None});
             let mut inputs=Vec::new();
             for input in &selected.inputs {
-                match input {CellInput::Name(_)=>inputs.push(input.clone()),CellInput::Cell(cell)=>if Some(cell)==receiver.as_ref() || matches!(fetch(cell)?.1.value,Value::Scope(_)) {inputs.push(input.clone());}}
+                match input {CellInput::Name(_)=>inputs.push(input.clone()),CellInput::Cell(cell)=>if Some(cell)==receiver.as_ref() || Self::scope_context(&fetch(cell)?.0)?.is_some() {inputs.push(input.clone());}}
             }
             selected.inputs=inputs;selected.literals["lookup"]["condition"]=serde_json::json!(condition);
             decision.names.clear();
@@ -110,10 +114,10 @@ impl Evaluator {
             .map_err(|error|crate::CoreError::Invalid(format!("lookup has no file Scope: {error}")))?;
         let mut scope=crate::scope::FileScope::default();let mut scope_cell=None;
         for (_,cell) in name(&scope_key)? {
-            if let Value::Scope(value)=fetch(&cell)?.1.value {scope=value;scope_cell=Some(cell);break;}
+            if let Some(context)=Self::scope_context(&fetch(&cell)?.0)? {scope=context;scope_cell=Some(cell);break;}
         }
         if scope_cell.is_none() {
-            for input in &formula.inputs {if let CellInput::Cell(cell)=input {if let Value::Scope(value)=fetch(cell)?.1.value {scope=value;scope_cell=Some(cell.clone());break;}}}
+            for input in &formula.inputs {if let CellInput::Cell(cell)=input {if let Some(context)=Self::scope_context(&fetch(cell)?.0)? {scope=context;scope_cell=Some(cell.clone());break;}}}
         }
         let wanted=formula.literals["lookup"]["name"].as_str();
         let (visible,mut checked)=crate::scope::visible_names(&scope,wanted,|namespace| {
@@ -132,6 +136,7 @@ impl Evaluator {
             checked.insert(key.clone());
             expanded.insert((key.clone(),visible.clone()),serde_json::json!({"key":key,"name":visible,"namespace":key.namespace}));
         }
+        let mut visible_bindings=BTreeMap::<String,Vec<(CellNameKey,CellId)>>::new();
         let mut declarations = Vec::new();
         let mut cells = Vec::new();
         let mut keys = Vec::new();
@@ -139,22 +144,32 @@ impl Evaluator {
             let key: CellNameKey = serde_json::from_value(fact["key"].clone())
                 .map_err(|e| crate::CoreError::Internal(e.to_string()))?;
             for (_,cell) in name(&key)? {
+                visible_bindings.entry(fact["name"].as_str().unwrap_or(&key.name).into()).or_default().push((key.clone(),cell.clone()));
                 let (_,value) = fetch(&cell)?;
                 // Even a rejected declaration has its original domain and
                 // declared result inputs. Selection must keep that candidate
-                // so its consumers inherit its first cause, using normal
-                // specificity/rank rules rather than an error-name fallback.
+                // so consumers inherit its first cause through the unique binding.
                 let dtype=match &value.r#type {StaticType::Metric(dtype)=>dtype.clone(),StaticType::Error=>match Self::metric_shape(&cell,&mut fetch)? {Some(dtype)=>dtype,None=>continue},_=>continue};
                 let domain = dtype.domain.restore(&mut self.sets)?;
                 // A failed inferred declaration has a domain but no result
-                // type. Resolution ranks domains only; preserve its candidate
-                // and original Error without inventing a static set type.
+                // type. Preserve the original Error without inventing a result type.
                 let result = match &dtype.result {Type::Absent=>String::new(),dtype=>dtype.restore(&mut self.sets)?};
                 let id = cells.len() + 1;
                 declarations.push(serde_json::json!({"id":id,"domain":domain,"result":result,"name":fact["name"].as_str().unwrap_or(&key.name),
                 "namespace":fact["namespace"],"semantic_id":cell.0,"eligible":true}));
                 cells.push(cell);
                 keys.push(key.clone());
+            }
+        }
+        for (visible,bindings) in visible_bindings {
+            if bindings.iter().map(|(_,cell)|cell).collect::<std::collections::BTreeSet<_>>().len()>1 {
+                let conflicting=bindings.clone();
+                let bindings=bindings.into_iter().map(|(key,_)|key).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+                let mut result=formula.clone();
+                result.inputs=std::iter::once(CellInput::Cell(receiver.clone())).chain(scope_cell.into_iter().map(CellInput::Cell)).chain(checked.into_iter().map(CellInput::Name)).collect();
+                result.literals["lookup"]["condition"]=serde_json::json!(SelectionCondition::RejectedNameConflict{conflicts:vec![NameConflict{name:visible,bindings}]});
+                let candidates=keys.into_iter().zip(cells).collect::<Vec<_>>();
+                return Ok(Selection{formula:result,names:conflicting,response:serde_json::json!({"value":{"candidates":[],"full":false,"names":[],"entries":{}}}),declarations,candidates});
             }
         }
         use crate::temporal::Builtins;
@@ -173,7 +188,22 @@ impl Evaluator {
         selections.sort_by(|(an,a),(bn,b)|an.cmp(bn).then_with(|| {
             let cell=|value:&serde_json::Value|value["id"].as_u64().and_then(|id|cells.get(id as usize-1));cell(a).cmp(&cell(b))
         }));
-        let selected=selections.iter().map(|(_,candidate)|candidate.clone()).collect::<Vec<_>>();
+        let mut selected=selections.iter().map(|(_,candidate)|candidate.clone()).collect::<Vec<_>>();
+        let mut condition=None;
+        if method=="resolve" && wanted.is_some() && selected.is_empty() {
+            if let Some(cell)=cells.first() {
+                if let StaticType::Metric(dtype)=fetch(cell)?.1.r#type {
+                    let nonnull=crate::set_ops::nonnull(&mut self.sets,&receiver_type,self.types.get("Null")?)?;
+                    let domain=dtype.domain.restore(&mut self.sets)?;
+                    if !self.sets.is_empty(&nonnull)? && self.sets.disjoint(&nonnull,&domain)? {
+                        // Keep the chosen metric input and checked Names for repair.
+                        // Only an actual emptiness proof rejects application.
+                        selected.push(serde_json::json!({"id":1,"path":[],"aliases":[]}));
+                        condition=Some(SelectionCondition::RejectedNameDomain{name:wanted.unwrap().into()});
+                    }
+                }
+            }
+        }
         let mut result = formula.clone();
         result.inputs = std::iter::once(CellInput::Cell(receiver.clone()))
             .chain(
@@ -198,6 +228,7 @@ impl Evaluator {
             result.literals["members"]=serde_json::json!(selections.iter().map(|(name,_)|name).collect::<Vec<_>>());
             result.literals["paths"]=serde_json::json!(selected.iter().map(|candidate|&candidate["path"]).collect::<Vec<_>>());
         }
+        if let Some(condition)=condition {result.literals["lookup"]["condition"]=serde_json::json!(condition);}
         result.literals["path"] = if selected.len() == 1 {
             selected[0]["path"].clone()
         } else {

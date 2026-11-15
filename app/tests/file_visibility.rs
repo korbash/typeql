@@ -59,7 +59,7 @@ fn own_export_without_use_is_not_visible_and_equal_domains_have_no_priority() {
 }
 #[test]
 fn independent_virtual_declarations_conflict_but_alias_and_structural_cse_survive() {
-    let source=format!("{BASE}ns.a=tq.metric(Item,tq.Number)");let report=Model::new(&[("demo/model.lua",&source)]).rebuild();assert!(report["errors"].to_string().contains("conflicting metric declaration"),"{}",report["errors"]);
+    let source=format!("{BASE}ns.a=tq.metric(Item,tq.Number)");let report=Model::new(&[("demo/model.lua",&source)]).rebuild();assert!(report["errors"].to_string().contains("duplicate export demo.a"),"{}",report["errors"]);
     let source=format!("{BASE}tq.use('demo');local x=Item.a+1;ns.one=x;ns.two=x;ns.three=Item.a+1;local other=tq.namespace('other');other.a=ns.a");
     let report=Model::new(&[("demo/model.lua",&source)]).rebuild();assert_eq!(report["errors"],json!([]));assert_eq!(named(&report,"demo","one"),named(&report,"demo","two"));assert_eq!(named(&report,"demo","one"),named(&report,"demo","three"));assert_eq!(named(&report,"demo","a"),named(&report,"other","a"));
 }
@@ -115,20 +115,27 @@ fn dot_only_api_rejects_named_local_signature_brackets_and_metric_calls() {
     let output=model.raw(&source);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
 }
 #[test]
-fn strict_domain_specificity_wins_independently_of_namespace() {
+fn nested_domains_conflict_until_import_names_are_distinct() {
     let model=Model::new(&[]);
-    let source="local tq=require('typeql');local core=tq.namespace('core');core.User=tq.dimension(tq.Number);local User=core.User;core.Bot=tq.dimension(tq.Number,{parent=User});local Bot=core.Bot;local broad=tq.namespace('broad');local narrow=tq.namespace('narrow');broad.a=tq.metric(User,tq.Number);narrow.a=tq.metric(Bot,tq.String);tq.use('narrow');tq.use('broad');assert(tq.is_subtype(tq.type_of(Bot.a),tq.String));assert(tq.is_subtype(tq.type_of(User.a),tq.Number));local number=User.a:round();assert(tq.is_subtype(tq.type_of(number),tq.Number))";
+    let source="local tq=require('typeql');local core=tq.namespace('core');core.User=tq.dimension(tq.Number);local User=core.User;core.Bot=tq.dimension(tq.Number,{parent=User});local Bot=core.Bot;local broad=tq.namespace('broad');local narrow=tq.namespace('narrow');broad.a=tq.metric(User,tq.Number);narrow.a=tq.metric(Bot,tq.String);tq.use('narrow');tq.use('broad');local expect=require('spec.native_support');expect.raises('ambiguous metric a',function() return Bot.a+1 end);expect.raises('ambiguous metric a',function() return User.a+1 end)";
     let output=model.raw(source);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+    let renamed=source.replace("tq.use('narrow')","tq.use('narrow',{rename={a='bot_a'}})");
+    let renamed=renamed.split("local expect=").next().unwrap().to_owned()+"assert(tq.is_subtype(tq.type_of(Bot.bot_a),tq.String));assert(tq.is_subtype(tq.type_of(User.bot_a),tq.String|tq.Null));assert(not tq.is_subtype(tq.type_of(User.bot_a),tq.String));assert(tq.is_subtype(tq.type_of(User.a:round()),tq.Number))";
+    let renamed=renamed+"core.Other=tq.dimension(tq.Number);local expect=require('spec.native_support');expect.raises('metric bot_a is not applicable',function() return core.Other.bot_a end)";
+    let output=model.raw(&renamed);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
 }
 #[test]
 fn incomparable_domains_conflict_with_both_declaration_places() {
     let source="local tq=require('typeql');local core=tq.namespace('core');core.User=tq.dimension(tq.Number);local User=core.User;core.Left=tq.dimension(tq.Number,{parent=User});core.Right=tq.dimension(tq.Number,{parent=User});local a=tq.namespace('a');local b=tq.namespace('b');a.value=tq.metric(core.Left,tq.Number);b.value=tq.metric(core.Right,tq.String);tq.use('a');tq.use('b');local out=tq.namespace('out');out.answer=User.value";
     let report=Model::new(&[("demo/model.lua",source)]).rebuild();assert!(report["errors"].to_string().contains("ambiguous metric value"),"{}",report["errors"]);assert!(report["errors"].as_array().unwrap().iter().any(|error|error["related"].as_array().is_some_and(|places|places.len()>=2)),"{}",report["errors"]);
+    // The visible binding conflict also precedes filtering out dimension values.
+    let mixed=source.replace("a.value=tq.metric(core.Left,tq.Number)","a.value=tq.Number");let model=Model::new(&[("demo/model.lua",&mixed)]);let report=model.rebuild();let value=model.rpc("typeql/inspect",json!({"cell":named(&report,"out","answer")}));assert!(value["result"]["value"]["Error"].as_str().is_some_and(|cause|cause.contains("ambiguous metric value")),"{value}");
+
 }
 #[test]
 fn same_namespace_virtual_dimensions_conflict_and_distinct_namespaces_remain_nominal() {
     let source="local tq=require('typeql');local ns=tq.namespace('demo');ns.User=tq.dimension(tq.Number);ns.User=tq.dimension(tq.Number)";
-    let report=Model::new(&[("demo/model.lua",source)]).rebuild();assert!(report["errors"].to_string().contains("conflicting dimension declaration"),"{}",report["errors"]);
+    let report=Model::new(&[("demo/model.lua",source)]).rebuild();assert!(report["errors"].to_string().contains("duplicate export demo.User"),"{}",report["errors"]);
     let source="local tq=require('typeql');local ns=tq.namespace('demo');local other=tq.namespace('other');ns.User=tq.dimension(tq.Number);other.User=tq.dimension(tq.Number);other.Alias=ns.User";
     let report=Model::new(&[("demo/model.lua",source)]).rebuild();assert_eq!(report["errors"],json!([]));assert_ne!(named(&report,"demo","User"),named(&report,"other","User"));assert_eq!(named(&report,"demo","User"),named(&report,"other","Alias"));
 }
@@ -159,10 +166,10 @@ fn name_cycle_long_and_fanout_components_diagnose_every_metric() {
     }
 }
 #[test]
-fn name_cycle_unselected_narrow_overload_does_not_poison_fully_applicable_wide_read() {
-    let source="local tq=require('typeql');local ns=tq.namespace('demo');ns.User=tq.dimension(tq.Number);local User=ns.User;ns.Bot=tq.dimension(tq.Number,{parent=User});local Bot=ns.Bot;tq.use('demo');ns.a=tq.metric(User,tq.Number);ns.a=Bot.a+1;local out=tq.namespace('out');out.answer=User.a+1";
-    let report=Model::new(&[("demo/model.lua",source)]).rebuild();cycle_names(&report,&["a"]);
-    assert!(!report["names"].as_array().unwrap().iter().any(|row|row[0].as_str().unwrap().starts_with("@error/") && row[2]["metadata"]["scope"]=="out"),"{}",report["errors"]);
+fn hiding_a_nested_domain_collision_preserves_the_unique_broad_read() {
+    let source="local tq=require('typeql');local ns=tq.namespace('demo');ns.User=tq.dimension(tq.Number);local User=ns.User;ns.Bot=tq.dimension(tq.Number,{parent=User});local Bot=ns.Bot;local broad=tq.namespace('broad');local narrow=tq.namespace('narrow');tq.use('broad');tq.use('narrow');broad.a=tq.metric(User,tq.Number);narrow.a=Bot.a+1;local out=tq.namespace('out');out.answer=User.a+1";
+    let model=Model::new(&[("demo/model.lua",source)]);let report=model.rebuild();assert!(report["errors"].to_string().contains("ambiguous metric a"),"{}",report["errors"]);
+    let repaired=model.save("demo/model.lua",&source.replace("tq.use('narrow')","tq.use('narrow',{hide={'a'}})"));assert_eq!(repaired["errors"],json!([]));
 }
 #[test]
 fn namespace_map_receives_rust_transformed_names_after_only_hide_rename_prefix_suffix() {
@@ -266,7 +273,9 @@ fn owner_only_raw_binary_barrier_remains_supported() {
 }
 #[test]
 fn late_file_use_after_actual_barrier_cannot_replay_a_stale_lua_branch() {
-    let provider=format!("{FOREIGN};local other=tq.namespace('other');other.a=tq.metric(core.Input,tq.Number);local alias=tq.namespace('alias');alias.a=core.a").replace(";return true;",";");
+    // The late import adds a distinct visible name: this tests changed barrier
+    // observations, independently of the unique-name collision diagnostic.
+    let provider=format!("{FOREIGN};local other=tq.namespace('other');other.external=tq.metric(core.Input,tq.Number);local alias=tq.namespace('alias');alias.a=core.a").replace(";return true;",";");
     let prefix="local tq=require('typeql');require('demo.provider');local Input=tq.import('core','Input');tq.use('core');local view=Input:interface();local count=#view.metrics;";
     let clean=format!("{prefix}tq.use('core');return true");let model=Model::new(&[("demo/model.lua",&clean),("demo/provider.lua",&provider)]);assert_eq!(model.rebuild()["errors"],json!([]));
     let equivalent=format!("{prefix}tq.use('alias');return true");let same=model.save("demo/model.lua",&equivalent);assert_eq!(same["errors"],json!([]));assert_eq!(same["attempt"]["modules"],json!(["demo.model"]));
@@ -338,4 +347,35 @@ fn namespace_saved_provider_substitution_repairs_original_errors_without_consume
 fn namespace_disjoint_own_publication_keeps_the_same_observed_read_without_lua_replay() {
     let reader="local tq=require('typeql');tq.use('core');tq.use('out');local D1=tq.import('core','D1');local D2=tq.import('core','D2');local read=D1:interface();local f=assert(io.open('calls','ab'));f:write('x');f:close();tq.namespace('out').seen=D2.base2*0+1;return true";
     let model=Model::new(&[("demo/model.lua","require('demo.common');require('demo.reader');return true"),("demo/common.lua",TWO_DOMAINS),("demo/reader.lua",reader)]);let report=model.rebuild();assert_eq!(report["errors"],json!([]));assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x","adding an own disjoint Name changes only the checked inventory, not the observed result");
+}
+
+#[test]
+fn same_namespace_different_domains_are_rejected_and_first_binding_survives() {
+    let source="local tq=require('typeql');local ns=tq.namespace('demo');ns.User=tq.dimension(tq.Number);ns.Other=tq.dimension(tq.Number);ns.a=tq.metric(ns.User,tq.Number);ns.a=tq.metric(ns.Other,tq.String);return true";
+    let report=Model::new(&[("demo/model.lua",source)]).rebuild();assert!(report["errors"].to_string().contains("duplicate export demo.a"),"{}",report["errors"]);
+    assert!(report["errors"].as_array().unwrap().iter().any(|error|error["related"].as_array().is_some_and(|places|places.len()==2)),"{}",report["errors"]);
+}
+#[test]
+fn shared_unused_scope_conflicts_belong_to_both_readers_and_repair_without_replay() {
+    let base="local tq=require('typeql');local core=tq.namespace('core');core.User=tq.dimension(tq.Number);core.Other=tq.dimension(tq.Number);local a=tq.namespace('a');a.value=tq.metric(core.User,tq.Number);a.good=tq.metric(core.User,tq.Number);local b=tq.namespace('b');b.other=tq.metric(core.Other,tq.String);return true";
+    let reader="local tq=require('typeql');tq.use('a');tq.use('b');local User=tq.import('core','User');tq.file_namespace().good=User.good;return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.left');require('demo.right');return true"),("demo/provider.lua",base),("demo/left.lua",reader),("demo/right.lua",reader)]);
+    let first=model.rebuild();assert_eq!(first["errors"],json!([]));
+    let scopes=|report:&Value| report["names"].as_array().unwrap().iter().filter(|row|row[0]=="@project/file-scopes" && (row[1].as_str().unwrap().ends_with("left.lua")||row[1].as_str().unwrap().ends_with("right.lua"))).map(|row|row[2]["cell"].clone()).collect::<Vec<_>>();
+    let shared=scopes(&first);assert_eq!(shared.len(),2);assert_eq!(shared[0],shared[1]);
+    let bad=base.replace("b.other=","b.value=");let conflict=model.save("demo/provider.lua",&bad);
+    for module in ["demo.left","demo.right"] {assert!(conflict["names"].as_array().unwrap().iter().any(|row|row[0]==format!("@error/{module}")),"{}",conflict["errors"]);}
+    assert!(conflict["errors"].to_string().contains("ambiguous metric value"),"{}",conflict["errors"]);
+    for namespace in ["file:demo/left","file:demo/right"] {
+        let good=model.rpc("typeql/inspect",json!({"cell":named(&conflict,namespace,"good")}));assert!(good["result"]["value"].get("Error").is_none(),"unrelated name inherited Scope error: {good}");
+    }
+    let check=model.command(&["check"]);assert!(!check.status.success());assert!(String::from_utf8_lossy(&check.stdout).contains("ambiguous metric value"));
+    let repaired=model.save("demo/provider.lua",base);assert_eq!(repaired["errors"],json!([]));assert_eq!(scopes(&repaired),shared);
+    for namespace in ["file:demo/left","file:demo/right"] {
+        let good=model.rpc("typeql/inspect",json!({"cell":named(&repaired,namespace,"good")}));assert!(good["formula"]["inputs"].as_array().unwrap().contains(&json!({"Cell":shared[0]})),"member retained an obsolete erroneous Scope input: {good}");
+    }
+    let executed=repaired["attempt"]["modules"].as_array().unwrap();
+    for reader in ["demo.left","demo.right"] {assert!(!executed.contains(&json!(reader)),"Scope and members repair through graph substitution without reader Lua: {executed:?}");}
+    let body=base.replace("tq.String","tq.Number");let unchanged=model.save("demo/provider.lua",&body);assert_eq!(unchanged["errors"],json!([]));assert_eq!(scopes(&unchanged),shared);
+    let extra=body.replace("return true","b.unique=tq.Number;return true");let new_name=model.save("demo/provider.lua",&extra);assert_eq!(new_name["errors"],json!([]));assert_eq!(scopes(&new_name),shared);
 }

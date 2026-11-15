@@ -36,21 +36,26 @@ function M.restore(state)
   local value=setmetatable({}, {
     __index=function(self,key)
       if methods[key] then return methods[key] end
-      local ns=spaces[self];if ns.values[key]~=nil then return ns.values[key] end
+      local ns=spaces[self]
       local result=request('namespace_member',ns,key)
       if result==J.null then return nil end
+      local callable=ns.values[key]
+      if type(callable)=='function' and require('typeql.native').request{operation='module_graph',method='resolve',value=declarations.symbol(callable)}==result then return callable end
       return require('typeql.runtime.definitions').get_reference(result)
     end,
     __newindex=function(self,name,value)
-      assert(type(name)=='string' and name:match('^[%a_][%w_]*$'),'export name must be an identifier')
-      assert(D().is(value) or type(value)=='function','namespace exports must be dimensions, metrics or functions')
       local ns=spaces[self];local where=D().scope.location()
-      declarations.bind_virtual(value,ns.name,name,where)
-      declarations.export(self,name,value,where)
-      ns.values[name]=value;ns.definitions[name]=where
+      local valid=declarations.export(self,name,value,where)
+      if valid and type(value)=='function' and ns.values[name]==nil then ns.values[name]=value end
       local ps=M.project(ns.project);ps.revision=ps.revision+1
     end,
-    __pairs=function(self) return pairs(spaces[self].values) end,__metatable=false})
+    __pairs=function(self)
+      local ns=spaces[self];local members={}
+      local names=require('typeql.native').request{operation='module_graph',method='namespace_names',namespace=ns.name,views=J.array()}
+      for _,name in ipairs(names) do members[name]=self[name] end
+      for name,value in pairs(ns.values) do if type(value)=='function' then members[name]=self[name] end end
+      return pairs(members)
+    end,__metatable=false})
   spaces[value]=state;local ps=M.project(state.project);ps.spaces[state.name]=value;ps.order[#ps.order+1]=state.name
   return value
 end

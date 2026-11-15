@@ -72,6 +72,8 @@ describe('Project namespaces',function()
     expect.raises('non-empty string',function() tq.namespace('bad\0name') end)
     expect.raises('identifier',function() core['bad.name']=tq.Number end)
     expect.raises('identifier',function() core[1]=tq.Number end)
+    expect.raises('identifier',function() core[{}]=tq.Number end)
+    expect.raises('identifier',function() core['']=tq.Number end)
     for _,invalid in ipairs{false,1,'value',{},core} do
       expect.raises('dimensions, metrics or functions',function() core.invalid=invalid end)
     end
@@ -119,31 +121,41 @@ describe('Project namespaces',function()
     expect.contains(tq.compile_sql(core.query()),'UNION ALL')
     expect.truthy(tq.compile_sql(raw.Items.double))
   end)
-  it.skip('shares registration with export and reports the first binding on every replacement',"step 4: removed project/named-local or lexical-catalogue fixture; file namespace selection is active in app/tests/file_visibility.rs",function()
-    local p=tq.project()
-    local ns=p:namespace('core')
+  it('shares registration with export and reports the first binding on every replacement',function()
+    local ns=tq.namespace('NamespaceReplacement')
     local first_line=debug.getinfo(1,'l').currentline+1
     ns.Value=tq.Number
-    local revision=N.revision(p)
-    p:export{core={Value=tq.Number,Text=tq.String}}
-    ns.Value=tq.Number -- Re-registering the same object is harmless.
-    expect.equal(N.revision(p),revision+1)
-    local function duplicate(callback,name,line)
-      local before=N.revision(p)
-      local ok,message=pcall(callback)
-      expect.falsy(ok)
-      expect.contains(message,'duplicate export core.'..name)
-      expect.contains(message,'spec/namespaces_spec.lua:'..line)
-      expect.equal(N.revision(p),before)
+    ns.Value=tq.Number
+    local first=named(named(N.catalog(),'NamespaceReplacement').exports,'Value').definition
+    expect.equal(first.line,first_line)
+    local function duplicate(value)
+      expect.raises('duplicate export NamespaceReplacement.Value',function() ns.Value=value end)
+      expect.equal(ns.Value,tq.Number)
+      local current=named(named(N.catalog(),'NamespaceReplacement').exports,'Value').definition
+      expect.equal(current.path,first.path);expect.equal(current.line,first.line)
+      local errors=require('typeql.native').request{operation='module_graph',method='diagnostics'}
+      local found=false
+      for _,diagnostic in ipairs(errors) do
+        if diagnostic.message:find('duplicate export NamespaceReplacement.Value',1,true) then
+          for _,place in ipairs(diagnostic.related or {}) do
+            if place.path==first.path and place.line==first.line then found=true end
+          end
+        end
+      end
+      expect.truthy(found,'replacement must retain the first declaration location')
     end
-    duplicate(function() ns.Value=tq.String end,'Value',first_line)
-    duplicate(function() ns.Value=nil end,'Value',first_line)
-    duplicate(function() p:export{core={Value=tq.String}} end,'Value',first_line)
+    duplicate(tq.String);duplicate(nil);duplicate(function() return true end)
+    local action=function() return true end
+    ns.Action=action;ns.Action=action
+    expect.truthy(rawequal(ns.Action,action))
+    expect.raises('duplicate export NamespaceReplacement.Action',function() ns.Action=tq.Number end)
+    expect.raises('step 5: callable replacement is unsupported',function() ns.Action=function() return false end end)
+    expect.truthy(rawequal(ns.Action,action))
+    -- The successful callback observes only its own operation references.
+    local records=require('typeql.runtime.declarations');local close=records.error_scope()
+    ns.Value=tq.Number
+    require('typeql.native').request{operation='module_graph',method='check',references=close()}
     expect.equal(ns.Value,tq.Number)
-    local text=named(N.catalog(p)[1].exports,'Text')
-    duplicate(function() ns.Text=tq.Number end,'Text',text.exportDefinition.line)
-    expect.contains(text.exportDefinition.path,'spec/namespaces_spec.lua')
-    expect.equal(ns.Text,tq.String)
   end)
   it.skip('instantiates one required module independently for different projects',"step 4: legacy project namespace publication/lookup cannot resolve its native export descriptor: unresolved graph reference @typeql:2:2871",function()
     local module=require('spec.namespace_fixture')

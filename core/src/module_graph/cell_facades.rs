@@ -97,7 +97,7 @@ pub(super) fn complete_record(record:&Value,formula:CellFormula)->Result<CellId>
     let scope=if formula.operation=="formula" {formula.inputs.first().and_then(|input|if let crate::storage::CellInput::Cell(cell)=input {Some(cell.0.clone())}else{None}).unwrap_or_default()}else{String::new()};
     let selection=matches!(formula.operation.as_str(),"member"|"lookup-read").then(||formula.clone());
     let cell=complete(formula)?;
-    let mut metadata=json!({"diagnostic":record["location"]});
+    let mut metadata=json!({"diagnostic":record["location"],"related":record["related"]});
     if let Some(formula)=selection {
         if matches!(crate::context::with(|c|c.store.cell_result_required(&cell))?.value,crate::semantic_plan::values::Value::Error(ref cause) if cause.starts_with("ambiguous metric")) {
             let mut evaluator=cell_evaluator()?;

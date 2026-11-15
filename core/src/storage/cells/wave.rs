@@ -69,7 +69,7 @@ impl Store {
         &self,
         replacements: BTreeMap<CellId, CellId>,
         changed_names: &BTreeSet<NameKey>,
-        mut select: impl FnMut(&Formula) -> Result<Formula>,
+        mut select: impl FnMut(&Formula,&BTreeSet<NameKey>) -> Result<Formula>,
         mut evaluate: impl FnMut(&Formula) -> Result<(Formula, CellResult)>,
     ) -> Result<Wave> {
         let mut updated_names = changed_names.clone();
@@ -112,7 +112,7 @@ impl Store {
             let mut dependencies=BTreeSet::new();
             for input in &formula.inputs {
                 let Input::Cell(input)=input else {continue};
-                if lookup && Some(input)!=receiver && !matches!(self.cell_result_required(input)?.value,crate::semantic_plan::values::Value::Scope(_)) {continue;}
+                if lookup && Some(input)!=receiver && !self.cell_formula(input)?.is_some_and(|formula|formula.operation=="scope") {continue;}
                 if affected.contains(input) {dependencies.insert(input.clone());}
             }
             for dependency in &dependencies {wake.entry(dependency.clone()).or_default().insert(id.clone());}
@@ -129,7 +129,7 @@ impl Store {
             for input in &mut formula.inputs {if let Input::Cell(cell)=input {if let Some(new)=wave.replacements.get(cell) {if cell!=new {*cell=new.clone();substituted=true;}}}}
             let name_changed=formula.inputs.iter().any(|input|matches!(input,Input::Name(key) if updated_names.contains(key)));
             if substituted || name_changed {
-                let selected=select(&formula)?;
+                let selected=select(&formula,&updated_names)?;
                 let dependencies=selected.inputs.iter().filter_map(|input|if let Input::Cell(cell)=input {Some(cell)}else{None}).filter(|cell|affected.contains(*cell) && !done.contains(*cell)).cloned().collect::<BTreeSet<_>>();
                 if !dependencies.is_empty() {
                     for dependency in &dependencies {wake.entry(dependency.clone()).or_default().insert(old.clone());}
@@ -201,7 +201,7 @@ mod tests {
         let mut previous=root;
         for value in [-1,-2,1,-1,1] {
             let next=put(&db,"literal",vec![],value);
-            let wave=db.cell_substitute(BTreeMap::from([(input,next.clone())]),&BTreeSet::new(),|formula|Ok(formula.clone()),|formula| {
+            let wave=db.cell_substitute(BTreeMap::from([(input,next.clone())]),&BTreeSet::new(),|formula,_|Ok(formula.clone()),|formula| {
                 let Input::Cell(input)=&formula.inputs[0] else{panic!("cell input")};
                 let value=super::test_value(&db.cell_result_required(input)?.value).as_i64().unwrap();
                 let result=if value<0 {Completed::new(OwnedValue::Error(format!("cause {value}")),StaticType::Error)?}else{super::test_result(json!(value))};
@@ -252,7 +252,7 @@ mod tests {
             .cell_substitute(
                 BTreeMap::from([(a.clone(), new_a)]),
                 &BTreeSet::new(),
-                |formula|Ok(formula.clone()),
+                |formula,_|Ok(formula.clone()),
                 |formula| {
                     *calls.entry(formula.operation.clone()).or_default() += 1;
                     let mut sum = 0;
@@ -302,7 +302,7 @@ mod tests {
         .unwrap();
         let candidate = put(&db, "literal", vec![], 9);
         let wave = db
-            .cell_substitute(BTreeMap::new(), &BTreeSet::from([key]), |formula|Ok(formula.clone()), |formula| {
+            .cell_substitute(BTreeMap::new(), &BTreeSet::from([key]), |formula,_|Ok(formula.clone()), |formula| {
                 let mut formula = formula.clone();
                 formula.inputs.push(Input::Cell(candidate.clone()));
                 Ok((formula, super::test_result(json!(9))))
@@ -367,7 +367,7 @@ mod tests {
         assert!(db.cell_retarget_candidate(&key_a, "", &old, &new).unwrap());
         let mut calls = 0;
         let wave = db
-            .cell_substitute(BTreeMap::new(), &BTreeSet::from([key_a]), |formula|Ok(formula.clone()), |formula| {
+            .cell_substitute(BTreeMap::new(), &BTreeSet::from([key_a]), |formula,_|Ok(formula.clone()), |formula| {
                 calls += 1;
                 let mut formula = formula.clone();
                 for input in &mut formula.inputs {
