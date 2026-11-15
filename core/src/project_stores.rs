@@ -68,11 +68,19 @@ impl Stores {
         if address == 0 {
             return Ok(root.clone());
         }
-        self.children
+        let child = self.children
             .borrow()
             .get(&address)
             .cloned()
-            .ok_or_else(|| "unknown temporary project store".into())
+            .ok_or("unknown temporary project store")?;
+        // A disposable project keeps its own store. The executing module is a
+        // request context shared across those stores, not a project to reuse.
+        if let Some((module, factory)) = root.store.saved_name_context() {
+            child.store.saved_name_scope(&module, factory, false)?;
+        } else {
+            child.store.saved_names_end();
+        }
+        Ok(child)
     }
     fn symbol(&self, name: &str) -> Option<u16> {
         let symbols = self.symbols.borrow();
@@ -416,4 +424,47 @@ pub(crate) fn dispatch(request: Value) -> Result<Value> {
             crate::module_graph::single(request)
         }
     })
+}
+
+#[cfg(test)]
+mod script_context_tests {
+    use super::*;
+    #[test]
+    fn script_modules_own_independent_project_errors_and_end_with_the_command() {
+        for finish in ["commit", "abort"] {
+            let directory=std::env::temp_dir().join(format!("typeql-script-context-{}-{:?}",std::process::id(),std::time::SystemTime::now()));
+            std::fs::create_dir_all(&directory).unwrap();
+            let script=directory.join("script.lua");std::fs::write(&script,"return true").unwrap();
+            let mut engine=crate::Engine::memory().unwrap();
+            engine.configure(crate::EngineInputs{root:directory.clone(),engine_hash:crate::ENGINE_HASH.into(),..Default::default()}).unwrap();
+            engine.command("begin").unwrap();
+            engine.script_module_begin(script.to_str().unwrap()).unwrap();
+            let root=engine.0.clone();
+            let first=root.project_stores.memory(&root).unwrap();
+            let second=root.project_stores.memory(&root).unwrap();
+            assert_ne!(first,second);
+            let first=root.project_stores.context(&root,first).unwrap();
+            let second=root.project_stores.context(&root,second).unwrap();
+            assert!(!Rc::ptr_eq(&first,&second));
+            for child in [&first,&second] {
+                assert_eq!(child.store.saved_name_context(),Some(("script".into(),false)));
+                let cell=child.store.cell_put(&crate::storage::CellFormula{operation:"error".into(),inputs:vec![],literals:json!("cause")}).unwrap();
+                child.store.cell_complete(&cell,&crate::semantic_plan::values::Completed::new(crate::semantic_plan::values::Value::Error("cause".into()),crate::semantic_plan::values::StaticType::Error).unwrap()).unwrap();
+                child.store.cell_bind_error("failure",crate::storage::CellName{cell,metadata:json!({"diagnostic":{"path":"different-source.lua","line":4}})}).unwrap();
+                assert_eq!(child.store.cell_members("@error/script").unwrap().len(),1);
+                assert!(child.store.cell_members("@error/different-source.lua").unwrap().is_empty());
+            }
+            engine.command(finish).unwrap();
+            assert!(engine.0.store.saved_name_context().is_none());
+            assert!(first.store.saved_name_context().is_none());
+            assert!(second.store.saved_name_context().is_none());
+            engine.command("begin").unwrap();
+            assert!(engine.0.store.saved_name_context().is_none(),"a plain command must not inherit the script owner");
+            let unowned=engine.request(json!({"operation":"module_graph","method":"module_failure","path":"unowned.lua","message":"unowned failure"})).unwrap_err();
+            assert!(matches!(unowned,CoreError::Internal(_)),"{unowned}");
+            assert_eq!(engine.command("commit").unwrap_err(),unowned,"an Internal failure must remain sticky until rollback");
+            engine.command("abort").unwrap();
+            std::fs::remove_dir_all(directory).unwrap();
+        }
+    }
 }

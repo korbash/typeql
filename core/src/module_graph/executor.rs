@@ -191,6 +191,8 @@ pub(crate) fn single(request: Value) -> Result<Value> {
 }
 impl Graph {
     fn observe_materialization(&mut self, value: &Value) -> Result<()> {
+        // Finish earlier mutations before attaching this read. They must not
+        // schedule the new reader retroactively.
         if crate::context::with(|c|c.store.cell_names_active()) {self.saved_cell_wave()?;}
         let Some(id)=value.as_u64() else {return Ok(())};
         let Some(cell)=self.cells.get(&id) else {return Ok(())};

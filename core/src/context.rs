@@ -109,6 +109,7 @@ impl CoreContext {
                 self.command.set(false);
                 self.store.finish_command()?;
                 self.clear_decoded();
+                self.store.saved_names_end();
                 Ok(())
             }
             "abort" => {

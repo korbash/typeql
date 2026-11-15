@@ -41,6 +41,9 @@ pub(in crate::storage) struct Draft {
     changes: BTreeMap<(String, String), BTreeSet<CellId>>,
 }
 impl Store {
+    pub(crate) fn saved_name_context(&self) -> Option<(String, bool)> {
+        self.saved_name_owner.borrow().clone()
+    }
     pub(crate) fn saved_names_begin(&self, module: &str) -> Result<()> {
         if self.name_draft.borrow().is_some() {
             return Err("name publication already active".into());
@@ -59,6 +62,10 @@ impl Store {
         factory: bool,
         replace: bool,
     ) -> Result<()> {
+        // Retain old candidates until this execution replaces their key or
+        // finishes. A barrier midway through Lua must not publish the temporary
+        // absence of declarations that have not executed yet. All scopes share
+        // the rebuild's outer transaction.
         let (first, replace_errors) = {
             let mut current = self.name_draft.borrow_mut();
             if let Some(draft) = current.as_mut().filter(|draft| draft.wave) {
@@ -111,6 +118,8 @@ impl Store {
         Ok(())
     }
     pub(crate) fn saved_name_scope_finish(&self, module: &str, factory: bool) -> Result<Vec<NameKey>> {
+        // Only completion proves that the remaining keys were not redeclared;
+        // remove this module/phase's candidates while preserving other owners.
         let keys=self.name_draft.borrow_mut().as_mut().and_then(|draft|draft.retiring.remove(&(module.into(),factory))).unwrap_or_default();
         for key in &keys {
             let mut values=self.cell_candidates(&key.namespace,&key.name)?;
@@ -206,6 +215,8 @@ impl Store {
     }
     pub(crate) fn cell_names_active(&self) -> bool {self.name_draft.borrow().is_some()}
     pub(crate) fn cell_queue_module_users(&self, modules: impl IntoIterator<Item=String>) {
+        // This transient frontier is consumed by the current rebuild. The
+        // durable subscriptions remain solely in cells.users/names.users.
         if let Some(draft)=self.name_draft.borrow_mut().as_mut() {draft.pending_modules.extend(modules);}
     }
     pub(crate) fn cell_take_module_users(&self) -> BTreeSet<String> {
@@ -513,15 +524,38 @@ impl Store {
             .borrow()
             .as_ref()
             .map(|(module, _)| module.clone());
-        let module = match (value.metadata["declared_by"].as_str(), current) {
-            (Some(module), _) => module.to_owned(),
-            (None, Some(module)) => module,
-            (None, None) => {
-                let path = value.metadata["diagnostic"]["path"].clone();
-                value.metadata["declared_by"] = path.clone();
-                path.as_str().unwrap_or_default().to_owned()
+        let explicit = value.metadata["declared_by"].as_str().filter(|module| !module.is_empty());
+        let module = if let Some(module) = explicit {
+            module.to_owned()
+        } else if let Some(module) = current {
+            module
+        } else {
+            // During graph-only recomputation there is no executing Lua module.
+            // Recover the operation's owner from its existing Name candidates,
+            // matching diagnostic context so an unrelated CSE alias cannot
+            // accidentally acquire another module's error.
+            let mut owners = BTreeSet::new();
+            for user in self.cell_users(&value.cell)? {
+                let User::Name { key, declared_by } = user else { continue };
+                if declared_by.is_empty() { continue; }
+                for candidate in self.cell_candidates(&key.namespace, &key.name)? {
+                    if value.metadata["diagnostic"].is_object()
+                        && candidate.cell == value.cell && owner(&candidate) == declared_by
+                        && (candidate.metadata["definition"] == value.metadata["diagnostic"]
+                            || candidate.metadata["diagnostic"] == value.metadata["diagnostic"])
+                    {
+                        owners.insert(declared_by.clone());
+                    }
+                }
             }
+            if owners.len() != 1 {
+                return Err(crate::CoreError::Internal(
+                    "error result has no unambiguous module owner".into(),
+                ));
+            }
+            owners.pop_first().unwrap()
         };
+        value.metadata["declared_by"] = json!(module);
         self.cell_bind(&error_namespace(&module), name, &value)
     }
     /// A diagnostic is an ordinary Name user of the erroneous operation.
@@ -662,6 +696,29 @@ impl Store {
 #[cfg(test)]
 mod saved_wave_tests {
     use super::*;
+    #[test]
+    fn errors_outside_execution_use_the_matching_candidate_owner_never_a_filepath() {
+        let store=Store::memory().unwrap();
+        let cell=store.cell_put(&Formula{operation:"error".into(),inputs:vec![],literals:json!("cause")}).unwrap();
+        store.cell_complete(&cell,&super::test_result(json!({"error":"cause"}))).unwrap();
+        for (module,path) in [("owner","/owner.lua"),("unrelated","/other.lua")] {
+            store.cell_bind("shared",module,&Name{cell:cell.clone(),metadata:json!({"declared_by":module,"definition":{"path":path,"line":3}})}).unwrap();
+        }
+        store.cell_bind_error("cause",Name{cell:cell.clone(),metadata:json!({"diagnostic":{"path":"/owner.lua","line":3}})}).unwrap();
+        let errors=store.cell_members("@error/owner").unwrap();
+        assert_eq!(errors.len(),1);
+        assert_eq!(errors[0].1.metadata["declared_by"],"owner");
+        assert!(store.cell_members("@error/unrelated").unwrap().is_empty());
+        assert!(store.cell_members("@error//owner.lua").unwrap().is_empty());
+        let error=store.cell_bind_error("orphan",Name{cell:cell.clone(),metadata:json!({"diagnostic":{"path":"/absent.lua","line":1}})}).unwrap_err();
+        assert!(matches!(error,crate::CoreError::Internal(_)),"{error}");
+        assert!(store.cell_members("@error//absent.lua").unwrap().is_empty());
+        let error=store.cell_bind_error("no_context",Name{cell:cell.clone(),metadata:json!({})}).unwrap_err();
+        assert!(matches!(error,crate::CoreError::Internal(_)),"{error}");
+        store.cell_bind("shared","ambiguous",&Name{cell:cell.clone(),metadata:json!({"declared_by":"another","definition":{"path":"/owner.lua","line":3}})}).unwrap();
+        let error=store.cell_bind_error("ambiguous",Name{cell,metadata:json!({"diagnostic":{"path":"/owner.lua","line":3}})}).unwrap_err();
+        assert!(matches!(error,crate::CoreError::Internal(_)),"{error}");
+    }
     fn module(store: &Store, name: &str, value: Option<u64>) {
         let id = store
             .selected_id(Role::Definition, &format!("module:{name}"))

@@ -175,6 +175,8 @@ impl Store {
             }
         }
         for (old, new) in &wave.replacements {
+            // Lua observes immutable read results, not the whole lexical
+            // inventory: an unchanged selected Cell does not schedule it.
             if old != new {
                 for user in self.cell_users(old)? {
                     if let User::Module(module) = user {

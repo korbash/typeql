@@ -444,7 +444,7 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
                 let _guard = CommandGuard(active.clone());
                 if let Err(error) = channel
                     .borrow_mut()
-                    .exchange(json!({"operation":"storage","method":"begin"}))
+                    .begin_command()
                 {
                     let mut values = failure(lua, error)?;
                     values.pop_front();
@@ -638,6 +638,11 @@ pub fn check_files(files: &[String]) -> Result<i32, String> {
 pub fn run(arguments: &[String]) -> Result<i32, String> {
     let channel = Rc::new(RefCell::new(Transport::open().map_err(|e| e.to_string())?));
     if arguments.first().is_some_and(|s| s == "--run") {
+        let script = arguments.get(1).ok_or("usage: typeql --run SCRIPT [ARGS]")?;
+        let script = std::path::absolute(script).map_err(|e|e.to_string())?;
+        // Invocation context comes from Rust's explicit entrypoint, never from
+        // a failing expression's source location or Lua debug inspection.
+        channel.borrow_mut().script_context(crate::platform::normalized(&script));
         let vm = Vm::new(channel, false).map_err(|e| e.to_string())?;
         let args = vm.lua.create_table().map_err(|e| e.to_string())?;
         for (i, arg) in arguments[1..].iter().enumerate() {

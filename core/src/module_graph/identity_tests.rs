@@ -163,6 +163,8 @@ fn inference_shape_reuses_input_types_after_formula_changes() {
 fn shared_error_cells_preserve_each_references_original_cause() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
+    // Rejections are emitted during saved module execution, as in production.
+    engine.saved_names_begin("errors").unwrap();
     engine.with(|| crate::context::with(|c| {
         let mut graph = c.module_graph.borrow_mut();
         for (reference, cause, line) in [("@typeql:first", "missing-first", 1), ("@typeql:second", "missing-second", 2)] {
@@ -176,6 +178,7 @@ fn shared_error_cells_preserve_each_references_original_cause() {
         {"kind":"member","ref":"@typeql:first-dependent","receiver":"@typeql:first-member","name":"next","location":{"path":"errors.lua","line":5}},
         {"kind":"member","ref":"@typeql:second-dependent","receiver":"@typeql:second-member","name":"next","location":{"path":"errors.lua","line":6}}
     ]})).unwrap();
+    engine.saved_names_finish().unwrap();
     for (reference, cause) in [
         ("first-dependent", "missing-first"),
         ("second-dependent", "missing-second"),
@@ -189,6 +192,8 @@ fn shared_error_cells_preserve_each_references_original_cause() {
 fn error_results_distinguish_causes_and_ignore_declaration_locations() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
+    // Source locations are presentation; the executing module owns the errors.
+    engine.saved_names_begin("errors").unwrap();
     engine
         .with(|| {
             crate::context::with(|c| {
@@ -216,6 +221,7 @@ fn error_results_distinguish_causes_and_ignore_declaration_locations() {
             })
         })
         .unwrap();
+    engine.saved_names_finish().unwrap();
     for (reference, message) in [("@typeql:a", "first cause"), ("@typeql:b", "second cause")] {
         let error = engine
             .request(json!({"operation":"module_graph","method":"check","references":[reference]}))

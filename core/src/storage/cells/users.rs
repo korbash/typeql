@@ -7,8 +7,9 @@ pub(in crate::storage) const NAME_USERS: MultimapTableDefinition<(&str, &str), &
 pub(in crate::storage) const REFCOUNT: TableDefinition<&str, u64> =
     TableDefinition::new("cells.refcount");
 
-/// Forward observations on the existing module record service its ModuleUser
-/// edges. Phase allows an entry factory execution to replace only its own reads.
+/// Direct observations exist only to detach the previous ModuleUser edges.
+/// They are not versions, freshness checks, or another dependency index. Phase
+/// lets an entry factory replace its reads independently of the module body.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct ModuleRead {
     pub input: Input,

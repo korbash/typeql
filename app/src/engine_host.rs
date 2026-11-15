@@ -158,7 +158,7 @@ impl Host {
                                 state.refreshes.push_back((workspace, snapshot, answer))
                             }
                             Some(Message::Stats(answer)) => {
-                                let mut stats=state.stats();stats["saved_script_reserved"]=json!(state.sessions.values().any(|session|session.script));
+                                let mut stats=state.stats();stats["saved_script_reserved"]=json!(state.sessions.values().any(Session::saved_script));
                                 let _ = answer.send(Ok(stats));
                             }
                             Some(Message::EnvironmentNames(answer)) => { let mut names=std::collections::BTreeSet::new();for engine in state.engines.values() { if let Ok(found)=engine.engine.environment_names() { names.extend(found); } } let _=answer.send(Ok(json!(names))); }
@@ -439,6 +439,7 @@ struct Session {
     environment: BTreeMap<String, Option<String>>,
 }
 impl Session {
+    fn saved_script(&self) -> bool { self.script && self.engine == Some(1) }
     fn observed(&self) -> Value {
         json!({"files":self.files,"file_modes":self.file_modes,"environment":self.environment})
     }
@@ -528,7 +529,9 @@ impl State {
                 executor_session: None,
             },
         );
-        self.sessions.get_mut(&session).unwrap().engine = Some(id);
+        let entry = self.sessions.get_mut(&session).unwrap();
+        entry.engine = Some(id);
+        entry.script = true;
         Ok(id)
     }
     fn inputs(&self) -> EngineInputs {
@@ -627,7 +630,7 @@ impl State {
         }
     }
     fn saved_available(&self) -> bool {
-        self.engines[&1].owner.is_none() && !self.sessions.values().any(|session| session.script)
+        self.engines[&1].owner.is_none() && !self.sessions.values().any(Session::saved_script)
     }
     fn script_available(&self) -> bool {
         self.saved_available() && !self.rebuilding
@@ -1190,6 +1193,10 @@ impl State {
         }
         let method = call["method"].as_str().unwrap_or("");
         if call["operation"] == "storage" && matches!(method, "begin" | "commit" | "abort") {
+            let script = call["script_path"].as_str();
+            if script.is_some() && (method != "begin" || !entry.script) {
+                return Err("script execution context requires a script session".into());
+            }
             if packet.engine == 1 && self.rebuilding {
                 return match method {
                     "begin" => {
@@ -1215,6 +1222,7 @@ impl State {
             }
             // Imports can observe source files before the explicit Lua command.
             if method == "begin" && engine.owner == Some(session) {
+                if let Some(path) = script { engine.engine.script_module_begin(path)?; }
                 return Ok(json!(true));
             }
             if method != "begin" && method != "abort" && engine.owner != Some(session) {
@@ -1224,7 +1232,12 @@ impl State {
                 entry.aborted = true;
                 return Ok(json!(true));
             }
-            let result = engine.engine.command(method);
+            let result = engine.engine.command(method).and_then(|()| {
+                if method == "begin" {
+                    if let Some(path) = script { engine.engine.script_module_begin(path)?; }
+                }
+                Ok(())
+            });
             if method == "begin" && result.is_ok() {
                 engine.owner = Some(session);
             } else if method != "begin" {
@@ -1233,6 +1246,7 @@ impl State {
                 }
                 engine.owner = None;
                 entry.aborted = method == "abort" || result.is_err();
+                engine.engine.saved_names_end();
                 if method == "commit" && result.is_ok() {
                     self.commits += 1;
                 } else {
@@ -1706,20 +1720,22 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
     #[test]
     fn external_sigkill_rolls_back_without_reopening_the_saved_database() {
         let (root, host) = fixture();
+        let script = root.join("killed.lua");
+        std::fs::write(&script,"local n=require('typeql.native');local id=n.request{operation='allocate'};local f=assert(io.open('allocated','w'));f:write(id);f:close();while true do end").unwrap();
+        // Script binding records its input inventory before opening the command.
+        // Take the rollback baseline after that startup, as for the killed run.
+        let startup = host.connect().unwrap();
+        host.bind_script(startup.session).unwrap();
+        drop(startup);
         let mut probe = Client::new(&host);
         probe.command("begin");
         let expected = probe.call(json!({"operation":"allocate"})).value;
         probe.command("abort");
         drop(probe);
-        let script = root.join("killed.lua");
-        std::fs::write(&script,"local n=require('typeql.native');local id=n.request{operation='allocate'};local f=assert(io.open('allocated','w'));f:write(id);f:close();while true do end").unwrap();
         let endpoint = host.connect().unwrap();
         let engine = host
-            .bind(endpoint.session, true)
-            .recv()
-            .unwrap()
-            .unwrap()
-            .engine;
+            .bind_script(endpoint.session)
+            .unwrap();
         let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()

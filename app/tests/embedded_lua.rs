@@ -85,6 +85,34 @@ fn script_exit_code_and_stdout_pass_through_the_host() {
     assert_eq!(output.status.code(), Some(17));
     assert_eq!(output.stdout, b"script-output");
 }
+
+#[test]
+fn explicit_scripts_keep_scoped_construction_errors_in_independent_projects() {
+    let fixture=Fixture::new();
+    let output=fixture.run(r#"
+local tq=require('typeql')
+local expect=require('spec.native_support')
+local n=require('typeql.native')
+local first,second=tq.project(),tq.project()
+assert(first~=second,'explicit scripts must retain independent temporary projects')
+for _,p in ipairs{first,second} do
+ local Row=p:dimension{name='ErrorScopeRow',identity=tq.Number,metrics={text=tq.returns(tq.String)}}
+ expect.raises('no metric missing_one',function() return Row.text.missing_one end)
+ expect.raises('no metric missing_one',function() return Row.text.missing_one end)
+ expect.raises('expected callback to fail',function() expect.raises(nil,function() return Row.text end) end)
+ expect.raises('no metric missing_two',function() return Row.text.missing_two end)
+ expect.raises('expected callback to fail',function()
+  expect.raises(nil,function() expect.raises('no metric missing_three',function() return Row.text.missing_three end) end)
+ end)
+end
+io.write('script-errors-ready\n')
+"#);
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout,b"script-errors-ready\n");
+    let failed=fixture.run("local tq=require('typeql');local p=tq.project();local Row=p:dimension{name='Row',identity=tq.Number,metrics={text=tq.returns(tq.String)}};local value=Row.text.missing;require('typeql.native').request{operation='module_graph',method='validate'}");
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("no metric missing"),"{}",String::from_utf8_lossy(&failed.stderr));
+}
 #[test]
 fn semantic_commands_keep_their_protected_call_after_global_replacement() {
     let fixture = Fixture::new();

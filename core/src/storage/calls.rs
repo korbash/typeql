@@ -22,6 +22,9 @@ pub(super) struct Frame {
 }
 impl Store {
     pub(crate) fn call_observed_barrier(&self) {
+        // Every enclosing exported call ran user Lua that observed the result.
+        // No enclosing call may replay that branch from memo on the next run.
+        // The mark dies with the frame (including cancellation/transaction abort).
         for frame in self.call_frames.borrow_mut().iter_mut() { frame.observed_barrier=true; }
     }
     pub(super) fn capture_name(&self, scope: &str, name: &str, value: &CellName) {
@@ -199,6 +202,7 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
         .as_str()
         .ok_or("missing constructor memo key")?;
     let frame = db.call_cancel(key)?;
+    // Re-execution must actually cross the barrier and re-read its Lua value.
     if frame.observed_barrier { return Ok(json!({"stored":false})); }
     let results: Vec<u64> = serde_json::from_value(request["results"].clone())
         .map_err(|e| CoreError::Invalid(format!("invalid constructor output references: {e}")))?;

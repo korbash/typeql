@@ -74,12 +74,21 @@ pub struct Transport {
     output: File,
     session: u64,
     engine: u64,
+    script_path: Option<String>,
     codec: Codec,
     pub totals: Totals,
     notifications: Vec<Value>,
     notification_bytes: usize,
 }
 impl Transport {
+    pub fn script_context(&mut self, path: String) {
+        self.script_path = Some(path);
+    }
+    pub fn begin_command(&mut self) -> Result<Value, CoreError> {
+        let mut call = serde_json::json!({"operation":"storage","method":"begin"});
+        if let Some(path) = &self.script_path { call["script_path"] = serde_json::json!(path); }
+        self.exchange(call)
+    }
     /// A transport-local node address, never a semantic identity or a memo key.
     pub fn node_reference(&mut self) -> String {
         self.node_sequence += 1;
@@ -155,6 +164,7 @@ impl Transport {
             output,
             session,
             engine,
+            script_path: None,
             codec: Codec::Json,
             totals: Totals::default(),
             notifications: Vec::new(),

@@ -181,6 +181,13 @@ impl Engine {
     pub fn saved_name_scope(&self, module: &str, factory: bool, replace: bool) -> Result<(), CoreError> {
         self.0.store.saved_name_scope(module, factory, replace)
     }
+    /// Register an explicit script through the ordinary module API, then enter
+    /// its execution scope without replacing the saved workspace model.
+    pub fn script_module_begin(&self, path: &str) -> Result<(), CoreError> {
+        let module = self.0.store.module_namespace(path);
+        self.request(serde_json::json!({"operation":"storage","method":"module_get","name":module,"path":path}))?;
+        self.saved_name_scope(&module, false, false)
+    }
     pub fn saved_name_scope_finish(&self, module: &str, factory: bool) -> Result<(), CoreError> {
         self.with(|| {
             self.0.module_graph.borrow_mut().flush()?;

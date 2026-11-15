@@ -299,15 +299,15 @@ mod tests {
             "broken",
             Name {
                 cell,
-                metadata: json!({"diagnostic":{"path":"test.lua"}}),
+                metadata: json!({"declared_by":"model","diagnostic":{"path":"test.lua"}}),
             },
         )
         .unwrap();
         assert_eq!(db.cell_errors(None).unwrap().as_array().unwrap().len(), 1);
-        assert!(db.cell_name("@error/test.lua", "broken").unwrap().is_some());
+        assert!(db.cell_name("@error/model", "broken").unwrap().is_some());
         db.reset_request();
         assert!(db.cell_name("model", "saved").unwrap().is_some());
-        assert!(db.cell_name("@error/test.lua", "broken").unwrap().is_none());
+        assert!(db.cell_name("@error/model", "broken").unwrap().is_none());
         assert_eq!(db.cell_errors(None).unwrap(), json!([]));
     }
     #[test]
