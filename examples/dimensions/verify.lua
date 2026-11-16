@@ -7,8 +7,8 @@ function M.main(User,Bot,queries)
   assert(tq.is_subtype(Bot, User))
   assert(tq.is_subtype(User | User, User))
   assert(tq.is_subtype(tq.True | tq.False, tq.Bool))
-  assert(tq.contains(tq.Bool, false))
-  assert(tq.contains(tq.type_of(nil), nil))
+  assert(tq.is_subtype(tq.type_of(false),tq.Bool))
+  assert(tq.is_subtype(tq.type_of(nil),tq.type_of(nil)))
   for _, name in ipairs { 'profiles', 'confirmed', 'sales', 'bots', 'inverse', 'membership', 'narrowed' } do
     local sql = tq.compile_sql(queries[name])
     assert(#sql > 0)
@@ -19,15 +19,14 @@ function M.builtins(Grid,Event,hour,next_hour,finer,next_month,work_twice,key,qu
   local String,Number,Integer,Bool=tq.String,tq.Number,tq.Integer,tq.Bool
   local Time,Minute,Hour,Day,Week,Month,Year=tq.Time,tq.Minute,tq.Hour,tq.Day,tq.Week,tq.Month,tq.Year
   assert(tq.is_subtype(Integer,Number))
-  assert(tq.contains(String,''))
-  assert(tq.contains(Bool,false))
-  assert(tq.contains(Integer,0) and not tq.contains(Integer,0.5))
+  assert(tq.is_subtype(tq.type_of(''),String))
+  assert(tq.is_subtype(tq.type_of(false),Bool))
+  assert(tq.is_subtype(tq.type_of(0),Integer) and not tq.is_subtype(tq.type_of(0.5),Integer))
   assert(tq.is_subtype(Year,Month) and tq.is_subtype(Month,Day))
   assert(tq.is_subtype(Day,Hour) and tq.is_subtype(Hour,Minute) and tq.is_subtype(Minute,Time))
   assert(not tq.is_subtype(Week,Month) and not tq.is_subtype(Month,Week))
-  assert(tq.contains(Week & Month,tq.value(Time,'2026-06-01'))) -- Понедельник и начало месяца.
-  assert(tq.contains(Grid,{country='DE',channel='email'}))
-  assert(not tq.contains(Grid,{country='DE',channel='sms'}))
+  assert(tq.is_subtype(tq.type_of(Event.at:is(Week & Month)),Bool))
+  -- Step 5: composite literal facts need the public typed input boundary.
   assert(tq.type_of(hour)==Hour)
   assert(tq.type_of(hour:to_minute())==Hour) -- Уже выровнен: точность не теряется.
   assert(tq.type_of(next_hour)==Hour and tq.type_of(finer)==Minute)

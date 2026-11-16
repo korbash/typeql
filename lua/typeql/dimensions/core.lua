@@ -403,14 +403,14 @@ function M.value(dtype,value)
 end
 M.unit=setmetatable({},fact_mt)
 facts[M.unit]={type=sets.Unit,value='unit'}
-function M.contains(dimension,value)
+function M.check_literal(dimension,value)
   assert(sets.is(dimension) or M.is_expr(dimension),"contains expects a dimension")
   if value==nil or facts[value] or not M.is(value) then
     require("typeql.runtime.declarations").materialize(dimension)
     assert(sets.is(dimension),'contains expects a dimension')
     return membership_request("contains_literal",dimension,value)
   end
-  return require("typeql.runtime.declarations").contains(dimension,value)
+  error("literal validator expects a literal",2)
 end
 
 apply=function(declaration,receiver)
@@ -487,7 +487,7 @@ function M.membership(dimension,...)
   if select('#',...)==0 then return function(x) return M.membership(dimension,x) end end
   local value=...
   if value==nil then return nil end
-  if not M.is(value) then return M.contains(dimension,value) and M.unit or nil end
+  if not M.is(value) then return M.check_literal(dimension,value) and M.unit or nil end
   return require('typeql.runtime.declarations').support('membership',value,dimension)
 end
 function methods:membership(...)
@@ -502,8 +502,6 @@ end
 function methods:from(physical,builder)
   return require("typeql.runtime.declarations").reverse(self,physical,builder)
 end
-function methods:in_(dimension) return M.contains(dimension,self) end
-function methods:not_in(dimension) return M.contains(dimension,self):not_() end
 function methods:returns() return M.type_of(self) end
 function methods:ir() return engine.invoke(M.unwrap(self),'ir') end
 local function read_fields(self,method)
@@ -525,10 +523,7 @@ member=function(receiver,key)
     or require('typeql.runtime.declarations').member(receiver,key)
 end
 sets.lookup=member
-sets.apply=function(receiver,arg)
-  if M.is_expr(arg) then return M.contains(receiver,arg) end
-  return M.contains(receiver,arg)
-end
+sets.apply=function() error('dimension calls have been removed; use value:is(dimension)',2) end
 expr_mt.__index=member
 expr_mt.__tostring=function(x) local s=es[x];return s and (sets.name(s.type)..'['..tostring(s.source)..']') or '<detached metric>' end
 expr_mt.__eq=function(a,b)

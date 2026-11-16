@@ -25,7 +25,7 @@ return function()
     {id=1,actor='human'},{id=2,actor='robot'},{id=3},{id=4,actor='unknown'},{id=5,actor='historical'},
   }})
   local projected=p:derive{name='ProjectedBotKinds',metrics={bot_type=Bot.bot_type}}
-  local is_bot=p:metric(Actor,'is_bot',tq.Bool,function(actor) return actor:in_(Bot) end)
+  local is_bot=p:metric(Actor,'is_bot',tq.Bool,function(actor) return actor:is(Bot) end)
   local queries={
     bots=tq.result('Finite bots',{{'id',Bot.id},{'kind',Bot.bot_type}}),
     actors=tq.result('Finite actors',{{'id',Actor.id},{'kind',Actor.bot_type}}),

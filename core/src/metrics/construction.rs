@@ -21,34 +21,6 @@ pub(crate) fn relation_key(left: &str, right: &str, same_project: bool) -> Resul
         Ok(())
     })
 }
-pub(crate) struct IdentityField {
-    pub unique: bool,
-    pub key: Value,
-}
-pub(crate) fn unique_identity(
-    name: &str,
-    shape: MetricShape,
-    fields: &[IdentityField],
-) -> Result<usize> {
-    if shape != MetricShape::Row {
-        return Err(format!("{name} expects a row model").into());
-    }
-    let mut selected = None;
-    let mut key = Value::Null;
-    for (index, field) in fields.iter().enumerate() {
-        if !field.unique {
-            continue;
-        }
-        if selected.is_some() && key != field.key {
-            return Err(format!("{name} model has more than one unique identity field").into());
-        }
-        if selected.is_none() {
-            selected = Some(index + 1);
-            key = field.key.clone()
-        }
-    }
-    selected.ok_or_else(|| format!("{name} model needs one unique identity field").into())
-}
 pub(crate) struct GroupKeyName {
     pub name: String,
     pub index: f64,

@@ -21,12 +21,12 @@ fn set(cells: &mut Cells, dtype: &Type) -> CellId {
 }
 fn check(value: &CellId, target: &CellId) -> CellFormula {
     CellFormula {
-        operation: "contains".into(),
+        operation: "call".into(),
         inputs: vec![
             CellInput::Cell(value.clone()),
             CellInput::Cell(target.clone()),
         ],
-        literals: Json::Null,
+        literals: json!({"method":"is","arguments":[{"input":1}]}),
     }
 }
 fn plan(result: &Completed) -> &MetricPlan {
@@ -250,83 +250,6 @@ fn metric_as_dimension_uses_nonnullness_and_preserves_target_and_filtered_groupe
     assert!(matches!(&plan(&r).source,Source::Input(id) if id==&filtered));
 }
 #[test]
-fn range_parameter_aliases_nullable_candidates_and_repaired_errors_use_one_owned_body() {
-    let (types, item) = temporal_types();
-    let mut e = Evaluator::new(&types).unwrap();
-    let mut cells = Cells::new();
-    let domain = domain(&mut cells, &item);
-    let time = set(&mut cells, &types["Time"]);
-    let parameter = CellFormula {
-        operation: "call".into(),
-        inputs: vec![CellInput::Cell(time)],
-        literals: json!({"method":"parameter","arguments":[{"kind":"string","value":"window"},{"kind":"string","value":"Window"}]}),
-    };
-    let parameter_result = evaluate(&mut e, &parameter, &cells);
-    let parameter = insert(&mut cells, parameter, parameter_result);
-    let optional = nullable(&mut e, &types["Time"]);
-    let candidate = scalar(&mut cells, &domain, &item, &optional, json!(null), true);
-    let range = |candidate: &CellId| CellFormula {
-        operation: "call".into(),
-        inputs: vec![
-            CellInput::Cell(parameter.clone()),
-            CellInput::Cell(candidate.clone()),
-        ],
-        literals: json!({"method":"contains","arguments":[{"input":1}]}),
-    };
-    let good = range(&candidate);
-    let result = evaluate(&mut e, &good, &cells);
-    let p = plan(&result);
-    assert!(matches!(&p.source,Source::Input(id) if id==&candidate));
-    assert!(matches!(&p.expression,Expr::Node(n) if matches!(n.as_ref(),Expression::Coalesce{..})));
-    result.validate_inputs(&good).unwrap();
-    let bad = scalar(
-        &mut cells,
-        &domain,
-        &item,
-        &types["String"],
-        json!("bad"),
-        false,
-    );
-    let failed = evaluate(&mut e, &range(&bad), &cells);
-    assert!(
-        matches!(failed.value,Value::Error(cause) if cause=="temporal contains expects a temporal metric")
-    );
-    let repaired = evaluate(&mut e, &good, &cells);
-    assert_eq!(
-        crate::storage::canonical_key(&result).unwrap(),
-        crate::storage::canonical_key(&repaired).unwrap()
-    );
-    let error = insert(
-        &mut cells,
-        CellFormula {
-            operation: "error".into(),
-            inputs: vec![],
-            literals: json!("original input cause"),
-        },
-        Completed::new(
-            Value::Error("original input cause".into()),
-            StaticType::Error,
-        )
-        .unwrap(),
-    );
-    assert!(
-        matches!(evaluate(&mut e,&range(&error),&cells).value,Value::Error(cause) if cause=="original input cause")
-    );
-    let null = scalar(
-        &mut cells,
-        &domain,
-        &item,
-        &types["Null"],
-        json!(null),
-        true,
-    );
-    assert!(
-        !plan(&evaluate(&mut e, &range(&null), &cells))
-            .properties
-            .nullable
-    );
-}
-#[test]
 fn fixed_finite_set_check_and_its_not_complement_lower_to_total_sql_with_an_explicit_query_source()
 {
     let (types, item) = temporal_types();
@@ -344,8 +267,8 @@ fn fixed_finite_set_check_and_its_not_complement_lower_to_total_sql_with_an_expl
     let positive = insert(&mut cells, positive, positive_result);
     let negative = CellFormula {
         operation: "call".into(),
-        inputs: vec![CellInput::Cell(positive.clone())],
-        literals: json!({"method":"not_","arguments":[]}),
+        inputs: vec![CellInput::Cell(candidate.clone()),CellInput::Cell(target.clone())],
+        literals: json!({"method":"is_not","arguments":[{"input":1}]}),
     };
     let negative_result = evaluate(&mut e, &negative, &cells);
     assert_eq!(negative_result.type_hash, cells[&positive].1.type_hash);
@@ -412,5 +335,93 @@ fn static_namespace_name_reads_reselect_current_cells_with_same_and_different_ty
         evaluate(&mut e, formula, &cells)
             .validate_inputs(formula)
             .unwrap();
+    }
+}
+
+// Evaluate the public check plan with ordinary SQL null comparison semantics.
+// This catches accidental null propagation, rather than asserting only its type.
+fn value_of(plan: &ExpressionPlan, cells: &Cells) -> Json {
+    match plan {
+        Expr::Input(id) => match &cells[id].1.value {
+            Value::Metric(plan) => value_of(&plan.expression,cells),
+            other => panic!("unexpected check input {other:?}"),
+        },
+        Expr::Node(node) => match node.as_ref() {
+            Expression::Literal{value,..} => value.clone(),
+            Expression::Null{..} => Json::Null,
+            Expression::NullCheck{meta,value} => json!(value_of(value,cells).is_null() != meta.negated.unwrap_or(false)),
+            Expression::Coalesce{arguments,..} => arguments.iter().map(|v|value_of(v,cells)).find(|v|!v.is_null()).unwrap_or(Json::Null),
+            Expression::Compare{operator:Operator::Equal,left,right,..} => {
+                let (l,r)=(value_of(left,cells),value_of(right,cells));
+                if l.is_null() || r.is_null() {Json::Null} else {json!(l==r)}
+            }
+            Expression::Unary{operator:Operator::Not,operand,..} => json!(!value_of(operand,cells).as_bool().unwrap()),
+            Expression::Boolean{operator:Operator::Or,left,right,..} => json!(value_of(left,cells).as_bool().unwrap() || value_of(right,cells).as_bool().unwrap()),
+            other => panic!("unexpected check operation {other:?}"),
+        },
+        _=>panic!("unexpected check leaf"),
+    }
+}
+#[test]
+fn public_is_truth_table_distinguishes_no_arguments_empty_list_explicit_null_and_long_lists() {
+    let (types,item)=temporal_types();let mut e=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
+    let domain=domain(&mut cells,&item);
+    let args=[
+        (json!([]),vec![true,false,false,false]),
+        (json!([{"kind":"table","entries":{}}]),vec![false,false,false,false]),
+        (json!([{"kind":"nil","value":null}]),vec![true,false,false,false]),
+        (json!([{"kind":"boolean","value":false},{"kind":"number","value":0},{"kind":"string","value":""}]),vec![false,true,true,true]),
+        (json!([{"kind":"nil","value":null},{"kind":"table","entries":{"n:1":{"kind":"boolean","value":false},"n:2":{"kind":"number","value":0},"n:3":{"kind":"string","value":""}}}]),vec![true,true,true,true]),
+    ];
+    for (index,(v,carrier)) in [(Json::Null,"Null"),(json!(false),"Bool"),(json!(0),"Number"),(json!(""),"String")].into_iter().enumerate() {
+        let dtype=nullable(&mut e,&types[carrier]);
+        let value=scalar(&mut cells,&domain,&item,&dtype,v,true);
+        for (arguments,want) in &args {for (method,negated) in [("is",false),("is_not",true)] {
+            let formula=CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(value.clone())],literals:json!({"method":method,"arguments":arguments})};
+            let result=evaluate(&mut e,&formula,&cells);result.validate_inputs(&formula).unwrap();
+            assert_eq!(value_of(&plan(&result).expression,&cells),json!(want[index] != negated),"{carrier} {method} {arguments}");
+            assert_eq!(plan(&result).properties.nullable,false);
+        }}
+    }
+    let value=scalar(&mut cells,&domain,&item,&types["Number"],json!(299),false);
+    let entries=(1..=300).map(|i|(format!("n:{i}"),json!({"kind":"number","value":i}))).collect::<serde_json::Map<_,_>>();
+    let formula=CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(value.clone())],literals:json!({"method":"is","arguments":[{"kind":"table","entries":entries}]})};
+    let result=evaluate(&mut e,&formula,&cells);assert_eq!(value_of(&plan(&result).expression,&cells),json!(true));
+    let number=set(&mut cells,&types["Number"]);let boolean=set(&mut cells,&types["Bool"]);
+    let mixed=CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(value),CellInput::Cell(number),CellInput::Cell(boolean)],literals:json!({"method":"is","arguments":[{"dimension":1},{"dimension":2},{"kind":"nil","value":null}]})};
+    assert_eq!(value_of(&plan(&evaluate(&mut e,&mixed,&cells)).expression,&cells),json!(true));
+    let always_null=scalar(&mut cells,&domain,&item,&types["Null"],Json::Null,true);
+    let checked=check(&domain,&always_null);let result=evaluate(&mut e,&checked,&cells);
+    assert_eq!(value_of(&plan(&result).expression,&cells),json!(false),"Defined(always-null) is Empty, not Null");
+}
+
+#[test]
+fn public_target_lists_keep_defined_populations_and_always_null_metrics_distinct_from_null_literals() {
+    let (types,item)=temporal_types();let mut e=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
+    let domain=domain(&mut cells,&item);
+    let f=scalar(&mut cells,&domain,&item,&types["Bool"],json!(false),false);
+    let g=scalar(&mut cells,&domain,&item,&types["String"],json!(""),false);
+    let absent=scalar(&mut cells,&domain,&item,&types["Null"],Json::Null,true);
+    let multiple=CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(domain.clone()),CellInput::Cell(f.clone()),CellInput::Cell(g.clone())],literals:json!({"method":"is","arguments":[{"input":1},{"kind":"table","entries":{"n:1":{"input":2}}}]})};
+    let result=evaluate(&mut e,&multiple,&cells);result.validate_inputs(&multiple).unwrap();
+    let encoded=serde_json::to_string(&plan(&result).expression).unwrap();
+    assert!(encoded.contains(&f.0) && encoded.contains(&g.0),"both exact Defined populations must survive {encoded}");
+    let value=scalar(&mut cells,&domain,&item,&types["Null"],Json::Null,true);
+    let result=evaluate(&mut e,&check(&value,&absent),&cells);
+    assert_eq!(value_of(&plan(&result).expression,&cells),json!(false));
+    let null=CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(value.clone())],literals:json!({"method":"is","arguments":[{"kind":"nil","value":null}]})};
+    assert_eq!(value_of(&plan(&evaluate(&mut e,&null,&cells)).expression,&cells),json!(true));
+    let value=scalar(&mut cells,&domain,&item,&types["Number"],json!(299),false);
+    let entries=(1..=300).map(|i|(format!("n:{i}"),json!({"kind":"number","value":i}))).collect::<serde_json::Map<_,_>>();
+    let long=CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(value.clone())],literals:json!({"method":"is","arguments":[{"kind":"table","entries":entries}]})};
+    let result=evaluate(&mut e,&long,&cells);result.validate_inputs(&long).unwrap();
+    assert_eq!(value_of(&plan(&result).expression,&cells),json!(true));
+    serde_json::to_value(&result).unwrap(); // balanced plan stays within codec depth
+    let number=set(&mut cells,&types["Number"]);
+    let mixed=CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(value.clone()),CellInput::Cell(number)],literals:json!({"method":"is","arguments":[{"kind":"boolean","value":false},{"dimension":1},{"kind":"nil","value":null}]})};
+    assert_eq!(value_of(&plan(&evaluate(&mut e,&mixed,&cells)).expression,&cells),json!(true));
+    for entries in [json!({"s:name":{"kind":"number","value":1}}),json!({"n:2":{"kind":"number","value":1}}),json!({"n:1":{"kind":"table","entries":{}}})] {
+        let bad=CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(value.clone())],literals:json!({"method":"is","arguments":[{"kind":"table","entries":entries}]})};
+        assert!(matches!(evaluate(&mut e,&bad,&cells).value,Value::Error(cause) if cause.contains("list")));
     }
 }

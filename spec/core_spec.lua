@@ -33,9 +33,9 @@ describe('Canonical dimension representation',function()
     local first=tq.project();local second=tq.project()
     local A=first:dimension{name='FiniteFirst',one_of={{id='same',label='First'}}}
     local B=second:dimension{name='FiniteSecond',one_of={{id='same',label='Second'}}}
-    expect.truthy(tq.contains(tq.type_of(A.label),'First'))
-    expect.falsy(tq.contains(tq.type_of(A.label),'Second'))
-    expect.truthy(tq.contains(tq.type_of(B.label),'Second'))
+    expect.truthy(require('typeql.dimensions.core').check_literal(tq.type_of(A.label),'First'))
+    expect.falsy(require('typeql.dimensions.core').check_literal(tq.type_of(A.label),'Second'))
+    expect.truthy(require('typeql.dimensions.core').check_literal(tq.type_of(B.label),'Second'))
     expect.contains(tq.compile_sql(A.label),"'First'")
     expect.contains(tq.compile_sql(B.label),"'Second'")
   end)

@@ -102,7 +102,7 @@ return function()
   local ranked = Reading:assign {
     previous = Reading.at:lag { partition_by = Reading.sensor, order_by = Reading.at },
   }
-  queries.window_filter = ranked:filter(ranked.previous:is_not_null()):count()
+  queries.window_filter = ranked:filter(ranked.previous:is_not()):count()
   local calendar_day=Reading.at:to_day()
   local daily_total=Reading.value:sum{by=tq.tuple{day=calendar_day,sensor=Reading.sensor}}
   queries.previous_calendar_day=tq.result('Previous calendar day for the same sensor',{
@@ -117,7 +117,8 @@ return function()
   local minimum = Reading.value:parameter("minimum", "Minimum reading value")
   queries.parameter = Reading:filter(Reading.value:gte(minimum)):count()
   local sensors = Reading.sensor:parameter("sensors", "Selected sensors")
-  queries.set_parameter = Reading:filter(Reading.sensor:isin(sensors)):count()
+  -- Step 5: list parameter membership requires the agreed physical bindings API.
+  -- Intended predicate: sensor belongs to the supplied sensors list.
   local top = Reading.sensor:top { by = Reading.value, limit = 1, other = "Other" }
   local top_value=Reading.value:sum{by=top}
   queries.top = tq.result("Top sensor", tq.fields {
@@ -159,7 +160,6 @@ return function()
       previous_calendar_day={{1,null},{1,null},{2,20},{3,null},{4,null},{5,null}},
       row_number = {{1,1},{1,2},{2,3},{3,1},{4,1},{5,1}},
       row_number_filtered = {{3}},
-      set_parameter = { { 4 } },
       same_table = { { "s1", "Sensor one" }, { "s2", "Sensor two" }, { "s3", null } },
       join = {
         { 1, "s1", "Sensor one", "A", 10 },

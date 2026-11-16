@@ -57,7 +57,7 @@ impl Graph {
         if let Some(method) = callee.method.clone() {
             let name = method.as_str();
             if callee.raw == 0 {return self.product_value(record);}
-            if matches!(name,"at"|"coalesce"|"where"|"choose") || crate::semantic_plan::aggregate::is_method(name) || crate::semantic_plan::dates::is_method(name) { return self.product_value(record); }
+            if matches!(name,"at"|"coalesce"|"where"|"choose"|"is"|"is_not") || crate::semantic_plan::aggregate::is_method(name) || crate::semantic_plan::dates::is_method(name) { return self.product_value(record); }
             let formula_arguments =
                 self.argument_formula(&Value::Array(arguments.clone()), &mut inputs)?;
             if name == "inverse" {
@@ -66,9 +66,7 @@ impl Graph {
             if name == "keys" {
                 return self.keys_call(record, &callee, &arguments, inputs, formula_arguments);
             }
-            if name=="contains" && storage(&callee.dtype)?["kind"]!="string" {return self.product_value(record);}
             match name {
-                "isin" => self.isin_call(record, callee, arguments, inputs, formula_arguments),
                 "parameter" => {
                     self.parameter_call(record, callee, arguments, inputs, formula_arguments)
                 }

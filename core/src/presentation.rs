@@ -243,14 +243,14 @@ impl Renderer<'_> {
             E::In {
                 value, candidates, ..
             } => format!(
-                "{}:isin {{ {} }}",
+                "{}:is {{ {} }}",
                 self.render(*value)?,
                 self.list(candidates)?
             ),
             E::InQuery {
                 value, candidate, ..
             } => format!(
-                "{}:isin({})",
+                "{}:is({})",
                 self.render(*value)?,
                 self.render(*candidate)?
             ),
@@ -258,15 +258,15 @@ impl Renderer<'_> {
                 "{}:{}()",
                 self.render(*value)?,
                 if m.negated == Some(true) {
-                    "is_not_null"
+                    "is_not"
                 } else {
-                    "is_null"
+                    "is"
                 }
             ),
             E::RangeContains {
                 parameter, value, ..
             } => format!(
-                "{}:contains({})",
+                "range_contains({}, {})",
                 self.render(*parameter)?,
                 self.render(*value)?
             ),

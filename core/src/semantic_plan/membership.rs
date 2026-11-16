@@ -116,21 +116,65 @@ pub(crate) fn apply<I: Clone, P: Clone, S: Clone, K: SourceKey>(
     population: Option<Population<I, P, S>>,
     types: &impl Builtins,
 ) -> Result<super::BinaryValue<I, S, P, S>> {
-    crate::metrics::require_scalar(value.shape, "contains")?;
-    let check = crate::membership::symbolic(
-        sets,
-        &value.temporal_type,
-        target,
-        types,
-        population.as_ref().is_some_and(|p| p.dynamic),
-    )?;
-    let populations = population.into_iter().collect::<Vec<_>>();
+    apply_many(sets, value, vec![(target.into(), population)], false, types)
+}
+/// Each target is analyzed independently, so two Defined metrics sharing a
+/// domain retain their own populations. Combining checks needs no set union.
+pub(crate) fn apply_many<I: Clone, P: Clone, S: Clone, K: SourceKey>(
+    sets: &mut crate::sets::Engine,
+    value: Operand<I, S, K>,
+    targets: Vec<(String, Option<Population<I, P, S>>)>,
+    negated: bool,
+    types: &impl Builtins,
+) -> Result<super::BinaryValue<I, S, P, S>> {
+    crate::metrics::require_scalar(value.shape, "is")?;
+    let mut expressions = Vec::new();
+    let mut formulas = Vec::new();
+    for (target, population) in targets {
+        let check = crate::membership::symbolic(
+            sets, &value.temporal_type, &target, types,
+            population.as_ref().is_some_and(|p| p.dynamic),
+        )?;
+        let populations = population.into_iter().collect::<Vec<_>>();
+        expressions.push(build(&check, &Expr::Input(value.expression.clone()), &populations)?);
+        formulas.push(build(&check, &Expr::Input(value.formula.clone()), &populations)?);
+    }
+    // Balanced boolean trees also support tables larger than Lua's vararg limit
+    // without producing an expression nested once per candidate.
+    fn union<I, P, S>(mut parts: Vec<Expr<I, P, S>>) -> Expr<I, P, S> {
+        if parts.is_empty() { return literal(false.into()); }
+        while parts.len() > 1 {
+            let mut next = Vec::new();
+            let mut iter = parts.into_iter();
+            while let Some(left) = iter.next() {
+                next.push(match iter.next() {
+                    Some(right) => node(Expression::Boolean {
+                        meta: Metadata::default(), operator: Operator::Or, left, right,
+                    }),
+                    None => left,
+                });
+            }
+            parts = next;
+        }
+        parts.pop().unwrap()
+    }
+    let finish = |parts| {
+        let value = union(parts);
+        if !negated { return value; }
+        match value {
+            Expr::Node(node_value) => match *node_value {
+                Expression::NullCheck { mut meta, value } => {
+                    meta.negated = Some(!meta.negated.unwrap_or(false));
+                    node(Expression::NullCheck { meta, value })
+                }
+                other => node(Expression::Unary { meta: Metadata::default(), operator: Operator::Not, operand: node(other) }),
+            },
+            other => node(Expression::Unary { meta: Metadata::default(), operator: Operator::Not, operand: other }),
+        }
+    };
     Ok(super::BinaryValue {
-        expression: build(&check, &Expr::Input(value.expression), &populations)?,
-        formula: build(&check, &Expr::Input(value.formula), &populations)?,
-        source: value.source,
-        returns: types.get("Bool")?.into(),
-        nullable: false,
+        expression: finish(expressions), formula: finish(formulas),
+        source: value.source, returns: types.get("Bool")?.into(), nullable: false,
     })
 }
 /// Range parameters are declarations, not arbitrary calls or nullable functions.
@@ -158,58 +202,4 @@ pub(crate) fn parameter<I, P, S>(
         },
         name: name.into(),
     }))
-}
-pub(crate) fn range<I: Clone, P: Clone, S: Clone, K: SourceKey>(
-    sets: &mut crate::sets::Engine,
-    parameter: Operand<I, S, K>,
-    candidate: Operand<I, S, K>,
-    types: &impl Builtins,
-) -> Result<super::BinaryValue<I, S, P, S>> {
-    if !parameter.parameter {
-        return Err("temporal :contains() expects a parameter metric".into());
-    }
-    crate::metrics::require_scalar(parameter.shape, "temporal contains")?;
-    crate::metrics::require_scalar(candidate.shape, "temporal contains")?;
-    let kind = crate::semantics::storage_kind(sets, &candidate.temporal_type)?;
-    if !matches!(
-        kind.as_str(),
-        "datetime" | "date" | "time" | "month" | "year" | "null"
-    ) {
-        return Err("temporal contains expects a temporal metric".into());
-    }
-    let parameter_kind = crate::semantics::storage_kind(sets, &parameter.temporal_type)?;
-    if !matches!(
-        parameter_kind.as_str(),
-        "datetime" | "date" | "time" | "month" | "year"
-    ) {
-        return Err("temporal contains expects a temporal parameter".into());
-    }
-    if parameter.source_key != candidate.source_key
-        && !candidate.source_key.is_unit()
-        && !parameter.source_key.is_unit()
-    {
-        return Err(format!(
-            "metric source mismatch: {} vs {}",
-            candidate.source_key, parameter.source_key
-        )
-        .into());
-    }
-    let plan = |parameter, value| {
-        total(node(Expression::RangeContains {
-            meta: Metadata::default(),
-            parameter: Expr::Input(parameter),
-            value: Expr::Input(value),
-        }))
-    };
-    Ok(super::BinaryValue {
-        expression: plan(parameter.expression, candidate.expression),
-        formula: plan(parameter.formula, candidate.formula),
-        source: if parameter.source_key.is_unit() {
-            candidate.source
-        } else {
-            parameter.source
-        },
-        returns: types.get("Bool")?.into(),
-        nullable: false,
-    })
 }

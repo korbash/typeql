@@ -18,12 +18,14 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
             "parameter",
             "as_type",
             "literal",
+            "is",
+            "is_not",
         ],
     ),
     (
         "typeql.comparable",
         false,
-        &["eq", "ne", "isin", "is_null", "is_not_null"],
+        &["eq", "ne"],
     ),
     (
         "typeql.ordered",
@@ -84,7 +86,6 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
             "to_quarter",
             "to_year",
             "diff",
-            "contains",
             "lag",
         ],
     ),
@@ -100,7 +101,6 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
             "to_year",
             "to_datetime",
             "diff",
-            "contains",
             "lag",
         ],
     ),
@@ -227,10 +227,9 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 "keys",
                 "fact",
                 "from",
-                "contains",
                 "membership",
-                "in_",
-                "not_in",
+                "is",
+                "is_not",
                 "returns",
             ]
         } else {
@@ -240,8 +239,8 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 "membership",
                 "at",
                 "asof",
-                "in_",
-                "not_in",
+                "is",
+                "is_not",
                 "returns",
             ]
         };
@@ -310,6 +309,7 @@ pub(crate) fn call_signature(
         "substring" => (Some("String"), 2, 3),
         "regexp_like" => (Some("Bool"), 2, 3),
         "contains" => (Some("Bool"), 2, 2),
+        "is" | "is_not" => (Some("Bool"), 1, usize::MAX),
         "split_part" => (Some("String"), 3, 3),
         "convert_timezone" | "add_elapsed_seconds" | "add_calendar_months" => (Some("Time"), 2, 2),
         "elapsed_seconds" => (Some("Number"), 2, 2),

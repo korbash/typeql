@@ -597,16 +597,6 @@ function M.dimension_sum(project,spec)
   return node('sdk',project,{name='dimension_sum',label=spec.name,description=spec.doc,alternatives=alternatives,
     columns=columns,variants=spec.variants and variants,sets=sets(nil,{types=types}),dimension_result=true,scope=lexical(project)})
 end
-function M.contains(dimension,value)
-  local D=require('typeql.dimensions.core')
-  local owner=D.stored_owner(value)
-  if owner and owner.operation and not symbols[value] then M.set_source(value) end
-  local project=D.state(value).project
-  local target={dimension=M.reference(dimension,'type'),reference=symbols[dimension],sets=sets(dimension)}
-  local result=node('sdk',project,{name='contains',target=target,value=M.reference(value),scope=lexical(project)})
-  local state=D.state(result);state.member_of=dimension;state.member=value
-  return result
-end
 function M.product(name,...)
   local D=require('typeql.dimensions.core')
   local E=require('typeql.metric')

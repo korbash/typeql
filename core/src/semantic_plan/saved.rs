@@ -82,9 +82,9 @@ impl Evaluator {
             "binary" => self.binary(formula, &mut fetch, &mut infer),
             "tuple" | "pair" => self.product(formula,&mut fetch),
             "call" if formula.literals["method"].as_str().is_some_and(super::aggregate::is_method) => self.aggregate(formula, &mut fetch),
-            "contains" => self.membership(formula,&mut fetch),
+            "membership-check" => self.membership(formula,&mut fetch),
+            "call" if matches!(formula.literals["method"].as_str(),Some("is"|"is_not")) => self.membership_call(formula,&mut fetch),
             "call" if formula.literals["method"]=="parameter" => self.parameter(formula,&mut fetch),
-            "call" if formula.literals["method"]=="contains" && self.range_call(formula,&mut fetch)? => self.range_contains(formula,&mut fetch),
             "call" if formula.literals["method"]=="at" => self.application_call(formula,&mut fetch),
             "unary" | "call" => self.basic(formula,&mut fetch),
             "scope" | "lookup-read" | "set" | "dimension" | "source-field" | "identity-field" | "identity-representation" | "literal" | "formula" | "namespace" | "composition" | "member" => self.declaration(formula, &mut fetch),
@@ -937,7 +937,7 @@ mod tests {
             (formula("call",json!({"method":"round","arguments":[]})),"Integer","call",false),
             (formula("call",json!({"method":"round","arguments":[{"kind":"number","value":2}]})),"Number","call",false),
             (formula("call",json!({"method":"round","arguments":[{"kind":"nil","value":null}]})),"Integer","call",true),
-            (formula("call",json!({"method":"is_null","arguments":[]})),"Bool","null_check",false),
+            (formula("call",json!({"method":"is","arguments":[]})),"Bool","null_check",false),
         ] {
             let result=evaluate(&mut evaluator,&formula,&cells);result.validate_inputs(&formula).unwrap();
             let StaticType::Metric(dtype)=&result.r#type else{panic!("{result:?}")};
@@ -956,7 +956,7 @@ mod tests {
         for (value,returns) in [(json!(false),"Bool"),(json!(0),"Integer"),(json!(""),"String"),(json!(null),"Null")] {
             let expression=Expr::Node(Box::new(Expression::Literal{meta:Metadata::default(),value:value.clone()}));
             let cell=insert(&mut cells,CellFormula{operation:"test-value".into(),inputs:vec![CellInput::Cell(domain.clone())],literals:value.clone()},Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),expression:expression.clone(),formula:expression,properties:Properties{nullable:value.is_null(),unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types[returns].clone()})).unwrap());
-            let check=CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(cell.clone())],literals:json!({"method":"is_null","arguments":[]})};
+            let check=CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(cell.clone())],literals:json!({"method":"is","arguments":[]})};
             let result=evaluate(&mut evaluator,&check,&cells);
             let Value::Metric(plan)=result.value else{panic!("null check")};assert!(!plan.properties.nullable);
             assert!(matches!(plan.expression,Expr::Node(node) if matches!(node.as_ref(),Expression::NullCheck{value:Expr::Input(id),..} if id==&cell)));

@@ -339,7 +339,7 @@ fn c2_saved_basic_calls_recompute_without_consumer_lua() {
         ("i.a:gt(0)","Bool",json!({"tag":"compare","operator":">"})),("i.a:gte(0)","Bool",json!({"tag":"compare","operator":">="})),
         ("i.a:eq(0):and_(false)","Bool",json!({"tag":"boolean","operator":"AND"})),("i.a:eq(0):or_(false)","Bool",json!({"tag":"boolean","operator":"OR"})),
         ("i.a:eq(0):not_()","Bool",json!({"tag":"unary","operator":"NOT"})),
-        ("i.a:is_null()","Bool",json!({"tag":"null_check","negated":false})),("i.a:is_not_null()","Bool",json!({"tag":"null_check","negated":true})),
+        ("i.a:is()","Bool",json!({"tag":"null_check","negated":false})),("i.a:is_not()","Bool",json!({"tag":"null_check","negated":true})),
         ("i.a:to_string():lower():upper():strip()","String",json!({"tag":"call","name":"trim"})),
         ("i.a:to_string():substring(1,2)","String",json!({"tag":"call","name":"substring"})),("i.a:to_string():contains('')","Bool",json!({"tag":"call","name":"contains"})),
         ("i.a:to_string():regexp_like('')","Bool",json!({"tag":"call","name":"regexp_like"})),("i.a:to_string():split_part(',',1)","String",json!({"tag":"call","name":"split_part"})),
@@ -1019,7 +1019,7 @@ fn c4_saved_unary_type_error_keeps_its_cause_and_repairs_without_consumer_lua() 
 #[test]
 #[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c4_saved_conditional_type_errors_keep_their_cause_and_repair_without_consumer_lua() {
-    for expression in ["i.a:where(true,0)","i.a:is_not_null():choose(i.a,0)"] {
+    for expression in ["i.a:where(true,0)","i.a:is_not():choose(i.a,0)"] {
         assert_saved_scalar_type_error(expression,"literal type");
     }
 }
@@ -1074,7 +1074,7 @@ fn assert_coalesce_provider_type_change(expression:&str) {
 #[test]
 #[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c2_conditionals_provider_only_nullable_type_change_replaces_consumer_type_and_plan() {
-    for expression in ["i.a:where(i.a:is_not_null(),i.fallback)","i.a:is_not_null():choose(i.a,i.fallback)"] {
+    for expression in ["i.a:where(i.a:is_not(),i.fallback)","i.a:is_not():choose(i.a,i.fallback)"] {
         assert_saved_provider_type_change(expression,"case");
     }
 }

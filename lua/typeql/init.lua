@@ -19,7 +19,6 @@ local M = {
   unit = dimensions.unit,
   witness = dimensions.witness,
   membership = dimensions.membership,
-  contains = dimensions.contains,
   get_matrix = dimensions.matrix,
   value = dimensions.value,
   is_dimension = dimensions.sets.is,

@@ -305,7 +305,7 @@ describe('Rust core boundary',function()
     local p=tq.project()
     local Item=p:catalog{name='RefinedItem',metrics={id=tq.returns(tq.Number),optional=tq.returns(tq.String,{nullable=true})},
       rows={{id=1,optional='present'},{id=2}}}
-    local condition=Item.optional:is_not_null()
+    local condition=Item.optional:is_not()
     collectgarbage('collect')
     local filtered,requests=trace(function() return Item:filter(condition) end)
     expect.equal(#requests,0)

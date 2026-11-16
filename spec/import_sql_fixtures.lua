@@ -22,8 +22,8 @@ return function()
 
   return {project=p,A=A,B=B,public=public,diagnostic=diagnostic,empty=empty,renamed=renamed,
     tables={a=a,b=b,people=people},queries={public=public,diagnostic=diagnostic,empty_count=empty:count(),
-      membership=tq.result('Filtered membership',{{'id',Person.id},{'selected',Person:fact():in_(aliases)}}),
-      identity_aliases=Person:filter(Person:fact():isin(aliases)):select{'id'},
+      membership=tq.result('Filtered membership',{{'id',Person.id},{'selected',Person:fact():is(aliases)}}),
+      identity_aliases=Person:filter(Person:fact():is(aliases)):select{'id'},
       filtered=renamed:select{'amount','double_amount'}},
     rows={a={{id=1,amount=2,backend='hidden'},{id=1,amount=2,backend='hidden'}},
       b={{id='b',amount=3,extra=true}},people={{id='u1'},{id='u2'}}},expected={

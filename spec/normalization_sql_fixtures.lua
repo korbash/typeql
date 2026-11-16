@@ -42,7 +42,7 @@ return function()
     partial_names=tq.result('Names on a wider input',{{'kind',InputKind:fact()},{'name',kind_name(InputKind:fact())}}),
     actors=actors(Actor),
     nested=actors(AnyActor),
-    filtered=actors(Actor:filter(Actor.bot_type:is_not_null())),
+    filtered=actors(Actor:filter(Actor.bot_type:is_not())),
     references=tq.result('Actor kinds',{{'id',Deal.id},{'kind',Deal.actor.bot_type}}),
     reference_details=tq.result('Actor descriptions',{{'id',Deal.id},{'name',Deal.actor.bot_type.name},{'comment',Deal.actor.bot_type.comment}}),
     actor_names=tq.result('Names by variant',{{'id',Actor.id},{'name',Actor.bot_type.name}}),

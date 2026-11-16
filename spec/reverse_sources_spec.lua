@@ -1,3 +1,6 @@
+-- Step 5: old query-output membership requires an explicit bound value-set API.
+-- is(metric) below checks Defined(metric), never the metric output list; these
+-- deferred physical fixture expectations need the bindings proposal before porting.
 local expect = require('spec.native_support')
 local tq = require('typeql')
 local fixture = require('spec.reverse_sources_fixture')
@@ -95,7 +98,7 @@ describe('Named reverse sources', function()
     expect.equal(f.Event:reverse_binding(), nil)
   end)
 
-  it.skip('rejects unselected physical and virtual dependencies, including membership',"step 5: legacy operation validation does not produce the expected checked rejection; restore this constructor validation through owned results", function()
+  it.skip('rejects unselected physical and virtual dependencies, including membership',"step 5: query-output candidates need an explicit bound value-set API; is(metric) checks Defined source facts, and foreign-binding validation must be ported", function()
     local f = fixture(nil, false)
     local Other = f.project:dimension {name='Other',identity=tq.String}
     local other = f.project:table('UnselectedEvents', {id=Other.id})
@@ -104,7 +107,7 @@ describe('Named reverse sources', function()
       expect.raises('depends on a virtual model', function()
         f.Event:from(f.tables, function(reads)
           local a=reads.old
-          a=a:filter(a.legacy_id:isin(candidate):not_())
+          a=a:filter(a.legacy_id:is(candidate):not_())
           return f.restore(a,'old',a.legacy_id,a.recorded_at,a.units/100)
         end)
       end)
@@ -115,7 +118,7 @@ describe('Named reverse sources', function()
     Other:from(other,function(read) captured=read;return {id=read.id:as_type(Other)} end)
     expect.raises('different physical table', function()
       f.Event:from(f.tables,function(reads)
-        local a=reads.old:filter(reads.old.legacy_id:isin(captured.id):not_())
+        local a=reads.old:filter(reads.old.legacy_id:is(captured.id):not_())
         return f.restore(a,'old',a.legacy_id,a.recorded_at,a.units/100)
       end)
     end)

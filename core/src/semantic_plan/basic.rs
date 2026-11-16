@@ -42,8 +42,6 @@ pub(crate) fn method(name: &str, kind: &str, argument_count: usize) -> Option<Me
         "and_" => Boolean(O::And),
         "or_" => Boolean(O::Or),
         "not_" => Unary(O::Not),
-        "is_null" => NullCheck(false),
-        "is_not_null" => NullCheck(true),
         name => Call {
             name: match name {
                 "round" | "lower" | "upper" | "floor" | "ceil" | "abs" | "substring"

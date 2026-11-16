@@ -1,3 +1,6 @@
+-- Step 5: old query-output membership requires an explicit bound value-set API.
+-- is(metric) below checks Defined(metric), never the metric output list; these
+-- deferred physical fixture expectations need the bindings proposal before porting.
 -- Fictional independent data; each mode gets its own project and binding.
 local tq = require('typeql')
 local null = require('typeql.json').null
@@ -35,7 +38,7 @@ return function(mode, bind)
         a = a:filter(a.units:gte(100))
         c = c:filter(c.units:lte(5))
       elseif mode == 'archive' then
-        a = a:filter(a.legacy_id:isin(c.event_uuid):not_())
+        a = a:filter(a.legacy_id:is(c.event_uuid):not_())
       end
       return tq.one_of {
         restore(a, 'old', a.legacy_id, a.recorded_at, a.units / 100),

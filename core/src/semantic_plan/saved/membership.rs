@@ -146,7 +146,15 @@ impl Evaluator {
         }
         let value = self.check_operand(&inputs[0], fetch)?;
         let target = &inputs[1];
-        let (dtype, population) = match (&target.value.value, &target.value.r#type) {
+        let (dtype, population) = self.membership_target(target, fetch)?;
+        let output = kernel::apply(&mut self.sets, value, &dtype, population, &self.types)?;
+        self.complete_check(output, &inputs)
+    }
+    fn membership_target(
+        &mut self, target: &Input,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<(String, Option<kernel::Population<Argument, Source, Source>>)> {
+        let result = match (&target.value.value, &target.value.r#type) {
             (Value::Set { plan, source }, StaticType::Set(dtype)) => {
                 let key = dtype.restore(&mut self.sets)?;
                 let kind = crate::semantics::storage_kind(&mut self.sets, &key)?;
@@ -172,7 +180,11 @@ impl Evaluator {
                 (key, population)
             }
             (Value::Metric(plan), StaticType::Metric(dtype)) => {
-                crate::metrics::require_scalar(plan.shape, "contains target")?;
+                crate::metrics::require_scalar(plan.shape, "is target")?;
+                let result = dtype.result.restore(&mut self.sets)?;
+                if self.sets.subtype(&result, self.types.get("Null")?)? {
+                    return Ok(("0".into(), None));
+                }
                 let key = dtype.domain.restore(&mut self.sets)?;
                 let kind = crate::semantics::storage_kind(&mut self.sets, &key)?;
                 let source = Source::Input(target.cell.clone());
@@ -202,9 +214,50 @@ impl Evaluator {
                     }),
                 )
             }
-            _ => return Err("contains expects a dimension".into()),
+            _ => return Err("is expects a value, dimension or type".into()),
         };
-        let output = kernel::apply(&mut self.sets, value, &dtype, population, &self.types)?;
+        Ok(result)
+    }
+    pub(super) fn membership_call(
+        &mut self, formula: &CellFormula,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<Completed> {
+        let inputs = self.check_inputs(formula, fetch)?;
+        let receiver = self.check_operand(inputs.first().ok_or("is needs a receiver")?, fetch)?;
+        let arguments = formula.literals["arguments"].as_array().ok_or("is needs arguments")?;
+        fn flatten(argument: &serde_json::Value, out: &mut Vec<serde_json::Value>) -> Result<()> {
+            if argument["kind"] == "table" {
+                let entries = argument["entries"].as_object().ok_or("is expects a dense target list")?;
+                for index in 1..=entries.len() {
+                    let value = entries.get(&format!("n:{index}")).ok_or("is expects a dense target list")?;
+                    if value["kind"] == "table" { return Err("is target lists cannot be nested".into()); }
+                    out.push(value.clone());
+                }
+            } else { out.push(argument.clone()); }
+            Ok(())
+        }
+        let mut arguments_flat = Vec::new();
+        for argument in arguments { flatten(argument, &mut arguments_flat)?; }
+        // No arguments denotes Null. An explicitly empty table denotes Empty.
+        if arguments.is_empty() { arguments_flat.push(serde_json::json!({"kind":"nil","value":null})); }
+        let mut targets = Vec::new();
+        for argument in &arguments_flat {
+            let index = argument["input"].as_u64().or_else(||argument["dimension"].as_u64());
+            targets.push(if let Some(index) = index {
+                self.membership_target(inputs.get(index as usize).ok_or("is lost a target input")?, fetch)?
+            } else {
+                let literal = self.basic_literal(argument, None, &inputs)?;
+                let key = if let Some(index) = argument["dtype"]["input"].as_u64() {
+                    let input = inputs.get(index as usize).ok_or("is lost a literal type")?;
+                    let StaticType::Set(dtype) = &input.value.r#type else {return Err("is literal type must be a dimension".into());};
+                    let dtype = dtype.restore(&mut self.sets)?;
+                    let carrier = self.sets.carrier(&dtype)?;
+                    crate::membership::literal(&mut self.sets, &argument["value"], &carrier)?
+                } else { literal.value.inference_type };
+                (key, None)
+            });
+        }
+        let output = kernel::apply_many(&mut self.sets, receiver, targets, formula.literals["method"]=="is_not", &self.types)?;
         self.complete_check(output, &inputs)
     }
     pub(super) fn parameter(
@@ -279,60 +332,5 @@ impl Evaluator {
             },
             &inputs,
         )
-    }
-    pub(super) fn range_call(
-        &mut self,
-        formula: &CellFormula,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    ) -> Result<bool> {
-        let cell = formula
-            .inputs
-            .iter()
-            .find_map(|input| {
-                if let CellInput::Cell(cell) = input {
-                    Some(cell)
-                } else {
-                    None
-                }
-            })
-            .ok_or("contains needs a receiver")?;
-        let value = fetch(cell)?.1;
-        Ok(match value.r#type {
-            StaticType::Metric(dtype) => {
-                let result = dtype.result.restore(&mut self.sets)?;
-                crate::semantics::storage_kind(&mut self.sets, &result)? != "string"
-            }
-            _ => true,
-        })
-    }
-    pub(super) fn range_contains(
-        &mut self,
-        formula: &CellFormula,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    ) -> Result<Completed> {
-        let inputs = self.check_inputs(formula, fetch)?;
-        let first = inputs
-            .first()
-            .ok_or("temporal contains needs a parameter")?;
-        let parameter = self.check_operand(first, fetch)?;
-        let arguments = formula.literals["arguments"]
-            .as_array()
-            .ok_or("temporal contains needs a candidate")?;
-        if arguments.len() != 1 {
-            return Err("temporal contains expects one candidate".into());
-        }
-        let argument = &arguments[0];
-        let candidate = if let Some(index) = argument["input"].as_u64() {
-            self.check_operand(
-                inputs
-                    .get(index as usize)
-                    .ok_or("temporal contains lost a candidate")?,
-                fetch,
-            )?
-        } else {
-            self.basic_literal(argument, None, &inputs)?.value
-        };
-        let output = kernel::range(&mut self.sets, parameter, candidate, &self.types)?;
-        self.complete_check(output, &inputs)
     }
 }

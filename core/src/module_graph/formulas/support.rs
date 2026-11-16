@@ -80,8 +80,8 @@ impl Graph {
         if name == "membership" {
             let mut contains = record.clone();
             contains["ref"] = json!(format!("{}:condition", text(&record["ref"])?));
-            contains["name"] = json!("contains");
-            self.sdk_contains(&contains)?;
+            contains["name"] = json!("membership_check");
+            self.sdk_check(&contains)?;
             let member = self.expression(&contains["ref"])?;
             inputs.push(member.cell);
             condition = metric_id(&crate::metric_operation::apply(

@@ -32,7 +32,7 @@ describe('Lua nil semantics',function()
     expect.equal(tq.type_of(Row.nil_text:coalesce(nil,'',nil)),tq.String)
     expect.equal(tq.type_of(Row.nil_flag:choose(nil,false)),tq.False|nil)
     expect.equal(tq.type_of(Row.nil_flag:choose(false,nil)),tq.False|nil)
-    expect.truthy(tq.contains(tq.type_of(Row.nil_amount:round(nil)),nil))
+    expect.truthy(require('typeql.dimensions.core').check_literal(tq.type_of(Row.nil_amount:round(nil)),nil))
     expect.truthy(require('typeql.namespaces').semantic_id(Row.nil_amount:round())~=require('typeql.namespaces').semantic_id(Row.nil_amount:round(nil)))
     for _,pair in ipairs{tq.pair(nil,Row.nil_amount),tq.pair(Row.nil_amount,nil),tq.tuple(nil,Row.nil_amount),tq.tuple(Row.nil_amount,nil)} do
       local shape=S.state(tq.type_of(pair));expect.equal(shape.tag,'product')

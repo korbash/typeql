@@ -236,11 +236,11 @@ impl Graph {
                 let values=self.argument_formula(&json!(values),&mut inputs)?;
                 return Ok(CellFormula{operation:text(&record["name"])?.into(),inputs:inputs.into_iter().map(Cell).collect(),literals:json!({"named":record["named"]==true,"values":values})});
             }
-            "sdk" if record["name"]=="contains"=> {
+            "sdk" if record["name"]=="membership_check"=> {
                 let value=self.reference_cell(&record["value"])?;
                 let target=if !record["target"]["reference"].is_null() {self.reference_cell(&record["target"]["reference"])?}
                     else {self.type_reference_cell(&record["target"]["dimension"])?};
-                return Ok(CellFormula{operation:"contains".into(),inputs:vec![Cell(value),Cell(target)],literals:Value::Null});
+                return Ok(CellFormula{operation:"membership-check".into(),inputs:vec![Cell(value),Cell(target)],literals:Value::Null});
             }
             "member"=> {
                 let receiver=self.reference_cell(&record["receiver"])?;
@@ -305,19 +305,12 @@ impl Graph {
             value.remove("doc");
             return Ok(Value::Object(value));
         }
-        if let Some(dimension) = argument.get("dimension") {
+        if let Some(dimension) = argument.get("dimension").filter(|_| argument["reference"].is_null()) {
             inputs.push(self.type_reference_cell(dimension)?);
             return Ok(json!({"dimension":inputs.len()-1}));
         }
         if let Some(reference) = argument.get("reference") {
-            let id = integer(&self.resolve(reference)?)?;
-            inputs.push(
-                self.cells
-                    .get(&id)
-                    .cloned()
-                    .map(Ok)
-                    .unwrap_or_else(|| self.expression(reference).map(|value| value.cell))?,
-            );
+            inputs.push(self.reference_cell(reference)?);
             return Ok(json!({"input":inputs.len()-1}));
         }
         Ok(match argument {

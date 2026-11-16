@@ -3,7 +3,7 @@ use super::*;
 fn provider(offset: u64, raw: &str) -> String {
     format!("local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.User=tq.dimension(tq.Number)\nns.Deal=tq.dimension(tq.Number)\nns.Other=tq.dimension(tq.Number)\nns.buyer=tq.metric(ns.Deal,ns.User|nil)\nns.raw=tq.metric(ns.User,tq.{raw})\ntq.use('core')\nns.label=ns.User.raw+{offset}\nreturn true\n")
 }
-const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.import('core','Deal')\nlocal f=assert(io.open('apply-consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nout.label=Deal.buyer.label\nout.missing=Deal.buyer.label:is_null()\nreturn true\n";
+const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.import('core','Deal')\nlocal f=assert(io.open('apply-consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nout.label=Deal.buyer.label\nout.missing=Deal.buyer.label:is()\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     model.rpc("typeql/inspect", json!({"cell":named(report,"out",name)}))
 }

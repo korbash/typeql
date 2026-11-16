@@ -149,7 +149,7 @@ impl Graph {
             "values" => self.sdk_values(record),
             "enumeration" => self.enumeration(record),
             "dimension_sum" => self.dimension_sum(record),
-            "contains" => self.sdk_contains(record),
+            "membership_check" => self.sdk_check(record),
             "case" => self.case_value(record),
             "pair" | "tuple" => self.product_value(record),
             "fact" | "defined" | "witness" | "membership" => self.support(record),
@@ -202,7 +202,7 @@ impl Graph {
         )
     }
 
-    pub(super) fn sdk_contains(&mut self, record: &Value) -> Result<()> {
+    pub(super) fn sdk_check(&mut self, record: &Value) -> Result<()> {
         self.product_value(record)
     }
 

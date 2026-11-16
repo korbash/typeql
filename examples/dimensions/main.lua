@@ -30,10 +30,10 @@ local inverse = tq.result('Explicit inverse, including absent keys', {
   {'email', schema.user_id:inverse(storage.Deals.buyer_id).email},
 })
 local membership = tq.result('Membership in a filtered dimension', {
-  {'id', User.id}, {'present', tq.contains(WithConfirmation, User.id:as_type(User))},
-  {'email_is_null', tq.contains(tq.type_of(nil), User.email)},
+  {'id', User.id}, {'present', User.id:as_type(User):is(WithConfirmation)},
+  {'email_is_null', User.email:is()},
 })
-local OnlyBots = User:filter(User:in_(Bot))
+local OnlyBots = User:filter(User:is(Bot))
 local narrowed = tq.result('Narrowed domain and frozen computed metric', {
   {'id', OnlyBots.id}, {'name', OnlyBots.name}, {'upper_name', OnlyBots.upper_name},
 })

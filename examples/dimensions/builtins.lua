@@ -66,7 +66,7 @@ local queries={
     id=Event.id,second=second,minute=minute,hour=hour,day=day,week=week,month=month,quarter=quarter,year=year,
     next_hour=next_hour,finer=finer,next_month=next_month,
     work_seconds=work_twice:in_seconds(),elapsed_seconds=elapsed,
-    optional_hour=Event.optional_at:to_hour(),aligned_hour=Event.at:in_(Hour),
+    optional_hour=Event.optional_at:to_hour(),aligned_hour=Event.at:is(Hour),
   }),
   daily=tq.result('Сумма по дню и флагу: false включён, null исключён',{
     day=daily_amount._1,active=daily_amount._2,total=daily_amount,count=Event:count{by=key},

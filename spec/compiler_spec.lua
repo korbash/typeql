@@ -73,7 +73,7 @@ describe("Semantic SQL compiler", function()
     expect.contains(sql, "CAST(NULL AS BOOLEAN)")
     expect.contains(fixture.project:compile_sql(fixture.queries.empty), "WHERE FALSE")
     expect.contains(fixture.project:compile_sql(fixture.queries.union), 'CAST(NULL AS NUMBER) AS "value"')
-    expect.contains(fixture.project:compile_sql(fixture.Reading.sensor:isin {}), "FALSE")
+    expect.contains(fixture.project:compile_sql(fixture.Reading.sensor:is {}), "FALSE")
   end)
 
 
@@ -106,7 +106,7 @@ describe("Semantic SQL compiler", function()
     expect.contains(compiled.sql, "FLATTEN(INPUT => PARSE_JSON(:sensors))")
     local Reading = fixture.Reading
     local values = Reading.value:parameter("values", "Allowed values")
-    expect.contains(fixture.project:compile_sql(Reading.value:isin(values)), "CAST(value AS DOUBLE)")
+    expect.contains(fixture.project:compile_sql(Reading.value:is(values)), "CAST(value AS DOUBLE)")
     local augmented = Reading:assign { unused_parameter = values }
     local selected = fixture.project:compile(augmented:select { "id" })
     expect.equal(#selected.parameters, 0)

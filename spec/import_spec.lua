@@ -7,7 +7,7 @@ describe('Explicit metric imports',function()
       local User=p:dimension{name='IsolatedUser',identity=tq.String}
       local Bot=p:dimension{name='IsolatedBot',one_of={'bot'}}
       local Actor=p:dimension{name='IsolatedActor',one_of={User,Bot}}
-      local is_bot=p:metric(Actor,'is_bot',tq.Bool,{formula=function(actor)return actor:in_(Bot)end})
+      local is_bot=p:metric(Actor,'is_bot',tq.Bool,{formula=function(actor)return actor:is(Bot)end})
       local public=Bot:import{'id','is_bot'}
       return {project=p,Bot=Bot,public=public,is_bot=is_bot}
     end
@@ -32,7 +32,7 @@ describe('Explicit metric imports',function()
     expect.equal(require('typeql.namespaces').semantic_id(view.label),require('typeql.namespaces').semantic_id(User.label))
     local Bot=p:dimension{name='ImportExternalBot',identity=tq.String}
     local Actor=p:dimension{name='ImportExternalActor',one_of={User,Bot}}
-    local is_bot=p:metric(Actor,'is_bot',tq.Bool,{formula=function(actor)return actor:in_(Bot)end})
+    local is_bot=p:metric(Actor,'is_bot',tq.Bool,{formula=function(actor)return actor:is(Bot)end})
     local narrow=User:import{'is_bot'}
     expect.truthy(D.sets.equal(D.state(D.state(narrow.is_bot).decl).domain,User))
     expect.falsy(rawequal(D.state(narrow.is_bot).decl,is_bot))
@@ -48,11 +48,12 @@ describe('Explicit metric imports',function()
     local public=User:alias{user=User:fact(),user_id=User:fact()}:import{'id','user','user_id'}
     expect.equal(tq.type_of(public.id),tq.String)
     expect.equal(tq.type_of(public.user),User)
-    expect.truthy(tq.compile_sql(User:filter(User:fact():isin(public))))
+    expect.truthy(tq.compile_sql(User:filter(User:fact():is(public))))
     local other=p:dimension{name='TwoIdentities',metrics={
       first=tq.returns(tq.String,{unique=true}),second=tq.returns(tq.String,{unique=true}),
     }}
-    expect.raises('more than one unique identity',function() return User.id:isin(other) end)
+    -- Membership checks facts of the dimension, without choosing a physical
+    -- unique field. Physical lookup by scalar IDs belongs to step 5.
   end)
   it.skip('limits access and inspection without changing union membership or source metrics',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local f=require('spec.import_sql_fixtures')()
