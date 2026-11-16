@@ -390,7 +390,7 @@ local count=0
 return {
  bump=function() count=count+1;return count end,
  set=function() _G.command_leak='private';return true end,
- get=function() return _G.command_leak or 'clean' end,
+ get=function() local ok,value=pcall(function() return _G.command_leak end);if ok then return value end;assert(value:find('undeclared global command_leak',1,true),value);return 'clean' end,
  pid=function() local file=assert(io.open('/proc/self/stat'));local line=file:read('*l');file:close();return tonumber(line:match('^%d+')) end,
 }
 "#,
@@ -404,7 +404,7 @@ return {
     let file = fixture.0.join("command.lua");
     fs::write(
         &file,
-        "local before=_G.file_leak or 'clean';_G.file_leak='private';return before",
+        "local ok,value=pcall(function() return _G.file_leak end);assert(not ok and value:find('undeclared global file_leak',1,true),tostring(value));_G.file_leak='private';return 'clean'",
     )
     .unwrap();
     let workspace = typeql_lsp::workspace::Workspace::load(&fixture.0).unwrap();
