@@ -513,6 +513,7 @@ function M.get(id,implementation,target)
     end
     if clean(spec.canonical) then S.restore_canonical(value,M.get(spec.canonical))
     elseif not spec.alias then S.restore_canonical(value) end
+    S.state(value).name_reference=clean(spec.name_reference)
     S.state(value).filtered=spec.filtered;S.state(value).literal_variants=clean(spec.literal_variants)
     local st=clean(spec.owner)
     if st then

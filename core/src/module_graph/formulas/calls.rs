@@ -65,6 +65,7 @@ impl Graph {
             if name == "keys" {
                 return self.keys_call(record, &callee, &arguments, inputs, formula_arguments);
             }
+            if name=="contains" && storage(&callee.dtype)?["kind"]!="string" {return self.product_value(record);}
             match name {
                 "isin" => self.isin_call(record, callee, arguments, inputs, formula_arguments),
                 "parameter" => {

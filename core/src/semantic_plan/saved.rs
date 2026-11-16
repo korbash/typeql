@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 mod declarations;
 mod basic;
+mod membership;
 mod product;
 mod aggregate;
 mod inference;
@@ -80,6 +81,9 @@ impl Evaluator {
             "binary" => self.binary(formula, &mut fetch, &mut infer),
             "tuple" | "pair" => self.product(formula,&mut fetch),
             "call" if formula.literals["method"].as_str().is_some_and(super::aggregate::is_method) => self.aggregate(formula, &mut fetch),
+            "contains" => self.membership(formula,&mut fetch),
+            "call" if formula.literals["method"]=="parameter" => self.parameter(formula,&mut fetch),
+            "call" if formula.literals["method"]=="contains" && self.range_call(formula,&mut fetch)? => self.range_contains(formula,&mut fetch),
             "unary" | "call" => self.basic(formula,&mut fetch),
             "scope" | "lookup-read" | "set" | "dimension" | "source-field" | "identity-field" | "identity-representation" | "literal" | "formula" | "namespace" | "composition" | "member" => self.declaration(formula, &mut fetch),
             operation => {
@@ -274,6 +278,7 @@ impl Evaluator {
 mod tests {
     mod aggregate;
     mod dates;
+    mod membership;
     use super::*;
     use crate::{
         formula::Metadata, metric_create::Properties, semantic_plan::values::SetPlan, sets::Node,

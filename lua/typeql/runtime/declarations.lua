@@ -65,6 +65,8 @@ function M.reference(value,slot)
     return ref
   end
   if S.is(value) then
+    local binding=rawget(S.state(value),'name_reference')
+    if binding then return {['$typeql_name']=binding} end
     local owner=require('typeql.dimensions.core').stored_owner(value)
     if slot~='type' and owner and owner.operation and not owner.value then
       M.set_source(value);return symbols[value]
@@ -755,6 +757,11 @@ local function load_projection(value,symbol)
   materialized[value]=id
 end
 function M.materialize(value)
+  local S=require('typeql.dimensions.set')
+  if S.is(value) and rawget(S.state(value),'name_reference') then
+    N.request{operation='module_graph',method='resolve',value=M.reference(value,'type'),_construction_barrier=true}
+    return
+  end
   if materialized[value] or not symbols[value] then return end
   assert(not materializing[value],'recursive projection read')
   materializing[value]=true

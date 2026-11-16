@@ -75,7 +75,7 @@ impl Evaluator {
             let domain=match formula.operation.as_str() {
                 "formula"|"source-field"|"identity-field"|"identity-representation"=>match inputs.first() {Some(cell)=>match fetch(cell)?.1.r#type {StaticType::Set(dtype)=>Some(dtype),_=>None},None=>None},
                 "member"|"lookup-read"=>match inputs.first() {Some(cell)=>match fetch(cell)?.1.r#type {StaticType::Set(dtype)=>Some(dtype),StaticType::Metric(dtype)=>Some(dtype.domain),_=>walk(cell,fetch,active)?.map(|dtype|dtype.domain)},None=>None},
-                "binary"|"unary"|"call"=>{
+                "binary"|"unary"|"call"|"contains"=>{
                     let mut domain=None;for cell in inputs {if let Some(dtype)=walk(cell,fetch,active)? {domain=Some(dtype.domain);break;}if let StaticType::Set(dtype)=fetch(cell)?.1.r#type {domain=Some(dtype);break;}}domain
                 },_=>None,
             };
@@ -89,6 +89,14 @@ impl Evaluator {
         mut name: impl FnMut(&CellNameKey)->Result<Vec<(String,CellId)>>,
         mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Selection> {
+        if formula.operation=="lookup-read" && formula.literals["lookup"]["method"]=="value" {
+            let key:CellNameKey=serde_json::from_value(formula.literals["lookup"]["binding"].clone()).map_err(|e|crate::CoreError::Invalid(e.to_string()))?;
+            let unique=name(&key)?.into_iter().map(|(_,cell)|cell).collect::<std::collections::BTreeSet<_>>();
+            let mut result=formula.clone();
+            result.inputs=unique.iter().cloned().map(CellInput::Cell).chain(std::iter::once(CellInput::Name(key.clone()))).collect();
+            if unique.len()>1 {result.literals["lookup"]["condition"]=serde_json::json!(SelectionCondition::RejectedNameConflict{conflicts:vec![NameConflict{name:key.name.clone(),bindings:vec![key.clone()]}]});}
+            let mut decision=Selection::empty(&result);decision.names=unique.into_iter().map(|cell|(key.clone(),cell)).collect();return Ok(decision);
+        }
         if !matches!(formula.operation.as_str(),"member"|"lookup-read") {
             return Ok(Selection::empty(formula));
         }

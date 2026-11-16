@@ -19,17 +19,14 @@ impl Graph {
         semantics["project"] = read(callee.project)?["native_id"].clone();
         let mut parents = vec![callee.raw];
         let mut refined = None;
-        let expression = if let Some(dimension) = argument
-            .get("dimension")
-            .filter(|_| argument["reference"].is_null())
-        {
-            let target = self.resolve(dimension)?;
-            semantics["right"] = target.clone();
-            refined = Some(crate::context::with_sets(|e| {
-                e.combine("intersection", &callee.dtype, text(&target)?)
-            })?);
-            crate::lowering::membership(&semantics, json!(parent.expression))?
-        } else if let Some(reference) = argument.get("reference") {
+        if let Some(dimension)=argument.get("dimension").filter(|_|argument["reference"].is_null()) {
+            let mut contains=record.clone();
+            contains["kind"]=json!("sdk");contains["name"]=json!("contains");
+            contains["value"]=record["callee"].clone();
+            contains["target"]=json!({"dimension":dimension});
+            return self.sdk_contains(&contains);
+        }
+        let expression = if let Some(reference) = argument.get("reference") {
             let candidate = self.expression(reference)?;
             let mut raw = crate::catalog::metric_data(candidate.raw)?;
             if raw.shape == crate::catalog::MetricShape::Row {
@@ -107,44 +104,12 @@ impl Graph {
     pub(super) fn parameter_call(
         &mut self,
         record: &Value,
-        callee: Expression,
-        arguments: Vec<Value>,
-        inputs: Vec<CellId>,
+        _callee: Expression,
+        _arguments: Vec<Value>,
+        _inputs: Vec<CellId>,
         _formula_arguments: Value,
     ) -> Result<()> {
-        let name = text(&arguments.first().ok_or("parameter needs a name")?["value"])?;
-        if name.is_empty()
-            || !name
-                .chars()
-                .enumerate()
-                .all(|(i, c)| c == '_' || c.is_ascii_alphabetic() || i > 0 && c.is_ascii_digit())
-        {
-            return Err("parameter name must be a SQL identifier".into());
-        }
-        let description = text(
-            &arguments
-                .get(1)
-                .ok_or("parameter description must be a non-empty string")?["value"],
-        )?;
-        if description.is_empty() {
-            return Err("parameter description must be a non-empty string".into());
-        }
-        let expression = json!({"tag":"parameter","name":name,"description":description,"value_type":read(type_facade(&callee.dtype,&self.type_facades,&self.named_types,None,&Value::Null)?)?["name"]});
-        let raw = self.clone_formula(
-            callee.raw,
-            &callee.dtype,
-            &json!({"expression":expression,"formula":expression,"name":name,"doc":description}),
-        )?;
-        return self.expression_result(
-            record,
-            &callee,
-            raw,
-            &callee.dtype,
-            "call",
-            inputs,
-            json!({"method":"parameter","name":name}),
-            None,
-        );
+        self.product_value(record)
     }
     pub(super) fn semantic_subtype_call(
         &mut self,

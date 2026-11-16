@@ -431,7 +431,7 @@ pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, cr
             crate::inspection::evaluate(engine, request)?
         }
         method if method.starts_with("temporal_") => crate::temporal::analyze(engine, request)?,
-        "contains_literal" | "accepts_literal" | "membership" => {
+        "contains_literal" | "accepts_literal" => {
             crate::membership::analyze(engine, request)?
         }
         method => return Err(format!("unknown set operation {method}").into()),

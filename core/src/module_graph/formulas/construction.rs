@@ -180,7 +180,7 @@ impl Graph {
             &json!({"scalar":{"method":"scalar_result","left":dtype,"null":semantics["null"]},"expression":node,"formula":node,
             "metric":{"project_id":project,"shape":"scalar","source":parent.source(),"explicit_returns":true}}),
         )?;
-        let input = type_cell(&dtype, &self.named_types)?;
+        let input = if let Some(explicit)=argument.get("dtype") {let input=self.type_reference_cell(explicit)?;if carrier=="Null"{self.nullable_type_input(input)?}else{input}}else{type_cell(&dtype,&self.named_types)?};
         let cell = complete(
             CellFormula {
                 operation: "literal".into(),

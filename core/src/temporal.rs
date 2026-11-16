@@ -9,15 +9,15 @@ const INSTANTS: &[&str] = &[
 const DURATIONS: &[&str] = &["Weeks", "Days", "Hours", "Minutes", "Seconds", "Duration"];
 const CALENDAR: &[&str] = &["Years", "Quarters", "Months", "CalendarDuration"];
 #[derive(Clone, Serialize)]
-struct Info {
-    kind: &'static str,
+pub(crate) struct Info {
+    pub kind: &'static str,
     #[serde(rename = "type")]
     dtype: String,
     name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    unit: String,
+    pub unit: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    step: Option<f64>,
+    pub step: Option<f64>,
 }
 pub(crate) trait Builtins {
     fn get(&self, name: &str) -> Result<&str, crate::CoreError>;
@@ -49,7 +49,7 @@ fn clean(
     let not = engine.negate(builtin(request, "Null")?)?;
     engine.combine("intersection", t, &not)
 }
-fn info(
+pub(crate) fn info(
     engine: &mut Engine,
     t: &str,
     request: &impl Builtins,
@@ -292,16 +292,6 @@ pub(crate) fn binary(
 pub(crate) struct MethodPlan {
     pub call: Option<String>,
     pub returns: String,
-    pub cast: bool,
-}
-impl MethodPlan {
-    fn transport(self) -> Value {
-        match self.call {
-            Some(call) => json!({"action":"round","call":call,"type":self.returns}),
-            None if self.cast => json!({"action":"cast","type":self.returns}),
-            None => json!({"action":"identity"}),
-        }
-    }
 }
 /// UTC precision and duration-unit rules shared with owned scalar calls.
 pub(crate) fn method(engine:&mut Engine,input:&str,key:&str,types:&impl Builtins)->Result<Option<MethodPlan>,crate::CoreError> {
@@ -314,19 +304,19 @@ pub(crate) fn method(engine:&mut Engine,input:&str,key:&str,types:&impl Builtins
             let target=types.get(&name)?;
             let current=clean(engine,input,types)?;
             return Ok(Some(if engine.subtype(&current,target)? {
-                MethodPlan{call:None,returns:input.into(),cast:false}
+                MethodPlan{call:None,returns:input.into()}
             } else {
-                MethodPlan{call:Some(if unit=="week"{"utc_week".into()}else{format!("utc_period_{unit}")}),returns:nullable(engine,target,input,None,types)?,cast:false}
+                MethodPlan{call:Some(if unit=="week"{"utc_week".into()}else{format!("utc_period_{unit}")}),returns:nullable(engine,target,input,None,types)?}
             }));
         }
     }
-    if i.kind=="instant" && key=="to_datetime" {return Ok(Some(MethodPlan{call:None,returns:input.into(),cast:false}));}
+    if i.kind=="instant" && key=="to_datetime" {return Ok(Some(MethodPlan{call:None,returns:input.into()}));}
     let result=match (key,i.kind) {
         ("in_seconds","duration")=>Some(if i.step.is_some(){"Integer"}else{"Number"}),
         ("in_months","calendar")=>Some("Integer"),
         _=>None,
     };
-    result.map(|name|Ok(MethodPlan{call:None,returns:types.get(name)?.into(),cast:true})).transpose()
+    result.map(|name|Ok(MethodPlan{call:None,returns:types.get(name)?.into()})).transpose()
 }
 pub(crate) fn analyze(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
     let a = request["left"].as_str().unwrap_or("0");
@@ -334,7 +324,6 @@ pub(crate) fn analyze(engine: &mut Engine, request: &Value) -> Result<Value, cra
     match request["method"].as_str().unwrap_or("") {
         "temporal_info" => Ok(json!(info(engine, a, request)?)),
         "temporal_accepts" => Ok(json!(accepts_literal(engine,a,&request["value"],request)?)),
-        "temporal_method" => Ok(method(engine,a,request["name"].as_str().unwrap_or(""),request)?.map(MethodPlan::transport).unwrap_or(Value::Null)),
         "temporal_operation" => Ok(operation(engine,request["name"].as_str().unwrap_or(""),a,request["raw_type"].as_str().unwrap_or("0"),request)?.map(Value::String).unwrap_or(Value::Null)),
         "temporal_binary" => Ok(binary(
             engine,

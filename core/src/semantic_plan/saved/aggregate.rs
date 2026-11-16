@@ -145,7 +145,7 @@ impl Evaluator {
             }),
         )
     }
-    fn aggregate_input(
+    pub(super) fn aggregate_input(
         &mut self,
         input: &Input,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,

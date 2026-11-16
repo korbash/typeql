@@ -1,0 +1,416 @@
+use super::dates::{scalar, temporal_types};
+use super::*;
+use crate::{membership::Check, semantic_plan::membership as kernel, temporal::Builtins};
+fn set(cells: &mut Cells, dtype: &Type) -> CellId {
+    insert(
+        cells,
+        CellFormula {
+            operation: "test-target".into(),
+            inputs: vec![],
+            literals: json!(dtype),
+        },
+        Completed::new(
+            Value::Set {
+                plan: SetPlan::Static(dtype.clone()),
+                source: None,
+            },
+            StaticType::Set(dtype.clone()),
+        )
+        .unwrap(),
+    )
+}
+fn check(value: &CellId, target: &CellId) -> CellFormula {
+    CellFormula {
+        operation: "contains".into(),
+        inputs: vec![
+            CellInput::Cell(value.clone()),
+            CellInput::Cell(target.clone()),
+        ],
+        literals: Json::Null,
+    }
+}
+fn plan(result: &Completed) -> &MetricPlan {
+    let Value::Metric(plan) = &result.value else {
+        panic!("{result:?}")
+    };
+    assert!(!plan.properties.nullable);
+    plan
+}
+fn nullable(e: &mut Evaluator, t: &Type) -> Type {
+    let t = t.restore(&mut e.sets).unwrap();
+    let null = e.types.get("Null").unwrap().to_owned();
+    let t = e.sets.combine("union", &t, &null).unwrap();
+    Type::capture(&e.sets, &t).unwrap()
+}
+#[test]
+fn literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_facts() {
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types).unwrap();
+    for (target, value, want) in [
+        ("Null", json!(null), true),
+        ("Number", json!(null), false),
+        ("Bool", json!(false), true),
+        ("Number", json!(0), true),
+        ("String", json!(""), true),
+    ] {
+        let target = e.types.get(target).unwrap().to_owned();
+        assert_eq!(
+            crate::membership::contains(&mut e.sets, &target, &value, &e.types).unwrap(),
+            want
+        );
+    }
+    for value in [json!(null), json!(false), json!(0), json!("")] {
+        assert!(crate::membership::contains(&mut e.sets, "1", &value, &e.types).unwrap());
+        assert!(!crate::membership::contains(&mut e.sets, "0", &value, &e.types).unwrap());
+    }
+    let nullable = nullable(&mut e, &types["Number"])
+        .restore(&mut e.sets)
+        .unwrap();
+    assert!(crate::membership::contains(&mut e.sets, &nullable, &json!(null), &e.types).unwrap());
+    let item = item.restore(&mut e.sets).unwrap();
+    let other = Type::Base(crate::semantic_plan::identity::BaseIdentity::Declared(
+        crate::semantic_plan::identity::NominalDeclKey {
+            namespace: "demo".into(),
+            name: "Other".into(),
+        },
+    ))
+    .restore(&mut e.sets)
+    .unwrap();
+    assert!(e.sets.disjoint(&item, &other).unwrap());
+    let fact = json!({"$typeql_fact":{"type":item,"value":0}});
+    assert!(crate::membership::contains(&mut e.sets, &item, &fact, &e.types).unwrap());
+    assert!(!crate::membership::contains(&mut e.sets, &other, &fact, &e.types).unwrap());
+}
+#[test]
+fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_distinct_cells() {
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let domain = domain(&mut cells, &item);
+    let nullable_number = nullable(&mut e, &types["Number"]);
+    let value = scalar(&mut cells, &domain, &item, &nullable_number, json!(0), true);
+    let other_value = scalar(&mut cells, &domain, &item, &nullable_number, json!(1), true);
+    let null_value = scalar(
+        &mut cells,
+        &domain,
+        &item,
+        &types["Null"],
+        json!(null),
+        true,
+    );
+    let any = Type::capture(&e.sets, "1").unwrap();
+    let empty = Type::capture(&e.sets, "0").unwrap();
+    for (target, want) in [
+        (&types["Null"], "null"),
+        (&types["Number"], "nonnull"),
+        (&nullable_number, "true"),
+        (&any, "true"),
+        (&empty, "false"),
+    ] {
+        let target_cell = set(&mut cells, target);
+        let f = check(&value, &target_cell);
+        let r = evaluate(&mut e, &f, &cells);
+        r.validate_inputs(&f).unwrap();
+        let p = plan(&r);
+        let StaticType::Metric(dtype) = &r.r#type else {
+            panic!()
+        };
+        assert_eq!(dtype.result.hash().unwrap(), types["Bool"].hash().unwrap());
+        match (&p.expression, want) {
+            (Expr::Node(n), "null" | "nonnull") => assert!(
+                matches!(n.as_ref(),Expression::NullCheck{meta,..} if meta.negated==Some(want=="nonnull"))
+            ),
+            (Expr::Node(n), _) => assert!(
+                matches!(n.as_ref(),Expression::Literal{value,..} if *value==json!(want=="true"))
+            ),
+            _ => panic!("{p:?}"),
+        }
+        let input = Input {
+            cell: value.clone(),
+            formula: cells[&value].0.clone(),
+            value: cells[&value].1.clone(),
+        };
+        let receiver = e
+            .basic_input(&input, &mut |id| Ok(cells[id].clone()))
+            .unwrap()
+            .value;
+        let target_key = target.restore(&mut e.sets).unwrap();
+        let direct =
+            kernel::apply::<_, Source, _, _>(&mut e.sets, receiver, &target_key, None, &e.types)
+                .unwrap();
+        assert_eq!(
+            crate::storage::canonical_key(&expression(direct.expression).unwrap()).unwrap(),
+            crate::storage::canonical_key(&p.expression).unwrap()
+        );
+        let changed = check(&other_value, &target_cell);
+        let changed_result = evaluate(&mut e, &changed, &cells);
+        assert_ne!(f.id().unwrap(), changed.id().unwrap());
+        assert_eq!(r.type_hash, changed_result.type_hash);
+        let all_null = check(&null_value, &target_cell);
+        assert!(
+            !plan(&evaluate(&mut e, &all_null, &cells))
+                .properties
+                .nullable
+        );
+    }
+    assert!(
+        matches!(
+            crate::membership::symbolic(&mut e.sets, "1", "1", &e.types, true).unwrap(),
+            Check::Lookup(_)
+        ),
+        "Defined(f) with domain Any still needs its actual population"
+    );
+    let null = e.types.get("Null").unwrap().to_owned();
+    let num = e.types.get("Number").unwrap().to_owned();
+    assert!(matches!(
+        crate::membership::symbolic(&mut e.sets, &null, &num, &e.types, false).unwrap(),
+        Check::Null { negated: true }
+    ));
+    let integer = e.types.get("Integer").unwrap().to_owned();
+    let number = nullable_number.restore(&mut e.sets).unwrap();
+    assert!(matches!(
+        crate::membership::symbolic(&mut e.sets, &number, &integer, &e.types, false).unwrap(),
+        Check::Integer
+    ));
+    let time = e.types.get("Time").unwrap().to_owned();
+    let day = e.types.get("Day").unwrap().to_owned();
+    assert!(
+        matches!(crate::membership::symbolic(&mut e.sets,&time,&day,&e.types,false).unwrap(),Check::UtcAlignment(Some(call)) if call=="utc_period_day")
+    );
+}
+#[test]
+fn metric_as_dimension_uses_nonnullness_and_preserves_target_and_filtered_grouped_sources() {
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let domain = domain(&mut cells, &item);
+    let false_target = scalar(
+        &mut cells,
+        &domain,
+        &item,
+        &types["Bool"],
+        json!(false),
+        false,
+    );
+    let zero_target = scalar(
+        &mut cells,
+        &domain,
+        &item,
+        &types["Number"],
+        json!(0),
+        false,
+    );
+    let mut prior = None;
+    for target in [&false_target, &zero_target] {
+        let f = check(&domain, target);
+        let r = evaluate(&mut e, &f, &cells);
+        let p = plan(&r);
+        let Expr::Node(n) = &p.expression else {
+            panic!()
+        };
+        let Expression::Coalesce { arguments, .. } = n.as_ref() else {
+            panic!("{n:?}")
+        };
+        assert!(
+            matches!(&arguments[0],Expr::Node(n) if matches!(n.as_ref(),Expression::InQuery{candidate_source:Source::Filter{predicate:Expr::Node(predicate),..},..} if matches!(predicate.as_ref(),Expression::NullCheck{meta,value:Expr::Input(id)} if meta.negated==Some(true)&&id==target)))
+        );
+        r.validate_inputs(&f).unwrap();
+        if let Some((old_id, hash)) = &prior {
+            assert_ne!(&f.id().unwrap(), old_id);
+            assert_eq!(&r.type_hash, hash);
+        }
+        prior = Some((f.id().unwrap(), r.type_hash));
+    }
+    let number_target = set(&mut cells, &types["Number"]);
+    let aggregate = CellFormula {
+        operation: "call".into(),
+        inputs: vec![CellInput::Cell(zero_target.clone())],
+        literals: json!({"method":"sum","arguments":[]}),
+    };
+    let result = evaluate(&mut e, &aggregate, &cells);
+    let aggregate = insert(&mut cells, aggregate, result);
+    let f = check(&aggregate, &number_target);
+    let result = evaluate(&mut e, &f, &cells);
+    assert!(matches!(&plan(&result).source,Source::Input(id) if id==&aggregate));
+    let (mut filtered_formula, mut filtered_result) = cells[&zero_target].clone();
+    filtered_formula.literals = json!("filtered");
+    let Value::Metric(p) = &mut filtered_result.value else {
+        panic!()
+    };
+    p.source = Source::Filter {
+        input: Box::new(Source::Input(domain.clone())),
+        predicate: Expr::Node(Box::new(Expression::Literal {
+            meta: Metadata::default(),
+            value: json!(false),
+        })),
+    };
+    let filtered = insert(&mut cells, filtered_formula, filtered_result);
+    let f = check(&filtered, &number_target);
+    let r = evaluate(&mut e, &f, &cells);
+    assert!(matches!(&plan(&r).source,Source::Input(id) if id==&filtered));
+}
+#[test]
+fn range_parameter_aliases_nullable_candidates_and_repaired_errors_use_one_owned_body() {
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let domain = domain(&mut cells, &item);
+    let time = set(&mut cells, &types["Time"]);
+    let parameter = CellFormula {
+        operation: "call".into(),
+        inputs: vec![CellInput::Cell(time)],
+        literals: json!({"method":"parameter","arguments":[{"kind":"string","value":"window"},{"kind":"string","value":"Window"}]}),
+    };
+    let parameter_result = evaluate(&mut e, &parameter, &cells);
+    let parameter = insert(&mut cells, parameter, parameter_result);
+    let optional = nullable(&mut e, &types["Time"]);
+    let candidate = scalar(&mut cells, &domain, &item, &optional, json!(null), true);
+    let range = |candidate: &CellId| CellFormula {
+        operation: "call".into(),
+        inputs: vec![
+            CellInput::Cell(parameter.clone()),
+            CellInput::Cell(candidate.clone()),
+        ],
+        literals: json!({"method":"contains","arguments":[{"input":1}]}),
+    };
+    let good = range(&candidate);
+    let result = evaluate(&mut e, &good, &cells);
+    let p = plan(&result);
+    assert!(matches!(&p.source,Source::Input(id) if id==&candidate));
+    assert!(matches!(&p.expression,Expr::Node(n) if matches!(n.as_ref(),Expression::Coalesce{..})));
+    result.validate_inputs(&good).unwrap();
+    let bad = scalar(
+        &mut cells,
+        &domain,
+        &item,
+        &types["String"],
+        json!("bad"),
+        false,
+    );
+    let failed = evaluate(&mut e, &range(&bad), &cells);
+    assert!(
+        matches!(failed.value,Value::Error(cause) if cause=="temporal contains expects a temporal metric")
+    );
+    let repaired = evaluate(&mut e, &good, &cells);
+    assert_eq!(
+        crate::storage::canonical_key(&result).unwrap(),
+        crate::storage::canonical_key(&repaired).unwrap()
+    );
+    let error = insert(
+        &mut cells,
+        CellFormula {
+            operation: "error".into(),
+            inputs: vec![],
+            literals: json!("original input cause"),
+        },
+        Completed::new(
+            Value::Error("original input cause".into()),
+            StaticType::Error,
+        )
+        .unwrap(),
+    );
+    assert!(
+        matches!(evaluate(&mut e,&range(&error),&cells).value,Value::Error(cause) if cause=="original input cause")
+    );
+    let null = scalar(
+        &mut cells,
+        &domain,
+        &item,
+        &types["Null"],
+        json!(null),
+        true,
+    );
+    assert!(
+        !plan(&evaluate(&mut e, &range(&null), &cells))
+            .properties
+            .nullable
+    );
+}
+#[test]
+fn fixed_finite_set_check_and_its_not_complement_lower_to_total_sql_with_an_explicit_query_source()
+{
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let dtype = nullable(&mut e, &types["Number"]);
+    let number = e.types.get("Number").unwrap().to_owned();
+    let exact = crate::membership::literal(&mut e.sets, &json!(0), &number).unwrap();
+    let exact = Type::capture(&e.sets, &exact).unwrap();
+    let target = set(&mut cells, &exact);
+    let domain = domain(&mut cells, &item);
+    let candidate = scalar(&mut cells, &domain, &item, &dtype, Json::Null, true);
+    let positive = check(&candidate, &target);
+    let positive_result = evaluate(&mut e, &positive, &cells);
+    let positive = insert(&mut cells, positive, positive_result);
+    let negative = CellFormula {
+        operation: "call".into(),
+        inputs: vec![CellInput::Cell(positive.clone())],
+        literals: json!({"method":"not_","arguments":[]}),
+    };
+    let negative_result = evaluate(&mut e, &negative, &cells);
+    assert_eq!(negative_result.type_hash, cells[&positive].1.type_hash);
+    let negative = insert(&mut cells, negative, negative_result);
+    for (cell, complement) in [(&positive, false), (&negative, true)] {
+        let graph = crate::semantic_plan::presentation::graph(
+            cell,
+            "checked",
+            "snowflake",
+            |id| Ok(cells[id].clone()),
+            |_, _| Ok(serde_json::from_value::<crate::model::Plan>(json!({"id":0,"tag":"values","name":"Anchor","identity":"id","schema":[{"name":"id","kind":"number"}],"rows":[{"id":1}]})).unwrap()),
+        )
+        .unwrap();
+        let sql = crate::sql::compile_graph(graph).unwrap()["sql"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(sql.contains("COALESCE") && sql.contains("FALSE"), "{sql}");
+        assert_eq!(sql.contains("NOT"), complement, "{sql}");
+    }
+}
+#[test]
+fn static_namespace_name_reads_reselect_current_cells_with_same_and_different_types() {
+    let (types, _) = temporal_types();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let first = set(&mut cells, &types["Number"]);
+    let mut other_formula = cells[&first].0.clone();
+    other_formula.literals = json!({"same-type-distinct-body":true});
+    let same_type = cells[&first].1.clone();
+    let other = insert(&mut cells, other_formula, same_type);
+    let boolean = set(&mut cells, &types["Bool"]);
+    let key = crate::storage::CellNameKey {
+        namespace: "core".into(),
+        name: "Target".into(),
+    };
+    let seed = CellFormula {
+        operation: "lookup-read".into(),
+        inputs: vec![CellInput::Name(key.clone())],
+        literals: json!({"lookup":{"binding":key,"method":"value"}}),
+    };
+    let select = |e: &mut Evaluator, selected: &CellId| {
+        e.select(
+            &seed,
+            |got| {
+                assert_eq!(got, &key);
+                Ok(vec![(key.name.clone(), selected.clone())])
+            },
+            |id| Ok(cells[id].clone()),
+        )
+        .unwrap()
+    };
+    let a = select(&mut e, &first);
+    let b = select(&mut e, &other);
+    let c = select(&mut e, &boolean);
+    let av = evaluate(&mut e, &a, &cells);
+    let bv = evaluate(&mut e, &b, &cells);
+    let cv = evaluate(&mut e, &c, &cells);
+    assert_ne!(a.id().unwrap(), b.id().unwrap());
+    assert_eq!(av.type_hash, bv.type_hash);
+    assert_ne!(av.type_hash, cv.type_hash);
+    for formula in [&a, &b, &c] {
+        assert!(formula.inputs.contains(&CellInput::Name(key.clone())));
+        evaluate(&mut e, formula, &cells)
+            .validate_inputs(formula)
+            .unwrap();
+    }
+}

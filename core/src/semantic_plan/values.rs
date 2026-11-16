@@ -424,3 +424,19 @@ pub(crate) fn pair_components(
         }
     }
 }
+/// Parameters retain their declaration through selected members and aliases.
+/// This walk reads immutable formal inputs and never introduces stored edges.
+pub(crate) fn is_parameter(cell:&CellId,mut fetch:impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<bool> {
+    let mut active=BTreeSet::new();let mut cell=cell.clone();
+    loop {
+        if !active.insert(cell.clone()) {return Err("cycle in immutable parameter inputs".into());}
+        let (formula,value)=fetch(&cell)?;value.validate_inputs(&formula)?;
+        let expression=match value.value {Value::Metric(plan)=>plan.expression,Value::Error(cause)=>return Err(cause.into()),_=>return Ok(false)};
+        match expression {
+            Expr::Input(input)=>cell=input,
+            Expr::Apply{function,..}=>cell=function,
+            Expr::Node(node)=>return Ok(matches!(*node,crate::formula::Expression::Parameter{..})),
+            _=>return Ok(false),
+        }
+    }
+}

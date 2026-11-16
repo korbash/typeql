@@ -492,3 +492,6 @@ fn selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata
 mod aggregates;
 #[path="support/dates.rs"]
 mod dates;
+
+#[path="support/membership.rs"]
+mod membership;

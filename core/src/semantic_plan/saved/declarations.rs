@@ -89,6 +89,12 @@ impl Evaluator {
                 let mut properties=plan.properties.clone();properties.nullable=nullable;
                 Completed::new(Value::Metric(MetricPlan{shape:plan.shape,source:Source::Input(receiver_id.clone()),formula:expression.clone(),expression,properties,unique:plan.unique}),StaticType::Metric(MetricType{domain,result}))
             }
+            "lookup-read" if formula.literals["lookup"]["method"]=="value" => {
+                if inputs.len()!=1 {return Err(format!("no namespace export {}.{}",formula.literals["lookup"]["binding"]["namespace"].as_str().unwrap_or(""),formula.literals["lookup"]["binding"]["name"].as_str().unwrap_or("")).into());}
+                let value=&input(0)?.1;
+                if !matches!(value.value,Value::Set{source:None,..}) {return Err("namespace type reference is not a static dimension".into());}
+                Ok(value.clone())
+            }
             "lookup-read" => {
                 let names=formula.literals["members"].as_array().ok_or("lookup read has no selected members")?;
                 if inputs.len()!=names.len()+1 {return Err("lookup read has unselected Cell inputs".into());}

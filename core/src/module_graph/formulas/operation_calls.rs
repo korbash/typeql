@@ -48,44 +48,6 @@ impl Graph {
             .as_str()
             .unwrap_or("any")
             .to_owned();
-        if name == "contains" && kind != "string" {
-            if crate::arena::node(parent.expression.ok_or("missing parameter expression")?)?["tag"]
-                != "parameter"
-            {
-                return Err("temporal :contains() expects a parameter metric".into());
-            }
-            let argument = arguments
-                .first()
-                .ok_or("temporal contains needs a candidate")?;
-            let raw = if let Some(reference) = argument.get("reference") {
-                self.expression(reference)?.raw
-            } else {
-                self.literal(argument, &callee)?.0
-            };
-            let candidate = crate::catalog::metric_data(raw)?;
-            if !matches!(
-                storage(&candidate.dtype)?["kind"].as_str(),
-                Some("datetime" | "date" | "time" | "month" | "year")
-            ) {
-                return Err("temporal contains expects a temporal metric".into());
-            }
-            let dtype = text(&semantics["builtins"]["Bool"])?.to_owned();
-            let expression = json!({"tag":"range_contains","parameter":parent.expression,"value":candidate.expression});
-            let result = crate::metric_create::evaluate(
-                &json!({"scalar":{"method":"scalar_result","left":dtype,"null":semantics["null"]},
-                    "expression":expression,"formula":expression,"metric":{"project_id":parent.project_id,"shape":"scalar","source":parent.source(),"explicit_returns":true,"parents":[parent.id,raw]}}),
-            )?;
-            return self.expression_result(
-                record,
-                &callee,
-                metric_id(&result)?,
-                &dtype,
-                "call",
-                inputs,
-                json!({"method":name,"arguments":formula_arguments}),
-                None,
-            );
-        }
         let basic=crate::semantic_plan::basic::method(name,&kind,args.len());
         let (operation, options) = if let Some(basic)=basic {
             if basic.default_zero && (args.is_empty() || args[0]["kind"]=="nil") {args=vec![json!({"kind":"number","value":0})];}

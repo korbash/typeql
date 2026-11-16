@@ -39,6 +39,9 @@ pub(crate) fn append(
         }
     })
 }
+pub(crate) fn observe_type_name(binding:&Value)->Result<()> {
+    crate::context::with(|c|{let mut graph=c.module_graph.borrow_mut();graph.flush()?;let cell=graph.name_type_input(binding)?;graph.observe_read(crate::storage::CellInput::Cell(cell))})
+}
 pub(crate) fn observe_materialized(value: &Value) -> Result<()> {
     crate::context::with(|c|c.module_graph.borrow_mut().observe_materialization(value))
 }
@@ -87,7 +90,7 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
                 let scope=crate::scope::FileScope{imports:vec![crate::scope::Import{namespace:text(&request["namespace"])?.into(),views:serde_json::from_value(request.get("views").cloned().unwrap_or_else(||json!([]))).map_err(|error|CoreError::Invalid(error.to_string()))?}]};
                 let (names,_)=graph.file_scope_names(&scope)?;Ok(json!(names.into_iter().map(|(_,name)|name).collect::<std::collections::BTreeSet<_>>()))
             },
-            "cell_identity" => {graph.flush()?;Ok(json!(graph.reference_cell(&request["value"])?.0))},
+            "cell_identity" => {graph.flush()?;Ok(json!(graph.reference_cell(&graph.resolve(&request["value"])?)?.0))},
             "names_begin" => {
                 c.store.cell_names_begin();
                 Ok(json!(true))
@@ -122,7 +125,9 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
             "resolve" => {
                 graph.flush()?;
                 let value=graph.resolve(&request["value"])?;
-                if request["_construction_barrier"]==true {graph.observe_materialization(&value)?;}
+                if request["_construction_barrier"]==true {
+                    if let Some(binding)=request["value"].get("$typeql_name") {let cell=graph.name_type_input(binding)?;graph.observe_read(crate::storage::CellInput::Cell(cell))?;}else{graph.observe_materialization(&value)?;}
+                }
                 Ok(value)
             }
             "type_facade" => {

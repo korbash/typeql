@@ -191,6 +191,7 @@ impl Graph {
     /// and selected Cell inputs. A miss is a result, never a different recipe.
     pub(super) fn member_formula(&self,record:&Value,input:&Expression,_path:Value)->Result<CellFormula> {self.lookup_formula(record,input,None)}
     pub(in crate::module_graph) fn reference_cell(&self,reference:&Value)->Result<CellId> {
+        if let Some(binding)=reference.get("$typeql_name") {return self.name_type_input(binding);}
         let resolved = self.resolve(reference)?;
         // Canonical type keys and symbolic/numeric views share one identity
         // boundary. Reading a type identity never publishes its formula cells.
@@ -201,6 +202,21 @@ impl Graph {
         if let Some(cell)=self.cells.get(&id) {return Ok(cell.clone())}
         let spec=read(id)?;
         spec["cell"].as_str().map(|s|CellId(s.into())).ok_or_else(||CoreError::Internal("reference has no immutable cell".into()))
+    }
+    pub(in crate::module_graph) fn name_type_input(&self,binding:&Value)->Result<CellId> {
+        let key:crate::storage::CellNameKey=serde_json::from_value(binding.clone()).map_err(|e|CoreError::Invalid(e.to_string()))?;
+        let formula=CellFormula{operation:"lookup-read".into(),inputs:vec![crate::storage::CellInput::Name(key.clone())],literals:json!({"lookup":{"binding":key,"method":"value"}})};
+        let formula=cell_evaluator()?.select(&formula,|key|crate::context::with(|c|c.store.cell_selector_bindings(key)),|id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing namespace type formula")?,c.store.cell_result_required(id)?))))?;
+        complete(formula)
+    }
+    pub(super) fn type_reference_cell(&self,reference:&Value)->Result<CellId> {
+        if let Some(binding)=reference.get("$typeql_name") {self.name_type_input(binding)}
+        else {type_cell(text(&self.resolve(reference)?)?,&self.named_types)}
+    }
+    pub(super) fn nullable_type_input(&self,input:CellId)->Result<CellId> {
+        let null=self.semantics()?["null"].clone();
+        let null=type_cell(text(&null)?,&self.named_types)?;
+        complete(CellFormula{operation:"set".into(),inputs:vec![crate::storage::CellInput::Cell(input),crate::storage::CellInput::Cell(null)],literals:json!({"key":"","tag":"union","parts":[0,1],"base_union":true})})
     }
     /// Original formula construction is shared by normal completion and native
     /// rejection. Input addresses remain available even when their result is Error.
@@ -214,6 +230,12 @@ impl Graph {
                 if record["named"]==true {values.sort_by(|a,b|a["name"].as_str().cmp(&b["name"].as_str()));}
                 let values=self.argument_formula(&json!(values),&mut inputs)?;
                 return Ok(CellFormula{operation:text(&record["name"])?.into(),inputs:inputs.into_iter().map(Cell).collect(),literals:json!({"named":record["named"]==true,"values":values})});
+            }
+            "sdk" if record["name"]=="contains"=> {
+                let value=self.reference_cell(&record["value"])?;
+                let target=if !record["target"]["reference"].is_null() {self.reference_cell(&record["target"]["reference"])?}
+                    else {self.type_reference_cell(&record["target"]["dimension"])?};
+                return Ok(CellFormula{operation:"contains".into(),inputs:vec![Cell(value),Cell(target)],literals:Value::Null});
             }
             "member"=> {
                 let receiver=self.reference_cell(&record["receiver"])?;
@@ -245,9 +267,8 @@ impl Graph {
             }
             "field"=> {
                 let domain=self.reference_cell(&record["domain"])?;
-                let mut returns=text(&self.resolve(&record["returns"])?)?.to_owned();
-                if record["nullable"]==true {returns=crate::context::with_sets(|e|e.combine("union",&returns,text(&record["null"])?))?;}
-                let result=type_cell(&returns,&self.named_types)?;
+                let mut result=self.type_reference_cell(&record["returns"])?;
+                if record["nullable"]==true {result=self.nullable_type_input(result)?;}
                 let operation=if record["identity"]==true {"identity-field"}else if record["inverse_alias"]==true {"identity-representation"}else{"source-field"};
                 return Ok(CellFormula{operation:operation.into(),inputs:vec![Cell(domain.clone()),Cell(result)],
                     literals:json!({"declaration":metric_declaration_key(record,&domain)?,"column":record["name"],"unique":record["unique"]==true,"unused":record["unused"]==true})});
@@ -256,7 +277,7 @@ impl Graph {
                 let domain=self.expression(&record["domain"])?;
                 let body=if let Some(reference)=record["formula"].get("reference") {self.reference_cell(reference)?} else {self.literal(&record["formula"],&domain)?.2};
                 let mut inputs=vec![Cell(domain.cell.clone()),Cell(body)];
-                if let Some(returns)=record.get("returns").filter(|returns|!returns.is_null()) {inputs.push(Cell(type_cell(text(&self.resolve(returns)?)?,&self.named_types)?));}
+                if let Some(returns)=record.get("returns").filter(|returns|!returns.is_null()) {inputs.push(Cell(self.type_reference_cell(returns)?));}
                 (inputs,json!({"declaration":metric_declaration_key(record,&domain.cell)?,"unique":record["unique"]==true}))
             }
             _=>return Err(CoreError::Internal(format!("operation {operation} has no owned constructor"))),
@@ -269,8 +290,7 @@ impl Graph {
         inputs: &mut Vec<CellId>,
     ) -> Result<Value> {
         if let Some(dtype) = argument.get("dtype") {
-            let key = self.resolve(dtype)?;
-            inputs.push(type_cell(text(&key)?, &self.named_types)?);
+            inputs.push(self.type_reference_cell(dtype)?);
             let mut value = argument
                 .as_object()
                 .cloned()
@@ -281,8 +301,7 @@ impl Graph {
             return Ok(Value::Object(value));
         }
         if let Some(dimension) = argument.get("dimension") {
-            let key = self.resolve(dimension)?;
-            inputs.push(type_cell(text(&key)?, &self.named_types)?);
+            inputs.push(self.type_reference_cell(dimension)?);
             return Ok(json!({"dimension":inputs.len()-1}));
         }
         if let Some(reference) = argument.get("reference") {

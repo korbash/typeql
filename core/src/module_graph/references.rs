@@ -90,6 +90,12 @@ impl Graph {
                 .collect::<Result<Vec<_>>>()
                 .map(Value::Array),
             Value::Object(values) => {
+                if let Some(binding)=values.get("$typeql_name") {
+                    let key:crate::storage::CellNameKey=serde_json::from_value(binding.clone()).map_err(|e|CoreError::Invalid(e.to_string()))?;
+                    let binding=crate::context::with(|c|c.store.cell_name(&key.namespace,&key.name))?.ok_or_else(||CoreError::Invalid(format!("no namespace export {}.{}",key.namespace,key.name)))?;
+                    let completed=crate::context::with(|c|c.store.cell_result_required(&binding.cell))?;
+                    return match completed.r#type {crate::semantic_plan::values::StaticType::Set(dtype)=>crate::context::with_sets(|sets|Ok(json!(dtype.restore(sets)?))),_=>Err("namespace type reference is not a dimension".into())};
+                }
                 if values.contains_key("$typeql_set") {
                     crate::context::with_sets(|e| {
                         for node in values

@@ -5,6 +5,7 @@ pub(crate) mod identity;
 pub(crate) mod saved;
 pub(crate) mod basic;
 pub(crate) mod dates;
+pub(crate) mod membership;
 pub(crate) mod product;
 pub(crate) mod aggregate;
 pub(crate) mod inference;

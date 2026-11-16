@@ -1,93 +1,24 @@
 //! Formula lowering over registered metric handles. No Lua action interpreter.
 use serde_json::{json, Value};
 type Result<T> = std::result::Result<T, crate::CoreError>;
-fn call(name: &str, args: Vec<Value>) -> Value {
-    json!({"tag":"call","name":name,"arguments":args})
-}
-fn coalesce(value: Value) -> Value {
-    json!({"tag":"coalesce","arguments":[value,{"tag":"literal","value":false}]})
-}
-fn equal(a: Value, b: Value) -> Value {
-    coalesce(json!({"tag":"compare","operator":"=","left":a,"right":b}))
-}
-pub(crate) fn membership(request: &Value, raw: Value) -> Result<Value> {
-    let mut semantics = request.clone();
-    semantics["method"] = json!("membership");
-    let plan = crate::set_requests::evaluate(&semantics)?;
-    let plan = plan.get("value").unwrap_or(&plan);
-    fn build(node: &Value, request: &Value, raw: &Value) -> Result<Value> {
-        Ok(match node["action"].as_str().unwrap_or("") {
-            "is_null" | "is_not_null" => {
-                json!({"tag":"null_check","value":raw,"negated":node["action"]=="is_not_null"})
-            }
-            "literal" => json!({"tag":"literal","value":node["value"]}),
-            "equal" => equal(raw.clone(), json!({"tag":"literal","value":node["value"]})),
-            "not" => {
-                json!({"tag":"unary","operator":"NOT","operand":build(&node["part"],request,raw)?})
-            }
-            "union" | "intersection" => {
-                let mut parts = node["parts"]
-                    .as_array()
-                    .ok_or("missing membership parts")?
-                    .iter();
-                let mut value = build(
-                    parts.next().ok_or("empty membership formula")?,
-                    request,
-                    raw,
-                )?;
-                for part in parts {
-                    value = json!({"tag":"boolean","operator":if node["action"]=="union" {"OR"}else{"AND"},"left":value,"right":build(part,request,raw)?});
-                }
-                value
-            }
-            "integer" => equal(raw.clone(), call("floor", vec![raw.clone()])),
-            "mod" => equal(
-                call(
-                    "mod",
-                    vec![raw.clone(), json!({"tag":"literal","value":node["step"]})],
-                ),
-                json!({"tag":"literal","value":0}),
-            ),
-            "utc_alignment" => {
-                let aligned = if node["round"]["action"] == "identity" {
-                    raw.clone()
-                } else {
-                    call(
-                        node["round"]["call"]
-                            .as_str()
-                            .ok_or("missing temporal round")?,
-                        vec![raw.clone()],
-                    )
-                };
-                equal(
-                    call(
-                        "convert_timezone",
-                        vec![raw.clone(), json!({"tag":"literal","value":"UTC"})],
-                    ),
-                    aligned,
-                )
-            }
-            "lookup" => {
-                let project = request["project"]
-                    .as_u64()
-                    .ok_or("missing membership project")?;
-                let target = node["target"].as_str().ok_or("missing membership target")?;
-                let source = match request["sources"].get(target) {
-                    Some(source) => source.clone(),
-                    None => crate::catalog::source(project, target)?,
-                };
-                let kind = crate::set_requests::evaluate(
-                    &json!({"method":"storage","left":target,"null":request["null"]}),
-                )?["value"]["kind"]
-                    .clone();
-                coalesce(
-                    json!({"tag":"in_query","value":raw,"candidate":if source["expression"].is_null(){json!({"tag":"field","plan":source["plan"],"name":source["identity"]})}else{source["expression"].clone()},"candidate_source":if source["source"].is_null(){json!({"tag":"plan","id":source["plan"]})}else{source["source"].clone()},"value_kind":kind}),
-                )
-            }
-            action => return Err(format!("unknown membership action {action}").into()),
-        })
+// The unported application adapter consumes the owned logical check; it owns
+// only temporary native reference conversion, never membership rules or AST.
+fn membership(request:&Value,raw:Value)->Result<Value> {
+    let target=request["left"].as_str().ok_or("missing membership target")?;
+    let dtype=request["right"].as_str().ok_or("missing membership candidate type")?;
+    let check=crate::context::with_sets(|sets|crate::membership::symbolic(sets,dtype,target,request,false))?;
+    let mut targets=Vec::new();check.populations(&mut targets);
+    let mut populations=Vec::new();
+    for target in targets {
+        let target=target.as_str();
+        let source=match request["sources"].get(target) {Some(source)=>source.clone(),None=>crate::catalog::source(request["project"].as_u64().ok_or("missing membership project")?,target)?};
+        let candidate=if source["expression"].is_null() {crate::arena::put(json!({"tag":"field","plan":source["plan"],"name":source["identity"]}))?}else{source["expression"].as_u64().ok_or("membership source has no identity")? as usize};
+        let source=if source["source"].is_null() {json!({"tag":"plan","id":source["plan"]})}else{source["source"].clone()};
+        populations.push(crate::semantic_plan::membership::Population{target:target.into(),kind:crate::context::with_sets(|sets|crate::semantics::storage_kind(sets,target))?,candidate:crate::semantic_plan::Expr::Input(candidate),source:serde_json::from_value::<crate::formula::FormulaSource>(source).map_err(|e|crate::CoreError::Invalid(e.to_string()))?,dynamic:false});
     }
-    build(plan, request, &raw)
+    let raw=raw.as_u64().ok_or("missing membership expression")? as usize;
+    let plan:crate::semantic_plan::Expr<usize,usize,crate::formula::FormulaSource>=crate::semantic_plan::membership::build(&check,&crate::semantic_plan::Expr::Input(raw),&populations)?;
+    Ok(json!(plan.intern()?))
 }
 fn metric(id: &Value) -> Result<std::rc::Rc<crate::catalog::Metric>> {
     crate::catalog::metric_data(id.as_u64().ok_or("missing metric handle")?)

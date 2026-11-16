@@ -157,7 +157,7 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
         .map_err(|e| crate::CoreError::Invalid(format!("invalid metric draft: {e}")))?;
     create(request, draft)
 }
-pub(crate) fn create(request: &Value, mut draft: Draft) -> Result<Value, crate::CoreError> {
+pub(crate) fn create(request: &Value, draft: Draft) -> Result<Value, crate::CoreError> {
     // Validate source handles before any formula/type allocation. Lua only
     // confirms updates after the complete metric response succeeds.
     let source_id = if let Some(id) = draft.source_id {
@@ -186,12 +186,6 @@ pub(crate) fn create(request: &Value, mut draft: Draft) -> Result<Value, crate::
     let mut out = json!({"metadata":metadata,"scalar":scalar});
     for key in ["expression", "formula"] {
         let mut node = request[key].clone();
-        if request["builder"]["tag"] == "membership" {
-            node = crate::lowering::membership(
-                &request["builder"]["semantics"],
-                request["builder"][key].clone(),
-            )?;
-        }
         if request["builder"]["tag"] == "binary" {
             node = json!({"tag":"binary","operator":request["builder"]["operator"],
                 "left":request["builder"]["left"][key],"right":request["builder"]["right"][key]});
@@ -205,27 +199,6 @@ pub(crate) fn create(request: &Value, mut draft: Draft) -> Result<Value, crate::
         .as_u64()
         .map(|v| v as usize)
         .or(expression);
-    if request["builder"]["tag"] == "membership" {
-        let target = request["builder"]["semantics"]["left"]
-            .as_str()
-            .ok_or("missing membership type")?;
-        let key = crate::arena::keys(&[request["builder"]["formula"].clone()])?[0]
-            .as_str()
-            .ok_or("missing membership value key")?
-            .to_owned();
-        let inverse = crate::context::with_sets(|e| e.negate(target))?;
-        draft.true_refinements.push(crate::catalog::Refinement {
-            target: key.clone(),
-            subtype: target.into(),
-            preserve_null: false,
-        });
-        draft.false_refinements.push(crate::catalog::Refinement {
-            target: key,
-            subtype: inverse,
-            preserve_null: true,
-        });
-        out["refinements"] = json!({"true":draft.true_refinements,"false":draft.false_refinements});
-    }
     let mut project_id = draft.project_id;
     if project_id.is_none() {
         for id in &draft.parents {

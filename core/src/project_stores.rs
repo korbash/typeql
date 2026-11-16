@@ -383,6 +383,14 @@ pub(crate) fn dispatch(request: Value) -> Result<Value> {
         return Ok(json!(true));
     }
     if request["operation"] == "module_graph" && request["method"] == "resolve" {
+        if let Some(binding)=request["value"].get("$typeql_name") {
+            let target=root.project_stores.context(&root,root.project_stores.active.get())?;
+            return context::enter(target,|| {
+                let value=crate::module_graph::resolve(&request["value"])?;
+                if request["_construction_barrier"]==true {crate::module_graph::observe_type_name(binding)?;}
+                Ok(value)
+            });
+        }
         let value=resolve(&root,&request["value"])?;
         if request["_construction_barrier"]==true {
             if let Some(symbol)=request["value"].as_str().filter(|symbol|symbol.starts_with("@typeql:")) {

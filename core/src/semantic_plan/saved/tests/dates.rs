@@ -1,7 +1,7 @@
 use super::*;
 use crate::semantic_plan::{basic as kernel, dates};
 use crate::temporal::Builtins;
-fn temporal_types() -> (BTreeMap<String, Type>, Type) {
+pub(super) fn temporal_types() -> (BTreeMap<String, Type>, Type) {
     use crate::semantic_plan::identity::{BaseIdentity as B, BuiltinKind as K};
     let (mut types, item) = setup();
     for (name, kind) in [
@@ -54,7 +54,7 @@ fn temporal_types() -> (BTreeMap<String, Type>, Type) {
     types.insert("Date".into(), types["Day"].clone());
     (types, item)
 }
-fn scalar(
+pub(super) fn scalar(
     cells: &mut Cells,
     domain: &CellId,
     item: &Type,
