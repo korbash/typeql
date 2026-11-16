@@ -67,10 +67,6 @@ function M.implicit()
   if not implicit then implicit=construct({},true) end
   return implicit
 end
-function M.new(spec)
-  spec = spec or {}
-  return require('typeql.native').project(spec,construct)
-end
 
 function methods:values(name, dtype, values)
   return require("typeql.dimensions.core").values(self,name,dtype,values)
@@ -157,8 +153,4 @@ end
 
 
 
-return setmetatable(M, {
-  __call = function(_, spec)
-    return M.new(spec)
-  end,
-})
+return M

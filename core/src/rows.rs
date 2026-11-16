@@ -158,7 +158,7 @@ pub(crate) fn view(request: &Value) -> Result<Value> {
             hints.extend(r.assigned);
         }
     }
-    let action = if r.row_fields && !matches!(r.name.as_str(), "filter" | "named") {
+    let action = if r.row_fields && r.name != "filter" {
         match r.name.as_str() {
             "assign" | "rename" | "drop" | "select" => "local",
             "alias" | "nest" | "describe" | "materialized_as" => "inherit",

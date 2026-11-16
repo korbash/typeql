@@ -89,9 +89,11 @@ describe('Named Cartesian products',function()
   end)
   it('names record shapes without changing their structural identity',function()
     local shape=tq.product{code=tq.String,time=tq.Time}
-    local named=tq.product({code=tq.String,time=tq.Time},{name='PromoRecord'})
+    local ns=tq.namespace('ProductExport')
+    ns.PromoRecord=tq.product{code=tq.String,time=tq.Time}
+    local named=ns.PromoRecord
     expect.truthy(S.equal(shape,named))
-    expect.equal(S.name(named),'PromoRecord')
+    expect.equal(require('typeql.namespaces').semantic_id(named),require('typeql.namespaces').semantic_id(shape))
   end)
   it('canonicalizes fields and includes names in type identity and set operations',function()
     local money=tq.product{amount=tq.Number,currency=tq.String}

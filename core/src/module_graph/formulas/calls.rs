@@ -73,7 +73,7 @@ impl Graph {
                 "semantic_subtype" => {
                     self.semantic_subtype_call(record, callee, arguments, inputs, formula_arguments)
                 }
-                "named" | "doc" | "materialized_as" => {
+                "doc" | "materialized_as" => {
                     self.presentation_call(record, &callee, &arguments, inputs, formula_arguments)
                 }
                 "at" | "asof" => {

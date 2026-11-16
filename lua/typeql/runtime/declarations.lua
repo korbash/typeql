@@ -741,6 +741,9 @@ function M.materialize(value)
   local S=require('typeql.dimensions.set')
   if S.is(value) and rawget(S.state(value),'name_reference') then
     N.request{operation='module_graph',method='resolve',value=M.reference(value,'type'),_construction_barrier=true}
+    local binding=rawget(S.state(value),'name_reference')
+    local id=N.request{operation='module_graph',method='namespace_member',namespace=binding.namespace,name=binding.name}
+    require('typeql.runtime.definitions').get(id,nil,value)
     return
   end
   if materialized[value] or not symbols[value] then return end

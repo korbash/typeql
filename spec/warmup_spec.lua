@@ -973,9 +973,12 @@ describe('Warmup caches',function()
     p:export{new={A=A}}
     expect.falsy(graph.ensure(registry)==fresh)
   end)
-  it.skip('preserves scalar names, components and declaration identities in the display batch',"step 4: removed project/named-local or lexical-catalogue fixture; file namespace selection is active in app/tests/file_visibility.rs",function()
-    local p=tq.project();local A,B=p:dimension('WarmDisplayA'),p:dimension('WarmDisplayB')
-    local Alias=(A|B):named('WarmDisplayAlias')
+  it('preserves scalar names, components and declaration identities in the display batch',function()
+    local ns=tq.namespace('WarmDisplay')
+    ns.A=tq.dimension();ns.B=tq.dimension()
+    local A,B=ns.A,ns.B
+    ns.Alias=A|B
+    local Alias=ns.Alias
     local roots={A,B,Alias,Alias| nil,A*B,tq.product{one=A,two=B}}
     local values={A=A,B=B,Alias=Alias,tq=tq}
     local expected={}

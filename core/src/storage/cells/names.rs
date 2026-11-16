@@ -387,8 +387,8 @@ impl Store {
         }
         let previous=self.cell_name(scope,name)?;
         if let Some(previous)=previous {
-            if previous.cell==value.cell && !scope.starts_with('@') {
-                // Idempotent assignment preserves the first declaration and its owner.
+            if previous.cell==value.cell && !scope.starts_with('@') && value.metadata.get("export_definition").is_none() {
+                // Internal projection replay preserves the declaration and its owner.
                 self.capture_name(scope,name,&previous);
                 return Ok(());
             }

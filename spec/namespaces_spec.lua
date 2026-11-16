@@ -24,7 +24,7 @@ local function named(list,name)
   error('missing entry '..name)
 end
 describe('Project namespaces',function()
-  it('retains each same-name export origin when type cells are shared and replay order changes',function()
+  it('retains shared type origins and rejects repeated factory exports',function()
     local left,right=tq.namespace('NamespaceOriginLeft'),tq.namespace('NamespaceOriginRight')
     local function bind_left() left.Code=tq.String end
     local function bind_right() right.Code=tq.String end
@@ -39,10 +39,12 @@ describe('Project namespaces',function()
       expect.equal(tq.import('NamespaceOriginRight','Code'),tq.String)
       return a.definition,b.definition
     end
-    local a,b=build(false);local c,d=build(true)
+    local a,b=build(false)
+    expect.raises('duplicate export NamespaceOriginRight.Code',function() build(true) end)
     expect.contains(a.path,'spec/namespaces_spec.lua')
-    expect.equal(a.path,c.path);expect.equal(a.line,c.line)
-    expect.equal(b.path,d.path);expect.equal(b.line,d.line)
+    expect.contains(b.path,'spec/namespaces_spec.lua')
+    right.OtherCode=right.Code
+    expect.equal(N.semantic_id(right.OtherCode),N.semantic_id(right.Code))
   end)
   it.skip('keeps row columns ahead of same-name namespace qualifiers',"step 5: physical catalog, filter, assignment and SQL bindings",function()
     local p=tq.project()
@@ -127,7 +129,6 @@ describe('Project namespaces',function()
     local ns=tq.namespace('NamespaceReplacement')
     local first_line=debug.getinfo(1,'l').currentline+1
     ns.Value=tq.Number
-    ns.Value=tq.Number
     local first=named(named(N.catalog(),'NamespaceReplacement').exports,'Value').definition
     expect.equal(first.line,first_line)
     local function duplicate(value)
@@ -146,18 +147,26 @@ describe('Project namespaces',function()
       end
       expect.truthy(found,'replacement must retain the first declaration location')
     end
-    duplicate(tq.String);duplicate(nil);duplicate(function() return true end)
+    local memoized=tq.Number
+    local function factory(key) ns[key]=memoized end
+    expect.raises('duplicate export NamespaceReplacement.Value',function() factory('Value') end)
+    factory('OtherValue')
+    expect.equal(ns.OtherValue,ns.Value)
+    duplicate(tq.Number);duplicate(tq.String);duplicate(nil);duplicate(function() return true end)
     local action=function() return true end
-    ns.Action=action;ns.Action=action
+    ns.Action=action
+    expect.raises('duplicate export NamespaceReplacement.Action',function() ns.Action=action end)
     expect.truthy(rawequal(ns.Action,action))
     expect.raises('duplicate export NamespaceReplacement.Action',function() ns.Action=tq.Number end)
     expect.raises('step 5: callable replacement is unsupported',function() ns.Action=function() return false end end)
     expect.truthy(rawequal(ns.Action,action))
-    -- The successful callback observes only its own operation references.
-    local records=require('typeql.runtime.declarations');local close=records.error_scope()
-    ns.Value=tq.Number
-    require('typeql.native').request{operation='module_graph',method='check',references=close()}
-    expect.equal(ns.Value,tq.Number)
+    -- An anonymous declaration is bound once by its namespace assignment.
+    ns.Row=tq.dimension(tq.String)
+    ns.amount=tq.metric(ns.Row,tq.Number)
+    local amount=ns.amount
+    expect.raises('duplicate export NamespaceReplacement.amount',function() ns.amount=amount end)
+    ns.amount_alias=amount
+    expect.equal(N.semantic_id(ns.amount_alias),N.semantic_id(amount))
   end)
   it.skip('instantiates one required module independently for different projects',"step 5: independent store factories and store boundary",function()
     local module=require('spec.namespace_fixture')

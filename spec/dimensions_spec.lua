@@ -17,7 +17,9 @@ end
 describe('Dimension and independent metric core', function()
   it('keeps inferred classification nodes available while decoding native responses',function()
     local left,right=sets.literal('native_a',tq.String),sets.literal('native_b',tq.String)
-    local retained=(left|right):named('RetainedClassification')
+    local ns=tq.namespace('ClassificationExport')
+    local retained=left|right
+    ns.RetainedClassification=retained
     do local temporary=left|right end
     collectgarbage('collect')
     local response=sets.request('accessible',retained*(tq.Number| nil))

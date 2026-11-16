@@ -377,10 +377,6 @@ function methods:is_subset(other) return M.subtype(self,other) end
 function methods:intersect(other) return M.intersection(self,other) end
 function methods:nullable() return M.union(self,M.Null) end
 function methods:without_null() return M.subtract(self,M.Null) end
-function methods:named(name,doc)
-  if M.rename then return M.rename(self,name,doc) end
-  return M.alias(self,name)
-end
 mt.__index=function(self,key)
   if methods[key] then return methods[key] end
   if M.lookup then local v=M.lookup(self,key); if v~=nil then return v end end

@@ -11,10 +11,6 @@ local function failure(message,code)
 end
 M.environment_digest=function(value) return native.environment_digest(value) or json.null end
 M.node_reference=native.node_reference;M.reference_generation=native.reference_generation
-function M.project(spec,construct)
-  local declarations=package.loaded['typeql.runtime.declarations']
-  return native.project(spec,construct,declarations and declarations.flush)
-end
 function M.model_factory(factory,publication)
   if publication==false then return native.model_factory(factory) end
   local declarations=package.loaded['typeql.runtime.declarations'];if declarations then declarations.flush() end

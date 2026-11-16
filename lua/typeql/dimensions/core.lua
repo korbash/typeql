@@ -279,19 +279,12 @@ sets.on_operation=function(op,t,a,b)
   ds[t]={type=t,project=p,operation=op,left=a,right=b}
   return t
 end
-function M.product(raw_fields, options)
+function M.product(raw_fields)
   local entries=sets.product_entries(raw_fields)
   for _,entry in ipairs(entries) do assert(sets.is(entry.value),'product fields must be dimensions') end
   local binary=entries[1].value
   for i=2,#entries do binary=binary*entries[i].value end
-  local named=sets.named_product(entries,binary)
-  if options and options.name then
-    assert(type(options.name)=='string' and options.name:match('^[%a_][%w_]*$'),'invalid product name')
-    local alias=sets.alias(named,options.name,scope.location())
-    ds[alias]=ds[named]
-    return alias
-  end
-  return named
+  return sets.named_product(entries,binary)
 end
 function M.values(p,name,dtype,values,identity_name)
   return require("typeql.runtime.declarations").values(p,name,dtype,values,identity_name)
@@ -313,19 +306,6 @@ local function view(dtype,row,p,origin)
   return t
 end
 M.view=view
-sets.rename=function(t,name,doc)
-  if not ds[t] then return sets.alias(t,name) end
-  local result=sets.alias(t,name,scope.location())
-  sets.state(result).description=doc or sets.state(result).description
-  local state={};for k,v in pairs(ds[t]) do state[k]=v end
-  ds[result]=state
-  -- A named filtered population is its own type alias. Keep that name when
-  -- unions inspect its type, including branches not exported on their own.
-  if sets.state(M.type_of(t)).filtered then state.type=result end
-  if state.value then state.value=engine.invoke(state.value,'named',name,doc) end
-  if state.catalog then M.catalog(result,state.catalog) end
-  return result
-end
 wrap=function(raw,dtype,source,extra)
   if not engine.is_metric(raw) then return raw end
   if engine.state(raw).shape=='row' then

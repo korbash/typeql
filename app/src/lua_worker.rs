@@ -63,18 +63,6 @@ impl Drop for ConstructionScope {
         self.active.set(self.previous)
     }
 }
-struct ModelFactory {
-    active: Rc<Cell<bool>>,
-    project: Rc<RefCell<Option<Table>>>,
-    previous_active: bool,
-    previous_project: Option<Table>,
-}
-impl Drop for ModelFactory {
-    fn drop(&mut self) {
-        self.active.set(self.previous_active);
-        *self.project.borrow_mut() = self.previous_project.take();
-    }
-}
 fn external(error: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::runtime(error.to_string())
 }
@@ -248,22 +236,12 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
         module.set("abi", ABI)?;
         module.set("file_use",lua.create_function(|lua,callback:Function|file_fact(lua,callback,true))?)?;
         module.set("file_context",lua.create_function(|lua,callback:Function|file_fact(lua,callback,false))?)?;
-        let model_factory = Rc::new(Cell::new(false));
         let construction = Rc::new(Cell::new(false));
-        let model_project = Rc::new(RefCell::<Option<Table>>::new(None));
-        let active = model_factory.clone();
-        let project = model_project.clone();
         let building = construction.clone();
         module.set(
             "model_factory",
             lua.create_function(move |_, factory: Function| {
                 let _construction = ConstructionScope::enter(&building);
-                let _scope = ModelFactory {
-                    previous_active: active.replace(true),
-                    previous_project: project.borrow_mut().take(),
-                    active: active.clone(),
-                    project: project.clone(),
-                };
                 factory.call::<MultiValue>(())
             })?,
         )?;
@@ -274,28 +252,6 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
                 let _construction = ConstructionScope::enter(&building);
                 body.call::<MultiValue>(())
             })?,
-        )?;
-        let channel = transport.clone();
-        module.set(
-            "project",
-            lua.create_function(
-                move |_, (spec, construct, flush): (LuaValue, Function, Option<Function>)| {
-                    if model_factory.get() {
-                        if let Some(project) = model_project.borrow().as_ref() {
-                            return Ok(project.clone());
-                        }
-                    }
-                    if let Some(flush) = flush {
-                        flush.call::<()>(())?;
-                    }
-                    channel.borrow_mut().project_created();
-                    let value: Table = construct.call((spec, model_factory.get()))?;
-                    if model_factory.get() {
-                        *model_project.borrow_mut() = Some(value.clone());
-                    }
-                    Ok(value)
-                },
-            )?,
         )?;
         module.set(
             "environment_digest",

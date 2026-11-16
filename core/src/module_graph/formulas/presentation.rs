@@ -79,23 +79,11 @@ impl Graph {
         let method = receiver.method.as_deref().unwrap();
         let parent = crate::catalog::metric_data(receiver.raw)?;
         let mut changes = json!({});
-        let mut label = None;
         let cell = if method == "doc" {
             changes["doc"] = arguments
                 .first()
                 .map(|v| v["value"].clone())
                 .unwrap_or(Value::Null);
-            self.expression(&json!(receiver.facade))?.cell
-        } else if method == "named" {
-            let name = text(&arguments.first().ok_or("named expects a name")?["value"])?;
-            if name.is_empty() {
-                return Err("invalid metric name".into());
-            }
-            label = Some(name.to_owned());
-            changes["name"] = json!(name);
-            changes["annotations"] = serde_json::to_value(&parent.annotations)
-                .map_err(|e| CoreError::Invalid(e.to_string()))?;
-            changes["annotations"]["definition"] = record["location"].clone();
             self.expression(&json!(receiver.facade))?.cell
         } else {
             if parent.shape != crate::catalog::MetricShape::Row {
@@ -138,7 +126,7 @@ impl Graph {
                 })?
         };
         let raw = self.clone_formula(receiver.raw, &receiver.dtype, &changes)?;
-        let metric = handle("cell-presentation-value", &(cell.clone(), method, &label))?;
+        let metric = handle("cell-presentation-value", &(cell.clone(), method))?;
         definition(
             metric,
             json!({"kind":"Metric","native_id":raw,"project":receiver.project}))?;
@@ -176,24 +164,12 @@ impl Graph {
                 None,
             );
         }
-        let facade = handle("cell-presentation-facade", &(cell.clone(), method, &label))?;
+        let facade = handle("cell-presentation-facade", &(cell.clone(), method))?;
         let mut body = read(receiver.facade)?;
         body["cell"] = json!(cell.0);
         body["owner"]["value"] = json!(metric);
         if method == "doc" {
             body["owner"]["doc"] = changes["doc"].clone();
-        }
-        if let Some(name) = label {
-            body["name"] = json!(name);
-            body["named"] = json!(true);
-            body["alias"] = json!(true);
-            body["owner"]["dtype"] = json!(type_facade(
-                &receiver.dtype,
-                &self.type_facades,
-                &self.named_types,
-                Some(&name),
-                &Value::Null
-            )?);
         }
         definition(facade, body)?;
         self.cells.insert(facade, cell.clone());

@@ -507,3 +507,16 @@ mod nil;
 
 #[path="support/case.rs"]
 mod case;
+
+#[test]
+fn namespace_export_reexecution_replaces_own_candidates_and_updates_saved_consumers() {
+    let provider=format!("{BASE}return true");
+    let consumer="local tq=require('typeql');tq.use('demo');local Item=tq.import('demo','Item');local out=tq.namespace('out');out.selected=Item.a;return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/provider.lua",&provider),("demo/consumer.lua",consumer)]);
+    let before=model.rebuild();assert_eq!(before["errors"],json!([]));
+    let after=model.save("demo/provider.lua",&provider.replace("tq.metric(Item,tq.Number)","tq.metric(Item,tq.String)"));
+    assert_eq!(after["errors"],json!([]));
+    assert!(!after["attempt"]["modules"].as_array().unwrap().contains(&json!("demo.consumer")),"saved consumer must update without executing its Lua");
+    assert_ne!(named(&before,"demo","a"),named(&after,"demo","a"));
+    assert_ne!(named(&before,"out","selected"),named(&after,"out","selected"));
+}

@@ -1,7 +1,6 @@
 local dimensions = require("typeql.dimensions.core")
 local schema = require("typeql.dimensions.schema")
 local metric = require("typeql.metric")
-local project = require("typeql.project")
 local M = {
   namespace = require("typeql.namespaces").namespace,
   ns = require("typeql.namespaces").ns,

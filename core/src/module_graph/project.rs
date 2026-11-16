@@ -260,13 +260,14 @@ impl Graph {
             return Err("namespace exports must be dimensions, metrics or functions".into());
         }
         let target = self.resolve(&record["value"])?;
-        let target_cell=if let Some(id)=target.as_u64(){self.cells.get(&id).cloned()}else if let Some(key)=target.as_str(){Some(type_cell_id(key,&self.named_types)?)}else{None};
-        if let Some(code)=code {
-            if target.as_u64()==code["target_id"].as_u64() {return Ok(());}
+        if code.is_some() {
             return Err(format!("duplicate export {namespace}.{name}; step 5: callable replacement is unsupported").into());
         }
-        if let Some(previous)=crate::context::with(|c|c.store.cell_check_export(&namespace,name,target_cell.as_ref(),&record["value"]))? {
-            if previous.metadata["kind"]=="export" {return Ok(());}
+        if let Some(previous)=crate::context::with(|c|c.store.cell_name(&namespace,name))? {
+            let retiring=crate::context::with(|c|c.store.saved_name_context().is_some_and(|(module,_)|previous.metadata["declared_by"]==module && c.store.cell_declaration_retiring(&module,&crate::storage::CellNameKey{namespace:namespace.clone(),name:name.into()})));
+            if !retiring && (previous.metadata.get("export_definition").is_some() || previous.metadata["declaration_ref"]!=record["value"]) {
+                return Err(format!("duplicate export {namespace}.{name}").into());
+            }
         }
         let value = if let Some(id) = target.as_u64() {
             id
@@ -315,6 +316,7 @@ impl Graph {
                         metadata: {
                             let module=c.store.saved_name_context().map(|(module,_)|module).unwrap_or_default();
                             let mut metadata=c.store.cell_candidates(&ns.name,name)?.into_iter().find(|candidate|candidate.cell==cell && candidate.metadata["declared_by"].as_str().unwrap_or("")==module).map(|candidate|candidate.metadata).unwrap_or_else(||json!({"kind":"export"}));
+                            metadata["export_definition"]=record["location"].clone();
                             metadata["facade"]=json!(value);metadata["definition"]=record["location"].clone();
                             metadata["explicit_doc"]=record["doc"].clone();
                             metadata["doc"]=c.store.name_documentation(&record["location"], &record["doc"])?;

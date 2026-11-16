@@ -373,7 +373,8 @@ describe('Rust core boundary',function()
     local D=require('typeql.dimensions.core')
     local S=D.sets
     local a,b,c=S.literal('a',S.String),S.literal('b',S.String),S.literal('c',S.String)
-    local Pair=(a|b):named('Pair')
+    local ns=tq.namespace('DisplayExport');ns.Pair=a|b
+    local Pair=ns.Pair
     local result,requests=trace(function() return D.display_form(a|b|c,{values={Pair=Pair}}) end)
     expect.equal(result.name,'"c" | Pair')
     expect.equal(count(requests,'sets','display_form'),1)
