@@ -264,9 +264,11 @@ impl Graph {
                 let callee=match self.expression(&record["callee"]) {Ok(value)=>Some(value),Err(CoreError::Invalid(_))=>None,Err(error)=>return Err(error)};
                 let spec=read(callee_id)?;
                 let arguments=if let Some(callee)=&callee {self.call_arguments(record,callee)?}else{record["arguments"].as_array().ok_or("missing call arguments")?.clone()};
-                let mut inputs=vec![self.reference_cell(&record["callee"]) ?];
-                let arguments=self.argument_formula(&json!(arguments),&mut inputs)?;
+                let receiver=self.reference_cell(&record["callee"])?;
                 let method=callee.and_then(|c|c.method).or_else(||spec["syntax"]["method_name"].as_str().map(str::to_owned));
+                if method.as_deref()==Some("case") {return self.case_formula(receiver,&arguments);}
+                let mut inputs=vec![receiver];
+                let arguments=self.argument_formula(&json!(arguments),&mut inputs)?;
                 let literals=if let Some(builtin)=record["builtin"].as_str(){json!({"builtin":builtin,"arguments":arguments,"options":self.resolve(&record["options"])?})}else{json!({"method":method,"arguments":arguments})};
                 (inputs.into_iter().map(Cell).collect(),literals)
             }

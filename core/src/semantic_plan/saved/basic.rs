@@ -217,7 +217,7 @@ impl Evaluator {
                 precision: arguments.first().and_then(|v| v["value"].as_f64()),
             }),
         )?;
-        if matches!(operation, kernel::Operation::Coalesce | kernel::Operation::Where | kernel::Operation::Choose) {
+        if matches!(operation, kernel::Operation::Coalesce | kernel::Operation::Choose) {
             let initial = crate::semantics::scalar_type(
                 &mut self.sets,
                 &output.value.returns,

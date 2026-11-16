@@ -20,6 +20,7 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
             "literal",
             "is",
             "is_not",
+            "case",
         ],
     ),
     (
@@ -32,7 +33,7 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
         false,
         &["lt", "lte", "gt", "gte", "min", "max"],
     ),
-    ("typeql.nullable", false, &["coalesce", "where", "map"]),
+    ("typeql.nullable", false, &["coalesce"]),
     (
         "typeql.boolean",
         true,
@@ -209,6 +210,12 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 entry["binding"] = json!(group);
             }
         }
+    }
+    // Null is the false path of the existing Bool choice kernel. Preserve that
+    // method on a pure Null expression as well as nullable Bool expressions.
+    if request["shape"] == "scalar" && request["kind"] == "null" {
+        descriptors.insert("choose".into(),json!({"name":"choose","kind":"function",
+            "capability":"typeql.boolean","capabilities":["typeql.boolean"],"binding":"typeql.boolean","specific":true}));
     }
     if request["shape"] == "scalar" {
         let names: &[&str] = match request["kind"].as_str() {

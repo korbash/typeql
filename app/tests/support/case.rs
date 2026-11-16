@@ -1,0 +1,130 @@
+//! Public case construction, branch-local narrowing and saved Name repair.
+use super::*;
+fn provider(offset: u32, kind: &str) -> String {
+    format!("local tq=require('typeql');local ns=tq.namespace('cases');ns.User=tq.dimension(tq.Number);ns.Bot=tq.dimension(tq.Number,{{parent=ns.User}});ns.Contact=tq.dimension(tq.Number);ns.owner=tq.metric(ns.Bot,ns.Contact);ns.contact=tq.metric(ns.User,ns.Contact);ns.email=tq.metric(ns.Contact,tq.String);ns.flag=tq.metric(ns.User,tq.Bool|nil);ns.only=tq.metric(ns.Bot,tq.True);ns.amount=tq.metric(ns.User,tq.Number);ns.raw=tq.metric(ns.Bot,tq.{kind});tq.use('cases');ns.value=ns.Bot.raw+{offset};return true")
+}
+const CONSUMER:&str="local tq=require('typeql');tq.use('cases');local User=tq.import('cases','User');local Bot=tq.import('cases','Bot');local f=assert(io.open('case-calls','ab'));f:write('x');f:close();local out=tq.namespace('case_out');out.email=User:case{{Bot,Bot.owner.email},default=User.contact.email};out.value=User:case{{Bot,Bot.value},default=0};out.scalar=User.amount:case{{User.flag,User.amount},default=0};out.false_key=User.flag:case{{false,99},{tq.False,0},{tq.True,1},default=2};out.missing=User:case{{User.flag}};out.partial=User:case{{Bot.only,1}};return true";
+fn inspect(model: &Model, report: &Value, name: &str) -> Value {
+    model.rpc(
+        "typeql/inspect",
+        json!({"cell":named(report,"case_out",name)}),
+    )
+}
+fn saved(model: &Model, report: &Value) {
+    assert!(
+        !report["attempt"]["modules"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("demo.consumer")),
+        "{report}"
+    );
+    assert_eq!(report["attempt"]["barriers"], 0, "{report}");
+    assert_eq!(fs::read(model.0.join("case-calls")).unwrap(), b"x");
+}
+#[test]
+fn case_narrowing_keeps_the_receiver_domain_and_repairs_saved_names_without_consumer_lua() {
+    let initial = provider(1, "Number");
+    let model = Model::new(&[
+        (
+            "demo/model.lua",
+            "require('demo.provider');require('demo.consumer');return true",
+        ),
+        ("demo/provider.lua", &initial),
+        ("demo/consumer.lua", CONSUMER),
+    ]);
+    let first = model.rebuild();
+    assert_eq!(first["errors"], json!([]), "{first}");
+    for (name, nullable) in [
+        ("email", false),
+        ("value", false),
+        ("scalar", false),
+        ("false_key", false),
+        ("missing", true),
+        ("partial", true),
+    ] {
+        let value = inspect(&model, &first, name);
+        assert_eq!(value["formula"]["operation"], "case", "{value}");
+        assert!(value["formula"]["literals"].is_null());
+        assert_eq!(
+            value["result"]["type"]["Metric"]["domain"],
+            json!({"Base":{"Declared":{"namespace":"cases","name":"User"}}}),
+            "{value}"
+        );
+        assert_eq!(
+            value["result"]["value"]["Metric"]["properties"]["nullable"], nullable,
+            "{value}"
+        );
+        assert_eq!(
+            value["result"]["value"]["Metric"]["source"],
+            json!({"Input":value["formula"]["inputs"][0]["Cell"]}),
+            "case cannot hoist a branch Filter: {value}"
+        );
+    }
+    let email = inspect(&model, &first, "email");
+    assert!(
+        email["result"]["value"]["Metric"]["expression"]["Node"]["branches"][0]["then_value"]
+            ["Apply"]
+            .is_object(),
+        "narrowed branch should use ordinary pullback without an extra null guard: {email}"
+    );
+    let changed = model.save("demo/provider.lua", &provider(2, "Number"));
+    assert_eq!(changed["errors"], json!([]), "{changed}");
+    saved(&model, &changed);
+    assert_ne!(
+        named(&first, "case_out", "value"),
+        named(&changed, "case_out", "value")
+    );
+    assert_eq!(
+        inspect(&model, &first, "email"),
+        inspect(&model, &changed, "email")
+    );
+    let changed_cell = named(&changed, "case_out", "value");
+    let broken = model.save("demo/provider.lua", &provider(2, "String"));
+    saved(&model, &broken);
+    assert!(!broken["errors"].as_array().unwrap().is_empty());
+    assert!(
+        inspect(&model, &broken, "value")["result"]["value"]["Error"].is_string(),
+        "{broken}"
+    );
+    let repaired = model.save("demo/provider.lua", &provider(2, "Number"));
+    assert_eq!(repaired["errors"], json!([]), "{repaired}");
+    saved(&model, &repaired);
+    assert_eq!(named(&repaired, "case_out", "value"), changed_cell);
+    let rebound = provider(2, "Number").replace("ns.value=ns.Bot.raw+2", "ns.value=ns.Bot.raw+3");
+    let rebound = model.save("demo/provider.lua", &rebound);
+    assert_eq!(rebound["errors"], json!([]), "{rebound}");
+    saved(&model, &rebound);
+    assert_ne!(named(&rebound, "case_out", "value"), changed_cell);
+    let restored = model.save("demo/provider.lua", &provider(2, "Number"));
+    assert_eq!(restored["errors"], json!([]), "{restored}");
+    saved(&model, &restored);
+    assert_eq!(named(&restored, "case_out", "value"), changed_cell);
+}
+#[test]
+fn case_public_literals_order_defaults_and_retired_names() {
+    let model = Model::new(&[("demo/model.lua", "return true")]);
+    let source = r#"local tq=require('typeql');local S=require('typeql.dimensions.set');local E={equal=function(a,b) assert(S.equal(a,b)) end}
+local literals=tq.namespace('literal_cases');literals.Row=tq.dimension(tq.Number);literals.seed=tq.metric(literals.Row,tq.Number);tq.use('literal_cases');local function literal(v) return literals.Row.seed:eq(0):choose(v,v) end
+local function same(value,want) E.equal(tq.type_of(value),tq.type_of(want)) end
+same(literal(0):case{{false,99},{true,false},{true,'wrong'},default='wrong'},false)
+same(literal(false):case{{false,99},{tq.False,0},{tq.True,1},default=2},0)
+same(literal('buy'):case{{'buy','site'},{'sell','user'}},'site')
+same(literal(0):case{{0,''},default='wrong'},'')
+same(literal(0):case{{true}},nil)
+same(literal(0):case{{false,1}},nil)
+same(literal(0):case{{false,1},default=nil},nil)
+same(literal(0):case{default=false},false)
+assert(tq.case==nil)
+local ns=tq.namespace('api');ns.Row=tq.dimension(tq.Number);ns.amount=tq.metric(ns.Row,tq.Number);tq.use('api',{only={'amount'}})
+local iface=ns.Row.amount:interface();for _,group in ipairs{'functions','common_functions'} do for _,method in ipairs(iface[group] or {}) do assert(method.name~='where' and method.name~='map') end end
+for _,name in ipairs{'where','map'} do local ok=pcall(function() return tq.type_of(ns.Row.amount[name]) end);assert(not ok,'retired '..name) end
+print('case literals pass')"#;
+    let output = model.raw(source);
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("case literals pass"));
+}

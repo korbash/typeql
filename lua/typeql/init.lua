@@ -44,7 +44,6 @@ function M.metric(domain,...)
   assert(select('#',...)>=1,'metric requires a declared result dimension')
   return require('typeql.runtime.declarations').virtual_metric(domain,...)
 end
-M.case=require('typeql.runtime.declarations').case
 function M.type_of(value)
   return dimensions.type_of(value)
 end

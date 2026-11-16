@@ -114,36 +114,6 @@ fn cell(report: &Value, name: &str) -> Value {
 
 #[test]
 #[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
-fn c4_unsupported_operation_rolls_back_without_publishing_a_model_error() {
-    assert_engine_failure_rolls_back(cross_module_graph(false),"demo/consumer.lua","i.a+1","i.a:map({[0]=1},{default=0})");
-}
-
-#[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
-fn c4_unsupported_model_factory_rolls_back_without_publishing_a_model_error() {
-    assert_engine_failure_rolls_back(items(ITEMS),"demo/model.lua","i.a+i.b","i.a:map({[0]=1},{default=0})");
-}
-
-// Mapping is still unported. Preserve transactional
-// rollback and pending retry when replacing this reachable engine failure.
-fn assert_engine_failure_rolls_back(mut lsp:Lsp,path:&str,original:&str,unsupported:&str) {
-    let before=lsp.report();
-    let source=fs::read_to_string(lsp.root.join(path)).unwrap();
-    lsp.saved(path,&source.replace(original,unsupported));
-    let failed=lsp.run(&["rebuild"]);
-    assert!(!failed.status.success(),"unsupported evaluator must fail rebuild: {}",String::from_utf8_lossy(&failed.stdout));
-    let report=lsp.report();
-    assert_eq!(report["revision"],before["revision"],"engine failure must roll back: {report}");
-    assert_eq!(report["names"],before["names"],"engine failure published model error names");
-    assert_eq!(report["cells"],before["cells"],"engine failure published partial cells");
-    assert!(report["pending"].as_object().is_some_and(|pending|!pending.is_empty()),"failed input must stay pending: {report}");
-    lsp.saved(path,&(source+"\n-- retry repaired file\n"));
-    assert_clean_rebuild(&lsp);
-    assert!(lsp.report()["pending"].as_object().unwrap().is_empty());
-}
-
-#[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c4_graph_only_invalid_result_is_diagnostic_and_cli_failure() {
     let mut lsp=cross_module_graph(false);
     let provider=fs::read_to_string(lsp.root.join("demo/provider.lua")).unwrap();
@@ -307,7 +277,7 @@ fn assert_saved_basic_operation(expression: &str, returns: &str, operation: &str
 #[test]
 #[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c2_saved_conditionals_recompute_without_consumer_lua() {
-    for expression in ["i.a:where(i.a:gt(0),i.a)","i.a:gt(0):choose(i.a,i.a)","(function() local select=i.a.where; return select(i.a,i.a:gt(0),i.a) end)()","(function() local select=i.a:gt(0).choose; return select(i.a:gt(0),i.a,i.a) end)()"] {
+    for expression in ["i.a:gt(0):choose(i.a,i.a)","(function() local select=i.a:gt(0).choose; return select(i.a:gt(0),i.a,i.a) end)()"] {
         assert_saved_basic_operation(expression,"Number","call",json!({"tag":"case"}));
     }
 }
@@ -1019,7 +989,7 @@ fn c4_saved_unary_type_error_keeps_its_cause_and_repairs_without_consumer_lua() 
 #[test]
 #[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c4_saved_conditional_type_errors_keep_their_cause_and_repair_without_consumer_lua() {
-    for expression in ["i.a:where(true,0)","i.a:is_not():choose(i.a,0)"] {
+    for expression in ["i.a:is_not():choose(i.a,0)"] {
         assert_saved_scalar_type_error(expression,"literal type");
     }
 }
@@ -1074,7 +1044,7 @@ fn assert_coalesce_provider_type_change(expression:&str) {
 #[test]
 #[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c2_conditionals_provider_only_nullable_type_change_replaces_consumer_type_and_plan() {
-    for expression in ["i.a:where(i.a:is_not(),i.fallback)","i.a:is_not():choose(i.a,i.fallback)"] {
+    for expression in ["i.a:is_not():choose(i.a,i.fallback)"] {
         assert_saved_provider_type_change(expression,"case");
     }
 }

@@ -10,7 +10,6 @@ type Result<T> = std::result::Result<T, crate::CoreError>;
 pub(crate) enum Operation {
     Date(super::dates::Operation),
     Coalesce,
-    Where,
     Choose,
     Compare(Operator),
     Unary(Operator),
@@ -31,7 +30,6 @@ pub(crate) fn method(name: &str, kind: &str, argument_count: usize) -> Option<Me
     use Operator as O;
     let operation = match name {
         "coalesce" => Coalesce,
-        "where" => Where,
         "choose" => Choose,
         "eq" => Compare(O::Equal),
         "ne" => Compare(O::NotEqual),
@@ -77,7 +75,7 @@ impl Operation {
         use serde_json::json;
         match self {
             Self::Date(_) => unreachable!("temporal methods use owned construction"),
-            Self::Coalesce | Self::Where | Self::Choose => unreachable!("conditional construction uses owned cells"),
+            Self::Coalesce | Self::Choose => unreachable!("conditional construction uses owned cells"),
             Self::Compare(op) => ("compare", json!({"operator":op})),
             Self::Unary(op) => ("unary", json!({"operator":op})),
             Self::Boolean(op) => ("boolean", json!({"operator":op})),
@@ -116,15 +114,14 @@ pub(crate) fn argument_type(
     e: &mut crate::sets::Engine,
     operation: &Operation,
     receiver: &str,
-    position: usize,
+    _position: usize,
     previous: Option<&str>,
     types: &impl Builtins,
 ) -> Result<Option<String>> {
     Ok(match operation {
         Operation::Date(_) => None,
-        Operation::Where if position == 0 => Some(types.get("Bool")?.into()),
-        Operation::Where | Operation::Choose => {
-            let dtype = if matches!(operation, Operation::Where) { Some(receiver) } else { previous };
+        Operation::Choose => {
+            let dtype = previous;
             match dtype {
                 Some(dtype) if crate::semantics::storage_kind(e, dtype)? != "null" => Some(dtype.into()),
                 _ => None,
@@ -166,7 +163,6 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
     let name = match operation {
         Date(_) => "temporal method",
         Coalesce => "coalesce",
-        Where => "where",
         Choose => "choose",
         Compare(_) => "compare",
         Unary(_) => "unary",
@@ -193,15 +189,11 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
     let date_plan = if let Date(op)=operation {Some(super::dates::plan(e,op,&receiver,&arguments,types)?)}else{None};
     match operation {
         Date(_) => { returns=date_plan.as_ref().unwrap().returns.clone(); }
-        Where | Choose => {
+        Choose => {
             if arguments.len() != 2 {
                 return Err(format!("{name} expects two arguments").into());
             }
-            let (condition, yes, no) = if matches!(operation, Where) {
-                (&arguments[0], &receiver, &arguments[1])
-            } else {
-                (&receiver, &arguments[0], &arguments[1])
-            };
+            let (condition, yes, no) = (&receiver, &arguments[0], &arguments[1]);
             crate::metrics::require_scalar(condition.value.shape, name)?;
             let condition_kind = crate::semantics::storage_kind(e, &condition.value.dtype)?;
             crate::metrics::require_kind(&condition_kind, &["boolean", "null"], &condition.value.dtype, name)?;
@@ -388,12 +380,8 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
         if let Some(plan)=&date_plan {return plan.expression(&receiver,&arguments,formula);}
         let node = match operation {
             Date(_)=>unreachable!("temporal plan already built"),
-            Where | Choose => {
-                let (condition, yes, no) = if matches!(operation, Where) {
-                    (leaf(&arguments[0]), a, leaf(&arguments[1]))
-                } else {
-                    (a, leaf(&arguments[0]), leaf(&arguments[1]))
-                };
+            Choose => {
+                let (condition, yes, no) = (a, leaf(&arguments[0]), leaf(&arguments[1]));
                 Expression::Case { meta: Metadata::default(), branches: vec![crate::formula::Branch { when: condition, then_value: yes }], default: no }
             }
             Coalesce => Expression::Coalesce {

@@ -85,12 +85,11 @@ fn conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbac
         }
         call(&mut graph,&json!("@typeql:input-amount"),"is_not",json!([]),"@typeql:condition")?;
         call(&mut graph,&json!("@typeql:condition"),"choose",json!([{"reference":"@typeql:input-amount"},{"kind":"number","value":0}]),"@typeql:result-choose")?;
-        call(&mut graph,&json!("@typeql:input-amount"),"where",json!([{"reference":"@typeql:condition"},{"kind":"number","value":0}]),"@typeql:result-where")?;
         Ok(())
     })).unwrap();
     engine.with(||crate::context::with(|c|->Result<()> {
         let graph=c.module_graph.borrow();
-        for (name,kind) in [("amount",BuiltinKind::Number),("flag",BuiltinKind::Bool),("text",BuiltinKind::String),("choose",BuiltinKind::Number),("where",BuiltinKind::Number)] {
+        for (name,kind) in [("amount",BuiltinKind::Number),("flag",BuiltinKind::Bool),("text",BuiltinKind::String),("choose",BuiltinKind::Number)] {
             let expression=graph.expression(&json!(format!("@typeql:result-{name}")))?;
             let result=c.store.cell_result_required(&expression.cell)?;
             let StaticType::Metric(dtype)=result.r#type else {panic!("metric result")};

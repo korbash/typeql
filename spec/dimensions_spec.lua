@@ -35,9 +35,9 @@ describe('Dimension and independent metric core', function()
     assert.truthy(sets.equal(tq.type_of(A.id:literal('cv')),cv))
     local choice=A.id:gt(0):choose('cv','lite')
     assert.truthy(sets.equal(tq.type_of(choice),cv|lite))
-    local mapped=A.id:map({[0]='cv'},{default='lite'})
+    local mapped=A.id:case{{0,'cv'},default='lite'}
     assert.truthy(sets.equal(tq.type_of(mapped),cv|lite))
-    local nullable=A.id:map{[0]='cv'}
+    local nullable=A.id:case{{0,'cv'}}
     assert.truthy(sets.equal(tq.type_of(nullable),cv| nil))
     assert.truthy(sets.equal(tq.type_of(nullable:coalesce('lite')),cv|lite))
     assert.truthy(sets.equal(tq.type_of(A.optional:coalesce('cv')),tq.String))

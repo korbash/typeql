@@ -6,7 +6,7 @@ use crate::{
     temporal::Builtins,
 };
 impl Evaluator {
-    fn check_inputs(
+    pub(super) fn check_inputs(
         &mut self,
         formula: &CellFormula,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
@@ -28,7 +28,7 @@ impl Evaluator {
         }
         Ok(inputs)
     }
-    fn check_operand(
+    pub(super) fn check_operand(
         &mut self,
         input: &Input,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
@@ -150,7 +150,7 @@ impl Evaluator {
         let output = kernel::apply(&mut self.sets, value, &dtype, population, &self.types)?;
         self.complete_check(output, &inputs)
     }
-    fn membership_target(
+    pub(super) fn membership_target(
         &mut self, target: &Input,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<(String, Option<kernel::Population<Argument, Source, Source>>)> {

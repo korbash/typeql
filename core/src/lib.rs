@@ -39,7 +39,6 @@ mod diagnostics;
 mod error;
 mod explorer;
 mod formula;
-mod inference;
 mod ir;
 mod lookup;
 mod lowering;

@@ -266,15 +266,16 @@ describe('Rust core boundary',function()
   it.skip('records case branches without synchronous construction and preserves false, null and row sources',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local p=tq.project()
     local Item=p:catalog{name='NativeCaseRows',metrics={id=tq.returns(tq.Number),amount=tq.returns(tq.Number)},rows={{id=1,amount=5}}}
+    local literals=tq.namespace('NativeCaseLiterals');literals.anchor=nil;local zero=literals.anchor:is():choose(0,0)
     local before=native.transport_totals()
     local cases,requests=trace(function()
       return {
-        literal=tq.case({{when=false,then_value=false},{when=true,then_=true}},false),
-        literal_false=tq.case({{when=true,then_value=false}},true),
-        literal_null=tq.case({{true,nil}},1),
-        nullable=tq.case({{when=false,then_value=nil},{Item.amount:gt(0),Item.amount}},nil),
-        sourced=tq.case({{false,0},{Item.amount:gt(0),Item.amount}},0),
-        sourced_value=tq.case({{true,Item.amount}},0),
+        literal=zero:case{{false,false},{true,true},default=false},
+        literal_false=zero:case{{true,false},default=true},
+        literal_null=zero:case{{true,nil},default=1},
+        nullable=Item:case{{false,nil},{Item.amount:gt(0),Item.amount},default=nil},
+        sourced=Item:case{{false,0},{Item.amount:gt(0),Item.amount},default=0},
+        sourced_value=Item:case{{true,Item.amount},default=0},
       }
     end)
     require('typeql.runtime.declarations').flush()
@@ -297,9 +298,9 @@ describe('Rust core boundary',function()
       expect.contains(sql,'CASE');expect.equal(tq.source_of(value),Item)
       expect.falsy(sql:find('JOIN',1,true))
     end
-    expect.raises('case is not available',function() return tq.case({{1,'invalid'}},'fallback') end)
-    expect.raises('ordered non-empty',function() return tq.case({}) end)
-    expect.raises('needs a condition',function() return tq.case({{then_value=1}}) end)
+    expect.raises('case condition must be a set or Bool metric',function() return tq.type_of(Item:case{{Item.amount,'invalid'},default='fallback'}) end)
+    expect.raises('case expects one ordered branch table',function() return tq.type_of(Item:case(1)) end)
+    expect.raises('case branch needs a condition',function() return tq.type_of(Item:case{{[2]=1}}) end)
   end)
   it.skip('narrows an entire record once and reports the narrowed type in its interface',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local p=tq.project()

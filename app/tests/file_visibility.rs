@@ -504,3 +504,6 @@ mod dimension_products;
 
 #[path="support/nil.rs"]
 mod nil;
+
+#[path="support/case.rs"]
+mod case;

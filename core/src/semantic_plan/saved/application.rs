@@ -43,6 +43,19 @@ impl Evaluator {
         selected: &Completed,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
+        self.application_narrowed(receiver_id, receiver, selected_id, selected, None, fetch)
+    }
+    /// Case narrows only its branch's receiver analysis. The immutable receiver
+    /// and its logical source remain direct inputs of the surrounding operation.
+    pub(super) fn application_narrowed(
+        &mut self,
+        receiver_id: &CellId,
+        receiver: &Completed,
+        selected_id: &CellId,
+        selected: &Completed,
+        narrowed: Option<&str>,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<Completed> {
         let (plan, dtype) = match (&selected.value, &selected.r#type) {
             (Value::Metric(plan), StaticType::Metric(dtype)) => (plan, dtype),
             (Value::Error(cause), _) => return Err(cause.clone().into()),
@@ -59,7 +72,7 @@ impl Evaluator {
             ),
             _ => return Err("member receiver is not a dimension or metric".into()),
         };
-        let receiver_type = receiver_type.restore(&mut self.sets)?;
+        let receiver_type = match narrowed {Some(dtype) => dtype.to_owned(), None => receiver_type.restore(&mut self.sets)?};
         let metric_domain = dtype.domain.restore(&mut self.sets)?;
         let result = dtype.result.restore(&mut self.sets)?;
         let source = Source::Input(selected_id.clone());

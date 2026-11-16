@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 mod declarations;
 mod application;
+mod case;
 mod basic;
 mod membership;
 mod product;
@@ -79,6 +80,7 @@ impl Evaluator {
     ) -> Result<Completed> {
         let value = match formula.operation.as_str() {
             "error" => Completed::new(Value::Error(formula.literals.as_str().ok_or("error has no cause")?.into()), StaticType::Error),
+            "case" => self.case(formula, &mut fetch),
             "binary" => self.binary(formula, &mut fetch, &mut infer),
             "tuple" | "pair" => self.product(formula,&mut fetch),
             "call" if formula.literals["method"].as_str().is_some_and(super::aggregate::is_method) => self.aggregate(formula, &mut fetch),
@@ -284,6 +286,7 @@ mod tests {
     mod dimension_product;
     mod dates;
     mod membership;
+    mod case;
     use super::*;
     use crate::{
         formula::Metadata, metric_create::Properties, semantic_plan::values::SetPlan, sets::Node,
@@ -561,7 +564,7 @@ mod tests {
                 let data=insert(&mut cells,CellFormula{operation:"test-data".into(),inputs:vec![CellInput::Cell(domain.clone())],literals:value.clone()},Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain.clone()),formula:expression.clone(),expression,properties:Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:dtype.clone(),result:types[carrier].clone()})).unwrap());
                 for formula in [
                     CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(flag.clone())],literals:json!({"method":"choose","arguments":[{"kind":kind,"value":value},{"kind":"nil","value":null}]})},
-                    CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(data),CellInput::Cell(flag)],literals:json!({"method":"where","arguments":[{"input":1},{"kind":"nil","value":null}]})}
+                    CellFormula{operation:"call".into(),inputs:vec![CellInput::Cell(flag),CellInput::Cell(data)],literals:json!({"method":"choose","arguments":[{"input":1},{"kind":"nil","value":null}]})}
                 ] {
                     let result=evaluate(&mut evaluator,&formula,&cells);
                     let StaticType::Metric(t)=&result.r#type else{panic!("{result:?}")};

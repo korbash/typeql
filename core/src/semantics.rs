@@ -373,16 +373,6 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
             }
             Ok(Value::Object(updates))
         }
-        "merge_metric" => {
-            let other = r["right"].as_str().ok_or("missing metric result")?;
-            let a = storage_kind(e, t)?;
-            let b = storage_kind(e, other)?;
-            if r["mode"] == "case" && a != "null" && b != "null" && a != b {
-                return Err("tq.case has incompatible result dimensions".into());
-            }
-            let key = e.combine("union", t, other)?;
-            Ok(json!({"type":key}))
-        }
         "configure_storage" => {
             let kind = if let Some(kind) = r["kind"].as_str() {
                 kind.to_owned()
@@ -553,16 +543,9 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
                     }
                     out = Some(value);
                 }
-                "map" => {
-                    let mut value = String::from("0");
-                    for arg in args {
-                        value = e.combine("union", &value, arg)?;
-                    }
-                    out = Some(value);
-                }
                 _ => {}
             }
-            if matches!(key, "choose" | "coalesce" | "map")
+            if matches!(key, "choose" | "coalesce")
                 && out
                     .as_ref()
                     .is_some_and(|v| !finite(e, v, null).unwrap_or(false))

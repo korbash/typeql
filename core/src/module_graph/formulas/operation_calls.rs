@@ -99,45 +99,6 @@ impl Graph {
                     json!({"window":name,"partition":partition,"ordering":ordering,"offset":entries["s:offset"]["value"]}),
                 )
             }
-            "map" => {
-                let mapping = arguments
-                    .first()
-                    .and_then(|v| v["entries"].as_object())
-                    .ok_or("map expects a mapping")?;
-                let mut pairs = Vec::new();
-                for (key, value) in mapping {
-                    let (kind, literal) = if let Some(value) = key.strip_prefix("n:") {
-                        (
-                            "number",
-                            serde_json::from_str::<Value>(value).map_err(|_| "invalid map key")?,
-                        )
-                    } else if let Some(value) = key.strip_prefix("s:") {
-                        ("string", json!(value))
-                    } else if let Some(value) = key.strip_prefix("b:") {
-                        ("boolean", json!(value == "true"))
-                    } else {
-                        return Err("invalid map key".into());
-                    };
-                    let value = if let Some(reference) = value.get("reference") {
-                        json!({"handle":self.expression(reference)?.raw})
-                    } else {
-                        value.clone()
-                    };
-                    pairs.push(json!({"key":{"kind":kind,"value":literal},"value":value}));
-                }
-                let default = arguments
-                    .get(1)
-                    .and_then(|v| v["entries"].get("s:default"))
-                    .cloned()
-                    .unwrap_or(json!({"kind":"nil","value":null}));
-                let default = if let Some(reference) = default.get("reference") {
-                    json!({"handle":self.expression(reference)?.raw})
-                } else {
-                    default
-                };
-                args.clear();
-                ("map", json!({"mapping":pairs,"default":default}))
-            }
             _ => return Err(format!("unimplemented method {name}").into()),
         }};
         let public_args = arguments

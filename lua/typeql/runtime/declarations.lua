@@ -433,22 +433,6 @@ function M.duration(name,value)
   require('typeql.dimensions.core').state(result).literal_syntax=syntax
   return result
 end
-function M.case(branches,default)
-  assert(type(branches)=='table' and #branches>0,'tq.case expects an ordered non-empty array of branches')
-  local D=require('typeql.dimensions.core');local E=require('typeql.metric');local values=J.array();local project
-  local function add(value)
-    local state=D.is(value) and D.state(value) or E.is_metric(value) and E.state(value)
-    if state then project=project or state.project end;values[#values+1]=argument(value)
-  end
-  for i,branch in ipairs(branches) do
-    assert(type(branch)=='table','tq.case branches must be tables')
-    local condition=rawget(branch,'when');if condition==nil then condition=rawget(branch,1) end
-    assert(condition~=nil,'tq.case branch #'..i..' needs a condition')
-    local value=rawget(branch,'then_value');if value==nil then value=rawget(branch,'then_') end;if value==nil then value=rawget(branch,2) end
-    add(condition);add(value)
-  end
-  add(default);return node('sdk',project,{name='case',arguments=values})
-end
 function M.result(description,columns)
   local fields=require('typeql.fields').new(columns)
   local D=require('typeql.dimensions.core')

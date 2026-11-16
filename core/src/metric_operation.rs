@@ -14,8 +14,6 @@ pub(crate) enum Operation {
     // Only the unported SDK membership/witness adapter uses this typed choice.
     #[serde(skip_deserializing)]
     Choose,
-    Case,
-    Map,
     Aggregate,
     Window,
     Cube,
@@ -35,8 +33,6 @@ impl Operation {
             Self::NullCheck => "null_check",
             Self::Call => "call",
             Self::Choose => "choose",
-            Self::Case => "case",
-            Self::Map => "map",
             Self::Aggregate => "aggregate",
             Self::Window => "window",
             Self::Cube => "cube",
@@ -184,16 +180,9 @@ fn argument(
         false_refinements: Vec::new(),
     })
 }
-fn combine(a: &Value, b: &Value, mode: &str, s: &Value) -> Result<Value> {
-    Ok(crate::set_requests::evaluate(
-        &json!({"method":"merge_metric","left":a,"right":b,"mode":mode,"null":s["null"]}),
-    )?["value"]["type"]
-        .clone())
-}
 fn nullable(policy: &str, values: &[Operand]) -> Result<Value> {
     let selected = values.iter().enumerate().filter(|(i, _)| match policy {
         "fallbacks" => *i > 0,
-        "case" => *i % 2 == 1 || *i + 1 == values.len(),
         _ => true,
     });
     Ok(json!(if policy == "all" {
@@ -256,7 +245,6 @@ pub(crate) fn apply(
     let mut nullable_value = Value::Null;
     let refinements = json!({"true":[],"false":[]});
     let mut nodes = serde_json::Map::new();
-    let mut mapped_keys: Vec<Operand> = Vec::new();
     let source_id = receiver.source_id;
     let source_handle = receiver.source.clone();
     let group_refs = Value::Null;
@@ -265,67 +253,6 @@ pub(crate) fn apply(
     match operation {
         Operation::Compare | Operation::Unary | Operation::Boolean | Operation::NullCheck | Operation::Call => unreachable!("basic operations use the typed kernel"),
         Operation::Choose => unreachable!("SDK choice uses the typed kernel"),
-        Operation::Case => {
-            parents.clear();
-            returns = builtin(s, "Null")?;
-            for (i, a) in args.iter().enumerate() {
-                let m = argument(a, None, &receiver, s, true)?;
-                if i + 1 < args.len() && i % 2 == 0 {
-                    check_kind(&m, "boolean", "case", s)?;
-                } else {
-                    returns = combine(&returns, &json!(m.dtype), "case", s)?;
-                }
-                parents.push(m);
-            }
-            nullable_value = nullable("case", &parents)?;
-        }
-        Operation::Map => {
-            parents.truncate(1);
-            let pairs = options["mapping"]
-                .as_array()
-                .ok_or("map expects a mapping")?;
-            let mut output = Value::Null;
-            for pair in pairs {
-                let m = argument(&pair["value"], None, &receiver, s, true)?;
-                if pair["value"]["kind"] != "nil" {
-                    output = json!(m.dtype);
-                    break;
-                }
-            }
-            if output.is_null() {
-                output = json!(argument(&options["default"], None, &receiver, s, true)?.dtype);
-            }
-            let mut candidates = Vec::new();
-            for pair in pairs {
-                let candidate = argument(
-                    &pair["key"],
-                    Some(&json!(receiver.dtype)),
-                    &receiver,
-                    s,
-                    true,
-                )?;
-                let value = argument(&pair["value"], Some(&output), &receiver, s, true)?;
-                if kind(&output, s)? != "null" {
-                    compatible_type(output.as_str().ok_or("missing map type")?, &value, "map", s)?;
-                }
-                compatible(&receiver, &candidate, "=", s)?;
-                candidates.push(candidate);
-                parents.push(value);
-            }
-            let default = argument(&options["default"], Some(&output), &receiver, s, true)?;
-            if kind(&output, s)? != "null" {
-                compatible_type(
-                    output.as_str().ok_or("missing map type")?,
-                    &default,
-                    "map",
-                    s,
-                )?;
-            }
-            parents.push(default);
-            returns = output;
-            nullable_value = nullable("fallbacks", &parents)?;
-            mapped_keys = candidates;
-        }
         Operation::Aggregate => unreachable!("aggregates use the typed kernel"),
         Operation::Window => {
             for a in options["partition"].as_array().into_iter().flatten() {
@@ -400,12 +327,6 @@ pub(crate) fn apply(
         let node = match operation {
             Operation::Compare | Operation::Unary | Operation::Boolean | Operation::NullCheck | Operation::Call => unreachable!("basic operations use the typed kernel"),
             Operation::Choose => unreachable!("SDK choice uses the typed kernel"),
-            Operation::Case => {
-                json!({"tag":"case","branches":ids[..ids.len()-1].chunks(2).map(|v|json!({"when":v[0],"then_value":v[1]})).collect::<Vec<_>>(),"default":ids.last()})
-            }
-            Operation::Map => {
-                json!({"tag":"case","branches":mapped_keys.iter().zip(&ids[1..]).map(|(candidate,result)|json!({"when":{"tag":"compare","operator":"=","left":value,"right":candidate.node(key)},"then_value":result})).collect::<Vec<_>>(),"default":ids.last()})
-            }
             Operation::Aggregate => unreachable!("aggregates use the typed kernel"),
             Operation::Window => {
                 json!({"tag":"window","name":options["window"],"metric":value,"arguments":if options["window"]=="row_number"{vec![]}else{vec![json!({"tag":"literal","value":offset})]},"partition_by":partition.iter().map(|m|json!(m.expression)).collect::<Vec<_>>(),"order_by":ordering.iter().map(|m|json!(m.expression)).collect::<Vec<_>>()})
@@ -423,23 +344,6 @@ pub(crate) fn apply(
     scalar_request["left"] = returns;
     if nullable_value.is_null() {
         nullable_value = nullable("any", &parents)?;
-    }
-    if matches!(
-        operation,
-        Operation::Case
-            | Operation::Map
-
-    ) {
-        let formula = crate::arena::put(nodes["formula"].clone())?;
-        let initial=crate::set_requests::evaluate(&json!({"method":"scalar_result","left":scalar_request["left"],"null":s["null"],"add_null":nullable_value}))?["value"]["returns"].as_str().ok_or("missing result type")?.to_owned();
-        let inferred = crate::inference::result(formula, &initial, &parents, source_id, s)?;
-        scalar_request["left"] = json!(inferred);
-        nullable_value = crate::context::with_sets(|e| {
-            Ok(json!(!e.disjoint(
-                &inferred,
-                s["null"].as_str().ok_or("missing Null")?
-            )?))
-        })?;
     }
     let draft = crate::metric_create::Draft {
         source: source_handle.clone(),
@@ -521,7 +425,7 @@ fn public_result(
     public["literal_null"] = json!(operation.literal_null);
     let inferred = if matches!(
         public["name"].as_str(),
-        Some("choose" | "where" | "map" | "coalesce")
+        Some("choose" | "coalesce")
     ) {
         json!(metric.returns)
     } else {
