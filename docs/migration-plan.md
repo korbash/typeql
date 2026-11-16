@@ -213,6 +213,17 @@ Lua-значения и замыкания продолжают работать
 остаются до шага 5; анонимные виртуальные объявления до экспорта и ответы
 редактора остаются следующими порциями.
 
+Порция logical namespace fixtures: namespace-only helpers заменили двойной аргумент
+project/namespace; активны проверки каталога, импорта, type identity, документации
+и определения computed metric. Physical catalog/union SQL и независимые project
+factories остаются явными Step 5 skips; изоляцию временных context/store уже
+проверяет Rust isolated_contexts_are_released_and_nested_calls_restore_the_owner.
+При переносе обнаружены отдельные logical gaps: anonymous compound domain
+в tq.metric(Items | Archive, Number) не публикует metric в file_entries;
+--- комментарий над экспортом expression пока не даёт description в inspection.
+Они остаются Step 4, не физическими Step 5 deferrals. В schema повторный экспорт
+заменён свободным alias display_name; D.8 duplicate regression остаётся активным.
+
 #### Дополнительная приёмка шага 4: вернуть ответы
 
 Ответы редактора, потерянные на шаге 2 (удалено выполнение Lua при запросе). Шаг 4 возвращает их
