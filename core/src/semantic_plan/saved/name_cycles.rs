@@ -9,12 +9,24 @@ enum Node {Cell(CellId),Metric{key:MetricKey,cell:CellId}}
 struct Search {next:usize,marks:BTreeMap<Node,(usize,usize)>,active:BTreeSet<Node>,stack:Vec<Node>,components:Vec<BTreeSet<Node>>}
 impl Evaluator {
     fn cycle_metric(key:&CellNameKey,cell:&CellId,fetch:&mut impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<Option<Node>> {
-        Ok(Self::metric_shape(cell,fetch)?.map(|dtype|dtype.domain.hash().map(|domain|Node::Metric{key:MetricKey{namespace:key.namespace.clone(),name:key.name.clone(),domain},cell:cell.clone()})).transpose()?)
+        let (formula,value)=fetch(cell)?;
+        let domain=if let Some(dtype)=Self::metric_shape(cell,&mut *fetch)? {Some(dtype.domain.hash()?)}
+            else if let StaticType::Set(dtype)=value.r#type {Some(dtype.hash()?)}
+            else if let Some(condition)=formula.literals["lookup"].get("condition") {
+                let condition:SelectionCondition=serde_json::from_value(condition.clone()).map_err(|e|crate::CoreError::Internal(e.to_string()))?;
+                condition.metrics().into_iter().find(|metric|metric.namespace==key.namespace && metric.name==key.name).map(|metric|metric.domain)
+            }else{None};
+        Ok(domain.map(|domain|Node::Metric{key:MetricKey{namespace:key.namespace.clone(),name:key.name.clone(),domain},cell:cell.clone()}))
     }
-    fn cycle_neighbors(&mut self,node:&Node,name:&mut impl FnMut(&CellNameKey)->Result<Vec<(String,CellId)>>,fetch:&mut impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<Vec<Node>> {
+    fn cycle_neighbors(&mut self,node:&Node,name:&mut impl FnMut(&CellNameKey)->Result<Vec<NameBinding>>,fetch:&mut impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<Vec<Node>> {
         let mut out=BTreeSet::new();
         match node {
-            Node::Metric{cell,..}=>{out.insert(Node::Cell(cell.clone()));},
+            Node::Metric{key,cell}=>{
+                let binding=CellNameKey{namespace:key.namespace.clone(),name:key.name.clone()};
+                let sources=name(&binding)?.into_iter().filter(|binding|binding.cell==*cell).filter_map(|binding|binding.source).collect::<BTreeSet<_>>();
+                if sources.is_empty() {out.insert(Node::Cell(cell.clone()));}
+                else {for source in sources {for binding in name(&source)? {if let Some(node)=Self::cycle_metric(&source,&binding.cell,fetch)? {out.insert(node);}}}}
+            },
             Node::Cell(cell)=>{
                 let (mut formula,_)=fetch(cell)?;
                 if matches!(formula.operation.as_str(),"member"|"lookup-read") {
@@ -31,7 +43,7 @@ impl Evaluator {
     }
     // Diagnostic witness order uses semantic MetricKeys, never Cell hashes
     // (which themselves contain the rejection condition being constructed).
-    fn cycle_metric_neighbors(&mut self,node:&Node,component:&BTreeSet<Node>,name:&mut impl FnMut(&CellNameKey)->Result<Vec<(String,CellId)>>,fetch:&mut impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<Vec<Node>> {
+    fn cycle_metric_neighbors(&mut self,node:&Node,component:&BTreeSet<Node>,name:&mut impl FnMut(&CellNameKey)->Result<Vec<NameBinding>>,fetch:&mut impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<Vec<Node>> {
         let mut pending=self.cycle_neighbors(node,name,fetch)?;let mut seen=BTreeSet::new();let mut metrics=BTreeSet::new();
         while let Some(next)=pending.pop() {
             if !component.contains(&next) {continue;}
@@ -39,9 +51,9 @@ impl Evaluator {
         }
         Ok(metrics.into_iter().collect())
     }
-    pub(super) fn name_cycle_condition(&mut self,selected:&[(CellNameKey,CellId)],name:&mut impl FnMut(&CellNameKey)->Result<Vec<(String,CellId)>>,fetch:&mut impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<Option<SelectionCondition>> {
+    pub(super) fn name_cycle_condition(&mut self,selected:&[(CellNameKey,CellId)],name:&mut impl FnMut(&CellNameKey)->Result<Vec<NameBinding>>,fetch:&mut impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<Option<SelectionCondition>> {
         fn visit<F,G>(evaluator:&mut Evaluator,node:Node,name:&mut F,fetch:&mut G,search:&mut Search)->Result<()>
-        where F:FnMut(&CellNameKey)->Result<Vec<(String,CellId)>>,G:FnMut(&CellId)->Result<(CellFormula,Completed)> {
+        where F:FnMut(&CellNameKey)->Result<Vec<NameBinding>>,G:FnMut(&CellId)->Result<(CellFormula,Completed)> {
             let index=search.next;search.next+=1;search.marks.insert(node.clone(),(index,index));search.active.insert(node.clone());search.stack.push(node.clone());
             for next in evaluator.cycle_neighbors(&node,name,fetch)? {
                 if !search.marks.contains_key(&next) {
@@ -52,12 +64,12 @@ impl Evaluator {
             if search.marks[&node].0==search.marks[&node].1 {
                 let mut component=BTreeSet::new();
                 loop {let entry=search.stack.pop().ok_or("missing active name-cycle node")?;search.active.remove(&entry);let end=entry==node;component.insert(entry);if end {break;}}
-                if component.len()>1 && component.iter().any(|node|matches!(node,Node::Metric{..})) {search.components.push(component);}
+                if (component.len()>1 || evaluator.cycle_neighbors(&node,name,fetch)?.contains(&node)) && component.iter().any(|node|matches!(node,Node::Metric{..})) {search.components.push(component);}
             }
             Ok(())
         }
         fn path<F,G>(evaluator:&mut Evaluator,start:&Node,end:&Node,component:&BTreeSet<Node>,name:&mut F,fetch:&mut G)->Result<Vec<Node>>
-        where F:FnMut(&CellNameKey)->Result<Vec<(String,CellId)>>,G:FnMut(&CellId)->Result<(CellFormula,Completed)> {
+        where F:FnMut(&CellNameKey)->Result<Vec<NameBinding>>,G:FnMut(&CellId)->Result<(CellFormula,Completed)> {
             let mut queue=VecDeque::from([start.clone()]);let mut parent=BTreeMap::<Node,Option<Node>>::from([(start.clone(),None)]);
             while let Some(node)=queue.pop_front() {
                 if &node==end {

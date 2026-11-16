@@ -371,7 +371,7 @@ fn namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue() {
         assert_eq!(c.store.cell_candidates("models.a","extra")?[0].metadata["declared_by"],"two");
         assert!(c.store.cell_candidates("models.a","*")?.is_empty());
         let writes=c.store.stats()["writes"].clone();
-        for _ in 0..2 {let names=c.store.cell_selector_bindings(&crate::storage::CellNameKey{namespace:"models.a".into(),name:"*".into()})?;assert!(names.iter().any(|(name,_)|name=="value"));assert!(names.iter().any(|(name,_)|name=="extra"));}
+        for _ in 0..2 {let names=c.store.cell_selector_bindings(&crate::storage::CellNameKey{namespace:"models.a".into(),name:"*".into()})?;assert!(names.iter().any(|binding|binding.name=="value"));assert!(names.iter().any(|binding|binding.name=="extra"));}
         assert_eq!(c.store.stats()["writes"],writes,"range reads create no catalogue or copied roots");
         Ok::<(),CoreError>(())
     })).unwrap();

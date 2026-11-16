@@ -661,7 +661,7 @@ impl Graph {
             if info["result_local"] == false {
                 crate::context::with(|c| {
                     c.store.cell_bind(crate::storage::PROJECT_DECLARATIONS,&declaration.to_string(),
-                    &CellName{cell:member.clone(),metadata:json!({"facade":member_facade,"declaration":declaration,"project_rank":0})})
+                    &CellName{source:None,cell:member.clone(),metadata:json!({"facade":member_facade,"declaration":declaration,"project_rank":0})})
                 })?;
             }
             catalog.push(member_facade);
@@ -693,7 +693,7 @@ impl Graph {
             c.store.cell_bind(
                 &cell.0,
                 "*",
-                &CellName {
+                &CellName {source:None,
                     cell: composition,
                     metadata: json!({}),
                 },

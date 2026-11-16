@@ -132,7 +132,7 @@ mod tests {
             db.cell_bind(
                 scope,
                 name,
-                &Name {
+                &Name {source:None,
                     cell: cell.clone(),
                     metadata,
                 },

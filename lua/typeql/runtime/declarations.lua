@@ -165,7 +165,8 @@ function M.export(namespace,name,value,where)
   local D=require('typeql.dimensions.core')
   local state=valid_name and valid and (D.stored_owner(value) or D.is_expr(value) and D.state(value))
   local doc=state and rawget(state,'doc') or D.sets.is(value) and rawget(D.sets.state(value),'description') or nil
-  append{kind='export',doc=doc,ref=token(),project=assert(symbols[ns.project]),namespace=assert(symbols[namespace]),
+  local source=state and rawget(state,'name_reference') or D.sets.is(value) and rawget(D.sets.state(value),'name_reference') or nil
+  append{kind='export',source=source,doc=doc,ref=token(),project=assert(symbols[ns.project]),namespace=assert(symbols[namespace]),
     name=type(name)=='string' and name or nil,invalid_name=not valid_name,invalid=not valid,
     value=valid_name and valid and (type(value)=='function' and M.callable(value,'namespaces.'..ns.name..'.'..name) or M.reference(value)) or nil,location=location(where)}
   return valid_name and valid

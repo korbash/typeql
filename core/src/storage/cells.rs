@@ -52,6 +52,8 @@ pub(crate) type CellResult = crate::semantic_plan::values::Completed;
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Name {
     pub cell: CellId,
+    /// A direct namespace value reference, distinct from sharing its CellId.
+    pub source: Option<NameKey>,
     pub metadata: Value,
 }
 impl Store {
@@ -197,7 +199,7 @@ mod tests {
             })
             .unwrap();
         db.cell_complete(&cell, &test_result(json!(3))).unwrap();
-        let binding = Name {
+        let binding = Name {source:None,
             cell: cell.clone(),
             metadata: json!({"declared_by":"model","declaration_phase":"module"}),
         };
@@ -286,7 +288,7 @@ mod tests {
         db.cell_bind(
             "model",
             "saved",
-            &Name {
+            &Name {source:None,
                 cell: cell.clone(),
                 metadata: json!({}),
             },
@@ -295,7 +297,7 @@ mod tests {
         db.cell_names_begin();
         db.cell_bind_error(
             "broken",
-            Name {
+            Name {source:None,
                 cell,
                 metadata: json!({"declared_by":"model","diagnostic":{"path":"test.lua"}}),
             },
@@ -319,7 +321,7 @@ mod tests {
             })
             .unwrap();
         db.cell_complete(&cell, &test_result(json!(3))).unwrap();
-        let binding = Name {
+        let binding = Name {source:None,
             cell: cell.clone(),
             metadata: json!({}),
         };
@@ -358,7 +360,7 @@ mod tests {
                     .cell_bind(
                         "sales",
                         "amount",
-                        &Name {
+                        &Name {source:None,
                             cell: old.clone(),
                             metadata: json!({"line":10}),
                         },
@@ -379,7 +381,7 @@ mod tests {
                     .cell_bind(
                         "sales",
                         "amount",
-                        &Name {
+                        &Name {source:None,
                             cell: new.clone(),
                             metadata: json!({"line":20}),
                         },

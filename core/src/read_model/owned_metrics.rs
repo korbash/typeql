@@ -138,12 +138,12 @@ mod tests {
             owner.0.command("begin").unwrap();
             let declared=owner.0.store.cell_put(&CellFormula{operation:"domain-fixture".into(),inputs:vec![],literals:json!("sample.Input")}).unwrap();
             owner.0.store.cell_complete(&declared,&Completed::new(OwnedValue::Set{plan:crate::semantic_plan::values::SetPlan::Static(domain_type.clone()),source:None},StaticType::Set(domain_type.clone())).unwrap()).unwrap();
-            owner.0.store.cell_bind("sample","Input",&CellName{cell:declared,metadata:json!({"definition":{"path":"/sample.lua","line":3}})}).unwrap();
+            owner.0.store.cell_bind("sample","Input",&CellName{source:None,cell:declared,metadata:json!({"definition":{"path":"/sample.lua","line":3}})}).unwrap();
             let cell=owner.0.store.cell_put(&CellFormula{operation:"saved-metric-read-fixture".into(),inputs:vec![],literals:json!(7)}).unwrap();
             let expression=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(7)}));
             owner.0.store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:domain_type.clone()},formula:expression.clone(),expression,properties:crate::metric_create::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:domain_type.clone(),result:number.clone()})).unwrap()).unwrap();
-            for name in ["first","second"] {owner.0.store.cell_bind("sample",name,&CellName{cell:cell.clone(),metadata:json!({"doc":name,"definition":{"path":"/sample.lua","line":1}})}).unwrap();}
-            let scope=crate::scope::FileScope::default();let formula=CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(scope)};let scope_cell=owner.0.store.cell_put(&formula).unwrap();owner.0.store.cell_complete(&scope_cell,&Completed::new(OwnedValue::Scope(scope),StaticType::Scope).unwrap()).unwrap();owner.0.store.cell_bind(crate::scope::FILE_SCOPES,"/sample.lua",&CellName{cell:scope_cell,metadata:json!({})}).unwrap();
+            for name in ["first","second"] {owner.0.store.cell_bind("sample",name,&CellName{source:None,cell:cell.clone(),metadata:json!({"doc":name,"definition":{"path":"/sample.lua","line":1}})}).unwrap();}
+            let scope=crate::scope::FileScope::default();let formula=CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(scope)};let scope_cell=owner.0.store.cell_put(&formula).unwrap();owner.0.store.cell_complete(&scope_cell,&Completed::new(OwnedValue::Scope(scope),StaticType::Scope).unwrap()).unwrap();owner.0.store.cell_bind(crate::scope::FILE_SCOPES,"/sample.lua",&CellName{source:None,cell:scope_cell,metadata:json!({})}).unwrap();
             owner.0.command("commit").unwrap();cell
         });
         let reader = Store::reader(&owner.published().unwrap()).unwrap();
@@ -268,7 +268,7 @@ mod tests {
                 .cell_bind(
                     "sample",
                     "Input",
-                    &CellName {
+                    &CellName {source:None,
                         cell,
                         metadata: json!({"definition":{"path":"/unrelated.lua","line":99}}),
                     },

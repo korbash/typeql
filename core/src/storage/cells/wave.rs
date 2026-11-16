@@ -44,6 +44,41 @@ impl Store {
                 changed.insert(key.clone());
             }
         }
+        changed.extend(changed.clone().into_iter().filter(|key|key.name!="*").map(|key|NameKey{namespace:key.namespace,name:"*".into()}));
+        Ok(changed)
+    }
+    fn cell_name_dependents(&self, seeds:impl IntoIterator<Item=NameKey>)->Result<BTreeSet<NameKey>> {
+        let mut pending=seeds.into_iter().collect::<BTreeSet<_>>();let mut names=BTreeSet::new();
+        while let Some(key)=pending.pop_first() {if names.insert(key.clone()) {for user in self.name_users(&key)? {if let User::Name{key,..}=user {pending.insert(key);}}}}
+        Ok(names)
+    }
+    fn cell_reselect_aliases(&self, keys:&BTreeSet<NameKey>, select:&mut impl FnMut(&Formula,&BTreeSet<NameKey>)->Result<Formula>, evaluate:&mut impl FnMut(&Formula)->Result<(Formula,CellResult)>)->Result<BTreeSet<NameKey>> {
+        let keys=self.cell_name_dependents(keys.iter().cloned())?;
+        // The existing selector rejects cyclic Names before topological updates.
+        // Every valid alias continues to point directly at its selected Cell.
+        let mut pending=BTreeMap::new();
+        for key in &keys {for candidate in self.cell_candidates(&key.namespace,&key.name)? {if let Some(source)=&candidate.source {
+            let seed=Formula{operation:"lookup-read".into(),inputs:vec![Input::Name(source.clone())],literals:serde_json::json!({"lookup":{"binding":source,"method":"value"}})};
+            let formula=select(&seed,&keys)?;pending.insert(key.clone(),(candidate,formula));
+        }}}
+        let mut changed=BTreeSet::new();
+        while !pending.is_empty() {
+            let ready=pending.iter().filter(|(_, (candidate,formula))|formula.literals["lookup"]["condition"].is_object() || candidate.source.as_ref().is_none_or(|source|!pending.contains_key(source))).map(|(key,_)|key.clone()).collect::<Vec<_>>();
+            if ready.is_empty() {return Err("alias selection failed to reject cyclic Names".into());}
+            for key in ready {
+                let (candidate,seed)=pending.remove(&key).unwrap();let formula=select(&seed,&keys)?;
+                let new=if !formula.literals["lookup"]["condition"].is_object() {formula.inputs.iter().find_map(|input|if let Input::Cell(cell)=input {Some(cell.clone())}else{None})}else{None};
+                let new=match new {Some(cell)=>cell,None=>{let (formula,result)=evaluate(&formula)?;let cell=self.cell_put(&formula)?;self.cell_complete(&cell,&result)?;cell}};
+                if candidate.cell!=new && self.cell_retarget_candidate(&key,candidate.metadata["declared_by"].as_str().unwrap_or(""),&candidate.cell,&new)? {
+                    for (error_key,module) in self.cell_root_users(&candidate.cell)? {
+                        if error_key.namespace.starts_with("@error/") {for error in self.cell_candidates(&error_key.namespace,&error_key.name)? {
+                            if error.metadata["scope"]==key.namespace && error.metadata["name"]==key.name {self.cell_remove_candidate(&error_key,&module,&candidate.cell)?;}
+                        }}
+                    }
+                    self.cell_publish_error(&new,&candidate.metadata,&key.namespace,&key.name)?;changed.insert(key);
+                }
+            }
+        }
         Ok(changed)
     }
     fn cell_formula_users(&self, id: &CellId) -> Result<BTreeSet<CellId>> {
@@ -54,11 +89,13 @@ impl Store {
                     users.insert(child);
                 }
                 User::Name { key, .. } => {
-                    for user in self.name_users(&key)? {
+                    let mut names=self.cell_name_dependents([key])?;
+                    names.extend(names.clone().into_iter().filter(|key|key.name!="*").map(|key|NameKey{namespace:key.namespace,name:"*".into()}));
+                    for key in names {for user in self.name_users(&key)? {
                         if let User::Cell(child) = user {
                             users.insert(child);
                         }
-                    }
+                    }}
                 }
                 User::Module(_) => {}
             }
@@ -76,6 +113,8 @@ impl Store {
         // Namespace range readers subscribe in the same names.users index.
         // No bound wildcard Cell or materialized export catalogue is needed.
         updated_names.extend(changed_names.iter().filter(|key|key.name!="*").map(|key|NameKey{namespace:key.namespace.clone(),name:"*".into()}));
+        updated_names.extend(self.cell_reselect_aliases(changed_names,&mut select,&mut evaluate)?);
+        updated_names.extend(updated_names.clone().into_iter().filter(|key|key.name!="*").map(|key|NameKey{namespace:key.namespace,name:"*".into()}));
         let mut frontier = BTreeSet::new();
         // Explicit replacements are already evaluated formulas, never inferred
         // from rebinding one alias. A direct A rebind only seeds names.users[A].
@@ -192,7 +231,7 @@ mod tests {
         let db=Store::memory().unwrap();
         let first=put(&db,"literal",vec![],1);
         let root=put(&db,"derived",vec![Input::Cell(first.clone())],1);
-        db.cell_bind("consumer","total",&Name{cell:root.clone(),metadata:json!({"declared_by":"consumer","definition":{"path":"consumer.lua","line":4}})}).unwrap();
+        db.cell_bind("consumer","total",&Name{source:None,cell:root.clone(),metadata:json!({"declared_by":"consumer","definition":{"path":"consumer.lua","line":4}})}).unwrap();
         let unrelated=db.cell_put(&Formula{operation:"error".into(),inputs:vec![],literals:json!("other cause")}).unwrap();
         db.cell_complete(&unrelated,&Completed::new(OwnedValue::Error("other cause".into()),StaticType::Error).unwrap()).unwrap();
         db.cell_publish_error(&unrelated,&json!({"declared_by":"other","definition":{"path":"other.lua","line":2}}),"","other").unwrap();
@@ -239,7 +278,7 @@ mod tests {
         db.cell_bind(
             "test",
             "root",
-            &Name {
+            &Name {source:None,
                 cell: diamond.clone(),
                 metadata: json!({}),
             },
@@ -294,7 +333,7 @@ mod tests {
         db.cell_bind(
             "output",
             "selected",
-            &Name {
+            &Name {source:None,
                 cell: old.clone(),
                 metadata: json!({}),
             },
@@ -334,7 +373,7 @@ mod tests {
             db.cell_bind(
                 "scope",
                 name,
-                &Name {
+                &Name {source:None,
                     cell: old.clone(),
                     metadata: json!({}),
                 },
@@ -357,7 +396,7 @@ mod tests {
             db.cell_bind(
                 "output",
                 name,
-                &Name {
+                &Name {source:None,
                     cell: cell.clone(),
                     metadata: json!({}),
                 },

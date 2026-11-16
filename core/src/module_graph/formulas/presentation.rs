@@ -145,7 +145,7 @@ impl Graph {
                 c.store.cell_bind(
                     crate::storage::PROJECT_MATERIALIZATIONS,
                     name,
-                    &CellName {
+                    &CellName {source:None,
                         cell: cell.clone(),
                         metadata: json!({"facade":metric}),
                     },

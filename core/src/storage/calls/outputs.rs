@@ -156,7 +156,7 @@ pub(super) fn capture(db: &Store, key: &str, caller: &str, results: &[u64]) -> R
         db.cell_bind(
             &key.namespace,
             &key.name,
-            &CellName {
+            &CellName {source:None,
                 cell,
                 metadata: json!({"declared_by":caller,"kind":"call-output","declaration_phase":if db.saved_name_owner.borrow().as_ref().is_some_and(|(_,factory)|*factory){"factory"}else{"module"}}),
             },

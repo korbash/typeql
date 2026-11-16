@@ -573,7 +573,7 @@ impl Graph {
         };
         crate::context::with(|c| {
             c.store.cell_bind(&target.cell.0,"@reverse",
-            &CellName{cell:cell.clone(),metadata:json!({"model":facade,"plan":final_plan,"from":from,"target":target_facade,"target_plan":target_plan,"mode":if record["manual"]==true{"manual"}else{"auto"}})})
+            &CellName{source:None,cell:cell.clone(),metadata:json!({"model":facade,"plan":final_plan,"from":from,"target":target_facade,"target_plan":target_plan,"mode":if record["manual"]==true{"manual"}else{"auto"}})})
         })?;
         crate::catalog::evaluate(
             &json!({"method":"reverse","plan":target_plan,"reverse":final_plan}),

@@ -40,7 +40,7 @@ pub(crate) fn append(
     })
 }
 pub(crate) fn observe_type_name(binding:&Value)->Result<()> {
-    crate::context::with(|c|{let mut graph=c.module_graph.borrow_mut();graph.flush()?;let cell=graph.name_type_input(binding)?;graph.observe_read(crate::storage::CellInput::Cell(cell))})
+    crate::context::with(|c|{let mut graph=c.module_graph.borrow_mut();graph.flush()?;let cell=graph.name_input(binding)?;graph.observe_read(crate::storage::CellInput::Cell(cell))})
 }
 pub(crate) fn observe_materialized(value: &Value) -> Result<()> {
     crate::context::with(|c|c.module_graph.borrow_mut().observe_materialization(value))
@@ -126,7 +126,7 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
                 graph.flush()?;
                 let value=graph.resolve(&request["value"])?;
                 if request["_construction_barrier"]==true {
-                    if let Some(binding)=request["value"].get("$typeql_name") {let cell=graph.name_type_input(binding)?;graph.observe_read(crate::storage::CellInput::Cell(cell))?;}else{graph.observe_materialization(&value)?;}
+                    if let Some(binding)=request["value"].get("$typeql_name") {let cell=graph.name_input(binding)?;graph.observe_read(crate::storage::CellInput::Cell(cell))?;}else{graph.observe_materialization(&value)?;}
                 }
                 Ok(value)
             }
@@ -417,7 +417,7 @@ impl Graph {
         // operation. Its Name and checked inputs keep recovery live without Lua.
         if record["kind"]=="formula" && !error.to_string().starts_with("duplicate export ") {
             let domain=self.expression(&record["domain"])?;
-            crate::context::with(|c|c.store.cell_bind(&domain.cell.0,text(&record["name"])?,&CellName{cell:cell.clone(),
+            crate::context::with(|c|c.store.cell_bind(&domain.cell.0,text(&record["name"])?,&CellName{source:None,cell:cell.clone(),
                 metadata:json!({"definition":record["location"],"doc":record["doc"]})}))?;
         }
         let facade=self.cell_view(&cell,None)?;

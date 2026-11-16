@@ -129,7 +129,7 @@ impl Store {
 /// Bump when a persisted row codec or index meaning changes.
 const SCHEMA_VERSION: u32 = 41; // Source regions follow logical Name owners as well as native object positions.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 11; // Namespace metric publication no longer depends on saved row/catalogue facades.
+pub(crate) const SEMANTICS_VERSION: u32 = 12; // Direct alias candidates retain their selected source Name; old stores rebuild.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const OBJECTS: TableDefinition<u64, &[u8]> = TableDefinition::new("objects");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
@@ -3674,7 +3674,7 @@ mod tests {
         let input = store.cell_put(&CellFormula { operation: "input".into(), inputs: vec![], literals: json!(1) }).unwrap();
         let name = CellNameKey { namespace: "test".into(), name: "value".into() };
         let output = store.cell_put(&CellFormula { operation: "output".into(), inputs: vec![CellInput::Cell(input.clone()), CellInput::Name(name.clone())], literals: json!(null) }).unwrap();
-        store.cell_bind("test", "value", &CellName { cell: output.clone(), metadata: json!({"declared_by":"test"}) }).unwrap();
+        store.cell_bind("test", "value", &CellName {source:None, cell: output.clone(), metadata: json!({"declared_by":"test"}) }).unwrap();
         assert_eq!(store.cell_refcount(&input).unwrap(), 1);
         assert_eq!(store.cell_refcount(&output).unwrap(), 1);
         assert_eq!(store.name_users(&name).unwrap(), vec![CellUser::Cell(output.clone())]);

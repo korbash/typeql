@@ -9,7 +9,7 @@ impl Evaluator {
     }
     pub(crate) fn select_changed(
         &mut self,formula:&CellFormula,changed:&std::collections::BTreeSet<CellNameKey>,
-        name:impl FnMut(&CellNameKey)->Result<Vec<(String,CellId)>>,
+        name:impl FnMut(&CellNameKey)->Result<Vec<NameBinding>>,
         fetch:impl FnMut(&CellId)->Result<(CellFormula,Completed)>,
     )->Result<CellFormula> {
         if formula.operation=="scope" {Ok(self.select_scope(formula,Some(changed),name,fetch)?.formula)}
@@ -17,7 +17,7 @@ impl Evaluator {
     }
     pub(super) fn select_scope(
         &mut self,formula:&CellFormula,changed:Option<&std::collections::BTreeSet<CellNameKey>>,
-        mut name:impl FnMut(&CellNameKey)->Result<Vec<(String,CellId)>>,
+        mut name:impl FnMut(&CellNameKey)->Result<Vec<NameBinding>>,
         mut fetch:impl FnMut(&CellId)->Result<(CellFormula,Completed)>,
     )->Result<Selection> {
         use std::collections::BTreeSet;
@@ -30,7 +30,7 @@ impl Evaluator {
             checked.clear();
             let (visible,ranges)=crate::scope::visible_names(&scope,None,|namespace| {
                 let mut members=Vec::new();let mut views=Vec::new();
-                for (member,cell) in name(&CellNameKey{namespace:namespace.into(),name:"*".into()})? {
+                for NameBinding{name:member,cell,..} in name(&CellNameKey{namespace:namespace.into(),name:"*".into()})? {
                     if member.starts_with("@include/") {
                         checked.insert(CellNameKey{namespace:namespace.into(),name:member});
                         let (formula,_)=fetch(&cell)?;
@@ -45,7 +45,7 @@ impl Evaluator {
             // Include references are exact Name inputs. Ordinary body edits do
             // not enumerate a namespace range to rediscover unchanged views.
             for key in checked.iter().filter(|key|key.name.starts_with("@include/")) {
-                for (_,cell) in name(key)? {
+                for NameBinding{cell,..} in name(key)? {
                     let (formula,_)=fetch(&cell)?;
                     let scope:crate::scope::FileScope=serde_json::from_value(formula.literals).map_err(|e|crate::CoreError::Invalid(e.to_string()))?;
                     includes.entry(key.namespace.clone()).or_default().extend(scope.imports);
@@ -64,7 +64,7 @@ impl Evaluator {
                 crate::scope::visible_names(&scope,Some(&visible),|namespace|Ok((vec![],includes.get(namespace).cloned().unwrap_or_default())))?.0.into_iter().map(|(key,_)|key).collect()
             };
             let mut bindings=Vec::new();let mut cells=BTreeSet::new();
-            for key in keys {for (_,cell) in name(&key)? {cells.insert(cell);bindings.push(key.clone());}}
+            for key in keys {for NameBinding{cell,..} in name(&key)? {cells.insert(cell);bindings.push(key.clone());}}
             if cells.len()>1 {bindings.sort();bindings.dedup();conflicts.push(NameConflict{name:visible,bindings});}
         }
         conflicts.sort_by(|a,b|a.name.cmp(&b.name));
@@ -86,7 +86,7 @@ mod tests {
         let cell=db.cell_put(&CellFormula{operation:"error".into(),inputs:vec![],literals:json!(cause)}).unwrap();
         db.cell_complete(&cell,&Completed::new(Value::Error(cause.into()),StaticType::Error).unwrap()).unwrap();cell
     }
-    fn bind(db:&Store,namespace:&str,name:&str,cell:&CellId) {db.cell_bind(namespace,name,&CellName{cell:cell.clone(),metadata:json!({})}).unwrap();}
+    fn bind(db:&Store,namespace:&str,name:&str,cell:&CellId) {db.cell_bind(namespace,name,&CellName{source:None,cell:cell.clone(),metadata:json!({})}).unwrap();}
     fn selected(e:&mut Evaluator,db:&Store,formula:&CellFormula,changed:Option<&BTreeSet<CellNameKey>>)->(CellFormula,usize,usize) {
         let ranges=Cell::new(0);let leaves=Cell::new(0);
         let result=e.select_scope(formula,changed,|key| {if key.name=="*" {ranges.set(ranges.get()+1);}else{leaves.set(leaves.get()+1);}db.cell_selector_bindings(key)},|id|Ok((db.cell_formula(id)?.unwrap(),db.cell_result_required(id)?))).unwrap();

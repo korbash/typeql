@@ -4,7 +4,7 @@ impl Graph {
     pub(in crate::module_graph) fn expression(&self, reference: &Value) -> Result<Expression> {
         let resolved = self.resolve(reference)?;
         let id = if reference.get("$typeql_name").is_some() || resolved.is_string() {
-            let cell = if let Some(binding) = reference.get("$typeql_name") {self.name_type_input(binding)?}
+            let cell = if let Some(binding) = reference.get("$typeql_name") {self.name_input(binding)?}
                 else {type_cell(text(&resolved)?, &self.named_types)?};
             self.cell_view(&cell, None)?
         } else {integer(&resolved)?};
@@ -74,13 +74,14 @@ impl Graph {
             }
             _ => return Err("expected a dimension or expression reference".into()),
         };
-        let cell = self
+        let binding=spec["syntax"].get("memo_name").or_else(||spec.get("name_reference")).filter(|value|value.is_object());
+        let cell = if let Some(binding)=binding {self.name_input(binding)?} else {self
             .cells
             .get(&id)
             .cloned()
             .or_else(|| spec["cell"].as_str().map(|s| CellId(s.into())))
             .map(Ok)
-            .unwrap_or_else(|| self.formula_input(raw, &dtype))?;
+            .unwrap_or_else(|| self.formula_input(raw, &dtype))?};
         let projection = spec["syntax"]["projection"]
             .as_object()
             .map(|fields| {
@@ -196,7 +197,7 @@ impl Graph {
     /// and selected Cell inputs. A miss is a result, never a different recipe.
     pub(super) fn member_formula(&self,record:&Value,input:&Expression,_path:Value)->Result<CellFormula> {self.lookup_formula(record,input,None)}
     pub(in crate::module_graph) fn reference_cell(&self,reference:&Value)->Result<CellId> {
-        if let Some(binding)=reference.get("$typeql_name") {return self.name_type_input(binding);}
+        if let Some(binding)=reference.get("$typeql_name") {return self.name_input(binding);}
         let resolved = self.resolve(reference)?;
         // Canonical type keys and symbolic/numeric views share one identity
         // boundary. Reading a type identity never publishes its formula cells.
@@ -204,11 +205,12 @@ impl Graph {
             return super::super::cell_facades::type_cell_id(key, &self.named_types);
         }
         let id=integer(&resolved)?;
-        if let Some(cell)=self.cells.get(&id) {return Ok(cell.clone())}
         let spec=read(id)?;
+        if let Some(binding)=spec["syntax"].get("memo_name").or_else(||spec.get("name_reference")).filter(|value|value.is_object()) {return self.name_input(binding);}
+        if let Some(cell)=self.cells.get(&id) {return Ok(cell.clone())}
         spec["cell"].as_str().map(|s|CellId(s.into())).ok_or_else(||CoreError::Internal("reference has no immutable cell".into()))
     }
-    pub(in crate::module_graph) fn name_type_input(&self,binding:&Value)->Result<CellId> {
+    pub(in crate::module_graph) fn name_input(&self,binding:&Value)->Result<CellId> {
         let key:crate::storage::CellNameKey=serde_json::from_value(binding.clone()).map_err(|e|CoreError::Invalid(e.to_string()))?;
         let formula=CellFormula{operation:"lookup-read".into(),inputs:vec![crate::storage::CellInput::Name(key.clone())],literals:json!({"lookup":{"binding":key,"method":"value"}})};
         let formula=cell_evaluator()?.select(&formula,|key|crate::context::with(|c|c.store.cell_selector_bindings(key)),|id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing namespace type formula")?,c.store.cell_result_required(id)?))))?;
@@ -216,13 +218,13 @@ impl Graph {
     }
     /// Constructors need live type cells; reference_cell is an identity-only read.
     pub(in crate::module_graph) fn construction_input(&self,reference:&Value)->Result<CellId> {
-        if let Some(binding)=reference.get("$typeql_name") {return self.name_type_input(binding);}
+        if let Some(binding)=reference.get("$typeql_name") {return self.name_input(binding);}
         let resolved=self.resolve(reference)?;
         if let Some(key)=resolved.as_str() {type_cell(key,&self.named_types)}
         else {self.reference_cell(reference)}
     }
     pub(in crate::module_graph) fn type_reference_cell(&self,reference:&Value)->Result<CellId> {
-        if let Some(binding)=reference.get("$typeql_name") {self.name_type_input(binding)}
+        if let Some(binding)=reference.get("$typeql_name") {self.name_input(binding)}
         else {type_cell(text(&self.resolve(reference)?)?,&self.named_types)}
     }
     pub(super) fn nullable_type_input(&self,input:CellId)->Result<CellId> {

@@ -552,3 +552,54 @@ fn compound_metric_domains_publish_and_rebind_saved_consumers() {
         assert!(!report["attempt"]["modules"].as_array().unwrap().contains(&json!("demo.consumer")),"consumer Lua must not run: {report}");
     }
 }
+
+#[test]
+fn direct_namespace_aliases_follow_saved_rebinding_without_consumer_lua() {
+    let provider="local tq=require('typeql');local ns=tq.namespace('raw');ns.Item=tq.dimension(tq.Number);tq.use('raw');ns.base=tq.metric(ns.Item,tq.Number);local x=ns.Item.base+1;ns.a=x;ns.independent=x;return true";
+    let consumer="local tq=require('typeql');local f=assert(io.open('calls','ab'));f:write('x');f:close();local raw=tq.namespace('raw');local out=tq.namespace('out');local a=raw.a;out.b=a;out.c=out.b;out.derived=a+0;out.independent=raw.independent;tq.use('out',{only={'c'},rename={c='chosen'},prefix='p_'});out.result=raw.Item.p_chosen+1;return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/provider.lua",provider),("demo/consumer.lua",consumer)]);
+    let first=model.rebuild();assert_eq!(first["errors"],json!([]));
+    let a=named(&first,"raw","a");assert_eq!(a,named(&first,"out","b"));assert_eq!(a,named(&first,"out","c"));assert_eq!(a,named(&first,"out","independent"));assert_ne!(a,named(&first,"out","derived"));
+    for body in ["+2","+3"] {
+        let after=model.save("demo/provider.lua",&provider.replace("ns.a=x",&format!("ns.a=ns.Item.base{body}")));assert_eq!(after["errors"],json!([]));
+        let next=named(&after,"raw","a");assert_ne!(next,a);assert_eq!(next,named(&after,"out","b"));assert_eq!(next,named(&after,"out","c"));assert_eq!(a,named(&after,"out","independent"));assert_ne!(named(&after,"out","derived"),named(&first,"out","derived"));assert_ne!(named(&after,"out","result"),named(&first,"out","result"));
+        let derived=model.rpc("typeql/inspect",json!({"cell":named(&after,"out","derived")}));
+        let read=derived["formula"]["inputs"].as_array().unwrap().iter().find_map(|input|input["Cell"].as_str()).unwrap();
+        let read=model.rpc("typeql/inspect",json!({"cell":read}));assert_eq!(read["formula"]["operation"],"lookup-read");assert!(read["formula"]["inputs"].as_array().unwrap().iter().any(|input|input["Cell"]==next),"{read}");
+        assert!(!after["attempt"]["modules"].as_array().unwrap().contains(&json!("demo.consumer")),"{after}");
+    }
+    let converged=model.save("demo/provider.lua",provider);assert_eq!(converged["errors"],json!([]));assert_eq!(named(&converged,"raw","a"),named(&converged,"raw","independent"));
+    let rewired=consumer.replace("local a=raw.a","local a=raw.independent");
+    let same=model.save("demo/consumer.lua",&rewired);assert_eq!(same["errors"],json!([]));assert_eq!(named(&same,"out","b"),a);let binding=same["names"].as_array().unwrap().iter().find(|row|row[0]=="out"&&row[1]=="b").unwrap();assert_eq!(binding[2]["source"],json!({"namespace":"raw","name":"independent"}));
+    let unrelated=model.save("demo/provider.lua",&provider.replace("ns.a=x","ns.a=ns.Item.base+4"));assert_eq!(unrelated["errors"],json!([]));assert_eq!(named(&unrelated,"out","b"),a);
+    let selected=model.save("demo/provider.lua",&provider.replace("ns.independent=x","ns.independent=ns.Item.base+5"));assert_eq!(selected["errors"],json!([]));assert_eq!(named(&selected,"out","b"),named(&selected,"raw","independent"));assert_eq!(named(&selected,"out","c"),named(&selected,"raw","independent"));
+    assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"xx");
+}
+
+#[test]
+fn direct_alias_deletion_error_and_cycle_repair_preserve_independent_cells_and_metadata() {
+    let provider="local tq=require('typeql');local ns=tq.namespace('raw');ns.Item=tq.dimension(tq.Number);tq.use('raw');ns.base=tq.metric(ns.Item,tq.Number);local x=ns.Item.base+1;ns.a=x;ns.independent=x;return true";
+    let consumer="local tq=require('typeql')
+local f=assert(io.open('calls','ab'));f:write('x');f:close()
+local raw=tq.namespace('raw');local out=tq.namespace('out')
+--- Alias B documentation.
+out.b=raw.a
+--- Alias C documentation.
+out.c=out.b
+out.independent=raw.independent
+out.derived=raw.a+0
+tq.use('out',{only={'c'}})
+out.applied=raw.Item.c
+return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/provider.lua",provider),("demo/consumer.lua",consumer)]);
+    let first=model.rebuild();assert_eq!(first["errors"],json!([]));let original=named(&first,"raw","a");
+    for body in ["", "ns.a=ns.Item.base+'bad'", "ns.a=tq.namespace('out').b", "ns.a=ns.a"] {
+        let broken=model.save("demo/provider.lua",&provider.replace("ns.a=x",body));assert!(!broken["errors"].as_array().unwrap().is_empty(),"{broken}");
+        let b=model.rpc("typeql/inspect",json!({"cell":named(&broken,"out","b")}));let applied=model.rpc("typeql/inspect",json!({"cell":named(&broken,"out","applied")}));assert_eq!(applied["result"]["value"]["Error"],b["result"]["value"]["Error"],"dependent must retain the original cause: {applied}");
+        if !body.contains("out") && body!="ns.a=ns.a" {assert_eq!(named(&broken,"out","b"),named(&broken,"out","c"));}assert_eq!(named(&broken,"out","independent"),original);
+        if body.contains("out") || body=="ns.a=ns.a" {assert!(broken["errors"].to_string().contains("cyclic metric names"),"{broken}");}
+        let repaired=model.save("demo/provider.lua",provider);assert_eq!(repaired["errors"],json!([]));assert_eq!(named(&repaired,"out","b"),original);assert_eq!(named(&repaired,"out","c"),original);
+        for name in ["b","c"] {let row=repaired["names"].as_array().unwrap().iter().find(|row|row[0]=="out"&&row[1]==name).unwrap();assert_eq!(row[2]["metadata"]["doc"],format!("Alias {} documentation.",name.to_uppercase()));assert!(row[2]["metadata"]["definition"]["path"].as_str().unwrap().ends_with("demo/consumer.lua"));}
+    }
+    assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x");
+}

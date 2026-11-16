@@ -312,7 +312,7 @@ impl Graph {
                     c.store.cell_bind(
                         scope,
                         name,
-                        &CellName {
+                        &CellName {source:None,
                             cell: value.cell.clone(),
                             metadata: json!({"facade":id,"explicit":true}),
                         },

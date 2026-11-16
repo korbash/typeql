@@ -38,7 +38,7 @@ pub(in crate::storage) struct Draft {
     names: BTreeMap<(String, String), Option<Name>>,
     exports: BTreeMap<String, BTreeSet<NameKey>>,
     pub(in crate::storage) barrier_reads: BTreeMap<String, BTreeSet<super::users::ModuleRead>>,
-    changes: BTreeMap<(String, String), BTreeSet<CellId>>,
+    changes: BTreeMap<(String, String), BTreeSet<(CellId,Option<NameKey>)>>,
 }
 impl Store {
     pub(crate) fn saved_name_context(&self) -> Option<(String, bool)> {
@@ -215,7 +215,7 @@ impl Store {
                 let after = draft
                     .names
                     .get(&key)
-                    .map(|value| value.iter().map(|value| value.cell.clone()).collect())
+                    .map(|value| value.iter().map(|value| (value.cell.clone(),value.source.clone())).collect())
                     .unwrap_or_default();
                 (before != after).then_some(NameKey {
                     namespace: key.0,
@@ -448,7 +448,7 @@ impl Store {
         values: Vec<Name>,
     ) -> Result<()> {
         if values.len()>1 {return Err(crate::CoreError::Internal(format!("multiple bindings for {scope}.{name}")));}
-        let before = cells(&self.cell_candidates(scope, name)?);
+        let before = self.cell_candidates(scope,name)?.into_iter().map(|value|(value.cell,value.source)).collect();
         if scope != "@sdk" {
             if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
                 let key = (scope.into(), name.into());
@@ -502,6 +502,14 @@ impl Store {
                 if !values.iter().any(|value|owner(value)==owner(old)) {self.remove_name_region(&key,owner(old))?;}
             }
             for value in values {self.record_name_region(&key,value)?;}
+        }
+        for value in values {
+            if let Some(source)=&value.source {self.cell_add_user(&Input::Name(source.clone()),&User::Name{key:key.clone(),declared_by:owner(value).into()})?;}
+        }
+        for old in &previous {
+            if let Some(source)=&old.source {
+                if !values.iter().any(|value|value.source.as_ref()==Some(source) && owner(value)==owner(old)) {self.cell_remove_user(&Input::Name(source.clone()),&User::Name{key:key.clone(),declared_by:owner(old).into()})?;}
+            }
         }
         // The candidate user is its sole reference. No second root increment.
         // Add before release so retarget collisions preserve the target cell.
@@ -640,7 +648,8 @@ impl Store {
             for key in &cycle_metrics {
                 for candidate in self.cell_candidates(&key.namespace,&key.name)? {
                     let shape=crate::semantic_plan::saved::Evaluator::metric_shape(&candidate.cell,|id|Ok((self.cell_formula(id)?.ok_or("missing diagnostic candidate")?,self.cell_result_required(id)?)))?;
-                    if !shape.is_some_and(|shape|shape.domain.hash().is_ok_and(|domain|domain==key.domain)) {continue;}
+                    let rejected=self.cell_formula(&candidate.cell)?.and_then(|formula|formula.literals["lookup"].get("condition").cloned()).map(serde_json::from_value::<crate::semantic_plan::saved::SelectionCondition>).transpose().map_err(|e|crate::CoreError::Internal(e.to_string()))?.is_some_and(|condition|condition.metrics().contains(key));
+                    if !rejected && !shape.is_some_and(|shape|shape.domain.hash().is_ok_and(|domain|domain==key.domain)) {continue;}
                     if candidate.metadata["definition"].is_object() {let mut place=candidate.metadata["definition"].clone();place["name"]=json!(format!("{}.{}",key.namespace,key.name));places.push(place);}
                 }
                 if key.namespace==scope && key.name==name {diagnostic["metric"]=json!(format!("{scope}.{name}"));}
@@ -652,7 +661,7 @@ impl Store {
         if !diagnostic.is_object() {return Ok(())}
         let key=format!("{}:{:x}",cell.0,Sha256::digest(canonical_key(&diagnostic)?));
         let mut metadata=metadata.clone();metadata["diagnostic"]=diagnostic;metadata["scope"]=json!(scope);metadata["name"]=json!(name);
-        self.cell_bind_error(&key,Name{cell:cell.clone(),metadata})
+        self.cell_bind_error(&key,Name{source:None,cell:cell.clone(),metadata})
     }
     fn cell_error_names(&self) -> Result<Vec<(String, String, Name)>> {
         let (lower, upper) = (ERRORS.to_owned(), format!("{ERRORS}\u{10ffff}"));
@@ -680,8 +689,8 @@ impl Store {
     }
     /// One selector source for leaf candidates and namespace range facts.
     /// '*' is an unbound names.users subscription, never a copied catalogue Cell.
-    pub(crate) fn cell_selector_bindings(&self,key:&NameKey)->Result<Vec<(String,CellId)>> {
-        let rows=if key.name=="*" {self.cell_members(&key.namespace)?.into_iter().map(|(name,value)|(name,value.cell)).collect::<Vec<_>>()}else {self.cell_candidates(&key.namespace,&key.name)?.into_iter().map(|value|(key.name.clone(),value.cell)).collect()};
+    pub(crate) fn cell_selector_bindings(&self,key:&NameKey)->Result<Vec<crate::semantic_plan::saved::NameBinding>> {
+        let rows=if key.name=="*" {self.cell_members(&key.namespace)?.into_iter().map(|(name,value)|crate::semantic_plan::saved::NameBinding{name,cell:value.cell,source:value.source}).collect::<Vec<_>>()}else {self.cell_candidates(&key.namespace,&key.name)?.into_iter().map(|value|crate::semantic_plan::saved::NameBinding{name:key.name.clone(),cell:value.cell,source:value.source}).collect()};
         Ok(rows.into_iter().collect::<BTreeSet<_>>().into_iter().collect())
     }
     pub(crate) fn cell_members(&self, scope: &str) -> Result<Vec<(String, Name)>> {
@@ -794,21 +803,21 @@ mod saved_wave_tests {
         let cell=store.cell_put(&Formula{operation:"error".into(),inputs:vec![],literals:json!("cause")}).unwrap();
         store.cell_complete(&cell,&super::test_result(json!({"error":"cause"}))).unwrap();
         for (module,path) in [("owner","/owner.lua"),("unrelated","/other.lua")] {
-            store.cell_bind("shared",module,&Name{cell:cell.clone(),metadata:json!({"declared_by":module,"definition":{"path":path,"line":3}})}).unwrap();
+            store.cell_bind("shared",module,&Name{source:None,cell:cell.clone(),metadata:json!({"declared_by":module,"definition":{"path":path,"line":3}})}).unwrap();
         }
-        store.cell_bind_error("cause",Name{cell:cell.clone(),metadata:json!({"diagnostic":{"path":"/owner.lua","line":3}})}).unwrap();
+        store.cell_bind_error("cause",Name{source:None,cell:cell.clone(),metadata:json!({"diagnostic":{"path":"/owner.lua","line":3}})}).unwrap();
         let errors=store.cell_members("@error/owner").unwrap();
         assert_eq!(errors.len(),1);
         assert_eq!(errors[0].1.metadata["declared_by"],"owner");
         assert!(store.cell_members("@error/unrelated").unwrap().is_empty());
         assert!(store.cell_members("@error//owner.lua").unwrap().is_empty());
-        let error=store.cell_bind_error("orphan",Name{cell:cell.clone(),metadata:json!({"diagnostic":{"path":"/absent.lua","line":1}})}).unwrap_err();
+        let error=store.cell_bind_error("orphan",Name{source:None,cell:cell.clone(),metadata:json!({"diagnostic":{"path":"/absent.lua","line":1}})}).unwrap_err();
         assert!(matches!(error,crate::CoreError::Internal(_)),"{error}");
         assert!(store.cell_members("@error//absent.lua").unwrap().is_empty());
-        let error=store.cell_bind_error("no_context",Name{cell:cell.clone(),metadata:json!({})}).unwrap_err();
+        let error=store.cell_bind_error("no_context",Name{source:None,cell:cell.clone(),metadata:json!({})}).unwrap_err();
         assert!(matches!(error,crate::CoreError::Internal(_)),"{error}");
-        store.cell_bind("shared","ambiguous",&Name{cell:cell.clone(),metadata:json!({"declared_by":"another","definition":{"path":"/owner.lua","line":3}})}).unwrap();
-        let error=store.cell_bind_error("ambiguous",Name{cell,metadata:json!({"diagnostic":{"path":"/owner.lua","line":3}})}).unwrap_err();
+        store.cell_bind("shared","ambiguous",&Name{source:None,cell:cell.clone(),metadata:json!({"declared_by":"another","definition":{"path":"/owner.lua","line":3}})}).unwrap();
+        let error=store.cell_bind_error("ambiguous",Name{source:None,cell,metadata:json!({"diagnostic":{"path":"/owner.lua","line":3}})}).unwrap_err();
         assert!(matches!(error,crate::CoreError::Internal(_)),"{error}");
     }
     fn module(store: &Store, name: &str, value: Option<u64>) {
@@ -849,7 +858,7 @@ mod saved_wave_tests {
                 &super::test_result(json!({"error":"original cause"})),
             )
             .unwrap();
-        let binding = Name {
+        let binding = Name {source:None,
             cell: cell.clone(),
             metadata: json!({"scope":"Item","name":"broken","diagnostic":{"path":"shared.lua"}}),
         };
@@ -897,7 +906,7 @@ mod saved_wave_tests {
                 literals: json!(1),
             })
             .unwrap();
-        let value = Name {
+        let value = Name {source:None,
             cell: cell.clone(),
             metadata: json!({"definition":{"path":"shared_helper.lua","line":1}}),
         };
@@ -1000,7 +1009,7 @@ mod side_effect_exports_tests {
         db.cell_bind(
             "Item",
             "total",
-            &Name {
+            &Name {source:None,
                 cell: cell.clone(),
                 metadata: json!({}),
             },

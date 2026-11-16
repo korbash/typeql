@@ -43,7 +43,7 @@ impl Graph {
         crate::scope::visible_names(scope,None,|namespace| {
             let mut members=Vec::new();let mut includes=Vec::new();
             let key=crate::storage::CellNameKey{namespace:namespace.into(),name:"*".into()};
-            for (name,cell) in crate::context::with(|c|c.store.cell_selector_bindings(&key))? {
+            for crate::semantic_plan::saved::NameBinding{name,cell,..} in crate::context::with(|c|c.store.cell_selector_bindings(&key))? {
                 if name.starts_with("@include/") {if let crate::semantic_plan::values::Value::Scope(scope)=crate::context::with(|c|c.store.cell_result_required(&cell))?.value {includes.extend(scope.imports);}}
                 else if name!="*" && !name.starts_with('@') {members.push(name);}
             }

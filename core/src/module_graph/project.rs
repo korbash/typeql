@@ -16,7 +16,7 @@ impl Graph {
             for old in c.store.cell_candidates(&key.namespace,&key.name)?.into_iter().filter(|old|old.metadata["declared_by"].as_str().unwrap_or("")==owner) {
                 c.store.cell_retarget_candidate(&key,&owner,&old.cell,&cell)?;
             }
-            c.store.cell_bind(&key.namespace,&key.name,&CellName{cell,metadata:json!({"definition":{"path":record["path"],"line":1}})})
+            c.store.cell_bind(&key.namespace,&key.name,&CellName{source:None,cell,metadata:json!({"definition":{"path":record["path"],"line":1}})})
         })?;
         Ok(())
     }
@@ -67,7 +67,7 @@ impl Graph {
             c.store.cell_bind(
                 scope,
                 text(&record["name"])?,
-                &CellName {
+                &CellName {source:None,
                     cell: expression.cell,
                     metadata: json!({"facade":value,"explicit":true}),
                 },
@@ -113,7 +113,7 @@ impl Graph {
             c.store.cell_bind(
                 crate::storage::PROJECT_NAMESPACES,
                 name,
-                &CellName {
+                &CellName {source:None,
                     cell,
                     metadata: json!({"facade":facade,"order":p.namespace_order.len(),"definition":record["location"]}),
                 },
@@ -150,7 +150,7 @@ impl Graph {
         let import:crate::scope::Import=serde_json::from_value(record["view"].clone()).map_err(|error|CoreError::Invalid(error.to_string()))?;
         let cell=complete(CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(crate::scope::FileScope{imports:vec![import]})})?;
         let namespace=text(&record["namespace"])?;
-        crate::context::with(|c|c.store.cell_bind(namespace,&format!("@include/{}",cell.0),&CellName{cell:cell.clone(),metadata:json!({"definition":record["location"]})}))?;
+        crate::context::with(|c|c.store.cell_bind(namespace,&format!("@include/{}",cell.0),&CellName{source:None,cell:cell.clone(),metadata:json!({"definition":record["location"]})}))?;
         Ok(())
     }
     /// Read the ordinary selector without publishing an inspection cell or Scope.
@@ -240,7 +240,11 @@ impl Graph {
                     return Ok(json!(facade));
                     }
                 }
-                Ok(json!(self.cell_view(&cell,Some(&crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()}))?))
+                let facade=self.cell_view(&cell,Some(&crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()}))?;
+                let mut body=crate::context::with(|c|c.store.read_definition(facade))?;
+                body["name_reference"]=json!(crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()});
+                crate::context::with(|c|{c.views.borrow_mut().insert(facade,body);});
+                Ok(json!(facade))
             },None=>Ok(self.namespace_code_binding(namespace,name)?.map(|binding|binding["target_id"].clone()).unwrap_or(Value::Null))
         }
     }
@@ -256,6 +260,7 @@ impl Graph {
             crate::context::with(|c|c.store.cell_check_export(&namespace,name,None,&Value::Null))?;
             return Err("namespace exports must be dimensions, metrics or functions".into());
         }
+        let source:Option<crate::storage::CellNameKey>=record.get("source").filter(|v|!v.is_null()).cloned().map(serde_json::from_value).transpose().map_err(|e|CoreError::Invalid(e.to_string()))?;
         let target = self.resolve(&record["value"])?;
         if code.is_some() {
             return Err(format!("duplicate export {namespace}.{name}; step 5: callable replacement is unsupported").into());
@@ -277,7 +282,9 @@ impl Graph {
                 &Value::Null,
             )?
         };
-        let exported_cell = if let Some(cell) = self.cells.get(&value) {
+        let exported_cell = if let Some(source)=&source {
+            Some(crate::context::with(|c|c.store.cell_name(&source.namespace,&source.name))?.ok_or("alias source is absent")?.cell)
+        } else if let Some(cell) = self.cells.get(&value) {
             Some(cell.clone())
         } else if let Some(key) = target.as_str() {
             Some(type_cell(&key, &self.named_types)?)
@@ -308,7 +315,7 @@ impl Graph {
                 c.store.cell_bind(
                     &ns.name,
                     name,
-                    &CellName {
+                    &CellName {source:source.clone(),
                         cell: cell.clone(),
                         metadata: {
                             let module=c.store.saved_name_context().map(|(module,_)|module).unwrap_or_default();

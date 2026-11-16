@@ -22,7 +22,7 @@ mod inference;
 mod selection;
 mod scopes;
 mod name_cycles;
-pub(crate) use selection::{SelectionCondition,Selection};
+pub(crate) use selection::{SelectionCondition,Selection,NameBinding};
 pub(crate) struct Evaluator {
     sets: crate::sets::Engine,
     types: crate::temporal::Types,
@@ -774,9 +774,9 @@ mod tests {
         for id in [&domain,&shared,&scope_cell] {
             db.cell_put(&cells[id].0).unwrap();db.cell_complete(id,&cells[id].1).unwrap();
         }
-        db.cell_bind(&scope_key.namespace,&scope_key.name,&CellName{cell:scope_cell,metadata:json!({})}).unwrap();
+        db.cell_bind(&scope_key.namespace,&scope_key.name,&CellName{source:None,cell:scope_cell,metadata:json!({})}).unwrap();
         for (key,module) in [(&foreign,"provider"),(&own,"reader")] {
-            db.cell_bind(&key.namespace,&key.name,&CellName{cell:shared.clone(),metadata:json!({"declared_by":module,"definition":{"path":format!("{module}.lua"),"line":1}})}).unwrap();
+            db.cell_bind(&key.namespace,&key.name,&CellName{source:None,cell:shared.clone(),metadata:json!({"declared_by":module,"definition":{"path":format!("{module}.lua"),"line":1}})}).unwrap();
         }
         let mut evaluator=Evaluator::new(&types).unwrap();
         let select=|evaluator:&mut Evaluator,formula:&CellFormula|evaluator.select_with_names(formula,
@@ -788,18 +788,18 @@ mod tests {
         let read_cell=db.cell_put(&read).unwrap();db.cell_complete(&read_cell,&result).unwrap();
         let check=|evaluator:&mut Evaluator,input:&CellInput|db.cell_barrier_cycle(input,"reader",|formula|Ok(select(evaluator,formula)?.1));
         assert!(check(&mut evaluator,&CellInput::Cell(read_cell.clone())).unwrap().is_none(),"foreign a and unrelated own b share CSE but only a was selected");
-        db.cell_bind(&foreign.namespace,&foreign.name,&CellName{cell:shared.clone(),metadata:json!({"declared_by":"reader"})}).unwrap();
+        db.cell_bind(&foreign.namespace,&foreign.name,&CellName{source:None,cell:shared.clone(),metadata:json!({"declared_by":"reader"})}).unwrap();
         assert!(check(&mut evaluator,&CellInput::Cell(read_cell.clone())).unwrap().is_none(),"an own alias does not redeclare a structural foreign value");
         let nominal=CellFormula{operation:"formula".into(),inputs:vec![CellInput::Cell(domain.clone()),CellInput::Cell(shared.clone())],
             literals:json!({"declaration":{"namespace":"own","name":"actual","domain":domain},"unique":false})};
         let nominal_cell=db.cell_put(&nominal).unwrap();
         let result=evaluator.evaluate(&nominal,|id|Ok((db.cell_formula(id)?.unwrap(),db.cell_result_required(id)?)),crate::semantics::binary_type).unwrap();
         db.cell_complete(&nominal_cell,&result).unwrap();
-        db.cell_bind("own","actual",&CellName{cell:nominal_cell.clone(),metadata:json!({"kind":"metric-declaration","declared_by":"reader"})}).unwrap();
+        db.cell_bind("own","actual",&CellName{source:None,cell:nominal_cell.clone(),metadata:json!({"kind":"metric-declaration","declared_by":"reader"})}).unwrap();
         let alias=add(&nominal_cell,&shared);
         let result=evaluator.evaluate(&alias,|id|Ok((db.cell_formula(id)?.unwrap(),db.cell_result_required(id)?)),crate::semantics::binary_type).unwrap();
         let alias_cell=db.cell_put(&alias).unwrap();db.cell_complete(&alias_cell,&result).unwrap();
-        db.cell_bind("foreign","alias",&CellName{cell:alias_cell.clone(),metadata:json!({"declared_by":"provider"})}).unwrap();
+        db.cell_bind("foreign","alias",&CellName{source:None,cell:alias_cell.clone(),metadata:json!({"declared_by":"provider"})}).unwrap();
         assert!(check(&mut evaluator,&CellInput::Cell(alias_cell)).unwrap().is_some(),"a foreign alias cannot hide a transitive own nominal declaration");
 
     }
@@ -877,14 +877,14 @@ mod tests {
             assert_eq!(db.cell_put(&cells[id].0).unwrap(),*id);db.cell_complete(id,&cells[id].1).unwrap();
         }
         for id in cells.keys(){save(&db,&cells,id);}
-        db.cell_bind(&scope_key.namespace,&scope_key.name,&crate::storage::CellName{cell:scope_cell,metadata:json!({})}).unwrap();
-        db.cell_bind(&broad_key.namespace,&broad_key.name,&crate::storage::CellName{cell:broad,metadata:json!({})}).unwrap();
+        db.cell_bind(&scope_key.namespace,&scope_key.name,&crate::storage::CellName{source:None,cell:scope_cell,metadata:json!({})}).unwrap();
+        db.cell_bind(&broad_key.namespace,&broad_key.name,&crate::storage::CellName{source:None,cell:broad,metadata:json!({})}).unwrap();
         let read=db.cell_put(&first).unwrap();let value=evaluate(&mut evaluator,&first,&cells);db.cell_complete(&read,&value).unwrap();db.cell_add_module_user(&read,"reader").unwrap();
         let wave=|evaluator:&mut Evaluator|db.cell_substitute(BTreeMap::new(),&std::collections::BTreeSet::from([later_key.clone()]),|formula,_|Ok(formula.clone()),|formula| {
             let formula=evaluator.select(formula,|key|db.cell_selector_bindings(key),|id|Ok((db.cell_formula(id)?.ok_or("missing selection formula")?,db.cell_result_required(id)?)))?;
             let value=evaluator.evaluate(&formula,|id|Ok((db.cell_formula(id)?.unwrap(),db.cell_result_required(id)?)),crate::semantics::binary_type)?;Ok((formula,value))
         }).unwrap();
-        db.cell_bind(&later_key.namespace,&later_key.name,&crate::storage::CellName{cell:other1.clone(),metadata:json!({})}).unwrap();
+        db.cell_bind(&later_key.namespace,&later_key.name,&crate::storage::CellName{source:None,cell:other1.clone(),metadata:json!({})}).unwrap();
         let changed=wave(&mut evaluator);assert_eq!(changed.modules,std::collections::BTreeSet::from(["reader".to_owned()]));
         assert_eq!(changed.replacements.get(&read),Some(&conflict.id().unwrap()));
         db.cell_remove_module_user(&read,"reader").unwrap();db.cell_add_module_user(&conflict.id().unwrap(),"reader").unwrap();

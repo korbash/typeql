@@ -243,7 +243,7 @@ mod tests {
         };
         let old=literal(1);let new=literal(2);
         let key=CellNameKey{namespace:"core".into(),name:"a".into()};
-        for name in ["a","b"] {db.cell_bind("core",name,&CellName{cell:old.clone(),metadata:json!({})}).unwrap();}
+        for name in ["a","b"] {db.cell_bind("core",name,&CellName{source:None,cell:old.clone(),metadata:json!({})}).unwrap();}
         let named=|name:&str,cell:&CellId|save(json!({"kind":"Expression","cell":cell.0,"syntax":{"value":1,"dtype":2,"memo_name":{"namespace":"core","name":name}}}));
         let a=object(&db,named("a",&old)).unwrap();
         assert_eq!(a,json!({"name":{"namespace":"core","name":"a"}}));

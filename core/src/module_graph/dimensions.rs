@@ -103,7 +103,7 @@ impl Graph {
             c.store.cell_bind(
                 &namespace,
                 name,
-                &CellName {
+                &CellName {source:None,
                     cell: cell.clone(),
                     metadata: json!({"kind":"dimension-declaration","declaration_ref":record["ref"],"facade":facade,"type":key,"definition":record["location"],"explicit_doc":record["doc"],"doc":c.store.name_documentation(&record["location"], &record["doc"])?}),
                 },
@@ -229,7 +229,7 @@ impl Graph {
         crate::context::with(|c| {
             c.store.cell_bind_composition(
                 &d.cell.0,
-                &CellName {
+                &CellName {source:None,
                     cell: composition.clone(),
                     metadata: json!({"facade":d.facade}),
                 },
@@ -247,7 +247,7 @@ impl Graph {
                 c.store.cell_bind(
                     crate::storage::PROJECT_MODELS,
                     &d.source_name,
-                    &CellName {
+                    &CellName {source:None,
                         cell: d.cell.clone(),
                         metadata: json!({"facade":row_facade}),
                     },

@@ -390,6 +390,7 @@ function M.get_reference(id,seen,target)
     value=D.symbol_expression(project);seen[id]=value
     local state=D.state(value)
     state.documentation=documentation(spec.syntax.documentation)
+    state.name_reference=clean(spec.syntax.memo_name)
     for _,name in ipairs{'native_id','name','doc','definition','declaration','identity','inverse','formula','imported','result_local'} do rawset(state,name,(clean(spec.syntax[name]))) end
   elseif spec.kind=='Metric' and clean(spec.cell) then
     project=M.get(spec.project);value=E.raw_reference(project);seen[id]=value
@@ -412,6 +413,7 @@ function M.get(id,implementation,target)
   local value
   if spec.kind=='Error' then
     value=D.failed_expression(spec.project~=0 and get(spec.project) or nil,clean(spec.definition),spec.message,recorded)
+    D.state(value).name_reference=clean(spec.name_reference)
   elseif spec.kind=='Project' then
     if recorded then P.resolve(recorded,spec.native_id);restored[id]=recorded;declarations.restore(recorded,id,spec);return recorded end
     local existing=P.from_engine(spec.native_id)
@@ -512,6 +514,7 @@ function M.get(id,implementation,target)
     state.value=clean(st.value) and E.from_engine(st.value) or nil
     state.owned_source=clean(st.owned_source)
     state.documentation=documentation(st.documentation)
+    state.name_reference=clean(st.memo_name)
     state.decl=declarations and declarations.record(clean(st.decl_reference)) or get(st.decl);state.identity_owner=get(st.identity_owner);state.component=get(st.component);state.components={}
     state.member_namespace=clean(st.member_namespace);state.namespace_receiver=get(st.namespace_receiver)
     state.raw_call=clean(st.raw_call)

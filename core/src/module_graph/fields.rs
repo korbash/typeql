@@ -99,7 +99,7 @@ impl Graph {
         let cell=complete_record(record,self.construction_formula(record)?)?;
         let name=text(&record["name"])?;
         let namespace=text(&record["namespace"])?;
-        crate::context::with(|c|c.store.cell_bind(namespace,name,&CellName{cell:cell.clone(),metadata:json!({
+        crate::context::with(|c|c.store.cell_bind(namespace,name,&CellName{source:None,cell:cell.clone(),metadata:json!({
             "kind":"metric-declaration","declaration_ref":record["ref"],
             "definition":record["location"],"explicit_doc":record["doc"],"doc":c.store.name_documentation(&record["location"],&record["doc"])?})}))?;
         let facade=self.cell_view(&cell,Some(&crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()}))?;

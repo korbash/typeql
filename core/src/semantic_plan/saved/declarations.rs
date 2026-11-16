@@ -91,7 +91,10 @@ impl Evaluator {
             "lookup-read" if formula.literals["lookup"]["method"]=="value" => {
                 if inputs.len()!=1 {return Err(format!("no namespace export {}.{}",formula.literals["lookup"]["binding"]["namespace"].as_str().unwrap_or(""),formula.literals["lookup"]["binding"]["name"].as_str().unwrap_or("")).into());}
                 let (selected, value)=input(0)?;
-                let Value::Set { plan: SetPlan::Static(dtype), source } = &value.value else {return Err("namespace type reference is not a static dimension".into());};
+                if let (Value::Metric(plan),StaticType::Metric(dtype))=(&value.value,&value.r#type) {
+                    return Completed::new(Value::Metric(MetricPlan{expression:Expr::Input(selected.clone()),formula:Expr::Input(selected.clone()),source:Source::Input(selected.clone()),..plan.clone()}),StaticType::Metric(dtype.clone()));
+                }
+                let Value::Set { plan: SetPlan::Static(dtype), source } = &value.value else {return Err("namespace value reference is not a dimension or metric".into());};
                 static_set(dtype.clone(), source.as_ref().map(|_| Source::Input(selected.clone())))
             }
             "lookup-read" => {

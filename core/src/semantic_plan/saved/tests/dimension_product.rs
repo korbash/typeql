@@ -7,7 +7,7 @@ fn product(e: &mut Evaluator, cells: &mut Cells, left: &CellId, right: &CellId, 
 }
 fn project(e: &mut Evaluator, cells: &mut Cells, parent: &CellId, name: &str) -> CellId {
     let (f,_,_)=file_selection(cells,parent,Some(name),None,vec![]);
-    let f=e.select(&f,|_|Ok(vec![]),|id|Ok(cells[id].clone())).unwrap();
+    let f=e.select(&f,|_|Ok(Vec::<(String,CellId)>::new()),|id|Ok(cells[id].clone())).unwrap();
     let value=evaluate(e,&f,cells);insert(cells,f,value)
 }
 fn compile(cells: &Cells, id: &CellId, table: &str) -> String {
@@ -64,8 +64,8 @@ fn saved_product_results_and_names_survive_store_reopen() {
     }
     {
         let db=Store::shared(&path).unwrap();save(&db,&cells,&buyer);
-        db.cell_bind("demo","Product",&CellName{cell:aa.clone(),metadata:json!({})}).unwrap();
-        db.cell_bind("demo","buyer",&CellName{cell:buyer.clone(),metadata:json!({})}).unwrap();
+        db.cell_bind("demo","Product",&CellName{source:None,cell:aa.clone(),metadata:json!({})}).unwrap();
+        db.cell_bind("demo","buyer",&CellName{source:None,cell:buyer.clone(),metadata:json!({})}).unwrap();
         db.commit().unwrap();
     }
     {

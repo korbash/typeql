@@ -53,7 +53,7 @@ impl Graph {
                 c.store.cell_bind(
                     "@sdk",
                     name,
-                    &CellName {
+                    &CellName {source:None,
                         cell,
                         metadata: entry.clone(),
                     },

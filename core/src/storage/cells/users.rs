@@ -452,7 +452,7 @@ mod tests {
         db.cell_bind(
             "test",
             name,
-            &Name {
+            &Name {source:None,
                 cell: id.clone(),
                 metadata: json!({}),
             },
@@ -482,7 +482,7 @@ mod tests {
     #[test]
     fn one_name_keeps_one_owner_and_reference_on_idempotent_assignment() {
         let db=Store::memory().unwrap();let value=cell(&db,1,vec![]);
-        for module in ["one","one","two"] {db.cell_bind("shared","value",&Name{cell:value.clone(),metadata:json!({"declared_by":module,"declaration_phase":"module"})}).unwrap();}
+        for module in ["one","one","two"] {db.cell_bind("shared","value",&Name{source:None,cell:value.clone(),metadata:json!({"declared_by":module,"declaration_phase":"module"})}).unwrap();}
         assert_eq!(db.cell_refcount(&value).unwrap(),1);
         assert_eq!(db.cell_members("shared").unwrap().len(),1);
         assert_eq!(db.cell_name("shared","value").unwrap().unwrap().metadata["declared_by"],"one");
@@ -495,8 +495,8 @@ mod tests {
     fn rejected_replacement_preserves_users_and_retarget_releases_old_cell() {
         let db=Store::memory().unwrap();let a=cell(&db,1,vec![]);let b=cell(&db,2,vec![]);
         let key=NameKey{namespace:"shared".into(),name:"value".into()};
-        db.cell_bind(&key.namespace,&key.name,&Name{cell:a.clone(),metadata:json!({"declared_by":"one"})}).unwrap();
-        let error=db.cell_bind(&key.namespace,&key.name,&Name{cell:b.clone(),metadata:json!({"declared_by":"two"})}).unwrap_err();
+        db.cell_bind(&key.namespace,&key.name,&Name{source:None,cell:a.clone(),metadata:json!({"declared_by":"one"})}).unwrap();
+        let error=db.cell_bind(&key.namespace,&key.name,&Name{source:None,cell:b.clone(),metadata:json!({"declared_by":"two"})}).unwrap_err();
         assert!(error.to_string().contains("duplicate export shared.value"));
         assert_eq!(db.cell_name("shared","value").unwrap().unwrap().cell,a);
         assert_eq!(db.cell_refcount(&a).unwrap(),1);assert_eq!(db.cell_refcount(&b).unwrap(),0);
@@ -518,7 +518,7 @@ mod tests {
             db.cell_bind(
                 "shared",
                 name,
-                &Name {
+                &Name {source:None,
                     cell: a.clone(),
                     metadata: json!({"declared_by":"one"}),
                 },
@@ -667,5 +667,22 @@ mod tests {
             vec![User::Cell(child.clone())]
         );
         assert_eq!(db.cell_refcount(&child).unwrap(), 1);
+    }
+}
+
+#[cfg(test)]
+mod alias_candidate_tests {
+    use super::*;
+    #[test]
+    fn direct_alias_source_edges_replace_atomically_without_an_extra_cell_reference() {
+        let db=Store::memory().unwrap();
+        let cell=db.cell_put(&Formula{operation:"literal".into(),inputs:vec![],literals:json!(1)}).unwrap();db.cell_complete(&cell,&super::super::test_result(json!(1))).unwrap();
+        let a=NameKey{namespace:"source".into(),name:"a".into()};let b=NameKey{namespace:"source".into(),name:"b".into()};let alias=NameKey{namespace:"out".into(),name:"alias".into()};
+        let candidate=Name{cell:cell.clone(),source:Some(a.clone()),metadata:json!({"declared_by":"consumer"})};
+        db.cell_bind(&alias.namespace,&alias.name,&candidate).unwrap();db.commit().unwrap();db.begin().unwrap();
+        let user=User::Name{key:alias.clone(),declared_by:"consumer".into()};assert_eq!(db.cell_refcount(&cell).unwrap(),1);assert_eq!(db.name_users(&a).unwrap(),vec![user.clone()]);
+        let mut next=candidate.clone();next.source=Some(b.clone());db.cell_update_name_metadata(&alias,vec![next]).unwrap();assert!(db.name_users(&a).unwrap().is_empty());assert_eq!(db.name_users(&b).unwrap(),vec![user.clone()]);assert_eq!(db.cell_refcount(&cell).unwrap(),1);
+        db.abort().unwrap();db.begin().unwrap();assert_eq!(db.name_users(&a).unwrap(),vec![user]);assert!(db.name_users(&b).unwrap().is_empty());
+        db.cell_unbind(&alias.namespace,&alias.name).unwrap();db.cell_collect_garbage().unwrap();assert!(db.name_users(&a).unwrap().is_empty());assert!(db.cell_formula(&cell).unwrap().is_none());
     }
 }

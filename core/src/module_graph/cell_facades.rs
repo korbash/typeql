@@ -160,7 +160,7 @@ pub(super) fn bind_declaration(
         .map(|binding| json!({"definition":binding["definition"],"doc":binding["doc"]}))
         .collect::<Vec<_>>();
     crate::context::with(|c| {
-        c.store.cell_bind(scope, name, &CellName {
+        c.store.cell_bind(scope, name, &CellName {source:None,
         cell:cell.clone(), metadata:json!({"kind":"metric-declaration","facade":facade,"declaration":declaration,"definition":record["location"],"explicit_doc":record["doc"],"doc":c.store.name_documentation(&record["location"], &record["doc"])?,"returns":returns,"bindings":metadata,"declaration_ref":record["ref"]})
     })
     })

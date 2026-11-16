@@ -665,7 +665,7 @@ mod saved_explorer_tests {
             let expression=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(7)}));
             store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:number()},expression:expression.clone(),formula:expression,properties:crate::metric_create::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:number(),result:number()})).unwrap()).unwrap();
             for (name,line,doc) in [("first",3,"First export"),("second",9,"Second export")] {
-                store.cell_bind("sample",name,&CellName{cell:cell.clone(),metadata:json!({"definition":{"path":"/sample.lua","line":line},"doc":doc})}).unwrap();
+                store.cell_bind("sample",name,&CellName{source:None,cell:cell.clone(),metadata:json!({"definition":{"path":"/sample.lua","line":line},"doc":doc})}).unwrap();
             }
             engine.0.command("commit").unwrap();cell
         });
@@ -702,7 +702,7 @@ mod saved_explorer_tests {
             engine.0.command("begin").unwrap();
             let other=store.cell_put(&CellFormula{operation:"saved-other".into(),inputs:vec![],literals:json!(8)}).unwrap();
             let result=store.cell_result_required(&cell).unwrap();store.cell_complete(&other,&result).unwrap();
-            store.cell_bind("sample","first",&CellName{cell:other,metadata:json!({})}).unwrap();
+            store.cell_bind("sample","first",&CellName{source:None,cell:other,metadata:json!({})}).unwrap();
             engine.0.command("commit").unwrap();
         });
         assert!(engine.published().unwrap().query(&open("first")).unwrap_err().to_string().contains("удалено или изменено"));

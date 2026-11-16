@@ -291,7 +291,7 @@ impl Graph {
                         let expression = self.expression(&json!(id))?;
                         crate::context::with(|c| {
                             c.store.cell_bind(crate::storage::PROJECT_DECLARATIONS,&native.to_string(),
-                            &CellName{cell:expression.cell,metadata:json!({"facade":id,"declaration":native,"project_rank":0})})
+                            &CellName{source:None,cell:expression.cell,metadata:json!({"facade":id,"declaration":native,"project_rank":0})})
                         })?;
                     }
                 }

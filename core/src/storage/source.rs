@@ -717,7 +717,7 @@ mod propagation_tests {
         let cell=|name:&str| {let cell=db.cell_put(&CellFormula{operation:"namespace".into(),inputs:vec![],literals:serde_json::json!(name)}).unwrap();db.cell_complete(&cell,&Completed::new(OwnedValue::Namespace(name.into()),StaticType::Namespace).unwrap()).unwrap();cell};
         let one=cell("one");let two=cell("two");
         let first_key=CellNameKey{namespace:"sample".into(),name:"first".into()};let alias_key=CellNameKey{namespace:"sample".into(),name:"alias".into()};
-        let named=|cell:CellId,path:&std::path::Path,line:u64|CellName{cell,metadata:serde_json::json!({"declared_by":"caller","definition":{"path":path,"line":line},"export_definition":{"path":path,"line":line},"doc":"alias","explicit_doc":"alias"})};
+        let named=|cell:CellId,path:&std::path::Path,line:u64|CellName{source:None,cell,metadata:serde_json::json!({"declared_by":"caller","definition":{"path":path,"line":line},"export_definition":{"path":path,"line":line},"doc":"alias","explicit_doc":"alias"})};
         db.cell_bind("sample","first",&named(one.clone(),&first,1)).unwrap();
         db.cell_bind("sample","alias",&named(one.clone(),&second,1)).unwrap();
         assert_eq!(db.source_export_names(first.to_str().unwrap()).unwrap(),vec![first_key.clone()]);
