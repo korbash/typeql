@@ -83,7 +83,7 @@ fn conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbac
         for (name,kind,literal) in [("amount","number",json!(0)),("flag","boolean",json!(false)),("text","string",json!("")),("missing","number",json!(0))] {
             call(&mut graph,&json!(format!("@typeql:input-{name}")),"coalesce",json!([{"kind":kind,"value":literal}]),&format!("@typeql:result-{name}"))?;
         }
-        call(&mut graph,&json!("@typeql:input-amount"),"is_not_null",json!([]),"@typeql:condition")?;
+        call(&mut graph,&json!("@typeql:input-amount"),"is_not",json!([]),"@typeql:condition")?;
         call(&mut graph,&json!("@typeql:condition"),"choose",json!([{"reference":"@typeql:input-amount"},{"kind":"number","value":0}]),"@typeql:result-choose")?;
         call(&mut graph,&json!("@typeql:input-amount"),"where",json!([{"reference":"@typeql:condition"},{"kind":"number","value":0}]),"@typeql:result-where")?;
         Ok(())
