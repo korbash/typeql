@@ -94,7 +94,7 @@ fn finite(e: &mut Engine, t: &str, null: &str) -> Result<bool, crate::CoreError>
     }
     Ok(true)
 }
-fn named_path(
+pub(crate) fn named_path(
     e: &mut Engine,
     t: &str,
     name: &str,
@@ -125,7 +125,7 @@ fn named_path(
     }
     Ok(path)
 }
-fn component(
+pub(crate) fn component(
     e: &mut Engine,
     t: &str,
     side: &str,

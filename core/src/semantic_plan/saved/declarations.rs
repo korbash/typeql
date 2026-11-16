@@ -69,6 +69,9 @@ impl Evaluator {
                 static_set(dtype.clone(),Some(Source::Nominal{domain:dtype}))
             }
             "member" => {
+                if formula.literals["projection"] == true {
+                    return self.projection(formula, fetch);
+                }
                 if inputs.len()!=2 {return Err(format!("{} metric {}",if inputs.len()>2 {"ambiguous"} else {"no"},formula.literals["lookup"]["name"].as_str().unwrap_or("" )).into());}
                 let (receiver_id,receiver)=input(0)?;
                 let (selected_id,selected)=input(1)?;

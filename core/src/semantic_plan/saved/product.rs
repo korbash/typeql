@@ -3,6 +3,46 @@ use super::*;
 use crate::metric_create::{ParentProperties, PropertyDeclaration};
 use crate::temporal::Builtins;
 impl Evaluator {
+    /// Initial declarations and saved substitution consume this same parent.
+    pub(super) fn projection(
+        &mut self,
+        formula: &CellFormula,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<Completed> {
+        let cell = formula.inputs.iter().find_map(|input| match input {
+            CellInput::Cell(cell) => Some(cell), _ => None,
+        }).ok_or("projection has no parent")?;
+        let (parent_formula, parent) = fetch(cell)?;
+        parent.validate_inputs(&parent_formula)?;
+        if let Value::Error(cause) = &parent.value {
+            return Completed::new(Value::Error(cause.clone()), StaticType::Error);
+        }
+        let (Value::Metric(plan), StaticType::Metric(dtype)) = (&parent.value, &parent.r#type) else {
+            return Err("projection requires a metric value".into());
+        };
+        if !matches!(plan.shape, crate::model::MetricShape::Scalar | crate::model::MetricShape::Pair) {
+            return Err("projection requires a scalar product or pair".into());
+        }
+        let result = dtype.result.restore(&mut self.sets)?;
+        let null = self.types.get("Null")?.to_owned();
+        let name = formula.literals["lookup"]["name"].as_str().ok_or("projection has no name")?;
+        let path = super::super::product::projection_path(&mut self.sets, &result, name, &null)?
+            .ok_or_else(|| crate::CoreError::Invalid(format!("no metric {name} in scope")))?;
+        let expression = Expr::Input(cell.clone());
+        let (expression, returns) = super::super::product::project(
+            &mut self.sets, expression, &result, &path, &null,
+        )?;
+        let nullable = !self.sets.disjoint(&returns, &null)?;
+        let mut properties = plan.properties.clone();
+        properties.nullable = nullable;
+        Completed::new(Value::Metric(MetricPlan {
+            shape: crate::model::MetricShape::Scalar,
+            source: Source::Input(cell.clone()),
+            formula: expression.clone(), expression, properties, unique: false,
+        }), StaticType::Metric(MetricType {
+            domain: dtype.domain.clone(), result: Type::capture(&self.sets, &returns)?,
+        }))
+    }
     pub(super) fn product(
         &mut self,
         formula: &CellFormula,

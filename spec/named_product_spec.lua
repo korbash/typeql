@@ -2,8 +2,26 @@ local expect=require('spec.native_support')
 local tq=require('typeql')
 local D=require('typeql.dimensions.core')
 local S=D.sets
+local projection_ns=tq.namespace('OwnedProjectionValues')
+tq.use(projection_ns)
 
 describe('Named Cartesian products',function()
+  it('projects owned public tuple and pair values through selected nullable metrics',function()
+    local ns=projection_ns
+    ns.Item=tq.dimension(tq.Number)
+    ns.Other=tq.dimension(tq.Number)
+    ns.raw=tq.metric(ns.Item,tq.Number)
+    ns.optional=tq.metric(ns.Other,ns.Item|tq.Null)
+    ns.payload=tq.tuple{buyer=ns.Item.raw,seller=ns.Item.raw+1,
+      nested=tq.tuple{amount=ns.Item.raw,flag=false}}
+    ns.paired=tq.pair(ns.Item.raw,ns.Item.raw+2)
+    expect.truthy(S.equal(tq.type_of(ns.Item.payload.buyer),tq.Number))
+    expect.truthy(S.equal(tq.type_of(ns.Item.payload.seller),tq.Number))
+    expect.truthy(S.equal(tq.type_of(ns.Item.payload.nested.amount),tq.Number))
+    expect.truthy(S.equal(tq.type_of(ns.Item.paired.left),tq.Number))
+    expect.truthy(S.equal(tq.type_of(ns.Other.optional.paired.right),tq.Number|tq.Null))
+    expect.raises('no metric',function() return ns.Item.payload.left end)
+  end)
   it('keeps each same-type field alias and origin in the saved native shape',function()
     -- Materializing an owned metric returns an anonymous type facade. It must
     -- not replace the canonical builtin used by later saved product shapes.

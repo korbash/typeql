@@ -30,6 +30,17 @@ impl Graph {
         if record["access"].is_null() && matches!(name, "fields" | "ops") {
             return self.member_namespace(record, receiver, name);
         }
+        if record["access"] != "ops" {
+            let formula = self.member_formula(record, &receiver, Value::Null)?;
+            if formula.literals["projection"] == true {
+                let cell = complete_record(record, formula)?;
+                let facade = self.cell_view(&cell, None)?;
+                self.cells.insert(facade, cell);
+                self.values.insert(text(&record["ref"])?.into(), json!(facade));
+                self.projections.insert(facade, text(&record["ref"])?.into());
+                return Ok(());
+            }
+        }
         let selected = self.member_choice(record, &receiver)?;
         self.apply_member_choice(record, &receiver, selected)
     }
@@ -74,7 +85,6 @@ impl Graph {
         }
         let raw = crate::catalog::metric_data(receiver.raw)?;
         let body = read(receiver.facade).unwrap_or(Value::Null);
-        let semantics = self.semantics()?;
         let namespaces = record["scope"]["values"]
             .as_array()
             .into_iter()
@@ -90,9 +100,7 @@ impl Graph {
                 name: text(&record["name"])?,
                 access: record["access"].as_str(),
                 receiver: &raw,
-                dtype: &receiver.dtype,
                 body: &body,
-                semantics: &semantics,
                 namespaces: &namespaces,
             },
             || self.lookup_record_with_formula(record, receiver, "resolve"),
@@ -174,30 +182,6 @@ impl Graph {
                     declaration,
                 )
             }
-            Member::Projection(path) => {
-                let mut input = receiver.clone();
-                for side in path {
-                    input = self.project_component(&input, &side, true)?;
-                }
-                let parent = crate::catalog::metric_data(receiver.raw)?;
-                let projected = crate::catalog::metric_data(input.raw)?;
-                let mut formula =
-                    crate::arena::node(projected.formula.ok_or("missing projected formula")?)?;
-                formula["field_name"] = json!(name);
-                formula["field_parent"] = json!(parent.formula);
-                input.raw =
-                    self.clone_formula(input.raw, &input.dtype, &json!({"formula":formula}))?;
-                self.expression_result(
-                    record,
-                    &input,
-                    input.raw,
-                    &input.dtype,
-                    "member",
-                    vec![receiver.cell.clone()],
-                    json!(name),
-                    None,
-                )
-            }
             Member::Declaration {formula,..} => {
                 let cell=complete_record(record,formula)?;
                 let facade=self.cell_view(&cell,None)?;
@@ -205,19 +189,6 @@ impl Graph {
                 self.values.insert(text(&record["ref"])?.into(),json!(facade));
                 self.projections.insert(facade,text(&record["ref"])?.into());
                 Ok(())
-            }
-            Member::Component => {
-                let input = self.project_component(receiver, name, false)?;
-                self.expression_result(
-                    record,
-                    &input,
-                    input.raw,
-                    &input.dtype,
-                    "member",
-                    vec![receiver.cell.clone()],
-                    json!(name),
-                    None,
-                )
             }
             Member::Namespace => self.member_namespace(record, receiver.clone(), name),
             Member::Operation { hidden } => self.method(record, receiver.clone(), name, hidden),

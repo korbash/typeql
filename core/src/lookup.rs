@@ -1,6 +1,6 @@
 //! Resolve the current file-scope candidate list; application is owned.
 //! Each lookup supplies current imports and immutable selected declarations.
-use serde_json::{json, Value};
+use serde_json::Value;
 #[derive(Clone)]
 pub(crate) enum Member {
     GroupKey {
@@ -12,13 +12,11 @@ pub(crate) enum Member {
         direct: bool,
         identity: bool,
     },
-    Projection(Vec<String>),
     Declaration {
         descriptor: Value,
         selected: Value,
         formula: crate::storage::CellFormula,
     },
-    Component,
     Namespace,
     Operation {
         hidden: bool,
@@ -28,9 +26,7 @@ pub(crate) struct MemberQuery<'a> {
     pub name: &'a str,
     pub access: Option<&'a str>,
     pub receiver: &'a crate::catalog::Metric,
-    pub dtype: &'a str,
     pub body: &'a Value,
-    pub semantics: &'a Value,
     pub namespaces: &'a [String],
 }
 /// Select once, before lowering. Inspector and expression construction consume
@@ -43,9 +39,7 @@ pub(crate) fn member(
         name,
         access,
         receiver,
-        dtype,
         body,
-        semantics,
         namespaces,
     } = query;
     if access == Some("ops") {
@@ -79,21 +73,6 @@ pub(crate) fn member(
             });
         }
     }
-    let mut projection = semantics.clone();
-    projection["method"] = json!("named_path");
-    projection["left"] = json!(dtype);
-    projection["name"] = json!(name);
-    if let Some(path) = crate::set_requests::evaluate(&projection)?["value"].as_array() {
-        return Ok(Member::Projection(
-            path.iter()
-                .map(|v| {
-                    v.as_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| "invalid member projection".into())
-                })
-                .collect::<Result<_, crate::CoreError>>()?,
-        ));
-    }
     let (response, candidates, formula) = declarations()?;
     let selected = response["value"]["candidates"]
         .as_array()
@@ -106,18 +85,6 @@ pub(crate) fn member(
         return Ok(Member::Declaration {descriptor,selected:selected.clone(),formula});
     }
     let hidden = false;
-    if name == "left" || name == "right" {
-        let mut component = semantics.clone();
-        component["method"] = json!("component");
-        component["left"] = json!(dtype);
-        component["name"] = json!(name);
-        component["internal"] = json!(false);
-        match crate::set_requests::evaluate(&component) {
-            Ok(value) if value["value"].is_string() => return Ok(Member::Component),
-            Ok(_) | Err(crate::CoreError::Invalid(_)) => (),
-            Err(control) => return Err(control),
-        }
-    }
     if access == Some("fields") {
         return Err(format!("no metric {name} in scope").into());
     }

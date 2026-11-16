@@ -3,6 +3,51 @@ use super::{BinaryValue, Expr, Operand, SourceKey};
 use crate::formula::{Expression, Metadata, NamedField};
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
+/// Structural members are selected from the exact owned result type, before
+/// presentation. Named products expose names; positional products expose sides.
+pub(crate) fn projection_path(
+    sets: &mut crate::sets::Engine,
+    dtype: &str,
+    name: &str,
+    null: &str,
+) -> Result<Option<Vec<String>>> {
+    if let Some(path) = crate::semantics::named_path(sets, dtype, name, null)? {
+        return Ok(Some(path));
+    }
+    if matches!(name, "left" | "right")
+        && crate::semantics::component(sets, dtype, name, false, null)?.is_some()
+    {
+        return Ok(Some(vec![name.into()]));
+    }
+    Ok(None)
+}
+
+/// Typed projection over one parent expression. The caller supplies a direct
+/// Cell reference (or its ordered PairElement view), never independent fields.
+pub(crate) fn project<I: Clone, S: Clone, P: Clone>(
+    sets: &mut crate::sets::Engine,
+    mut expression: Expr<I, S, P>,
+    dtype: &str,
+    path: &[String],
+    null: &str,
+) -> Result<(Expr<I, S, P>, String)> {
+    let mut dtype = dtype.to_owned();
+    for side in path {
+        if !matches!(side.as_str(), "left" | "right") {
+            return Err("invalid product projection".into());
+        }
+        dtype = crate::semantics::component(sets, &dtype, side, true, null)?
+            .ok_or("not a product component")?;
+        let kind = crate::semantics::storage_kind(sets, &dtype)?;
+        expression = Expr::Node(Box::new(Expression::Call {
+            meta: Metadata::default(),
+            name: format!("tuple_{side}_{kind}"),
+            arguments: vec![expression],
+        }));
+    }
+    Ok((expression, dtype))
+}
+
 pub(crate) fn apply<I: Clone, S: Clone, P: Clone, F: Clone, K: SourceKey>(
     sets: &mut crate::sets::Engine,
     pair: bool,

@@ -280,6 +280,7 @@ impl Evaluator {
 mod tests {
     mod aggregate;
     mod application;
+    mod projection;
     mod dates;
     mod membership;
     use super::*;

@@ -88,6 +88,8 @@ pub(crate) fn native(
     })
 }
 /// A transient lowering substitution, never a stored cell or type decision.
+#[derive(Clone, Copy)]
+enum PairView { Element(usize), Tuple }
 struct Pullback {
     from: super::values::ResolvedSourceKey,
     parent: usize,
@@ -168,12 +170,7 @@ where
             }
             Expr::PairElement { input, index } => {
                 Self::checked(formula, &input)?;
-                let components = super::values::pair_components(&input, |id| self.load(id))?;
-                let (owner, formula, expression) = components
-                    .into_iter()
-                    .nth(index)
-                    .ok_or("pair component is out of bounds")?;
-                self.expression(&owner, &formula, expression)
+                self.pair_cell(&input, PairView::Element(index))
             }
             Expr::Apply { function, receiver } => {
                 Self::checked(formula, &function)?;
@@ -181,6 +178,19 @@ where
                 self.apply(&function, &receiver)
             }
             Expr::Node(node) => {
+                if let crate::formula::Expression::Call { name, arguments, .. } = node.as_ref() {
+                    if (name.starts_with("tuple_left_") || name.starts_with("tuple_right_")) && arguments.len() == 1 {
+                        if let Expr::Input(input) = &arguments[0] {
+                            Self::checked(formula, input)?;
+                            if matches!(self.load(input)?.1.value,Value::Metric(plan) if plan.shape==crate::model::MetricShape::Pair) {
+                                let tuple = self.pair_cell(input, PairView::Tuple)?;
+                                return self.allocate(crate::formula::Expression::Call {
+                                    meta: Default::default(), name: name.clone(), arguments: vec![tuple],
+                                });
+                            }
+                        }
+                    }
+                }
                 if let crate::formula::Expression::Field { plan, name, .. } = node.as_ref() {
                     let key = self.resolved_source_key(plan, formula)?;
                     if let Some((parent, source, row)) = self
@@ -365,6 +375,55 @@ where
         .comparison_key()
     }
     fn apply(&mut self, function: &CellId, receiver: &CellId) -> Result<usize> {
+        self.apply_component(function, receiver, None)
+    }
+    fn function_component(&mut self, function: &CellId, component: Option<PairView>) -> Result<usize> {
+        match component { Some(view) => self.pair_cell(function, view), None => self.cell(function) }
+    }
+    fn pair_cell(&mut self, cell: &CellId, view: PairView) -> Result<usize> {
+        let (formula, value) = self.load(cell)?;
+        match value.value {
+            Value::Metric(plan) => self.pair_expression(cell, &formula, plan.expression, view),
+            Value::Error(cause) => Err(cause.into()),
+            _ => Err("pair component requires a metric".into()),
+        }
+    }
+    fn pair_expression(&mut self, owner: &CellId, formula: &CellFormula, expression: ExpressionPlan, view: PairView) -> Result<usize> {
+        use crate::formula::Expression as E;
+        match expression {
+            Expr::Input(input) => {Self::checked(formula, &input)?; self.pair_cell(&input, view)}
+            Expr::Apply { function, receiver } => {
+                Self::checked(formula, &function)?; Self::checked(formula, &receiver)?;
+                self.apply_component(&function, &receiver, Some(view))
+            }
+            Expr::Node(node) => match *node {
+                E::Pair { values, .. } => match view {
+                    PairView::Element(index) => self.expression(owner, formula, values.into_iter().nth(index).ok_or("pair component is out of bounds")?),
+                    PairView::Tuple => {
+                        let mut values = values.into_iter();
+                        let mut tuple = self.expression(owner, formula, values.next().ok_or("pair has no components")?)?;
+                        for value in values {
+                            let right = self.expression(owner, formula, value)?;
+                            tuple = self.allocate(E::Call { meta: Default::default(), name: "tuple".into(), arguments: vec![tuple, right] })?;
+                        }
+                        Ok(tuple)
+                    }
+                },
+                E::Case { branches, default, .. } => {
+                    let branches = branches.into_iter().map(|branch| Ok(crate::formula::Branch {
+                        when: self.expression(owner, formula, branch.when)?,
+                        then_value: self.pair_expression(owner, formula, branch.then_value, view)?,
+                    })).collect::<Result<Vec<_>>>()?;
+                    let default = self.pair_expression(owner, formula, default, view)?;
+                    self.allocate(E::Case { meta: Default::default(), branches, default })
+                }
+                E::Null { .. } => self.allocate(E::Null { meta: Default::default() }),
+                _ => Err("pair needs owned components".into()),
+            },
+            _ => Err("pair needs owned components".into()),
+        }
+    }
+    fn apply_component(&mut self, function: &CellId, receiver: &CellId, component: Option<PairView>) -> Result<usize> {
         let (function_formula, function_value) = self.load(function)?;
         let (receiver_formula, receiver_value) = self.load(receiver)?;
         let function_source = match function_value.value {
@@ -390,7 +449,7 @@ where
         let receiver_key = self.resolved_source_key(&receiver_source, &receiver_formula)?;
         // An identity dimension application retains the function's exact source.
         if row && from_key == receiver_key {
-            return self.cell(function);
+            return self.function_component(function, component);
         }
         let parent = self.cell(receiver)?;
         let mut source = self.source(receiver, &receiver_formula, &receiver_source)?;
@@ -429,9 +488,9 @@ where
                     name: "tuple".into(),
                     arguments: keys.to_vec(),
                 })?,
-                _ => return self.cell(function),
+                _ => return self.function_component(function, component),
             };
-            let value = self.independent(|view| view.cell(function))?;
+            let value = self.independent(|view| view.function_component(function, component))?;
             return self.allocate(crate::formula::Expression::MetricRelation {
                 meta: Default::default(),
                 parent,
@@ -446,7 +505,7 @@ where
             source,
             row,
         });
-        let result = self.cell(function);
+        let result = self.function_component(function, component);
         self.pullbacks.pop();
         result
     }

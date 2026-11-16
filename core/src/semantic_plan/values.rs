@@ -415,8 +415,15 @@ pub(crate) fn pair_components(
         if !active.insert(cell.clone()) {return Err("cycle in immutable pair inputs".into());}
         let (formula,value)=fetch(&cell)?;value.validate_inputs(&formula)?;
         let expression=match value.value {Value::Metric(plan) if plan.shape==crate::model::MetricShape::Pair=>plan.expression,Value::Error(cause)=>return Err(cause.into()),_=>return Err("aggregation pair needs owned components".into())};
+        let mut expression = expression;
+        while let Expr::Node(node) = &expression {
+            if let crate::formula::Expression::Case { branches, .. } = node.as_ref() {
+                expression = branches.first().ok_or("pair guard has no branch")?.then_value.clone();
+            } else { break; }
+        }
         match expression {
             Expr::Input(input)=>cell=input,
+            Expr::Apply { function, .. } => cell=function,
             Expr::Node(node)=>if let crate::formula::Expression::Pair{values,..}=*node {
                 return Ok(values.into_iter().map(|expression|(cell.clone(),formula.clone(),expression)).collect());
             }else{return Err("aggregation pair needs owned components".into())},

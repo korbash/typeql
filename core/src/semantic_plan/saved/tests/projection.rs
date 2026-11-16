@@ -1,0 +1,103 @@
+use super::*;
+fn value(cells: &mut Cells, domain: &CellId, domain_type: &Type, returns: &Type, value: Json, nullable: bool) -> CellId {
+    let id=constant(cells,domain,domain_type,returns,0);
+    let (mut formula,mut completed)=cells[&id].clone();
+    formula.literals=json!({"nullable-projection-value":value,"type":returns});
+    let Value::Metric(plan)=&mut completed.value else {panic!("metric")};
+    plan.properties.nullable=nullable;
+    plan.expression=Expr::Node(Box::new(if value.is_null() {Expression::Null{meta:Default::default()}} else {Expression::Literal{meta:Default::default(),value}}));
+    plan.formula=plan.expression.clone();
+    insert(cells,formula,Completed::new(completed.value,completed.r#type).unwrap())
+}
+fn product(e: &mut Evaluator, cells: &mut Cells, parts: &[CellId], names: Option<&[&str]>, pair: bool) -> CellId {
+    let formula = CellFormula {
+        operation: if pair { "pair" } else { "tuple" }.into(),
+        inputs: parts.iter().cloned().map(CellInput::Cell).collect(),
+        literals: json!({"named":names.is_some(),"values":parts.iter().enumerate().map(|(i,_)|json!({"name":names.map(|n|n[i]),"value":{"input":i}})).collect::<Vec<_>>()}),
+    };
+    let completed = evaluate(e, &formula, cells);
+    insert(cells, formula, completed)
+}
+fn projection(e: &mut Evaluator, cells: &mut Cells, parent: &CellId, name: &str) -> (CellFormula, Completed) {
+    let (formula, _, _) = file_selection(cells, parent, Some(name), None, vec![]);
+    let selected = e.select(&formula, |_| Ok(vec![]), |id| Ok(cells[id].clone())).unwrap();
+    let completed = evaluate(e, &selected, cells);
+    (selected, completed)
+}
+#[test]
+fn owned_public_projections_keep_order_same_type_roles_nested_shapes_and_parent_cells() {
+    let (types, item) = setup();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let domain = domain(&mut cells, &item);
+    let a = constant(&mut cells, &domain, &item, &types["Integer"], 11);
+    let b = constant(&mut cells, &domain, &item, &types["Integer"], 22);
+    let text = constant(&mut cells, &domain, &item, &types["String"], 0);
+    for pair in [false, true] {
+        let parent = product(&mut e, &mut cells, &[a.clone(), b.clone(), text.clone()], None, pair);
+        let (f, right) = projection(&mut e, &mut cells, &parent, "right");
+        assert!(f.inputs.contains(&CellInput::Cell(parent.clone())));
+        assert!(!f.inputs.contains(&CellInput::Cell(text.clone())));
+        let StaticType::Metric(dtype) = &right.r#type else { panic!("{right:?}") };
+        assert_eq!(dtype.domain.hash().unwrap(), item.hash().unwrap());
+        assert_eq!(dtype.result.hash().unwrap(), types["String"].hash().unwrap());
+        let Value::Metric(plan) = &right.value else { panic!("metric") };
+        assert!(matches!(&plan.source, Source::Input(id) if id==&parent));
+        assert!(matches!(&plan.expression,Expr::Node(node) if matches!(node.as_ref(),Expression::Call { arguments, .. } if matches!(&arguments[0],Expr::Input(input) if input==&parent))));
+        let (f, left) = projection(&mut e, &mut cells, &parent, "left");
+        let left = insert(&mut cells, f, left);
+        let (f, nested) = projection(&mut e, &mut cells, &left, "right");
+        let StaticType::Metric(dtype) = &nested.r#type else {panic!("{nested:?}")};
+        assert_eq!(dtype.result.hash().unwrap(), types["Integer"].hash().unwrap());
+        // Presentation resolves PairElement through the preceding projection.
+        let nested = insert(&mut cells, f, nested);
+        let graph = crate::semantic_plan::presentation::graph(&nested,"projected","snowflake",|id|Ok(cells[id].clone()),|_,_|Ok(serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"fixture.facts","column":"id"}}]})).unwrap())).unwrap();
+        let sql = crate::sql::compile_graph(graph).unwrap()["sql"].as_str().unwrap().to_owned();
+        assert!(sql.contains("22"), "{sql}");
+    }
+    let named = product(&mut e, &mut cells, &[a, b], Some(&["buyer", "seller"]), false);
+    let (first, buyer) = projection(&mut e, &mut cells, &named, "buyer");
+    let (second, seller) = projection(&mut e, &mut cells, &named, "seller");
+    assert_eq!(buyer.type_hash, seller.type_hash);
+    assert_ne!(first.id().unwrap(), second.id().unwrap());
+    assert_ne!(crate::storage::canonical_key(&buyer.value).unwrap(),crate::storage::canonical_key(&seller.value).unwrap());
+    let (_, missing) = projection(&mut e, &mut cells, &named, "left");
+    assert!(matches!(missing.value,Value::Error(cause) if cause.contains("no metric left")));
+}
+
+#[test]
+fn selected_nullable_pair_projection_preserves_whole_parent_guard_original_error_and_repair() {
+    let (types, item) = setup();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let domain = domain(&mut cells, &item);
+    let integer = constant(&mut cells, &domain, &item, &types["Integer"], 7);
+    let pair = product(&mut e, &mut cells, &[integer.clone(),integer.clone(),integer.clone()], None, true);
+    let key = item.restore(&mut e.sets).unwrap();
+    let null = e.types.0["Null"].clone();
+    let optional = e.sets.combine("union", &key, &null).unwrap();
+    let optional = Type::capture(&e.sets, &optional).unwrap();
+    let receiver = value(&mut cells,&domain,&item,&optional,json!(1),true);
+    let f = CellFormula {operation:"member".into(),inputs:vec![CellInput::Cell(receiver),CellInput::Cell(pair)],literals:Json::Null};
+    let applied = evaluate(&mut e,&f,&cells);
+    let applied = insert(&mut cells,f,applied);
+    let (f,left) = projection(&mut e,&mut cells,&applied,"left");
+    let Value::Metric(plan)=&left.value else {panic!("{left:?}")};
+    assert!(plan.properties.nullable);
+    let left = insert(&mut cells,f,left);
+    let graph = crate::semantic_plan::presentation::graph(&left,"prefix","snowflake",|id|Ok(cells[id].clone()),|_,_|Ok(serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":{"table":"fixture.facts","column":"id"}}]})).unwrap())).unwrap();
+    let sql=crate::sql::compile_graph(graph).unwrap()["sql"].as_str().unwrap().to_owned();
+    assert!(sql.contains("GET(CASE WHEN") && sql.contains("ARRAY_CONSTRUCT") && sql.contains("IS NOT NULL"),"{sql}");
+    let (f,_) = projection(&mut e,&mut cells,&left,"right");
+    let parent_error = insert(&mut cells,CellFormula{operation:"error".into(),inputs:vec![],literals:json!("original product failure")},Completed::new(Value::Error("original product failure".into()),StaticType::Error).unwrap());
+    let failed=CellFormula{inputs:vec![CellInput::Cell(parent_error)],..f.clone()};
+    let result=evaluate(&mut e,&failed,&cells);
+    assert!(matches!(result.value,Value::Error(cause) if cause=="original product failure"));
+    assert!(matches!(evaluate(&mut e,&f,&cells).value,Value::Metric(_)));
+    // An entirely null applied pair still projects to null, without needing
+    // components of an unreachable product or inventing a population.
+    let only_null=value(&mut cells,&domain,&item,&types["Null"],Json::Null,true);
+    let (_,projected)=projection(&mut e,&mut cells,&only_null,"right");
+    let StaticType::Metric(dtype)=projected.r#type else {panic!("{projected:?}")};
+    assert_eq!(dtype.result.hash().unwrap(),types["Null"].hash().unwrap());
+}

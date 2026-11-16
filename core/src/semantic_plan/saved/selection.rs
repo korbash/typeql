@@ -45,6 +45,7 @@ impl Evaluator {
     )->Result<Selection> {
         if formula.operation=="scope" {return self.select_scope(formula,None,name,fetch);}
         let mut base=formula.clone();
+        if let Some(literals) = base.literals.as_object_mut() { literals.remove("projection"); }
         if let Some(lookup)=base.literals.get_mut("lookup").and_then(serde_json::Value::as_object_mut) {lookup.remove("condition");}
         let mut decision=self.select_candidates(&base,&mut name,&mut fetch)?;
         if decision.formula.literals["lookup"]["condition"].is_object() {return Ok(decision);}
@@ -118,6 +119,23 @@ impl Evaluator {
             _ => return Err("member has no receiver type".into()),
         };
         let receiver_type = dtype.restore(&mut self.sets)?;
+        // A named component is structural even when an imported metric has
+        // that spelling. Positional sides retain ordinary metric precedence.
+        use crate::temporal::Builtins;
+        let structural = if formula.operation == "member" && matches!(value.r#type, StaticType::Metric(_)) {
+            formula.literals["lookup"]["name"].as_str()
+                .map(|name| super::super::product::projection_path(&mut self.sets, &receiver_type, name, self.types.get("Null")?))
+                .transpose()?.flatten()
+        } else { None };
+        let named_component = formula.literals["lookup"]["name"].as_str()
+            .map(|name| crate::semantics::named_path(&mut self.sets, &receiver_type, name, self.types.get("Null")?))
+            .transpose()?.flatten().is_some();
+        if structural.is_some() && named_component {
+            let mut result = formula.clone();
+            result.inputs = vec![CellInput::Cell(receiver.clone())];
+            result.literals["projection"] = serde_json::json!(true);
+            return Ok(Selection::empty(&result));
+        }
         let scope_key:CellNameKey=serde_json::from_value(formula.literals["lookup"]["file_scope"].clone())
             .map_err(|error|crate::CoreError::Invalid(format!("lookup has no file Scope: {error}")))?;
         let mut scope=crate::scope::FileScope::default();let mut scope_cell=None;
@@ -180,7 +198,6 @@ impl Evaluator {
                 return Ok(Selection{formula:result,names:conflicting,response:serde_json::json!({"value":{"candidates":[],"full":false,"names":[],"entries":{}}}),declarations,candidates});
             }
         }
-        use crate::temporal::Builtins;
         let method=if formula.operation=="lookup-read" {formula.literals["lookup"]["method"].as_str().ok_or("lookup read has no method")?} else {"resolve"};
         let response=crate::dimensions::evaluate(&mut self.sets,&serde_json::json!({"method":method,"left":receiver_type,
             "null":self.types.get("Null")?,"name":formula.literals["lookup"]["name"],"declarations":declarations,
@@ -197,6 +214,14 @@ impl Evaluator {
             let cell=|value:&serde_json::Value|value["id"].as_u64().and_then(|id|cells.get(id as usize-1));cell(a).cmp(&cell(b))
         }));
         let mut selected=selections.iter().map(|(_,candidate)|candidate.clone()).collect::<Vec<_>>();
+        if method == "resolve" && selected.is_empty() && structural.is_some() {
+            let mut result = formula.clone();
+            result.inputs = std::iter::once(CellInput::Cell(receiver.clone()))
+                .chain(scope_cell.into_iter().map(CellInput::Cell))
+                .chain(checked.into_iter().map(CellInput::Name)).collect();
+            result.literals["projection"] = serde_json::json!(true);
+            return Ok(Selection::empty(&result));
+        }
         let mut condition=None;
         if method=="resolve" && wanted.is_some() && selected.is_empty() {
             if let Some(cell)=cells.first() {
