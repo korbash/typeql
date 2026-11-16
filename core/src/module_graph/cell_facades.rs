@@ -117,7 +117,7 @@ pub(super) fn complete_record(record:&Value,formula:CellFormula)->Result<CellId>
     crate::context::with(|c|c.store.cell_publish_error(&cell,&metadata,&scope,record["name"].as_str().unwrap_or("")))?;
     Ok(cell)
 }
-pub(super) fn cell_evaluator()->Result<crate::semantic_plan::saved::Evaluator> {
+pub(crate) fn cell_evaluator()->Result<crate::semantic_plan::saved::Evaluator> {
     use crate::semantic_plan::{identity::{BaseIdentity, BuiltinKind}, values::StaticType, Type};
     let mut types = [BuiltinKind::String,BuiltinKind::Number,BuiltinKind::Bool,BuiltinKind::Null,
         BuiltinKind::Unit,BuiltinKind::Time,BuiltinKind::TimeOfDay,BuiltinKind::Duration,

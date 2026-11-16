@@ -54,7 +54,8 @@ impl Graph {
             body["syntax"]["domain"]=json!(domain_view);body["syntax"]["source"]=json!(domain_view);
             body["syntax"]["native_id"]=json!(declaration);body["syntax"]["name"]=json!(key.name);
             body["syntax"]["internal"]=json!(internal);body["syntax"]["declaration"]=json!(true);
-            body["syntax"]["definition"]=binding.metadata["definition"].clone();body["syntax"]["doc"]=binding.metadata["doc"].clone();
+            body["syntax"]["definition"]=binding.metadata["definition"].clone();body["syntax"]["doc"]=binding.metadata["explicit_doc"].clone();
+            body["syntax"]["documentation"]=json!({"description":binding.metadata["doc"]});
             body["syntax"]["identity"]=json!(identity);body["syntax"]["inverse"]=json!(unique);body["syntax"]["imported"]=json!(true);
             c.views.borrow_mut().insert(facade,body);
             c.catalog.borrow_mut().declarations.insert_ephemeral(declaration,json!({"id":declaration,"cell":binding.cell.0,"project":project.native,"name":key.name,
@@ -121,6 +122,7 @@ impl Graph {
                 if body["kind"]=="Expression" {
                     body["syntax"]["name"]=json!(name.name);body["syntax"]["doc"]=binding.metadata["explicit_doc"].clone();
                     body["syntax"]["definition"]=binding.metadata["definition"].clone();
+                    body["syntax"]["documentation"]=json!({"description":binding.metadata["doc"]});
                     crate::context::with(|c|{c.views.borrow_mut().insert(facade,body);});
                 }
             }

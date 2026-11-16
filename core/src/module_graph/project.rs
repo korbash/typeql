@@ -240,9 +240,6 @@ impl Graph {
                     return Ok(json!(facade));
                     }
                 }
-                if let Some(facade)=candidates.iter().find_map(|binding|binding.metadata["facade"].as_u64()) {
-                    if crate::context::with(|c|c.store.read_definition(facade)).is_ok_and(|body|body["cell"]==cell.0) {return Ok(json!(facade));}
-                }
                 Ok(json!(self.cell_view(&cell,Some(&crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()}))?))
             },None=>Ok(self.namespace_code_binding(namespace,name)?.map(|binding|binding["target_id"].clone()).unwrap_or(Value::Null))
         }

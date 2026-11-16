@@ -88,6 +88,10 @@ end
 local function clean(value)
   if value~=J.null then return value end
 end
+local function documentation(value)
+  value=clean(value)
+  return value and {description=clean(value.description)}
+end
 local function sorted(values)
   local keys={};for key in pairs(values) do keys[#keys+1]=key end
   table.sort(keys,function(a,b) return tostring(a)<tostring(b) end);return keys
@@ -385,6 +389,7 @@ function M.get_reference(id,seen,target)
     project=M.get(spec.syntax.project)
     value=D.symbol_expression(project);seen[id]=value
     local state=D.state(value)
+    state.documentation=documentation(spec.syntax.documentation)
     for _,name in ipairs{'native_id','name','doc','definition','declaration','identity','inverse','formula','imported','result_local'} do rawset(state,name,(clean(spec.syntax[name]))) end
   elseif spec.kind=='Metric' and clean(spec.cell) then
     project=M.get(spec.project);value=E.raw_reference(project);seen[id]=value
@@ -506,6 +511,7 @@ function M.get(id,implementation,target)
     for _,name in ipairs{'project','dtype','source','domain'} do state[name=='dtype' and 'type' or name]=get(st[name]) end
     state.value=clean(st.value) and E.from_engine(st.value) or nil
     state.owned_source=clean(st.owned_source)
+    state.documentation=documentation(st.documentation)
     state.decl=declarations and declarations.record(clean(st.decl_reference)) or get(st.decl);state.identity_owner=get(st.identity_owner);state.component=get(st.component);state.components={}
     state.member_namespace=clean(st.member_namespace);state.namespace_receiver=get(st.namespace_receiver)
     state.raw_call=clean(st.raw_call)

@@ -260,9 +260,12 @@ function M.describe(value,options)
     local dtype=D.type_of(v)
     local def=definition(v)
     local raw=st.value
+    local description
+    if st.documentation then description=st.documentation.description
+    else description=decl.doc or (S.is(v) and S.state(v).description) or (raw and E.state(raw).doc) end
     local doc={version=1,kind=S.is(v) and 'dimension' or 'metric',name=name or decl.name or S.name(dtype),path=path,
       typeLabel=D.display_type(dtype,context.scope),types=json.array{type_info(dtype,context)},definition=location(def),
-      description=decl.doc or (S.is(v) and S.state(v).description) or (raw and E.state(raw).doc),sourceCode=source_context(def,context),
+      description=description,sourceCode=source_context(def,context),
       metrics=json.array(),functions=json.array(),commonFunctions=json.array(),alternatives=json.array(),
       related={same=json.array(),broader=json.array(),narrower=json.array(),overlapping=json.array()},
       nullable=semantics.nullable[S.state(dtype).key],invertible=decl.inverse==true}

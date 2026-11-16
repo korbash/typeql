@@ -98,5 +98,6 @@ mod references;
 #[cfg(test)]
 mod tests;
 use cell_facades::*;
+pub(crate) use cell_facades::cell_evaluator;
 pub(crate) use executor::{append, execute, single};
 pub(crate) use references::{check_references, resolve};

@@ -12,6 +12,11 @@ pub(super) fn owned_metric_packet(
     binding: &Value,
 ) -> Result<Option<Value>, CoreError> {
     let completed = store.cell_result_required(cell)?;
+    if !matches!(completed.value,OwnedValue::Metric(_) | OwnedValue::Error(_)) {return Ok(None);}
+    let selection=engine.request(json!({"operation":"module_graph","method":"editor_candidates","receiver_cell":cell.0,"scope":{"path":path}}))?;
+    owned_metric_view(store, engine, types, &completed, name, binding, &selection)
+}
+fn owned_metric_view(store:&Store, engine:&crate::Engine, types:&TypePresentation, completed:&crate::semantic_plan::values::Completed, name:&str, binding:&Value, selection:&Value)->Result<Option<Value>,CoreError> {
     if let OwnedValue::Error(cause) = &completed.value {
         return Err(cause.clone().into());
     }
@@ -29,7 +34,6 @@ pub(super) fn owned_metric_packet(
     let interface = crate::operations::evaluate(
         &json!({"method":"interface","shape":plan.shape,"kind":storage["kind"],"groups":storage["capabilities"],"dimension_kind":"metric"}),
     )?;
-    let selection=engine.request(json!({"operation":"module_graph","method":"editor_candidates","receiver_cell":cell.0,"scope":{"path":path}}))?;
     let mut metrics = Vec::new();
     for name in selection["response"]["value"]["names"]
         .as_array()
@@ -67,6 +71,45 @@ pub(super) fn owned_metric_packet(
     Ok(Some(
         json!({"descriptor":descriptor,"revision":store.read_revision()}),
     ))
+}
+
+/// Evaluate only the existing dotted chain grammar as request-local views.
+/// Formula hashes address this local map; no model cells or Names are published.
+pub(super) fn read_chain(store:&Store,engine:&crate::Engine,types:&TypePresentation,root:&crate::storage::CellId,members:&[Value],path:&str)->Result<Value,CoreError> {
+    use crate::storage::{CellFormula,CellInput,CellNameKey};
+    let mut views=std::collections::BTreeMap::new();
+    let mut evaluator=engine.with(crate::module_graph::cell_evaluator)?;
+    let fetch=|views:&std::collections::BTreeMap<crate::storage::CellId,(CellFormula,crate::semantic_plan::values::Completed)>,cell:&crate::storage::CellId| {
+        if let Some(value)=views.get(cell) {return Ok(value.clone());}
+        Ok((store.cell_formula(cell)?.ok_or("missing chain input formula")?,store.cell_result_required(cell)?))
+    };
+    let scope=CellNameKey{namespace:crate::scope::FILE_SCOPES.into(),name:store.canonical_file_path(path)};
+    let mut current=root.clone();let mut binding=Value::Null;
+    for member in members {
+        let name=member.as_str().ok_or("invalid chain member")?;
+        let formula=CellFormula{operation:"member".into(),inputs:vec![CellInput::Cell(current)],literals:json!({"lookup":{"name":name,"method":"resolve","file_scope":scope}})};
+        let decision=evaluator.select_decision(&formula,|key|store.cell_selector_bindings(key),|cell|fetch(&views,cell))?;
+        binding=Value::Null;
+        if decision.names.len()==1 && decision.formula.literals["projection"]!=true {
+            let (key,cell)=&decision.names[0];
+            if let Some(candidate)=store.cell_candidates(&key.namespace,&key.name)?.into_iter().find(|candidate|candidate.cell==*cell) {
+                binding=binding_descriptor(key,cell,&json!(name),&candidate.metadata,Some(path));
+            }
+        }
+        let completed=evaluator.evaluate(&decision.formula,|cell|fetch(&views,cell),crate::semantics::binary_type)?;
+        current=decision.formula.id()?;views.insert(current.clone(),(decision.formula,completed));
+    }
+    let formula=CellFormula{operation:"lookup-read".into(),inputs:vec![CellInput::Cell(current.clone())],literals:json!({"lookup":{"method":"interface","file_scope":scope}})};
+    let decision=evaluator.select_decision(&formula,|key|store.cell_selector_bindings(key),|cell|fetch(&views,cell))?;
+    let mut candidates=Vec::new();
+    for (index,(key,cell)) in decision.candidates.iter().enumerate() {
+        let candidate=store.cell_candidates(&key.namespace,&key.name)?.into_iter().find(|candidate|candidate.cell==*cell).ok_or("missing chain candidate")?;
+        let mut row=decision.declarations[index].clone();row["cell"]=json!(cell.0);
+        row["binding"]=binding_descriptor(key,cell,&row["name"],&candidate.metadata,Some(path));
+        row["definition"]=candidate.metadata["definition"].clone();row["doc"]=candidate.metadata["doc"].clone();candidates.push(row);
+    }
+    let completed=&views.get(&current).ok_or("missing chain view")?.1;
+    Ok(owned_metric_view(store,engine,types,completed,members.last().and_then(Value::as_str).unwrap_or(""),&binding,&json!({"response":decision.response,"candidates":candidates}))?.ok_or_else(||CoreError::Internal("chain member has no metric view".into()))?)
 }
 
 #[cfg(test)]

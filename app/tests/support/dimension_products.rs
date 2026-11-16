@@ -49,10 +49,14 @@ fn public_dimension_product_sources_and_projections_rebind_without_consumer_lua(
 }
 
 #[test]
-#[ignore="step 4: saved structural product receiver chain is absent from editor_candidates"]
 fn saved_local_structural_product_receiver_chain_has_hover() {
     let first=provider(false,"buyer");
     let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/provider.lua",&first),("demo/consumer.lua",CONSUMER)]);
-    assert_eq!(model.rebuild()["errors"],json!([]));
+    let before=model.rebuild();assert_eq!(before["errors"],json!([]));
     assert!(hover_type(&model,"demo/consumer.lua",CONSUMER,"Product.buyer").0.contains('A'));
+    assert!(hover_type(&model,"demo/consumer.lua",CONSUMER,"Nested.left.right").0.contains('B'));
+    let after=model.rebuild();
+    for field in ["revision","cells","names"] {assert_eq!(before[field],after[field],"{field}");}
+    for field in ["modules_executed","new_cells","writes"] {assert_eq!(after["attempt"][field],0,"{after}");}
+    assert_eq!(fs::read(model.0.join("product-calls")).unwrap(),b"x");
 }

@@ -240,3 +240,24 @@ fn counters(report: &Value, modules: u64, cells: u64, writes: u64, deleted: u64)
         );
     }
 }
+
+#[test]
+fn expression_export_comments_are_authoritative_in_sdk_inspection() {
+    let provider="local tq=require('typeql')\nlocal ns=tq.namespace('docs')\ntq.use('docs')\nns.Item=tq.dimension(tq.Number)\nlocal Item=ns.Item\n--- This comment is overridden.\nns.amount=tq.metric(Item,tq.Number,{doc='Explicit amount'})\n--- Twice the amount.\nns.double=Item.amount*2\n--- Alias description.\nns.alias=ns.double\nns.bare=ns.double\nreturn true\n";
+    let reader="local tq=require('typeql')\nlocal I=require('typeql.inspection')\nlocal ns=tq.namespace('docs')\nlocal original,alias=ns.double,ns.alias\nassert(I.describe(original).description=='Twice the amount.')\nassert(I.describe(alias).description=='Alias description.')\nassert(I.describe(ns.double).description=='Twice the amount.','double: '..tostring(I.describe(ns.double).description))\nassert(I.describe(ns.alias).description=='Alias description.','alias: '..tostring(I.describe(ns.alias).description))\nassert(I.describe(ns.bare).description==nil,'bare: '..tostring(I.describe(ns.bare).description))\nassert(I.describe(ns.amount).description=='Explicit amount','amount: '..tostring(I.describe(ns.amount).description))\nreturn true\n";
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.reader');return true"),("demo/provider.lua",provider),("demo/reader.lua",reader)]);
+    let before=model.rebuild();assert_eq!(before["errors"],json!([]),"{}",before["errors"]);
+    let changed=provider.replace("Twice the amount.","Changed expression.");
+    let after=model.save("demo/provider.lua",&changed);assert_eq!(after["errors"],json!([]),"{}",after["errors"]);
+    assert_eq!(named(&before,"docs","double"),named(&after,"docs","double"));
+    for field in ["modules_executed","new_cells"] {assert_eq!(after["attempt"][field],0,"{after}");}
+    let reader=reader.replace("Twice the amount.","Changed expression.");
+    let verified=model.save("demo/reader.lua",&reader);assert_eq!(verified["errors"],json!([]),"{}",verified["errors"]);
+}
+
+#[test]
+fn logical_namespace_expression_documentation_spec() {
+    let model=Model::new(&[]);
+    let output=model.raw("function describe(_,f) f() end;it=setmetatable({skip=function() end},{__call=function(_,name,f) if name=='publishes logical dimensions and metrics to the catalog and imports' then f() end end});require('spec.namespaces_spec')");
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+}

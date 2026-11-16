@@ -149,7 +149,7 @@
 
 Активные проверки охватывают idempotence/dedup и непересечение разных номинальных баз, одинаковые носители, TypeHash отдельно от CellId, nullable variant contracts, union SQL через existing explicit binding callback. Выражение §7.2 `User:case{{BotUser,BotUser.owner.email},default=User.contact.email}` проверено с реальными namespace/import/use и объединением независимых баз через `|` и `tq.one_of`, включая повтор базы; saved provider edit/error→repair не выполняет consumer Lua. Совместимость: schema 39, semantics 10; digest существующих golden outputs проверен независимо и не изменён.
 
-Логические произведения и проекции выполнены; native cross_source и Lua product-owner удалены. На шаге 4 остаются structural-chain hover `LocalProduct.buyer`, диагностика ошибки перед поздним `tq.use`, а также перепись examples/spec с прежних p:-конструкторов и неявного синтеза имён `dimension_sum.columns` на namespace declarations. Публичный scalar-bag union не вводится; `one_of` объединяет dimensions; metric inputs означают Defined(f), а не выходные значения, с сохранением false/0/пустой строки и пустых популяций. Зависимость прямого межмодульного алиаса B = A от последующей перепривязки A остаётся отдельным долгом публикации имён.
+Логические произведения и проекции выполнены; native cross_source и Lua product-owner удалены. На шаге 4 остаются диагностика ошибки перед поздним `tq.use`, а также перепись examples/spec с прежних p:-конструкторов и неявного синтеза имён `dimension_sum.columns` на namespace declarations. Публичный scalar-bag union не вводится; `one_of` объединяет dimensions; metric inputs означают Defined(f), а не выходные значения, с сохранением false/0/пустой строки и пустых популяций. Зависимость прямого межмодульного алиаса B = A от последующей перепривязки A остаётся отдельным долгом публикации имён.
 
 **Точный deferred-to-Step5 список:**
 
@@ -224,8 +224,12 @@ Logical namespace members читаются из Names, их временные f
 копируются в сохранённый namespace; editor_candidates читает текущие CellResults.
 Row/catalog adapter оставлен только для явно помеченных schema identity/contracts.
 Активны initial/file_entries и saved type/domain/error→repair регрессии без consumer Lua.
---- комментарий над экспортом expression остаётся отдельным Step 4 gap, не физическим
-Step 5 deferral. В schema повторный экспорт
+Saved structural-chain hover (`Product.buyer`, вложенные проекции) читает текущие
+CellResults через общий selector/evaluator во временных значениях запроса, без
+публикации ячеек, Name или ссылки Explorer на несохранённую проекцию.
+Документация `---` над expression экспортом читается из Candidate и в SDK inspection;
+эффективная документация Name отделена от explicit doc, включая алиасы и trivia save.
+В schema повторный экспорт
 заменён свободным alias display_name; D.8 duplicate regression остаётся активным.
 
 #### Дополнительная приёмка шага 4: вернуть ответы

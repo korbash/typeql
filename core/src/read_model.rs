@@ -340,27 +340,13 @@ fn read_expression(
             let binding=binding_descriptor(&crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()},&candidate.cell,&json!(name),&candidate.metadata,None);
             if let Some(packet)=owned_metric_packet(store,engine,&types,&candidate.cell,name,path,&binding)? {return Ok(packet);}
         }
+        if members.len()>1 {
+            if candidates.len()!=1 {return Ok(missing());}
+            return owned_metrics::read_chain(store,engine,&types,&candidates[0].cell,&members[1..],path);
+        }
+        if candidates.len()==1 {binding=binding_descriptor(&crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()},&candidates[0].cell,&json!(name),&candidates[0].metadata,None);}
         let value=engine.request(json!({"operation":"module_graph","method":"namespace_member","namespace":namespace,"name":name}))?;
-        let Some(mut current)=value.as_u64() else {return Ok(missing())};
-        let object=store.read_definition(current)?;
-        if let Some(candidate)=store.cell_candidates(namespace,name)?.into_iter().find(|candidate|object["cell"]==candidate.cell.0) {
-            binding=binding_descriptor(&crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()},&candidate.cell,&json!(name),&candidate.metadata,None);
-        }
-        for (index,part) in members[1..].iter().enumerate() {
-            let name=part.as_str().unwrap_or("");
-            let receiver=store.read_definition(current)?;
-            if !matches!(receiver["kind"].as_str(),Some("Dimension"|"Expression")) {return Ok(missing())}
-            let selection=engine.request(json!({"operation":"module_graph","method":"editor_candidates","receiver":current,"scope":{"path":path}}))?;
-            let best=selection["response"]["value"]["entries"][name]["best"].as_array();
-            let Some(best)=best.filter(|items|items.len()==1) else {return Ok(missing())};
-            let Some(candidate)=selection["candidates"].as_array().into_iter().flatten().find(|c|c["id"]==best[0]["id"]) else {return Ok(missing())};
-            if index+2==members.len() {if let Some(cell)=candidate["cell"].as_str() {
-                if let Some(packet)=owned_metric_packet(store,engine,&types,&crate::storage::CellId(cell.into()),name,path,&candidate["binding"])? {return Ok(packet);}
-            }}
-            let Some(child)=candidate["reference"].as_u64() else {return Ok(missing())};
-            binding=candidate["binding"].clone();
-            current=child;
-        }
+        let Some(current)=value.as_u64() else {return Ok(missing())};
         current
     };
     let object = store.read_definition(id)?;
