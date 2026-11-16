@@ -198,17 +198,7 @@ impl Graph {
                     None,
                 )
             }
-            Member::Declaration {descriptor,selected,formula} => {
-                // The private dot lowering already handles narrowing/rebase.
-                // It does not reintroduce public metric(receiver) application.
-                if descriptor["declaration"].is_u64() && formula.literals["lookup"].get("condition").is_none() {
-                    let mut input=receiver.clone();
-                    for side in selected["path"].as_array().ok_or("missing member projection")? {input=self.project_component(&input,text(side)?,true)?;}
-                    let applied=self.apply_member_declaration(&input,&descriptor)?;
-                    let native=metric_id(&applied)?;
-                    let dtype=applied["public"]["value"]["returns"].as_str().unwrap_or_else(||descriptor["result"].as_str().unwrap());
-                    return self.expression_result_formula(record,receiver,native,dtype,"member",formula,None);
-                }
+            Member::Declaration {formula,..} => {
                 let cell=complete_record(record,formula)?;
                 let facade=self.cell_view(&cell,None)?;
                 self.cells.insert(facade,cell);
@@ -232,13 +222,6 @@ impl Graph {
             Member::Namespace => self.member_namespace(record, receiver.clone(), name),
             Member::Operation { hidden } => self.method(record, receiver.clone(), name, hidden),
         }
-    }
-    fn apply_member_declaration(&self,receiver:&Expression,descriptor:&Value)->Result<Value> {
-        let raw=crate::catalog::metric_data(receiver.raw)?;let mut request=self.semantics()?;
-        request["left"]=json!(self.member_receiver_type(receiver)?);request["receiver_metric"]=json!(receiver.raw);
-        let fact=if receiver.dimension {raw.fields.get("__fact").or_else(||raw.fields.get("id")).copied()}else{Some(receiver.raw)};
-        request["application"]=json!({"dimension":receiver.dimension,"domain_chain":[receiver.dtype],"builtins":request["builtins"],"fact":fact,"projection":receiver.projection.is_some(),"projection_fields":receiver.projection});
-        crate::lookup::apply_member(&request,descriptor)?.ok_or_else(||"metric declaration has no dot application".into())
     }
     fn method(
         &mut self,
@@ -309,18 +292,6 @@ impl Graph {
             &json!({"method":"interface","groups":storage["capabilities"],"kind":storage["kind"],"shape":raw.shape,
             "dimension_kind":if receiver.dimension{"dimension"}else{"expression"},"temporal_kind":if receiver.dimension{Value::Null}else{temporal["kind"].clone()}}),
         )
-    }
-    fn member_receiver_type(&self, receiver: &Expression) -> Result<String> {
-        Ok(if let Some(declaration) = receiver.declaration {
-            let syntax = read(declaration)?["syntax"].clone();
-            if syntax["identity"] == true || syntax["inverse"] == true && syntax["name"] == "id" {
-                key(integer(&syntax["domain"])?)?
-            } else {
-                receiver.dtype.clone()
-            }
-        } else {
-            receiver.dtype.clone()
-        })
     }
     pub(super) fn lookup_record(
         &self,

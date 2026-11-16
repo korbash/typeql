@@ -72,22 +72,7 @@ impl Evaluator {
                 if inputs.len()!=2 {return Err(format!("{} metric {}",if inputs.len()>2 {"ambiguous"} else {"no"},formula.literals["lookup"]["name"].as_str().unwrap_or("" )).into());}
                 let (receiver_id,receiver)=input(0)?;
                 let (selected_id,selected)=input(1)?;
-                let (plan,dtype)=match (&selected.value,&selected.r#type) {
-                    (Value::Metric(plan),StaticType::Metric(dtype))=>(plan,dtype),
-                    _=>return Err("selected member is not a metric".into()),
-                };
-                let receiver_type=set_type(receiver)?.restore(&mut self.sets)?;
-                let domain=dtype.domain.restore(&mut self.sets)?;
-                let returns=dtype.result.restore(&mut self.sets)?;
-                let result=crate::semantics::evaluate(&mut self.sets,&serde_json::json!({"method":"application_result","left":receiver_type,"domain":domain,"result":returns,
-                    "null":self.types.get("Null")?,"domain_chain":[receiver_type],"dimension":matches!(receiver.r#type,StaticType::Set(_)),"formula":true}))?;
-                let returns=result["type"].as_str().ok_or("member application lost its result type")?;
-                let nullable=!self.sets.disjoint(returns,self.types.get("Null")?)?;
-                let result=Type::capture(&self.sets,returns)?;
-                let domain=match &receiver.r#type {StaticType::Metric(dtype)=>dtype.domain.clone(),StaticType::Set(dtype)=>dtype.clone(),_=>return Err("member receiver is not a dimension or metric".into())};
-                let expression=Expr::Apply{function:selected_id.clone(),receiver:receiver_id.clone()};
-                let mut properties=plan.properties.clone();properties.nullable=nullable;
-                Completed::new(Value::Metric(MetricPlan{shape:plan.shape,source:Source::Input(receiver_id.clone()),formula:expression.clone(),expression,properties,unique:plan.unique}),StaticType::Metric(MetricType{domain,result}))
+                self.application(receiver_id,receiver,selected_id,selected,fetch)
             }
             "lookup-read" if formula.literals["lookup"]["method"]=="value" => {
                 if inputs.len()!=1 {return Err(format!("no namespace export {}.{}",formula.literals["lookup"]["binding"]["namespace"].as_str().unwrap_or(""),formula.literals["lookup"]["binding"]["name"].as_str().unwrap_or("")).into());}
@@ -140,18 +125,30 @@ impl Evaluator {
                     properties:Properties{nullable,unused:formula.literals["unused"]==true,unused_origins:None},unique}),StaticType::Metric(MetricType{domain,result:returns}))
             }
             "formula" => {
-                let (domain_id,domain)=input(0)?;
-                let domain=set_type(domain)?;
+                let (domain_id,domain_input)=input(0)?;
+                let domain=set_type(domain_input)?;
                 let (body_id,body)=input(1)?;
-                let returns=if inputs.len()>2 {set_type(&input(2)?.1)?}else{set_type(body)?};
-                let body_type=set_type(body)?.restore(&mut self.sets)?;
+                // A body on its own Group/Filter is evaluated at the declared
+                // argument through the same composition kernel. Unit bodies
+                // are independent values, just like literal constants.
+                let mut expression=Expr::Input(body_id.clone());
+                let body=if let StaticType::Metric(dtype)=&body.r#type {
+                    let body_domain=dtype.domain.restore(&mut self.sets)?;
+                    let unit=Type::Base(BaseIdentity::Builtin(crate::semantic_plan::identity::BuiltinKind::Unit)).restore(&mut self.sets)?;
+                    if !self.sets.subtype(&body_domain,&unit)? {
+                        let applied=self.application(domain_id,domain_input,body_id,body,fetch)?;
+                        if let Value::Metric(plan)=&applied.value {expression=plan.expression.clone();}
+                        applied
+                    }else{body.clone()}
+                }else{body.clone()};
+                let returns=if inputs.len()>2 {set_type(&input(2)?.1)?}else{set_type(&body)?};
+                let body_type=set_type(&body)?.restore(&mut self.sets)?;
                 let returns_key=returns.restore(&mut self.sets)?;
                 if !self.sets.subtype(&body_type,&returns_key)? {return Err("metric formula has incompatible result type".into());}
                 let nullable=!self.sets.disjoint(&returns_key,self.types.get("Null")?)?;
                 let unique=formula.literals["unique"]==true;
                 if unique && nullable {return Err("invertible metric cannot return null on its domain".into());}
                 let unused=matches!(&body.value,Value::Metric(plan) if plan.properties.unused);
-                let expression=Expr::Input(body_id.clone());
                 Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain_id.clone()),formula:expression.clone(),expression,
                     properties:Properties{nullable,unused,unused_origins:None},unique}),StaticType::Metric(MetricType{domain,result:returns}))
             }

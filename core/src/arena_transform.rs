@@ -145,6 +145,7 @@ pub(crate) fn transform<S: Store>(
 }
 
 /// Same-name fields take precedence, then the first matching formula key.
+#[cfg(test)]
 pub(crate) fn rebase_names(
     source: &[(String, Option<String>)],
     target: &[(String, Option<String>)],
@@ -256,6 +257,7 @@ impl Store for Registered<'_> {
 
 /// No context helper is invoked while these borrows are held: Store methods
 /// access the two already-borrowed typed stores directly.
+#[cfg(test)]
 pub(crate) fn registered(roots: &[Id], operation: &Transform) -> Result<Vec<Id>> {
     crate::context::with(|context| {
         let catalog = context.catalog.borrow();
@@ -521,6 +523,7 @@ impl<S: Store> Keys<'_, S> {
 }
 
 /// Measures only the internal metric transformation, including its field keys.
+#[cfg(test)]
 pub(crate) fn metric_transform<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     crate::context::with(|context| {
         struct Scope<'a>(&'a crate::diagnostics::Stats);

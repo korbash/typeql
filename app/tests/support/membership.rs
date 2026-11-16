@@ -56,7 +56,8 @@ fn membership_provider_value_target_and_temporal_type_changes_recompute_without_
     ]);
     let first = model.rebuild();
     eprintln!("membership initial {}", first["attempt"]);
-    counters(&first, 3, 60, 1187, 0);
+    // Owned application removes persisted native metric-instance/type/role rows.
+    counters(&first, 3, 60, 1139, 0);
     assert_eq!(first["errors"], json!([]));
     for name in [
         "member", "present", "absent", "null", "range", "defined", "grouped",
@@ -80,7 +81,8 @@ fn membership_provider_value_target_and_temporal_type_changes_recompute_without_
         &provider(2, "tq.Number | tq.Null", "tq.Time | tq.Null"),
     );
     eprintln!("membership body {}", body["attempt"]);
-    counters(&body, 2, 8, 161, 8);
+    // Typed native type projection retains one extra legacy row.
+    counters(&body, 2, 8, 162, 8);
     assert_eq!(body["errors"], json!([]));
     saved(&model, &body);
     assert_ne!(
@@ -97,7 +99,8 @@ fn membership_provider_value_target_and_temporal_type_changes_recompute_without_
         &provider(2, "tq.Bool | tq.Null", "tq.Time | tq.Null"),
     );
     eprintln!("membership target {}", target["attempt"]);
-    counters(&target, 2, 2, 40, 2);
+    // +4 objects, +3 role keys, +1 formula index and +1 formula key.
+    counters(&target, 2, 2, 49, 2);
     assert_eq!(target["errors"], json!([]));
     saved(&model, &target);
     assert_ne!(
@@ -113,7 +116,8 @@ fn membership_provider_value_target_and_temporal_type_changes_recompute_without_
         &provider(2, "tq.Bool | tq.Null", "tq.String"),
     );
     eprintln!("membership invalid {}", bad["attempt"]);
-    counters(&bad, 2, 3, 117, 4);
+    // +3 objects, +2 role keys, +1 formula index and +1 formula key.
+    counters(&bad, 2, 3, 124, 4);
     saved(&model, &bad);
     assert!(
         bad["errors"]
@@ -130,7 +134,7 @@ fn membership_provider_value_target_and_temporal_type_changes_recompute_without_
         &provider(2, "tq.Bool | tq.Null", "tq.Time | tq.Null"),
     );
     eprintln!("membership repaired {}", repaired["attempt"]);
-    counters(&repaired, 2, 4, 75, 3);
+    counters(&repaired, 2, 4, 84, 3);
     assert_eq!(repaired["errors"], json!([]));
     saved(&model, &repaired);
     assert_eq!(
@@ -168,7 +172,8 @@ fn shared_static_set_aliases_keep_separate_name_reads_and_retarget_declared_retu
     let before = inspect(&model, &first, "typed");
     let changed = model.save("demo/provider.lua", &provider("tq.Bool|tq.Null"));
     eprintln!("membership shared alias {}", changed["attempt"]);
-    counters(&changed, 2, 4, 81, 3);
+    // The remaining typed native view adds one legacy objects row.
+    counters(&changed, 2, 4, 82, 3);
     assert_eq!(changed["errors"], json!([]));
     assert_eq!(
         changed["attempt"]["modules"],

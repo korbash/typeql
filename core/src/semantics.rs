@@ -447,56 +447,6 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
             Ok(json!({"kind":kind,"capabilities":storage_capabilities(e,t,&kind)?}))
         }
         "scalar_result" => Ok(json!(scalar_type(e, t, null, r["add_null"] == true)?)),
-        "application" | "application_result" => {
-            let domain = r["domain"].as_str().ok_or("missing metric domain")?;
-            let result = r["result"].as_str().ok_or("missing metric result")?;
-            let nonnull = clean(e, t, null)?;
-            let full = e.subtype(&nonnull, domain)?;
-            let nullable = !e.disjoint(t, null)?;
-            let same = r["domain_chain"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|v| v.as_str() == Some(domain));
-            let action = if e.disjoint(&nonnull, domain)? {
-                "null"
-            } else if r["lifted"] == true {
-                "lifted"
-            } else if r["formula"] == true
-                && r["dimension"] == true
-                && same
-                && (r["internal_field"] == true
-                    || r["catalog_member"] == true && r["public_field"] == true)
-            {
-                "local_formula"
-            } else if r["formula"] == true {
-                "pullback"
-            } else if r["projection"] == true && same {
-                "projection"
-            } else if r["dimension"] == true && same && r["internal_field"] == true {
-                "local"
-            } else if r["identity"] == true {
-                "identity"
-            } else {
-                "property"
-            };
-            let mut returns = result.to_owned();
-            if r["identity"] != true {
-                if let Some(inferred) = r["inferred"].as_str() {
-                    if e.subtype(inferred, result)? {
-                        returns = inferred.into();
-                    }
-                }
-            }
-            if !full || nullable {
-                returns = e.combine("union", &returns, null)?;
-            }
-            if action == "null" { returns = null.into(); }
-            Ok(
-                json!({"action":action,"type":returns,"identity_input":r["dimension"]==true&&!same,
-                "guard_domain":!full&&r["lifted"]!=true,"guard_null":r["formula"]==true&&nullable}),
-            )
-        }
         "fact_equal" => Ok(json!(
             e.carrier(t)? == e.carrier(r["right"].as_str().ok_or("missing fact type")?)?
                 && r["value"] == r["other_value"]
@@ -858,31 +808,6 @@ mod storage_tests {
 /// Public integer result rule shared by declaration and owned operation adapters.
 pub(crate) fn integer_operation(name:&str, precision:Option<f64>)->bool {
     matches!(name,"floor"|"ceil"|"row_number") || name=="round" && precision.unwrap_or(0.)<=0.
-}
-
-#[cfg(test)]
-mod application_tests {
-    use super::*;
-    #[test]
-    fn a_proven_null_application_has_only_null_even_with_an_inferred_fallback() {
-        let mut e=Engine::default();
-        for node in json!([
-            {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
-            {"key":"number","tag":"atom","name":"Number","primitive":"number"},
-            {"key":"null","tag":"atom","name":"Null","primitive":"null"},
-            {"key":"inside","tag":"atom","name":"Inside","namespace":"demo"},
-            {"key":"outside","tag":"atom","name":"Outside","namespace":"demo"}
-        ]).as_array().unwrap(){e.insert(serde_json::from_value(node.clone()).unwrap()).unwrap();}
-        let zero=crate::membership::literal(&mut e,&json!(0),"number").unwrap();
-        for method in ["application","application_result"] {
-            for (receiver,expected) in [("null","null"),("outside","null"),("inside",zero.as_str())] {
-                let result=evaluate(&mut e,&json!({"method":method,"left":receiver,"domain":"inside","result":"number","inferred":zero,"null":"null","formula":true,"dimension":true,"domain_chain":[receiver]})).unwrap();
-                let actual=result["type"].as_str().unwrap();
-                assert!(e.subtype(actual,expected).unwrap() && e.subtype(expected,actual).unwrap(),"{result}");
-                assert_eq!(result["action"]=="null",receiver!="inside");
-            }
-        }
-    }
 }
 
 /// The named product rule used by set requests and owned value construction.

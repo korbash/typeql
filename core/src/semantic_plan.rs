@@ -8,6 +8,7 @@ pub(crate) mod dates;
 pub(crate) mod membership;
 pub(crate) mod product;
 pub(crate) mod aggregate;
+pub(crate) mod application;
 pub(crate) mod inference;
 pub(crate) mod presentation;
 mod types;

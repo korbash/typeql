@@ -11,6 +11,7 @@ use crate::{
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 mod declarations;
+mod application;
 mod basic;
 mod membership;
 mod product;
@@ -84,6 +85,7 @@ impl Evaluator {
             "contains" => self.membership(formula,&mut fetch),
             "call" if formula.literals["method"]=="parameter" => self.parameter(formula,&mut fetch),
             "call" if formula.literals["method"]=="contains" && self.range_call(formula,&mut fetch)? => self.range_contains(formula,&mut fetch),
+            "call" if formula.literals["method"]=="at" => self.application_call(formula,&mut fetch),
             "unary" | "call" => self.basic(formula,&mut fetch),
             "scope" | "lookup-read" | "set" | "dimension" | "source-field" | "identity-field" | "identity-representation" | "literal" | "formula" | "namespace" | "composition" | "member" => self.declaration(formula, &mut fetch),
             operation => {
@@ -277,6 +279,7 @@ impl Evaluator {
 #[cfg(test)]
 mod tests {
     mod aggregate;
+    mod application;
     mod dates;
     mod membership;
     use super::*;
@@ -528,11 +531,13 @@ mod tests {
             assert_ne!(compile("one.items"),compile("two.items"));
             assert_eq!(cells[&total].0.id().unwrap(),formula_id);
             assert_eq!(cells[&total].1.type_hash,type_hash,"physical binding cannot decide logical coalesce type");
-            for receiver_type in [types["Null"].clone(),Type::Base(BaseIdentity::Declared(NominalDeclKey{namespace:"demo".into(),name:"Outside".into()}))] {
+            for (receiver_type,is_null) in [(types["Null"].clone(),true),(Type::Base(BaseIdentity::Declared(NominalDeclKey{namespace:"demo".into(),name:"Outside".into()})),false)] {
                 let receiver=insert(&mut cells,CellFormula{operation:"test-receiver".into(),inputs:vec![],literals:json!({"type":receiver_type})},
                     Completed::new(Value::Set{plan:SetPlan::Static(receiver_type.clone()),source:Some(Source::Nominal{domain:receiver_type.clone()})},StaticType::Set(receiver_type.clone())).unwrap());
                 let application=CellFormula{operation:"member".into(),inputs:vec![CellInput::Cell(receiver),CellInput::Cell(total.clone())],literals:json!({})};
-                let applied=evaluate(&mut evaluator,&application,&cells);let StaticType::Metric(t)=applied.r#type else{panic!("applied metric")};
+                let applied=evaluate(&mut evaluator,&application,&cells);
+                if !is_null {assert!(matches!(applied.value,Value::Error(cause) if cause.contains("not applicable to receiver domain")));continue;}
+                let StaticType::Metric(t)=applied.r#type else{panic!("applied metric")};
                 let actual=t.result.restore(&mut evaluator.sets).unwrap();let null=evaluator.types.0["Null"].clone();
                 assert!(evaluator.sets.subtype(&actual,&null).unwrap() && evaluator.sets.subtype(&null,&actual).unwrap());
             }
@@ -567,10 +572,14 @@ mod tests {
                     assert!(matches!(&plan.expression,Expr::Node(n) if matches!(**n,Expression::Case{..})));
                     let total=insert(&mut cells,formula,result);
                     use crate::semantic_plan::identity::{BaseIdentity,NominalDeclKey};
-                    for receiver_type in [types["Null"].clone(),Type::Base(BaseIdentity::Declared(NominalDeclKey{namespace:"demo".into(),name:"Outside".into()}))] {
+                    for (receiver_type,is_null) in [(types["Null"].clone(),true),(Type::Base(BaseIdentity::Declared(NominalDeclKey{namespace:"demo".into(),name:"Outside".into()})),false)] {
                         let receiver=insert(&mut cells,CellFormula{operation:"test-receiver".into(),inputs:vec![],literals:json!({"type":receiver_type})},Completed::new(Value::Set{plan:SetPlan::Static(receiver_type.clone()),source:Some(Source::Nominal{domain:receiver_type.clone()})},StaticType::Set(receiver_type)).unwrap());
                         let application=CellFormula{operation:"member".into(),inputs:vec![CellInput::Cell(receiver),CellInput::Cell(total.clone())],literals:json!({})};
                         let applied=evaluate(&mut evaluator,&application,&cells);
+                        if !is_null {
+                            assert!(matches!(applied.value,Value::Error(cause) if cause.contains("not applicable to receiver domain")));
+                            continue;
+                        }
                         let StaticType::Metric(t)=applied.r#type else{panic!("application")};
                         let actual=t.result.restore(&mut evaluator.sets).unwrap();
                         assert!(evaluator.sets.subtype(&actual,&null).unwrap() && evaluator.sets.subtype(&null,&actual).unwrap());

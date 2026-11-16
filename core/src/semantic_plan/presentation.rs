@@ -28,6 +28,7 @@ pub(crate) fn graph(
         cells: BTreeMap::new(),
         active: BTreeSet::new(),
         native: None,
+        pullbacks: Vec::new(),
     };
     let (formula, value) = view.load(cell)?;
     let source = match &value.value {
@@ -71,6 +72,7 @@ pub(crate) fn native(
         cells: BTreeMap::new(),
         active: BTreeSet::new(),
         native: Some(allocate),
+        pullbacks: Vec::new(),
     };
     let (formula, value) = view.load(cell)?;
     let Value::Metric(plan) = value.value else {
@@ -85,7 +87,15 @@ pub(crate) fn native(
         source,
     })
 }
+/// A transient lowering substitution, never a stored cell or type decision.
+struct Pullback {
+    from: super::values::ResolvedSourceKey,
+    parent: usize,
+    source: model::Source,
+    row: bool,
+}
 struct View<'a, R, B> {
+    pullbacks: Vec<Pullback>,
     fetch: R,
     binding: B,
     native: Option<&'a mut dyn FnMut(crate::formula::Expression) -> Result<usize>>,
@@ -117,7 +127,7 @@ where
         }
     }
     fn cell(&mut self, id: &CellId) -> Result<usize> {
-        if let Some(result) = self.cells.get(id) {
+        if let Some(result) = self.cells.get(id).filter(|_| self.pullbacks.is_empty()) {
             return Ok(*result);
         }
         if !self.active.insert(id.clone()) {
@@ -140,7 +150,9 @@ where
         };
         let result = self.expression(id, &formula, expression)?;
         self.active.remove(id);
-        self.cells.insert(id.clone(), result);
+        if self.pullbacks.is_empty() {
+            self.cells.insert(id.clone(), result);
+        }
         Ok(result)
     }
     fn expression(
@@ -166,42 +178,72 @@ where
             Expr::Apply { function, receiver } => {
                 Self::checked(formula, &function)?;
                 Self::checked(formula, &receiver)?;
-                let (function_formula, function_value) = self.load(&function)?;
-                let (receiver_formula, receiver_value) = self.load(&receiver)?;
-                let function_source = match &function_value.value {
-                    Value::Metric(plan) => &plan.source,
-                    Value::Error(cause) => return Err(cause.clone().into()),
-                    _ => return Err("application input is not a function".into()),
-                };
-                let receiver_source = match &receiver_value.value {
-                    Value::Set {
-                        source: Some(source),
-                        ..
-                    } => source,
-                    _ => {
-                        return Err(crate::CoreError::Internal(
-                            "owned pullback presentation is not connected yet".into(),
-                        ))
-                    }
-                };
-                let function_source =
-                    super::values::resolve_source(function_source, &function_formula, |id| {
-                        let (formula, value) = self.load(id)?;
-                        Ok((formula, value.value))
-                    })?;
-                let receiver_source =
-                    super::values::resolve_source(receiver_source, &receiver_formula, |id| {
-                        let (formula, value) = self.load(id)?;
-                        Ok((formula, value.value))
-                    })?;
-                if function_source.comparison_key()? != receiver_source.comparison_key()? {
-                    return Err(crate::CoreError::Internal(
-                        "owned projected application presentation is not connected yet".into(),
-                    ));
-                }
-                self.cell(&function)
+                self.apply(&function, &receiver)
             }
             Expr::Node(node) => {
+                if let crate::formula::Expression::Field { plan, name, .. } = node.as_ref() {
+                    let key = self.resolved_source_key(plan, formula)?;
+                    if let Some((parent, source, row)) = self
+                        .pullbacks
+                        .iter()
+                        .rev()
+                        .find(|p| p.from == key)
+                        .map(|p| (p.parent, p.source.clone(), p.row))
+                    {
+                        if matches!(
+                            formula.operation.as_str(),
+                            "identity-field" | "identity-representation"
+                        ) || name == "__typeql_fact_identity"
+                        {
+                            return Ok(parent);
+                        }
+                        let value = if row {
+                            crate::formula::Expression::Field {
+                                meta: Default::default(),
+                                plan: source.plan().ok_or("row pullback needs a plan source")?,
+                                name: name.clone(),
+                            }
+                        } else {
+                            let target = self.source(owner, formula, plan)?;
+                            crate::formula::Expression::Property {
+                                meta: crate::formula::Metadata {
+                                    target_plan: target.plan(),
+                                    source_type: Some(FormulaSource::Data(Box::new(target))),
+                                    ..Default::default()
+                                },
+                                parent,
+                                name: name.clone(),
+                            }
+                        };
+                        return self.allocate(value);
+                    }
+                    if name == "__typeql_fact_identity" {
+                        let source = self.source(owner, formula, plan)?;
+                        let mut population = &source;
+                        while population.tag == "filter" {
+                            population = population
+                                .input
+                                .as_deref()
+                                .ok_or("filter source lost its input")?;
+                        }
+                        if population.tag == "group" {
+                            return match population.dimensions.as_slice() {
+                                [key] => Ok(*key),
+                                keys if !keys.is_empty() => {
+                                    self.allocate(crate::formula::Expression::Call {
+                                        meta: Default::default(),
+                                        name: "tuple".into(),
+                                        arguments: keys.to_vec(),
+                                    })
+                                }
+                                _ => self.allocate(crate::formula::Expression::Literal {
+                                    meta: Default::default(),
+                                    value: 1.into(),
+                                }),
+                            };
+                        }
+                    }
+                }
                 // Convert the three typed reference families separately so the
                 // mapper never has aliases to mutable view state. No JSON walk.
                 let mut expressions = Vec::new();
@@ -209,7 +251,19 @@ where
                 let mut sources = Vec::new();
                 node.visit_refs(
                     &mut |value| {
-                        expressions.push(value.clone());
+                        let independent = match node.as_ref() {
+                            crate::formula::Expression::Aggregate { .. } => true,
+                            crate::formula::Expression::InQuery { candidate, .. } => {
+                                std::ptr::eq(value, candidate)
+                            }
+                            crate::formula::Expression::MetricRelation {
+                                key,
+                                value: metric,
+                                ..
+                            } => std::ptr::eq(value, key) || std::ptr::eq(value, metric),
+                            _ => false,
+                        };
+                        expressions.push((value.clone(), independent));
                         Ok(())
                     },
                     &mut |value| {
@@ -223,7 +277,13 @@ where
                 )?;
                 let mut expressions = expressions
                     .into_iter()
-                    .map(|value| self.expression(owner, formula, value))
+                    .map(|(value, independent)| {
+                        if independent {
+                            self.independent(|view| view.expression(owner, formula, value))
+                        } else {
+                            self.expression(owner, formula, value)
+                        }
+                    })
                     .collect::<Result<Vec<_>>>()?
                     .into_iter();
                 let mut plans = plans
@@ -275,12 +335,120 @@ where
                         });
                     }
                 }
-                match self.native.as_mut() {
-                    Some(allocate) => allocate(node),
-                    None => self.expressions.add(node),
-                }
+                self.allocate(node)
             }
         }
+    }
+    fn allocate(&mut self, node: crate::formula::Expression) -> Result<usize> {
+        match self.native.as_mut() {
+            Some(allocate) => allocate(node),
+            None => self.expressions.add(node),
+        }
+    }
+    /// Query populations bind their own inputs. Only an application's receiver
+    /// is substituted; candidate rows and aggregate/key/value sources stay local.
+    fn independent<T>(&mut self, lower: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let outer = std::mem::take(&mut self.pullbacks);
+        let result = lower(self);
+        self.pullbacks = outer;
+        result
+    }
+    fn resolved_source_key(
+        &mut self,
+        source: &Source,
+        formula: &CellFormula,
+    ) -> Result<super::values::ResolvedSourceKey> {
+        super::values::resolve_source(source, formula, |id| {
+            let (formula, value) = self.load(id)?;
+            Ok((formula, value.value))
+        })?
+        .comparison_key()
+    }
+    fn apply(&mut self, function: &CellId, receiver: &CellId) -> Result<usize> {
+        let (function_formula, function_value) = self.load(function)?;
+        let (receiver_formula, receiver_value) = self.load(receiver)?;
+        let function_source = match function_value.value {
+            Value::Metric(plan) => plan.source,
+            Value::Error(cause) => return Err(cause.into()),
+            _ => return Err("application input is not a function".into()),
+        };
+        let (receiver_source, mut row) = match receiver_value.value {
+            Value::Metric(plan) => (plan.source, false),
+            Value::Set {
+                source: Some(source),
+                ..
+            } => (source, true),
+            Value::Literal { .. } => (Source::Unit, false),
+            Value::Error(cause) => return Err(cause.into()),
+            _ => return Err("application receiver has no logical source".into()),
+        };
+        let from = super::values::resolve_source(&function_source, &function_formula, |id| {
+            let (formula, value) = self.load(id)?;
+            Ok((formula, value.value))
+        })?;
+        let from_key = from.comparison_key()?;
+        let receiver_key = self.resolved_source_key(&receiver_source, &receiver_formula)?;
+        // An identity dimension application retains the function's exact source.
+        if row && from_key == receiver_key {
+            return self.cell(function);
+        }
+        let parent = self.cell(receiver)?;
+        let mut source = self.source(receiver, &receiver_formula, &receiver_source)?;
+        if row {
+            if let Some(outer) = self
+                .pullbacks
+                .iter()
+                .rev()
+                .find(|outer| outer.from == receiver_key)
+            {
+                // The formal dimension may already denote an outer scalar or
+                // rebased row. Continue that substitution instead of restoring it.
+                row = outer.row;
+                source = outer.source.clone();
+            }
+        }
+        // Group application is an exact lookup by its existing logical keys.
+        // The group input and its pre-group filters remain untouched.
+        let mut underlying = &from;
+        while let Source::Filter { input, .. } = underlying {
+            underlying = input;
+        }
+        if matches!(underlying, Source::Group { .. }) {
+            let target = self.source(function, &function_formula, &function_source)?;
+            let mut grouped = &target;
+            while grouped.tag == "filter" {
+                grouped = grouped
+                    .input
+                    .as_deref()
+                    .ok_or("filter source lost its input")?;
+            }
+            let key = match grouped.dimensions.as_slice() {
+                [key] => *key,
+                keys if !keys.is_empty() => self.allocate(crate::formula::Expression::Call {
+                    meta: Default::default(),
+                    name: "tuple".into(),
+                    arguments: keys.to_vec(),
+                })?,
+                _ => return self.cell(function),
+            };
+            let value = self.independent(|view| view.cell(function))?;
+            return self.allocate(crate::formula::Expression::MetricRelation {
+                meta: Default::default(),
+                parent,
+                key,
+                value,
+                value_source: FormulaSource::Data(Box::new(target)),
+            });
+        }
+        self.pullbacks.push(Pullback {
+            from: underlying.comparison_key()?,
+            parent,
+            source,
+            row,
+        });
+        let result = self.cell(function);
+        self.pullbacks.pop();
+        result
     }
     fn source_key(&mut self, source: &Source, formula: &CellFormula) -> Result<String> {
         use sha2::{Digest, Sha256};
@@ -294,6 +462,14 @@ where
         ))
     }
     fn source(
+        &mut self,
+        owner: &CellId,
+        formula: &CellFormula,
+        source: &Source,
+    ) -> Result<model::Source> {
+        self.independent(|view| view.source_inner(owner, formula, source))
+    }
+    fn source_inner(
         &mut self,
         owner: &CellId,
         formula: &CellFormula,

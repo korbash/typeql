@@ -35,7 +35,8 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
         first["attempt"]
     );
     assert_eq!(first["errors"], json!([]));
-    counters(&first, 3, 57, 1035, 0);
+    // Owned application removes persisted native metric-instance/type/role rows.
+    counters(&first, 3, 57, 1018, 0);
     let total = inspect(&model, &first, "total");
     assert_eq!(total["formula"]["operation"], "call");
     assert_eq!(total["formula"]["literals"]["method"], "sum");
@@ -77,7 +78,8 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     let changed_key = model.save("demo/provider.lua", &key);
     assert_eq!(changed_key["errors"], json!([]));
     assert_consumer_unchanged(&model, &changed_key);
-    counters(&changed_key, 2, 13, 236, 13);
+    // Logical cells are unchanged; typed source views retain eight extra legacy rows.
+    counters(&changed_key, 2, 13, 244, 13);
     eprintln!("aggregate key change: {}", changed_key["attempt"]);
     let keyed = inspect(&model, &changed_key, "total");
     assert_eq!(
@@ -112,7 +114,8 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     let repaired = model.save("demo/provider.lua", &key);
     assert_eq!(repaired["errors"], json!([]));
     assert_consumer_unchanged(&model, &repaired);
-    counters(&repaired, 2, 11, 168, 10);
+    // +3 objects, +3 role keys, +1 formula index and +1 formula key.
+    counters(&repaired, 2, 11, 176, 10);
     eprintln!("aggregate repair: {}", repaired["attempt"]);
     assert_eq!(
         named(&repaired, "out", "total"),

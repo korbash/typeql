@@ -26,6 +26,86 @@ pub(super) fn proven_fixture(mut value:Value) -> Value {
     walk(&mut value,&keys);value
 }
 
+#[test]
+fn conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbacks() {
+    use crate::semantic_plan::{identity::{BaseIdentity,BuiltinKind},values::{StaticType,Value as OwnedValue}};
+    let boolean=BaseIdentity::Builtin(BuiltinKind::Bool).key().unwrap();
+    let mut engine=crate::Engine::memory().unwrap();engine.command("begin").unwrap();
+    engine.request(proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+        {"kind":"project","ref":"@typeql:p","model":true,"sets":[
+            {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
+            {"key":"number","tag":"atom","name":"Number","primitive":"number"},
+            {"key":"string","tag":"atom","name":"String","primitive":"string"},
+            {"key":"null","tag":"atom","name":"Null","primitive":"null"},
+            {"key":"record","tag":"atom","name":"Record","primitive":"record"},
+            {"key":boolean,"tag":"atom","name":"Bool","primitive":"boolean"}],
+            "builtins":[{"key":"number","name":"Number"},{"key":"string","name":"String"},{"key":"null","name":"Null"},{"key":"record","name":"Record"},{"key":boolean,"name":"Bool"}]},
+        {"kind":"dimension","ref":"@typeql:row","project":"@typeql:p","name":"ConditionalRow","representation":"number","record_type":"record","null":"null"},
+        {"kind":"field","ref":"@typeql:amount","project":"@typeql:p","domain":"@typeql:row","name":"amount","returns":"number","nullable":true,"null":"null","lowered":true},
+        {"kind":"field","ref":"@typeql:flag","project":"@typeql:p","domain":"@typeql:row","name":"flag","returns":boolean,"nullable":true,"null":"null","lowered":true},
+        {"kind":"field","ref":"@typeql:text","project":"@typeql:p","domain":"@typeql:row","name":"text","returns":"string","nullable":true,"null":"null","lowered":true},
+        {"kind":"field","ref":"@typeql:missing","project":"@typeql:p","domain":"@typeql:row","name":"missing","returns":"null","null":"null","lowered":true}
+    ]}))).unwrap();
+    engine.with(||crate::context::with(|c|->Result<()> {
+        let mut graph=c.module_graph.borrow_mut();graph.flush()?;
+        let domain=graph.reference_cell(&json!("@typeql:row"))?;
+        for name in ["amount","flag","text","missing"] {
+            let reference=json!(format!("@typeql:{name}"));let selected=graph.reference_cell(&reference)?;
+            let declaration=graph.expression(&reference)?;
+            let native=crate::catalog::metric_data(declaration.raw)?;
+            let field=crate::arena::typed(native.expression.unwrap())?.to_value();
+            assert_ne!(field["name"],name,"fixture must distinguish legacy internal and logical public field names");
+            let cell=complete(CellFormula {operation:"member".into(),inputs:vec![crate::storage::CellInput::Cell(domain.clone()),crate::storage::CellInput::Cell(selected)],literals:Value::Null})?;
+            let facade=graph.cell_view(&cell,None)?;
+            graph.cells.insert(facade,cell);graph.values.insert(format!("@typeql:input-{name}"),json!(facade));
+        }
+        Ok(())
+    })).unwrap();
+    engine.with(||crate::context::with(|c|->Result<()> {
+        let mut graph=c.module_graph.borrow_mut();
+        let call=|graph:&mut Graph,input:&Value,name:&str,arguments:Value,result:&str|->Result<()> {
+            let receiver=graph.expression(input)?;
+            let facade=handle("conditional-regression-method",&(&receiver.cell,name))?;
+            let mut dto=formulas::read(receiver.facade)?;
+            dto["syntax"]["method_name"]=json!(name);dto["syntax"]["method_receiver"]=json!(receiver.facade);
+            definition(facade,dto)?;
+            graph.cells.insert(facade,receiver.cell);
+            graph.formula(&json!({"kind":"call","ref":result,"callee":facade,"arguments":arguments}))
+        };
+        for (name,kind,literal) in [("amount","number",json!(0)),("flag","boolean",json!(false)),("text","string",json!("")),("missing","number",json!(0))] {
+            call(&mut graph,&json!(format!("@typeql:input-{name}")),"coalesce",json!([{"kind":kind,"value":literal}]),&format!("@typeql:result-{name}"))?;
+        }
+        call(&mut graph,&json!("@typeql:input-amount"),"is_not_null",json!([]),"@typeql:condition")?;
+        call(&mut graph,&json!("@typeql:condition"),"choose",json!([{"reference":"@typeql:input-amount"},{"kind":"number","value":0}]),"@typeql:result-choose")?;
+        call(&mut graph,&json!("@typeql:input-amount"),"where",json!([{"reference":"@typeql:condition"},{"kind":"number","value":0}]),"@typeql:result-where")?;
+        Ok(())
+    })).unwrap();
+    engine.with(||crate::context::with(|c|->Result<()> {
+        let graph=c.module_graph.borrow();
+        for (name,kind) in [("amount",BuiltinKind::Number),("flag",BuiltinKind::Bool),("text",BuiltinKind::String),("choose",BuiltinKind::Number),("where",BuiltinKind::Number)] {
+            let expression=graph.expression(&json!(format!("@typeql:result-{name}")))?;
+            let result=c.store.cell_result_required(&expression.cell)?;
+            let StaticType::Metric(dtype)=result.r#type else {panic!("metric result")};
+            let OwnedValue::Metric(plan)=result.value else {panic!("metric plan")};
+            assert!(!plan.properties.nullable);
+            let expected=BaseIdentity::Builtin(kind).key()?;
+            let saved=dtype.result.restore(&mut c.sets.borrow_mut())?;
+            let raw=crate::catalog::metric_data(expression.raw)?;
+            for actual in [&saved,&expression.dtype,&raw.returns] {
+                let equal={let mut sets=c.sets.borrow_mut();sets.subtype(actual,&expected)?&&sets.subtype(&expected,actual)?};
+                assert!(equal,
+                    "{name}: DTO and saved declared result must agree; got {actual}, expected {expected}");
+            }
+        }
+        let expression=graph.expression(&json!("@typeql:result-missing"))?;
+        let result=c.store.cell_result_required(&expression.cell)?;
+        let StaticType::Metric(dtype)=result.r#type else {panic!("metric result")};
+        let key=dtype.result.restore(&mut c.sets.borrow_mut())?;
+        assert_eq!(c.sets.borrow().node(&key)?.tag,"literal","a genuinely Null input keeps the exact fallback, rather than broadening it");
+        Ok(())
+    })).unwrap();
+}
+
 fn declarations(engine: &mut crate::Engine, line: u32, reversed: bool) -> Vec<Value> {
     let mut records = vec![
         json!({"kind":"project","ref":"@typeql:p","model":true,"sets":[

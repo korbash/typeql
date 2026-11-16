@@ -400,7 +400,10 @@ impl Compiler {
             for id in nodes {
                 let e = self.expr(id)?;
                 if e.tag() == "field" && e.id(crate::formula::Field::Plan)? == plan {
-                    names.insert(e.text(crate::formula::Field::Name)?.into());
+                    let name=e.text(crate::formula::Field::Name)?;
+                    names.insert(if name=="__typeql_fact_identity" {
+                        self.plan(plan)?.identity.ok_or("logical fact has no bound identity")?
+                    }else{name.into()});
                 } else if e.tag() == "property" {
                     if let Some(name) = self.local_property(id, plan)? {
                         names.insert(name);
@@ -514,7 +517,10 @@ impl Compiler {
                         *plan
                     )
                 })?;
-                format!("{}.{}", quote(alias), quote(name.as_str()))
+                let name=if name=="__typeql_fact_identity" {
+                    self.plan(*plan)?.identity.ok_or("logical fact has no bound identity")?
+                }else{name.clone()};
+                format!("{}.{}", quote(alias), quote(&name))
             }
             Expression::Null { .. } => "NULL".into(),
             Expression::Literal { value, meta, .. } => {
@@ -610,16 +616,20 @@ impl Compiler {
                 )
                 .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
                 let plan = source.plan().ok_or("IN query candidate has no row plan")?;
-                let wanted = self.required(&[*candidate], plan)?;
+                let mut expressions=vec![*candidate];
+                expressions.extend(source.dimension_filter);
+                let wanted = self.required(&expressions, plan)?;
                 let input = self.compile_plan(plan, Some(wanted))?;
                 let alias = self.alias(plan, "set");
                 let mut candidate_renderer = Renderer::at(plan, alias.clone());
                 let selected = self.render(*candidate, &mut candidate_renderer)?;
+                let predicate=source.dimension_filter.map(|predicate|self.render(predicate,&mut candidate_renderer)).transpose()?;
                 let mut lines = vec![
                     format!("SELECT {selected} AS \"__value\""),
                     format!("FROM {} AS {}", self.cte(&input, None), quote(&alias)),
                 ];
                 lines.extend(self.joins(&candidate_renderer)?);
+                if let Some(predicate)=predicate {lines.push(format!("WHERE {predicate}"));}
                 let candidates = self.cte(&lines.join("\n"), Some("candidates"));
                 format!(
                     "({} IN (SELECT \"__value\" FROM {candidates}))",
@@ -1575,7 +1585,7 @@ impl Compiler {
             .plan()
             .ok_or("SQL query requires at least one physical or constructed source")?;
         let (mut outer, inner) = self.levels(&entries)?;
-        if outer.is_empty() && source.tag == "group" {
+        if outer.is_empty() && (source.tag == "group" || source.dimension_filter.is_some()) {
             let mut data = BTreeMap::new();
             data.insert("dimensions".into(), json!(source.dimensions));
             if let Some(filter) = source.dimension_filter {

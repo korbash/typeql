@@ -1,0 +1,593 @@
+use super::*;
+use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
+fn nominal(name: &str) -> Type {
+    Type::Base(BaseIdentity::Declared(NominalDeclKey {
+        namespace: "demo".into(),
+        name: name.into(),
+    }))
+}
+fn subset(parent: &Type, name: &str) -> Type {
+    Type::OpaqueSubset {
+        declaration: NominalDeclKey {
+            namespace: "demo".into(),
+            name: name.into(),
+        },
+        parent: Box::new(parent.clone()),
+    }
+}
+fn set(cells: &mut Cells, dtype: &Type) -> CellId {
+    insert(
+        cells,
+        CellFormula {
+            operation: "fixture-set".into(),
+            inputs: vec![],
+            literals: json!(dtype),
+        },
+        Completed::new(
+            Value::Set {
+                plan: SetPlan::Static(dtype.clone()),
+                source: Some(Source::Nominal {
+                    domain: dtype.clone(),
+                }),
+            },
+            StaticType::Set(dtype.clone()),
+        )
+        .unwrap(),
+    )
+}
+fn nullable(e: &mut Evaluator, dtype: &Type) -> Type {
+    let dtype = dtype.restore(&mut e.sets).unwrap();
+    let null = e.types.0["Null"].clone();
+    let dtype = e.sets.combine("union", &dtype, &null).unwrap();
+    Type::capture(&e.sets, &dtype).unwrap()
+}
+fn field(
+    cells: &mut Cells,
+    source: &CellId,
+    domain: &Type,
+    result: &Type,
+    name: &str,
+    identity: bool,
+    optional: bool,
+) -> CellId {
+    let source_plan = Source::Input(source.clone());
+    let expression = Expr::Node(Box::new(Expression::Field {
+        meta: Metadata::default(),
+        plan: source_plan.clone(),
+        name: name.into(),
+    }));
+    insert(
+        cells,
+        CellFormula {
+            operation: if identity {
+                "identity-field"
+            } else {
+                "fixture-field"
+            }
+            .into(),
+            inputs: vec![CellInput::Cell(source.clone())],
+            literals: json!({"column":name,"result":result}),
+        },
+        Completed::new(
+            Value::Metric(MetricPlan {
+                shape: crate::model::MetricShape::Scalar,
+                source: source_plan,
+                expression: expression.clone(),
+                formula: expression,
+                properties: Properties {
+                    nullable: optional,
+                    unused: false,
+                    unused_origins: None,
+                },
+                unique: identity,
+            }),
+            StaticType::Metric(MetricType {
+                domain: domain.clone(),
+                result: result.clone(),
+            }),
+        )
+        .unwrap(),
+    )
+}
+fn member(receiver: &CellId, function: &CellId) -> CellFormula {
+    CellFormula {
+        operation: "member".into(),
+        inputs: vec![
+            CellInput::Cell(receiver.clone()),
+            CellInput::Cell(function.clone()),
+        ],
+        literals: Json::Null,
+    }
+}
+fn metric_plan(value: &Completed) -> &MetricPlan {
+    let Value::Metric(plan) = &value.value else {
+        panic!("{value:?}")
+    };
+    plan
+}
+fn graph(cells: &Cells, cell: &CellId) -> crate::sql::Graph {
+    crate::semantic_plan::presentation::graph(cell,"value","snowflake",|id|Ok(cells[id].clone()),|_,dtype| {
+        let name=match dtype {Type::Base(BaseIdentity::Declared(key))=>key.name.clone(),Type::OpaqueSubset {declaration,..}=>declaration.name.clone(),_=>"data".into()};
+        let table=format!("fixture.{name}");
+        let schema=["key_alias","user","site","amount","label"].into_iter().map(|column|json!({"name":column,"kind":if column=="label" {"string"}else{"number"},"unique":column=="key_alias","physical":{"table":table,"column":if column=="key_alias" {"id"}else{column}}})).collect::<Vec<_>>();
+        Ok(serde_json::from_value(json!({"id":0,"tag":"table","name":name,"table":table,"identity":"key_alias","schema":schema})).unwrap())
+    }).unwrap()
+}
+#[test]
+fn strict_application_checks_null_wider_disjoint_unknown_and_keeps_direct_sources() {
+    let (types, item) = setup();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let item_set = set(&mut cells, &item);
+    let narrow = subset(&item, "Narrow");
+    let narrow_set = set(&mut cells, &narrow);
+    let function = constant(&mut cells, &narrow_set, &narrow, &types["Integer"], 0);
+    let optional = nullable(&mut e, &item);
+    let receiver = field(&mut cells, &item_set, &item, &optional, "user", false, true);
+    for (receiver, guard_domain, guard_null) in [
+        (&narrow_set, false, false),
+        (&item_set, true, false),
+        (&receiver, true, true),
+    ] {
+        let f = member(receiver, &function);
+        let result = evaluate(&mut e, &f, &cells);
+        result.validate_inputs(&f).unwrap();
+        let plan = metric_plan(&result);
+        assert!(matches!(&plan.source,Source::Input(id) if id==receiver));
+        assert_eq!(plan.properties.nullable, guard_domain || guard_null);
+        let StaticType::Metric(dtype) = &result.r#type else {
+            panic!("metric")
+        };
+        assert_eq!(
+            dtype.domain.hash().unwrap(),
+            if receiver == &narrow_set {
+                narrow.hash().unwrap()
+            } else {
+                item.hash().unwrap()
+            }
+        );
+        let encoded = serde_json::to_value(&plan.expression).unwrap().to_string();
+        assert_eq!(encoded.contains("in_query"), guard_domain);
+        assert_eq!(encoded.contains("null_check"), guard_null);
+        assert!(encoded.contains(&function.0) && encoded.contains(&receiver.0));
+    }
+    let null = set(&mut cells, &types["Null"]);
+    let f = member(&null, &function);
+    let result = evaluate(&mut e, &f, &cells);
+    assert!(
+        matches!(&metric_plan(&result).expression,Expr::Node(node) if matches!(node.as_ref(),Expression::Null{..}))
+    );
+    let StaticType::Metric(dtype) = result.r#type else {
+        panic!("null metric")
+    };
+    assert_eq!(dtype.result.hash().unwrap(), types["Null"].hash().unwrap());
+    let other = set(&mut cells, &nominal("Other"));
+    assert!(
+        matches!(evaluate(&mut e,&member(&other,&function),&cells).value,Value::Error(cause) if cause.contains("not applicable"))
+    );
+    // Different opaque subsets can overlap; neither proof nor nullability is guessed.
+    let unknown = subset(&item, "Unknown");
+    let unknown = set(&mut cells, &unknown);
+    let result = evaluate(&mut e, &member(&unknown, &function), &cells);
+    assert!(metric_plan(&result).properties.nullable);
+    assert!(serde_json::to_value(&metric_plan(&result).expression)
+        .unwrap()
+        .to_string()
+        .contains("in_query"));
+}
+#[test]
+fn relation_chain_pullback_uses_selected_fields_identity_and_strict_constant_guards() {
+    let (types, deal) = setup();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let user = nominal("User");
+    let site = nominal("Site");
+    let deals = set(&mut cells, &deal);
+    let users = set(&mut cells, &user);
+    let sites = set(&mut cells, &site);
+    let optional_user = nullable(&mut e, &user);
+    let optional_site = nullable(&mut e, &site);
+    let buyer = field(
+        &mut cells,
+        &deals,
+        &deal,
+        &optional_user,
+        "user",
+        false,
+        true,
+    );
+    let user_site = field(
+        &mut cells,
+        &users,
+        &user,
+        &optional_site,
+        "site",
+        false,
+        true,
+    );
+    let site_label = field(
+        &mut cells,
+        &sites,
+        &site,
+        &types["String"],
+        "label",
+        false,
+        false,
+    );
+    let f = member(&buyer, &user_site);
+    let result = evaluate(&mut e, &f, &cells);
+    let user_site = insert(&mut cells, f, result);
+    let f = member(&user_site, &site_label);
+    let result = evaluate(&mut e, &f, &cells);
+    let StaticType::Metric(dtype) = &result.r#type else {
+        panic!("chain")
+    };
+    assert_eq!(dtype.domain.hash().unwrap(), deal.hash().unwrap());
+    assert!(matches!(&metric_plan(&result).source,Source::Input(id) if id==&user_site));
+    let chain = insert(&mut cells, f, result);
+    let g = graph(&cells, &chain);
+    let sql = crate::sql::compile_graph(g.clone()).unwrap()["sql"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        sql.contains("fixture") && sql.contains("User") && sql.contains("Site"),
+        "{sql}"
+    );
+    assert_eq!(sql.matches("LEFT JOIN").count(), 2, "{sql}");
+    assert!(
+        sql.contains("CASE WHEN") && sql.contains("IS NOT NULL"),
+        "{sql}"
+    );
+    let encoded = serde_json::to_value(&g.expressions).unwrap();
+    let nodes = encoded["nodes"].as_object().unwrap();
+    let properties = nodes
+        .values()
+        .filter(|node| node["tag"] == "property")
+        .collect::<Vec<_>>();
+    assert_eq!(properties.len(), 2);
+    assert!(properties.iter().any(|node| node["name"] == "site"));
+    assert!(properties.iter().any(|node| node["name"] == "label"));
+    let identity = field(&mut cells, &users, &user, &user, "id", true, false);
+    let f = member(&buyer, &identity);
+    let result = evaluate(&mut e, &f, &cells);
+    let identity = insert(&mut cells, f, result);
+    let sql = crate::sql::compile_graph(graph(&cells, &identity)).unwrap()["sql"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        !sql.contains("JOIN"),
+        "identity pullback must retain the receiver: {sql}"
+    );
+    let constant = constant(&mut cells, &users, &user, &types["Integer"], 42);
+    let f = member(&buyer, &constant);
+    let result = evaluate(&mut e, &f, &cells);
+    let constant = insert(&mut cells, f, result);
+    let sql = crate::sql::compile_graph(graph(&cells, &constant)).unwrap()["sql"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        sql.contains("CASE WHEN") && sql.contains("IS NOT NULL") && sql.contains("42"),
+        "{sql}"
+    );
+}
+#[test]
+fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
+    let (mut types, deal) = setup();
+    types.insert(
+        "Unit".into(),
+        Type::Base(BaseIdentity::Builtin(
+            crate::semantic_plan::identity::BuiltinKind::Unit,
+        )),
+    );
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let user = nominal("User");
+    let deals = set(&mut cells, &deal);
+    let users = set(&mut cells, &user);
+    let buyer = field(&mut cells, &deals, &deal, &user, "user", false, false);
+    let amount = field(
+        &mut cells,
+        &deals,
+        &deal,
+        &types["Integer"],
+        "amount",
+        false,
+        false,
+    );
+    let predicate = Expr::Node(Box::new(Expression::Compare {
+        meta: Metadata::default(),
+        operator: Operator::Greater,
+        left: Expr::Input(amount.clone()),
+        right: Expr::Node(Box::new(Expression::Literal {
+            meta: Metadata::default(),
+            value: json!(0),
+        })),
+    }));
+    let (mut f, mut value) = cells[&amount].clone();
+    f.operation = "filtered-amount".into();
+    let Value::Metric(plan) = &mut value.value else {
+        panic!("amount")
+    };
+    plan.source = Source::Filter {
+        input: Box::new(Source::Input(deals.clone())),
+        predicate,
+    };
+    f.inputs.push(CellInput::Cell(amount.clone()));
+    let filtered = insert(&mut cells, f, value);
+    // Group keys use the exact same filtered source, not just the same type.
+    let (mut f, mut value) = cells[&buyer].clone();
+    f.operation = "filtered-buyer".into();
+    let Value::Metric(plan) = &mut value.value else {
+        panic!("buyer")
+    };
+    plan.source = metric_plan(&cells[&filtered].1).source.clone();
+    f.inputs.push(CellInput::Cell(amount));
+    let key = insert(&mut cells, f, value);
+    let f = CellFormula {
+        operation: "call".into(),
+        inputs: vec![CellInput::Cell(filtered), CellInput::Cell(key)],
+        literals: json!({"method":"sum","arguments":[{"kind":"table","entries":{"s:by":{"input":1}}}]}),
+    };
+    let result = evaluate(&mut e, &f, &cells);
+    let group = insert(&mut cells, f, result);
+    let direct = member(&users, &group);
+    let result = evaluate(&mut e, &direct, &cells);
+    let direct = insert(&mut cells, direct, result);
+    let at = CellFormula {
+        operation: "call".into(),
+        inputs: vec![CellInput::Cell(group), CellInput::Cell(users)],
+        literals: json!({"method":"at","arguments":[{"input":1}]}),
+    };
+    let result = evaluate(&mut e, &at, &cells);
+    let at = insert(&mut cells, at, result);
+    let member_graph = graph(&cells, &direct);
+    let call_graph = graph(&cells, &at);
+    let sql = crate::sql::compile_graph(member_graph.clone()).unwrap()["sql"].clone();
+    assert_eq!(sql, crate::sql::compile_graph(call_graph).unwrap()["sql"]);
+    let sql = sql.as_str().unwrap();
+    assert!(
+        sql.contains("GROUP BY") && sql.contains("> 0") && sql.contains("JOIN"),
+        "{sql}"
+    );
+    let nodes = serde_json::to_value(member_graph.expressions).unwrap();
+    assert!(nodes["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .any(|node| node["tag"] == "metric_relation"));
+}
+
+#[test]
+fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fields() {
+    let (types, deal) = setup();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let user = nominal("User");
+    let deals = set(&mut cells, &deal);
+    let users = set(&mut cells, &user);
+    let buyer = field(&mut cells, &deals, &deal, &user, "user", false, false);
+    let label = field(
+        &mut cells,
+        &users,
+        &user,
+        &types["String"],
+        "label",
+        false,
+        false,
+    );
+    let amount = field(
+        &mut cells,
+        &users,
+        &user,
+        &types["Integer"],
+        "amount",
+        false,
+        false,
+    );
+    let source = Source::Filter {
+        input: Box::new(Source::Input(users.clone())),
+        predicate: Expr::Node(Box::new(Expression::Compare {
+            meta: Metadata::default(),
+            operator: Operator::Greater,
+            left: Expr::Input(amount.clone()),
+            right: Expr::Node(Box::new(Expression::Literal {
+                meta: Metadata::default(),
+                value: json!(0),
+            })),
+        })),
+    };
+    let (mut f, mut completed) = cells[&label].clone();
+    f.operation = "filtered-label".into();
+    f.inputs.push(CellInput::Cell(amount.clone()));
+    let Value::Metric(plan) = &mut completed.value else {
+        panic!("label")
+    };
+    plan.source = source.clone();
+    let filtered = insert(&mut cells, f, completed);
+    let f = member(&buyer, &filtered);
+    let result = evaluate(&mut e, &f, &cells);
+    result.validate_inputs(&f).unwrap();
+    assert!(
+        metric_plan(&result).properties.nullable,
+        "a conservative domain type cannot erase the exact filter"
+    );
+    let expression = serde_json::to_value(&metric_plan(&result).expression).unwrap();
+    assert!(expression.to_string().contains("in_query"));
+    assert!(
+        expression.to_string().contains(&filtered.0),
+        "the population stays a direct selected input"
+    );
+    let applied = insert(&mut cells, f, result);
+    let g = graph(&cells, &applied);
+    let mut unbound = g.clone();
+    for plan in &mut unbound.plans {
+        if plan.name == "User" {
+            plan.identity = None;
+        }
+    }
+    assert!(crate::sql::compile_graph(unbound)
+        .unwrap_err()
+        .to_string()
+        .contains("logical fact has no bound identity"));
+    let sql = crate::sql::compile_graph(g).unwrap()["sql"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        sql.contains("CASE WHEN")
+            && sql.contains("> 0")
+            && sql.contains("IN (")
+            && sql.contains("LEFT JOIN"),
+        "{sql}"
+    );
+    assert!(
+        sql.contains("key_alias") && !sql.contains("__typeql_fact_identity"),
+        "{sql}"
+    );
+    // A receiver already on the same exact filtered population needs no added
+    // nullability or population query, and retains the original predicate.
+    let filtered_set = insert(
+        &mut cells,
+        CellFormula {
+            operation: "filtered-set".into(),
+            inputs: vec![CellInput::Cell(users), CellInput::Cell(amount)],
+            literals: Json::Null,
+        },
+        Completed::new(
+            Value::Set {
+                plan: SetPlan::Static(user.clone()),
+                source: Some(source),
+            },
+            StaticType::Set(user),
+        )
+        .unwrap(),
+    );
+    let f = member(&filtered_set, &filtered);
+    let result = evaluate(&mut e, &f, &cells);
+    assert!(!metric_plan(&result).properties.nullable);
+    let applied = insert(&mut cells, f, result);
+    let sql = crate::sql::compile_graph(graph(&cells, &applied)).unwrap()["sql"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(sql.contains("> 0") && !sql.contains("LEFT JOIN"), "{sql}");
+}
+
+#[test]
+fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_populations() {
+    let (mut types, deal) = setup();
+    types.insert(
+        "Unit".into(),
+        Type::Base(BaseIdentity::Builtin(
+            crate::semantic_plan::identity::BuiltinKind::Unit,
+        )),
+    );
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let user = nominal("User");
+    let deals = set(&mut cells, &deal);
+    let users = set(&mut cells, &user);
+    let buyer = field(&mut cells, &deals, &deal, &user, "user", false, false);
+    let manager = field(&mut cells, &users, &user, &user, "user", false, false);
+    let amount = field(
+        &mut cells,
+        &users,
+        &user,
+        &types["Integer"],
+        "amount",
+        false,
+        false,
+    );
+    let sum = CellFormula {
+        operation: "call".into(),
+        inputs: vec![CellInput::Cell(amount.clone()), CellInput::Cell(manager)],
+        literals: json!({"method":"sum","arguments":[{"kind":"table","entries":{"s:by":{"input":1}}}]}),
+    };
+    let result = evaluate(&mut e, &sum, &cells);
+    let group = insert(&mut cells, sum, result);
+    let declaration = CellFormula {
+        operation: "formula".into(),
+        inputs: vec![
+            CellInput::Cell(users.clone()),
+            CellInput::Cell(group.clone()),
+        ],
+        literals: Json::Null,
+    };
+    let result = evaluate(&mut e, &declaration, &cells);
+    result.validate_inputs(&declaration).unwrap();
+    assert!(
+        matches!(&metric_plan(&result).expression,Expr::Apply {function,receiver} if function==&group && receiver==&users)
+    );
+    let declared = insert(&mut cells, declaration, result);
+    let f = member(&buyer, &declared);
+    let result = evaluate(&mut e, &f, &cells);
+    let applied = insert(&mut cells, f, result);
+    let g = graph(&cells, &applied);
+    let user_plan = g.plans.iter().find(|plan| plan.name == "User").unwrap().id;
+    let nodes = serde_json::to_value(&g.expressions).unwrap();
+    for node in nodes["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter(|node| node["tag"] == "aggregate")
+    {
+        let metric = node["metric"].as_u64().unwrap().to_string();
+        assert_eq!(nodes["nodes"][&metric]["tag"], "field");
+        assert_eq!(nodes["nodes"][&metric]["plan"], user_plan);
+    }
+    let sql = crate::sql::compile_graph(g).unwrap()["sql"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        sql.contains("SUM(") && sql.contains("GROUP BY") && sql.contains("LEFT JOIN"),
+        "{sql}"
+    );
+    // An exact Filter body is itself composed at the declared argument. Its
+    // population predicate/candidate remain on User inside the outer Deal query.
+    let (mut f, mut result) = cells[&amount].clone();
+    f.operation = "filtered-formula-body".into();
+    f.inputs.push(CellInput::Cell(amount.clone()));
+    let Value::Metric(plan) = &mut result.value else {
+        panic!("amount")
+    };
+    plan.source = Source::Filter {
+        input: Box::new(Source::Input(users.clone())),
+        predicate: Expr::Node(Box::new(Expression::Compare {
+            meta: Metadata::default(),
+            operator: Operator::Greater,
+            left: Expr::Input(amount),
+            right: Expr::Node(Box::new(Expression::Literal {
+                meta: Metadata::default(),
+                value: 0.into(),
+            })),
+        })),
+    };
+    let filtered = insert(&mut cells, f, result);
+    let declaration = CellFormula {
+        operation: "formula".into(),
+        inputs: vec![CellInput::Cell(users), CellInput::Cell(filtered)],
+        literals: Json::Null,
+    };
+    let result = evaluate(&mut e, &declaration, &cells);
+    assert!(metric_plan(&result).properties.nullable);
+    let declared = insert(&mut cells, declaration, result);
+    let f = member(&buyer, &declared);
+    let result = evaluate(&mut e, &f, &cells);
+    let applied = insert(&mut cells, f, result);
+    let sql = crate::sql::compile_graph(graph(&cells, &applied)).unwrap()["sql"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        sql.contains("WHERE")
+            && sql.contains("> 0")
+            && sql.contains(" IN (")
+            && sql.contains("LEFT JOIN"),
+        "{sql}"
+    );
+    assert!(!sql.contains("__typeql_fact_identity"), "{sql}");
+}

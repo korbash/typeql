@@ -157,9 +157,6 @@ pub(crate) enum Check {
     Union(Vec<Check>), Intersection(Vec<Check>), Integer, Modulo(f64),
     UtcAlignment(Option<String>), Lookup(String),
 }
-impl Check {
-    pub(crate) fn populations(&self,targets:&mut Vec<String>) {match self {Self::Lookup(target)=>{if !targets.contains(target){targets.push(target.clone());}},Self::Not(part)=>part.populations(targets),Self::Union(parts)|Self::Intersection(parts)=>for part in parts {part.populations(targets)},_=>{}}}
-}
 pub(crate) fn symbolic(engine:&mut Engine,dtype:&str,target:&str,types:&impl crate::temporal::Builtins,population:bool)->Result<Check,crate::CoreError> {
     if population {return Ok(Check::Lookup(target.into()));}
     let null=types.get("Null")?;

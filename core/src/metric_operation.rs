@@ -11,8 +11,8 @@ pub(crate) enum Operation {
     Boolean,
     NullCheck,
     Call,
-    Coalesce,
-    Where,
+    // Only the unported SDK membership/witness adapter uses this typed choice.
+    #[serde(skip_deserializing)]
     Choose,
     Case,
     Map,
@@ -34,8 +34,6 @@ impl Operation {
             Self::Boolean => "boolean",
             Self::NullCheck => "null_check",
             Self::Call => "call",
-            Self::Coalesce => "coalesce",
-            Self::Where => "where",
             Self::Choose => "choose",
             Self::Case => "case",
             Self::Map => "map",
@@ -266,7 +264,7 @@ pub(crate) fn apply(
     let mut ordering = Vec::new();
     match operation {
         Operation::Compare | Operation::Unary | Operation::Boolean | Operation::NullCheck | Operation::Call => unreachable!("basic operations use the typed kernel"),
-        Operation::Coalesce | Operation::Where | Operation::Choose => unreachable!("conditional operations use the typed kernel"),
+        Operation::Choose => unreachable!("SDK choice uses the typed kernel"),
         Operation::Case => {
             parents.clear();
             returns = builtin(s, "Null")?;
@@ -401,7 +399,7 @@ pub(crate) fn apply(
         let value = json!(receiver.node(key));
         let node = match operation {
             Operation::Compare | Operation::Unary | Operation::Boolean | Operation::NullCheck | Operation::Call => unreachable!("basic operations use the typed kernel"),
-            Operation::Coalesce | Operation::Where | Operation::Choose => unreachable!("conditional operations use the typed kernel"),
+            Operation::Choose => unreachable!("SDK choice uses the typed kernel"),
             Operation::Case => {
                 json!({"tag":"case","branches":ids[..ids.len()-1].chunks(2).map(|v|json!({"when":v[0],"then_value":v[1]})).collect::<Vec<_>>(),"default":ids.last()})
             }

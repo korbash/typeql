@@ -313,6 +313,7 @@ pub(crate) fn metric(id: &Value) -> Result<Value, crate::CoreError> {
         Ok(metric)
     })
 }
+#[cfg(test)]
 pub(crate) fn source(project: u64, dtype: &str) -> Result<Value, crate::CoreError> {
     crate::context::with(|context| {
         let source = context

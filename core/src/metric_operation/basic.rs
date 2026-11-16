@@ -11,8 +11,6 @@ pub(super) fn operation(
 ) -> Result<Option<kernel::Operation>> {
     use kernel::Operation as B;
     Ok(Some(match operation {
-        Operation::Coalesce => B::Coalesce,
-        Operation::Where => B::Where,
         Operation::Choose => B::Choose,
         Operation::Compare => B::Compare(operator(&options["operator"])?),
         Operation::Unary => B::Unary(operator(&options["operator"])?),
@@ -93,7 +91,7 @@ pub(super) fn apply(
     }
     let receiver_input = input(receiver)?;
     let arguments = parents[1..].iter().map(input).collect::<Result<Vec<_>>>()?;
-    let mut output: kernel::Output<_, _, usize, crate::formula::FormulaSource, _> =
+    let output: kernel::Output<_, _, usize, crate::formula::FormulaSource, _> =
         crate::context::with_sets(|sets| {
             kernel::apply(
                 sets,
@@ -121,25 +119,6 @@ pub(super) fn apply(
     let no = refs(output.guards.no);
     let expression = output.value.expression.intern()?;
     let formula = output.value.formula.intern()?;
-    if matches!(operation, kernel::Operation::Coalesce | kernel::Operation::Where | kernel::Operation::Choose) {
-        let initial = crate::context::with_sets(|sets| {
-            Ok(crate::semantics::scalar_type(
-                sets,
-                &output.value.returns,
-                s["null"].as_str().ok_or("missing Null")?,
-                output.value.nullable,
-            )?
-            .returns)
-        })?;
-        output.value.returns =
-            crate::inference::result(formula, &initial, &parents, receiver.source_id, s)?;
-        output.value.nullable = crate::context::with_sets(|sets| {
-            Ok(!sets.disjoint(
-                &output.value.returns,
-                s["null"].as_str().ok_or("missing Null")?,
-            )?)
-        })?;
-    }
     let public_type = if public.is_some() {
         Some(crate::context::with_sets(|sets| {
             crate::semantics::scalar_type(

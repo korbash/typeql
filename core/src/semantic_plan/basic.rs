@@ -79,9 +79,7 @@ impl Operation {
         use serde_json::json;
         match self {
             Self::Date(_) => unreachable!("temporal methods use owned construction"),
-            Self::Coalesce => ("coalesce", json!({})),
-            Self::Where => ("where", json!({})),
-            Self::Choose => ("choose", json!({})),
+            Self::Coalesce | Self::Where | Self::Choose => unreachable!("conditional construction uses owned cells"),
             Self::Compare(op) => ("compare", json!({"operator":op})),
             Self::Unary(op) => ("unary", json!({"operator":op})),
             Self::Boolean(op) => ("boolean", json!({"operator":op})),
