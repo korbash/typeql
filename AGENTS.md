@@ -38,6 +38,9 @@ Key rules:
   domain the result is null. The binding is fixed in the expression.
 - Physical tables are bindings that restore base metrics. They are not dimensions;
   logical cells and types never depend on them. SQL = plan + bindings.
+  User-declared data constraints are trusted as facts. Formula validation uses
+  those facts; reality is not checked now. Generated data-validation tests are
+  future work, not a prerequisite for bindings.
 - The model is a graph of immutable cells: `CellId = hash(op, input cells,
   literals)`, with no positions, UUIDs or ordinals. Names are the only mutable part.
 - The only reverse structures are `cells.users` and `names.users`. No readiness
@@ -46,9 +49,19 @@ Key rules:
   top-level `tq.use`, access file through `debug.getinfo.source`); positions serve
   diagnostics and navigation, not visibility. It never reads locals. All semantics
   live in Rust.
+- User Lua control flow never depends on metric values, inferred types or semantic
+  checks. Such results remain symbolic; use TypeQL case/choose. Symbolic objects
+  in Lua conditions, logical operators or loop controls are forbidden by contract;
+  automatic diagnosis is deferred. Semantic barriers do not trigger Lua replay.
+  Code changes and ordinary Lua input dependencies may require re-execution.
+- Syntax recovery retains only declarations proven independent of the error and
+  valid for the current saved source. Otherwise invalidate the module and affected
+  consumers; never serve an old result as the current declaration.
 - Only saved files are modelled; there are no unsaved buffers or client layers.
   A save is only recorded; the builder rebuilds on the next client request or an
-  explicit `rebuild`, proportionally to the affected cells.
+  explicit `rebuild`. Graph traversal covers affected cells and dependencies;
+  parsing, Lua execution and type/plan complexity are budgeted separately. Preserve
+  historical 2k/20k performance fixtures alongside new measurement scenarios.
 
 # Jujutsu workspace ownership
 

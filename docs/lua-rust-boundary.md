@@ -7,6 +7,19 @@ do not execute user formulas. After construction, Rust owns set
 algebra, applicability, type inference, formula transformations, dependencies,
 reverse recovery and SQL compilation.
 
+The target contract is [semantics §3.3](semantics.md) and
+[architecture §4](architecture.md): user Lua control flow cannot depend on metric
+values, inferred types or semantic checks. These remain symbolic expressions for
+TypeQL case/choose. Symbolic objects in Lua conditions, logical operators and loop
+controls are forbidden by contract; automatic diagnosis is deferred. Ordinary Lua
+code and input changes can require re-execution; semantic cell changes cannot.
+The runtime details below describe the migration state where they still expose
+semantic reads, not an exception to this target contract.
+
+Bindings trust user-declared data constraints as facts. Static formula checks use
+these declarations without validating physical data. Generated tests against real
+data are a separate future step ([semantics §5.5](semantics.md)).
+
 ## Lua adapter modules
 
 The modules under `lua/typeql/` have the following roles.
@@ -103,8 +116,10 @@ Lua runtime object, declaration/formula construction, table serialization,
 lexical scope, or presentation of Lua source/provenance. Arbitrary Lua execution
 must stay on the adapter side of this boundary.
 
-Model execution and publication count semantic queries as
-`construction_barriers`. The transport forwards each query to the engine.
+During migration, model execution and publication count remaining semantic queries
+as `construction_barriers`. This is instrumentation of legacy reads to remove,
+not permission for semantic results to drive user Lua. The transport forwards each
+query to the engine.
 Transport totals expose the methods responsible; request totals and wave counts
 are deltas, rather than process lifetime totals. Metadata/control operations are
 still included in the ordinary transport counters. The normal gate builds each
@@ -226,6 +241,14 @@ Saved-file incremental behavior is covered by the active saved_rebuild LSP/CLI
 suite. The isolated 20k budget and measurements are scheduled for step 7 in
 [migration-plan.md](migration-plan.md). The public CLI benchmark command remains
 available for explicit saved-model diagnostics.
+
+Keep the existing saved-file 2k fixture and 20k one-edit-to-hover test for historical
+comparisons, including the original 20k one-second threshold. Additional large-module,
+popular-name, mass-edit and cold-build scenarios supplement them. Record any required
+API fixture adaptation and distinguish historical single runs from new three-run
+medians. Parsing/Lua execution, affected graph traversal, type/plan computation and
+storage writes are measured separately; preserving benchmarks does not require
+running latency measurements for every migration change.
 
 The retained factory DSL temporarily tags name metadata with `declaration_phase`
 (`module` or `factory`) so replacing a factory preserves top-level declarations.
