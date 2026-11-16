@@ -259,14 +259,6 @@ impl Store {
                                     );
                                 }
                             }
-                            if object.get("kind").and_then(Value::as_str) == Some("LexicalScope") {
-                                if let Some(byte) = object.get("offset").and_then(Value::as_u64) {
-                                    object.insert(
-                                        "offset".into(),
-                                        (map.offset(byte as usize, original, false) as u64).into(),
-                                    );
-                                }
-                            }
                             if let Some(binding) =
                                 object.get_mut("binding").and_then(Value::as_object_mut)
                             {
@@ -394,13 +386,6 @@ impl Store {
                 }
             }
             return Ok(());
-        }
-        if role == Role::Definition && body["kind"] == "LexicalScope" {
-            if let Some(path) = body["path"].as_str() {
-                if let Some(file) = self.source_record(path)? {
-                    self.index_file_object(file.id, owner)?;
-                }
-            }
         }
         let location = match role {
             Role::Definition => match body["kind"].as_str() {

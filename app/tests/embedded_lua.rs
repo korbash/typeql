@@ -317,62 +317,6 @@ assert(coroutine.resume(co))
 }
 
 #[test]
-fn restored_callable_matching_fails_closed_and_preserves_global_shadowing() {
-    let fixture = Fixture::new();
-    let output = fixture.run(r#"
-local N,J=require('typeql.native'),require('typeql.json')
-local definitions=require('typeql.runtime.definitions')
-local scope=require('typeql.dimensions.scope')
-local sequence=0
-local function run(source,upvalues,locals_for,expected)
- sequence=sequence+1
- local path=require('typeql.paths').absolute('candidate-'..sequence..'.lua')
- local file=assert(io.open(path,'w'));file:write(source);file:close()
- scope.set_source(path,source)
- local index=scope.binding_index(path)
- for i,candidate in ipairs(index.functions) do
-  local values=locals_for(i)
-  if values then
-   local bindings=J.object()
-   for name,value in pairs(values) do bindings[name]={value={kind='Literal',value=value},['local']=true} end
-   N.request{operation='storage',method='lexical_put',path=path,offset=candidate.offset,ordinal=1,bindings=bindings,inputs=J.array(),last=true}
-  end
- end
- local id=N.request{operation='allocate'}
- N.request{operation='storage',method='definition_put',id=id,definition={kind='Function',selector='chosen',path=path,line=1,last=1,parameters=J.array(),vararg=false,upvalues=J.array(upvalues)}}
- definitions.set_environment({wanted=17},require,nil,nil)
- local fn=definitions.get(id)
- local ok,value=pcall(definitions.call,fn)
- if expected then assert(ok and value==expected,tostring(value))
- else assert(not ok and tostring(value):find('ambiguous source binding',1,true),tostring(value)) end
-end
-local function both() return {wanted=41,other=99} end
-for _,wrong in ipairs{
- "other + #('wanted')",
- "other --[[ wanted ]]",
- "({wanted=other}).wanted",
-} do
- run('local first=function() return wanted end;local second=function() return '..wrong..' end',{'wanted'},both)
-end
--- The first function uses a global; a later local of the same name must not
--- become its capture merely because a sibling's saved scope contains it.
-local shadow='local first=function() return wanted end;local wanted=13;local second=function() return wanted end'
-run(shadow,{'_ENV'},function(i) return i==1 and {} or {wanted=13} end,17)
--- Missing original scope cannot make a text-only false positive the winner.
-run("local first=function() return wanted end;local second=function() return other + #('wanted') end",{'wanted'},function(i) if i==2 then return both() end end)
--- An explicit _ENV parameter invalidates the synthetic capture baseline.
-run('local first=function(_ENV) return wanted end',{},function() return {} end)
-io.write('callable-matching-ready\n')
-"#);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(output.stdout, b"callable-matching-ready\n");
-}
-
-#[test]
 fn cli_commands_isolate_user_modules_globals_files_and_specs() {
     let fixture = Fixture::new();
     // A valid saved entrypoint keeps the executor alive; a missing configured

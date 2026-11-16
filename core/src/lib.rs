@@ -78,22 +78,6 @@ impl Engine {
     pub fn declaration_location(&self, id: ObjectId) -> Result<Option<SourceLocation>, CoreError> {
         self.0.store.declaration_location(id.0)
     }
-    pub fn lexical_object(
-        &self,
-        path: &str,
-        offset: u64,
-        name: &str,
-    ) -> Result<Option<ObjectId>, CoreError> {
-        self.0
-            .store
-            .lexical_object(path, offset, name)
-            .map(|binding| match binding {
-                storage::LexicalObject::Uncaptured
-                | storage::LexicalObject::SdkModule
-                | storage::LexicalObject::Container => None,
-                storage::LexicalObject::Value(id) => id.map(ObjectId),
-            })
-    }
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, CoreError> {
         let store = if path.as_ref() == std::path::Path::new(":memory:") {
             storage::Store::memory()?

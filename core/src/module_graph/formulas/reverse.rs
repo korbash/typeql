@@ -282,7 +282,7 @@ impl Graph {
     ) -> Result<(String, bool, String)> {
         let mut scope = record.clone();
         scope["name"] = json!(name);
-        let candidates = self.lexical_candidates(&scope, target)?;
+        let candidates = self.file_candidates(&scope, target)?;
         let mut request = self.semantics()?;
         request["method"] = json!("resolve");
         request["left"] = json!(target.dtype);
@@ -349,7 +349,7 @@ impl Graph {
         let mut scope = record.clone();
         scope["name"] = Value::Null;
         let mut candidate_cells = self
-            .lexical_candidates(&scope, &target)?
+            .file_candidates(&scope, &target)?
             .iter()
             .map(|candidate| {
                 self.expression(&candidate["facade"])

@@ -263,7 +263,7 @@ impl Transport {
         self.totals.host_ns += reply.host_ns;
         let write = matches!(
             key.as_str(),
-            "storage:definition_put" | "storage:lexical_put"
+            "storage:definition_put"
         );
         let entry = self.totals.methods.entry(key).or_default();
         entry.0 += 1;

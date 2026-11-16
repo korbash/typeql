@@ -562,7 +562,7 @@ impl Graph {
             // complete interface once, with the same precedence as member access.
             let mut scope = record.clone();
             scope["name"] = Value::Null;
-            let candidates = self.lexical_candidates(&scope, receiver)?;
+            let candidates = self.file_candidates(&scope, receiver)?;
             let mut request = self.semantics()?;
             request["method"] = json!("catalog");
             request["left"] = json!(dtype);

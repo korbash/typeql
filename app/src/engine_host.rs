@@ -1641,11 +1641,12 @@ mod tests {
             };
             let script = root.join("fault.lua");
             std::fs::write(&script,r#"local N=require('typeql.native')
-N.request{operation='storage',method='lexical_put',path='fixture.lua',offset=0,ordinal=1,bindings={value={value={kind='Literal',value=7},['local']=true}},return_id=false}
-assert(N.request{operation='storage',method='lexical_get',path='fixture.lua',offset=0,ordinal=1}.value.value.value==7,'ordered reads must observe notification writes')
-local scope=N.request{operation='storage',method='lexical_put',path='fixture.lua',offset=0,ordinal=1,bindings={},return_id=true}
-assert(math.type(scope)=='integer','lexical publication must return its ID before dependent writes')
-assert(pcall(N.request,{operation='storage',method='lexical_put',path='fixture.lua',offset=0,ordinal=0,bindings={},return_id=SYNCHRONOUS})==not SYNCHRONOUS,'only synchronous writes fail at the call')
+local id=N.request{operation='allocate'}
+N.request{operation='storage',method='definition_put',id=id,definition={kind='Literal',value=7}}
+N.request{operation='storage',method='registry_put',selector='fault-fixture',id=id}
+assert(N.request{operation='storage',method='registry_get',selector='fault-fixture'}==id)
+local invalid=SYNCHRONOUS and {operation='storage',method='definition_put',id=id,definition={kind='InvalidFaultFixture'}} or {operation='module_graph',method='invalid-fault-fixture'}
+assert(pcall(SYNCHRONOUS and N.request or N.emit,invalid)==not SYNCHRONOUS,'only synchronous writes fail at the call')
 assert(pcall(N.request,{operation='allocate'})==not SYNCHRONOUS)
 local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
     "#.replace("SYNCHRONOUS", if synchronous { "true" } else { "false" })).unwrap();
@@ -1663,7 +1664,7 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
                 .arg(&script)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
+                .stderr(std::process::Stdio::inherit());
             let status = crate::worker::run_remote(&workspace, &mut command).unwrap();
             assert!(!status.success());
             assert!(root.join("callback-completed").is_file());
@@ -1671,7 +1672,7 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
             let mut client = Client::new(&host);
             client.command("begin");
             assert!(client.call(json!({"operation":"allocate"})).ok);
-            assert_eq!(client.call(json!({"operation":"storage","method":"lexical_get","path":"fixture.lua","offset":0,"ordinal":1})).value, Value::Null);
+            assert_eq!(client.call(json!({"operation":"storage","method":"registry_get","selector":"fault-fixture"})).value, Value::Null);
             client.command("commit");
             drop(client);
             drop(host);

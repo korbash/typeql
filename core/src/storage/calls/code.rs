@@ -187,9 +187,6 @@ pub(super) fn signature(db: &Store, request: &Value) -> Result<String> {
         path,
         selector,
         opaque,
-        captures,
-        module_name,
-        literals,
         ..
     } = callable(db, id)?
     else {
@@ -200,31 +197,6 @@ pub(super) fn signature(db: &Store, request: &Value) -> Result<String> {
     }
     let mut versions = BTreeMap::new();
     source(db, &path, &mut versions)?;
-    let module_value = if let Some(name) = module_name.as_deref() {
-        match db
-            .find_selected_id(Role::Definition, &format!("module:{name}"))?
-            .map(|id| definition(db, id))
-            .transpose()?
-        {
-            Some(Definition::Module { value, .. }) => value,
-            _ => None,
-        }
-    } else {
-        None
-    };
-    let mut environment = Vec::new();
-    for capture in captures {
-        match definition(db, capture)
-            .map_err(|error| unavailable(format!("capture {capture}: {error}")))?
-        {
-            Definition::Module { name, .. } => module(db, &name, &mut versions)?,
-            Definition::Group { .. } if Some(capture) == module_value => {}
-            Definition::Function { .. } => {
-                return Err(unavailable("captured callable needs a fresh invocation"))
-            }
-            _ => environment.push(object(db, capture)?),
-        }
-    }
     let arguments: Vec<Argument> = serde_json::from_value(request["arguments"].clone())
         .map_err(|_| unavailable("closure or unsupported argument"))?;
     let arguments = arguments
@@ -246,8 +218,6 @@ pub(super) fn signature(db: &Store, request: &Value) -> Result<String> {
         path,
         selector,
         versions,
-        literals,
-        environment,
         arguments,
     ))?;
     Ok(format!("{:x}",Sha256::digest(bytes)))

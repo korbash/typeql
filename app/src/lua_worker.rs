@@ -196,7 +196,7 @@ pub struct Vm {
 }
 impl Vm {
     fn new(transport: Channel, redirect: bool) -> mlua::Result<Self> {
-        // SDK declaration capture requires debug, including locals and upvalues.
+        // SDK declarations report executing source files and diagnostic locations.
         let lua = unsafe { Lua::unsafe_new_with(StdLib::ALL, LuaOptions::default()) };
         if let Ok(source) = std::env::var("TYPEQL_INPUT_PROVIDER") {
             let source: Value = serde_json::from_str(&source).map_err(external)?;
@@ -398,14 +398,11 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
                         )
                     ))
                     && request["operation"] != "module_graph"
-                    && !(request["operation"] == "storage"
-                        && request["method"] == "lexical_put"
-                        && request["return_id"] == false)
                 {
                     return failure(
                         lua,
                         CoreError::Invalid(
-                            "only graph and write-only lexical publications support notifications"
+                            "only graph publications support notifications"
                                 .into(),
                         ),
                     );

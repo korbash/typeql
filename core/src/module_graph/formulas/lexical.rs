@@ -20,7 +20,7 @@ impl Graph {
         let cell=complete(CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(scope)})?;
         Ok((cell,scope))
     }
-    pub(super) fn lexical_candidates(&self,record:&Value,receiver:&Expression)->Result<Vec<Value>> {
+    pub(super) fn file_candidates(&self,record:&Value,receiver:&Expression)->Result<Vec<Value>> {
         let decision=self.lookup_decision(record,receiver,Some("interface"))?;self.selection_descriptors(&decision)
     }
     pub(super) fn selection_descriptors(&self,decision:&crate::semantic_plan::saved::Selection)->Result<Vec<Value>> {

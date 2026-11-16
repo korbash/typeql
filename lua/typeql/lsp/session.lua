@@ -34,7 +34,6 @@ function M.new(failures,retry_modules,read_only)
   local entrypoint=os.getenv("TYPEQL_PROJECT_MODULE") or "project"
   local namespace=entrypoint:match("^(.*)%.")
   self.namespace=namespace
-  function self.instrument_callable(expression) return expression end
   local function load_module(name,force)
     local native=require('typeql.native')
     if retries[name] then force=true;retries[name]=nil end
@@ -66,7 +65,6 @@ function M.new(failures,retry_modules,read_only)
       native.request{operation='catalog',method='restore'}
       local ok,value=pcall(function()
         local value=definitions.get(info.value,true)
-        definitions.remember_module(value,info.id,name)
         return value
       end)
       if ok then
@@ -112,7 +110,7 @@ function M.new(failures,retry_modules,read_only)
     M.flush(self,path)
     if cacheable and not self.read_only then
       local id=native.request{operation='storage',method='module_put',name=name,path=path,value=value,conservative=info.policy.conservative,requires=info.policy.imports}
-      self.module_ids[name]=id;definitions.remember_module(result,id,name)
+      self.module_ids[name]=id
     else
       if not self.read_only then native.request{operation='storage',method='observe_effect',event='module.opaque'} end
       self.module_events[#self.module_events].conservative={'unsupported module result'}
@@ -157,7 +155,7 @@ function M.new(failures,retry_modules,read_only)
   function self.environment(values) return sandbox.environment(function(name) return self.require(name) end,values) end
   function self.activate()
     current_session=self
-    require('typeql.runtime.definitions').set_environment(self.environment(),self.require,self.instrument_callable,load_module)
+    require('typeql.runtime.definitions').set_environment(self.environment(),self.require,nil,load_module)
   end
   self.activate()
   return self

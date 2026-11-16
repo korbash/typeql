@@ -4,6 +4,7 @@ local N=require('typeql.namespaces')
 local S=D.sets
 local expect=require('spec.native_support')
 tq.use('WarmErrorScope')
+tq.use('WarmFailedFileScope')
 describe('Warmup caches',function()
   it('counts each model semantic barrier and restores query mode after a failure',function()
     local native=require('typeql.native')
@@ -343,22 +344,32 @@ describe('Warmup caches',function()
     expect.equal(number_domain,boolean_domain)
     expect.truthy(number~=boolean)
   end)
-  it.skip('captures failed expressions without aborting valid lexical bindings',"step 4: legacy lexical/import candidate lookup does not preserve the checked declaration or captured scope: runtime error: attempt to index a nil value",function()
-    require('typeql.native').model_factory(function()
-      local p=tq.project()
-      local Row=p:dimension{name='FailedCapture',identity=tq.Number,metrics={text=tq.returns(tq.String)}}
-      local text=Row.text
-      local broken=text.sub
-      local definitions=require('typeql.runtime.definitions')
-      definitions.save_scope('/virtual/failed-capture.lua',0,1,{text=text,broken=broken,__typeql_locals={text=true,broken=true}},{},true,true)
-      local snapshot=definitions.load_scope('/virtual/failed-capture.lua',0)[1]
-      expect.equal(tq.type_of(snapshot.text),tq.String)
-      expect.raises('no metric or operation sub',function() return tq.type_of(snapshot.broken) end)
-      expect.raises('no metric or operation sub',function()
-        return require('typeql.native').request{operation='module_graph',method='resolve',value=require('typeql.runtime.declarations').symbol(snapshot.broken)..':type'}
-      end)
-      expect.equal(tq.type_of(snapshot.text),tq.String)
-    end)
+  it('publishes callable metadata without capturing Lua upvalue values',function()
+    local definitions=require('typeql.runtime.definitions')
+    local base=17
+    local callback=function(amount) return base+amount end
+    local getupvalue,getlocal=debug.getupvalue,debug.getlocal
+    debug.getupvalue=function() error('runtime upvalues must not be read') end
+    debug.getlocal=function(fn,index)
+      assert(type(fn)=='function','runtime stack locals must not be read')
+      return getlocal(fn,index)
+    end
+    local ok,id=pcall(definitions.publish,{callback=callback},'capture-free-callback')
+    debug.getupvalue=getupvalue;debug.getlocal=getlocal
+    expect.truthy(ok,tostring(id))
+    local saved=definitions.function_info(callback)
+    expect.equal(saved.parameters[1],'amount')
+    expect.equal(saved.upvalues,nil);expect.equal(saved.captures,nil);expect.equal(saved.literals,nil)
+    expect.equal(callback(3),20)
+  end)
+  it('keeps failed namespace expressions separate from valid file bindings',function()
+    local ns=tq.namespace('WarmFailedFileScope')
+    ns.CaptureRow=tq.dimension(tq.Number)
+    ns.capture_text=tq.metric(ns.CaptureRow,tq.String)
+    local text=ns.CaptureRow.capture_text
+    expect.equal(tq.type_of(text),tq.String)
+    expect.raises('no metric sub',function() ns.capture_broken=text.sub end)
+    expect.equal(tq.type_of(ns.CaptureRow.capture_text),tq.String)
   end)
   it.skip('records explicit field and operation namespaces without synchronous exchanges',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local native=require('typeql.native')

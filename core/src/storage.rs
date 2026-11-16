@@ -97,37 +97,7 @@ impl Store {
             .flatten()
             .filter(|row| row["path"] == path)
             .count();
-        let prefix = format!("lexical:{}:{path}:", path.len());
-        let scopes = read!(self, tx, {
-            let selectors = tx
-                .open_table(SELECTORS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let objects = tx
-                .open_table(OBJECTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let mut count = 0;
-            for entry in selectors
-                .range((Role::Definition as u8, prefix.as_str())..)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            {
-                let (key, id) = entry.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                let (role, key) = key.value();
-                if role != Role::Definition as u8 || !key.starts_with(&prefix) {
-                    break;
-                }
-                if let Some(bytes) = objects
-                    .get(id.value())
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                {
-                    let row: Record<serde_json::Value> = decode(bytes.value())?;
-                    if !row.deleted && row.body["kind"] == "LexicalScope" {
-                        count += 1;
-                    }
-                }
-            }
-            Ok(count)
-        })?;
-        Ok(serde_json::json!({"modules":modules,"scopes":scopes}))
+        Ok(serde_json::json!({"modules":modules,"scopes":usize::from(self.cell_name(crate::scope::FILE_SCOPES, &self.canonical_file_path(path))?.is_some())}))
     }
 
 
@@ -155,23 +125,9 @@ impl Store {
             .map(Some)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))
     }
-    pub(crate) fn lexical_object(
-        &self,
-        path: &str,
-        offset: u64,
-        name: &str,
-    ) -> Result<LexicalObject> {
-        facade::lexical_object(self, path, offset, name)
-    }
-}
-pub(crate) enum LexicalObject {
-    Container,
-    SdkModule,
-    Uncaptured,
-    Value(Option<u64>),
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 39; // Owned fact union sources and typed variant constraints.
+const SCHEMA_VERSION: u32 = 40; // Runtime lexical scopes and callable captures removed.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 10; // Union construction and saved substitution share owned logical sources.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -2451,9 +2407,6 @@ impl Store {
             | "definition_catalog"
             | "definition_visible"
             | "declarations_get"
-            | "lexical_map_put"
-            | "lexical_put"
-            | "lexical_get"
             | "definition_put"
             | "definitions_put"
             | "definition_get"

@@ -48,75 +48,6 @@ pub(super) fn declaration_location(db: &Store, id: u64) -> Result<Option<Locatio
     }
     Ok(None)
 }
-pub(super) fn binding_object(db: &Store, value: &ScopeValue) -> Result<Option<u64>> {
-    let module_value = |name: &str| -> Result<Option<u64>> {
-        let Some(id) = db.find_selected_id(Role::Definition, &format!("module:{name}"))? else {
-            return Ok(None);
-        };
-        Ok(match db.load(Role::Definition, &id)? {
-            Some(Definition::Module { value, .. }) => value,
-            _ => None,
-        })
-    };
-    Ok(match value {
-        ScopeValue::Object(id) => Some(*id),
-        ScopeValue::Module(name) => module_value(name)?,
-        ScopeValue::Member { module, name } => {
-            let Some(id) = module_value(module)? else {
-                return Ok(None);
-            };
-            match db.load(Role::Definition, &id)? {
-                Some(Definition::Group { members } | Definition::Namespace { members, .. }) => {
-                    members.get(&format!("s:{name}")).copied()
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    })
-}
-pub(super) fn lexical_object(
-    db: &Store,
-    path: &str,
-    offset: u64,
-    name: &str,
-) -> Result<super::LexicalObject> {
-    use super::LexicalObject;
-    let offset = db.canonical_offset(path, offset)?;
-    let selector = |ordinal| format!("lexical:{}:{path}:{offset}:{ordinal}", path.len());
-    // Multiple observations of one probe require runtime disambiguation.
-    if let Some(id) = db.find_selected_id(Role::Definition, &selector(2))? {
-        if db.load::<_, Definition>(Role::Definition, &id)?.is_some() {
-            return Ok(LexicalObject::Value(None));
-        }
-    }
-    let Some(id) = db.find_selected_id(Role::Definition, &selector(1))? else {
-        return Ok(LexicalObject::Uncaptured);
-    };
-    let Some(Definition::LexicalScope { bindings, .. }) = db.load(Role::Definition, &id)? else {
-        return Ok(LexicalObject::Uncaptured);
-    };
-    // A disposable table's captured shape is safe; its private members are not.
-    if bindings
-        .get(name)
-        .is_some_and(|b| b.container == Some(true) && b.value.temporary())
-    {
-        return Ok(LexicalObject::Container);
-    }
-    if bindings.values().any(|binding| binding.value.temporary()) {
-        return Ok(LexicalObject::Uncaptured);
-    }
-    if matches!(bindings.get(name).map(|b| &b.value), Some(ScopeValue::Module(module)) if module == "typeql")
-    {
-        return Ok(LexicalObject::SdkModule);
-    }
-    let id = bindings
-        .get(name)
-        .map(|b| binding_object(db, &b.value))
-        .transpose()?
-        .flatten();
-    Ok(LexicalObject::Value(id))
-}
 #[derive(Clone, Serialize, Deserialize)]
 struct Property {
     source: u64,
@@ -265,15 +196,6 @@ pub(super) enum Definition {
         name: String,
         hash: Option<String>,
     },
-    LexicalMap {
-        members: BTreeMap<String, ScopeValue>,
-    },
-    LexicalScope {
-        path: String,
-        offset: u64,
-        ordinal: u64,
-        bindings: BTreeMap<String, ScopeBinding>,
-    },
     Project {
         native_id: u64,
         name: String,
@@ -378,10 +300,6 @@ pub(super) enum Definition {
         module_callable: bool,
         #[serde(default)]
         opaque: bool,
-        #[serde(default)]
-        captures: Vec<u64>,
-        #[serde(default)]
-        literals: BTreeMap<String, serde_json::Value>,
         native_id: Option<u64>,
         selector: String,
         path: String,
@@ -392,10 +310,6 @@ pub(super) enum Definition {
         #[serde(default)]
         fallbacks: BTreeMap<String, bool>,
         documentation: Option<Documentation>,
-        #[serde(default)]
-        binding: Option<CallableBinding>,
-        #[serde(default)]
-        upvalues: Vec<String>,
     },
     Literal {
         value: serde_json::Value,
@@ -417,36 +331,6 @@ pub(super) enum Argument {
     Object(u64),
     List(Vec<Argument>),
     Map(BTreeMap<String, Argument>),
-}
-#[derive(Clone, Serialize, Deserialize)]
-pub(super) struct ScopeBinding {
-    value: ScopeValue,
-    local: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    temporary_store: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    container: Option<bool>,
-}
-#[derive(Clone, Serialize, Deserialize)]
-pub(super) struct CallableBinding {
-    start: usize,
-    end: usize,
-    offset: u64,
-    method: bool,
-}
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value")]
-pub(super) enum ScopeValue {
-    Object(u64),
-    Module(String),
-    Member { module: String, name: String },
-    Literal(serde_json::Value),
-    Map(u64),
-}
-impl ScopeValue {
-    fn temporary(&self) -> bool {
-        matches!(self, Self::Object(id) | Self::Map(id) if crate::project_stores::temporary(*id))
-    }
 }
 impl Definition {
     /// Proven declaration provenance, never a search for an alias by CellId.
@@ -701,87 +585,6 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             }
             Ok(json!(current))
         }
-        "lexical_map_put" => {
-            let members: BTreeMap<String, ScopeValue> =
-                serde_json::from_value(request["members"].clone())
-                    .map_err(|e| crate::CoreError::Storage(format!("invalid lexical map: {e}")))?;
-            let id = db.intern_handle("lexical-map", &members)?;
-            db.save(Role::Definition, &id, &Definition::LexicalMap { members })?;
-            Ok(json!(id))
-        }
-        "lexical_get" | "lexical_put" => {
-            let path = request["path"].as_str().ok_or("missing lexical path")?;
-            let offset = request["offset"].as_u64().ok_or("missing lexical offset")?;
-            let offset = db.canonical_offset(path, offset)?;
-            let ordinal = request["ordinal"]
-                .as_u64()
-                .filter(|n| (1..=8).contains(n))
-                .ok_or("invalid lexical occurrence")?;
-            let selector = format!("lexical:{}:{path}:{offset}:{ordinal}", path.len());
-            if request["method"] == "lexical_get" {
-                let Some(id) = db.find_selected_id(Role::Definition, &selector)? else {
-                    return Ok(Value::Null);
-                };
-                let bindings = match db.load(Role::Definition, &id)? {
-                    Some(Definition::LexicalScope { bindings, .. }) => bindings,
-                    None => return Ok(Value::Null),
-                    _ => return Err("invalid lexical scope row".into()),
-                };
-                // A published/cold reader must capture disposable bindings,
-                // but a live reader can retain its own already captured scope.
-                for binding in bindings.values().filter(|b| b.value.temporary()) {
-                    let id = match binding.value {
-                        ScopeValue::Object(id) | ScopeValue::Map(id) => id,
-                        _ => unreachable!(),
-                    };
-                    if binding.temporary_store.is_none()
-                        || crate::project_stores::reference_store(id)? != binding.temporary_store
-                    {
-                        return Ok(Value::Null);
-                    }
-                }
-                serde_json::to_value(bindings).map_err(|e| crate::CoreError::Storage(e.to_string()))
-            } else {
-                let mut bindings: BTreeMap<String, ScopeBinding> =
-                    serde_json::from_value(request["bindings"].clone()).map_err(|e| {
-                        crate::CoreError::Storage(format!("invalid lexical bindings: {e}"))
-                    })?;
-                for binding in bindings.values_mut() {
-                    binding.temporary_store = match binding.value {
-                        ScopeValue::Object(id) | ScopeValue::Map(id) => {
-                            crate::project_stores::reference_store(id)?
-                        }
-                        _ => None,
-                    };
-                }
-                let id = db.selected_id(Role::Definition, &selector)?;
-                db.save_batch(
-                    Role::Definition,
-                    &[(
-                        &id,
-                        &Definition::LexicalScope {
-                            path: path.into(),
-                            offset,
-                            ordinal,
-                            bindings,
-                        },
-                    )],
-                )?;
-                if request["last"] == true {
-                    for extra in ordinal + 1..=8 {
-                        let selector = format!("lexical:{}:{path}:{offset}:{extra}", path.len());
-                        if let Some(id) = db.find_selected_id(Role::Definition, &selector)? {
-                            db.delete_object(id)?;
-                        }
-                    }
-                }
-                Ok(if request["return_id"] == true {
-                    json!(id)
-                } else {
-                    json!(true)
-                })
-            }
-        }
         "registry_forget" => {
             let selector = request["selector"]
                 .as_str()
@@ -985,17 +788,6 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             if value["kind"] == "Namespace" {
                 value = db.cell_namespace_view(value)?;
             }
-            if value["kind"] == "Function" {
-                if let Some(file) = value["path"]
-                    .as_str()
-                    .map(|p| db.source_record(p))
-                    .transpose()?
-                    .flatten()
-                    .filter(|f| !f.syntax.is_empty())
-                {
-                    value["compiler"] = json!({"binding":value["binding"],"line":value["line"],"source":file.last_good});
-                }
-            }
             match value["kind"].as_str() {
                 Some("Expression") => {
                     db.position_owner_line(id, &mut value["syntax"]["definition"])?
@@ -1043,104 +835,6 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sdk_module_capture_does_not_require_a_model_declaration() {
-        let db = Store::memory().unwrap();
-        evaluate(
-            &db,
-            &json!({"method":"lexical_put","path":"/sdk.lua","offset":0,"ordinal":1,
-            "bindings":{"sdk":{"value":{"kind":"Module","value":"typeql"},"local":true},
-                "model":{"value":{"kind":"Module","value":"project"},"local":true}}}),
-        )
-        .unwrap();
-        assert!(matches!(
-            lexical_object(&db, "/sdk.lua", 0, "sdk").unwrap(),
-            super::super::LexicalObject::SdkModule
-        ));
-        assert!(matches!(
-            lexical_object(&db, "/sdk.lua", 0, "model").unwrap(),
-            super::super::LexicalObject::Value(None)
-        ));
-    }
-    #[test]
-    fn replacing_a_capture_discards_iterations_that_no_longer_execute() {
-        let db = Store::memory().unwrap();
-        for ordinal in 1..=3 {
-            evaluate(&db, &json!({"method":"lexical_put","path":"/loop.lua","offset":0,"ordinal":ordinal,"bindings":{
-                "name":{"value":{"kind":"Literal","value":ordinal},"local":true}
-            }})).unwrap();
-        }
-        db.commit().unwrap();
-        db.reset_request();
-        db.begin().unwrap();
-        evaluate(&db, &json!({"method":"lexical_put","path":"/loop.lua","offset":0,"ordinal":1,"bindings":{},"last":true})).unwrap();
-        let first = evaluate(
-            &db,
-            &json!({"method":"lexical_get","path":"/loop.lua","offset":0,"ordinal":1}),
-        )
-        .unwrap();
-        assert_eq!(first, json!({}));
-        for ordinal in 2..=3 {
-            assert!(evaluate(
-                &db,
-                &json!({"method":"lexical_get","path":"/loop.lua","offset":0,"ordinal":ordinal})
-            )
-            .unwrap()
-            .is_null());
-        }
-    }
-
-    #[test]
-    fn lexical_imports_resolve_only_current_module_exports() {
-        let db = Store::memory().unwrap();
-        let member = db.allocate().unwrap();
-        let group = db.allocate().unwrap();
-        db.save(
-            Role::Definition,
-            &member,
-            &Definition::Literal { value: json!(42) },
-        )
-        .unwrap();
-        db.save(
-            Role::Definition,
-            &group,
-            &Definition::Group {
-                members: BTreeMap::from([("s:answer".into(), member)]),
-            },
-        )
-        .unwrap();
-        let module = db.selected_id(Role::Definition, "module:sample").unwrap();
-        db.save(
-            Role::Definition,
-            &module,
-            &Definition::Module {
-                name: "sample".into(),
-                path: "/sample.lua".into(),
-                code: String::new(),
-                exports: Vec::new(),
-                barrier_reads: vec![],
-                requires: Vec::new(),
-                value: Some(group),
-                conservative: Vec::new(),
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            binding_object(&db, &ScopeValue::Module("sample".into())).unwrap(),
-            Some(group)
-        );
-        let binding = ScopeValue::Member {
-            module: "sample".into(),
-            name: "answer".into(),
-        };
-        assert_eq!(binding_object(&db, &binding).unwrap(), Some(member));
-        db.delete_object(module).unwrap();
-        assert_eq!(binding_object(&db, &binding).unwrap(), None);
-    }
-
-
-
 
     use serde_json::json;
 

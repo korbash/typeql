@@ -4,8 +4,13 @@ local native=require('typeql.native')
 local json=require('typeql.json')
 describe('Rust core boundary',function()
   it('restores Lua map iteration without nil entries and retains false values',function()
-    local id=native.request{operation='storage',method='lexical_map_put',members={
-      ['s:absent']={kind='Literal',value=json.null},['s:present']={kind='Literal',value=false}}}
+    local absent=native.request{operation='allocate'}
+    local present=native.request{operation='allocate'}
+    local id=native.request{operation='allocate'}
+    for key,definition in pairs({[absent]={kind='Literal',value=json.null},[present]={kind='Literal',value=false},
+      [id]={kind='Group',members={['s:absent']=absent,['s:present']=present}}}) do
+      native.request{operation='storage',method='definition_put',id=key,definition=definition}
+    end
     local value=require('typeql.runtime.definitions').get(id)
     expect.equal(value.absent,nil);expect.equal(value.present,false)
     local count=0

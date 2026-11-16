@@ -327,7 +327,7 @@ function M.metrics(project,domain,spec)
   D.catalog(domain,catalog)
   return domain
 end
-local function lexical(project,context)
+local function file_scope_context(project,context)
   -- Caller-supplied display/capture metadata never selects a DSL file scope.
   local actual=require('typeql.dimensions.scope').capture()
   return {path=actual.path},project or require('typeql.project').implicit()
@@ -340,7 +340,7 @@ local function catalogue_request(value,context,fields)
   local D=require('typeql.dimensions.core')
   fields.operation='module_graph';fields.receiver=M.reference(value)
   M.materialize(value)
-  fields.scope=lexical(D.state(value).project,context)
+  fields.scope=file_scope_context(D.state(value).project,context)
   return N.request(fields)
 end
 function M.resolve_member(value,name,context)
@@ -355,7 +355,7 @@ function M.interface(value,context,options)
   local D=require('typeql.dimensions.core');local E=require('typeql.metric');options=options or {}
   local result,unowned
   if D.sets.is(value) and not D.stored_owner(value) then
-    local scope,project=lexical(nil,context)
+    local scope,project=file_scope_context(nil,context)
     if not project then local result=E.builtin_interface(nil,{type=value,dimension_kind='dimension'});result.metrics={};return result end
     unowned=true
     result=N.request{operation='module_graph',method='interface',receiver_type=M.reference(value,'type'),project=M.reference(project),scope=scope,semantic=true,all_namespaces=options.all_namespaces}
@@ -445,7 +445,7 @@ function M.result(description,columns)
     if state then project=project or state.project end
   end
   return node('sdk',project,{name='result',fields=argument(fields),description=description,
-    dimension_result=true,declared_fields=names,scope=lexical(project)})
+    dimension_result=true,declared_fields=names,scope=file_scope_context(project)})
 end
 function M.model(project,spec,dimension)
   local D=require('typeql.dimensions.core')
@@ -456,7 +456,7 @@ function M.model(project,spec,dimension)
   if require('typeql.fields').is_fields(fields) then names={};for _,entry in ipairs(fields:entries()) do names[entry.name]=true end end
   return node('sdk',project,{name='model',label=spec.name,description=spec.doc,fields=argument(fields),
     source=spec.source and M.reference(spec.source),identity=spec.identity,dimension_result=dimension==true,
-    raw_result=dimension~=true,declared_fields=names,scope=lexical(project)})
+    raw_result=dimension~=true,declared_fields=names,scope=file_scope_context(project)})
 end
 function M.physical(project,name,columns,storage)
   local state=require('typeql.project').state(project)
@@ -464,7 +464,7 @@ function M.physical(project,name,columns,storage)
   local fields=require('typeql.fields').new(columns)
   local names={};for _,entry in ipairs(fields:entries()) do names[entry.name]=true end
   local value=node('sdk',project,{name='physical',label=name,fields=argument(fields),declared_fields=names,
-    storage=storage or {},dimension_result=true,scope=lexical(project)})
+    storage=storage or {},dimension_result=true,scope=file_scope_context(project)})
   local raw=require('typeql.metric').raw_reference(project)
   remember(raw,symbols[value]..':value');raw_results[raw]=true
   state.models[name]=raw
@@ -473,7 +473,7 @@ end
 function M.reverse_read(project,target,source,raw)
   local owner=require('typeql.dimensions.core').stored_owner(source)
   return node('sdk',project,{name='reverse_read',target=target and M.reference(target),source=M.reference(source),
-    dimension_result=not raw,raw_result=raw,declared_fields=owner and owner.declared_fields,scope=lexical(project)})
+    dimension_result=not raw,raw_result=raw,declared_fields=owner and owner.declared_fields,scope=file_scope_context(project)})
 end
 function M.reverse(target,physical,builder)
   local D=require('typeql.dimensions.core')
@@ -517,7 +517,7 @@ function M.reverse(target,physical,builder)
     end
   end
   node('sdk',project,{name='reverse',target=M.reference(target),sources=sources,reads=reads,
-    named=named,manual=builder~=nil,result=result,scope=lexical(project)})
+    named=named,manual=builder~=nil,result=result,scope=file_scope_context(project)})
   return target
 end
 function M.catalog(project,spec)
@@ -530,7 +530,7 @@ function M.catalog(project,spec)
   end
   table.sort(fields,function(a,b)return a.name<b.name end)
   return node('sdk',project,{name='catalog',label=spec.name,columns=fields,rows=J.array(spec.rows),
-    sets=sets(nil,{types=types}),dimension_result=true,declared_fields=names,scope=lexical(project)})
+    sets=sets(nil,{types=types}),dimension_result=true,declared_fields=names,scope=file_scope_context(project)})
 end
 function M.values(project,name,dtype,values,identity)
   local D=require('typeql.dimensions.core')
@@ -541,7 +541,7 @@ function M.values(project,name,dtype,values,identity)
     entries[i]=value==nil and J.null or fact and {fact={type=M.reference(fact.type,'type'),value=N.scalar(fact.value)}} or N.scalar(value)
   end
   return node('sdk',project,{name='values',label=name,element_type=M.reference(dtype,'type'),identity=identity,
-    values=entries,sets=sets(dtype),dimension_result=true,row_fields=false,declared_fields={[identity or 'value']=true},scope=lexical(project)})
+    values=entries,sets=sets(dtype),dimension_result=true,row_fields=false,declared_fields={[identity or 'value']=true},scope=file_scope_context(project)})
 end
 function M.enumeration(project,spec)
   local function data(value)
@@ -557,7 +557,7 @@ function M.enumeration(project,spec)
     end
   end
   return node('sdk',project,{name='enumeration',label=spec.name,description=spec.doc,entries=entries,
-    dimension_result=true,row_fields=false,declared_fields=names,scope=lexical(project)})
+    dimension_result=true,row_fields=false,declared_fields=names,scope=file_scope_context(project)})
 end
 function M.dimension_sum(project,spec)
   local C=require('typeql.contract')
@@ -579,7 +579,7 @@ function M.dimension_sum(project,spec)
     local fields=J.object();for name,value in pairs(variant) do fields[name]=argument(value) end;variants[i]=fields
   end
   return node('sdk',project,{name='dimension_sum',label=spec.name,description=spec.doc,alternatives=alternatives,
-    columns=columns,variants=spec.variants and variants,sets=sets(nil,{types=types}),dimension_result=true,scope=lexical(project)})
+    columns=columns,variants=spec.variants and variants,sets=sets(nil,{types=types}),dimension_result=true,scope=file_scope_context(project)})
 end
 function M.product(name,...)
   local D=require('typeql.dimensions.core')
@@ -597,13 +597,13 @@ function M.product(name,...)
     if state then project=project or rawget(state,'project') end
     values[i]={name=entry.name,value=argument(entry.value)}
   end
-  return node('sdk',project,{name=name,values=values,named=named,scope=lexical(project)})
+  return node('sdk',project,{name=name,values=values,named=named,scope=file_scope_context(project)})
 end
 function M.support(name,value,dimension)
   local D=require('typeql.dimensions.core')
   local project=D.state(value).project
   local target=dimension and {dimension=M.reference(dimension,'type'),reference=symbols[dimension],sets=sets(dimension)}
-  local result=node('sdk',project,{name=name,value=M.reference(value),target=target,dimension_result=name=='defined',scope=lexical(project)})
+  local result=node('sdk',project,{name=name,value=M.reference(value),target=target,dimension_result=name=='defined',scope=file_scope_context(project)})
   if dimension then local state=D.state(result);state.member_of=dimension;state.member=value end
   return result
 end
@@ -627,7 +627,7 @@ function M.import(value,specification)
   collect(specification)
   local project=D.state(value).project
   return node('sdk',project,{name='import',receiver=M.reference(value),names=names,
-    dimension_result=true,declared_fields=seen,imported_fields=seen,scope=lexical(project)})
+    dimension_result=true,declared_fields=seen,imported_fields=seen,scope=file_scope_context(project)})
 end
 function M.union(values,options)
   assert(type(values)=='table' and #values>=2,'tq.one_of expects an array of at least two metrics')
@@ -640,7 +640,7 @@ function M.union(values,options)
   options=options or {}
   local first=values[1]
   return node('sdk',D.state(first).project,{name='one_of',alternatives=references,
-    label=options.name or 'Union',description=options.doc,dimension_result=true,scope=lexical()})
+    label=options.name or 'Union',description=options.doc,dimension_result=true,scope=file_scope_context()})
 end
 function M.member(receiver,name,access)
   assert(type(name)=='string','metric application uses receiver.name; receiver[metric] has been removed')
@@ -656,7 +656,7 @@ function M.member(receiver,name,access)
   if owner and owner.operation and not owner.value then M.set_source(receiver) end
   local project=D.sets.is(receiver) and (owner and owner.project or require('typeql.project').implicit())
     or (D.is(receiver) and D.state(receiver) or require('typeql.metric').state(receiver)).project
-  local context=lexical(project)
+  local context=file_scope_context(project)
   local raw=not D.is(receiver) and require('typeql.metric').is_metric(receiver)
   local value=node('member',project,{receiver=M.reference(receiver),name=name,scope=context,access=access,raw_result=raw})
   if not raw and not access and (name=='fields' or name=='ops') then
@@ -705,7 +705,7 @@ function M.call(value,...)
   for i=1,args.n do arguments[i]=argument(args[i]) end
   local D=require('typeql.dimensions.core')
   local project=(D.is(value) and D.state(value) or require('typeql.metric').state(value)).project
-  return node('call',project,{callee=M.reference(value),arguments=arguments,scope=lexical(project),raw_result=not D.is(value) or D.state(value).raw_call})
+  return node('call',project,{callee=M.reference(value),arguments=arguments,scope=file_scope_context(project),raw_result=not D.is(value) or D.state(value).raw_call})
 end
 function M.builtin(value,name,values,options)
   local D=require('typeql.dimensions.core')
