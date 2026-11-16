@@ -155,7 +155,7 @@ impl Graph {
     }
     /// Read the ordinary selector without publishing an inspection cell or Scope.
     pub(super) fn editor_candidates(&self, request:&Value)->Result<Value> {
-        let receiver=self.reference_cell(&request["receiver"])?;
+        let receiver=match request["receiver_cell"].as_str() {Some(cell)=>CellId(cell.into()),None=>self.reference_cell(&request["receiver"])?};
         let key=Self::file_scope_key(request);
         let formula=CellFormula{operation:"lookup-read".into(),inputs:vec![crate::storage::CellInput::Cell(receiver)],
             literals:json!({"lookup":{"method":"interface","file_scope":key}})};
@@ -166,6 +166,7 @@ impl Graph {
         for (index,(key,cell)) in decision.candidates.iter().enumerate() {
             let binding=crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.name))?.into_iter().find(|binding|binding.cell==*cell).ok_or("missing editor candidate")?;
             let mut row=decision.declarations[index].clone();
+            row["cell"]=json!(cell.0);
             row["reference"]=json!(binding.metadata["facade"].as_u64().filter(|id|crate::context::with(|c|c.store.read_definition(*id)).is_ok_and(|body|body["cell"]==cell.0)));
             row["binding"]=crate::read_model::binding_descriptor(key,cell,&row["name"],&binding.metadata,request["scope"]["path"].as_str());
             row["definition"]=binding.metadata["definition"].clone();row["doc"]=binding.metadata["doc"].clone();candidates.push(row);

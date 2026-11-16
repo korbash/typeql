@@ -104,7 +104,7 @@ impl Completed {
 impl Expr<CellId, Source, Source> {
     pub(crate) fn visit_inputs(&self, visit: &mut impl FnMut(&CellId) -> Result<()>) -> Result<()> {
         match self {
-            Expr::Input(id) => visit(id),
+            Expr::Input(id) | Expr::PairElement{input:id,..} => visit(id),
             Expr::Apply{function,receiver} => {visit(function)?;visit(receiver)},
             Expr::Node(node) => {
                 // Collect borrowed links first so the closures do not borrow the
@@ -400,5 +400,27 @@ impl Source {
             bytes: crate::storage::canonical_key(self)?,
             unit: matches!(self, Source::Unit),
         })
+    }
+}
+
+/// Read the components of an immutable pair through structural aliases. The
+/// caller still stores only PairElement(pair Cell, index); transitive components
+/// never become hidden edges in a saved result. Presentation uses the same helper.
+pub(crate) fn pair_components(
+    cell:&CellId,
+    mut fetch:impl FnMut(&CellId)->Result<(CellFormula,Completed)>,
+)->Result<Vec<(CellId,CellFormula,ExpressionPlan)>> {
+    let mut active=BTreeSet::new();let mut cell=cell.clone();
+    loop {
+        if !active.insert(cell.clone()) {return Err("cycle in immutable pair inputs".into());}
+        let (formula,value)=fetch(&cell)?;value.validate_inputs(&formula)?;
+        let expression=match value.value {Value::Metric(plan) if plan.shape==crate::model::MetricShape::Pair=>plan.expression,Value::Error(cause)=>return Err(cause.into()),_=>return Err("aggregation pair needs owned components".into())};
+        match expression {
+            Expr::Input(input)=>cell=input,
+            Expr::Node(node)=>if let crate::formula::Expression::Pair{values,..}=*node {
+                return Ok(values.into_iter().map(|expression|(cell.clone(),formula.clone(),expression)).collect());
+            }else{return Err("aggregation pair needs owned components".into())},
+            _=>return Err("aggregation pair needs owned components".into()),
+        }
     }
 }

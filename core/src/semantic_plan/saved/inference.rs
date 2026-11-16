@@ -85,7 +85,7 @@ impl Provider {
             }
             // An application already carries its domain-checked declared type.
             // Expanding its function here would erase the receiver restriction.
-            Expr::Apply { .. } => {}
+            Expr::Apply { .. } | Expr::PairElement { .. } => {}
             Expr::Node(node) => {
                 self.nodes[index] = Some(node.try_map_refs(
                     &mut |child| self.expression(child, sets, fetch),

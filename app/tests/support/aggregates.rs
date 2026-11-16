@@ -1,0 +1,239 @@
+//! Saved namespace changes exercise aggregate graph substitution, never consumer Lua.
+use super::*;
+fn provider(value: &str, key: &str) -> String {
+    format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension(tq.Number)\ncore.Deal=tq.dimension(tq.Number)\ncore.base=tq.metric(core.Deal,tq.Integer)\ncore.key=tq.metric(core.Deal,{key} | tq.Null)\ncore.flag=tq.metric(core.Deal,tq.Bool)\ntq.use('core')\ncore.value={value}\nreturn true\n")
+}
+const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.import('core','Deal')\nlocal f=assert(io.open('consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nout.total=Deal.value:sum{by=Deal.key}\nout.paired=Deal.value:sum{by=tq.pair(Deal.key,Deal.flag)}\nout.all=Deal:count()\nout.values=Deal.value:count{by=Deal.key}\nout.distinct=Deal.value:uniq{by=Deal.key}\nout.minimum=Deal.value:min{by=Deal.key}\nout.maximum=Deal.value:max{by=Deal.key}\nout.average=Deal.value:avg{by=Deal.key}\nout.flags=Deal.flag:sum{by=Deal.key}\nout.dependent=out.total+1\nreturn true\n";
+fn inspect(model: &Model, report: &Value, name: &str) -> Value {
+    model.rpc("typeql/inspect", json!({"cell":named(report,"out",name)}))
+}
+fn assert_consumer_unchanged(model: &Model, report: &Value) {
+    assert_eq!(
+        report["attempt"]["modules"],
+        json!(["demo.provider", "demo.model"]),
+        "{report}"
+    );
+    assert_eq!(report["attempt"]["modules_executed"], 2);
+    assert_eq!(fs::read(model.0.join("consumer-calls")).unwrap(), b"x");
+}
+#[test]
+fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execution() {
+    let initial = provider("core.Deal.base+1", "core.User");
+    let model = Model::new(&[
+        (
+            "demo/model.lua",
+            "require('demo.provider');require('demo.consumer');return true",
+        ),
+        ("demo/provider.lua", &initial),
+        ("demo/consumer.lua", CONSUMER),
+    ]);
+    let cold = std::time::Instant::now();
+    let first = model.rebuild();
+    eprintln!(
+        "aggregate cold build {:?}: {}",
+        cold.elapsed(),
+        first["attempt"]
+    );
+    assert_eq!(first["errors"], json!([]));
+    counters(&first, 3, 57, 1035, 0);
+    let total = inspect(&model, &first, "total");
+    assert_eq!(total["formula"]["operation"], "call");
+    assert_eq!(total["formula"]["literals"]["method"], "sum");
+    assert_eq!(
+        total["result"]["type"]["Metric"]["domain"],
+        json!({"Base":{"Declared":{"namespace":"core","name":"User"}}})
+    );
+    let all = inspect(&model, &first, "all");
+    assert_eq!(
+        all["result"]["type"]["Metric"]["domain"],
+        json!({"Base":{"Builtin":"Unit"}})
+    );
+    let (_, hover) = hover_type(&model, "demo/consumer.lua", CONSUMER, "out.total");
+    assert!(hover.contains("**Domain:** [`User`]"), "{hover}");
+    let body = provider("core.Deal.base+2", "core.User");
+    let begin = std::time::Instant::now();
+    let changed = model.save("demo/provider.lua", &body);
+    let (_, hover) = hover_type(&model, "demo/consumer.lua", CONSUMER, "out.total");
+    eprintln!(
+        "aggregate body edit-to-hover {:?}: {}",
+        begin.elapsed(),
+        changed["attempt"]
+    );
+    assert_eq!(changed["errors"], json!([]));
+    assert_consumer_unchanged(&model, &changed);
+    counters(&changed, 2, 10, 199, 10);
+    assert!(hover.contains("**Domain:** [`User`]"), "{hover}");
+    let changed_total = inspect(&model, &changed, "total");
+    assert_ne!(
+        named(&first, "out", "total"),
+        named(&changed, "out", "total")
+    );
+    assert_eq!(
+        total["result"]["type_hash"],
+        changed_total["result"]["type_hash"]
+    );
+    assert_ne!(total["result"]["value"], changed_total["result"]["value"]);
+    let key = provider("core.Deal.base+2", "tq.String");
+    let changed_key = model.save("demo/provider.lua", &key);
+    assert_eq!(changed_key["errors"], json!([]));
+    assert_consumer_unchanged(&model, &changed_key);
+    counters(&changed_key, 2, 13, 236, 13);
+    eprintln!("aggregate key change: {}", changed_key["attempt"]);
+    let keyed = inspect(&model, &changed_key, "total");
+    assert_eq!(
+        keyed["result"]["type"]["Metric"]["domain"],
+        json!({"Base":{"Builtin":"String"}})
+    );
+    assert_ne!(
+        keyed["result"]["type_hash"],
+        changed_total["result"]["type_hash"]
+    );
+    let (_, hover) = hover_type(&model, "demo/consumer.lua", CONSUMER, "out.total");
+    assert!(hover.contains("**Domain:** [`String`]"), "{hover}");
+    let broken = provider("tq.metric(core.Deal,tq.String)", "tq.String");
+    let failed = model.save("demo/provider.lua", &broken);
+    assert_consumer_unchanged(&model, &failed);
+    counters(&failed, 2, 10, 199, 11);
+    eprintln!("aggregate invalid value: {}", failed["attempt"]);
+    assert!(failed["errors"]
+        .to_string()
+        .contains("sum requires a numeric metric"));
+    let rejected = inspect(&model, &failed, "total");
+    assert_eq!(rejected["formula"]["operation"], "call");
+    assert_eq!(rejected["formula"]["literals"]["method"], "sum");
+    assert_eq!(
+        rejected["result"]["value"]["Error"],
+        "sum requires a numeric metric"
+    );
+    assert_eq!(
+        inspect(&model, &failed, "dependent")["result"]["value"],
+        rejected["result"]["value"]
+    );
+    let repaired = model.save("demo/provider.lua", &key);
+    assert_eq!(repaired["errors"], json!([]));
+    assert_consumer_unchanged(&model, &repaired);
+    counters(&repaired, 2, 11, 168, 10);
+    eprintln!("aggregate repair: {}", repaired["attempt"]);
+    assert_eq!(
+        named(&repaired, "out", "total"),
+        named(&changed_key, "out", "total")
+    );
+    assert_eq!(
+        inspect(&model, &repaired, "total")["result"],
+        keyed["result"]
+    );
+}
+
+#[test]
+fn owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover() {
+    let provider="local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension(tq.Number)\n--- Main score\ncore.score=tq.metric(core.User,tq.String)\n--- Alias score\ncore.alias=core.score\nreturn true\n";
+    let consumer="local tq=require('typeql')\ntq.use('core',{only={'alias'}})\nlocal input=tq.import('core','User')\nlocal f=assert(io.open('consumer-calls','ab'));f:write('x');f:close()\nlocal value=input.alias\nlocal lowered=input.alias:lower()\nreturn true\n";
+    let model = Model::new(&[
+        (
+            "demo/model.lua",
+            "require('demo.provider');require('demo.consumer');return true",
+        ),
+        ("demo/provider.lua", provider),
+        ("demo/consumer.lua", consumer),
+    ]);
+    let first = model.rebuild();
+    assert_eq!(first["errors"], json!([]));
+    let cell = named(&first, "core", "alias");
+    assert_eq!(cell, named(&first, "core", "score"));
+    for (source, doc, main) in [
+        (provider.to_owned(), "Alias score", "Main score"),
+        (
+            provider
+                .replace("Alias score", "Changed alias")
+                .replace("Main score", "Changed main"),
+            "Changed alias",
+            "Changed main",
+        ),
+    ] {
+        let report = model.save("demo/provider.lua", &source);
+        assert_eq!(report["errors"], json!([]));
+        for field in [
+            "modules_executed",
+            "new_cells",
+            "factory_calls",
+            "constructor_calls",
+        ] {
+            assert_eq!(
+                report["attempt"][field].as_u64().unwrap_or(0),
+                0,
+                "{field}: {}",
+                report["attempt"]
+            );
+        }
+        assert_eq!(named(&report, "core", "alias"), cell);
+        assert_eq!(fs::read(model.0.join("consumer-calls")).unwrap(), b"x");
+        let (_, hover) = hover_type(&model, "demo/consumer.lua", consumer, "input.alias");
+        assert!(hover.contains(doc) && !hover.contains(main), "{hover}");
+        let (_, main_hover) = hover_type(&model, "demo/provider.lua", &source, "core.score");
+        assert!(main_hover.contains(main), "{main_hover}");
+        let definition = editor_at(
+            &model,
+            "textDocument/definition",
+            "demo/consumer.lua",
+            consumer,
+            "input.alias",
+        );
+        assert_eq!(
+            definition["uri"],
+            typeql_lsp::platform::file_uri(&model.0.join("demo/provider.lua"))
+        );
+        assert_eq!(definition["range"]["start"]["line"], 6);
+        let method = editor_at(
+            &model,
+            "textDocument/hover",
+            "demo/consumer.lua",
+            consumer,
+            "input.alias:lower",
+        );
+        assert!(
+            method["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains("**method:** `lower()"),
+            "{method}"
+        );
+        let completion = editor_at(
+            &model,
+            "textDocument/completion",
+            "demo/consumer.lua",
+            consumer,
+            "local value=input.",
+        );
+        let alias = completion["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["label"] == "alias")
+            .unwrap();
+        assert!(
+            alias["documentation"]["value"]
+                .as_str()
+                .unwrap()
+                .contains(doc),
+            "{alias}"
+        );
+    }
+}
+
+fn counters(report: &Value, modules: u64, cells: u64, writes: u64, deleted: u64) {
+    for (field, expected) in [
+        ("modules_executed", modules),
+        ("new_cells", cells),
+        ("writes", writes),
+        ("deleted_cells", deleted),
+        ("factory_calls", 1),
+        ("constructor_calls", 0),
+        ("barriers", 0),
+    ] {
+        assert_eq!(
+            report["attempt"][field], expected,
+            "{field}: {}",
+            report["attempt"]
+        );
+    }
+}

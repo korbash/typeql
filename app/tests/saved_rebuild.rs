@@ -257,7 +257,9 @@ fn twenty() -> Lsp {
 }
 
 fn edited_twenty_module_model() -> (Lsp, Value, Value) {
+    let cold = Instant::now();
     let mut lsp = twenty();
+    eprintln!("2k cold model build: {:?}", cold.elapsed());
     let before = lsp.report();
     let path = lsp.root.join("demo/m0.lua");
     let source = fs::read_to_string(path).unwrap().replacen(
@@ -265,11 +267,14 @@ fn edited_twenty_module_model() -> (Lsp, Value, Value) {
         "tq.metric(ns.Item,tq.Bool)",
         1,
     );
+    let edit = Instant::now();
     lsp.saved("demo/m0.lua", &source);
     let reply = lsp.hover_ready(3);
+    eprintln!("2k saved edit-to-hover: {:?}", edit.elapsed());
     assert!(reply.get("error").is_none(), "{reply}");
     assert!(reply["result"]["contents"]["value"].as_str().is_some_and(|text| text.contains("**metric:** [`false | true`]")), "{reply}");
     let report = lsp.report();
+    eprintln!("2k rebuild counters: {}", report["attempt"]);
     (lsp, before, report)
 }
 

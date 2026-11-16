@@ -30,58 +30,7 @@ impl Graph {
                 }
             }
         }
-        let grouping = matches!(name, "sum" | "avg" | "min" | "max" | "count" | "uniq");
-        let supplied = if grouping {
-            fn flatten(graph: &Graph, value: &Value, out: &mut Vec<Value>) -> Result<()> {
-                if value["kind"] == "nil" || value.is_null() {
-                    return Ok(());
-                }
-                if let Some(reference) = value.get("reference") {
-                    let expression = graph.expression(reference)?;
-                    let raw = crate::catalog::metric_data(expression.raw)?;
-                    if raw.shape == crate::catalog::MetricShape::Pair {
-                        for id in &raw.annotations.components {
-                            out.push(json!({"handle":id}));
-                        }
-                    } else if expression.dimension {
-                        out.push(json!({"handle":raw.fields.get("__fact").or_else(||raw.fields.get("id")).ok_or("aggregation dimension needs an identity")?}));
-                    } else {
-                        out.push(value.clone());
-                    }
-                    return Ok(());
-                }
-                if value["kind"] == "table" {
-                    let entries = value["entries"]
-                        .as_object()
-                        .ok_or("invalid aggregation dimensions")?;
-                    for index in 1..=entries.len() {
-                        flatten(
-                            graph,
-                            entries
-                                .get(&format!("n:{index}"))
-                                .ok_or("aggregation dimensions must be an array")?,
-                            out,
-                        )?;
-                    }
-                    return Ok(());
-                }
-                Err("aggregation dimension must be a metric, pair, or array".into())
-            }
-            let mut dimensions = Vec::new();
-            if let Some(options) = arguments.first() {
-                flatten(self, &options["entries"]["s:by"], &mut dimensions)?;
-            }
-            dimensions
-        } else {
-            arguments.clone()
-        };
-        if name == "count"
-            && crate::catalog::metric_data(callee.raw)?.shape == crate::catalog::MetricShape::Row
-        {
-            let (raw, _, _) = self.literal(&json!({"kind":"number","value":1}), &callee)?;
-            callee.raw = raw;
-        }
-        for arg in &supplied {
+        for arg in &arguments {
             if arg["handle"].is_u64() {
                 args.push(arg.clone());
             } else if let Some(reference) = arg.get("reference") {
@@ -142,9 +91,6 @@ impl Graph {
             if basic.default_zero && (args.is_empty() || args[0]["kind"]=="nil") {args=vec![json!({"kind":"number","value":0})];}
             basic.operation.transport()
         } else {match name {
-            "min" | "max" | "sum" | "avg" | "count" | "uniq" => {
-                ("aggregate", json!({"aggregate":name}))
-            }
             "to_datetime" | "to_date" | "to_time" => {
                 let call = if kind == "string" {
                     args = arguments

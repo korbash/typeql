@@ -569,14 +569,10 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
                 .filter_map(Value::as_str)
                 .collect();
             let mut out = r["temporal_type"].as_str().map(str::to_owned);
-            let nonnull = clean(e, t, null)?;
-            if matches!(key, "min" | "max" | "lag")
-                || key == "sum" && e.subtype(&nonnull, integer)?
-            {
-                out = Some(clean(e, t, null)?);
-                if key == "lag" {
-                    out = Some(e.combine("union", out.as_ref().unwrap(), null)?);
-                }
+            if crate::semantic_plan::aggregate::is_method(key) {
+                out=Some(crate::semantic_plan::aggregate::result_type(e,key,t,out.as_deref(),integer,r["raw_type"].as_str().unwrap_or(t),null)?);
+            } else if key=="lag" {
+                let result=clean(e,t,null)?;out=Some(e.combine("union",&result,null)?);
             }
             match key {
                 "literal" => {
@@ -861,7 +857,7 @@ mod storage_tests {
 
 /// Public integer result rule shared by declaration and owned operation adapters.
 pub(crate) fn integer_operation(name:&str, precision:Option<f64>)->bool {
-    matches!(name,"floor"|"ceil"|"count"|"uniq"|"row_number") || name=="round" && precision.unwrap_or(0.)<=0.
+    matches!(name,"floor"|"ceil"|"row_number") || name=="round" && precision.unwrap_or(0.)<=0.
 }
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ type Result<T> = std::result::Result<T, crate::CoreError>;
 mod declarations;
 mod basic;
 mod product;
+mod aggregate;
 mod inference;
 mod selection;
 mod scopes;
@@ -34,6 +35,8 @@ enum Argument {
 }
 fn expression(value: Expr<Argument, Source, Source>) -> Result<ExpressionPlan> {
     match value {
+        Expr::PairElement{input:Argument::Cell(input),index} => Ok(Expr::PairElement{input,index}),
+        Expr::PairElement{..} => Err("literal cannot be a saved pair input".into()),
         Expr::Input(Argument::Cell(id)) => Ok(Expr::Input(id)),
         Expr::Input(Argument::Literal(plan)) => Ok(plan),
         Expr::Apply{function:Argument::Cell(function),receiver:Argument::Cell(receiver)} => Ok(Expr::Apply{function,receiver}),
@@ -76,6 +79,7 @@ impl Evaluator {
             "error" => Completed::new(Value::Error(formula.literals.as_str().ok_or("error has no cause")?.into()), StaticType::Error),
             "binary" => self.binary(formula, &mut fetch, &mut infer),
             "tuple" | "pair" => self.product(formula,&mut fetch),
+            "call" if formula.literals["method"].as_str().is_some_and(super::aggregate::is_method) => self.aggregate(formula, &mut fetch),
             "unary" | "call" => self.basic(formula,&mut fetch),
             "scope" | "lookup-read" | "set" | "dimension" | "source-field" | "identity-field" | "identity-representation" | "literal" | "formula" | "namespace" | "composition" | "member" => self.declaration(formula, &mut fetch),
             operation => {
@@ -273,6 +277,7 @@ impl Evaluator {
 
 #[cfg(test)]
 mod tests {
+    mod aggregate;
     use super::*;
     use crate::{
         formula::Metadata, metric_create::Properties, semantic_plan::values::SetPlan, sets::Node,
@@ -905,5 +910,6 @@ mod tests {
             if returns=="Bool" {assert!(matches!(evaluate(&mut evaluator,&unary,&cells).value,Value::Metric(_)));}
         }
     }
+
 
 }

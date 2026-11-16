@@ -368,25 +368,7 @@ pub(crate) fn analyze(engine: &mut Engine, request: &Value) -> Result<Value, cra
             }
             Ok(Value::Null)
         }
-        "temporal_operation" => {
-            let Some(i) = info(engine, a, request)? else {
-                return Ok(Value::Null);
-            };
-            let key = request["name"].as_str().unwrap_or("");
-            if key == "sum" && i.kind != "instant" {
-                return Ok(json!(a));
-            }
-            if key == "avg" && i.kind == "duration" {
-                return Ok(json!(builtin(request, "Duration")?));
-            }
-            if matches!(key, "min" | "max" | "lag") {
-                let raw = request["raw_type"].as_str().unwrap_or("0");
-                let null = engine.combine("intersection", raw, builtin(request, "Null")?)?;
-                let clean = clean(engine, a, request)?;
-                return Ok(json!(engine.combine("union", &clean, &null)?));
-            }
-            Ok(Value::Null)
-        }
+        "temporal_operation" => Ok(operation(engine,request["name"].as_str().unwrap_or(""),a,request["raw_type"].as_str().unwrap_or("0"),request)?.map(Value::String).unwrap_or(Value::Null)),
         "temporal_binary" => Ok(binary(
             engine,
             request["operator"].as_str().unwrap_or(""),
@@ -457,4 +439,16 @@ pub(crate) fn accepts_literal(engine:&mut Engine,t:&str,value:&Value,types:&impl
     let Some(i)=info(engine,t,types)? else{return Ok(None)};
     let mut n=(*engine.node(&i.dtype)?).clone();n.temporal=i.kind.into();
     engine.accepts(&n,value).map(Some)
+}
+
+/// Existing temporal operation typing shared by the transport and owned kernels.
+pub(crate) fn operation(engine:&mut Engine,name:&str,input:&str,raw:&str,types:&impl Builtins)->Result<Option<String>,crate::CoreError> {
+    let Some(i)=info(engine,input,types)? else{return Ok(None)};
+    if name=="sum" && i.kind!="instant" {return Ok(Some(input.into()));}
+    if name=="avg" && i.kind=="duration" {return Ok(Some(types.get("Duration")?.into()));}
+    if matches!(name,"min"|"max"|"lag") {
+        let null=engine.combine("intersection",raw,types.get("Null")?)?;
+        let value=clean(engine,input,types)?;return Ok(Some(engine.combine("union",&value,&null)?));
+    }
+    Ok(None)
 }

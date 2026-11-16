@@ -1,6 +1,7 @@
 //! Builtin operations validate, infer and construct formulas in one native call.
 use serde_json::{json, Value};
 mod basic;
+mod aggregate;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 #[derive(serde::Deserialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
@@ -246,6 +247,7 @@ pub(crate) fn apply(
     crate::set_requests::evaluate(s)?;
     let receiver = Operand::from_id(receiver)?;
     if let Some(basic)=basic::operation(operation,options)? {return basic::apply(basic,&receiver,args,s,public);}
+    if matches!(operation,Operation::Aggregate) {return aggregate::apply(&receiver,args,options,s);}
     let name = operation.name();
     scalar(&receiver, name)?;
     let mut parents = vec![receiver.clone()];
@@ -257,10 +259,9 @@ pub(crate) fn apply(
     let refinements = json!({"true":[],"false":[]});
     let mut nodes = serde_json::Map::new();
     let mut mapped_keys: Vec<Operand> = Vec::new();
-    let mut source_id = receiver.source_id;
-    let mut dimension_filter = None;
-    let mut source_handle = receiver.source.clone();
-    let mut group_refs = Value::Null;
+    let source_id = receiver.source_id;
+    let source_handle = receiver.source.clone();
+    let group_refs = Value::Null;
     let mut partition = Vec::new();
     let mut ordering = Vec::new();
     match operation {
@@ -327,99 +328,7 @@ pub(crate) fn apply(
             nullable_value = nullable("fallbacks", &parents)?;
             mapped_keys = candidates;
         }
-        Operation::Aggregate => {
-            let aggregate = options["aggregate"].as_str().ok_or("missing aggregate")?;
-            match aggregate {
-                "count" | "uniq" => nullable_value = json!(false),
-                "sum" | "avg" => {
-                    let input_kind = kind(&json!(receiver.dtype), s)?;
-                    if input_kind != "number" && !(aggregate == "sum" && input_kind == "boolean") {
-                        return Err(format!("{aggregate} requires a numeric metric").into());
-                    }
-                    nullable_value = json!(receiver.nullable);
-                }
-                "min" | "max" => nullable_value = json!(receiver.nullable),
-                _ => return Err(format!("unknown aggregate {aggregate}").into()),
-            }
-            returns = if matches!(aggregate, "min" | "max") {
-                json!(receiver.dtype)
-            } else {
-                builtin(s, "Number")?
-            };
-            let mut dimensions = Vec::new();
-            for a in args {
-                let d = argument(a, None, &receiver, s, false)?;
-                scalar(&d, "aggregation by")?;
-                dimensions.push(d);
-            }
-            let key_values = keys(&dimensions)?;
-            let receiver_source = source(&receiver)?;
-            let is_group = crate::context::with(|c| {
-                c.catalog
-                    .borrow()
-                    .sources
-                    .get(receiver.source_id)
-                    .map(|v| v.data.tag == "group")
-            })?;
-            let mut source_key = format!(
-                "group({}:{})",
-                receiver_source["key"].as_str().unwrap(),
-                key_values
-                    .iter()
-                    .map(|v| v.as_str().unwrap())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            );
-            let mut filter = Value::Null;
-            for d in &dimensions {
-                if d.source_id != receiver.source_id && !is_group {
-                    return Err(
-                        "aggregation dimension must be derived from the metric source".into(),
-                    );
-                }
-                if d.nullable {
-                    let condition = json!({"tag":"null_check","value":d.expression,"negated":true});
-                    filter = if filter.is_null() {
-                        condition
-                    } else {
-                        json!({"tag":"boolean","operator":"AND","left":filter,"right":condition})
-                    };
-                }
-            }
-            if !filter.is_null() {
-                let id = crate::arena::put(filter)?;
-                dimension_filter = Some(id);
-                source_key = crate::sources::filtered_key(&source_key, id)?;
-            }
-            let data = crate::catalog::Source {
-                tag: "group".into(),
-                key: Some(source_key),
-                dimensions: dimensions.iter().filter_map(|v| v.expression).collect(),
-                dimension_metrics: dimensions.iter().filter_map(|v| v.id).collect(),
-                dimension_filter,
-                ..Default::default()
-            };
-            source_id = crate::context::with(|c| {
-                c.catalog
-                    .borrow_mut()
-                    .sources
-                    .insert_record(crate::sources::Record {
-                        data,
-                        input: Some(receiver.source_id),
-                        alternatives: Vec::new(),
-                        branches: Vec::new(),
-                    })
-            })?;
-            source_handle = json!({"_runtime":crate::allocate()?});
-            crate::context::with(|c| {
-                c.catalog
-                    .borrow_mut()
-                    .sources
-                    .bind_id(&source_handle, source_id)
-            })?;
-            group_refs = json!(dimensions.iter().map(|d| d.id).collect::<Vec<_>>());
-            parents.extend(dimensions);
-        }
+        Operation::Aggregate => unreachable!("aggregates use the typed kernel"),
         Operation::Window => {
             for a in options["partition"].as_array().into_iter().flatten() {
                 let m = argument(a, None, &receiver, s, false)?;
@@ -499,9 +408,7 @@ pub(crate) fn apply(
             Operation::Map => {
                 json!({"tag":"case","branches":mapped_keys.iter().zip(&ids[1..]).map(|(candidate,result)|json!({"when":{"tag":"compare","operator":"=","left":value,"right":candidate.node(key)},"then_value":result})).collect::<Vec<_>>(),"default":ids.last()})
             }
-            Operation::Aggregate => {
-                json!({"tag":"aggregate","name":options["aggregate"],"metric":value,"metric_type":kind(&json!(receiver.dtype),s)?,"metric_source":json!(receiver.source),"dimensions":parents[1..].iter().map(|v|json!(v.expression)).collect::<Vec<_>>(),"dimension_filter":dimension_filter})
-            }
+            Operation::Aggregate => unreachable!("aggregates use the typed kernel"),
             Operation::Window => {
                 json!({"tag":"window","name":options["window"],"metric":value,"arguments":if options["window"]=="row_number"{vec![]}else{vec![json!({"tag":"literal","value":offset})]},"partition_by":partition.iter().map(|m|json!(m.expression)).collect::<Vec<_>>(),"order_by":ordering.iter().map(|m|json!(m.expression)).collect::<Vec<_>>()})
             }

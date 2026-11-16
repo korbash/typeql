@@ -178,34 +178,6 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             Ok(json!({"offset":(offset as u64),"number":name=="row_number"}))
         }
 
-        "aggregate" => {
-            let from = source(left);
-            let mut keys = Vec::new();
-            let mut filters = Vec::new();
-            for (i, dimension) in request["dimensions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .enumerate()
-            {
-                if source(&dimension["source"]) != from && left["tag"] != "group" {
-                    return Err(
-                        "aggregation dimension must be derived from the metric source".into(),
-                    );
-                }
-                keys.push(dimension["key"].as_str().unwrap_or(""));
-                if request["dimension_semantics"] == true && dimension["nullable"] == true {
-                    filters.push(i + 1);
-                }
-            }
-            let nullable = request["nullable"]
-                .as_bool()
-                .unwrap_or(request["input_nullable"] == true);
-            Ok(
-                json!({"key":format!("group({from}:{})",keys.join(",")),"nullable":nullable,"filters":filters}),
-            )
-        }
-
         "visible" => Ok(json!(visible(request))),
 
         "source_key" => Ok(json!(source(left))),

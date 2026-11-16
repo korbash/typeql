@@ -241,7 +241,7 @@ mod tests {
                     &Completed::new(
                         OwnedValue::Metric(MetricPlan {
                             shape: crate::model::MetricShape::Scalar,
-                            source: Source::Unit,
+                            source: Source::Group {input:Box::new(Source::Filter {input:Box::new(Source::Unit),predicate:Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(true)}))}),dimensions:vec![]},
                             expression: expression.clone(),
                             formula: expression,
                             properties: crate::metric_create::Properties {
@@ -276,7 +276,12 @@ mod tests {
                     .name,
                 "Number"
             );
+            let source_key=crate::context::with(|c|c.catalog.borrow().sources.key(crate::catalog::metric_data(raw).unwrap().source_id)).unwrap();
+            assert!(source_key.starts_with("owned:"));
             let second = graph.cell_view(&cell, None).unwrap();
+            let second_raw=store.read_definition(second).unwrap()["syntax"]["value"].as_u64().unwrap();
+            let second_key=crate::context::with(|c|c.catalog.borrow().sources.key(crate::catalog::metric_data(second_raw).unwrap().source_id)).unwrap();
+            assert_eq!(source_key,second_key,"temporary source keys are independent of native allocation order");
             assert_ne!(first, second);
             assert_eq!(
                 store.read_definition(first).unwrap()["syntax"]["value"],

@@ -127,6 +127,14 @@ where
         let expression = match value.value {
             Value::Metric(plan) => plan.expression,
             Value::Literal { expression } => expression,
+            Value::Set {
+                source: Some(source),
+                ..
+            } => Expr::Node(Box::new(crate::formula::Expression::Field {
+                meta: Default::default(),
+                plan: source,
+                name: "__typeql_fact_identity".into(),
+            })),
             Value::Error(cause) => return Err(cause.into()),
             _ => return Err("expression input is not a metric or literal".into()),
         };
@@ -145,6 +153,15 @@ where
             Expr::Input(id) => {
                 Self::checked(formula, &id)?;
                 self.cell(&id)
+            }
+            Expr::PairElement { input, index } => {
+                Self::checked(formula, &input)?;
+                let components = super::values::pair_components(&input, |id| self.load(id))?;
+                let (owner, formula, expression) = components
+                    .into_iter()
+                    .nth(index)
+                    .ok_or("pair component is out of bounds")?;
+                self.expression(&owner, &formula, expression)
             }
             Expr::Apply { function, receiver } => {
                 Self::checked(formula, &function)?;
@@ -227,17 +244,54 @@ where
                     })
                     .collect::<Result<Vec<_>>>()?
                     .into_iter();
-                let node = node.try_map_refs(
+                let mut node = node.try_map_refs(
                     &mut |_| Ok(expressions.next().expect("typed expression visitor order")),
                     &mut |_| Ok(plans.next().expect("typed plan visitor order")),
                     &mut |_| Ok(sources.next().expect("typed source visitor order")),
                 )?;
+                // Pre-group source filters and nullable key checks lower to the
+                // SQL compiler's existing aggregate predicate slot.
+                if let crate::formula::Expression::Aggregate {
+                    meta,
+                    metric_source: Some(FormulaSource::Data(source)),
+                    ..
+                } = &mut node
+                {
+                    if let Some(predicate) = source.dimension_filter {
+                        meta.dimension_filter = Some(match meta.dimension_filter {
+                            None => predicate,
+                            Some(previous) => {
+                                let condition = crate::formula::Expression::Boolean {
+                                    meta: Default::default(),
+                                    operator: crate::formula::Operator::And,
+                                    left: previous,
+                                    right: predicate,
+                                };
+                                match self.native.as_mut() {
+                                    Some(allocate) => allocate(condition)?,
+                                    None => self.expressions.add(condition)?,
+                                }
+                            }
+                        });
+                    }
+                }
                 match self.native.as_mut() {
                     Some(allocate) => allocate(node),
                     None => self.expressions.add(node),
                 }
             }
         }
+    }
+    fn source_key(&mut self, source: &Source, formula: &CellFormula) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        let resolved = super::values::resolve_source(source, formula, |id| {
+            let (formula, value) = self.load(id)?;
+            Ok((formula, value.value))
+        })?;
+        Ok(format!(
+            "owned:{:x}",
+            Sha256::digest(crate::storage::canonical_key(&resolved)?)
+        ))
     }
     fn source(
         &mut self,
@@ -287,9 +341,48 @@ where
                     ..Default::default()
                 })
             }
-            Source::Filter { .. } | Source::Group { .. } => Err(crate::CoreError::Internal(
-                "owned relational source presentation is not connected yet".into(),
-            )),
+            Source::Filter { input, predicate } => {
+                let key = self.source_key(source, formula)?;
+                let input = self.source(owner, formula, input)?;
+                let predicate = self.expression(owner, formula, predicate.clone())?;
+                let predicate = if let Some(previous) = input.dimension_filter {
+                    let condition = crate::formula::Expression::Boolean {
+                        meta: Default::default(),
+                        operator: crate::formula::Operator::And,
+                        left: previous,
+                        right: predicate,
+                    };
+                    match self.native.as_mut() {
+                        Some(allocate) => allocate(condition)?,
+                        None => self.expressions.add(condition)?,
+                    }
+                } else {
+                    predicate
+                };
+                Ok(model::Source {
+                    key: Some(key),
+                    tag: "filter".into(),
+                    input: Some(Box::new(input)),
+                    dimension_filter: Some(predicate),
+                    ..Default::default()
+                })
+            }
+            Source::Group { input, dimensions } => {
+                let key = self.source_key(source, formula)?;
+                let input = self.source(owner, formula, input)?;
+                let dimensions = dimensions
+                    .iter()
+                    .map(|value| self.expression(owner, formula, value.clone()))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(model::Source {
+                    key: Some(key),
+                    tag: "group".into(),
+                    dimension_filter: input.dimension_filter,
+                    input: Some(Box::new(input)),
+                    dimensions,
+                    ..Default::default()
+                })
+            }
         }
     }
 }

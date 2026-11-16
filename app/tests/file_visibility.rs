@@ -487,3 +487,6 @@ fn selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata
     let maps=fs::read(model.0.join("maps")).unwrap();verify(&renamed,"Q_POINTS_S",6);assert_eq!(fs::read(model.0.join("maps")).unwrap(),maps);
     let unchanged=model.rebuild();assert_eq!(unchanged["attempt"]["modules_executed"],0);assert_eq!(unchanged["attempt"]["new_cells"],0);
 }
+
+#[path="support/aggregates.rs"]
+mod aggregates;

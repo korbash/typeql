@@ -5,6 +5,7 @@ pub(crate) mod identity;
 pub(crate) mod saved;
 pub(crate) mod basic;
 pub(crate) mod product;
+pub(crate) mod aggregate;
 pub(crate) mod inference;
 pub(crate) mod presentation;
 mod types;
@@ -16,6 +17,8 @@ pub(crate) use types::Type;
 pub(crate) enum Expr<I, P = (), S = ()> {
     Input(I),
     Apply { function: I, receiver: I },
+    /// A product component retains its containing Cell as the formal input.
+    PairElement { input: I, index: usize },
     Node(Box<Expression<Expr<I, P, S>, P, S>>),
 }
 impl<I, P, S> Expr<I, P, S> {
@@ -40,6 +43,7 @@ impl Expr<usize, usize, FormulaSource> {
     pub(crate) fn intern(self) -> Result<usize, crate::CoreError> {
         match self {
             Self::Input(id) => Ok(id),
+            Self::PairElement{..} => Err(crate::CoreError::Internal("pair component needs the cell adapter".into())),
             Self::Apply{..} => Err(crate::CoreError::Internal("owned application needs the cell adapter".into())),
             Self::Node(node) => {
                 let node = node.try_map_refs(&mut |child| child.intern(), &mut Ok, &mut Ok)?;
