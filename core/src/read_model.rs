@@ -134,8 +134,21 @@ impl PublishedModel {
                         .ok_or("missing Explorer packet")?,
                 )
                 .map_err(|e| CoreError::Invalid(e.to_string()))?,
+                Some("--compile") => {
+                    let packet:Value=serde_json::from_str(request["args"][1].as_str().ok_or("missing compile packet")?).map_err(|e|CoreError::Invalid(e.to_string()))?;
+                    if packet["selector"].get("locator").is_some() {return Err("Ссылки на выражения из редактора временно недоступны.".into())}
+                    if packet["selector"].get("saved").is_some() {return Err("SQL для сохранённых Cell/Name пока недоступен.".into())}
+                    return Ok(Value::Null);
+                }
                 _ => return Ok(Value::Null),
             };
+            if packet["selector"].get("locator").is_some() {
+                return Err("Ссылки на выражения из редактора временно недоступны.".into());
+            }
+            if packet["selector"].get("saved").is_some() {
+                let result = engine.with(|| open_saved(&store, &engine, packet))?;
+                return Ok(json!({"result":result,"revision":store.read_revision()}));
+            }
             if !matches!(
                 packet["method"].as_str(),
                 Some(
@@ -186,6 +199,59 @@ impl PublishedModel {
         }
     }
 }
+/// A projection of the current saved Name/Cell. No SDK object restoration,
+/// physical bindings, expression evaluation or persistent inspection cells.
+fn open_saved(store:&Store, engine:&crate::Engine, packet:Value)->Result<Value,CoreError> {
+    use crate::explorer::model::{Document,Link,Definition};
+    use crate::semantic_plan::values::{StaticType,Value as OwnedValue};
+    let selector=&packet["selector"];
+    let address=typeql_protocol::protocol::SavedAddress::parse(&selector["saved"]).map_err(CoreError::Invalid)?;
+    if packet["method"]!="open" || selector.as_object().is_none_or(|fields|fields.keys().any(|key|key!="saved" && key!="generation")) {
+        return Err("Эта операция для сохранённого Cell/Name пока недоступна.".into());
+    }
+    let candidates=store.cell_candidates(&address.namespace,&address.name)?;
+    if candidates.len()!=1 || candidates[0].cell.0!=address.cell {
+        return Err("Сохранённое имя удалено или изменено. Откройте новую ссылку из редактора.".into());
+    }
+    let candidate=&candidates[0];
+    let formula=store.cell_formula(&candidate.cell)?.ok_or("Сохранённая ячейка отсутствует")?;
+    let completed=store.cell_result_required(&candidate.cell)?;
+    let (kind,result,domain)=match &completed.r#type {
+        StaticType::Metric(dtype)=>("metric",&dtype.result,Some(&dtype.domain)),
+        StaticType::Set(dtype)=>("dimension",dtype,None),
+        _=>return Err("Сохранённое имя не является метрикой или множеством.".into()),
+    };
+    let presentation=TypePresentation::current(engine,store,candidate.metadata["definition"]["path"].as_str().unwrap_or(""))?;
+    let type_link=|dtype:&crate::semantic_plan::Type|->Result<Link,CoreError> {
+        let key=engine.with(||crate::context::with_sets(|sets|sets.with_scratch(|sets|dtype.restore(sets))))?;
+        let form=presentation.describe(engine,&json!({"key":key}))?;
+        Ok(Link{name:form["name"].as_str().unwrap_or("?").into(),kind:Some("dimension".into()),definition:serde_json::from_value::<Definition>(form["definition"].clone()).ok(),..Link::default()})
+    };
+    let result=type_link(result)?;
+    let definition=serde_json::from_value::<Definition>(candidate.metadata["definition"].clone()).ok();
+    let mut doc=Document{link:Link{name:address.name.clone(),namespace:Some(address.namespace.clone()),display_name:Some(format!("{}.{}",address.namespace,address.name)),
+        semantic_id:Some(address.cell.clone()),kind:Some(kind.into()),named:Some(true),definition,
+        description:candidate.metadata["doc"].as_str().map(str::to_owned),..Link::default()},
+        type_label:result.name.clone(),types:vec![result],source:domain.map(type_link).transpose()?,..Document::default()};
+    doc.link.extra.insert("version".into(),json!(1));
+    doc.link.extra.insert("functions".into(),json!([]));
+    doc.link.extra.insert("commonFunctions".into(),json!([]));
+    doc.link.extra.insert("saved".into(),json!(address));
+    doc.link.extra.insert("cellFormula".into(),json!(formula));
+    if let OwnedValue::Metric(plan)=&completed.value {
+        doc.link.extra.insert("nullable".into(),json!(plan.properties.nullable));
+        doc.link.extra.insert("invertible".into(),json!(plan.unique));
+    }
+    let mut projected=json!({"operation":"explorer","method":"open","document":doc,"objectUrl":address.url()});
+    for key in ["options","documentUrl"] {if let Some(value)=packet.get(key) {projected[key]=value.clone();}}
+    let version=store.read_revision().to_string();
+    *engine.0.explorer.borrow_mut()=crate::explorer::State::for_revision(version.clone());
+    // This is presentation, not the construction transport: revision strings
+    // and formula literals must never be promoted as scratch semantic type keys.
+    let mut opened=crate::explorer::evaluate(&projected)?;
+    opened["document"]["generation"]=json!(version);
+    Ok(opened)
+}
 fn read_expression(
     store: &Store,
     engine: &crate::Engine,
@@ -227,7 +293,7 @@ fn read_expression(
         if matches.len() != 1 { return Ok(missing()); }
         let (namespace, name, cell) = matches.into_iter().next().unwrap();
         if let Some(candidate) = store.cell_candidates(&namespace,&name)?.into_iter().find(|candidate|candidate.cell==cell) {
-            binding = binding_descriptor(&crate::storage::CellNameKey{namespace:namespace.clone(),name:name.clone()}, &json!(name), &candidate.metadata, None);
+            binding = binding_descriptor(&crate::storage::CellNameKey{namespace:namespace.clone(),name:name.clone()}, &candidate.cell, &json!(name), &candidate.metadata, None);
         }
         let facade = engine.request(json!({"operation":"module_graph","method":"namespace_member","namespace":namespace,"name":name}))?;
         let Some(id) = facade.as_u64() else { return Ok(missing()); };
@@ -264,7 +330,7 @@ fn read_expression(
         let Some(mut current)=value.as_u64() else {return Ok(missing())};
         let object=store.read_definition(current)?;
         if let Some(candidate)=store.cell_candidates(namespace,name)?.into_iter().find(|candidate|object["cell"]==candidate.cell.0) {
-            binding=binding_descriptor(&crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()},&json!(name),&candidate.metadata,None);
+            binding=binding_descriptor(&crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()},&candidate.cell,&json!(name),&candidate.metadata,None);
         }
         for part in &members[1..] {
             let name=part.as_str().unwrap_or("");
@@ -323,8 +389,8 @@ fn read_expression(
 }
 /// Presentation of the already selected Name, never an alias search by Cell.
 /// The effective spelling comes from the executed saved Scope views, including map.
-pub(crate) fn binding_descriptor(key:&crate::storage::CellNameKey, effective:&Value, metadata:&Value, imported_in:Option<&str>)->Value {
-    json!({"namespace":key.namespace,"exported_name":key.name,"effective_name":effective,
+pub(crate) fn binding_descriptor(key:&crate::storage::CellNameKey, cell:&crate::storage::CellId, effective:&Value, metadata:&Value, imported_in:Option<&str>)->Value {
+    json!({"cell":cell.0,"namespace":key.namespace,"exported_name":key.name,"effective_name":effective,
         "imported_in":imported_in,"definition":metadata["definition"],"description":metadata["doc"]})
 }
 fn apply_binding(descriptor:&mut Value,binding:&Value) {
@@ -519,3 +585,87 @@ fn published_location(store: &Store, object: &Value) -> Result<Value, CoreError>
     }
 }
 
+#[cfg(test)]
+mod saved_explorer_tests {
+    use super::*;
+    use crate::{storage::{CellFormula,CellName},semantic_plan::{Type,Expr,identity::{BaseIdentity,BuiltinKind},values::{Completed,StaticType,MetricType,MetricPlan,Source,Value as OwnedValue}}};
+    fn number()->Type {Type::Base(BaseIdentity::Builtin(BuiltinKind::Number))}
+    #[test]
+    fn saved_revision_zero_and_one_are_presentation_strings_in_a_read_only_context() {
+        let owner=crate::Engine::memory().unwrap();
+        owner.with(|| {owner.0.command("begin").unwrap();owner.0.command("commit").unwrap();});
+        let reader=Store::reader(&owner.published().unwrap()).unwrap();
+        let engine=crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(reader.clone())));
+        engine.with(|| {
+            crate::context::with_sets(|sets|sets.with_scratch(|sets|number().restore(sets))).unwrap();
+            let before=reader.stats();
+            for version in ["0","1"] {
+                *engine.0.explorer.borrow_mut()=crate::explorer::State::for_revision(version.into());
+                let opened=crate::explorer::evaluate(&json!({"method":"open","document":{"version":1,"name":"logical","kind":"dimension","types":[{"name":"Number"}],"typeLabel":"Number","metrics":[],"functions":[],"commonFunctions":[]}})).unwrap();
+                assert_eq!(opened["version"],version);
+                assert_eq!(opened["resource"]["version"],version);
+                typeql_protocol::contract::validate("ExplorerOpened",&opened).unwrap();
+            }
+            let after=reader.stats();
+            for key in ["object_writes","record_write_bytes","cells_created"] {assert_eq!(before[key],after[key],"read wrote {key}");}
+        });
+    }
+    #[test]
+    fn saved_explorer_reads_logical_result_and_exact_current_name_without_bindings() {
+        let store=Store::memory().unwrap();
+        let engine=crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(store.clone())));
+        let cell=engine.with(|| {
+            engine.0.command("begin").unwrap();
+            let formula=CellFormula{operation:"saved-explorer-fixture".into(),inputs:vec![],literals:json!(7)};
+            let cell=store.cell_put(&formula).unwrap();
+            let expression=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(7)}));
+            store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:number()},expression:expression.clone(),formula:expression,properties:crate::metric_create::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:number(),result:number()})).unwrap()).unwrap();
+            for (name,line,doc) in [("first",3,"First export"),("second",9,"Second export")] {
+                store.cell_bind("sample",name,&CellName{cell:cell.clone(),metadata:json!({"definition":{"path":"/sample.lua","line":line},"doc":doc})}).unwrap();
+            }
+            engine.0.command("commit").unwrap();cell
+        });
+        let open=|name:&str| json!({"kind":"explorer","args":["--explorer",json!({"method":"open","selector":{"saved":{"cell":cell.0,"namespace":"sample","name":name}},"options":{"kind":"graph","direction":"out","depth":1}}).to_string()]});
+        let published=engine.published().unwrap();
+        let before=published.query(&json!({"kind":"inspect_cells"})).unwrap();
+        for (name,line,doc) in [("first",3,"First export"),("second",9,"Second export")] {
+            let opened=published.query(&open(name)).unwrap();
+            let document=&opened["result"]["document"];
+            assert_eq!(document["name"],name);
+            assert_eq!(document["saved"]["cell"],cell.0);
+            assert_eq!(document["definition"]["line"],line);
+            assert_eq!(document["description"],doc);
+            assert_eq!(document["typeLabel"],"Number");
+            assert_eq!(document["source"]["name"],"Number");
+            assert_eq!(document["cellFormula"]["operation"],"saved-explorer-fixture");
+            typeql_protocol::contract::validate("ExplorerOpened",&opened["result"]).unwrap();
+            assert_eq!(opened,published.query(&open(name)).unwrap(),"saved reads are stable");
+        }
+        assert_eq!(before,published.query(&json!({"kind":"inspect_cells"})).unwrap());
+        let mut invalid=open("first");let mut packet:Value=serde_json::from_str(invalid["args"][1].as_str().unwrap()).unwrap();
+        packet["selector"]["path"]=json!("sample.first");invalid["args"][1]=json!(packet.to_string());
+        assert!(published.query(&invalid).is_err());
+        let compile=json!({"kind":"explorer","args":["--compile",json!({"selector":{"saved":{"cell":cell.0,"namespace":"sample","name":"first"}}}).to_string()]});
+        assert!(published.query(&compile).unwrap_err().to_string().contains("SQL"));
+        engine.with(|| {
+            engine.0.command("begin").unwrap();
+            store.cell_unbind("sample","first").unwrap();
+            // The same Cell remains live under another Name: removal must still fail.
+            engine.0.command("commit").unwrap();
+        });
+        assert!(engine.published().unwrap().query(&open("first")).unwrap_err().to_string().contains("удалено или изменено"));
+        engine.with(|| {
+            engine.0.command("begin").unwrap();
+            let other=store.cell_put(&CellFormula{operation:"saved-other".into(),inputs:vec![],literals:json!(8)}).unwrap();
+            let result=store.cell_result_required(&cell).unwrap();store.cell_complete(&other,&result).unwrap();
+            store.cell_bind("sample","first",&CellName{cell:other,metadata:json!({})}).unwrap();
+            engine.0.command("commit").unwrap();
+        });
+        assert!(engine.published().unwrap().query(&open("first")).unwrap_err().to_string().contains("удалено или изменено"));
+        engine.with(|| {
+            engine.0.command("begin").unwrap();store.cell_unbind("sample","second").unwrap();store.cell_collect_garbage().unwrap();engine.0.command("commit").unwrap();
+        });
+        assert!(engine.published().unwrap().query(&open("second")).is_err());
+        assert!(engine.published().unwrap().query(&json!({"kind":"inspect","cell":cell.0})).unwrap().is_null(),"unreferenced saved Cell was not removed");
+    }
+}

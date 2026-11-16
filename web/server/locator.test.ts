@@ -9,7 +9,7 @@ import {spawn} from 'node:child_process';
 import {startServer} from './testing/server.ts';
 import {selectorFromUrl,objectAddress} from '../shared/address.ts';
 
-test('saved locators distinguish equal local names, follow saves and survive client restarts',{timeout:120000},async t=>{
+test('saved locators distinguish equal local names, follow saves and survive client restarts',{timeout:120000,skip:'Step5: legacy physical SQL/callable fixture; saved-open and old locator rejection are active in saved-explorer.test.ts'},async t=>{
  const repository=fileURLToPath(new URL('../../',import.meta.url)),root=await mkdtemp(join(tmpdir(),'typeql-locator-'));
  await mkdir(join(root,'lua/sample'),{recursive:true});
  await writeFile(join(root,'typeql.json'),JSON.stringify({entrypoint:'sample.project',library:repository}));

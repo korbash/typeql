@@ -2,7 +2,7 @@
 //! generation; local expressions belong to a bounded session in that generation.
 mod budget;
 mod graph;
-mod model;
+pub(crate) mod model;
 mod navigation;
 mod views;
 mod visibility;
@@ -48,6 +48,10 @@ pub(crate) struct Store {
 #[derive(Clone, Default)]
 pub(crate) struct State(std::sync::Arc<Store>);
 impl State {
+    /// Request-local logical inspection uses the pinned saved revision.
+    pub(crate) fn for_revision(version: String) -> Self {
+        Self(std::sync::Arc::new(Store { version, ..Store::default() }))
+    }
     pub(crate) fn snapshot(&self) -> Option<std::sync::Arc<Store>> {
         (!self.0.version.is_empty()).then(|| self.0.clone())
     }

@@ -25,7 +25,7 @@ fn binding_text(binding: &Value) -> String {
     }
     text
 }
-pub(crate) fn render(operation: &str, request: &Value, packet: &Value) -> Option<Value> {
+pub(crate) fn render(operation: &str, request: &Value, packet: &Value, explorer: Option<&crate::protocol::Explorer>) -> Option<Value> {
     if operation == "hover"
         && matches!(
             packet["object"]["kind"].as_str(),
@@ -173,6 +173,12 @@ pub(crate) fn render(operation: &str, request: &Value, packet: &Value) -> Option
         text += &format!("\n\nDeclared at {}", reference(name, &doc["definition"]));
     }
     text += &binding_text(&doc["binding"]);
+    if let Some(explorer) = explorer {
+        let binding = &doc["binding"];
+        if let Ok(address) = typeql_protocol::protocol::SavedAddress::parse(&json!({"cell":binding["cell"],"namespace":binding["namespace"],"name":binding["exported_name"]})) {
+            text += &format!("\n\n[Исследовать объявление в вебе ↗]({}?inspect=1{})", explorer.url.trim_end_matches('/').to_owned()+&address.url(), explorer.access_token.as_ref().map(|token|format!("#typeql-token={token}")).unwrap_or_default());
+        }
+    }
     if let Some(description) = doc["description"].as_str() {
         text += &format!("\n\n{description}");
     }
@@ -234,4 +240,26 @@ pub(crate) fn render(operation: &str, request: &Value, packet: &Value) -> Option
     Some(
         json!({"contents":{"kind":"markdown","value":text},"range":request["syntax"]["identifier"]["range"]}),
     )
+}
+
+#[cfg(test)]
+mod saved_link_tests {
+    use super::*;
+    #[test]
+    fn hover_links_exact_selected_name_and_candidate_cell_only() {
+        let explorer=crate::protocol::Explorer{url:"http://localhost:4311".into(),directory:String::new(),access_token:Some("token".into())};
+        let cell="ab".repeat(32);
+        for name in ["first","second"] {
+            let binding=json!({"cell":cell,"namespace":"sample","exported_name":name,"effective_name":"renamed","definition":{"path":"/sample.lua","line":3}});
+            let packet=json!({"descriptor":{"kind":"metric","name":"renamed","type":{"name":"Number"},"binding":binding}});
+            let rendered=render("hover",&json!({}),&packet,Some(&explorer)).unwrap();
+            let text=rendered["contents"]["value"].as_str().unwrap();
+            let address=typeql_protocol::protocol::SavedAddress{cell:cell.clone(),namespace:"sample".into(),name:name.into()};
+            assert!(text.contains(&format!("{}?inspect=1#typeql-token=token",address.url())),"{text}");
+            assert!(text.contains("Исследовать объявление"));
+            assert!(!text.contains("SQL"));
+        }
+        let unnamed=json!({"descriptor":{"kind":"metric","name":"x","type":{"name":"Number"}}});
+        assert!(!render("hover",&json!({}),&unnamed,Some(&explorer)).unwrap().to_string().contains("/c/"));
+    }
 }

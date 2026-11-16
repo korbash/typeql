@@ -1,7 +1,7 @@
 import { navigationAddress } from '../../shared/address';
 import { namespaceHint } from './namespace-resolution';
 import { Component, input, output } from '@angular/core';
-import { NgTemplateOutlet } from '@angular/common';
+import { JsonPipe, NgTemplateOutlet } from '@angular/common';
 import type { Inspection, InspectionLink, RelatedModel } from '../../shared/inspection';
 import { SemanticExplorer } from './semantic-explorer';
 import { TypeExpression } from './type-expression';
@@ -10,7 +10,7 @@ import { LuaCode } from './lua-code';
 import { LiteralVariants, variantsOf } from './literal-variants';
 
 @Component({
-  selector: 'model-inspection', standalone: true, imports: [NgTemplateOutlet, SemanticExplorer, TypeExpression, TypeReference, LuaCode, LiteralVariants],
+  selector: 'model-inspection', standalone: true, imports: [JsonPipe, NgTemplateOutlet, SemanticExplorer, TypeExpression, TypeReference, LuaCode, LiteralVariants],
   template: `
     <section class="inspection-card" aria-label="Описание dimension или метрики">
       <header class="inspection-header">
@@ -31,6 +31,8 @@ import { LiteralVariants, variantsOf } from './literal-variants';
       @if (document().description) { <p class="model-description">{{ document().description }}</p> }
       @if (parentUrl()) { <a class="inspection-parent" [href]="parentUrl()" (click)="follow($event, parentUrl())">↑ {{ parentName() }}</a> }
       <ng-content />
+      @if (document().saved) { <p>Логическое объявление. SQL и данные пока недоступны.</p> }
+      @if (document().cellFormula; as formula) { <details><summary>Формула ячейки</summary><pre>{{ formula | json }}</pre></details> }
       @if (literalVariants().length) { <literal-variants [document]="document()" /> }
       @if (!relationshipsPending() && hasRelated()) {
         <section class="related-models" aria-label="Связанные dimensions и метрики">

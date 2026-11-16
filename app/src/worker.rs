@@ -47,7 +47,7 @@ fn saved_document_module(workspace: &Workspace, uri: &str) -> Option<String> {
 }
 /// Hover, completion and definition read only the published revision
 /// (architecture §7). A position the model cannot answer gets an empty reply.
-fn read_editor(host: &Host, operation: &str, request: &Value) -> Result<Value, String> {
+fn read_editor(host: &Host, operation: &str, request: &Value, explorer: Option<&Explorer>) -> Result<Value, String> {
     let empty = || {
         if operation == "completion" {
             json!({"isIncomplete":false,"items":[]})
@@ -80,7 +80,7 @@ fn read_editor(host: &Host, operation: &str, request: &Value) -> Result<Value, S
         && request["syntax"]["runtime_expression"].as_str() == Some(expression))
         .then(|| request["syntax"]["identifier"].clone());
     let packet = host.read_model(json!({"operation":operation,"path":crate::platform::normalized(&crate::platform::uri_path(uri)?),"offset":offset,"expression":expression,"declaration":declaration,"namespace_reference":crate::syntax::saved_namespace_reference(request["source"].as_str().unwrap_or(""),offset as usize,expression)}))?;
-    Ok(crate::native_lsp::render(operation, request, &packet).unwrap_or_else(empty))
+    Ok(crate::native_lsp::render(operation, request, &packet, explorer).unwrap_or_else(empty))
 }
 fn receive_reply(
     output: &mpsc::Receiver<Result<Option<Value>, String>>,
@@ -759,7 +759,7 @@ impl Worker {
                     return Err(error.clone());
                 }
             }
-            return read_editor(&host, operation, &request);
+            return read_editor(&host, operation, &request, explorer);
         }
         if operation == "diagnostic" {
             let path = request["uri"]
@@ -781,7 +781,12 @@ impl Worker {
         if operation == "explorer" {
             let packet = host.read_model(json!({"kind":"explorer","args":request["args"]}))?;
             if let Some(result) = packet.get("result") {
+                typeql_protocol::contract::explorer_response(&request, result)?;
                 return Ok(result.clone());
+            }
+            // Saved addresses are exclusively answered by the pinned Rust reader.
+            if request["args"][1].as_str().and_then(|s|serde_json::from_str::<Value>(s).ok()).is_some_and(|p|p["selector"].get("saved").is_some() || p["selector"].get("locator").is_some()) {
+                return Err("Эта операция для сохранённого Cell/Name пока недоступна.".into());
             }
         }
         // Explorer documents and CLI handles still evaluate Lua objects until
@@ -1124,6 +1129,58 @@ return true
             }
             let _ = fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn saved_explorer_link_uses_selected_name_and_reads_without_lua_or_bindings() {
+        let fixture=Fixture::new();
+        let file="lua/sample/project.lua";
+        let source="local tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension(tq.Number)\nlocal metric=tq.metric(ns.Model,tq.String)\n--- First export\nns.first=metric\n--- Second export\nns.second=metric\ntq.use(ns)\nns.applied=ns.Model.first\nreturn true\n";
+        fs::write(fixture.root.join(file),source).unwrap();
+        let explorer=Explorer{url:"http://localhost:4311".into(),directory:String::new(),access_token:None};
+        let mut worker=Worker::default();
+        let mut addresses=Vec::new();
+        for (name,needle) in [("first","first=metric"),("second","second=metric"),("first","first\nreturn")] {
+            let hover=worker.evaluate(&fixture.root,"hover",fixture.request_at(file,needle),Some(&explorer)).unwrap();
+            let text=hover["contents"]["value"].as_str().unwrap_or("");
+            let hex=text.split("/c/").nth(1).unwrap_or_else(||panic!("missing saved link: {hover}" )).split('?').next().unwrap();
+            let bytes=hex.as_bytes().chunks_exact(2).map(|pair|u8::from_str_radix(std::str::from_utf8(pair).unwrap(),16).unwrap()).collect::<Vec<_>>();
+            let address:Value=serde_json::from_slice(&bytes).unwrap();assert_eq!(address["name"],name);addresses.push(address);
+        }
+        assert_eq!(addresses[0]["cell"],addresses[1]["cell"]);
+        assert_eq!(addresses[0],addresses[2],"receiver application links the selected declaration");
+        let host=worker.runtime.as_ref().unwrap().host.clone();
+        let before=host.read_model(json!({"kind":"inspect_cells"})).unwrap();
+        let calls=host.stats().unwrap()["calls"].clone();
+        let open=|address:&Value|json!({"args":["--explorer",json!({"method":"open","selector":{"saved":address},"options":{"kind":"graph","direction":"out","depth":1}}).to_string()]});
+        for (address,line) in [(&addresses[0],6),(&addresses[1],8)] {
+            let opened=worker.evaluate(&fixture.root,"explorer",open(address),None).unwrap();
+            assert_eq!(opened["document"]["saved"],*address);
+            assert!(opened["document"]["description"].is_null(),"missing Name doc must not be inherited from another export");
+            assert_eq!(opened["document"]["definition"]["line"],line);
+            assert_eq!(opened["document"]["typeLabel"],"String");
+            assert!(opened["document"]["source"]["name"].as_str().is_some());
+        }
+        assert_eq!(before,host.read_model(json!({"kind":"inspect_cells"})).unwrap());
+        assert_eq!(calls,host.stats().unwrap()["calls"],"saved reads executed Lua engine operations");
+        assert_eq!(rebuild_report(&worker)["modules_executed"],0);
+        // This is recorded by the old raw Lua path and stays untouched by reads.
+        assert!(worker.process.is_none(),"saved reads launched a Lua request process");
+        let locator=json!({"locator":{"uri":"file:///old.lua","position":{"line":0,"character":0},"anchor":"0000000000000000"}});
+        let old=json!({"args":["--explorer",json!({"method":"open","selector":locator}).to_string()]});
+        assert!(crate::requests::evaluate_explorer(&mut worker,&fixture.root,old,None).unwrap_err().contains("временно недоступны"));
+        let compile=json!({"args":["--compile",json!({"selector":{"saved":addresses[0]}}).to_string()]});
+        assert!(worker.evaluate(&fixture.root,"explorer",compile,None).unwrap_err().contains("SQL"));
+        fs::write(fixture.root.join("consumer.lua"),source).unwrap();
+        assert!(worker.evaluate(&fixture.root,"hover",fixture.request_at("consumer.lua","first=metric"),Some(&explorer)).unwrap().is_null());
+        let edited=source.replace("ns.first=metric","ns.first=tq.metric(ns.Model,tq.Bool)");
+        fs::write(fixture.root.join(file),edited).unwrap();publish_saved_change(&worker,&fixture.root.join(file)).unwrap();
+        assert!(worker.evaluate(&fixture.root,"explorer",open(&addresses[0]),None).unwrap_err().contains("удалено или изменено"));
+        // Rebinding the anonymous virtual declaration's first export can also
+        // change the reexported Cell. Resolve its current Name explicitly.
+        let current=host.read_model(json!({"kind":"inspect","namespace":"fixture","name":"second"})).unwrap();
+        let mut second=addresses[1].clone();second["cell"]=current[0]["cell"].clone();
+        assert_eq!(worker.evaluate(&fixture.root,"explorer",open(&second),None).unwrap()["document"]["typeLabel"],"String");
     }
 
     const SOURCE: &str = "local p = require('sample.project')()\nlocal value = p.base.Model.field\nlocal result = value\n";

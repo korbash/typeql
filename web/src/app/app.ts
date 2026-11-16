@@ -180,11 +180,11 @@ export class AppComponent implements OnDestroy {
   constructor(private api: Api) {
     effect(() => {
       const document = this.inspection(), context = this.objectUrl(), catalog=this.catalog(), namespaces=this.catalogNamespaces();
-      untracked(() => { if(document) void this.explorer.load(document,context).catch(()=>{}); else { this.explorer.clear(); if(location.pathname==='/' || location.pathname==='/code') this.explorer.showCatalog(catalog,namespaces); } });
+      untracked(() => { if(document) void this.explorer.load(document,context).catch(()=>{}); else { if(!/^\/(m|e|c)\//.test(location.pathname)) this.explorer.clear(); if(location.pathname==='/' || location.pathname==='/code') this.explorer.showCatalog(catalog,namespaces); } });
     });
     this.codeBrowser.onOpen = file => {
       this.selectedView.set('code');
-      const url=new URL(location.href); if(!/^\/(m|e)\//.test(url.pathname)) url.pathname='/code'; if(url.searchParams.get('view')!=='code') url.searchParams.set('returnView',url.searchParams.get('view')||'description'); url.searchParams.set('view','code');
+      const url=new URL(location.href); if(!/^\/(m|e|c)\//.test(url.pathname)) url.pathname='/code'; if(url.searchParams.get('view')!=='code') url.searchParams.set('returnView',url.searchParams.get('view')||'description'); url.searchParams.set('view','code');
       if(file) { url.searchParams.set('file',file.path); url.searchParams.set('line',String(file.line)); url.searchParams.set('column',String(file.column)); if(file.context) url.searchParams.set('codeContext',file.context); else url.searchParams.delete('codeContext'); }
       url.searchParams.set('inspect','1');
       if(url.href!==location.href) history.pushState({},'',url.pathname+url.search);
@@ -237,12 +237,12 @@ export class AppComponent implements OnDestroy {
     this.graphKind.set(routeView==='types'?'types':'graph');
     this.graphRequested.set(routeView === 'graph' || routeView === 'types');
     const oldContext=location.pathname.startsWith('/q/');
-    const expression=location.pathname.startsWith('/e/');
+    const expression=location.pathname.startsWith('/e/') || location.pathname.startsWith('/c/');
     const modelPath = location.pathname.match(/^\/m\/([^/]+)$/)?.[1];
     this.controller?.abort();
     const generation = ++this.generation;
     this.result.set(null); this.error.set(''); this.copied.set(false); this.running.set(false);
-    this.inspection.set(null); this.inspectionError.set(''); this.inspectionPath.set('');
+    this.inspection.set(null); this.explorer.clear(); this.inspectionError.set(''); this.inspectionPath.set('');
     this.objectUrl.set(expression ? location.pathname : '');
     this.preview.set(null); this.values = {}; this.view.set('table'); this.sqlVisible.set(false);
     if (location.pathname === '/code') { const params=new URLSearchParams(location.search);this.codeBrowser.open(params.get('file')||params.get('path')||undefined,Number(params.get('line'))||1,params.get('context')||undefined,1,false); }
@@ -252,7 +252,7 @@ export class AppComponent implements OnDestroy {
     this.loading.set(true);
     try {
       const selector=selectorFromUrl(location.href);
-      const title=selector.path || selector.locator?.uri || '';
+      const title=selector.saved ? selector.saved.namespace+'.'+selector.saved.name : selector.path || selector.locator?.uri || '';
       this.inspectionPath.set(title);
       const description=await this.explorer.open(location.pathname,controller.signal);
       if(generation!==this.generation)return;
@@ -260,7 +260,7 @@ export class AppComponent implements OnDestroy {
       this.inspection.set(description);
       setActiveGeneration(description.generation);
       const params=new URLSearchParams(location.search);
-      if(selector.dimension || selector.component || params.get('inspect')==='1' || ['graph','types','code'].includes(routeView || '') || selector.path?.startsWith('types.') || description.kind==='function' && !params.has('arguments') && !params.has('defaults') || description.unused)return;
+      if(selector.saved || selector.dimension || selector.component || params.get('inspect')==='1' || ['graph','types','code'].includes(routeView || '') || selector.path?.startsWith('types.') || description.kind==='function' && !params.has('arguments') && !params.has('defaults') || description.unused)return;
       try {
         const args=params.get('arguments')?JSON.parse(params.get('arguments')!):undefined;
         const compiled=await this.api.request<Preview>('/compile',{selector,arguments:args},controller.signal);

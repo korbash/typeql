@@ -425,7 +425,7 @@ async fn route(
             ] {
                 base.as_object_mut().unwrap().remove(key);
             }
-            let object_url = if selector["locator"].is_object() || !selector["arguments"].is_null()
+            let object_url = if selector["saved"].is_object() || selector["locator"].is_object() || !selector["arguments"].is_null()
             {
                 address::object(&base)?
             } else {
@@ -552,7 +552,7 @@ async fn route(
             let path = if path == "/"
                 || path == "/code"
                 || matches(r"^/q/[a-f0-9]{64}$", path)
-                || matches(r"^/(m|e)/[^/]+$", path)
+                || matches(r"^/(m|e|c)/[^/]+$", path)
             {
                 "/index.html".into()
             } else {

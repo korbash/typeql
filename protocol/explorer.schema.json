@@ -1258,6 +1258,18 @@
               "const": true
             }
           ]
+        },
+        "saved": {
+          "$ref": "#/$defs/SavedAddress"
+        },
+        "cellFormula": {
+          "type": "object",
+          "properties": {
+            "operation": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": true
         }
       },
       "required": [
@@ -2686,6 +2698,9 @@
         },
         "component": {
           "type": "string"
+        },
+        "saved": {
+          "$ref": "#/$defs/SavedAddress"
         }
       },
       "additionalProperties": true
@@ -2943,6 +2958,26 @@
         "defaultDatabaseId"
       ],
       "additionalProperties": true
+    },
+    "SavedAddress": {
+      "type": "object",
+      "properties": {
+        "cell": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cell",
+        "namespace",
+        "name"
+      ],
+      "additionalProperties": false
     }
   }
 }

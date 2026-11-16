@@ -310,7 +310,7 @@ impl<'a> Merge<'a> {
                     .then(|| link.path.as_ref().map(|p| model_url(p)))
                     .flatten()
             })
-            .or_else(|| self.saved(doc.link.reference.as_deref(), Some(member)))
+            .or_else(|| self.saved(doc.link.reference.as_deref(), (!doc.link.extra.contains_key("saved")).then_some(member)))
             .or_else(|| link.path.as_ref().map(|p| model_url(p)));
         let edge = Edge {
             id,

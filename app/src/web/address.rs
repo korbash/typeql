@@ -16,11 +16,15 @@ pub fn encode(value: &str) -> String {
 }
 
 pub fn validate(value: Value) -> ApiResult<Value> {
-    if !value.is_object() || (!valid_path(&value["path"]) && !value["locator"].is_object()) {
+    if !value.is_object() || (!valid_path(&value["path"]) && !value["locator"].is_object() && !value["saved"].is_object()) {
         return Err(ApiError::new(
             400,
             "Выберите актуальную модель или выражение",
         ));
+    }
+    if let Some(saved) = value.get("saved") {
+        typeql_protocol::protocol::SavedAddress::parse(saved).map_err(|message|ApiError::new(400, message))?;
+        if value.as_object().is_some_and(|fields|fields.keys().any(|key|key!="saved" && key!="generation")) { return Err(ApiError::new(400,"Неоднозначная ссылка")); }
     }
     if let Some(locator) = value.get("locator") {
         if !locator.is_object()
@@ -61,7 +65,9 @@ pub fn validate(value: Value) -> ApiResult<Value> {
 }
 
 pub fn object(selector: &Value) -> ApiResult<String> {
-    let mut base = if let Some(path) = selector["path"].as_str().filter(|s| !s.is_empty()) {
+    let mut base = if let Some(saved) = selector.get("saved") {
+        typeql_protocol::protocol::SavedAddress::parse(saved).map_err(|message|ApiError::new(400,message))?.url()
+    } else if let Some(path) = selector["path"].as_str().filter(|s| !s.is_empty()) {
         format!("/m/{}", encode(path))
     } else {
         let bytes = serde_json::to_vec(&selector["locator"]).map_err(ApiError::internal)?;

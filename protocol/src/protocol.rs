@@ -1,6 +1,28 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{BufRead, Write};
+/// A saved immutable Cell selected through one exact public Name.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedAddress {
+    pub cell: String,
+    pub namespace: String,
+    pub name: String,
+}
+impl SavedAddress {
+    pub fn parse(value: &Value) -> Result<Self, String> {
+        let address: Self = serde_json::from_value(value.clone()).map_err(|_| "Некорректная ссылка на сохранённое имя".to_owned())?;
+        if serde_json::to_vec(&address).map_err(|e|e.to_string())?.len()>6000 || address.cell.len() != 64 || !address.cell.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            || address.namespace.starts_with('@')
+            || [&address.namespace, &address.name].iter().any(|s| s.is_empty() || s.len()>2048 || s.chars().any(char::is_control)) {
+            return Err("Некорректная ссылка на сохранённое имя".into());
+        }
+        Ok(address)
+    }
+    pub fn url(&self) -> String {
+        format!("/c/{}", serde_json::to_vec(self).unwrap().iter().map(|b|format!("{b:02x}")).collect::<String>())
+    }
+}
 pub const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_HEADER_BYTES: usize = 8 * 1024;
 #[derive(Clone, Deserialize, Serialize)]
@@ -126,5 +148,20 @@ mod tests {
             read_message(&mut &b"content-length: 2\r\n\r\n{}"[..]).unwrap(),
             Some(serde_json::json!({}))
         );
+    }
+}
+
+#[cfg(test)]
+mod saved_address_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn saved_address_requires_explicit_cell_and_one_name() {
+        let value=json!({"cell":"ab".repeat(32),"namespace":"file:reports/users","name":"платёж"});
+        let address=SavedAddress::parse(&value).unwrap();
+        crate::contract::validate("SavedAddress",&value).unwrap();
+        let bytes=address.url()[3..].as_bytes().chunks_exact(2).map(|pair|u8::from_str_radix(std::str::from_utf8(pair).unwrap(),16).unwrap()).collect::<Vec<_>>();
+        assert_eq!(SavedAddress::parse(&serde_json::from_slice::<Value>(&bytes).unwrap()).unwrap(),address);
+        for bad in [json!({"cell":12,"namespace":"a","name":"b"}),json!({"cell":"AB".repeat(32),"namespace":"a","name":"b"}),json!({"cell":"ab".repeat(32),"namespace":"@internal","name":"b"}),json!({"cell":"ab".repeat(32),"namespace":"a","name":""}),json!({"cell":"ab".repeat(32),"namespace":"a","name":"b","path":"other"})] {assert!(SavedAddress::parse(&bad).is_err());}
     }
 }

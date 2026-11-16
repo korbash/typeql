@@ -1,18 +1,29 @@
-import type { Locator, Selector } from './wire.generated.ts';
-export type { Locator, Selector } from './wire.generated.ts';
+import type { Locator, SavedAddress, Selector } from './wire.generated.ts';
+export type { Locator, SavedAddress, Selector } from './wire.generated.ts';
+function savedAddress(value:unknown):SavedAddress {
+  const v=value as SavedAddress;
+  if(!v || typeof v!=='object' || Object.keys(v).sort().join(',')!=='cell,name,namespace' || typeof v.cell!=='string' || !/^[a-f0-9]{64}$/.test(v.cell) || [v.namespace,v.name].some(s=>typeof s!=='string' || !s || new TextEncoder().encode(s).length>2048 || /[\u0000-\u001f\u007f-\u009f]/.test(s)) || v.namespace.startsWith('@'))throw new Error('Некорректная ссылка на сохранённое имя');
+  const saved={cell:v.cell,namespace:v.namespace,name:v.name};
+  if(new TextEncoder().encode(JSON.stringify(saved)).length>6000)throw new Error('Некорректная ссылка на сохранённое имя');
+  return saved;
+}
 export function selectorFromUrl(url:string):Selector {
   const address=new URL(url,'http://localhost'),params=address.searchParams;
-  let locator:Locator|undefined;
-  if(address.pathname.startsWith('/e/')) {
+  let saved:SavedAddress|undefined;
+  if(address.pathname.startsWith('/e/')) throw new Error('Ссылки на выражения из редактора временно недоступны.');
+  if(address.pathname.startsWith('/c/')) {
     const hex=address.pathname.slice(3);
-    if(hex.length>12000 || !/^(?:[a-f0-9]{2})+$/.test(hex))throw new Error('Некорректная ссылка на выражение');
-    locator=JSON.parse(new TextDecoder().decode(Uint8Array.from(hex.match(/../g)!,byte=>parseInt(byte,16))));
+    if(hex.length>12000 || !/^(?:[a-f0-9]{2})+$/.test(hex))throw new Error('Некорректная ссылка на сохранённое имя');
+    saved=savedAddress(JSON.parse(new TextDecoder().decode(Uint8Array.from(hex.match(/../g)!,byte=>parseInt(byte,16)))));
   }
-  return {arguments:params.has('arguments')?JSON.parse(params.get('arguments')!):undefined,generation:params.get('generation')||undefined,path:address.pathname.startsWith('/m/')?decodeURIComponent(address.pathname.slice(3)):undefined,locator,
+  return {arguments:params.has('arguments')?JSON.parse(params.get('arguments')!):undefined,generation:params.get('generation')||undefined,path:address.pathname.startsWith('/m/')?decodeURIComponent(address.pathname.slice(3)):undefined,saved,
     reference:params.get('ref')||undefined,member:params.get('metric')||undefined,dimension:params.get('dimension')||undefined,component:params.get('component')||undefined};
 }
 export function objectAddress(selector:Selector):string {
-  let base=selector.path ? '/m/'+encodeURIComponent(selector.path) : '/e/'+[...new TextEncoder().encode(JSON.stringify(selector.locator))].map(b=>b.toString(16).padStart(2,'0')).join('');
+  if(selector.saved && Object.entries(selector).some(([key,value])=>!['saved','generation'].includes(key) && value!==undefined))throw new Error('Неоднозначная ссылка');
+  if(selector.locator)throw new Error('Ссылки на выражения из редактора временно недоступны.');
+  if(!selector.saved && !selector.path)throw new Error('Выберите сохранённое имя');
+  let base=selector.saved ? '/c/'+[...new TextEncoder().encode(JSON.stringify(savedAddress(selector.saved)))].map(b=>b.toString(16).padStart(2,'0')).join('') : '/m/'+encodeURIComponent(selector.path!);
   const params=new URLSearchParams();if(selector.arguments!==undefined)params.set('arguments',JSON.stringify(selector.arguments));for(const [key,name] of [['reference','ref'],['member','metric'],['dimension','dimension'],['component','component']] as const)if(selector[key])params.set(name,selector[key]!);
   if(selector.generation && (selector.reference || selector.dimension || selector.component))params.set('generation',selector.generation);
   return base+(params.size?'?'+params:'');

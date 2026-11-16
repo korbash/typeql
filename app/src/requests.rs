@@ -144,6 +144,10 @@ fn prepare_explorer(params: &Value) -> Result<Value, String> {
         let packet: Value =
             serde_json::from_str(args.get(1).and_then(Value::as_str).unwrap_or("{}"))
                 .map_err(|e| e.to_string())?;
+        if let Some(saved) = packet["selector"].get("saved") {
+            typeql_protocol::protocol::SavedAddress::parse(saved)?;
+            if packet["selector"].as_object().is_none_or(|fields|fields.keys().any(|key|key!="saved" && key!="generation")) {return Err("Неоднозначная ссылка на сохранённое имя".into())}
+        }
         if packet["selector"].get("locator").is_some() {
             // Editor expressions are resolved from the model's scopes
             // (migration step 4); there is no query-time Lua evaluation.
