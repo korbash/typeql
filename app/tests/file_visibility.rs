@@ -189,11 +189,15 @@ fn module_barrier_own_unnamed_binary_fails_atomically_and_code_edit_recovers() {
     let clean=bad.replace("local kind=tq.type_of(value);","");let recovered=model.save("demo/model.lua",&clean);assert_eq!(recovered["errors"],json!([]),"attempt={} names={}",recovered["attempt"],recovered["names"].as_array().unwrap().iter().filter(|row| row[0]=="own").cloned().collect::<Vec<_>>().len());assert!(recovered["names"].as_array().unwrap().iter().any(|row|row[0]=="own"&&row[1]=="a"));
 }
 #[test]
-fn module_barrier_same_key_foreign_reexport_and_foreign_chosen_cse_alias_are_clean() {
-    for body in ["local a=tq.import('core','a');local ns=tq.namespace('core');ns.a=a;local kind=tq.type_of(a+1)","local a=tq.import('core','a');local own=tq.namespace('own');own.alias=a;tq.use('core');tq.use('own');local Input=tq.import('core','Input');local kind=tq.type_of(Input.a+1)"] {
-        let source=format!("local tq=require('typeql');require('demo.provider');{body};return true");
-        let report=Model::new(&[("demo/model.lua",&source),("demo/provider.lua",FOREIGN)]).rebuild();assert_eq!(report["errors"],json!([]));assert_eq!(report["attempt"]["modules_executed"],2,"{}",report["attempt"]);
-    }
+fn module_barrier_foreign_reexport_requires_a_free_key() {
+    let source="local tq=require('typeql');require('demo.provider');local a=tq.import('core','a');local ns=tq.namespace('core');ns.a=a;local kind=tq.type_of(a+1);return true";
+    let report=Model::new(&[("demo/model.lua",source),("demo/provider.lua",FOREIGN)]).rebuild();
+    let errors=report["errors"].as_array().unwrap();assert_eq!(errors.len(),1,"{errors:?}");assert_eq!(errors[0]["message"],"duplicate export core.a");
+    let places=errors[0]["related"].as_array().unwrap();assert_eq!(places.len(),2,"{places:?}");
+    for path in ["demo/provider.lua","demo/model.lua"] {assert!(places.iter().any(|place|place["path"].as_str().is_some_and(|p|p.ends_with(path))&&place["line"]==1),"{places:?}");}
+
+    let source="local tq=require('typeql');require('demo.provider');local a=tq.import('core','a');local own=tq.namespace('own');own.alias=a;tq.use('core');tq.use('own');local Input=tq.import('core','Input');local kind=tq.type_of(Input.a+1);return true";
+    let report=Model::new(&[("demo/model.lua",source),("demo/provider.lua",FOREIGN)]).rebuild();assert_eq!(report["errors"],json!([]));assert_eq!(report["attempt"]["modules_executed"],2,"{}",report["attempt"]);assert_eq!(named(&report,"core","a"),named(&report,"own","alias"));
 }
 const TWO_DOMAINS:&str="local tq=require('typeql');local core=tq.namespace('core');core.D1=tq.dimension(tq.Number);core.D2=tq.dimension(tq.Number);core.base1=tq.metric(core.D1,tq.Number);core.base2=tq.metric(core.D2,tq.Number);return true";
 fn structural_writer(domain:&str,read_domain:Option<&str>,name:&str,base:&str)->String {
