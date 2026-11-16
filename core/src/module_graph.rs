@@ -70,7 +70,6 @@ struct Dimension {
     row_type: String,
     location: Value,
     fields: BTreeMap<String, Field>,
-    variants: Vec<BTreeMap<String, String>>,
     constraints: Vec<CellId>,
 }
 struct Field {

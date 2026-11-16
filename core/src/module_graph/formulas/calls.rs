@@ -7,8 +7,8 @@ impl Graph {
         let mut arguments=record["arguments"].as_array().ok_or("missing call arguments")?.clone();
         if record["builtin"].is_null() && callee.method.is_some() {
             if let Some(reference)=arguments.first().and_then(|argument|argument.get("reference")) {
-                let id=integer(&self.resolve(reference)?)?;
-                let same_receiver=id==callee.facade || self.reference_cell(reference)?==callee.cell;
+                let id=self.resolve(reference)?.as_u64();
+                let same_receiver=id==Some(callee.facade) || self.reference_cell(reference)?==callee.cell;
                 if same_receiver {arguments.remove(0);}
             }
         }

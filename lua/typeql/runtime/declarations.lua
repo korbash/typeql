@@ -629,19 +629,18 @@ function M.import(value,specification)
   return node('sdk',project,{name='import',receiver=M.reference(value),names=names,
     dimension_result=true,declared_fields=seen,imported_fields=seen,scope=lexical(project)})
 end
-function M.union(values,options,raw)
+function M.union(values,options)
   assert(type(values)=='table' and #values>=2,'tq.one_of expects an array of at least two metrics')
   local D=require('typeql.dimensions.core')
-  local E=require('typeql.metric')
   local references=J.array()
   for i,value in ipairs(values) do
-    assert(raw and E.is_metric(value) or D.is(value),'one_of expects dimensions')
+    assert(D.is(value),'one_of expects dimensions or metrics as Defined(f)')
     references[i]=M.reference(value)
   end
   options=options or {}
   local first=values[1]
-  return node('sdk',(D.is(first) and D.state(first) or E.state(first)).project,{name='one_of',alternatives=references,
-    label=options.name or 'Union',description=options.doc,dimension_result=not raw,raw_result=raw,scope=lexical()})
+  return node('sdk',D.state(first).project,{name='one_of',alternatives=references,
+    label=options.name or 'Union',description=options.doc,dimension_result=true,scope=lexical()})
 end
 function M.member(receiver,name,access)
   assert(type(name)=='string','metric application uses receiver.name; receiver[metric] has been removed')

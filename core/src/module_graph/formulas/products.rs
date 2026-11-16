@@ -106,3 +106,26 @@ impl Graph {
         Ok(CellFormula {operation:"case".into(),inputs,literals:Value::Null})
     }
 }
+
+impl Graph {
+    pub(super) fn logical_union(&mut self,record:&Value)->Result<()> {
+        if record["columns"].as_array().is_some_and(|columns|!columns.is_empty()) {
+            return Err("union metrics must be declared and exported in a namespace".into());
+        }
+        if record["variants"].as_array().is_some_and(|variants|!variants.is_empty()) {
+            return Err("union row variant constraints require an explicit declared metric interface".into());
+        }
+        let references=record["alternatives"].as_array().ok_or("one_of expects dimensions")?;
+        if references.len()<2 {return Err("tq.one_of expects an array of at least two dimensions".into());}
+        let mut inputs=references.iter().map(|reference|self.reference_cell(reference).map(crate::storage::CellInput::Cell)).collect::<Result<Vec<_>>>()?;
+        inputs.sort_by(|a,b|match (a,b) {(crate::storage::CellInput::Cell(a),crate::storage::CellInput::Cell(b))=>a.cmp(b),_=>std::cmp::Ordering::Equal});inputs.dedup();
+        let cell=complete_record(record,CellFormula{operation:"one-of".into(),inputs,literals:Value::Null})?;
+        if let crate::semantic_plan::values::StaticType::Set(dtype)=crate::context::with(|c|c.store.cell_result_required(&cell))?.r#type {
+            let key=crate::context::with_sets(|sets|dtype.restore(sets))?;
+            self.values.insert(format!("{}:type",text(&record["ref"])?),json!(key));
+        }
+        let facade=self.cell_view(&cell,None)?;
+        self.cells.insert(facade,cell);self.values.insert(text(&record["ref"])?.into(),json!(facade));
+        self.projections.insert(facade,text(&record["ref"])?.into());Ok(())
+    }
+}

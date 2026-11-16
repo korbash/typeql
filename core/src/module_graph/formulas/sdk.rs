@@ -141,14 +141,13 @@ impl Graph {
             "model" | "physical" => self.model(record),
             "reverse_read" => self.reverse_read(record),
             "reverse" => self.reverse_bind(record),
-            "one_of" => self.sdk_union(record),
+            "one_of" | "dimension_sum" => self.logical_union(record),
             "catalog" => self
                 .sdk_catalog(record)
                 .map_err(|error| format!("catalog {}: {error}", record["label"]).into()),
             "import" => self.sdk_import(record),
             "values" => self.sdk_values(record),
             "enumeration" => self.enumeration(record),
-            "dimension_sum" => self.dimension_sum(record),
             "membership_check" => self.sdk_check(record),
             "pair" | "tuple" => self.product_value(record),
             "fact" | "defined" | "witness" | "membership" => self.support(record),
@@ -435,118 +434,6 @@ impl Graph {
             "schema":schema,"input":input,"result_source":source,"fact_domain":value.dtype}]),
         )?)?;
         self.set_row(value.project, plan, &row.returns, &schema)
-    }
-
-    pub(super) fn sdk_union(&mut self, record: &Value) -> Result<()> {
-        let references = record["alternatives"]
-            .as_array()
-            .ok_or("one_of expects dimensions")?;
-        if references.len() < 2 {
-            return Err("tq.one_of expects an array of at least two metrics".into());
-        }
-        let values = references
-            .iter()
-            .map(|reference| self.expression(reference))
-            .collect::<Result<Vec<_>>>()?;
-        let first = &values[0];
-        let mut inputs = Vec::new();
-        let mut rows = Vec::new();
-        let mut dtype = "0".to_owned();
-        for value in &values {
-            if value.project != first.project {
-                return Err("one_of alternatives must belong to one project".into());
-            }
-            inputs.push(value.cell.clone());
-            if let Some(composition) =
-                crate::context::with(|c| c.store.cell_name(&value.cell.0, "*"))?
-            {
-                inputs.push(composition.cell);
-            }
-            dtype = crate::context::with_sets(|e| e.combine("union", &dtype, &value.dtype))?;
-            rows.push(self.result_plan(value)?);
-        }
-        let formula = CellFormula {
-            operation: "one-of".into(),
-            inputs: (inputs)
-                .into_iter()
-                .map(crate::storage::CellInput::Cell)
-                .collect(),
-            literals: Value::Null,
-        };
-        let cell = crate::context::with(|c| c.store.cell_put(&formula))?;
-        let mut semantics = self.semantics()?;
-        semantics["method"] = json!("row_union_schema");
-        let response = crate::rows::union_schema(&json!({"metrics":rows,"semantics":semantics}))?;
-        let mut schema = Vec::new();
-        let mut fields = Vec::new();
-        for field in response["value"]["fields"]
-            .as_array()
-            .ok_or("missing union fields")?
-        {
-            let name = text(&field["name"])?;
-            let mut public = "0".to_owned();
-            for (value, raw) in values.iter().zip(&rows) {
-                let row = crate::catalog::metric_data(*raw)?;
-                let branch = if row.fields.contains_key(name) {
-                    self.selected_field(record, value, name)?.dtype
-                } else {
-                    text(&semantics["null"])?.into()
-                };
-                public = crate::context::with_sets(|e| e.combine("union", &public, &branch))?;
-            }
-            schema.push(
-                json!({"name":name,"kind":storage(text(&field["type"])?)?["kind"],"type_key":public,
-                "nullable":field["nullable"],"unique":field["unique"],"description":field["doc"]}),
-            );
-            fields.push((name.to_owned(), 0, public, field["doc"].clone()));
-        }
-        let branches = response["value"]["inputs"]
-            .as_array()
-            .ok_or("missing union inputs")?
-            .iter()
-            .map(|id| Ok(crate::catalog::metric_data(integer(id)?)?.plan))
-            .collect::<Result<Vec<_>>>()?;
-        let plan = handle("cell-union-plan", &cell)?;
-        let name = record["label"].as_str().unwrap_or("Union");
-        crate::catalog::register_plans(decode_plans(
-            json!([{"id":plan,"tag":"union","name":name,"branches":branches,"schema":schema,
-            "identity":if record["named_sum"]==true{Some("id")}else{None}}]),
-        )?)?;
-        let raw = self.set_row(
-            first.project,
-            plan,
-            text(&semantics["builtins"]["Record"])?,
-            &schema,
-        )?;
-        let row = crate::catalog::metric_data(raw)?;
-        for field in &mut fields {
-            field.1 = *row.fields.get(&field.0).ok_or("missing union field")?;
-        }
-        let mut masked = BTreeMap::new();
-        for value in &values {
-            for (name, flag) in read(value.facade)?["owner"]["masked_fields"]
-                .as_object()
-                .into_iter()
-                .flatten()
-            {
-                if !row.fields.contains_key(name) {
-                    masked.insert(name.clone(), flag.clone());
-                }
-            }
-        }
-        let parts = if let Some(parts) = record["type_alternatives"].as_array() {
-            parts
-                .iter()
-                .map(|value| self.expression(value).map(|value| value.facade))
-                .collect::<Result<Vec<_>>>()?
-        } else {
-            values.iter().map(|value| value.facade).collect()
-        };
-        self.row_output(record,first,RowOutput{raw,fields,formula,cell,owner:Value::Null,
-            info:json!({"type":dtype,"name":name,"action":"local","masked":masked,"imported":null,
-                "identity":if record["named_sum"]==true{Some("id")}else{None},"result_local":record["named_sum"]!=true,
-                "reuse":record["reuse"],
-                "shape":{"parts":parts}})})
     }
 
     fn align_result_field(

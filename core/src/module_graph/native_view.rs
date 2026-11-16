@@ -122,7 +122,7 @@ impl Graph {
         if let Some(source) = source {
             fn product(source: &crate::semantic_plan::values::Source) -> bool {
                 use crate::semantic_plan::values::Source;
-                match source { Source::Product { .. } => true,
+                match source { Source::Product { .. } | Source::Union(_) => true,
                     Source::Filter { input, .. } | Source::Group { input, .. } => product(input), _ => false }
             }
             let formula=crate::context::with(|c|c.store.cell_formula(cell))?.ok_or("missing owned view formula")?;

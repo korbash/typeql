@@ -230,7 +230,7 @@ impl Graph {
         match unique.into_iter().next() {
             Some(cell)=>{
                 if let crate::semantic_plan::values::Completed{value:crate::semantic_plan::values::Value::Set{source,..},r#type:crate::semantic_plan::values::StaticType::Set(dtype),..}=crate::context::with(|c|c.store.cell_result_required(&cell))? {
-                    if matches!(source,None | Some(crate::semantic_plan::values::Source::Product{..} | crate::semantic_plan::values::Source::Input(_))) {
+                    if matches!(source,None | Some(crate::semantic_plan::values::Source::Product{..} | crate::semantic_plan::values::Source::Union(_) | crate::semantic_plan::values::Source::Input(_))) {
                     let facade=if source.is_some() {self.cell_view(&cell,None)?} else {self.type_view(&dtype)?};
                     let mut body=crate::context::with(|c|c.store.read_definition(facade))?;
                     body["cell"]=json!(cell.0);body["name_reference"]=json!(crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()});

@@ -214,7 +214,7 @@ impl Graph {
         let formula=cell_evaluator()?.select(&formula,|key|crate::context::with(|c|c.store.cell_selector_bindings(key)),|id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing namespace type formula")?,c.store.cell_result_required(id)?))))?;
         complete(formula)
     }
-    pub(super) fn type_reference_cell(&self,reference:&Value)->Result<CellId> {
+    pub(in crate::module_graph) fn type_reference_cell(&self,reference:&Value)->Result<CellId> {
         if let Some(binding)=reference.get("$typeql_name") {self.name_type_input(binding)}
         else {type_cell(text(&self.resolve(reference)?)?,&self.named_types)}
     }

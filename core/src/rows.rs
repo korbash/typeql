@@ -87,38 +87,6 @@ pub(crate) fn refine(request: &Value) -> Result<Value> {
         json!({"root":replacements.get(&request["metric"].as_u64().unwrap()).unwrap_or(&request["metric"]),"changed":changed}),
     )
 }
-pub(crate) fn union_schema(request: &Value) -> Result<Value> {
-    let mut branches = Vec::new();
-    let mut inputs = Vec::new();
-    let mut plans = HashSet::new();
-    let mut project = None;
-    for id in request["metrics"].as_array().into_iter().flatten() {
-        let row = crate::catalog::metric(id)?;
-        if row["shape"] != "row" || !row["plan"].is_u64() {
-            return Err("row one_of requires materialized row alternatives".into());
-        }
-        if project.as_ref().is_some_and(|p| p != &row["project_id"]) {
-            return Err("one_of alternatives must belong to one project".into());
-        }
-        project = Some(row["project_id"].clone());
-        if !plans.insert(row["plan"].as_u64().unwrap()) {
-            continue;
-        }
-        inputs.push(id.clone());
-        let mut fields = Vec::new();
-        for field in row["ordered_fields"].as_array().into_iter().flatten() {
-            let m = crate::catalog::metric(field)?;
-            fields.push(json!({"name":m["name"],"type":m["type"],"nullable":m["nullable"],"unique":m["unique"],"doc":m["doc"]}));
-        }
-        branches.push(fields);
-    }
-    let mut semantics = request["semantics"].clone();
-    semantics["branches"] = json!(branches);
-    let mut response = crate::set_requests::evaluate(&semantics)?;
-    response["value"] = json!({"fields":response["value"],"inputs":inputs});
-    Ok(response)
-}
-
 #[derive(serde::Deserialize)]
 struct RowView {
     receiver: u64,

@@ -275,7 +275,7 @@ sets.on_operation=function(op,t,a,b)
   local p=owned(a) or owned(b)
   if not p then return t end
   assert(not owned(a) or not owned(b) or owned(a)==owned(b),'set operands belong to different projects')
-  if op=='product' then return t end
+  if op=='product' or op=='union' then return t end
   ds[t]={type=t,project=p,operation=op,left=a,right=b}
   return t
 end

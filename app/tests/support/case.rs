@@ -3,7 +3,7 @@ use super::*;
 fn provider(offset: u32, kind: &str) -> String {
     format!("local tq=require('typeql');local ns=tq.namespace('cases');ns.User=tq.dimension(tq.Number);ns.Bot=tq.dimension(tq.Number,{{parent=ns.User}});ns.Contact=tq.dimension(tq.Number);ns.owner=tq.metric(ns.Bot,ns.Contact);ns.contact=tq.metric(ns.User,ns.Contact);ns.email=tq.metric(ns.Contact,tq.String);ns.flag=tq.metric(ns.User,tq.Bool|nil);ns.only=tq.metric(ns.Bot,tq.True);ns.amount=tq.metric(ns.User,tq.Number);ns.raw=tq.metric(ns.Bot,tq.{kind});tq.use('cases');ns.value=ns.Bot.raw+{offset};return true")
 }
-const CONSUMER:&str="local tq=require('typeql');tq.use('cases');local User=tq.import('cases','User');local Bot=tq.import('cases','Bot');local f=assert(io.open('case-calls','ab'));f:write('x');f:close();local out=tq.namespace('case_out');out.email=User:case{{Bot,Bot.owner.email},default=User.contact.email};out.value=User:case{{Bot,Bot.value},default=0};out.scalar=User.amount:case{{User.flag,User.amount},default=0};out.false_key=User.flag:case{{false,99},{tq.False,0},{tq.True,1},default=2};out.missing=User:case{{User.flag}};out.partial=User:case{{Bot.only,1}};return true";
+const CONSUMER:&str="local tq=require('typeql');tq.use('cases');local User=tq.import('cases','User');local Bot=tq.import('cases','Bot');local f=assert(io.open('case-calls','ab'));f:write('x');f:close();local out=tq.namespace('case_out');out.email=User:case{{Bot,Bot.owner.email},default=User.contact.email};out.value=User:case{{Bot,Bot.value},default=0};out.scalar=User.amount:case{{User.flag,User.amount},default=0};out.false_key=User.flag:case{{false,99},{tq.False,0},{tq.True,1},default=2};out.missing=User:case{{User.flag}};out.partial=User:case{{Bot.only,1}};out.defined=tq.one_of{User.flag,User.amount,User.flag};out.empty=tq.one_of{User.flag:choose(nil,nil),User.flag:choose(nil,nil)};return true";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     model.rpc(
         "typeql/inspect",
@@ -127,4 +127,19 @@ print('case literals pass')"#;
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("case literals pass"));
+}
+
+#[test]
+fn case_over_independent_base_union_uses_namespace_bindings_and_saved_substitution() {
+    for union in ["ns.Human|ns.Bot", "tq.one_of{ns.Human,ns.Bot,ns.Human}"] {
+    let initial=provider(1,"Number").replace("ns.User=tq.dimension(tq.Number);ns.Bot=tq.dimension(tq.Number,{parent=ns.User});", &format!("ns.Human=tq.dimension(tq.Number);ns.Bot=tq.dimension(tq.Number);ns.User={union};"));
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/provider.lua",&initial),("demo/consumer.lua",CONSUMER)]);
+    let first=model.rebuild();assert_eq!(first["errors"],json!([]),"{first}");
+    let defined=inspect(&model,&first,"defined");assert!(defined["result"]["value"]["Set"]["source"]["Union"].as_array().unwrap().iter().all(|part|part["Filter"].is_object()),"{defined}");
+    let empty=inspect(&model,&first,"empty");assert_eq!(empty["result"]["type"]["Set"]["Set"]["tag"],"empty","{empty}");
+    let email=inspect(&model,&first,"email");assert_eq!(email["result"]["value"]["Metric"]["properties"]["nullable"],false,"{email}");
+    let changed=model.save("demo/provider.lua",&initial.replace("ns.Bot.raw+1","ns.Bot.raw+2"));assert_eq!(changed["errors"],json!([]),"{changed}");saved(&model,&changed);
+    let broken=model.save("demo/provider.lua",&initial.replace("ns.raw=tq.metric(ns.Bot,tq.Number)","ns.raw=tq.metric(ns.Bot,tq.String)"));assert!(!broken["errors"].as_array().unwrap().is_empty(),"{broken}");saved(&model,&broken);
+    let repaired=model.save("demo/provider.lua",&initial);assert_eq!(repaired["errors"],json!([]),"{repaired}");saved(&model,&repaired);assert_eq!(named(&first,"case_out","value"),named(&repaired,"case_out","value"));
+    }
 }

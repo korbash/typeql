@@ -63,6 +63,8 @@ impl Evaluator {
                         Ok(Box::new(Source::Input(cell.clone())))
                     };
                     Some(Source::Product { left: component("left")?, right: component("right")? })
+                } else if formula.literals["tag"] == "union" {
+                    Some(Source::Union(inputs.iter().map(|(cell,_)|Source::Input(cell.clone())).collect()))
                 } else {None};
                 static_set(dtype,source)
             }

@@ -99,7 +99,6 @@ impl Graph {
                 row_type: metric.dtype.clone(),
                 location: spec["definition"].clone(),
                 fields,
-                variants: plan.variants,
                 constraints,
             },
         );

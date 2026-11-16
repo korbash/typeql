@@ -136,17 +136,6 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 )?;
                 Ok(json!(true))
             }
-            "variants" => {
-                let plan = request["plan"].as_u64().ok_or("missing variant source")?;
-                let variants = serde_json::from_value(request["variants"].clone())
-                    .map_err(|e| crate::CoreError::Invalid(format!("invalid row variants: {e}")))?;
-                catalog
-                    .plans
-                    .get_mut(&plan)?
-                    .ok_or("unknown variant source")?
-                    .variants = variants;
-                Ok(json!(true))
-            }
             "target" => {
                 catalog.runtime_targets.insert(
                     request["runtime"]

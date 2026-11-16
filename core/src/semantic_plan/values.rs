@@ -10,6 +10,7 @@ pub(crate) type ExpressionPlan = Expr<CellId, Source, Source>;
 pub(crate) enum Source {
     Unit,
     Input(CellId),
+    Union(Vec<Source>),
     Product {
         left: Box<Source>,
         right: Box<Source>,
@@ -146,6 +147,7 @@ impl Source {
         match self {
             Source::Unit | Source::Nominal { .. } => Ok(()),
             Source::Input(id) => visit(id),
+            Source::Union(parts) => {for part in parts {part.visit_inputs(visit)?;} Ok(())},
             Source::Product { left, right } => {left.visit_inputs(visit)?;right.visit_inputs(visit)},
             Source::Filter { input, predicate } => {
                 input.visit_inputs(visit)?;
@@ -227,6 +229,17 @@ pub(crate) fn resolve_source(
                 Ok(resolved)
             }
             Source::Unit | Source::Nominal { .. } => Ok(source.clone()),
+            Source::Union(parts) => {
+                let mut normalized=Vec::new();
+                for part in parts {
+                    match walk(part,formula,fetch,active)? {
+                        Source::Union(parts)=>normalized.extend(parts),part=>normalized.push(part),
+                    }
+                }
+                let mut keyed=normalized.into_iter().map(|part|Ok((crate::storage::canonical_key(&part)?,part))).collect::<Result<Vec<_>>>()?;
+                keyed.sort_by(|a,b|a.0.cmp(&b.0));keyed.dedup_by(|a,b|a.0==b.0);
+                Ok(Source::Union(keyed.into_iter().map(|(_,part)|part).collect()))
+            },
             Source::Product { left, right } => Ok(Source::Product {
                 left: Box::new(walk(left, formula, fetch, active)?),
                 right: Box::new(walk(right, formula, fetch, active)?),

@@ -11,6 +11,7 @@ use crate::{
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 mod declarations;
+mod union;
 mod application;
 mod case;
 mod basic;
@@ -80,6 +81,8 @@ impl Evaluator {
     ) -> Result<Completed> {
         let value = match formula.operation.as_str() {
             "error" => Completed::new(Value::Error(formula.literals.as_str().ok_or("error has no cause")?.into()), StaticType::Error),
+            "one-of" => self.union(formula, &mut fetch),
+            "variants" => self.variants(formula, &mut fetch),
             "case" => self.case(formula, &mut fetch),
             "binary" => self.binary(formula, &mut fetch, &mut infer),
             "tuple" | "pair" => self.product(formula,&mut fetch),
@@ -284,6 +287,7 @@ mod tests {
     mod application;
     mod projection;
     mod dimension_product;
+    mod union;
     mod dates;
     mod membership;
     mod case;

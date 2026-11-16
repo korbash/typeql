@@ -155,7 +155,6 @@ impl Graph {
             row_type: text(&record["record_type"])?.into(),
             location: record["location"].clone(),
             fields: BTreeMap::new(),
-            variants: Vec::new(),
             constraints: Vec::new(),
         };
         self.values.insert(token.into(), json!(facade));
@@ -191,7 +190,7 @@ impl Graph {
             .and_then(|binding| binding.metadata["plan"].as_u64())
             .map(|id| id as usize);
         crate::catalog::register_plans(decode_plans(
-            json!([{"id":d.plan,"tag":"model","name":d.source_name,"identity":d.identity,"variants":d.variants,"reverse":reverse,"fact_domain":if d.identity.is_none(){Some(&d.key)}else{None},"schema":schema}]),
+            json!([{"id":d.plan,"tag":"model","name":d.source_name,"identity":d.identity,"reverse":reverse,"fact_domain":if d.identity.is_none(){Some(&d.key)}else{None},"schema":schema}]),
         )?)?;
         let mut fields = BTreeMap::new();
         if let Some(name) = &d.identity {

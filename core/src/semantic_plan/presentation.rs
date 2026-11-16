@@ -591,6 +591,27 @@ where
                     ..Default::default()
                 })
             }
+            Source::Union(parts) => {
+                if self.native.is_some() {return Err("union SQL requires explicit logical bindings".into());}
+                let key=format!("union:{}",self.source_key(source,formula)?);
+                let id=if let Some(id)=self.nominal_plans.get(&key) {*id} else {
+                    let mut branches=Vec::new();
+                    for part in parts {
+                        let population=self.source(owner,formula,part)?;
+                        let identity=self.expression(owner,formula,Expr::Node(Box::new(crate::formula::Expression::Field{meta:Default::default(),plan:part.clone(),name:"__typeql_fact_identity".into()})))?;
+                        let input=population.plan().ok_or("union component requires a bound plan")?;
+                        let branch=self.plan("project",None,None,None,identity)?;
+                        self.plans[branch-1].input=Some(input);
+                        self.plans[branch-1].conditions=population.dimension_filter.into_iter().collect();
+                        branches.push(branch);
+                    }
+                    let identity=self.allocate(crate::formula::Expression::Null{meta:Default::default()})?;
+                    let id=self.plan("union",None,None,None,identity)?;
+                    self.plans[id-1].branches=branches;
+                    self.nominal_plans.insert(key,id);id
+                };
+                Ok(model::Source{tag:"plan".into(),id:Some(id),..Default::default()})
+            }
             Source::Product { left, right } => {
                 let key = format!("product:{}", self.source_key(source, formula)?);
                 let id = if let Some(id) = self.nominal_plans.get(&key) { *id } else {

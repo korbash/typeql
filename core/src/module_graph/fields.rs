@@ -13,11 +13,9 @@ impl Graph {
         if alternatives.is_empty() {
             return Err("dimension variants must be non-empty".into());
         }
-        let mut variants = Vec::new();
         let mut inputs = Vec::new();
         let mut formulas = Vec::new();
         for alternative in alternatives {
-            let mut fields = BTreeMap::new();
             let mut names = Vec::new();
             for (name, value) in alternative.as_object().ok_or("invalid dimension variant")? {
                 let field = d
@@ -40,7 +38,7 @@ impl Graph {
                         }
                         Ok(())
                     })?;
-                    text(&self.resolve(reference)?)?.to_owned()
+                    self.type_reference_cell(reference)?
                 } else {
                     let literal = &value["literal"];
                     let primitive = if literal.is_string() {
@@ -55,17 +53,13 @@ impl Graph {
                     let builtin = crate::context::with(|c| c.store.cell_name("@sdk", primitive))?
                         .ok_or("unknown variant literal type")?;
                     let key = text(&builtin.metadata["key"])?;
-                    crate::context::with_sets(|e| crate::membership::literal(e, literal, key))?
+                    let key=crate::context::with_sets(|e| crate::membership::literal(e, literal, key))?;
+                    type_cell(&key,&self.named_types)?
                 };
-                if !crate::context::with_sets(|e| e.subtype(&dtype, &field.returns))? {
-                    return Err(format!("variant is outside metric contract {name}").into());
-                }
                 inputs.push(field.cell.clone());
-                inputs.push(type_cell(&dtype, &self.named_types)?);
+                inputs.push(dtype);
                 names.push(name.clone());
-                fields.insert(field.internal.clone(), dtype);
             }
-            variants.push(fields);
             formulas.push(names);
         }
         let constraint = complete_record(record,
@@ -79,9 +73,7 @@ impl Graph {
             })?;
         let p = self.projects.get_mut(project).unwrap();
         let d = p.dimensions.get_mut(&domain).unwrap();
-        d.variants = variants.clone();
         d.constraints = vec![constraint];
-        crate::catalog::evaluate(&json!({"method":"variants","plan":d.plan,"variants":variants}))?;
         let null = record["null"].as_str().ok_or("missing variant null type")?;
         self.pending_dimensions
             .insert((project.into(), domain, null.into()));

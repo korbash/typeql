@@ -171,9 +171,9 @@ pub(crate) enum LexicalObject {
     Value(Option<u64>),
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 38; // Ordered owned dimension-product sources replace source-less results.
+const SCHEMA_VERSION: u32 = 39; // Owned fact union sources and typed variant constraints.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 9; // Receiver case uses owned branch-local application; tq.case/where are removed.
+pub(crate) const SEMANTICS_VERSION: u32 = 10; // Union construction and saved substitution share owned logical sources.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const OBJECTS: TableDefinition<u64, &[u8]> = TableDefinition::new("objects");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");

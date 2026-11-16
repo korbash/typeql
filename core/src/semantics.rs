@@ -388,50 +388,6 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
                 .storage = kind;
             Ok(json!(true))
         }
-        "row_union_schema" => {
-            let branches = r["branches"].as_array().ok_or("missing union branches")?;
-            let mut names = Vec::new();
-            let mut seen = std::collections::HashSet::new();
-            for branch in branches {
-                for field in branch.as_array().into_iter().flatten() {
-                    let name = field["name"].as_str().ok_or("missing union field")?;
-                    if seen.insert(name.to_owned()) {
-                        names.push(name.to_owned());
-                    }
-                }
-            }
-            let mut out = Vec::new();
-            for name in names {
-                let mut result = String::from("0");
-                let mut nullable = false;
-                let mut unique = true;
-                let mut doc = Value::Null;
-                for branch in branches {
-                    let field = branch
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .find(|f| f["name"] == name);
-                    if let Some(field) = field {
-                        result = e.combine(
-                            "union",
-                            &result,
-                            field["type"].as_str().ok_or("missing union type")?,
-                        )?;
-                        nullable |= field["nullable"] == true;
-                        unique &= field["unique"] == true;
-                        if doc.is_null() {
-                            doc = field["doc"].clone();
-                        }
-                    } else {
-                        nullable = true;
-                        unique = false;
-                    }
-                }
-                out.push(json!({"name":name,"type":result,"nullable":nullable,"unique":unique,"doc":doc}));
-            }
-            Ok(json!(out))
-        }
         "storage" => {
             let kind = storage_kind(e, t)?;
             Ok(json!({"kind":kind,"capabilities":storage_capabilities(e,t,&kind)?}))
@@ -772,20 +728,7 @@ mod storage_tests {
         assert_eq!(result["type"], json!("domain"));
         assert_eq!(result["nullable"], json!(true));
     }
-    #[test]
-    fn variant_only_fields_are_nullable_and_not_unique() {
-        let mut e = engine();
-        let result = evaluate(
-            &mut e,
-            &json!({"method":"row_union_schema","null":"null","branches":[
-                [{"name":"amount","type":"number","unique":true}],[]
-            ]}),
-        )
-        .unwrap();
-        assert_eq!(result[0]["type"], json!("number"));
-        assert_eq!(result[0]["nullable"], json!(true));
-        assert_eq!(result[0]["unique"], json!(false));
-    }
+
 }
 
 /// Public integer result rule shared by declaration and owned operation adapters.
