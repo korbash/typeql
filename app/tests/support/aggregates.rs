@@ -35,8 +35,8 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
         first["attempt"]
     );
     assert_eq!(first["errors"], json!([]));
-    // Owned application removes persisted native metric-instance/type/role rows.
-    counters(&first, 3, 57, 890, 0);
+    // Owned application keeps source anchors for public Names, without native metric-instance/type/role rows.
+    counters(&first, 3, 57, 954, 0);
     let total = inspect(&model, &first, "total");
     assert_eq!(total["formula"]["operation"], "call");
     assert_eq!(total["formula"]["literals"]["method"], "sum");
@@ -95,7 +95,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     let broken = provider("tq.metric(core.Deal,tq.String)", "tq.String");
     let failed = model.save("demo/provider.lua", &broken);
     assert_consumer_unchanged(&model, &failed);
-    counters(&failed, 2, 10, 162, 11);
+    counters(&failed, 2, 10, 163, 11);
     eprintln!("aggregate invalid value: {}", failed["attempt"]);
     assert!(failed["errors"]
         .to_string()
@@ -115,7 +115,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     assert_eq!(repaired["errors"], json!([]));
     assert_consumer_unchanged(&model, &repaired);
     // Repair restores only the remaining expression views, without a declaration catalogue.
-    counters(&repaired, 2, 11, 170, 10);
+    counters(&repaired, 2, 11, 171, 10);
     eprintln!("aggregate repair: {}", repaired["attempt"]);
     assert_eq!(
         named(&repaired, "out", "total"),

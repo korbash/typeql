@@ -497,6 +497,12 @@ impl Store {
             namespace: scope.into(),
             name: name.into(),
         };
+        if !scope.starts_with('@') && name!="*" {
+            for old in &previous {
+                if !values.iter().any(|value|owner(value)==owner(old)) {self.remove_name_region(&key,owner(old))?;}
+            }
+            for value in values {self.record_name_region(&key,value)?;}
+        }
         // The candidate user is its sole reference. No second root increment.
         // Add before release so retarget collisions preserve the target cell.
         for value in values

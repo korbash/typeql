@@ -310,7 +310,7 @@ pub(super) const FILE_OBJECTS: redb::MultimapTableDefinition<u64, u64> =
     redb::MultimapTableDefinition::new("sources.objects");
 pub(super) const REGIONS: redb::TableDefinition<u64, &[u8]> =
     redb::TableDefinition::new("sources.regions");
-pub(super) const REGION_IDS: redb::TableDefinition<u64, u64> =
+pub(super) const REGION_IDS: redb::TableDefinition<&[u8], u64> =
     redb::TableDefinition::new("sources.by_object");
 pub(super) const REGION_FILES: redb::MultimapTableDefinition<u64, u64> =
     redb::MultimapTableDefinition::new("sources.by_file");
@@ -319,9 +319,14 @@ pub(super) const MODULE_FILES: redb::MultimapTableDefinition<u64, u64> =
 pub(super) const SYMBOLS: redb::TableDefinition<u64, &str> =
     redb::TableDefinition::new("sources.symbols");
 #[derive(Clone, Serialize, Deserialize)]
+pub(super) enum RegionOwner {
+    Object(u64),
+    Name { key: CellNameKey, declared_by: String },
+}
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Region {
     pub file: u64,
-    pub owner: u64,
+    pub owner: RegionOwner,
     pub start: usize,
     pub end: usize,
     pub line: u64,
@@ -362,6 +367,25 @@ impl Store {
         role: Role,
         body: &Value,
     ) -> Result<()> {
+        self.record_owned_region(RegionOwner::Object(owner),role,body)
+    }
+    pub(in crate::storage) fn record_name_region(&self,key:&CellNameKey,value:&CellName)->Result<()> {
+        let mut body=serde_json::json!({"name":key.name,"definition":value.metadata["definition"]});
+        self.position_definition(&mut body,true)?;
+        self.record_owned_region(RegionOwner::Name{key:key.clone(),declared_by:value.metadata["declared_by"].as_str().unwrap_or("").into()},Role::Declaration,&body)
+    }
+    pub(in crate::storage) fn remove_name_region(&self,key:&CellNameKey,declared_by:&str)->Result<()> {
+        let owner=canonical_key(&RegionOwner::Name{key:key.clone(),declared_by:declared_by.into()})?;
+        self.write(|tx| {
+            let id=tx.open_table(REGION_IDS).map_err(|e|crate::CoreError::Storage(e.to_string()))?.remove(owner.as_slice()).map_err(|e|crate::CoreError::Storage(e.to_string()))?.map(|v|v.value());
+            if let Some(id)=id {
+                let region=tx.open_table(REGIONS).map_err(|e|crate::CoreError::Storage(e.to_string()))?.remove(id).map_err(|e|crate::CoreError::Storage(e.to_string()))?.map(|v|decode::<Region>(v.value())).transpose()?;
+                if let Some(region)=region {tx.open_multimap_table(REGION_FILES).map_err(|e|crate::CoreError::Storage(e.to_string()))?.remove(region.file,id).map_err(|e|crate::CoreError::Storage(e.to_string()))?;}
+            }
+            Ok(())
+        })
+    }
+    fn record_owned_region(&self,owner:RegionOwner,role:Role,body:&Value)->Result<()> {
         if matches!(role, Role::Binding | Role::Function) {
             if let Some((file, line)) = body["file_id"]
                 .as_u64()
@@ -378,7 +402,7 @@ impl Store {
                         .map(|r| r.path))
                 })?;
                 if let Some(path) = path {
-                    return self.record_region(
+                    return self.record_owned_region(
                         owner,
                         Role::Declaration,
                         &serde_json::json!({"definition":{"path":path,"line":line}}),
@@ -403,11 +427,11 @@ impl Store {
             return Ok(());
         };
         if let Some(file) = self.file_cache.borrow().get(path).copied() {
-            self.index_file_object(file, owner)?;
+            if let RegionOwner::Object(owner)=&owner {self.index_file_object(file,*owner)?;}
         }
         let Some(analysis) = self.analyze_source(path)? else { return Ok(()) };
         let file = &analysis.file;
-        self.index_file_object(file.id, owner)?;
+        if let RegionOwner::Object(owner)=&owner {self.index_file_object(file.id,*owner)?;}
         let source = file
             .locations_source
             .as_deref()
@@ -451,11 +475,12 @@ impl Store {
         let Some(statement) = named.or(nested).or(enclosing) else {
             return Ok(());
         };
+        let owner_key=canonical_key(&owner)?;
         let existing = read!(self, tx, {
             Ok(tx
                 .open_table(REGION_IDS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .get(owner)
+                .get(owner_key.as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .map(|v| v.value()))
         })?;
@@ -485,13 +510,18 @@ impl Store {
         })?;
         if !same {
             self.write(|tx| {
+                let old_file=tx.open_table(REGIONS).map_err(|e|crate::CoreError::Storage(e.to_string()))?.get(id)
+                    .map_err(|e|crate::CoreError::Storage(e.to_string()))?.map(|row|decode::<Region>(row.value()).map(|region|region.file)).transpose()?;
+                if let Some(old_file)=old_file.filter(|old|*old!=file.id) {
+                    tx.open_multimap_table(REGION_FILES).map_err(|e|crate::CoreError::Storage(e.to_string()))?.remove(old_file,id).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
+                }
                 tx.open_table(REGIONS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .insert(id, bytes.as_slice())
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 tx.open_table(REGION_IDS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .insert(owner, id)
+                    .insert(owner_key.as_slice(), id)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 tx.open_multimap_table(REGION_FILES)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -677,6 +707,40 @@ mod propagation_tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    #[test]
+    fn name_source_anchors_follow_retarget_relocation_aliases_and_trivia_without_cell_roots() -> Result<()> {
+        use crate::semantic_plan::values::{Completed,StaticType,Value as OwnedValue};
+        let root=std::env::temp_dir().join(format!("typeql-name-anchors-{}",std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();let first=root.join("first.lua");let second=root.join("second.lua");
+        std::fs::write(&first,"ns.first=one\n").unwrap();std::fs::write(&second,"ns.alias=one\nns.first=two\n").unwrap();
+        let db=Store::memory().unwrap();let first_file=db.file(first.to_str().unwrap()).unwrap();db.file(second.to_str().unwrap()).unwrap();
+        let cell=|name:&str| {let cell=db.cell_put(&CellFormula{operation:"namespace".into(),inputs:vec![],literals:serde_json::json!(name)}).unwrap();db.cell_complete(&cell,&Completed::new(OwnedValue::Namespace(name.into()),StaticType::Namespace).unwrap()).unwrap();cell};
+        let one=cell("one");let two=cell("two");
+        let first_key=CellNameKey{namespace:"sample".into(),name:"first".into()};let alias_key=CellNameKey{namespace:"sample".into(),name:"alias".into()};
+        let named=|cell:CellId,path:&std::path::Path,line:u64|CellName{cell,metadata:serde_json::json!({"declared_by":"caller","definition":{"path":path,"line":line},"export_definition":{"path":path,"line":line},"doc":"alias","explicit_doc":"alias"})};
+        db.cell_bind("sample","first",&named(one.clone(),&first,1)).unwrap();
+        db.cell_bind("sample","alias",&named(one.clone(),&second,1)).unwrap();
+        assert_eq!(db.source_export_names(first.to_str().unwrap()).unwrap(),vec![first_key.clone()]);
+        assert_eq!(db.source_export_names(second.to_str().unwrap()).unwrap(),vec![alias_key.clone()]);
+        db.cell_retarget_candidate(&first_key,"caller",&one,&two).unwrap();
+        assert_eq!(db.source_export_names(first.to_str().unwrap()).unwrap(),vec![first_key.clone()]);
+        db.cell_bind("sample","first",&named(two.clone(),&second,2)).unwrap();
+        assert!(db.source_export_names(first.to_str().unwrap()).unwrap().is_empty());
+        assert_eq!(db.source_export_names(second.to_str().unwrap()).unwrap(),vec![alias_key.clone(),first_key.clone()]);
+        let old_links=read!(db,tx,{Ok(tx.open_multimap_table(REGION_FILES).unwrap().get(first_file).unwrap().count())}).unwrap();
+        assert_eq!(old_links,0,"relocation removes the previous by_file entry");
+        db.cell_remove_candidate(&first_key,"caller",&two).unwrap();db.cell_collect_garbage().unwrap();
+        let remaining=read!(db,tx,{Ok(tx.open_table(REGIONS).unwrap().iter().unwrap().count())}).unwrap();
+        assert_eq!(remaining,1,"candidate removal deletes its region and retains only the alias");
+        assert!(db.cell_formula(&two).unwrap().is_none(),"source anchors must not retain immutable cells");
+        assert_eq!(db.source_export_names(second.to_str().unwrap()).unwrap(),vec![alias_key]);
+        db.commit().unwrap();db.start_command().unwrap();db.reset_request();
+        std::fs::write(&second,"-- shifted\n\nns.alias=one\nns.first=two\n").unwrap();db.file(second.to_str().unwrap()).unwrap();
+        let alias=db.cell_name("sample","alias").unwrap().unwrap();assert_eq!(alias.metadata["definition"]["line"],3);assert_eq!(alias.metadata["doc"],"alias");
+        std::fs::remove_dir_all(root).unwrap();
+        Ok(())
+    }
+
 
 
 
@@ -684,12 +748,13 @@ mod propagation_tests {
 
 impl Store {
     pub(super) fn position_owner_line(&self, owner: u64, location: &mut Value) -> Result<()> {
+        let owner_key=canonical_key(&RegionOwner::Object(owner))?;
         read!(self, tx, {
             let inputs = tx
                 .open_table(REGION_IDS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             if let Some(input) = inputs
-                .get(owner)
+                .get(owner_key.as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
             {
                 if let Some(region) = tx
@@ -719,12 +784,13 @@ impl Store {
 }
 impl Store {
     pub(super) fn syntax_failed(&self, id: u64) -> Result<bool> {
+        let owner_key=canonical_key(&RegionOwner::Object(id))?;
         read!(self, tx, {
             let index = tx
                 .open_table(REGION_IDS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             let Some(region) = index
-                .get(id)
+                .get(owner_key.as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
             else {
                 return Ok(false);

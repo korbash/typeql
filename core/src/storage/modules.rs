@@ -424,58 +424,26 @@ impl Store {
 }
 
 impl Store {
-    /// Editor declarations follow saved source regions and current Name users,
-    /// including exports created by a constructor for its calling module.
+    /// Public declaration sources are indexed by their mutable Name owner,
+    /// independently of the module which invoked a constructor or any SDK facade.
     pub(crate) fn source_export_names(&self, path: &str) -> Result<Vec<CellNameKey>> {
-        let owners = read!(self, tx, {
-            let mut owners = Vec::new();
-            if let Some(file) = tx.open_table(FILE_PATHS).map_err(|e| crate::CoreError::Storage(e.to_string()))?.get(path).map_err(|e| crate::CoreError::Storage(e.to_string()))? {
-                let regions = tx.open_table(source::REGIONS).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                for row in tx.open_multimap_table(source::REGION_FILES).map_err(|e| crate::CoreError::Storage(e.to_string()))?.get(file.value()).map_err(|e| crate::CoreError::Storage(e.to_string()))? {
-                    let id = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?.value();
-                    if let Some(region) = regions.get(id).map_err(|e| crate::CoreError::Storage(e.to_string()))? {
+        let owners=read!(self,tx,{
+            let mut owners=Vec::new();
+            if let Some(file)=tx.open_table(FILE_PATHS).map_err(|e|crate::CoreError::Storage(e.to_string()))?.get(path).map_err(|e|crate::CoreError::Storage(e.to_string()))? {
+                let regions=tx.open_table(source::REGIONS).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
+                for row in tx.open_multimap_table(source::REGION_FILES).map_err(|e|crate::CoreError::Storage(e.to_string()))?.get(file.value()).map_err(|e|crate::CoreError::Storage(e.to_string()))? {
+                    if let Some(region)=regions.get(row.map_err(|e|crate::CoreError::Storage(e.to_string()))?.value()).map_err(|e|crate::CoreError::Storage(e.to_string()))? {
                         owners.push(decode::<source::Region>(region.value())?.owner);
                     }
                 }
             }
             Ok(owners)
         })?;
-        let mut names = std::collections::BTreeSet::new();
-        let modules = read!(self, tx, {
-            let mut ids = Vec::new();
-            if let Some(file) = tx.open_table(FILE_PATHS).map_err(|e| crate::CoreError::Storage(e.to_string()))?.get(path).map_err(|e| crate::CoreError::Storage(e.to_string()))? {
-                for row in tx.open_multimap_table(source::MODULE_FILES).map_err(|e| crate::CoreError::Storage(e.to_string()))?.get(file.value()).map_err(|e| crate::CoreError::Storage(e.to_string()))? {
-                    ids.push(row.map_err(|e| crate::CoreError::Storage(e.to_string()))?.value());
-                }
-            }
-            Ok(ids)
-        })?;
-        for module in modules {
-            if let Some((_, bytes)) = self.record_bytes(Role::Definition, &module)? {
-                let row: Record<Definition> = decode(&bytes)?;
-                if !row.deleted {
-                    if let Definition::Module {exports, ..} = row.body { names.extend(exports); }
-                }
-            }
-        }
+        let mut names=std::collections::BTreeSet::new();
         for owner in owners {
-            let Some((_, bytes)) = self.record_bytes(Role::Definition, &owner)? else { continue };
-            let row: Record<Definition> = decode(&bytes)?;
-            if row.deleted { continue; }
-            let cell = match row.body {
-                Definition::Dimension { cell, .. } | Definition::Expression { cell, .. }
-                | Definition::Metric { cell, .. } => cell,
-                _ => None,
-            };
-            let Some(cell) = cell.map(CellId) else { continue };
-            for user in self.cell_users(&cell)? {
-                if let CellUser::Name { key, declared_by } = user {
-                    if self.cell_candidates(&key.namespace, &key.name)?.iter().any(|candidate|
-                        candidate.cell == cell && candidate.metadata["declared_by"].as_str() == Some(&declared_by)) {
-                        names.insert(key);
-                    }
-                }
-            }
+            let source::RegionOwner::Name{key,declared_by}=owner else {continue};
+            if self.cell_candidates(&key.namespace,&key.name)?.iter().any(|candidate|candidate.metadata["declared_by"].as_str().unwrap_or("")==declared_by
+                && candidate.metadata["definition"]["path"].as_str().is_some_and(|definition|self.canonical_file_path(definition)==self.canonical_file_path(path))) {names.insert(key);}
         }
         Ok(names.into_iter().collect())
     }

@@ -127,7 +127,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 40; // Runtime lexical scopes and callable captures removed.
+const SCHEMA_VERSION: u32 = 41; // Source regions follow logical Name owners as well as native object positions.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 11; // Namespace metric publication no longer depends on saved row/catalogue facades.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
