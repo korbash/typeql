@@ -25,7 +25,6 @@ local facts=setmetatable({}, {__mode='k'})
 local projects=setmetatable({}, {__mode='k'})
 local sources_by_plan=setmetatable({}, {__mode='k'})
 local expr_mt, decl_mt={},{}
-M.null=setmetatable({}, {__tostring=function() return 'null' end,__newindex=function() error('null is immutable') end})
 function M.is_value(x) return type(x)=='table' and facts[x]~=nil end
 function M.fact_state(x) return facts[x] end
 function M.is_expr(x) return type(x)=='table' and es[x]~=nil end
@@ -133,7 +132,7 @@ local function unview(t) return ds[t] and ds[t].type or t end
 function M.type_of(x)
   if facts[x] then return facts[x].type end
   if not sets.is(x) and not es[x] then
-    if rawequal(x,M.null) then return sets.Null end
+    if x==nil then return sets.Null end
     return sets.literal(x,types.for_literal(x))
   end
   return sets.is(x) and unview(x) or assert(es[x],'expected metric').type
@@ -150,7 +149,6 @@ function M.unwrap(x)
   if owned and owned.owned_source then error('owned logical sources require explicit SQL bindings for native consumers',2) end
   if sets.is(x) then return backing(x) end
   if es[x] then return es[x].value end
-  if rawequal(x,M.null) then return nil end
   return x
 end
 -- Values have no row domain until a declaration or a peer supplies one.
@@ -367,7 +365,7 @@ local function membership_request(method,dimension,value,dtype,prepare)
   end
   type_handle(dimension)
   local function encode(value)
-    if rawequal(value,M.null) or value==nil then return json.null end
+    if value==nil then return json.null end
     if facts[value] then
       local fact=facts[value];types[#types+1]=fact.type
       return {['$typeql_fact']={type=sets.state(fact.type).key,value=native.scalar(fact.value)}}
@@ -397,7 +395,7 @@ function M.value(dtype,value)
   assert(sets.state(sets.carrier(dtype)).tag=='atom','value expects one scalar carrier')
   assert(M.accepts_literal(dtype,value),'invalid literal for '..sets.name(dtype)..': '..tostring(value))
   if temporal.info(dtype) and temporal.info(dtype).kind=='instant' then value=temporal.normalize(value) end
-  if rawequal(value,M.null) or value==nil then return M.null end
+  if value==nil then return nil end
   if sets.equal(dtype,sets.Unit) then return M.unit end
   local fact=setmetatable({},fact_mt)
   facts[fact]={type=dtype,value=value}
@@ -407,7 +405,7 @@ M.unit=setmetatable({},fact_mt)
 facts[M.unit]={type=sets.Unit,value='unit'}
 function M.contains(dimension,value)
   assert(sets.is(dimension) or M.is_expr(dimension),"contains expects a dimension")
-  if rawequal(value,M.null) or value==nil or facts[value] or not M.is(value) then
+  if value==nil or facts[value] or not M.is(value) then
     require("typeql.runtime.declarations").materialize(dimension)
     assert(sets.is(dimension),'contains expects a dimension')
     return membership_request("contains_literal",dimension,value)
@@ -480,7 +478,7 @@ function methods:get_matrix(context) return M.matrix(self,context) end
 function methods:interface(context,options) return require('typeql.runtime.declarations').interface(self,context,options) end
 -- Normalize a metric's support, never its truthiness. Bool false is defined.
 function M.witness(value)
-  if rawequal(value,M.null) or value==nil then return M.null end
+  if value==nil then return nil end
   if not M.is(value) then return M.unit end
   return require('typeql.runtime.declarations').support('witness',value)
 end
@@ -488,8 +486,8 @@ function M.membership(dimension,...)
   assert(sets.is(dimension) or M.is_expr(dimension),'membership expects a dimension')
   if select('#',...)==0 then return function(x) return M.membership(dimension,x) end end
   local value=...
-  if value==nil or rawequal(value,M.null) then return M.null end
-  if not M.is(value) then return M.contains(dimension,value) and M.unit or M.null end
+  if value==nil then return nil end
+  if not M.is(value) then return M.contains(dimension,value) and M.unit or nil end
   return require('typeql.runtime.declarations').support('membership',value,dimension)
 end
 function methods:membership(...)
@@ -534,8 +532,6 @@ end
 expr_mt.__index=member
 expr_mt.__tostring=function(x) local s=es[x];return s and (sets.name(s.type)..'['..tostring(s.source)..']') or '<detached metric>' end
 expr_mt.__eq=function(a,b)
-  if rawequal(a,M.null) then return sets.equal(M.type_of(b),sets.Null) end
-  if rawequal(b,M.null) then return sets.equal(M.type_of(a),sets.Null) end
   return rawequal(a,b)
 end
 expr_mt.__newindex=function() error('metrics are immutable',2) end
@@ -555,7 +551,7 @@ function M.physical(p,name,columns,storage)
   return require('typeql.runtime.declarations').physical(p,name,columns,storage)
 end
 function M.pair(...) return require("typeql.runtime.declarations").product("pair",...) end
-function M.tuple(left,right) return require("typeql.runtime.declarations").product("tuple",left,right) end
+function M.tuple(...) return require("typeql.runtime.declarations").product("tuple",...) end
 -- Names are a presentation choice over the same semantic set. Prefer a visible
 -- alias; otherwise expand compound dimensions without inventing new refinements.
 -- Presentation preserves exact sets while finding short visible names for

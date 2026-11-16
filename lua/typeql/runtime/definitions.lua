@@ -156,7 +156,6 @@ end
 local function project_id(value) return value and P.state(value).native_id end
 local function reference(value)
   if value==nil then return nil end
-  if rawequal(value,D.null) then return J.null end
   if P.is_project(value) then return {kind='project',id=project_id(value)} end
   if S.is(value) then
     local st=D.stored_owner(value)
@@ -223,7 +222,6 @@ local function presentation_keys(value)
 end
 local function definition_id(value,path,component_id)
   if value==nil then return N.identity('sdk-literal',J.null,false) end
-  if rawequal(value,D.null) then return N.identity('sdk-fact',{type=S.state(S.Null).key,value=J.null},false) end
   if S.is(value) then
     local owner=D.stored_owner(value)
     if not owner then return require('typeql.runtime.declarations').type_facade(value) end
@@ -383,8 +381,8 @@ function M.publish(value,selector,reuse_known)
     elseif E.is_metric(value) then
       local st=E.state(value)
       spec={kind='Metric',native_id=st.native_id,project=ref(st.project)}
-    elseif D.is_value(value) or rawequal(value,D.null) then
-      local st=D.fact_state(value) or {type=S.Null,value=J.null};spec={kind='Fact',dtype=save(st.type),value=N.scalar(st.value)}
+    elseif D.is_value(value) then
+      local st=D.fact_state(value);spec={kind='Fact',dtype=save(st.type),value=N.scalar(st.value)}
     elseif type(value)=='function' then
       spec=M.callable_record(value,path,id,ref)
     elseif require('typeql.util').is_plain(value) then
@@ -570,11 +568,10 @@ function M.get(id,implementation,target)
     restored[id]=value;functions[value]=spec;spec.restored=true
     NS.restore_function(value,clean(spec.native_id) or id)
     if clean(spec.documentation) then require('typeql.function_metadata').describe(value,spec.documentation) end
-  elseif spec.kind=='Literal' then value=spec.value
+  elseif spec.kind=='Literal' then value=clean(spec.value)
   elseif spec.kind=='Fact' then
     local dtype=M.get(spec.dtype)
-    if spec.value==J.null then value=D.null
-    elseif dtype==S.Unit and spec.value=='unit' then value=D.unit
+    if dtype==S.Unit and spec.value=='unit' then value=D.unit
     else value=D.value(dtype,spec.value) end
   else error('unknown SDK definition kind '..tostring(spec.kind)) end
   if type(value)=='table' or type(value)=='function' then ids[value]=id;restored[id]=value;if clean(spec.cell) and (spec.kind~='Dimension' or clean(spec.owner)) then declarations.restore(value,id,spec) end end
@@ -925,7 +922,6 @@ function M.invoke(fn,...)
         if kind=='Literal' then return clean(value) end
         if kind=='Reference' then return clean(M.get_reference(value,seen)) end
         if kind=='Fact' then
-          if value.value==J.null then return D.null end
           return D.value(M.get_reference(value.dtype,seen),value.value)
         end
         if kind=='Alias' then return assert(containers[J.encode(value)],'missing memo container alias') end

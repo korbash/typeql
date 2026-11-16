@@ -3,7 +3,7 @@ local null=require('typeql.json').null
 return function()
   local p=tq.project()
   local Events=p:dimension{name='ProjectionEvents'}
-  p:metrics(Events,{label=tq.returns(tq.String|tq.Null),amount=tq.returns(tq.Number)})
+  p:metrics(Events,{label=tq.returns(tq.String| nil),amount=tq.returns(tq.Number)})
   local Flags=p:dimension{name='ProjectionFlags'}
   p:metrics(Flags,{enabled=tq.returns(tq.Bool)})
   local events=p:table('Events',{label=Events.label,amount=Events.amount})

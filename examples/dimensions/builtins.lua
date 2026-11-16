@@ -10,7 +10,7 @@ local String, Number, Integer, Bool = tq.String, tq.Number, tq.Integer, tq.Bool
 local Time, Minute, Hour, Day, Week, Month, Year = tq.Time, tq.Minute, tq.Hour, tq.Day, tq.Week, tq.Month, tq.Year
 
 -- Значения множества уникальны; null автоматически исключается.
-local Europe=p:values('Europe',String,{'DE','FR','DE',tq.null})
+local Europe=p:values('Europe',String,{'DE','FR','DE',nil})
 local Asia=p:values('Asia',String,{'JP','SG'})
 local Countries=Europe | Asia
 local Shared=Countries & Europe
@@ -25,10 +25,10 @@ local Event=p:dimension('Event',Integer)
 local id=p:metric(Event,'id',Integer,{inverse=true})
 local label=p:metric(Event,'label',String)
 local amount=p:metric(Event,'amount',Number)
-local active=p:metric(Event,'active',Bool | tq.Null)
+local active=p:metric(Event,'active',Bool | nil)
 local at=p:metric(Event,'at',Time)
 local work=p:metric(Event,'work',tq.Hours)
-local optional_at=p:metric(Event,'optional_at',Time | tq.Null)
+local optional_at=p:metric(Event,'optional_at',Time | nil)
 Event:from(p:table('Events',{
   id=Event.id,label=Event.label,amount=Event.amount,active=Event.active,
   happened_at=Event.at,work_seconds=Event.work,optional_at=Event.optional_at,

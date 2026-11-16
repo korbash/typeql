@@ -25,10 +25,10 @@ local M = {
   is_dimension = dimensions.sets.is,
   is_metric = dimensions.is_expr,
   source_of = dimensions.source_of,
-  Any = dimensions.sets.any, Empty = dimensions.sets.empty, null = dimensions.null,
+  Any = dimensions.sets.any, Empty = dimensions.sets.empty,
 }
 
-for _, name in ipairs { "String", "Number", "Integer", "Bool", "Date", "DateTime", "Time", "TimeOfDay", "Second", "Minute", "Hour", "Day", "Week", "Month", "Quarter", "Year", "Duration", "Seconds", "Minutes", "Hours", "Days", "Weeks", "CalendarDuration", "Months", "Quarters", "Years", "Null", "Unit", "True", "False" } do
+for _, name in ipairs { "String", "Number", "Integer", "Bool", "Date", "DateTime", "Time", "TimeOfDay", "Second", "Minute", "Hour", "Day", "Week", "Month", "Quarter", "Year", "Duration", "Seconds", "Minutes", "Hours", "Days", "Weeks", "CalendarDuration", "Months", "Quarters", "Years", "Unit", "True", "False" } do
   M[name] = dimensions.sets[name]
 end
 for _, name in ipairs { "Seconds", "Minutes", "Hours", "Days", "Weeks", "Months", "Quarters", "Years" } do
@@ -41,12 +41,12 @@ end
 function M.dimension(representation,options)
   return require('typeql.runtime.declarations').virtual_dimension(representation,options)
 end
-function M.metric(domain,returns,options)
-  return require('typeql.runtime.declarations').virtual_metric(domain,returns,options)
+function M.metric(domain,...)
+  assert(select('#',...)>=1,'metric requires a declared result dimension')
+  return require('typeql.runtime.declarations').virtual_metric(domain,...)
 end
 M.case=require('typeql.runtime.declarations').case
 function M.type_of(value)
-  if rawequal(value, M.null) then return M.Null end
   return dimensions.type_of(value)
 end
 function M.is_subtype(candidate, expected) return dimensions.sets.subtype(candidate, expected) end

@@ -9,15 +9,15 @@ describe('Automatic formula nullability', function()
     local ns=tq.namespace('InferenceConditional')
     ns.ConditionalRow=tq.dimension(tq.Number)
     local Row=ns.ConditionalRow
-    ns.conditional_amount=tq.metric(Row,tq.Number|tq.Null)
-    ns.conditional_flag=tq.metric(Row,tq.Bool|tq.Null)
-    ns.conditional_text=tq.metric(Row,tq.String|tq.Null)
+    ns.conditional_amount=tq.metric(Row,tq.Number| nil)
+    ns.conditional_flag=tq.metric(Row,tq.Bool| nil)
+    ns.conditional_text=tq.metric(Row,tq.String| nil)
     expect.equal(tq.type_of(Row.conditional_amount:is_not_null():choose(Row.conditional_amount,0)),tq.Number)
     expect.equal(tq.type_of(Row.conditional_amount:where(Row.conditional_amount:is_not_null(),0)),tq.Number)
     expect.equal(tq.type_of(Row.conditional_amount:is_null():choose(0,Row.conditional_amount)),tq.Number)
-    expect.equal(tq.type_of(Row.conditional_amount:where(Row.conditional_flag,nil)),tq.Number|tq.Null)
-    expect.equal(tq.type_of(Row.conditional_flag:choose(false,Row.conditional_flag)),tq.Bool|tq.Null)
-    expect.equal(tq.type_of(Row.conditional_flag:choose('',Row.conditional_text)),tq.String|tq.Null)
+    expect.equal(tq.type_of(Row.conditional_amount:where(Row.conditional_flag,nil)),tq.Number| nil)
+    expect.equal(tq.type_of(Row.conditional_flag:choose(false,Row.conditional_flag)),tq.Bool| nil)
+    expect.equal(tq.type_of(Row.conditional_flag:choose('',Row.conditional_text)),tq.String| nil)
     expect.truthy(tq.contains(tq.type_of(Row.conditional_amount:where(nil,0)),0))
     expect.truthy(tq.contains(tq.type_of(Row.conditional_flag:where(nil,false)),false))
     expect.truthy(tq.contains(tq.type_of(Row.conditional_text:where(nil,'')),''))
@@ -25,7 +25,7 @@ describe('Automatic formula nullability', function()
   it.skip('selects the else branch for a pure Null CHOOSE receiver',"step 5: pure Null receiver DTO materialization missing SDK definition", function()
     local p=tq.project()
     local Row=p:dimension('NullConditionalInput',tq.Number)
-    p:metric(Row,'missing',tq.Null)
+    p:metric(Row,'missing',tq.type_of(nil))
     expect.truthy(tq.contains(tq.type_of(Row.missing:choose(1,0)),0))
     expect.falsy(tq.contains(tq.type_of(Row.missing:choose(1,0)),1))
     expect.truthy(tq.contains(tq.type_of(Row.missing:choose(true,false)),false))
@@ -35,14 +35,14 @@ describe('Automatic formula nullability', function()
     local ns=tq.namespace('InferenceCoalesce')
     ns.CoalesceRow=tq.dimension(tq.Number)
     local Row=ns.CoalesceRow
-    ns.coalesce_amount=tq.metric(Row,tq.Number|tq.Null)
-    ns.coalesce_flag=tq.metric(Row,tq.Bool|tq.Null)
-    ns.coalesce_text=tq.metric(Row,tq.String|tq.Null)
-    ns.coalesce_missing=tq.metric(Row,tq.Null)
+    ns.coalesce_amount=tq.metric(Row,tq.Number| nil)
+    ns.coalesce_flag=tq.metric(Row,tq.Bool| nil)
+    ns.coalesce_text=tq.metric(Row,tq.String| nil)
+    ns.coalesce_missing=tq.metric(Row,tq.type_of(nil))
     expect.equal(tq.type_of(Row.coalesce_amount:coalesce(0)),tq.Number)
     expect.equal(tq.type_of(Row.coalesce_flag:coalesce(false)),tq.Bool)
     expect.equal(tq.type_of(Row.coalesce_text:coalesce('')),tq.String)
-    expect.equal(tq.type_of(Row.coalesce_amount:coalesce(nil)),tq.Number|tq.Null)
+    expect.equal(tq.type_of(Row.coalesce_amount:coalesce(nil)),tq.Number| nil)
     expect.equal(tq.type_of(Row.coalesce_amount:coalesce(0,1)),tq.Number)
     expect.truthy(tq.contains(tq.type_of(Row.coalesce_missing:coalesce(0)),0))
     expect.truthy(tq.contains(tq.type_of(Row.coalesce_missing:coalesce(false)),false))
@@ -52,11 +52,11 @@ describe('Automatic formula nullability', function()
     local p = tq.project()
     local entity = p:dimension { name = 'OptionalIdentity', identity = tq.String }
     local rows = p:dimension { name = 'OptionalIdentityRows', metrics = {
-      reference = tq.returns(entity | tq.Null),
+      reference = tq.returns(entity | nil),
     } }
-    expect.equal(tq.type_of(rows.reference.id), tq.String | tq.Null)
+    expect.equal(tq.type_of(rows.reference.id), tq.String | nil)
     local view = rows:assign { key = rows.reference.id }
-    expect.equal(tq.type_of(view.key), tq.String | tq.Null)
+    expect.equal(tq.type_of(view.key), tq.String | nil)
   end)
 
   it.skip('uses identity carrier types in aggregate lookups and record projections',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
@@ -92,16 +92,16 @@ describe('Automatic formula nullability', function()
     expect.truthy(tq.is_subtype(tq.type_of(rows.status), status))
     item:from(raw, function(input) return input:assign { status = input.id:literal('open') } end)
     expect.contains(p:compile_sql(item), "'open'")
-    expect.equal(tq.type_of(raw.id:literal(nil)), tq.Null)
+    expect.equal(tq.type_of(raw.id:literal(nil)), tq.type_of(nil))
   end)
 
   it.skip('infers declared formula metrics and retains explicit source contracts',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
     local p = tq.project()
     local rows = p:dimension { name = 'FormulaSource', metrics = {
-      amount = tq.returns(tq.Number | tq.Null),
+      amount = tq.returns(tq.Number | nil),
     } }
     local doubled = p:metric(rows, 'doubled', function(row) return row.amount * 2 end)
-    expect.equal(tq.type_of(doubled(rows)), tq.Number | tq.Null)
+    expect.equal(tq.type_of(doubled(rows)), tq.Number | nil)
     local present = p:metric(rows, 'present', { doc = 'Defined amount.',
       formula = function(row) return row.amount:is_not_null():choose(row.amount, 0) end })
     expect.equal(tq.type_of(present(rows)), tq.Number)
@@ -127,7 +127,7 @@ describe('Automatic formula nullability', function()
     local people = rows:filter(rows.actor:isin(person))
     expect.truthy(tq.is_subtype(tq.type_of(people.actor), person))
     expect.equal(tq.type_of(people.actor.label), tq.String)
-    expect.equal(tq.type_of(rows.actor:where(rows.actor:in_(machine), nil)), machine | tq.Null)
+    expect.equal(tq.type_of(rows.actor:where(rows.actor:in_(machine), nil)), machine | nil)
     expect.equal(tq.type_of(rows:filter(rows.actor:in_(machine):coalesce(false):not_()).actor), person)
     expect.equal(tq.type_of(rows:filter(rows.actor:in_(person)).actor.label), tq.String)
   end)
@@ -136,7 +136,7 @@ describe('Automatic formula nullability', function()
     local p = tq.project()
     local codes = p:dimension { name = 'ClosedCodes', one_of = { 'open', 'closed' } }
     local rows = p:dimension { name = 'CodedRows', metrics = {
-      status = tq.returns(codes), detail = tq.returns(tq.String | tq.Null),
+      status = tq.returns(codes), detail = tq.returns(tq.String | nil),
     } }
     local selected = rows:filter(rows.status:eq('open')
       :semantic_subtype(rows.detail, tq.String, {preserve_null=false}))
@@ -147,20 +147,20 @@ describe('Automatic formula nullability', function()
   it.skip('narrows guarded values without changing the source contract',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
     local p = tq.project()
     local rows = p:dimension { name = 'GuardedRows', metrics = {
-      value = tq.returns(tq.Number | tq.Null), other = tq.returns(tq.Number),
-      flag = tq.returns(tq.Bool | tq.Null),
+      value = tq.returns(tq.Number | nil), other = tq.returns(tq.Number),
+      flag = tq.returns(tq.Bool | nil),
     } }
     expect.equal(tq.type_of(rows.value:is_not_null():choose(rows.value, 0)), tq.Number)
     expect.equal(tq.type_of(rows.value:is_null():choose(0, rows.value)), tq.Number)
     expect.equal(tq.type_of(rows.value:gt(0):choose(rows.value * 2, 0)), tq.Number)
-    expect.equal(tq.type_of(rows.flag:choose(rows.other, rows.value)), tq.Number | tq.Null)
-    expect.equal(tq.type_of(rows.value), tq.Number | tq.Null)
-    expect.equal(tq.type_of(rows.flag:choose(tq.unit, tq.null)), tq.Unit | tq.Null)
-    expect.truthy(rows:filter(rows.flag:choose(tq.unit, tq.null)))
+    expect.equal(tq.type_of(rows.flag:choose(rows.other, rows.value)), tq.Number | nil)
+    expect.equal(tq.type_of(rows.value), tq.Number | nil)
+    expect.equal(tq.type_of(rows.flag:choose(tq.unit, nil)), tq.Unit | nil)
+    expect.truthy(rows:filter(rows.flag:choose(tq.unit, nil)))
     expect.equal(tq.type_of(rows:filter(rows.value:is_not_null()).value), tq.Number)
     expect.equal(tq.type_of(rows:filter(rows.value:gt(0)).value), tq.Number)
     expect.equal(tq.type_of(rows:filter(rows.value:gt(0):not_()).value), tq.Number)
-    expect.equal(tq.type_of(rows.value:gt(0):choose(0, rows.value)), tq.Number | tq.Null)
+    expect.equal(tq.type_of(rows.value:gt(0):choose(0, rows.value)), tq.Number | nil)
   end)
 
   it.skip('removes an unreachable map default only for exhaustive domains',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
@@ -178,28 +178,28 @@ describe('Automatic formula nullability', function()
   it.skip('preserves explicit nominal targets and their optional properties',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
     local p = tq.project()
     local code = p:dimension { name = 'SourceCode', identity = tq.String }
-    local mechanic = p:dimension { name = 'RewardCode', identity = tq.String, metrics = { bonus = tq.returns(tq.Number | tq.Null) } }
+    local mechanic = p:dimension { name = 'RewardCode', identity = tq.String, metrics = { bonus = tq.returns(tq.Number | nil) } }
     local rows = p:dimension { name = 'RewardRows', metrics = {
-      code = tq.returns(code), flag = tq.returns(tq.Bool | tq.Null),
+      code = tq.returns(code), flag = tq.returns(tq.Bool | nil),
     } }
-    expect.equal(tq.type_of(rows.code:eq('A'):choose(rows.code, nil)), code | tq.Null)
-    expect.equal(tq.type_of(rows.code:eq('A'):choose(nil, rows.code)), code | tq.Null)
+    expect.equal(tq.type_of(rows.code:eq('A'):choose(rows.code, nil)), code | nil)
+    expect.equal(tq.type_of(rows.code:eq('A'):choose(nil, rows.code)), code | nil)
     local target = rows.code:as_type(mechanic)
     local link = target:where(rows.flag, nil)
-    expect.equal(tq.type_of(link), mechanic | tq.Null)
-    expect.equal(tq.type_of(link.bonus), tq.Number | tq.Null)
+    expect.equal(tq.type_of(link), mechanic | nil)
+    expect.equal(tq.type_of(link.bonus), tq.Number | nil)
     local view = rows:assign { record = tq.tuple { code = rows.code, flag = rows.flag } }
     local nested = view.record.code:as_type(mechanic):where(view.flag, nil)
-    expect.equal(tq.type_of(nested), mechanic | tq.Null)
-    expect.equal(tq.type_of(nested.bonus), tq.Number | tq.Null)
+    expect.equal(tq.type_of(nested), mechanic | nil)
+    expect.equal(tq.type_of(nested.bonus), tq.Number | nil)
   end)
 
   it.skip('uses correlated source variants through row unions and product projections',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
     local p = tq.project()
     local direction = p:dimension { name = 'Direction', one_of = { 'in', 'out' } }
     local money = tq.product { amount = tq.Number, currency = tq.String }
-    local optional = tq.product { amount = tq.Number | tq.Null, currency = tq.String | tq.Null }
-    local empty = tq.product { amount = tq.Null, currency = tq.Null }
+    local optional = tq.product { amount = tq.Number | nil, currency = tq.String | nil }
+    local empty = tq.product { amount = tq.type_of(nil), currency = tq.type_of(nil) }
     local A = p:dimension { name = 'TwoSided', metrics = {
       direction = tq.returns(direction), left = tq.returns(money), right = tq.returns(money),
     } }
@@ -213,7 +213,7 @@ describe('Automatic formula nullability', function()
     local complete = rows.left.amount:is_not_null():and_(rows.left.currency:is_not_null())
     expect.equal(tq.type_of(complete:choose(rows.left.amount, rows.right.amount)), tq.Number)
     expect.equal(tq.type_of(complete:choose(rows.left.currency, rows.right.currency)), tq.String)
-    expect.equal(tq.type_of(B.left.amount), tq.Number | tq.Null)
+    expect.equal(tq.type_of(B.left.amount), tq.Number | nil)
     local wrapped = B:assign { left = tq.tuple { amount = B.left.amount, currency = B.left.currency } }
     local wrapped_has = wrapped.left.amount:is_not_null():and_(wrapped.left.currency:is_not_null())
     expect.equal(tq.type_of(wrapped_has:choose(wrapped.left.amount, wrapped.right.amount)), tq.Number)
@@ -221,6 +221,6 @@ describe('Automatic formula nullability', function()
       left = tq.returns(optional), right = tq.returns(optional),
     } }
     local has = unknown.left.amount:is_not_null():and_(unknown.left.currency:is_not_null())
-    expect.equal(tq.type_of(has:choose(unknown.left.amount, unknown.right.amount)), tq.Number | tq.Null)
+    expect.equal(tq.type_of(has:choose(unknown.left.amount, unknown.right.amount)), tq.Number | nil)
   end)
 end)

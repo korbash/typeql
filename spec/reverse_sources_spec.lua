@@ -68,13 +68,13 @@ describe('Named reverse sources', function()
 
   it.skip('supports a named singleton and a selected finite catalog',"step 5: selected physical/manual reverse binding is unavailable to native SQL compilation", function()
     local p = tq.project()
-    local Item = p:dimension {name='Item',metrics={value=tq.returns(tq.Bool | tq.Null)}}
+    local Item = p:dimension {name='Item',metrics={value=tq.returns(tq.Bool | nil)}}
     local stored = p:table('Items', {value=Item.value})
     Item:from({only=stored}, function(reads) return {value=reads.only.value} end)
     expect.contains(tq.compile_sql(Item), '"DEFAULT"."Items"')
 
-    local Mixed = p:dimension {name='Mixed',metrics={value=tq.returns(tq.Bool | tq.Null)}}
-    local finite = p:catalog {name='Flags',metrics={value=tq.returns(tq.Bool | tq.Null)},
+    local Mixed = p:dimension {name='Mixed',metrics={value=tq.returns(tq.Bool | nil)}}
+    local finite = p:catalog {name='Flags',metrics={value=tq.returns(tq.Bool | nil)},
       rows={{value=false},{}}}
     Mixed:from({stored=stored,finite=finite}, function(reads)
       return tq.one_of {reads.stored:select{'value'},reads.finite:select{'value'}}

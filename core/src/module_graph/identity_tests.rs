@@ -48,6 +48,14 @@ fn conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbac
     ]}))).unwrap();
     engine.with(||crate::context::with(|c|->Result<()> {
         let mut graph=c.module_graph.borrow_mut();graph.flush()?;
+        graph.formula(&json!({"kind":"sdk","name":"literal","ref":"@typeql:nil-export","project":"@typeql:p","value":{"kind":"nil","value":null}}))?;
+        let exported=graph.reference_cell(&json!("@typeql:nil-export"))?;
+        let formula=c.store.cell_formula(&exported)?.unwrap();assert_eq!(formula.operation,"formula");
+        let crate::storage::CellInput::Cell(body)=&formula.inputs[1] else{panic!("literal body")};
+        assert_eq!(c.store.cell_formula(body)?.unwrap().operation,"literal");
+        let crate::storage::CellInput::Cell(body)=&formula.inputs[1] else{panic!("literal body")};
+        assert_eq!(c.store.cell_formula(body)?.unwrap().operation,"literal");
+        assert!(matches!(c.store.cell_result_required(&exported)?.value,OwnedValue::Metric(plan) if matches!(plan.source,crate::semantic_plan::values::Source::Unit)));
         let domain=graph.reference_cell(&json!("@typeql:row"))?;
         for name in ["amount","flag","text","missing"] {
             let reference=json!(format!("@typeql:{name}"));let selected=graph.reference_cell(&reference)?;

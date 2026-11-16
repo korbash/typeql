@@ -31,7 +31,7 @@ local inverse = tq.result('Explicit inverse, including absent keys', {
 })
 local membership = tq.result('Membership in a filtered dimension', {
   {'id', User.id}, {'present', tq.contains(WithConfirmation, User.id:as_type(User))},
-  {'email_is_null', tq.contains(tq.Null, User.email)},
+  {'email_is_null', tq.contains(tq.type_of(nil), User.email)},
 })
 local OnlyBots = User:filter(User:in_(Bot))
 local narrowed = tq.result('Narrowed domain and frozen computed metric', {

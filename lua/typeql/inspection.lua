@@ -207,12 +207,12 @@ function M.describe(value,options)
   if not options.detail then
     for _,v in pairs(context.scope.values or {}) do visible(v,0) end
   end
-  if D.is_value(value) or rawequal(value,D.null) then
-    local dtype=rawequal(value,D.null) and S.Null or D.type_of(value)
+  if D.is_value(value) or value==nil then
+    local dtype=value==nil and S.Null or D.type_of(value)
     return {version=1,kind='fact',name=options.name or tostring(value),path=options.path,
       typeLabel=D.display_type(dtype,context.scope),types=json.array{type_info(dtype,context)},
       description=rawequal(value,D.unit) and 'unit — единственный ненулевой факт множества Unit.' or nil,
-      nullable=rawequal(value,D.null),metrics=json.array(),functions=json.array(),commonFunctions=json.array()}
+      nullable=value==nil,metrics=json.array(),functions=json.array(),commonFunctions=json.array()}
   end
   assert(D.is(value),'inspection expects a dimension, metric, fact or Lua function')
   local interface_ok,interface=pcall(function() return value:interface(context.scope,{semantic=true,all_namespaces=context.scopeMode=='namespace'}) end)

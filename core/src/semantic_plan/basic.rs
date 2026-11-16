@@ -234,6 +234,16 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
         }
         Compare(operator) => {
             let b = arguments.first().ok_or("missing comparison operand")?;
+            if b.value.literal && b.literal_value.is_null() {
+                let hint = match operator {
+                    Operator::Equal => Some("x:is()"),
+                    Operator::NotEqual => Some("x:is_not()"),
+                    _ => None,
+                };
+                if let Some(hint) = hint {
+                    return Err(format!("comparison with literal nil is unsupported; use {hint}").into());
+                }
+            }
             crate::metrics::require_scalar(b.value.shape, name)?;
             let a_kind = crate::semantics::storage_kind(e, &receiver.value.dtype)?;
             let b_kind = crate::semantics::storage_kind(e, &b.value.dtype)?;
@@ -496,6 +506,17 @@ mod tests {
             ("Bool".into(), "boolean".into()),
             ("Null".into(), "null".into()),
         ]));
+        for (operator, hint) in [(Operator::Equal, "x:is()"), (Operator::NotEqual, "x:is_not()")] {
+            let mut null = input("nil", "null", "unit");
+            null.value.literal = true;
+            null.value.nullable = true;
+            let result: Result<Out> = apply(&mut e, &Operation::Compare(operator), input("a", "number", "Item"), vec![null], &types, None);
+            assert!(matches!(result, Err(crate::CoreError::Invalid(cause)) if cause.contains(hint)));
+            let mut nullable = input("nullable", "number", "Item");
+            nullable.value.nullable = true;
+            let compared: Out = apply(&mut e, &Operation::Compare(operator), input("a", "number", "Item"), vec![nullable], &types, None).unwrap();
+            assert!(compared.value.nullable, "nullable expressions remain comparison operands");
+        }
         let literal = || {
             let mut m = input("false", "boolean", "unit");
             m.target = None;

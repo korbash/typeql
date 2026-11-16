@@ -26,9 +26,9 @@ describe('Named Cartesian products',function()
     expect.raises('explicit SQL bindings',function() return tq.compile_sql(record.buyer) end)
     expect.truthy(S.equal(tq.type_of(record.seller),ns.A))
     expect.truthy(S.equal(tq.type_of(record.details.flag),tq.Bool))
-    local static=tq.product{flag=tq.Bool,missing=tq.Null}
+    local static=tq.product{flag=tq.Bool,missing=tq.type_of(nil)}
     expect.truthy(S.equal(tq.type_of(static.flag),tq.Bool))
-    expect.truthy(S.equal(tq.type_of(static.missing),tq.Null))
+    expect.truthy(S.equal(tq.type_of(static.missing),tq.type_of(nil)))
     expect.raises('no metric',function() return record.absent end)
   end)
   it('projects owned public tuple and pair values through selected nullable metrics',function()
@@ -36,7 +36,7 @@ describe('Named Cartesian products',function()
     ns.Item=tq.dimension(tq.Number)
     ns.Other=tq.dimension(tq.Number)
     ns.raw=tq.metric(ns.Item,tq.Number)
-    ns.optional=tq.metric(ns.Other,ns.Item|tq.Null)
+    ns.optional=tq.metric(ns.Other,ns.Item| nil)
     ns.payload=tq.tuple{buyer=ns.Item.raw,seller=ns.Item.raw+1,
       nested=tq.tuple{amount=ns.Item.raw,flag=false}}
     ns.paired=tq.pair(ns.Item.raw,ns.Item.raw+2)
@@ -44,7 +44,7 @@ describe('Named Cartesian products',function()
     expect.truthy(S.equal(tq.type_of(ns.Item.payload.seller),tq.Number))
     expect.truthy(S.equal(tq.type_of(ns.Item.payload.nested.amount),tq.Number))
     expect.truthy(S.equal(tq.type_of(ns.Item.paired.left),tq.Number))
-    expect.truthy(S.equal(tq.type_of(ns.Other.optional.paired.right),tq.Number|tq.Null))
+    expect.truthy(S.equal(tq.type_of(ns.Other.optional.paired.right),tq.Number| nil))
     expect.raises('no metric',function() return ns.Item.payload.left end)
   end)
   it('keeps each same-type field alias and origin in the saved native shape',function()
@@ -99,10 +99,10 @@ describe('Named Cartesian products',function()
     expect.equal(money,reordered)
     expect.truthy(S.disjoint(money,tq.product{count=tq.Number,currency=tq.String}))
     expect.truthy(S.disjoint(money,tq.Number*tq.String))
-    local partial=tq.product{amount=tq.Number|tq.Null,currency=tq.String}
+    local partial=tq.product{amount=tq.Number| nil,currency=tq.String}
     expect.truthy(money:is_subset(partial))
     expect.falsy(partial:is_subset(money))
-    expect.truthy(S.equal(partial & ~money,tq.product{amount=tq.Null,currency=tq.String}))
+    expect.truthy(S.equal(partial & ~money,tq.product{amount=tq.type_of(nil),currency=tq.String}))
     expect.truthy(tq.contains(money,{amount=0,currency='usd'}))
     expect.falsy(tq.contains(money,{0,'usd'}))
     expect.falsy(tq.contains(money,{amount=0,currency='usd',extra=true}))
@@ -116,13 +116,13 @@ describe('Named Cartesian products',function()
     local p=tq.project()
     local price=tq.product{amount=tq.Number,currency=tq.String}
     local record=tq.product{active=tq.Bool,id=tq.String,price=price}
-    local A=p:dimension{name='NamedRows',metrics={payload=tq.returns(record),optional=tq.returns(price|tq.Null)}}
+    local A=p:dimension{name='NamedRows',metrics={payload=tq.returns(record),optional=tq.returns(price| nil)}}
     local storage=p:table('NamedRows',{active=A.payload.active,id=A.payload.id,
       amount=A.payload.price.amount,currency=A.payload.price.currency,
       optional_amount=A.optional.amount,optional_currency=A.optional.currency})
     A:from(storage)
     expect.equal(tq.type_of(A.payload.price.amount),tq.Number)
-    expect.truthy(S.equal(tq.type_of(A.optional.amount),tq.Number|tq.Null))
+    expect.truthy(S.equal(tq.type_of(A.optional.amount),tq.Number| nil))
     expect.raises('no metric',function() return A.payload.left end)
     local changed=A:assign{payload=tq.tuple{price=tq.tuple{currency=A.payload.price.currency,amount=A.payload.price.amount*2},
       id=A.payload.id,active=A.payload.active}}

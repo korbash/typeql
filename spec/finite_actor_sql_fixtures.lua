@@ -20,8 +20,8 @@ return function()
   }})
   Service:from(p:catalog{name='Services',metrics={id=tq.returns(Service)},rows={{id='service'}}})
   local Deal=p:dimension{name='DealWithFiniteActor',identity=tq.Number}
-  p:metrics(Deal,{actor=tq.returns(Actor|tq.Null)})
-  Deal:from(p:catalog{name='FiniteActorDeals',metrics={id=tq.returns(Deal),actor=tq.returns(Actor|tq.Null)},rows={
+  p:metrics(Deal,{actor=tq.returns(Actor| nil)})
+  Deal:from(p:catalog{name='FiniteActorDeals',metrics={id=tq.returns(Deal),actor=tq.returns(Actor| nil)},rows={
     {id=1,actor='human'},{id=2,actor='robot'},{id=3},{id=4,actor='unknown'},{id=5,actor='historical'},
   }})
   local projected=p:derive{name='ProjectedBotKinds',metrics={bot_type=Bot.bot_type}}

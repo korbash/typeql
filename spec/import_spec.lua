@@ -63,7 +63,7 @@ describe('Explicit metric imports',function()
     expect.equal(f.public.fields.backend,nil)
     expect.truthy(f.A.backend)
     expect.truthy(f.diagnostic.backend)
-    expect.one_of(tq.type_of(f.public.extra),{tq.Bool,tq.Null})
+    expect.one_of(tq.type_of(f.public.extra),{tq.Bool,tq.type_of(nil)})
     for _,view in ipairs{f.public,f.empty,f.renamed} do
       expect.raises('not imported',function() return view.backend end)
       expect.raises('not imported',function() return view:select{'backend'} end)

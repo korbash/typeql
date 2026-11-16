@@ -194,7 +194,7 @@ describe('Rust core boundary',function()
     expect.equal(#matrix,2)
     local rows={};for _,row in ipairs(matrix) do rows[row.declaration]=row end
     expect.equal(rows[first].result,tq.Number)
-    expect.equal(rows[second].result,tq.Null)
+    expect.equal(rows[second].result,tq.type_of(nil))
     expect.equal(rows[second].applicable,false)
     local scope={values={selected=first}}
     local local_rows=A:get_matrix(scope)
@@ -288,8 +288,8 @@ describe('Rust core boundary',function()
     expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
     expect.equal(tq.type_of(cases.literal),tq.True)
     expect.equal(tq.type_of(cases.literal_false),tq.False)
-    expect.equal(tq.type_of(cases.literal_null),tq.Null)
-    expect.equal(tq.type_of(cases.nullable),tq.Number|tq.Null)
+    expect.equal(tq.type_of(cases.literal_null),tq.type_of(nil))
+    expect.equal(tq.type_of(cases.nullable),tq.Number| nil)
     expect.equal(tq.type_of(cases.sourced),tq.Number)
     expect.falsy(tq.source_of(cases.literal))
     for _,value in ipairs{cases.nullable,cases.sourced,cases.sourced_value} do
@@ -325,7 +325,7 @@ describe('Rust core boundary',function()
     local B=p:catalog{name='UnionB',metrics={id=tq.returns(tq.Number)},rows={{id=2}}}
     local union,requests=trace(function() return tq.one_of{A,B} end)
     expect.equal(#requests,0)
-    expect.one_of(tq.type_of(union.amount),{tq.Number,tq.Null})
+    expect.one_of(tq.type_of(union.amount),{tq.Number,tq.type_of(nil)})
     expect.contains(tq.compile_sql(union),'CAST(NULL AS NUMBER)')
   end)
 

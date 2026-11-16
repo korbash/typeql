@@ -8,14 +8,14 @@ describe('Canonical dimension representation',function()
   it.skip('uses declaration dimensions directly in fields, results and storage plans',"step 5: transient native definition is unavailable through saved facade restoration; restore owned Cell/Name DTO projection",function()
     local p=tq.project()
     local User=p:dimension{name='CanonicalUser',identity=tq.Number}
-    local Event=p:dimension{name='CanonicalEvent',metrics={user=tq.returns(User|tq.Null)}}
+    local Event=p:dimension{name='CanonicalEvent',metrics={user=tq.returns(User| nil)}}
     local exposed=Event.user
     expect.truthy(E.is_metric(exposed))
     expect.truthy(rawequal(exposed,D.unwrap(exposed)))
     local raw=E.state(exposed)
     expect.equal(raw.type,User)
-    expect.equal(raw.returns,User|tq.Null)
-    expect.equal(S.scalar_result(User|tq.Null).type,User)
+    expect.equal(raw.returns,User| nil)
+    expect.equal(S.scalar_result(User| nil).type,User)
     expect.truthy(T.is_type(User))
     expect.truthy(rawequal(raw.type,User))
     expect.equal(D.from_legacy_type,nil);expect.equal(D.backend_type,nil)

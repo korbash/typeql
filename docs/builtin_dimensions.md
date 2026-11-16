@@ -24,7 +24,7 @@ bin/typeql --run examples/dimensions/builtins.lua
 | `Integer ⊆ Number` | Целые числа |
 | `Bool` | `True | False`; `false` является элементом |
 | `Unit` | Единственный ненулевой факт `tq.unit`; принадлежность и общий итог |
-| `Null` | Единственное значение `tq.null` |
+| `Null` | Единственное значение `nil`; тип доступен как `tq.type_of(nil)` |
 | `Time` / `DateTime` | Моменты времени |
 | `TimeOfDay` | Время суток без даты; отдельное множество |
 | `Duration` | Длительности фиксированной длины, представление в секундах |
@@ -43,7 +43,7 @@ bin/typeql --run examples/dimensions/builtins.lua
 идентичность фактов.
 
 ```lua
-local Europe = p:values('Europe', tq.String, {'DE', 'FR', 'DE', tq.null})
+local Europe = p:values('Europe', tq.String, {'DE', 'FR', 'DE'})
 local Asia = p:values('Asia', tq.String, {'JP', 'SG'})
 local All = Europe | Asia
 local Shared = All & Europe

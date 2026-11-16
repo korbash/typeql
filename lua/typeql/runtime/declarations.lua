@@ -157,6 +157,7 @@ end
 function M.export(namespace,name,value,where)
   local ns=require('typeql.namespaces').state(namespace)
   local valid_name=type(name)=='string' and name:match('^[%a_][%w_]*$')~=nil
+  if value==nil then value=M.literal(value,ns.project) end
   local valid=require('typeql.dimensions.core').is(value) or type(value)=='function'
   -- Unsupported Lua keys are shape facts, never serialized tables/functions.
   -- Rust validates the write and publishes its diagnostic through this ref.
@@ -203,6 +204,7 @@ function M.virtual_dimension(representation,options)
 end
 function M.virtual_metric(domain,returns,options)
   local D=require('typeql.dimensions.core');assert(D.sets.is(domain),'metric domain must be a dimension')
+  if returns==nil then returns=D.sets.Null end
   assert(D.sets.is(returns),'metric result must be a dimension; named metric signatures have been removed')
   local project=require('typeql.project').implicit();local where=D.scope.location()
   local value=D.symbol_declaration{declaration=true,domain=domain,declared_type=returns,source=domain,project=project,definition=where}
@@ -405,7 +407,7 @@ local function argument(value)
       member=state and state.member and M.reference(state.member)}
   end
   if D.is_value(value) then local state=D.fact_state(value);return {kind=type(state.value),value=N.scalar(state.value),dtype=M.reference(state.type,'type')} end
-  if value==nil or rawequal(value,D.null) then return {kind='nil',value=J.null} end
+  if value==nil then return {kind='nil',value=J.null} end
   if require('typeql.contract').is_field(value) then
     return {kind='declaration',dtype=M.reference(value.returns,'type'),unused=value.unused,unique=value.unique,doc=value.doc,sets=sets(value.returns)}
   end
@@ -421,6 +423,9 @@ local function argument(value)
   end
   assert(type(value)=='string' or type(value)=='number' or type(value)=='boolean','expected scalar expression')
   return {kind=type(value),value=N.scalar(value)}
+end
+function M.literal(value,project)
+  return node('sdk',project,{name='literal',value=argument(value)})
 end
 function M.duration(name,value)
   local syntax={kind='number',value=N.scalar(value),duration_unit=name}
@@ -547,9 +552,9 @@ function M.values(project,name,dtype,values,identity)
   local D=require('typeql.dimensions.core')
   assert(D.sets.is(dtype),'values expects an element dimension')
   local entries=J.array()
-  for i,value in ipairs(values) do
-    local fact=D.fact_state(value)
-    entries[i]=rawequal(value,D.null) and J.null or fact and {fact={type=M.reference(fact.type,'type'),value=N.scalar(fact.value)}} or N.scalar(value)
+  for i=1,values.n or #values do
+    local value=values[i];local fact=D.fact_state(value)
+    entries[i]=value==nil and J.null or fact and {fact={type=M.reference(fact.type,'type'),value=N.scalar(fact.value)}} or N.scalar(value)
   end
   return node('sdk',project,{name='values',label=name,element_type=M.reference(dtype,'type'),identity=identity,
     values=entries,sets=sets(dtype),dimension_result=true,row_fields=false,declared_fields={[identity or 'value']=true},scope=lexical(project)})
@@ -606,7 +611,7 @@ function M.product(name,...)
   local D=require('typeql.dimensions.core')
   local E=require('typeql.metric')
   local args=table.pack(...)
-  local named=name=='tuple' and args[2]==nil and not D.is(args[1])
+  local named=name=='tuple' and args.n==1 and not D.is(args[1])
   local entries=named and D.sets.product_entries(args[1]) or {}
   if not named then
     assert(args.n>=2,'tq.pair expects at least two dimensions')

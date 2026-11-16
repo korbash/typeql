@@ -161,7 +161,12 @@ impl Evaluator {
                 let unique=formula.literals["unique"]==true;
                 if unique && nullable {return Err("invertible metric cannot return null on its domain".into());}
                 let unused=matches!(&body.value,Value::Metric(plan) if plan.properties.unused);
-                Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Input(domain_id.clone()),formula:expression.clone(),expression,
+                // A literal on the universal formal domain has no population.
+                // Nominal declarations retain their rows, even with literal bodies.
+                let universal=domain.restore(&mut self.sets)?=="1";
+                let source=if universal && matches!(&body.value,Value::Literal{..}) {Source::Unit}
+                    else{Source::Input(domain_id.clone())};
+                Completed::new(Value::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source,formula:expression.clone(),expression,
                     properties:Properties{nullable,unused,unused_origins:None},unique}),StaticType::Metric(MetricType{domain,result:returns}))
             }
             _ => unreachable!(),

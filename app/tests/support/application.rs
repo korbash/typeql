@@ -1,7 +1,7 @@
 //! Real provider edits substitute selected application inputs without consumer Lua.
 use super::*;
 fn provider(offset: u64, raw: &str) -> String {
-    format!("local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.User=tq.dimension(tq.Number)\nns.Deal=tq.dimension(tq.Number)\nns.Other=tq.dimension(tq.Number)\nns.buyer=tq.metric(ns.Deal,ns.User|tq.Null)\nns.raw=tq.metric(ns.User,tq.{raw})\ntq.use('core')\nns.label=ns.User.raw+{offset}\nreturn true\n")
+    format!("local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.User=tq.dimension(tq.Number)\nns.Deal=tq.dimension(tq.Number)\nns.Other=tq.dimension(tq.Number)\nns.buyer=tq.metric(ns.Deal,ns.User|nil)\nns.raw=tq.metric(ns.User,tq.{raw})\ntq.use('core')\nns.label=ns.User.raw+{offset}\nreturn true\n")
 }
 const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.import('core','Deal')\nlocal f=assert(io.open('apply-consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nout.label=Deal.buyer.label\nout.missing=Deal.buyer.label:is_null()\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
@@ -75,7 +75,7 @@ fn application_provider_body_rebinding_and_error_repair_preserve_consumer_lua_an
     );
     // A unique Name is rebound to another declaration; its domain is checked
     // after binding, and the prior immutable result remains independent.
-    let other="local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.User=tq.dimension(tq.Number)\nns.Deal=tq.dimension(tq.Number)\nns.Other=tq.dimension(tq.Number)\nns.buyer=tq.metric(ns.Deal,ns.User|tq.Null)\nns.label=tq.metric(ns.Other,tq.Number)\nreturn true\n";
+    let other="local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.User=tq.dimension(tq.Number)\nns.Deal=tq.dimension(tq.Number)\nns.Other=tq.dimension(tq.Number)\nns.buyer=tq.metric(ns.Deal,ns.User|nil)\nns.label=tq.metric(ns.Other,tq.Number)\nreturn true\n";
     let disjoint = model.save("demo/provider.lua", other);
     saved(&model, &disjoint);
     assert!(

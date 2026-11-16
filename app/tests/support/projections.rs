@@ -1,7 +1,7 @@
 //! Public structural components survive provider edits without consumer Lua.
 use super::*;
 fn provider(kind: &str, offset: u64, field: &str) -> String {
-    format!("local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.Item=tq.dimension(tq.Number)\nns.Other=tq.dimension(tq.Number)\nns.raw=tq.metric(ns.Item,tq.{kind})\nns.other=tq.metric(ns.Item,tq.Integer)\nns.link=tq.metric(ns.Other,ns.Item|tq.Null)\ntq.use('core')\nns.payload=tq.tuple{{{field}=ns.Item.raw+{offset},seller=ns.Item.other,nested=tq.tuple{{amount=ns.Item.other,flag=false}}}}\nns.paired=tq.pair(ns.Item.raw,ns.Item.other)\nreturn true\n")
+    format!("local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.Item=tq.dimension(tq.Number)\nns.Other=tq.dimension(tq.Number)\nns.raw=tq.metric(ns.Item,tq.{kind})\nns.other=tq.metric(ns.Item,tq.Integer)\nns.link=tq.metric(ns.Other,ns.Item|nil)\ntq.use('core')\nns.payload=tq.tuple{{{field}=ns.Item.raw+{offset},seller=ns.Item.other,nested=tq.tuple{{amount=ns.Item.other,flag=false}}}}\nns.paired=tq.pair(ns.Item.raw,ns.Item.other)\nreturn true\n")
 }
 const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Item=tq.import('core','Item')\nlocal Other=tq.import('core','Other')\nlocal f=assert(io.open('projection-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nout.buyer=Item.payload.buyer\nout.seller=Item.payload.seller\nout.nested=Item.payload.nested.amount\nout.pair_left=Item.paired.left\nout.pair_right=Other.link.paired.right\nout.dependent=Item.payload.buyer+1\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {

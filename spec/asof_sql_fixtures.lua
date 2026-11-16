@@ -3,10 +3,10 @@ local null = require('typeql.json').null
 return function()
   local p = tq.project()
   local Rate = p:dimension{name='HistoricalRate',metrics={
-    day=tq.returns(tq.Number),value=tq.returns(tq.Number|tq.Null),
+    day=tq.returns(tq.Number),value=tq.returns(tq.Number| nil),
   }}
   local Event = p:dimension{name='RateEvent',metrics={
-    id=tq.returns(tq.Number),day=tq.returns(tq.Number|tq.Null),
+    id=tq.returns(tq.Number),day=tq.returns(tq.Number| nil),
   }}
   local rates=p:table('RateHistory',{day=Rate.day,value=Rate.value})
   local events=p:table('RateEvents',{id=Event.id,day=Event.day})

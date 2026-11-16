@@ -1080,13 +1080,13 @@ fn c2_conditionals_provider_only_nullable_type_change_replaces_consumer_type_and
 }
 
 fn assert_saved_provider_type_change(expression:&str,plan_tag:&str) {
-    let provider="local tq=require('typeql')\nlocal p=tq.project()\nlocal Item=p:dimension('Item',tq.Number)\np:metric(Item,'a',tq.Number|tq.Null)\np:metric(Item,'fallback',tq.Integer)\nreturn {project=p,Item=Item}\n";
+    let provider="local tq=require('typeql')\nlocal p=tq.project()\nlocal Item=p:dimension('Item',tq.Number)\np:metric(Item,'a',tq.Number|nil)\np:metric(Item,'fallback',tq.Integer)\nreturn {project=p,Item=Item}\n";
     let consumer=format!("local tq=require('typeql')\nlocal provider=require('demo.provider')\nlocal p,Item=provider.project,provider.Item\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\np:metric(Item,'total',function(i) return {expression} end)\nreturn true\n");
     let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn function() return provider end\n";
     let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/consumer.lua",&consumer)]);
     assert_clean_rebuild(&lsp);let executions=fs::read(lsp.root.join("consumer-executions")).unwrap();
     let old=module_cell(&lsp.report(),"demo.consumer","total");let original=lsp.inspect(231,json!({"cell":old}));
-    lsp.saved("demo/provider.lua",&provider.replace("'a',tq.Number|tq.Null","'a',tq.Integer|tq.Null"));assert_clean_rebuild(&lsp);
+    lsp.saved("demo/provider.lua",&provider.replace("'a',tq.Number|nil","'a',tq.Integer|nil"));assert_clean_rebuild(&lsp);
     let after=lsp.report();assert_eq!(after["attempt"]["modules"],json!(["demo.provider"]));
     assert_eq!(fs::read(lsp.root.join("consumer-executions")).unwrap(),executions);
     let new=module_cell(&after,"demo.consumer","total");assert_ne!(old,new);
@@ -1108,7 +1108,7 @@ fn c2_saved_products_recompute_without_consumer_lua() {
         ("(function() local amount=i.a; return tq.tuple(amount,i.fallback) end)()","tuple","call"),
         ("(function() local tuple=tq.tuple; return tuple(i.a,i.fallback) end)()","tuple","call"),
     ] {
-        let provider="local tq=require('typeql')\nlocal p=tq.project()\nlocal Item=p:dimension('Item',tq.Number)\np:metric(Item,'a',tq.Number|tq.Null)\np:metric(Item,'fallback',tq.Integer)\nreturn {project=p,Item=Item}\n";
+        let provider="local tq=require('typeql')\nlocal p=tq.project()\nlocal Item=p:dimension('Item',tq.Number)\np:metric(Item,'a',tq.Number|nil)\np:metric(Item,'fallback',tq.Integer)\nreturn {project=p,Item=Item}\n";
         let consumer=format!("local tq=require('typeql')\nlocal provider=require('demo.provider')\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\nprovider.project:metric(provider.Item,'total',function(i) return {expression} end)\nreturn true\n");
         let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn function() return provider end\n";
         let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/consumer.lua",&consumer)]);
@@ -1117,7 +1117,7 @@ fn c2_saved_products_recompute_without_consumer_lua() {
         let body=lsp.inspect(271,json!({"cell":original["formula"]["inputs"][1]["Cell"]}));
         assert_eq!(body["formula"]["operation"],operation);assert_eq!(body["result"]["value"]["Metric"]["expression"]["Node"]["tag"],tag);
         let domain=body["result"]["type"]["Metric"]["domain"].clone();
-        lsp.saved("demo/provider.lua",&provider.replace("'a',tq.Number|tq.Null","'a',tq.Integer|tq.Null"));assert_clean_rebuild(&lsp);
+        lsp.saved("demo/provider.lua",&provider.replace("'a',tq.Number|nil","'a',tq.Integer|nil"));assert_clean_rebuild(&lsp);
         let after=lsp.report();assert_eq!(after["attempt"]["modules"],json!(["demo.provider"]));assert_eq!(fs::read(lsp.root.join("consumer-executions")).unwrap(),executions);
         let new=module_cell(&after,"demo.consumer","total");assert_ne!(old,new);
         let changed=lsp.inspect(272,json!({"cell":new}));assert_ne!(changed["result"]["type_hash"],original["result"]["type_hash"]);

@@ -1,7 +1,7 @@
 //! Provider substitutions update total checks without executing consumer Lua.
 use super::*;
 fn provider(offset: u64, target: &str, candidate: &str) -> String {
-    format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.Input=tq.dimension(tq.Number)\ncore.base=tq.metric(core.Input,tq.Number | tq.Null)\ncore.flag=tq.metric(core.Input,tq.Bool | tq.Null)\ncore.at=tq.metric(core.Input,{candidate})\ncore.anchor=tq.metric(core.Input,tq.Time)\ncore.Target={target}\ntq.use('core')\ncore.value=core.Input.base+{offset}\ncore.window=core.Input.anchor:parameter('window','Time window')\nreturn true\n")
+    format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.Input=tq.dimension(tq.Number)\ncore.base=tq.metric(core.Input,tq.Number |nil)\ncore.flag=tq.metric(core.Input,tq.Bool |nil)\ncore.at=tq.metric(core.Input,{candidate})\ncore.anchor=tq.metric(core.Input,tq.Time)\ncore.Target={target}\ntq.use('core')\ncore.value=core.Input.base+{offset}\ncore.window=core.Input.anchor:parameter('window','Time window')\nreturn true\n")
 }
 const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Input=tq.import('core','Input')\nlocal Target=tq.import('core','Target')\nlocal f=assert(io.open('membership-consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nout.member=tq.contains(Target,Input.value)\nout.present=Input.value:in_(tq.Number)\nout.absent=Input.value:not_in(tq.Number)\nout.null=Input.value:is_null()\nout.range=Input.window:contains(Input.at)\nout.defined=tq.contains(Input.flag,Input)\nout.grouped=tq.contains(tq.Number,Input.value:sum())\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
@@ -45,7 +45,7 @@ fn counters(report: &Value, modules: u64, cells: u64, writes: u64, deleted: u64)
 }
 #[test]
 fn membership_provider_value_target_and_temporal_type_changes_recompute_without_consumer_lua() {
-    let initial = provider(1, "tq.Number | tq.Null", "tq.Time | tq.Null");
+    let initial = provider(1, "tq.Number |nil", "tq.Time |nil");
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -78,7 +78,7 @@ fn membership_provider_value_target_and_temporal_type_changes_recompute_without_
     let old = inspect(&model, &first, "member");
     let body = model.save(
         "demo/provider.lua",
-        &provider(2, "tq.Number | tq.Null", "tq.Time | tq.Null"),
+        &provider(2, "tq.Number |nil", "tq.Time |nil"),
     );
     eprintln!("membership body {}", body["attempt"]);
     // Typed native type projection retains one extra legacy row.
@@ -96,7 +96,7 @@ fn membership_provider_value_target_and_temporal_type_changes_recompute_without_
     let body_member = inspect(&model, &body, "member");
     let target = model.save(
         "demo/provider.lua",
-        &provider(2, "tq.Bool | tq.Null", "tq.Time | tq.Null"),
+        &provider(2, "tq.Bool |nil", "tq.Time |nil"),
     );
     eprintln!("membership target {}", target["attempt"]);
     // +4 objects, +3 role keys, +1 formula index and +1 formula key.
@@ -113,7 +113,7 @@ fn membership_provider_value_target_and_temporal_type_changes_recompute_without_
     );
     let bad = model.save(
         "demo/provider.lua",
-        &provider(2, "tq.Bool | tq.Null", "tq.String"),
+        &provider(2, "tq.Bool |nil", "tq.String"),
     );
     eprintln!("membership invalid {}", bad["attempt"]);
     // +3 objects, +2 role keys, +1 formula index and +1 formula key.
@@ -131,7 +131,7 @@ fn membership_provider_value_target_and_temporal_type_changes_recompute_without_
     );
     let repaired = model.save(
         "demo/provider.lua",
-        &provider(2, "tq.Bool | tq.Null", "tq.Time | tq.Null"),
+        &provider(2, "tq.Bool |nil", "tq.Time |nil"),
     );
     eprintln!("membership repaired {}", repaired["attempt"]);
     counters(&repaired, 2, 4, 84, 3);
@@ -145,10 +145,10 @@ fn membership_provider_value_target_and_temporal_type_changes_recompute_without_
 #[test]
 fn shared_static_set_aliases_keep_separate_name_reads_and_retarget_declared_returns_without_lua() {
     let provider = |target: &str| {
-        format!("local tq=require('typeql')\nlocal ns=tq.namespace('schema')\nns.Input=tq.dimension(tq.Number)\nns.value=tq.metric(ns.Input,tq.Number|tq.Null)\nns.A={target}\nns.B=tq.Number|tq.Null\nns.Alias=ns.A\nreturn true\n")
+        format!("local tq=require('typeql')\nlocal ns=tq.namespace('schema')\nns.Input=tq.dimension(tq.Number)\nns.value=tq.metric(ns.Input,tq.Number|nil)\nns.A={target}\nns.B=tq.Number|nil\nns.Alias=ns.A\nreturn true\n")
     };
     let consumer="local tq=require('typeql')\ntq.use('schema')\nlocal Input=tq.import('schema','Input')\nlocal A=tq.import('schema','A')\nlocal B=tq.import('schema','B')\nlocal f=assert(io.open('alias-consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nout.a=tq.contains(A,Input.value)\nout.b=tq.contains(B,Input.value)\nout.typed=tq.metric(Input,A)\nreturn true\n";
-    let initial = provider("tq.Number|tq.Null");
+    let initial = provider("tq.Number|nil");
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -170,7 +170,7 @@ fn shared_static_set_aliases_keep_separate_name_reads_and_retarget_declared_retu
         "the exact Name binding is an input even when both values share a Cell"
     );
     let before = inspect(&model, &first, "typed");
-    let changed = model.save("demo/provider.lua", &provider("tq.Bool|tq.Null"));
+    let changed = model.save("demo/provider.lua", &provider("tq.Bool|nil"));
     eprintln!("membership shared alias {}", changed["attempt"]);
     // The remaining typed native view adds one legacy objects row.
     counters(&changed, 2, 4, 82, 3);
@@ -202,9 +202,9 @@ fn shared_static_set_aliases_keep_separate_name_reads_and_retarget_declared_retu
 #[test]
 fn static_literal_membership_keeps_its_lua_boolean_barrier_and_reexecutes_the_reader() {
     let provider = |nullable: bool| {
-        format!("local tq=require('typeql');local ns=tq.namespace('source');ns.Target=tq.Number{};return true",if nullable{"|tq.Null"}else{""})
+        format!("local tq=require('typeql');local ns=tq.namespace('source');ns.Target=tq.Number{};return true",if nullable{"|nil"}else{""})
     };
-    let consumer="local tq=require('typeql');local Target=tq.import('source','Target');local f=assert(io.open('literal-reader','ab'));f:write('x');f:close();local native=require('typeql.native');local before=native.transport_totals().construction_methods;local present=tq.contains(Target,tq.null);local after=native.transport_totals().construction_methods;for _,method in ipairs{'module_graph:resolve','sets:contains_literal'} do assert((after[method] or 0)-(before[method] or 0)==1,method) end;assert(type(present)=='boolean');local ns=tq.namespace('literal');ns.Choice=present and tq.Bool or tq.Number;return true";
+    let consumer="local tq=require('typeql');local Target=tq.import('source','Target');local f=assert(io.open('literal-reader','ab'));f:write('x');f:close();local native=require('typeql.native');local before=native.transport_totals().construction_methods;local present=tq.contains(Target,nil);local after=native.transport_totals().construction_methods;for _,method in ipairs{'module_graph:resolve','sets:contains_literal'} do assert((after[method] or 0)-(before[method] or 0)==1,method) end;assert(type(present)=='boolean');local ns=tq.namespace('literal');ns.Choice=present and tq.Bool or tq.Number;return true";
     let model = Model::new(&[
         (
             "demo/model.lua",

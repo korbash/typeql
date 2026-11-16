@@ -5,6 +5,7 @@ local M={}
 local contracts=setmetatable({}, {__mode='k'})
 local bindings=setmetatable({}, {__mode='k'})
 function M.metric(returns,options)
+  if returns==nil then returns=sets.Null end
   assert(sets.is(returns),'metric return must be a dimension')
   if type(options)=='string' then options={doc=options} end
   options=options or {}

@@ -8,7 +8,7 @@ function M.main(User,Bot,queries)
   assert(tq.is_subtype(User | User, User))
   assert(tq.is_subtype(tq.True | tq.False, tq.Bool))
   assert(tq.contains(tq.Bool, false))
-  assert(tq.contains(tq.Null, tq.null))
+  assert(tq.contains(tq.type_of(nil), nil))
   for _, name in ipairs { 'profiles', 'confirmed', 'sales', 'bots', 'inverse', 'membership', 'narrowed' } do
     local sql = tq.compile_sql(queries[name])
     assert(#sql > 0)
@@ -33,8 +33,8 @@ function M.builtins(Grid,Event,hour,next_hour,finer,next_month,work_twice,key,qu
   assert(tq.type_of(next_hour)==Hour and tq.type_of(finer)==Minute)
   assert(tq.type_of(next_month)==Month)
   assert(tq.type_of(work_twice)==tq.Hours)
-  assert(tq.is_subtype(tq.type_of(Event.optional_at:to_hour()),Hour | tq.Null))
-  assert(tq.is_subtype(tq.type_of(key),Day * (Bool | tq.Null)))
+  assert(tq.is_subtype(tq.type_of(Event.optional_at:to_hour()),Hour | nil))
+  assert(tq.is_subtype(tq.type_of(key),Day * (Bool | nil)))
   for _,name in ipairs(names) do
     local sql=tq.compile_sql(queries[name])
     if not arg or arg[1]~='--check' then print('-- '..name..'\n'..sql..'\n') end

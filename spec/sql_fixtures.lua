@@ -47,11 +47,11 @@ return function()
   local total_value=project:metric(Sensor,'total_value',tq.Number,function(sensor)
     return Reading.value:sum{by=Reading.sensor}:at(sensor)
   end)
-  local mean_value=project:metric(Sensor,'mean_value',tq.Number|tq.Null,function(sensor)
+  local mean_value=project:metric(Sensor,'mean_value',tq.Number| nil,function(sensor)
     return Reading.value:avg{by=Reading.sensor}:at(sensor)
   end)
   local Empty=project:catalog{name='Empty',metrics={id=tq.returns(tq.String)},rows={}}
-  local Flags=project:catalog{name='Flags',metrics={enabled=tq.returns(tq.Bool|tq.Null)},rows={{enabled=false},{enabled=true},{}}}
+  local Flags=project:catalog{name='Flags',metrics={enabled=tq.returns(tq.Bool| nil)},rows={{enabled=false},{enabled=true},{}}}
 
 
   local queries = {}

@@ -161,7 +161,7 @@ impl Evaluator {
             let descriptor = kernel::method(method, &kind, arguments.len()).ok_or_else(|| {
                 crate::CoreError::Internal(format!("saved call method {method} has no evaluator"))
             })?;
-            if descriptor.default_zero && (arguments.is_empty() || arguments[0]["kind"] == "nil") {
+            if descriptor.default_zero && arguments.is_empty() {
                 arguments = vec![serde_json::json!({"kind":"number","value":0})];
             }
             descriptor.operation

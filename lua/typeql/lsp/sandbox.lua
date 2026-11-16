@@ -9,10 +9,22 @@ local function copy(value) local result={};for k,v in pairs(value) do result[k]=
 function M.standard_module(name)
   if M.enabled() and ({math=true,string=true,table=true,utf8=true})[name] then return copy(base[name]) end
 end
+local function strict(env,standards)
+  local declared={}
+  for name in pairs(env) do declared[name]=true end
+  return setmetatable(env,{
+    __index=function(_,name)
+      if declared[name] then return nil end
+      if standards and standards[name]~=nil then return standards[name] end
+      error('undeclared global '..tostring(name),2)
+    end,
+    __newindex=function(self,name,value) declared[name]=true;rawset(self,name,value) end,
+  })
+end
 function M.environment(require_module,values)
   if not M.enabled() then
     values=values or {};values.require=require_module;values._G=values
-    return setmetatable(values,{__index=base})
+    return strict(values,base)
   end
   local env=values or {}
   for _,name in ipairs{'assert','error','pcall','xpcall','ipairs','pairs','next','select','tonumber','tostring','type','rawequal','rawget','rawset','rawlen','setmetatable','print','_VERSION'} do
@@ -37,7 +49,7 @@ function M.environment(require_module,values)
     return env.load(source,'@'..path,mode,environment)
   end
   env.dofile=function(path) return assert(env.loadfile(path))() end
-  return env
+  return strict(env)
 end
 function M.allow_module(name,path)
   if not M.enabled() then return end

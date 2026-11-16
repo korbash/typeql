@@ -890,6 +890,43 @@ mod tests {
     }
 
     #[test]
+    fn universal_literal_formulas_are_source_free_and_nominal_formulas_retain_their_population() {
+        let (types,item)=setup();let mut evaluator=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
+        evaluator.sets.insert(serde_json::from_value(json!({"key":"1","tag":"any"})).unwrap()).unwrap();
+        let any=Type::capture(&evaluator.sets,"1").unwrap();
+        let mut set=|dtype:Type,tag:&str|insert(&mut cells,CellFormula{operation:"set".into(),inputs:vec![],literals:json!({"tag":tag})},
+            Completed::new(Value::Set{plan:SetPlan::Static(dtype.clone()),source:None},StaticType::Set(dtype)).unwrap());
+        let any_cell=set(any.clone(),"any");let null_type=set(types["Null"].clone(),"null");
+        let literal=CellFormula{operation:"literal".into(),inputs:vec![CellInput::Cell(null_type)],literals:Json::Null};
+        let value=evaluate(&mut evaluator,&literal,&cells);let literal=insert(&mut cells,literal,value);
+        let formula=CellFormula{operation:"formula".into(),inputs:vec![CellInput::Cell(any_cell),CellInput::Cell(literal)],literals:Json::Null};
+        let result=evaluate(&mut evaluator,&formula,&cells);
+        let StaticType::Metric(dtype)=&result.r#type else{panic!("{result:?}")};
+        assert_eq!(dtype.domain.hash().unwrap(),any.hash().unwrap());assert_eq!(dtype.result.hash().unwrap(),types["Null"].hash().unwrap());
+        assert!(matches!(&result.value,Value::Metric(plan) if matches!(plan.source,Source::Unit)));
+        let constant=insert(&mut cells,formula.clone(),result);
+        let graph=crate::semantic_plan::presentation::graph(&constant,"missing","snowflake",|id|Ok(cells[id].clone()),|_,_|Err("null constant must not need a physical source".into())).unwrap();
+        assert!(graph.plans.is_empty());assert_eq!(graph.source.tag,"unit");
+        let domain=domain(&mut cells,&item);
+        for (value,carrier) in [(json!(false),"Bool"),(json!(0),"Integer"),(json!(""),"String"),(Json::Null,"Null")] {
+            let dtype=types[carrier].clone();
+            let type_cell=insert(&mut cells,CellFormula{operation:"test-type".into(),inputs:vec![],literals:json!(carrier)},Completed::new(Value::Set{plan:SetPlan::Static(dtype.clone()),source:None},StaticType::Set(dtype)).unwrap());
+            let literal=CellFormula{operation:"literal".into(),inputs:vec![CellInput::Cell(type_cell)],literals:value};
+            let result=evaluate(&mut evaluator,&literal,&cells);let literal=insert(&mut cells,literal,result);
+            for (formal,source_free) in [(&formula.inputs[0],true),(&CellInput::Cell(domain.clone()),false)] {
+                let formula=CellFormula{operation:"formula".into(),inputs:vec![formal.clone(),CellInput::Cell(literal.clone())],literals:Json::Null};
+                let result=evaluate(&mut evaluator,&formula,&cells);
+                let Value::Metric(plan)=result.value else{panic!("literal formula")};
+                assert_eq!(matches!(plan.source,Source::Unit),source_free,"{carrier}");
+                if !source_free {assert!(matches!(plan.source,Source::Input(ref id) if id==&domain));}
+            }
+        }
+        let applied=CellFormula{operation:"member".into(),inputs:vec![CellInput::Cell(domain),CellInput::Cell(constant)],literals:Json::Null};
+        let result=evaluate(&mut evaluator,&applied,&cells);assert!(matches!(result.value,Value::Metric(_)),"{result:?}");
+        let StaticType::Metric(dtype)=result.r#type else{panic!("metric")};assert_eq!(dtype.result.hash().unwrap(),types["Null"].hash().unwrap());
+    }
+
+    #[test]
     fn saved_basic_operations_share_types_plans_and_primary_errors_without_native_state() {
         let (types,dtype)=setup();let mut evaluator=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
         let domain=domain(&mut cells,&dtype);let a=constant(&mut cells,&domain,&dtype,&types["Integer"],0);
@@ -899,7 +936,7 @@ mod tests {
             (formula("call",json!({"method":"floor","arguments":[]})),"Integer","call",false),
             (formula("call",json!({"method":"round","arguments":[]})),"Integer","call",false),
             (formula("call",json!({"method":"round","arguments":[{"kind":"number","value":2}]})),"Number","call",false),
-            (formula("call",json!({"method":"eq","arguments":[{"kind":"nil","value":null}]})),"Bool","compare",true),
+            (formula("call",json!({"method":"round","arguments":[{"kind":"nil","value":null}]})),"Integer","call",true),
             (formula("call",json!({"method":"is_null","arguments":[]})),"Bool","null_check",false),
         ] {
             let result=evaluate(&mut evaluator,&formula,&cells);result.validate_inputs(&formula).unwrap();
@@ -910,6 +947,11 @@ mod tests {
             let Value::Metric(plan)=&result.value else{panic!("metric")};assert_eq!(plan.properties.nullable,nullable);
             let Expr::Node(node)=&plan.expression else{panic!("owned expression")};assert_eq!(match node.as_ref(){Expression::Unary{..}=>"unary",Expression::Compare{..}=>"compare",Expression::NullCheck{..}=>"null_check",Expression::Call{..}=>"call",_=>"other"},tag);
             let repeated=evaluate(&mut evaluator,&formula,&cells);assert_eq!(result.type_hash,repeated.type_hash);
+        }
+        for (method,hint) in [("eq","x:is()"),("ne","x:is_not()")] {
+            let formula=formula("call",json!({"method":method,"arguments":[{"kind":"nil","value":null}]}));
+            let result=evaluate(&mut evaluator,&formula,&cells);
+            assert!(matches!(result.value,Value::Error(cause) if cause.contains(hint)));
         }
         for (value,returns) in [(json!(false),"Bool"),(json!(0),"Integer"),(json!(""),"String"),(json!(null),"Null")] {
             let expression=Expr::Node(Box::new(Expression::Literal{meta:Metadata::default(),value:value.clone()}));

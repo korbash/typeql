@@ -50,7 +50,7 @@ impl Graph {
             .to_owned();
         let basic=crate::semantic_plan::basic::method(name,&kind,args.len());
         let (operation, options) = if let Some(basic)=basic {
-            if basic.default_zero && (args.is_empty() || args[0]["kind"]=="nil") {args=vec![json!({"kind":"number","value":0})];}
+            if basic.default_zero && args.is_empty() {args=vec![json!({"kind":"number","value":0})];}
             basic.operation.transport()
         } else {match name {
             "cube" => ("cube", json!({})),

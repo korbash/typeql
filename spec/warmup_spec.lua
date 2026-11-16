@@ -110,7 +110,7 @@ describe('Warmup caches',function()
       invoked=invoked+1
       return {id=reads.stored.public_id,amount=reads.stored.amount_cents/100}
     end)
-    local Link=p:dimension{name='NativeReverseLink',identity=tq.String,metrics={other=tq.returns(Other|tq.Null)}}
+    local Link=p:dimension{name='NativeReverseLink',identity=tq.String,metrics={other=tq.returns(Other| nil)}}
     local links=p:table('NativeReverseLinks',{foreign_key=Link.other.id})
     records.flush()
     local after=native.transport_totals()
@@ -124,8 +124,8 @@ describe('Warmup caches',function()
     expect.equal(invoked,1)
     expect.equal(tq.type_of(stored.public_id),Other)
     expect.equal(tq.type_of(derived_key),Item)
-    expect.equal(tq.type_of(links.foreign_key),tq.String|tq.Null)
-    expect.equal(tq.type_of(selected),Item|tq.Null)
+    expect.equal(tq.type_of(links.foreign_key),tq.String| nil)
+    expect.equal(tq.type_of(selected),Item| nil)
     expect.contains(tq.compile_sql(Item),'"TEST"."DERIVED"')
     expect.contains(tq.compile_sql(Other),'"DEFAULT"."NativeReverseStored"')
     expect.contains(tq.compile_sql(Other),' / 100')
@@ -164,7 +164,7 @@ describe('Warmup caches',function()
     local Codes=p:values('SdkCodes',tq.String,{'first','second'})
     local Sum=p:dimension{name='SdkSum',one_of={Other,Code}}
     local is_code=p:metric(Sum,'is_code',tq.Bool,{formula=function(value)return value:in_(Code)end})
-    local Row=p:catalog{name='SdkRows',metrics={id=tq.returns(tq.Number),amount=tq.returns(tq.Number),flag=tq.returns(tq.Bool|tq.Null)},rows={{id=1,amount=4,flag=false}}}
+    local Row=p:catalog{name='SdkRows',metrics={id=tq.returns(tq.Number),amount=tq.returns(tq.Number),flag=tq.returns(tq.Bool| nil)},rows={{id=1,amount=4,flag=false}}}
     local present=tq.defined(Row.flag)
     local witness=Row.flag:membership()
     local member=tq.membership(tq.Bool,Row.flag)
@@ -188,8 +188,8 @@ describe('Warmup caches',function()
     end
     print('SDK row transport: '..require('typeql.json').encode(methods))
     expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
-    expect.equal(tq.type_of(witness),tq.Unit|tq.Null)
-    expect.equal(tq.type_of(member),tq.Unit|tq.Null)
+    expect.equal(tq.type_of(witness),tq.Unit| nil)
+    expect.equal(tq.type_of(member),tq.Unit| nil)
     expect.truthy(tq.is_subtype(tq.type_of(fact),Code))
     expect.contains(tq.compile_sql(present),'IS NOT NULL')
     expect.equal(tq.type_of(is_code(Code)),tq.Bool)
@@ -410,7 +410,7 @@ describe('Warmup caches',function()
     local A=project:dimension('SetSyntaxA',tq.Number)
     local B=project:dimension('SetSyntaxB',tq.Number)
     local Population=project:dimension(A|B,'SetSyntaxPopulation')
-    project:metrics(Population,{optional=tq.returns(tq.String|tq.Null),pair=tq.returns(tq.product{number=tq.Number,text=tq.String})})
+    project:metrics(Population,{optional=tq.returns(tq.String| nil),pair=tq.returns(tq.product{number=tq.Number,text=tq.String})})
     local product=A*B
     local first=product.left
     records.flush()
@@ -465,7 +465,7 @@ describe('Warmup caches',function()
     local records=require('typeql.runtime.declarations')
     local p=tq.project()
     local Row=p:dimension('MemberPresentation',tq.String)
-    local optional=p:metric(Row,'optional',tq.String|tq.Null)
+    local optional=p:metric(Row,'optional',tq.String| nil)
     local date=p:metric(Row,'date',tq.Date)
     local function saved(value)
       records.materialize(value)
@@ -757,7 +757,7 @@ describe('Warmup caches',function()
     local interface=tq.String:interface(context,{semantic=true})
     expect.equal(#interface.metrics,1)
     expect.equal(interface.metrics[1].name,'id')
-    expect.truthy(S.equal(tq.type_of(interface.metrics[1].metric),tq.String|tq.Null))
+    expect.truthy(S.equal(tq.type_of(interface.metrics[1].metric),tq.String| nil))
     local definition=D.scope.entry(Source).definition
     expect.equal(interface.metrics[1].definition.path,definition.path)
     expect.equal(interface.metrics[1].definition.line,definition.line)
@@ -827,7 +827,7 @@ describe('Warmup caches',function()
     local native=require('typeql.native')
     local p=tq.project()
     local Row=p:dimension('NodeDiagnostic',tq.Number)
-    local nullable=tq.Number|tq.Null
+    local nullable=tq.Number| nil
     expect.raises('cannot return null',function() p:metric(Row,'broken',nullable,{inverse=true}) end)
     local healthy=p:metric(Row,'healthy',tq.Number)
     expect.equal(tq.type_of(healthy),tq.Number)
@@ -968,7 +968,7 @@ describe('Warmup caches',function()
   it.skip('preserves scalar names, components and declaration identities in the display batch',"step 4: removed project/named-local or lexical-catalogue fixture; file namespace selection is active in app/tests/file_visibility.rs",function()
     local p=tq.project();local A,B=p:dimension('WarmDisplayA'),p:dimension('WarmDisplayB')
     local Alias=(A|B):named('WarmDisplayAlias')
-    local roots={A,B,Alias,Alias|tq.Null,A*B,tq.product{one=A,two=B}}
+    local roots={A,B,Alias,Alias| nil,A*B,tq.product{one=A,two=B}}
     local values={A=A,B=B,Alias=Alias,tq=tq}
     local expected={}
     for i,t in ipairs(roots) do expected[i]=D.display_form(t,{values=values}) end

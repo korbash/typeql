@@ -1,7 +1,7 @@
 //! Saved namespace changes exercise aggregate graph substitution, never consumer Lua.
 use super::*;
 fn provider(value: &str, key: &str) -> String {
-    format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension(tq.Number)\ncore.Deal=tq.dimension(tq.Number)\ncore.base=tq.metric(core.Deal,tq.Integer)\ncore.key=tq.metric(core.Deal,{key} | tq.Null)\ncore.flag=tq.metric(core.Deal,tq.Bool)\ntq.use('core')\ncore.value={value}\nreturn true\n")
+    format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension(tq.Number)\ncore.Deal=tq.dimension(tq.Number)\ncore.base=tq.metric(core.Deal,tq.Integer)\ncore.key=tq.metric(core.Deal,{key} |nil)\ncore.flag=tq.metric(core.Deal,tq.Bool)\ntq.use('core')\ncore.value={value}\nreturn true\n")
 }
 const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.import('core','Deal')\nlocal f=assert(io.open('consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nout.total=Deal.value:sum{by=Deal.key}\nout.paired=Deal.value:sum{by=tq.pair(Deal.key,Deal.flag)}\nout.all=Deal:count()\nout.values=Deal.value:count{by=Deal.key}\nout.distinct=Deal.value:uniq{by=Deal.key}\nout.minimum=Deal.value:min{by=Deal.key}\nout.maximum=Deal.value:max{by=Deal.key}\nout.average=Deal.value:avg{by=Deal.key}\nout.flags=Deal.flag:sum{by=Deal.key}\nout.dependent=out.total+1\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {

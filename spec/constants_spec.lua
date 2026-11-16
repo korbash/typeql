@@ -7,7 +7,7 @@ local function exact(value, literal)
 end
 local function rows()
   local p=tq.project()
-  local R=p:dimension{name='ConstantInputs',metrics={id=tq.returns(tq.Integer),optional=tq.returns(tq.Number|tq.Null)}}
+  local R=p:dimension{name='ConstantInputs',metrics={id=tq.returns(tq.Integer),optional=tq.returns(tq.Number| nil)}}
   R:from(p:table('ConstantInputs',{id=R.id,optional=R.optional}))
   return p,R
 end
@@ -39,9 +39,9 @@ describe('Lua constants',function()
     local v=tq.tuple{amount=R.optional,currency='usd'}
     local reversed=tq.tuple{a='usd',z=R.optional}
     local standalone=tq.tuple{amount=0,currency='usd'}
-    expect.equal(tq.type_of(standalone.amount+R.optional),tq.Number|tq.Null)
+    expect.equal(tq.type_of(standalone.amount+R.optional),tq.Number| nil)
     local flag=tq.tuple{flag=false,note=''}
-    expect.truthy(S.subtype(tq.type_of(flag.flag:choose(0,R.optional)),tq.Number|tq.Null))
+    expect.truthy(S.subtype(tq.type_of(flag.flag:choose(0,R.optional)),tq.Number| nil))
     exact(v.currency,'usd');exact(reversed.a,'usd')
     local result=p:derive{name='ConstantDerived',metrics={id=R.id,zero=0,flag=false,note='',price=v,
       fixed=tq.tuple{amount=0,currency='usd'}}}

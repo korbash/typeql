@@ -3,8 +3,11 @@
 Where the Lua API expects a value or expression, a Lua number, string or boolean
 is a constant expression. Its type is the exact singleton: `0` has type `{0}`,
 `"usd"` has type `{"usd"}`, and `false` has type `{false}`. Zero, false and an
-empty string are values, not missing arguments. `tq.null` represents null in a
-Lua field map (a Lua `nil` removes the field).
+empty string are values, not missing arguments. Lua `nil` is the null fact in
+expressions, arguments, branches and results. Calls preserve explicit nil operands,
+including trailing ones. `T | nil` describes a nullable type, and `ns.x = nil`
+exports an always-null metric. In named options, nil means the option is omitted;
+a nil record field is absent. Reading an undeclared module global is an error.
 
 ```lua
 local function usd(amount)

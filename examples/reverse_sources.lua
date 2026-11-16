@@ -10,7 +10,7 @@ local Event = p:dimension {
   metrics = {
     source = tq.returns(Source), native_id = tq.returns(tq.String),
     time = tq.returns(tq.Time), amount = tq.returns(tq.Number),
-    comment = tq.returns(tq.String | tq.Null),
+    comment = tq.returns(tq.String | nil),
   },
 }
 local OldEvents = p:table('OldEvents', {

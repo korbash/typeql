@@ -77,9 +77,10 @@ describe('Project namespaces',function()
     for _,invalid in ipairs{false,1,'value',{},core} do
       expect.raises('dimensions, metrics or functions',function() core.invalid=invalid end)
     end
-    expect.raises('dimensions, metrics or functions',function() core.invalid=nil end)
-    expect.equal(core.invalid,nil)
-    expect.equal(#named(N.catalog(),'NamespaceValidation').exports,0)
+    core.missing=nil
+    expect.truthy(tq.is_metric(core.missing))
+    expect.equal(tq.type_of(core.missing),tq.type_of(nil))
+    expect.equal(#named(N.catalog(),'NamespaceValidation').exports,1)
     core.Number=tq.Number
     local dynamic='Text';core[dynamic]=tq.String
     expect.equal(tq.import('NamespaceValidation','Number'),tq.Number)
@@ -88,7 +89,7 @@ describe('Project namespaces',function()
     expect.raises('no namespace export',function() tq.import('NamespaceValidation','absent') end)
     local members={};for name,value in pairs(core) do members[name]=value end
     expect.equal(members.Number,tq.Number);expect.equal(members.Text,tq.String)
-    expect.equal(#named(N.catalog(),'NamespaceValidation').exports,2)
+    expect.equal(#named(N.catalog(),'NamespaceValidation').exports,3)
   end)
   it.skip('publishes dimensions, metrics and functions directly to inspection and imports',"step 5: raw callable inspection and projection; step 2: union SQL",function()
     local p,raw,core=model()

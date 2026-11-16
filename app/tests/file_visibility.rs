@@ -120,7 +120,7 @@ fn nested_domains_conflict_until_import_names_are_distinct() {
     let source="local tq=require('typeql');local core=tq.namespace('core');core.User=tq.dimension(tq.Number);local User=core.User;core.Bot=tq.dimension(tq.Number,{parent=User});local Bot=core.Bot;local broad=tq.namespace('broad');local narrow=tq.namespace('narrow');broad.a=tq.metric(User,tq.Number);narrow.a=tq.metric(Bot,tq.String);tq.use('narrow');tq.use('broad');local expect=require('spec.native_support');expect.raises('ambiguous metric a',function() return Bot.a+1 end);expect.raises('ambiguous metric a',function() return User.a+1 end)";
     let output=model.raw(source);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
     let renamed=source.replace("tq.use('narrow')","tq.use('narrow',{rename={a='bot_a'}})");
-    let renamed=renamed.split("local expect=").next().unwrap().to_owned()+"assert(tq.is_subtype(tq.type_of(Bot.bot_a),tq.String));assert(tq.is_subtype(tq.type_of(User.bot_a),tq.String|tq.Null));assert(not tq.is_subtype(tq.type_of(User.bot_a),tq.String));assert(tq.is_subtype(tq.type_of(User.a:round()),tq.Number))";
+    let renamed=renamed.split("local expect=").next().unwrap().to_owned()+"assert(tq.is_subtype(tq.type_of(Bot.bot_a),tq.String));assert(tq.is_subtype(tq.type_of(User.bot_a),tq.String|nil));assert(not tq.is_subtype(tq.type_of(User.bot_a),tq.String));assert(tq.is_subtype(tq.type_of(User.a:round()),tq.Number))";
     let renamed=renamed+"core.Other=tq.dimension(tq.Number);local expect=require('spec.native_support');expect.raises('metric bot_a is not applicable',function() return core.Other.bot_a end)";
     let output=model.raw(&renamed);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
 }
@@ -430,7 +430,7 @@ fn saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports() {
 }
 #[test]
 fn saved_type_aliases_format_exact_nullable_and_shortest_union_covers() {
-    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Input=tq.dimension(tq.Number);ns.A=tq.String;ns.B=tq.Number;ns.C=tq.Time;ns.D=tq.Duration;ns.N=tq.Null\nns.Good=tq.String|tq.Number|tq.Time\nns.AB=tq.String|tq.Number;ns.BC=tq.Number|tq.Time;ns.CD=tq.Time|tq.Duration\nns.nullable=tq.metric(ns.Input,tq.String|tq.Number|tq.Time|tq.Null)\nns.narrow=tq.metric(ns.Input,tq.String|tq.Number)\nns.all=tq.metric(ns.Input,tq.String|tq.Number|tq.Time|tq.Duration)\ntq.use('demo',{only={'A','B','C','D','N','Good'}})\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Input=tq.dimension(tq.Number);ns.A=tq.String;ns.B=tq.Number;ns.C=tq.Time;ns.D=tq.Duration;ns.N=tq.type_of(nil)\nns.Good=tq.String|tq.Number|tq.Time\nns.AB=tq.String|tq.Number;ns.BC=tq.Number|tq.Time;ns.CD=tq.Time|tq.Duration\nns.nullable=tq.metric(ns.Input,tq.String|tq.Number|tq.Time|nil)\nns.narrow=tq.metric(ns.Input,tq.String|tq.Number)\nns.all=tq.metric(ns.Input,tq.String|tq.Number|tq.Time|tq.Duration)\ntq.use('demo',{only={'A','B','C','D','N','Good'}})\nreturn true\n";
     let model=Model::new(&[("demo/model.lua",source)]);let first=model.rebuild();assert_eq!(first["errors"],json!([]));
     assert_eq!(hover_type(&model,"demo/model.lua",source,"ns.nullable").0,"Good | N");
     assert_eq!(hover_type(&model,"demo/model.lua",source,"ns.narrow").0,"A | B");
@@ -501,3 +501,6 @@ mod application;
 mod projections;
 #[path="support/dimension_products.rs"]
 mod dimension_products;
+
+#[path="support/nil.rs"]
+mod nil;

@@ -4,10 +4,10 @@ local null = require('typeql.json').null
 return function()
   local p = tq.project()
   local A = p:dimension { name='UnionFacts', identity=tq.Number, metrics={
-    amount=tq.returns(tq.Number), optional=tq.returns(tq.Bool|tq.Null),
+    amount=tq.returns(tq.Number), optional=tq.returns(tq.Bool| nil),
   } }
   local B = p:dimension { name='OtherUnionFacts', identity=tq.Number, metrics={
-    amount=tq.returns(tq.Number), optional=tq.returns(tq.Bool|tq.Null),
+    amount=tq.returns(tq.Number), optional=tq.returns(tq.Bool| nil),
   } }
   local a = p:table('UnionFactsStorage', {id=A.id, amount=A.amount, optional=A.optional})
   local b = p:table('OtherUnionFactsStorage', {id=B.id, amount=B.amount, optional=B.optional})

@@ -6,7 +6,9 @@ local E=require('typeql.metric')
 local C=require('typeql.contract')
 local M={}
 local catalogues=setmetatable({},{__mode='k'})
-function M.returns(dtype,options)
+function M.returns(...)
+  assert(select('#',...)>=1,'tq.returns requires a result dimension')
+  local dtype,options=...
   if type(options)=='string' then options={doc=options} end
   local spec={};for k,v in pairs(options or {}) do spec[k]=v end
   spec.definition=core.scope.location()

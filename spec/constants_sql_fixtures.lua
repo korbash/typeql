@@ -2,7 +2,7 @@ local tq=require('typeql')
 local null=require('typeql.json').null
 return function()
   local p=tq.project()
-  local R=p:dimension{name='ValueRows',metrics={id=tq.returns(tq.Integer),amount=tq.returns(tq.Number|tq.Null)}}
+  local R=p:dimension{name='ValueRows',metrics={id=tq.returns(tq.Integer),amount=tq.returns(tq.Number| nil)}}
   local storage=p:table('ValueRows',{id=R.id,amount=R.amount})
   R:from(storage)
   local function declaration(old)

@@ -113,16 +113,27 @@ impl Graph {
                     &json!({"kind":"number","dtype":dtype,"value":value}),
                     &anchor,
                 )?;
-                self.expression_result(
-                    record,
-                    &anchor,
-                    raw,
-                    &dtype,
-                    "literal",
-                    vec![type_cell(&dtype, &self.named_types)?],
-                    json!(value),
-                    None,
-                )
+                self.expression_result(record, &anchor, raw, &dtype, "literal",
+                    vec![type_cell(&dtype, &self.named_types)?], json!(value), None)
+            }
+            "literal" => {
+                let null = type_cell(text(&self.semantics()?["null"])?, &self.named_types)?;
+                let literal = complete(CellFormula {
+                    operation: "literal".into(),
+                    inputs: vec![crate::storage::CellInput::Cell(null)],
+                    literals: record["value"]["value"].clone(),
+                })?;
+                let cell = complete(CellFormula {
+                    operation: "formula".into(),
+                    inputs: vec![type_cell("1", &self.named_types)?, literal].into_iter()
+                        .map(crate::storage::CellInput::Cell).collect(),
+                    literals: Value::Null,
+                })?;
+                let facade = self.cell_view(&cell, None)?;
+                self.cells.insert(facade, cell);
+                self.values.insert(text(&record["ref"])?.into(), json!(facade));
+                self.projections.insert(facade, text(&record["ref"])?.into());
+                Ok(())
             }
             "result" => self
                 .sdk_result(record)

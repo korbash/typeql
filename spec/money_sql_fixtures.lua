@@ -3,7 +3,7 @@ local null=require('typeql.json').null
 return function()
   local p=tq.project()
   local Currency=p:dimension{name='MoneyCurrency',one_of={'rub','usd'}}
-  local money=tq.product{amount=tq.Number|tq.Null,currency=Currency|tq.Null}
+  local money=tq.product{amount=tq.Number| nil,currency=Currency| nil}
   local A=p:dimension{name='MoneyA',metrics={id=tq.returns(tq.Number),price=tq.returns(money),nested=tq.returns(tq.product{price=money,enabled=tq.Bool})}}
   local B=p:dimension{name='MoneyB',metrics={id=tq.returns(tq.String),price=tq.returns(tq.product{amount=tq.Number,currency=Currency}),only_b=tq.returns(tq.Bool)}}
   local a=p:table('MoneyA',{

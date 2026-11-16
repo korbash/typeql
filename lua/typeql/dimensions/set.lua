@@ -368,6 +368,8 @@ function M.restore(key,spec)
   return value
 end
 function M.public_union(a,b)
+  if a==nil then a=M.Null end
+  if b==nil then b=M.Null end
   local result=expression('public_union',a,b)
   return M.on_operation and M.on_operation('union',result,a,b) or result
 end
