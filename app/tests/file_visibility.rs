@@ -399,7 +399,7 @@ fn saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_
     assert_eq!(text.split("**Domain:** ").nth(1).unwrap().lines().next().unwrap().split('`').filter(|s|*s=="AA").count(),2,"{text}");
     let line=source.lines().position(|line|line.contains("local read=")).unwrap();
     let completion=model.rpc("textDocument/completion",json!({"textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join("demo/model.lua"))},"position":{"line":line,"character":"local read=item.".len()}}));
-    assert_eq!(completion["items"].as_array().unwrap().iter().find(|item|item["label"]=="value").unwrap()["detail"],"AA · full · local");
+    assert_eq!(completion["items"].as_array().unwrap().iter().find(|item|item["label"]=="value").unwrap()["detail"],"AA · full · demo.value");
     let before=model.rpc("typeql/inspect",json!({"cell":named(&report,"demo","value")}));
     for _ in 0..3 {assert_eq!(hover_type(&model,"demo/model.lua",source,"item.value").0,"AA");}
     assert_eq!(model.rpc("typeql/inspect",json!({"cell":named(&report,"demo","value")})),before);
@@ -445,7 +445,7 @@ fn saved_type_aliases_format_exact_nullable_and_shortest_union_covers() {
     assert_eq!(hover_type(&model,"demo/model.lua",&complete,"ns.nullable").0,"Good | N");
     let line=complete.lines().position(|line|line.contains("local value=")).unwrap();
     let reply=model.rpc("textDocument/completion",json!({"textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join("demo/model.lua"))},"position":{"line":line,"character":"local value=input.".len()}}));
-    assert_eq!(reply["items"].as_array().unwrap().iter().find(|item|item["label"]=="nullable").unwrap()["detail"],"Good | N · full · local");
+    assert_eq!(reply["items"].as_array().unwrap().iter().find(|item|item["label"]=="nullable").unwrap()["detail"],"Good | N · full · demo.nullable");
 }
 #[test]
 fn saved_type_aliases_use_executed_include_and_map_views() {
@@ -453,5 +453,37 @@ fn saved_type_aliases_use_executed_include_and_map_views() {
     let model=Model::new(&[("demo/model.lua",source)]);assert_eq!(model.rebuild()["errors"],json!([]));let maps=fs::read(model.0.join("maps")).unwrap();assert!(!maps.is_empty());
     for _ in 0..3 {assert_eq!(hover_type(&model,"demo/model.lua",source,"ns.field").0,"P_WORD_S");assert_eq!(hover_type(&model,"demo/model.lua",source,"ns.hidden").0,"Number");}
     assert_eq!(fs::read(model.0.join("maps")).unwrap(),maps,"reader requests do not execute map callbacks");
+    let unchanged=model.rebuild();assert_eq!(unchanged["attempt"]["modules_executed"],0);assert_eq!(unchanged["attempt"]["new_cells"],0);
+}
+
+fn editor_at(model:&Model,method:&str,path:&str,source:&str,needle:&str)->Value {
+    let offset=source.find(needle).unwrap()+needle.len();let prefix=&source[..offset];
+    model.rpc(method,json!({"textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join(path))},"position":{"line":prefix.matches('\n').count(),"character":prefix.rsplit('\n').next().unwrap().len()}}))
+}
+#[test]
+fn selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata() {
+    let provider="local tq=require('typeql')\nlocal ns=tq.namespace('metrics')\nns.Input=tq.dimension(tq.Number)\nns.score=tq.metric(ns.Input,tq.String)\n-- A distinct exported name for the same Cell.\nns.alias_score=ns.score\nns.secret=tq.metric(ns.Input,tq.Number)\nlocal bridge=tq.namespace('bridge');bridge:include(tq.ns('metrics'):only{'alias_score','secret'}:suffix('_included'))\nlocal all=tq.namespace('all');all:include(tq.ns('metrics'):only{'alias_score','secret'}:suffix('_included'));all:include(tq.ns('bridge'))\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal f=assert(io.open('calls','ab'));f:write('x');f:close()\ntq.use('all',{only={'alias_score_included','secret_included'},hide={'secret_included'},rename={alias_score_included='points'},prefix='p_',suffix='_s',map=function(name) local f=assert(io.open('maps','ab'));f:write('x');f:close();return name:upper() end})\nlocal input=tq.import('metrics','Input')\nlocal ns=tq.namespace('private');ns.unimported=tq.metric(input,tq.Number)\nlocal value=input.P_POINTS_S\nreturn true\n";
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/provider.lua",provider),("demo/consumer.lua",source)]);
+    let first=model.rebuild();assert_eq!(first["errors"],json!([]));assert_eq!(named(&first,"metrics","score"),named(&first,"metrics","alias_score"));
+    let definition=|line|json!({"uri":typeql_lsp::platform::file_uri(&model.0.join("demo/provider.lua")),"range":{"start":{"line":line,"character":0},"end":{"line":line,"character":0}}});
+    let verify=|source:&str,name:&str,line:usize| {
+        let provider_uri=typeql_lsp::platform::file_uri(&model.0.join("demo/provider.lua"));let consumer_path=model.0.join("demo/consumer.lua");let consumer=consumer_path.to_str().unwrap();let consumer_uri=typeql_lsp::platform::file_uri(&consumer_path);
+        let expected=format!("\n\n**Binding:** [`metrics.alias_score → {name}`]({provider_uri}#L{})\n\n**Imported in:** [`{consumer}`]({consumer_uri}#L1)",line+1);
+        let needle=format!("input.{name}");let (_,hover)=hover_type(&model,"demo/consumer.lua",source,&needle);
+        let sdk=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();let builtin_uri=typeql_lsp::platform::file_uri(&sdk.join("lua/typeql/dimensions/builtins.lua"));
+        let string=format!("[`String`]({builtin_uri}#L4)");
+        let header=format!("**metric:** {string}\n\n**Domain:** [`Input`]({provider_uri}#L{}) → {string}\n\nDeclared at [`{name}`]({provider_uri}#L{}){expected}\n\n",line-2,line+1);
+        assert_eq!(hover.split("**Functions**").next().unwrap(),header);
+        assert_eq!(editor_at(&model,"textDocument/definition","demo/consumer.lua",source,&needle),definition(line));
+        let reply=editor_at(&model,"textDocument/completion","demo/consumer.lua",source,"local value=input.");let items=reply["items"].as_array().unwrap();
+        let item=items.iter().find(|item|item["label"]==name).unwrap();assert_eq!(item["detail"],format!("String · full · metrics.alias_score → {name}"));assert!(item["documentation"]["value"].as_str().unwrap().contains(&expected));
+        for hidden in ["score","alias_score","secret","secret_included","SECRET_INCLUDED","unimported"] {assert!(!items.iter().any(|item|item["label"]==hidden),"{reply}");}
+    };
+    let maps=fs::read(model.0.join("maps")).unwrap();verify(source,"P_POINTS_S",5);verify(source,"P_POINTS_S",5);assert_eq!(fs::read(model.0.join("maps")).unwrap(),maps,"requests must not execute saved map");
+    let renamed=source.replace("prefix='p_'","prefix='q_'").replace("input.P_POINTS_S","input.Q_POINTS_S");assert_eq!(model.save("demo/consumer.lua",&renamed)["errors"],json!([]));verify(&renamed,"Q_POINTS_S",5);
+    let shifted=format!("\n{provider}");let changed=model.save("demo/provider.lua",&shifted);assert_eq!(changed["errors"],json!([]));verify(&renamed,"Q_POINTS_S",6);
+    assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"xx","provider metadata edits must not replay importing consumer Lua");
+    let maps=fs::read(model.0.join("maps")).unwrap();verify(&renamed,"Q_POINTS_S",6);assert_eq!(fs::read(model.0.join("maps")).unwrap(),maps);
     let unchanged=model.rebuild();assert_eq!(unchanged["attempt"]["modules_executed"],0);assert_eq!(unchanged["attempt"]["new_cells"],0);
 }

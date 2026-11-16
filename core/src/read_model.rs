@@ -207,6 +207,7 @@ fn read_expression(
     }
 
     let types = TypePresentation::current(engine, store, path)?;
+    let mut binding = Value::Null;
     let declaration = &request["declaration"];
     let id = if let (Some(name), Some(line)) = (declaration["name"].as_str(), declaration["range"]["start"]["line"].as_u64()) {
         // Positions identify a published export for editor presentation only;
@@ -224,7 +225,10 @@ fn read_expression(
           }
         }
         if matches.len() != 1 { return Ok(missing()); }
-        let (namespace, name, _) = matches.into_iter().next().unwrap();
+        let (namespace, name, cell) = matches.into_iter().next().unwrap();
+        if let Some(candidate) = store.cell_candidates(&namespace,&name)?.into_iter().find(|candidate|candidate.cell==cell) {
+            binding = binding_descriptor(&crate::storage::CellNameKey{namespace:namespace.clone(),name:name.clone()}, &json!(name), &candidate.metadata, None);
+        }
         let facade = engine.request(json!({"operation":"module_graph","method":"namespace_member","namespace":namespace,"name":name}))?;
         let Some(id) = facade.as_u64() else { return Ok(missing()); };
         id
@@ -258,6 +262,10 @@ fn read_expression(
         let Some(name)=members[0].as_str() else {return Ok(missing())};
         let value=engine.request(json!({"operation":"module_graph","method":"namespace_member","namespace":namespace,"name":name}))?;
         let Some(mut current)=value.as_u64() else {return Ok(missing())};
+        let object=store.read_definition(current)?;
+        if let Some(candidate)=store.cell_candidates(namespace,name)?.into_iter().find(|candidate|object["cell"]==candidate.cell.0) {
+            binding=binding_descriptor(&crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()},&json!(name),&candidate.metadata,None);
+        }
         for part in &members[1..] {
             let name=part.as_str().unwrap_or("");
             let receiver=store.read_definition(current)?;
@@ -265,7 +273,9 @@ fn read_expression(
             let selection=engine.request(json!({"operation":"module_graph","method":"editor_candidates","receiver":current,"scope":{"path":path}}))?;
             let best=selection["response"]["value"]["entries"][name]["best"].as_array();
             let Some(best)=best.filter(|items|items.len()==1) else {return Ok(missing())};
-            let Some(child)=selection["candidates"].as_array().into_iter().flatten().find(|c|c["id"]==best[0]["id"]).and_then(|c|c["reference"].as_u64()) else {return Ok(missing())};
+            let Some(candidate)=selection["candidates"].as_array().into_iter().flatten().find(|c|c["id"]==best[0]["id"]) else {return Ok(missing())};
+            let Some(child)=candidate["reference"].as_u64() else {return Ok(missing())};
+            binding=candidate["binding"].clone();
             current=child;
         }
         current
@@ -294,6 +304,7 @@ fn read_expression(
             &mut seen,
         )?
     };
+    apply_binding(&mut descriptor,&binding);
     if matches!(object["kind"].as_str(),Some("Dimension"|"Expression")) {
         let selection=engine.request(json!({"operation":"module_graph","method":"editor_candidates","receiver":id,"scope":{"path":path}}))?;
         let mut metrics=Vec::new();
@@ -304,19 +315,26 @@ fn read_expression(
             let Some(candidate)=selection["candidates"].as_array().into_iter().flatten().find(|c|c["id"]==best[0]["id"]) else {continue};
             let Some(reference)=candidate["reference"].as_u64() else {continue};
             let child=describe(store,engine,&types,reference,name,&mut HashSet::new())?;
-            metrics.push(json!({"name":name,"typeLabel":child["type"]["name"],"definition":candidate["definition"],"description":candidate["doc"],"applicability":if entry["full"]==true{"full"}else{"partial"}}));
+            metrics.push(json!({"name":name,"typeLabel":child["type"]["name"],"definition":candidate["definition"],"description":candidate["doc"],"binding":candidate["binding"],"applicability":if entry["full"]==true{"full"}else{"partial"}}));
         }
         descriptor["metrics"]=json!(metrics);
     }
-    for metric in descriptor["metrics"].as_array_mut().into_iter().flatten() {
-        metric["origin"] = json!(if metric["definition"]["path"].as_str() == Some(path) {
-            "local"
-        } else {
-            "import"
-        });
-    }
     Ok(json!({"id":id,"object":object,"descriptor":descriptor,"revision":store.read_revision()}))
 }
+/// Presentation of the already selected Name, never an alias search by Cell.
+/// The effective spelling comes from the executed saved Scope views, including map.
+pub(crate) fn binding_descriptor(key:&crate::storage::CellNameKey, effective:&Value, metadata:&Value, imported_in:Option<&str>)->Value {
+    json!({"namespace":key.namespace,"exported_name":key.name,"effective_name":effective,
+        "imported_in":imported_in,"definition":metadata["definition"],"description":metadata["doc"]})
+}
+fn apply_binding(descriptor:&mut Value,binding:&Value) {
+    if descriptor.is_object() && binding.is_object() {
+        descriptor["binding"]=binding.clone();
+        descriptor["definition"]=binding["definition"].clone();
+        descriptor["description"]=binding["description"].clone();
+    }
+}
+
 /// One transient inventory per pinned request, from current file Scope and Names.
 /// Lua locals and declaration source names never supply visible aliases.
 struct TypePresentation {

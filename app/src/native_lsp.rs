@@ -10,6 +10,21 @@ fn reference(name: &str, location: &Value) -> String {
         _ => format!("`{name}`"),
     }
 }
+fn binding_label(binding: &Value) -> String {
+    let Some(namespace)=binding["namespace"].as_str() else {return "declared".into()};
+    let exported=binding["exported_name"].as_str().unwrap_or("");
+    let effective=binding["effective_name"].as_str().unwrap_or(exported);
+    let name=format!("{namespace}.{exported}");
+    if effective==exported {name} else {format!("{name} → {effective}")}
+}
+fn binding_text(binding: &Value) -> String {
+    if !binding.is_object() {return String::new()}
+    let mut text=format!("\n\n**Binding:** {}",reference(&binding_label(binding),&binding["definition"]));
+    if let Some(path)=binding["imported_in"].as_str() {
+        text+=&format!("\n\n**Imported in:** {}",reference(path,&json!({"path":path,"line":1})));
+    }
+    text
+}
 pub(crate) fn render(operation: &str, request: &Value, packet: &Value) -> Option<Value> {
     if operation == "hover"
         && matches!(
@@ -90,7 +105,7 @@ pub(crate) fn render(operation: &str, request: &Value, packet: &Value) -> Option
                 for entry in doc["metrics"].as_array().into_iter().flatten() {
                     let name = entry["name"].as_str()?;
                     if name.starts_with(prefix) {
-                        items.push(json!({"label":name,"kind":5,"detail":format!("{} · {} · {}",entry["typeLabel"].as_str().unwrap_or("?"),entry["applicability"].as_str().unwrap_or("full"),entry["origin"].as_str().unwrap_or("declared")),"sortText":format!("1_{name}"),"documentation":{"kind":"markdown","value":format!("{}{}",entry["description"].as_str().unwrap_or(""),if entry["definition"].is_object(){format!("\n\n{}",reference("Declared at",&entry["definition"]))}else{String::new()})}}));
+                        items.push(json!({"label":name,"kind":5,"detail":format!("{} · {} · {}",entry["typeLabel"].as_str().unwrap_or("?"),entry["applicability"].as_str().unwrap_or("full"),binding_label(&entry["binding"])),"sortText":format!("1_{name}"),"documentation":{"kind":"markdown","value":format!("{}{}{}",entry["description"].as_str().unwrap_or(""),binding_text(&entry["binding"]),if entry["definition"].is_object(){format!("\n\n{}",reference("Declared at",&entry["definition"]))}else{String::new()})}}));
                     }
                 }
             }
@@ -157,6 +172,7 @@ pub(crate) fn render(operation: &str, request: &Value, packet: &Value) -> Option
     if doc["definition"].is_object() {
         text += &format!("\n\nDeclared at {}", reference(name, &doc["definition"]));
     }
+    text += &binding_text(&doc["binding"]);
     if let Some(description) = doc["description"].as_str() {
         text += &format!("\n\n{description}");
     }
@@ -193,10 +209,7 @@ pub(crate) fn render(operation: &str, request: &Value, packet: &Value) -> Option
                     entry["typeLabel"].as_str().unwrap_or("?"),
                     &entry["typeDefinition"]
                 ),
-                entry["origin"]
-                    .as_str()
-                    .map(|s| format!(" · {s}"))
-                    .unwrap_or_default()
+                format!(" · {}",binding_label(&entry["binding"]))
             );
         }
     }

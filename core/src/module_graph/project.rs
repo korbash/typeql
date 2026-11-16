@@ -167,6 +167,7 @@ impl Graph {
             let binding=crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.name))?.into_iter().find(|binding|binding.cell==*cell).ok_or("missing editor candidate")?;
             let mut row=decision.declarations[index].clone();
             row["reference"]=json!(binding.metadata["facade"].as_u64().filter(|id|crate::context::with(|c|c.store.read_definition(*id)).is_ok_and(|body|body["cell"]==cell.0)));
+            row["binding"]=crate::read_model::binding_descriptor(key,&row["name"],&binding.metadata,request["scope"]["path"].as_str());
             row["definition"]=binding.metadata["definition"].clone();row["doc"]=binding.metadata["doc"].clone();candidates.push(row);
         }
         Ok(json!({"response":decision.response,"candidates":candidates}))
