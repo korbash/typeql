@@ -79,11 +79,11 @@ impl Graph {
     pub(in crate::module_graph) fn member_interface(&mut self, request: &Value) -> Result<Value> {
         let receiver = self.interface_receiver(request)?;
         if request["_construction_barrier"]==true {self.observe_lookup(request, &receiver, true)?;}
-        let raw = crate::catalog::metric_data(receiver.raw)?;
+        let raw = (receiver.raw != 0).then(||crate::catalog::metric_data(receiver.raw)).transpose()?;
         let (catalogue, candidates) = self.lookup_record(request, &receiver, "interface")?;
         let catalogue = &catalogue["value"];
         let mut items = BTreeMap::<String, Value>::new();
-        let source = crate::context::with(|c| c.catalog.borrow().sources.expand(raw.source_id))?;
+        let source = raw.as_ref().map(|raw|crate::context::with(|c| c.catalog.borrow().sources.expand(raw.source_id))).transpose()?.unwrap_or(Value::Null);
         if source["tag"] == "group" {
             let mut names = source["key_names"]
                 .as_object()
@@ -122,7 +122,7 @@ impl Graph {
                 items.insert(name.into(),json!({"name":name,"metric":metric,"origin":"projection","rank":1,"projection":path}));
             }
         }
-        if raw.shape == crate::catalog::MetricShape::Struct {
+        if let Some(raw) = raw.as_ref().filter(|raw|raw.shape == crate::catalog::MetricShape::Struct) {
             for name in raw.fields.keys() {
                 if items
                     .get(name)
@@ -159,48 +159,16 @@ impl Graph {
                 let Some(selected) = selected.first() else {
                     continue;
                 };
-                let mut member_record = request.clone();
-                member_record["name"] = json!(name);
-                member_record["ref"] = json!(format!(
-                    "@typeql:inspection-value:{}:{name}",
-                    receiver.facade
-                ));
-                let choice = match self.member_choice(&member_record, &receiver) {
-                    Ok(choice) => choice,
-                    Err(error @ CoreError::Invalid(_)) => {
-                        items.insert(
-                            name.into(),
-                            json!({"name":name,"rank":3,"error":error.to_string()}),
-                        );
-                        continue;
-                    }
-                    Err(control) => return Err(control),
-                };
-                let (selected, declaration) = if let crate::lookup::Member::Declaration {
-                    descriptor,
-                    selected,
-                    ..
-                } = &choice
-                {
-                    (selected.clone(), descriptor.clone())
-                } else {
-                    (
-                        selected.clone(),
-                        candidates
-                            .iter()
-                            .find(|v| v["id"] == selected["id"])
-                            .ok_or("missing interface declaration")?
-                            .clone(),
-                    )
-                };
+                let declaration=candidates.iter().find(|candidate|candidate["id"]==selected["id"])
+                    .ok_or("missing interface declaration")?;
                 let facade = integer(&declaration["facade"])?;
                 let syntax = &read(facade)?["syntax"];
 
                 // Inspection reads the same current member as a user access;
                 // it creates no separate logical formula family.
                 let mut lowering_error = Value::Null;
-                let metric = match self.apply_member_choice(&member_record, &receiver, choice) {
-                    Ok(()) => integer(&self.values[text(&member_record["ref"])?])?,
+                let metric = match self.inspection_member(request, &receiver, name) {
+                    Ok(metric) => metric,
                     Err(error @ CoreError::Invalid(_)) => {
                         lowering_error=json!(error.to_string());
                         self.name_view(&serde_json::from_value(declaration["name_key"].clone()).map_err(|e|CoreError::Internal(e.to_string()))?)?
@@ -233,7 +201,7 @@ impl Graph {
                         aliases.push(json!({"namespace":alias["namespace"],"name":alias["name"],"path":alias["export_path"]}));
                     }
                 }
-                items.insert(name.into(),json!({"name":name,"metric":metric,"description":syntax["doc"],
+                items.insert(name.into(),json!({"name":name,"metric":metric,"description":declaration["doc"],
                     "definition":syntax["definition"],"declaration":facade,"declaration_reference":declaration["reference"],
                     "origin":declaration["origin"],"rank":if entry["full"]==true{1}else{2},
                     "domain":syntax["domain"],"projection":selected["path"],"namespace":namespace,

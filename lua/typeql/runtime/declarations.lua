@@ -379,7 +379,7 @@ function M.interface(value,context,options)
     end
     if entry.domain then entry.domain=definitions.get_reference(entry.domain) end
   end
-  return E.interface_functions(result,not unowned and D.unwrap(value) or nil)
+  return E.interface_functions(result,not unowned and value or nil)
 end
 local function node(kind,project,fields)
   local ref=token()

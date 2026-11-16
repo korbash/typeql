@@ -191,7 +191,7 @@ impl Graph {
                     declaration,
                 )
             }
-            Member::Declaration {formula,..} => {
+            Member::Declaration {formula} => {
                 let cell=complete_record(record,formula)?;
                 let facade=self.cell_view(&cell,None)?;
                 self.cells.insert(facade,cell);

@@ -261,3 +261,11 @@ fn logical_namespace_expression_documentation_spec() {
     let output=model.raw("function describe(_,f) f() end;it=setmetatable({skip=function() end},{__call=function(_,name,f) if name=='publishes logical dimensions and metrics to the catalog and imports' then f() end end});require('spec.namespaces_spec')");
     assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
 }
+
+#[test]
+fn logical_interface_operations_keep_the_symbolic_receiver() {
+    let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension(tq.Number);ns.amount=tq.metric(ns.Item,tq.Number);return true";
+    let reader="local tq=require('typeql');tq.use('core');local input=tq.import('core','Item');local value=input.amount;local info=value:interface();local out=tq.namespace('out');local found=false;for _,entry in ipairs(info.functions) do if entry.name=='floor' then out.rounded=entry.call();found=true end end;assert(found);return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.reader');return true"),("demo/provider.lua",provider),("demo/reader.lua",reader)]);
+    let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{}",report["errors"]);named(&report,"out","rounded");
+}

@@ -13,8 +13,6 @@ pub(crate) enum Member {
         identity: bool,
     },
     Declaration {
-        descriptor: Value,
-        selected: Value,
         formula: crate::storage::CellFormula,
     },
     Namespace,
@@ -73,17 +71,14 @@ pub(crate) fn member(
             });
         }
     }
-    let (response, candidates, formula) = declarations()?;
+    let (response, _, formula) = declarations()?;
     let selected = response["value"]["candidates"]
         .as_array()
         .ok_or("missing member candidates")?;
     if selected.len() > 1 {
         return Err(format!("ambiguous metric {name}").into());
     }
-    if let Some(selected)=selected.first() {
-        let descriptor=candidates.iter().find(|v|v["id"]==selected["id"]).ok_or("missing member candidate")?.clone();
-        return Ok(Member::Declaration {descriptor,selected:selected.clone(),formula});
-    }
+    if !selected.is_empty() {return Ok(Member::Declaration {formula});}
     let hidden = false;
     if access == Some("fields") {
         return Err(format!("no metric {name} in scope").into());
