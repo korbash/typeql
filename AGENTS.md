@@ -19,6 +19,13 @@ Key rules:
 - Named metrics belong to namespaces; assignment `ns.x = ...` exports. Ordinary Lua
   values do not introduce metric names. `tq.file_namespace()` returns an ordinary
   globally available namespace derived from the file path.
+- A namespace key permits one assignment per construction of the current
+  declarations, even for the same object. Repeated factory exports need distinct
+  keys. Rebuilding a module replaces its previous declarations atomically.
+  Metrics and formulas without a namespace name are anonymous.
+- Empty aggregates (`sum`, `count`, `uniq`, `avg`, `min`, `max`) return `0` only
+  inside their domain. Aggregating from `Bot` preserves that domain: a bot without
+  deals gets `0`; a non-bot user gets `null`.
 - `tq.use(ns, {only, hide, rename, prefix, suffix, map})` is written at file top
   level and imports into the whole file. Calling it inside a function is an error.
   Export alone does not make a metric name visible, even in its exporting file.
