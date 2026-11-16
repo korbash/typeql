@@ -3,6 +3,10 @@
 use super::*;
 use serde_json::Value;
 use typeql_protocol::lua::Tokens;
+fn effective_documentation(explicit: &Value, tokens: &Tokens, line: usize) -> Value {
+    if explicit.is_string() { explicit.clone() }
+    else { tokens.documentation.get(&line).cloned().map(Value::String).unwrap_or(Value::Null) }
+}
 fn intersects(region: &Region, range: &std::ops::Range<usize>) -> bool {
     if range.is_empty() {
         region.start < range.start && range.start < region.end
@@ -31,6 +35,7 @@ fn syntax_ranges(file: &FileRecord) -> Vec<std::ops::Range<usize>> {
 pub(super) struct Analysis {
     file: FileRecord,
     statements: Vec<typeql_protocol::lua::Statement>,
+    tokens: Tokens,
 }
 pub(super) struct PositionMap {
     from: String,
@@ -40,6 +45,47 @@ pub(super) struct PositionMap {
     edits: Vec<typeql_protocol::lua::TokenEdit>,
 }
 impl Store {
+    fn analyze_source(&self, path: &str) -> Result<Option<std::sync::Arc<Analysis>>> {
+        if let Some(analysis) = self.source_analysis.borrow().get(path).cloned() { return Ok(Some(analysis)); }
+        let Some(file) = self.source_record(path)? else { return Ok(None) };
+        let Some(source) = file.locations_source.as_deref().or(file.source.as_deref()) else { return Ok(None) };
+        let Some(statements) = typeql_protocol::lua::statements(source) else { return Ok(None) };
+        let Some(tokens) = Tokens::parse(source) else { return Ok(None) };
+        let analysis = std::sync::Arc::new(Analysis {file, statements, tokens});
+        self.source_analysis.borrow_mut().insert(path.into(), analysis.clone());
+        Ok(Some(analysis))
+    }
+    pub(crate) fn name_documentation(&self, location: &Value, explicit: &Value) -> Result<Value> {
+        if explicit.is_string() { return Ok(explicit.clone()); }
+        let Some((path, line)) = location["path"].as_str().zip(location["line"].as_u64()) else { return Ok(Value::Null) };
+        let Some(analysis) = self.analyze_source(path)? else { return Ok(Value::Null) };
+        Ok(effective_documentation(explicit, &analysis.tokens, line as usize))
+    }
+    /// A trivia save updates only existing Name metadata. Reuse saved module
+    /// outputs and source regions; no declaration execution or name-table scan.
+    pub(super) fn refresh_name_documentation(&self, file: &FileRecord, next: Option<&str>, tokens: Option<&Tokens>) -> Result<()> {
+        let Some((before, after)) = file.source.as_deref().zip(next) else { return Ok(()) };
+        let Some((a, b)) = Tokens::parse(before).zip(tokens) else { return Ok(()) };
+        if a.hash != b.hash { return Ok(()) }
+        let starts = std::iter::once(0).chain(before.match_indices('\n').map(|(i,_)| i+1)).collect::<Vec<_>>();
+        let next_starts = std::iter::once(0).chain(after.match_indices('\n').map(|(i,_)| i+1)).collect::<Vec<_>>();
+        for key in self.source_export_names(&file.path)? {
+            let mut candidates = self.cell_candidates(&key.namespace, &key.name)?;
+            let mut changed = false;
+            for candidate in &mut candidates {
+                let location = &candidate.metadata["definition"];
+                if location["path"].as_str() != Some(file.path.as_str()) { continue }
+                let Some(line) = location["line"].as_u64() else { continue };
+                let Some(byte) = starts.get(line.saturating_sub(1) as usize) else { continue };
+                let byte = a.map_byte(b, *byte).min(after.len());
+                let line = next_starts.partition_point(|start| *start <= byte);
+                let doc = effective_documentation(&candidate.metadata["explicit_doc"], b, line);
+                if candidate.metadata["doc"] != doc { candidate.metadata["doc"] = doc; changed = true; }
+            }
+            if changed { self.cell_update_name_metadata(&key, candidates)?; }
+        }
+        Ok(())
+    }
     pub(super) fn source_record(&self, path: &str) -> Result<Option<FileRecord>> {
         let path = std::path::absolute(path)
             .unwrap_or_else(|_| Path::new(path).to_owned())
@@ -374,27 +420,7 @@ impl Store {
         if let Some(file) = self.file_cache.borrow().get(path).copied() {
             self.index_file_object(file, owner)?;
         }
-        let cached = self.source_analysis.borrow().get(path).cloned();
-        let analysis = match cached {
-            Some(analysis) => analysis,
-            None => {
-                let Some(file) = self.source_record(path)? else {
-                    return Ok(());
-                };
-                let Some(source) = file.locations_source.as_deref().or(file.source.as_deref())
-                else {
-                    return Ok(());
-                };
-                let Some(statements) = typeql_protocol::lua::statements(source) else {
-                    return Ok(());
-                };
-                let analysis = std::sync::Arc::new(Analysis { file, statements });
-                self.source_analysis
-                    .borrow_mut()
-                    .insert(path.into(), analysis.clone());
-                analysis
-            }
-        };
+        let Some(analysis) = self.analyze_source(path)? else { return Ok(()) };
         let file = &analysis.file;
         self.index_file_object(file.id, owner)?;
         let source = file

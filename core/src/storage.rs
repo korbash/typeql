@@ -171,7 +171,7 @@ pub(crate) enum LexicalObject {
     Value(Option<u64>),
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 36; // Each Name stores one binding, never an overload list.
+const SCHEMA_VERSION: u32 = 37; // Exported Names own effective and explicit documentation.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 6;
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -1917,12 +1917,13 @@ impl Store {
             } else {
                 None
             };
+            let semantic_tokens = (active_hash != file.active_hash).then(|| source.as_deref().and_then(typeql_protocol::lua::Tokens::parse)).flatten();
             let semantic_hash = if active_hash == file.active_hash {
                 file.semantic_hash.clone()
             } else {
                 source
                     .as_deref()
-                    .map(typeql_protocol::lua::fingerprint)
+                    .map(|text| semantic_tokens.as_ref().map(|tokens| tokens.hash.clone()).unwrap_or_else(|| typeql_protocol::lua::fingerprint(text)))
                     .or_else(|| active_hash.clone())
             };
             if file.semantic_hash != semantic_hash {
@@ -1946,6 +1947,9 @@ impl Store {
                     changed = true;
                 }
                 file.locations_source = source.clone();
+            }
+            if file.semantic_hash == semantic_hash && source != file.source {
+                self.refresh_name_documentation(&file, source.as_deref(), semantic_tokens.as_ref())?;
             }
             file.disk_hash = hash;
             file.active_hash = active_hash;

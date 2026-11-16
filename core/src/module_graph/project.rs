@@ -304,6 +304,8 @@ impl Graph {
                             let module=c.store.saved_name_context().map(|(module,_)|module).unwrap_or_default();
                             let mut metadata=c.store.cell_candidates(&ns.name,name)?.into_iter().find(|candidate|candidate.cell==cell && candidate.metadata["declared_by"].as_str().unwrap_or("")==module).map(|candidate|candidate.metadata).unwrap_or_else(||json!({"kind":"export"}));
                             metadata["facade"]=json!(value);metadata["definition"]=record["location"].clone();
+                            metadata["explicit_doc"]=record["doc"].clone();
+                            metadata["doc"]=c.store.name_documentation(&record["location"], &record["doc"])?;
                             if metadata.get("declaration_ref").is_none() {metadata["declaration_ref"]=record["value"].clone();}
                             metadata
                         },

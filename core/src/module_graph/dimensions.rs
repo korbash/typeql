@@ -105,7 +105,7 @@ impl Graph {
                 name,
                 &CellName {
                     cell: cell.clone(),
-                    metadata: json!({"kind":"dimension-declaration","declaration_ref":record["ref"],"facade":facade,"type":key,"definition":record["location"]}),
+                    metadata: json!({"kind":"dimension-declaration","declaration_ref":record["ref"],"facade":facade,"type":key,"definition":record["location"],"explicit_doc":record["doc"],"doc":c.store.name_documentation(&record["location"], &record["doc"])?}),
                 },
             )
         })?;

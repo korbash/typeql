@@ -157,7 +157,10 @@ function M.export(namespace,name,value,where)
   -- Unsupported Lua keys are shape facts, never serialized tables/functions.
   -- Rust validates the write and publishes its diagnostic through this ref.
   if valid_name and valid then M.bind_virtual(value,ns.name,name,where) end
-  append{kind='export',ref=token(),project=assert(symbols[ns.project]),namespace=assert(symbols[namespace]),
+  local D=require('typeql.dimensions.core')
+  local state=valid_name and valid and (D.stored_owner(value) or D.is_expr(value) and D.state(value))
+  local doc=state and rawget(state,'doc') or D.sets.is(value) and rawget(D.sets.state(value),'description') or nil
+  append{kind='export',doc=doc,ref=token(),project=assert(symbols[ns.project]),namespace=assert(symbols[namespace]),
     name=type(name)=='string' and name or nil,invalid_name=not valid_name,invalid=not valid,
     value=valid_name and valid and (type(value)=='function' and M.callable(value,'namespaces.'..ns.name..'.'..name) or M.reference(value)) or nil,location=location(where)}
   return valid_name and valid

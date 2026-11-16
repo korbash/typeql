@@ -441,6 +441,23 @@ impl Store {
             Ok(owners)
         })?;
         let mut names = std::collections::BTreeSet::new();
+        let modules = read!(self, tx, {
+            let mut ids = Vec::new();
+            if let Some(file) = tx.open_table(FILE_PATHS).map_err(|e| crate::CoreError::Storage(e.to_string()))?.get(path).map_err(|e| crate::CoreError::Storage(e.to_string()))? {
+                for row in tx.open_multimap_table(source::MODULE_FILES).map_err(|e| crate::CoreError::Storage(e.to_string()))?.get(file.value()).map_err(|e| crate::CoreError::Storage(e.to_string()))? {
+                    ids.push(row.map_err(|e| crate::CoreError::Storage(e.to_string()))?.value());
+                }
+            }
+            Ok(ids)
+        })?;
+        for module in modules {
+            if let Some((_, bytes)) = self.record_bytes(Role::Definition, &module)? {
+                let row: Record<Definition> = decode(&bytes)?;
+                if !row.deleted {
+                    if let Definition::Module {exports, ..} = row.body { names.extend(exports); }
+                }
+            }
+        }
         for owner in owners {
             let Some((_, bytes)) = self.record_bytes(Role::Definition, &owner)? else { continue };
             let row: Record<Definition> = decode(&bytes)?;

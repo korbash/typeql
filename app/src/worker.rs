@@ -1132,6 +1132,90 @@ return true
     }
 
     #[test]
+    fn saved_name_documentation_refreshes_without_executing_modules() {
+        let fixture = Fixture::new();
+        let file = "lua/sample/project.lua";
+        let path = fixture.root.join(file);
+        let source = "local tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension(tq.Number)\nlocal metric=tq.metric(ns.Model,tq.String)\n--- First export\nns.first=metric\n--- Second export\nns.second=metric\n--- Source fallback\nns.explicit=tq.metric(ns.Model,tq.Bool,{doc='Explicit parameter'})\nns.base=tq.metric(ns.Model,tq.Number)\ntq.use(ns)\nlocal calculated=ns.Model.base+1\n--- Calculated export\nns.calculated=calculated\n--- Calculation alias\nns.calculated_alias=calculated\n--- Multiline export\nns.multiline=tq.metric(\n ns.Model,\n tq.Number\n)\nfor i=1,2 do ns[\"dynamic_\"..i]=tq.metric(ns.Model,tq.String,{doc=\"Dynamic \"..i}) end\nns.applied=ns.Model.first\nreturn true\n";
+        fs::write(&path, source).unwrap();
+        let mut worker = Worker::default();
+        let explorer = Explorer {url:"http://localhost:4311".into(), directory:String::new(), access_token:None};
+        let first = worker.evaluate(&fixture.root, "hover", fixture.request_at(file, "first=metric"), Some(&explorer)).unwrap();
+        assert!(first["contents"]["value"].as_str().unwrap().contains("First export"), "{first}");
+        let hex = first["contents"]["value"].as_str().unwrap().split("/c/").nth(1).unwrap().split('?').next().unwrap();
+        let bytes = hex.as_bytes().chunks_exact(2).map(|pair|u8::from_str_radix(std::str::from_utf8(pair).unwrap(),16).unwrap()).collect::<Vec<_>>();
+        let address: Value = serde_json::from_slice(&bytes).unwrap();
+        let open = json!({"args":["--explorer",json!({"method":"open","selector":{"saved":address}}).to_string()]});
+        let host = worker.runtime.as_ref().unwrap().host.clone();
+        let lookup = |name: &str| {
+            host.read_model(json!({"kind":"inspect_names"})).unwrap().as_array().unwrap().iter()
+                .find(|row|row[0]=="fixture" && row[1]==name).unwrap()[2].clone()
+        };
+        let original = lookup("first");
+        let cells = host.read_model(json!({"kind":"inspect_cells"})).unwrap();
+        let result = host.read_model(json!({"kind":"inspect","cell":original["cell"]})).unwrap()["result"].clone();
+        assert_eq!(original["cell"], lookup("second")["cell"]);
+        assert_eq!(lookup("calculated")["cell"], lookup("calculated_alias")["cell"]);
+        assert_eq!(lookup("calculated")["metadata"]["doc"], "Calculated export");
+        assert_eq!(lookup("calculated_alias")["metadata"]["doc"], "Calculation alias");
+        assert_eq!(lookup("explicit")["metadata"]["doc"], "Explicit parameter");
+        assert_eq!(lookup("multiline")["metadata"]["doc"], "Multiline export");
+        for i in 1..=2 {assert_eq!(lookup(&format!("dynamic_{i}"))["metadata"]["doc"], format!("Dynamic {i}"));}
+        for (saved, expected) in [
+            (source.replace("--- First export", "--- Изменено 🐾\n--- Second line"), json!("Изменено 🐾\nSecond line")),
+            (source.replace("--- First export\n", ""), Value::Null),
+            (source.replace("--- First export", "--- Added again"), json!("Added again")),
+            (format!("-- moved line\n\n{}",source.replace("--- First export", "--- 0")), json!("0")),
+            (source.replace("--- First export", "--- 1"), json!("1")),
+            (source.replace("--- First export", "--- Detached\n"), Value::Null),
+            (source.replace("--- Source fallback", "--- Changed ignored fallback"), json!("First export")),
+            (source.replace("--- Source fallback\n", ""), json!("First export")),
+        ] {
+            fs::write(&path, &saved).unwrap();
+            publish_saved_change(&worker, &path).unwrap();
+            let report = rebuild_report(&worker);
+            let hover = fixture.hover_at(&mut worker, file, "first=metric");
+            assert_eq!(report["modules_executed"], 0, "{report}");
+            assert_eq!(report["new_cells"], 0, "{report}");
+            assert_eq!(report["factory_calls"], 0, "{report}");
+            assert_eq!(report["constructor_calls"], 0, "{report}");
+            assert_eq!(lookup("first")["metadata"]["doc"], expected, "{saved}");
+            assert_eq!(lookup("second")["metadata"]["doc"], "Second export");
+            assert_eq!(lookup("explicit")["metadata"]["doc"], "Explicit parameter");
+            assert_eq!(lookup("multiline")["metadata"]["doc"], "Multiline export");
+            for i in 1..=2 {assert_eq!(lookup(&format!("dynamic_{i}"))["metadata"]["doc"], format!("Dynamic {i}"));}
+            let before_reads = host.stats().unwrap()["calls"].clone();
+            let opened = worker.evaluate(&fixture.root, "explorer", open.clone(), None).unwrap();
+            assert_eq!(opened["document"]["description"], expected);
+            assert_eq!(opened["document"]["definition"]["line"], saved[..saved.find("ns.first=metric").unwrap()].matches('\n').count()+1);
+            let offset = saved.find("ns.Model.first").unwrap()+"ns.Model.".len();
+            let prefix = &saved[..offset];
+            let position = Position {line:prefix.matches('\n').count(), character:prefix.rsplit('\n').next().unwrap().len()};
+            let completion = worker.evaluate(&fixture.root,"completion",json!({"source":saved,"uri":file_uri(&path),"position":position,"syntax":syntax::completion(&saved,position).unwrap().unwrap()}),None).unwrap();
+            let item = completion["items"].as_array().unwrap().iter().find(|item|item["label"]=="first").unwrap();
+            if let Some(doc) = expected.as_str() {assert!(item["documentation"]["value"].as_str().unwrap().contains(doc),"{completion}");}
+            assert_eq!(before_reads, host.stats().unwrap()["calls"], "saved readers executed Lua operations");
+            if let Some(doc) = expected.as_str() { assert!(hover["contents"]["value"].as_str().unwrap().contains(doc), "{hover}"); }
+            assert_eq!(cells, host.read_model(json!({"kind":"inspect_cells"})).unwrap());
+            assert_eq!(result, host.read_model(json!({"kind":"inspect","cell":original["cell"]})).unwrap()["result"]);
+        }
+        let explicit_cell = lookup("explicit")["cell"].clone();
+        let explicit_result = host.read_model(json!({"kind":"inspect","cell":explicit_cell})).unwrap()["result"].clone();
+        let edited = source.replace("Explicit parameter", "Changed explicit parameter");
+        fs::write(&path, &edited).unwrap();
+        publish_saved_change(&worker, &path).unwrap();
+        fixture.hover_at(&mut worker, file, "explicit=tq.metric");
+        assert_eq!(lookup("explicit")["metadata"]["doc"], "Changed explicit parameter");
+        assert_eq!(lookup("explicit")["cell"], explicit_cell);
+        assert_eq!(host.read_model(json!({"kind":"inspect","cell":explicit_cell})).unwrap()["result"], explicit_result);
+        let mut unsaved = fixture.request_at(file,"explicit=tq.metric");
+        unsaved["source"] = json!(edited.replace("Changed explicit parameter", "Unsaved explicit parameter"));
+        let hover = worker.evaluate(&fixture.root,"hover",unsaved,None).unwrap();
+        assert!(hover["contents"]["value"].as_str().unwrap().contains("Changed explicit parameter"),"{hover}");
+        assert_eq!(lookup("explicit")["metadata"]["doc"], "Changed explicit parameter");
+    }
+
+    #[test]
     fn saved_explorer_link_uses_selected_name_and_reads_without_lua_or_bindings() {
         let fixture=Fixture::new();
         let file="lua/sample/project.lua";
@@ -1156,7 +1240,7 @@ return true
         for (address,line) in [(&addresses[0],6),(&addresses[1],8)] {
             let opened=worker.evaluate(&fixture.root,"explorer",open(address),None).unwrap();
             assert_eq!(opened["document"]["saved"],*address);
-            assert!(opened["document"]["description"].is_null(),"missing Name doc must not be inherited from another export");
+            assert_eq!(opened["document"]["description"],if line==6 {"First export"} else {"Second export"},"documentation belongs to the selected Name");
             assert_eq!(opened["document"]["definition"]["line"],line);
             assert_eq!(opened["document"]["typeLabel"],"String");
             assert!(opened["document"]["source"]["name"].as_str().is_some());

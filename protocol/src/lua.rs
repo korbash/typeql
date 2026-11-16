@@ -16,6 +16,8 @@ pub use recovery::{recover, Recovery, SyntaxError};
 pub struct Tokens {
     pub hash: String,
     pub spans: Vec<(usize, usize)>,
+    /// Adjacent line documentation, keyed by the following declaration line.
+    pub documentation: std::collections::BTreeMap<usize, String>,
 }
 impl Tokens {
     pub fn parse(source: &str) -> Option<Self> {
@@ -34,7 +36,15 @@ impl Tokens {
         if !tolerant && tree.root_node().has_error() {
             return None;
         }
-        fn visit(node: Node<'_>, source: &str, hash: &mut Sha256, spans: &mut Vec<(usize, usize)>) {
+        fn visit(node: Node<'_>, source: &str, hash: &mut Sha256, spans: &mut Vec<(usize, usize)>, comments: &mut std::collections::BTreeMap<usize, String>) {
+            if node.kind() == "comment" {
+                let text = &source[node.byte_range()];
+                if let Some(doc) = text.strip_prefix("---").filter(|doc| !doc.contains('\n')) {
+                    if source[..node.start_byte()].rsplit('\n').next().unwrap_or("").trim().is_empty() {
+                        comments.insert(node.start_position().row + 1, doc.strip_prefix(' ').unwrap_or(doc).trim_end_matches('\r').into());
+                    }
+                }
+            }
             if matches!(node.kind(), "comment" | "hash_bang_line") {
                 return;
             }
@@ -51,17 +61,46 @@ impl Tokens {
             } else {
                 let mut cursor = node.walk();
                 for child in node.children(&mut cursor) {
-                    visit(child, source, hash, spans);
+                    visit(child, source, hash, spans, comments);
                 }
             }
         }
         let mut hash = Sha256::new();
         hash.update(b"typeql-lua-tokens-v1");
         let mut spans = Vec::new();
-        visit(tree.root_node(), source, &mut hash, &mut spans);
+        let mut comments = std::collections::BTreeMap::new();
+        visit(tree.root_node(), source, &mut hash, &mut spans, &mut comments);
+        let mut documentation = std::collections::BTreeMap::new();
+        let mut block = Vec::new();
+        let mut previous = 0;
+        for (line, text) in &comments {
+            if *line != previous + 1 { block.clear(); }
+            block.push(text.as_str());
+            if !comments.contains_key(&(line + 1)) {
+                documentation.insert(line + 1, block.join("\n"));
+            }
+            previous = *line;
+        }
+        // Lua can report a multiline assignment at its closing expression.
+        // Both boundaries address the same saved declaration, never a local
+        // value or a different statement elsewhere in the file.
+        fn declarations(node: Node<'_>, adjacent: &std::collections::BTreeMap<usize, String>, output: &mut std::collections::BTreeMap<usize, String>) {
+            if (node.kind() == "field" || node.parent().is_some_and(|p| matches!(p.kind(), "chunk" | "block")))
+                && !matches!(node.kind(), "comment" | "hash_bang_line") {
+                if let Some(doc) = adjacent.get(&(node.start_position().row + 1)) {
+                    output.insert(node.start_position().row + 1, doc.clone());
+                    output.insert(node.end_position().row + 1, doc.clone());
+                }
+            }
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) { declarations(child, adjacent, output); }
+        }
+        let mut declarations_docs = std::collections::BTreeMap::new();
+        declarations(tree.root_node(), &documentation, &mut declarations_docs);
         Some(Self {
             hash: format!("{:x}", hash.finalize()),
             spans,
+            documentation: declarations_docs,
         })
     }
     /// Stable boundary between tokens, independent of comments and indentation.
@@ -111,6 +150,19 @@ pub use policy::{constructor_policy, module_policy, ModulePolicy};
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn documentation_is_adjacent_contiguous_and_lexical() {
+        let source = "--- Привет 🐾\n--- second line\nns.first=value\n--- separated\n\nns.second=value\nlocal text=[[\n--- string content\n]]\nns.third=value\nns.fourth=value -- trailing\n--- final\nns.fifth=value\n";
+        let tokens = Tokens::parse(source).unwrap();
+        assert_eq!(tokens.documentation.get(&3).map(String::as_str), Some("Привет 🐾\nsecond line"));
+        assert!(!tokens.documentation.contains_key(&6));
+        assert!(!tokens.documentation.contains_key(&10));
+        assert_eq!(tokens.documentation.get(&13).map(String::as_str), Some("final"));
+        assert!(equivalent(source, &source.replace("Привет 🐾", "changed")));
+        let multiline = Tokens::parse("--- Multiline\nns.value=tq.metric(\n Row,\n String\n)\n").unwrap();
+        assert_eq!(multiline.documentation.get(&2).map(String::as_str), Some("Multiline"));
+        assert_eq!(multiline.documentation.get(&5).map(String::as_str), Some("Multiline"));
+    }
     #[test]
     fn modules_with_untracked_inputs_or_mutations_are_conservative() {
         for source in [

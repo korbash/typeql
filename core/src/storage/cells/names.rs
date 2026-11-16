@@ -438,6 +438,9 @@ impl Store {
             )),
         }
     }
+    pub(in crate::storage) fn cell_update_name_metadata(&self, key: &NameKey, values: Vec<Name>) -> Result<()> {
+        self.cell_replace_candidates(&key.namespace, &key.name, values)
+    }
     fn cell_replace_candidates(
         &self,
         scope: &str,
