@@ -215,11 +215,25 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
     let facade = engine
         .request(json!({"operation":"module_graph","method":"resolve","value":"@typeql:d"}))
         .unwrap();
-    let member = engine
-        .request(json!({"operation":"module_graph","method":"resolve","value":"@typeql:f:native"}))
-        .unwrap()
-        .as_u64()
-        .unwrap();
+    let both=engine.with(||crate::context::with(|c| {
+        let graph=c.module_graph.borrow();
+        let domain=graph.reference_cell(&json!("@typeql:d"))?;
+        let crate::semantic_plan::values::StaticType::Set(dtype)=c.store.cell_result_required(&domain)?.r#type else {panic!("domain")};
+        crate::context::with_sets(|sets| {
+            let row=dtype.restore(sets)?;
+            let null=crate::semantic_plan::identity::BaseIdentity::Builtin(crate::semantic_plan::identity::BuiltinKind::Null).key()?;
+            sets.combine("union",&row,&null)
+        })
+    })).unwrap();
+    engine.request(super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+        {"kind":"field","ref":"@typeql:compound","domain":both,"name":"compound","project":"@typeql:p","returns":"number","null":"null"}
+    ]}))).unwrap();
+    let snapshot=|engine:&crate::Engine|engine.with(||crate::context::with(|c|->Result<Value> {
+        let binding=c.store.cell_name("fixture","compound")?.unwrap();
+        assert!(c.module_graph.borrow().projects.values().flat_map(|p|p.dimensions.values()).all(|d|d.fields.is_empty()),"ordinary fields do not enter a dimension catalogue");
+        Ok(json!({"cell":binding.cell,"result":c.store.cell_result_required(&binding.cell)?}))
+    })).unwrap();
+    let original=snapshot(&engine);
     let dimension = engine
         .request(json!({"operation":"storage","method":"definition_get","id":facade}))
         .unwrap();
@@ -230,18 +244,6 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
     engine
         .request(json!({"operation":"storage","method":"flush"}))
         .unwrap();
-    engine.with(|| {
-        crate::context::with(|c| {
-            assert!(c
-                .catalog
-                .borrow()
-                .declarations
-                .get(&member)
-                .unwrap()
-                .is_some());
-            c.store.stats();
-        })
-    });
     // A legacy reader describes the same logical plan. Its first snapshot
     // must not change a source originally created by the cell executor.
     engine.with(|| {
@@ -259,17 +261,7 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
     engine
         .request(json!({"operation":"storage","method":"flush"}))
         .unwrap();
-    engine.with(|| {
-        crate::context::with(|c| {
-            assert!(c
-                .catalog
-                .borrow()
-                .declarations
-                .get(&member)
-                .unwrap()
-                .is_some());
-        })
-    });
+    assert_eq!(snapshot(&engine),original);
     engine.with(|| {
         crate::catalog::register_plans(
             decode_plans(json!([
@@ -287,32 +279,12 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
     engine
         .request(json!({"operation":"storage","method":"flush"}))
         .unwrap();
-    engine.with(|| {
-        crate::context::with(|c| {
-            assert!(c
-                .catalog
-                .borrow()
-                .declarations
-                .get(&member)
-                .unwrap()
-                .is_some());
-        })
-    });
+    assert_eq!(snapshot(&engine),original);
     engine.command("commit").unwrap();
     let reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
         engine.0.store.clone(),
     )));
-    reader.with(|| {
-        crate::context::with(|c| {
-            assert!(c
-                .catalog
-                .borrow()
-                .declarations
-                .get(&member)
-                .unwrap()
-                .is_some())
-        })
-    });
+    assert_eq!(snapshot(&reader),original);
 }
 
 #[test]

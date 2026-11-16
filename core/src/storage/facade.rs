@@ -115,7 +115,7 @@ pub(super) struct Syntax {
     project: Option<u64>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     memo_name: Option<CellNameKey>,
-    value: u64,
+    value: Option<u64>,
     dtype: u64,
     source: Option<u64>,
     domain: Option<u64>,

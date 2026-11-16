@@ -142,7 +142,6 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 .unwrap_or_default();
             let mut available = true;
             let mut bindings = Vec::new();
-            let mut domains = BTreeMap::new();
             for (public,cache) in &saved.names {
                 match db.call_name_candidate(cache,&caller,true)? {
                     Some(value)=>{
@@ -153,18 +152,6 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                         let current=db.cell_candidates(&public.namespace,&public.name)?;
                         let current=if current.is_empty(){db.cell_previous_candidates(&public.namespace,&public.name)?}else{current};
                         if let Some(current)=current.iter().find(|value|value.metadata["declared_by"]==caller).or_else(||current.first()) {
-                            // Memo outputs are logical Names. Reattach only this
-                            // call's saved dimension transport views before a raw
-                            // metric output asks for its source adapter.
-                            if let Some(facade) = current.metadata["facade"].as_u64() {
-                                let spec = db.read_definition(facade)?;
-                                if spec["kind"] == "Dimension"
-                                    && spec["cell"].as_str() == Some(public_value.cell.0.as_str())
-                                    && spec["owner"]["value"].is_u64()
-                                {
-                                    domains.insert(facade, spec);
-                                }
-                            }
                             for key in ["definition","doc","bindings","facade","order"] {
                                 if matches!(key,"facade"|"order") && public.namespace!=PROJECT_NAMESPACES {continue;}
                                 if let Some(value)=current.metadata.get(key){public_value.metadata[key]=value.clone();cache_value.metadata[key]=value.clone();}
@@ -184,11 +171,6 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 }
             }
             if available {
-                for (facade, spec) in domains {
-                    crate::context::with(|c| c.module_graph.borrow_mut().restore(&json!({
-                        "ref":format!("@typeql:memo-domain:{facade}"),"id":facade,"spec":spec
-                    })))?;
-                }
                 for (name, value) in bindings {
                     db.cell_bind(&name.namespace, &name.name, &value)?;
                 }

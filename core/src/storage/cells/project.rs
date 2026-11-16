@@ -28,10 +28,7 @@ impl Store {
             }
         }
         for (name, binding) in self.cell_members(scope)? {
-            if let Some(facade) = binding.metadata["facade"].as_u64() {
-                members.insert(format!("s:{name}"), json!(facade));
-                definitions.insert(name, binding.metadata["definition"].clone());
-            }
+            definitions.insert(name, binding.metadata["definition"].clone());
         }
         header["members"] = json!(members);
         header["definitions"] = json!(definitions);

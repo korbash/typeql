@@ -335,6 +335,7 @@ fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
     let group = insert(&mut cells, f, result);
     let direct = member(&users, &group);
     let result = evaluate(&mut e, &direct, &cells);
+    assert!(!metric_plan(&result).properties.nullable,"an empty aggregate remains zero inside its full key domain");
     let direct = insert(&mut cells, direct, result);
     let at = CellFormula {
         operation: "call".into(),
@@ -590,4 +591,51 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
         "{sql}"
     );
     assert!(!sql.contains("__typeql_fact_identity"), "{sql}");
+}
+
+#[test]
+fn compound_function_domain_guards_its_whole_population_on_a_wider_receiver() {
+    let (types,a)=setup();let mut e=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
+    let union=|e:&mut Evaluator,left:&Type,right:&Type| {
+        let left=left.restore(&mut e.sets).unwrap();let right=right.restore(&mut e.sets).unwrap();
+        let key=e.sets.combine("union",&left,&right).unwrap();Type::capture(&e.sets,&key).unwrap()
+    };
+    let domain=union(&mut e,&a,&nominal("Archive"));let wider=union(&mut e,&domain,&nominal("Other"));
+    let domain_cell=set(&mut cells,&domain);let receiver=set(&mut cells,&wider);
+    let function=field(&mut cells,&domain_cell,&domain,&types["Integer"],"amount",false,false);
+    let formula=member(&receiver,&function);let result=evaluate(&mut e,&formula,&cells);result.validate_inputs(&formula).unwrap();
+    let plan=metric_plan(&result);assert!(plan.properties.nullable);
+    let StaticType::Metric(dtype)=&result.r#type else {panic!("metric")};
+    assert_eq!(dtype.domain.hash().unwrap(),wider.hash().unwrap());
+    assert_eq!(dtype.result.hash().unwrap(),nullable(&mut e,&types["Integer"]).hash().unwrap());
+    let Expr::Node(guard)=&plan.expression else {panic!("guard")};
+    let Expression::Case{branches,..}=guard.as_ref() else {panic!("case")};
+    let Expr::Node(check)=&branches[0].when else {panic!("check")};
+    let Expression::Coalesce{arguments,..}=check.as_ref() else {panic!("total check")};
+    let Expr::Node(query)=&arguments[0] else {panic!("query")};
+    assert!(matches!(query.as_ref(),Expression::InQuery{candidate_source:Source::Input(id),..} if id==&function));
+}
+
+#[test]
+fn defined_union_function_domain_keeps_predicates_when_its_static_type_matches_user() {
+    let (types,user)=setup();let mut e=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
+    let rows=set(&mut cells,&user);
+    let flag_type=nullable(&mut e,&types["Bool"]);let number_type=nullable(&mut e,&types["Integer"]);
+    let flag=field(&mut cells,&rows,&user,&flag_type,"flag",false,true);
+    let amount=field(&mut cells,&rows,&user,&number_type,"amount",false,true);
+    let defined=CellFormula{operation:"one-of".into(),inputs:vec![CellInput::Cell(flag),CellInput::Cell(amount)],literals:Json::Null};
+    let population=evaluate(&mut e,&defined,&cells);
+    let StaticType::Set(dtype)=&population.r#type else {panic!("dimension")};
+    assert_eq!(dtype.hash().unwrap(),user.hash().unwrap(),"Defined union conservatively retains User type");
+    assert!(matches!(&population.value,Value::Set{source:Some(Source::Union(parts)),..} if parts.len()==2 && parts.iter().all(|part|matches!(part,Source::Filter{..}))));
+    let domain=insert(&mut cells,defined,population);
+    let function=field(&mut cells,&domain,&user,&types["Integer"],"score",false,false);
+    let formula=member(&rows,&function);let result=evaluate(&mut e,&formula,&cells);result.validate_inputs(&formula).unwrap();
+    let plan=metric_plan(&result);assert!(plan.properties.nullable,"outside Defined union the result must be null");
+    let StaticType::Metric(dtype)=&result.r#type else {panic!("metric")};
+    assert_eq!(dtype.domain.hash().unwrap(),user.hash().unwrap());
+    assert_eq!(dtype.result.hash().unwrap(),number_type.hash().unwrap());
+    assert!(matches!(&plan.expression,Expr::Node(node) if matches!(node.as_ref(),Expression::Case{..})));
+    let exact=evaluate(&mut e,&member(&domain,&function),&cells);
+    assert!(!metric_plan(&exact).properties.nullable,"the exact same population needs no outside-domain guard");
 }

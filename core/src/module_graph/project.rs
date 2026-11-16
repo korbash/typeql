@@ -167,7 +167,7 @@ impl Graph {
             let binding=crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.name))?.into_iter().find(|binding|binding.cell==*cell).ok_or("missing editor candidate")?;
             let mut row=decision.declarations[index].clone();
             row["cell"]=json!(cell.0);
-            row["reference"]=json!(binding.metadata["facade"].as_u64().filter(|id|crate::context::with(|c|c.store.read_definition(*id)).is_ok_and(|body|body["cell"]==cell.0)));
+            row["reference"]=json!(self.cell_view(cell,Some(key))?);
             row["binding"]=crate::read_model::binding_descriptor(key,cell,&row["name"],&binding.metadata,request["scope"]["path"].as_str());
             row["definition"]=binding.metadata["definition"].clone();row["doc"]=binding.metadata["doc"].clone();candidates.push(row);
         }
@@ -358,16 +358,11 @@ impl Project {
         for ns in changed.iter().filter_map(|key| self.namespaces.get(key)) {
             let mut members = BTreeMap::new();
             for (name, fallback) in &ns.members {
-                let value = crate::context::with(|c| {
-                    let Some(binding) =
-                        c.store.cell_name(&ns.name, name.trim_start_matches("s:"))?
-                    else {
-                        return Ok(*fallback);
-                    };
-                    c.store.cell_result_required(&binding.cell)?;
-                    integer(&binding.metadata["facade"])
-                })?;
-                members.insert(name.clone(), value);
+                // Logical members are current Names, never saved transport IDs.
+                // Only ordinary Lua callable values need the retained code facade.
+                if crate::context::with(|c|c.store.cell_name(&ns.name,name.trim_start_matches("s:")))?.is_none() {
+                    members.insert(name.clone(),*fallback);
+                }
             }
             let descriptor = json!({"kind":"Namespace","project":self.facade,"native_id":ns.native,"name":ns.name,
                 "imports":ns.imports,"members":members,"definitions":ns.definitions,"title":ns.presentation["title"],"description":ns.presentation["description"],"layer":ns.presentation["layer"]});

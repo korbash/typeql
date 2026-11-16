@@ -524,3 +524,31 @@ fn namespace_export_reexecution_replaces_own_candidates_and_updates_saved_consum
     assert_ne!(named(&before,"demo","a"),named(&after,"demo","a"));
     assert_ne!(named(&before,"out","selected"),named(&after,"out","selected"));
 }
+
+#[test]
+fn compound_metric_domains_publish_and_rebind_saved_consumers() {
+    let provider="local tq=require('typeql');local ns=tq.namespace('raw');ns.Items=tq.dimension(tq.Number);ns.Archive=tq.dimension(tq.Number);ns.Other=tq.dimension(tq.Number);ns.amount=tq.metric(ns.Items|ns.Archive,tq.Number);return true";
+    let consumer="local tq=require('typeql');tq.use('raw');local Items=tq.import('raw','Items');local Archive=tq.import('raw','Archive');local Other=tq.import('raw','Other');local out=tq.namespace('out');out.items=Items.amount*2;out.archive=Archive.amount*2;out.wide=(Items|Archive|Other).amount;return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/provider.lua",provider),("demo/consumer.lua",consumer)]);
+    let initial=model.rebuild();assert_eq!(initial["errors"],json!([]));
+    named(&initial,"raw","amount");named(&initial,"out","items");named(&initial,"out","archive");
+    let widest=model.rpc("typeql/inspect",json!({"cell":named(&initial,"out","wide")}));
+    assert_eq!(widest["result"]["value"]["Metric"]["properties"]["nullable"],true);
+    let changed=model.save("demo/provider.lua",&provider.replace("tq.Number);return true","tq.String);return true"));
+    assert!(changed["errors"].to_string().contains("incompatible"),"{}",changed["errors"]);
+    let repaired=model.save("demo/provider.lua",provider);assert_eq!(repaired["errors"],json!([]));
+    assert_eq!(named(&initial,"raw","amount"),named(&repaired,"raw","amount"));
+    assert_eq!(named(&initial,"out","items"),named(&repaired,"out","items"));
+    let narrowed=model.save("demo/provider.lua",&provider.replace("ns.Items|ns.Archive","ns.Items"));
+    assert!(narrowed["errors"].to_string().contains("amount"),"{}",narrowed["errors"]);
+    let restored=model.save("demo/provider.lua",provider);assert_eq!(restored["errors"],json!([]));
+    assert_eq!(named(&initial,"out","archive"),named(&restored,"out","archive"));
+    let rejected=model.save("demo/provider.lua",&provider.replace("tq.Number);return true","tq.Number|nil,{inverse=true});return true"));
+    assert!(rejected["errors"].to_string().contains("invertible metric cannot return null"),"{rejected}");
+    assert!(rejected["names"].as_array().unwrap().iter().any(|row|row[0]=="@error/demo.provider"),"declaration rejection must have an owning module");
+    let final_report=model.save("demo/provider.lua",provider);assert_eq!(final_report["errors"],json!([]));
+    assert_eq!(named(&initial,"out","archive"),named(&final_report,"out","archive"));
+    for report in [&changed,&repaired,&narrowed,&restored,&rejected,&final_report] {
+        assert!(!report["attempt"]["modules"].as_array().unwrap().contains(&json!("demo.consumer")),"consumer Lua must not run: {report}");
+    }
+}

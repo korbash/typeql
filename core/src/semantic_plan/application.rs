@@ -99,12 +99,14 @@ pub(crate) fn apply<I: Clone, P: Clone, S: Clone>(
         }))
     };
     if analysis.guard_domain {
+        // The selected function supplies one exact domain population, including
+        // its predicates. Type decomposition cannot invent component populations.
         let check = crate::membership::symbolic(
             sets,
             &input.receiver_type,
             &input.domain,
             types,
-            input.population.dynamic,
+            true,
         )?;
         let when = membership::build(
             &check,

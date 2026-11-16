@@ -90,6 +90,26 @@ impl Graph {
             .ok_or_else(|| "reference is not a dimension".into())
     }
     pub(super) fn field(&mut self, record: &Value) -> Result<()> {
+        // Schema row bindings retain their explicit physical adapter until Step 5.
+        // Ordinary declarations never require one owner, row or catalogue.
+        if record["schema_field"] == true { return self.schema_field(record); }
+        let domain=self.construction_input(&record["domain"])?;
+        let key=metric_declaration_key(record,&domain)?;
+        crate::context::with(|c|c.store.cell_check_metric_declaration(&key,&record["ref"]))?;
+        let cell=complete_record(record,self.construction_formula(record)?)?;
+        let name=text(&record["name"])?;
+        let namespace=text(&record["namespace"])?;
+        crate::context::with(|c|c.store.cell_bind(namespace,name,&CellName{cell:cell.clone(),metadata:json!({
+            "kind":"metric-declaration","declaration_ref":record["ref"],
+            "definition":record["location"],"explicit_doc":record["doc"],"doc":c.store.name_documentation(&record["location"],&record["doc"])?})}))?;
+        let facade=self.cell_view(&cell,Some(&crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()}))?;
+        self.cells.insert(facade,cell);
+        self.values.insert(text(&record["ref"])?.into(),json!(facade));
+        self.projections.insert(facade,text(&record["ref"])?.into());
+        Ok(())
+    }
+    /// Physical schema contracts alone still populate the retained row adapter.
+    fn schema_field(&mut self, record: &Value) -> Result<()> {
         let project = text(&record["project"])?;
         let domain = self.editable_domain(project, text(&record["domain"])?)?;
         let token = text(&record["ref"])?;
@@ -99,12 +119,7 @@ impl Graph {
         let key=metric_declaration_key(record,&CellId(domain.clone()))?;
         crate::context::with(|c|c.store.cell_check_metric_declaration(&key,&record["ref"]))?;
         let p = self.projects.get_mut(project).ok_or("unknown project")?;
-        let proposed = if record["lowered"] == true {
-            p.display_sequence += 1;
-            format!("m{}_{}", p.display_sequence, text(&record["name"])?)
-        } else {
-            text(&record["name"])?.into()
-        };
+        let proposed = text(&record["name"])?;
         let d = p
             .dimensions
             .get_mut(&domain)
@@ -126,7 +141,7 @@ impl Graph {
                 .clone()
                 .ok_or("dimension has no scalar identity")?
         } else {
-            source_symbol(&cell, &proposed)?
+            source_symbol(&cell, proposed)?
         };
         let raw_returns = if record["identity"] == true {
             d.key.as_str()
@@ -165,7 +180,7 @@ impl Graph {
             doc: record["doc"].clone(),
             unique: record["unique"] == true,
             identity,
-            imported: record["lowered"] == false,
+            imported: true,
             unused: record["unused"] == true,
             location: record["location"].clone(),
         };
@@ -173,7 +188,7 @@ impl Graph {
             facade,
             json!({"kind":"Expression","cell":cell.0,"syntax":{"value":native,"dtype":dtype,"project":p.facade,
             "source":d.facade,"domain":d.facade,"definition":field.location,"native_id":declaration,"name":name,"internal":internal,"doc":field.doc,
-            "declaration":true,"identity":record["identity"]==true,"inverse":field.unique,"formula":false,"imported":record["lowered"]==false,"result_local":false,"components":[]}}))?;
+            "declaration":true,"identity":record["identity"]==true,"inverse":field.unique,"formula":false,"imported":true,"result_local":false,"components":[]}}))?;
         crate::catalog::register_declarations(json!([{"id":declaration,"cell":cell.0,"project":p.native,"name":name,"domain":d.key,"result":returns,"definition":field.location,"doc":field.doc,"identity":record["identity"]==true,
             "application":{"value":native,"domain":d.row,"internal":internal,"formula":false,"identity":record["identity"]==true,"source_type":{"tag":"plan","id":d.plan},"graph":{"version":1,"arena":true,"plans":[{"id":d.plan,"tag":"model","identity":d.identity}],"source":{"tag":"unit"}}}}]).as_array().unwrap())?;
         bind_declaration(

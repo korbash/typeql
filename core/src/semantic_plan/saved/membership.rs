@@ -165,8 +165,7 @@ impl Evaluator {
                             value.validate_inputs(&formula)?;
                             Ok((formula, value.value))
                         })?;
-                    fn dynamic(source:&Source)->bool {match source {Source::Filter{..}|Source::Group{..}=>true,Source::Union(parts)=>parts.iter().any(dynamic),_=>false}}
-                    matches!(plan, SetPlan::Defined(_)) || dynamic(&resolved)
+                    matches!(plan, SetPlan::Defined(_)) || resolved.dynamic_population(true)
                 } else {
                     false
                 };

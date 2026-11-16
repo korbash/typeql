@@ -214,6 +214,13 @@ impl Graph {
         let formula=cell_evaluator()?.select(&formula,|key|crate::context::with(|c|c.store.cell_selector_bindings(key)),|id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing namespace type formula")?,c.store.cell_result_required(id)?))))?;
         complete(formula)
     }
+    /// Constructors need live type cells; reference_cell is an identity-only read.
+    pub(in crate::module_graph) fn construction_input(&self,reference:&Value)->Result<CellId> {
+        if let Some(binding)=reference.get("$typeql_name") {return self.name_type_input(binding);}
+        let resolved=self.resolve(reference)?;
+        if let Some(key)=resolved.as_str() {type_cell(key,&self.named_types)}
+        else {self.reference_cell(reference)}
+    }
     pub(in crate::module_graph) fn type_reference_cell(&self,reference:&Value)->Result<CellId> {
         if let Some(binding)=reference.get("$typeql_name") {self.name_type_input(binding)}
         else {type_cell(text(&self.resolve(reference)?)?,&self.named_types)}
@@ -273,7 +280,7 @@ impl Graph {
                 (inputs.into_iter().map(Cell).collect(),literals)
             }
             "field"=> {
-                let domain=self.reference_cell(&record["domain"])?;
+                let domain=self.construction_input(&record["domain"])?;
                 let mut result=self.type_reference_cell(&record["returns"])?;
                 if record["nullable"]==true {result=self.nullable_type_input(result)?;}
                 let operation=if record["identity"]==true {"identity-field"}else if record["inverse_alias"]==true {"identity-representation"}else{"source-field"};

@@ -62,7 +62,7 @@ fn conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbac
             let declaration=graph.expression(&reference)?;
             let native=crate::catalog::metric_data(declaration.raw)?;
             let field=crate::arena::typed(native.expression.unwrap())?.to_value();
-            assert_ne!(field["name"],name,"fixture must distinguish legacy internal and logical public field names");
+            assert_eq!(field["name"],name,"ordinary fields retain the immutable logical column without a row catalogue");
             let cell=complete(CellFormula {operation:"member".into(),inputs:vec![crate::storage::CellInput::Cell(domain.clone()),crate::storage::CellInput::Cell(selected)],literals:Value::Null})?;
             let facade=graph.cell_view(&cell,None)?;
             graph.cells.insert(facade,cell);graph.values.insert(format!("@typeql:input-{name}"),json!(facade));
@@ -143,23 +143,8 @@ fn declarations(engine: &mut crate::Engine, line: u32, reversed: bool) -> Vec<Va
         json!({"id":id,"cell":body["cell"],"key":body["key"]})
     }).collect()
 }
-fn imported_field(engine: &mut crate::Engine, facade: &Value) -> CellId {
-    engine.with(|| {
-        crate::context::with(|c| {
-            let definition = c.store.read_definition(facade.as_u64().unwrap()).unwrap();
-            let dtype = c
-                .store
-                .read_definition(definition["syntax"]["dtype"].as_u64().unwrap())
-                .unwrap();
-            c.module_graph
-                .borrow()
-                .formula_input(
-                    definition["syntax"]["value"].as_u64().unwrap(),
-                    dtype["key"].as_str().unwrap(),
-                )
-                .unwrap()
-        })
-    })
+fn projected_cell(engine: &mut crate::Engine, facade: &Value) -> CellId {
+    engine.with(||crate::context::with(|c|c.module_graph.borrow().reference_cell(facade))).unwrap()
 }
 
 #[test]
@@ -167,11 +152,13 @@ fn same_execution_replay_preserves_first_position_and_cell_identity() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
     let before = declarations(&mut engine, 1, false);
-    let original_field = imported_field(&mut engine, &before[1]["id"]);
+    let original_field = projected_cell(&mut engine, &before[1]["id"]);
     assert_ne!(before[0]["cell"], before[2]["cell"]);
     assert_ne!(before[0]["key"], before[2]["key"]);
     let after = declarations(&mut engine, 40, true);
-    assert_eq!(before, after);
+    for (before,after) in before.iter().zip(&after) {
+        assert_eq!(before["cell"],after["cell"]);assert_eq!(before["key"],after["key"]);
+    }
     engine.with(|| {
         crate::context::with(|c| {
             for (namespace, index) in [("models.a", 0), ("models.b", 2)] {
@@ -186,7 +173,7 @@ fn same_execution_replay_preserves_first_position_and_cell_identity() {
     let mut other = crate::Engine::memory().unwrap();
     other.command("begin").unwrap();
     let fresh = declarations(&mut other, 100, true);
-    assert_eq!(original_field, imported_field(&mut other, &fresh[1]["id"]));
+    assert_eq!(original_field, projected_cell(&mut other, &fresh[1]["id"]));
     for (old, new) in before.iter().zip(fresh) {
         assert_eq!(old["cell"], new["cell"]);
     }

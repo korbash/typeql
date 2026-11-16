@@ -218,10 +218,14 @@ project/namespace; активны проверки каталога, импор�
 и определения computed metric. Physical catalog/union SQL и независимые project
 factories остаются явными Step 5 skips; изоляцию временных context/store уже
 проверяет Rust isolated_contexts_are_released_and_nested_calls_restore_the_owner.
-При переносе обнаружены отдельные logical gaps: anonymous compound domain
-в tq.metric(Items | Archive, Number) не публикует metric в file_entries;
---- комментарий над экспортом expression пока не даёт description в inspection.
-Они остаются Step 4, не физическими Step 5 deferrals. В schema повторный экспорт
+Порция compound-domain publication: обычные tq.metric публикуют ячейку и Candidate
+без single-owner row/catalog; anonymous type inputs создаются конструктором.
+Logical namespace members читаются из Names, их временные facade IDs больше не
+копируются в сохранённый namespace; editor_candidates читает текущие CellResults.
+Row/catalog adapter оставлен только для явно помеченных schema identity/contracts.
+Активны initial/file_entries и saved type/domain/error→repair регрессии без consumer Lua.
+--- комментарий над экспортом expression остаётся отдельным Step 4 gap, не физическим
+Step 5 deferral. В schema повторный экспорт
 заменён свободным alias display_name; D.8 duplicate regression остаётся активным.
 
 #### Дополнительная приёмка шага 4: вернуть ответы

@@ -143,6 +143,16 @@ impl Expr<CellId, Source, Source> {
     }
 }
 impl Source {
+    /// After resolving inputs, these populations retain constraints not present in their static type.
+    pub(crate) fn dynamic_population(&self, include_groups: bool) -> bool {
+        match self {
+            Source::Filter { .. } => true,
+            Source::Group { .. } => include_groups,
+            Source::Union(parts) => parts.iter().any(|part|part.dynamic_population(include_groups)),
+            Source::Product { left, right } => left.dynamic_population(include_groups) || right.dynamic_population(include_groups),
+            _ => false,
+        }
+    }
     fn visit_inputs(&self, visit: &mut impl FnMut(&CellId) -> Result<()>) -> Result<()> {
         match self {
             Source::Unit | Source::Nominal { .. } => Ok(()),

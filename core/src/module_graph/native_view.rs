@@ -114,21 +114,42 @@ impl Graph {
         Ok(facade)
     }
     pub(super) fn cell_view(&self, cell: &CellId, name: Option<&crate::storage::CellNameKey>) -> Result<u64> {
+        let facade=self.result_view(cell,name)?;
+        if let Some(name)=name {
+            if let Some(binding)=crate::context::with(|c|c.store.cell_candidates(&name.namespace,&name.name))?.into_iter().find(|binding|binding.cell==*cell) {
+                let mut body=crate::context::with(|c|c.store.read_definition(facade))?;
+                if body["kind"]=="Expression" {
+                    body["syntax"]["name"]=json!(name.name);body["syntax"]["doc"]=binding.metadata["explicit_doc"].clone();
+                    body["syntax"]["definition"]=binding.metadata["definition"].clone();
+                    crate::context::with(|c|{c.views.borrow_mut().insert(facade,body);});
+                }
+            }
+        }
+        Ok(facade)
+    }
+    fn result_view(&self, cell: &CellId, name: Option<&crate::storage::CellNameKey>) -> Result<u64> {
         let completed = crate::context::with(|c| c.store.cell_result_required(cell))?;
         let source = match &completed.value {
             OwnedValue::Set { source, .. } => source.as_ref(),
             OwnedValue::Metric(plan) => Some(&plan.source), _ => None,
         };
         if let Some(source) = source {
-            fn product(source: &crate::semantic_plan::values::Source) -> bool {
+            fn owned(source: &crate::semantic_plan::values::Source, graph: &Graph) -> Result<bool> {
                 use crate::semantic_plan::values::Source;
-                match source { Source::Product { .. } | Source::Union(_) => true,
-                    Source::Filter { input, .. } | Source::Group { input, .. } => product(input), _ => false }
+                Ok(match source {
+                    Source::Product { .. } | Source::Union(_) => true,
+                    Source::Filter { input, .. } | Source::Group { input, .. } => owned(input,graph)?,
+                    Source::Nominal { domain } => {
+                        let key=crate::context::with_sets(|sets|sets.with_scratch(|sets|domain.restore(sets)))?;
+                        !graph.named_types.get(&key).is_some_and(|cell|graph.projects.values().any(|p|p.dimensions.contains_key(&cell.0)))
+                    },
+                    _ => false,
+                })
             }
             let formula=crate::context::with(|c|c.store.cell_formula(cell))?.ok_or("missing owned view formula")?;
             let resolved=crate::semantic_plan::values::resolve_source(source,&formula,|id|crate::context::with(|c|Ok((
                 c.store.cell_formula(id)?.ok_or("missing owned source formula")?,c.store.cell_result_required(id)?.value))))?;
-            if product(&resolved) {return self.owned_reference_view(cell,&completed,name);}
+            if owned(&resolved,self)? {return self.owned_reference_view(cell,&completed,name);}
         }
         match (&completed.value, &completed.r#type) {
             (OwnedValue::Set { .. }, StaticType::Set(dtype)) => self.dimension_view(cell,dtype,name),
@@ -156,7 +177,7 @@ impl Graph {
             crate::context::with(|c|{c.views.borrow_mut().insert(facade,body);}); Ok(facade)
         } else {
             Ok(crate::context::with(|c|c.definition_view(json!({"kind":"Expression","cell":cell.0,"syntax":{
-                "dtype":facade,"project":project,"value":null,"owned_source":cell.0,"properties":properties,"shape":shape,"components":[]}}))))
+                "dtype":facade,"project":project,"value":null,"owned_source":cell.0,"properties":properties,"shape":shape,"memo_name":name,"components":[]}}))))
         }
     }
     fn expression_view(&self, cell: &CellId, result_type: &Type, name: Option<&crate::storage::CellNameKey>, shape: crate::model::MetricShape, properties: &crate::metric_create::Properties, unique: bool) -> Result<u64> {

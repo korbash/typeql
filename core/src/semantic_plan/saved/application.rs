@@ -83,7 +83,8 @@ impl Evaluator {
                 value.validate_inputs(&formula)?;
                 Ok((formula, value.value))
             })?;
-        let mut dynamic = matches!(resolved, Source::Filter { .. });
+        // Aggregation remains total on its key domain, including empty groups.
+        let mut dynamic = resolved.dynamic_population(false);
         if dynamic {
             if let Value::Set {
                 source: Some(source),

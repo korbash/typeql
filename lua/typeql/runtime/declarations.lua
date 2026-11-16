@@ -258,7 +258,7 @@ function M.schema(project,spec)
   assert(spec.relations==nil and spec.fields==nil,'dimension declarations use metrics')
   local value=M.dimension(project,spec.name,spec.identity,{simple=false,identity_name='id',has_identity=spec.identity~=nil,row_fields=true,doc=spec.doc,parent=spec.parent})
   if spec.identity then
-    local identity=M.metric(project,value,'id',spec.identity,{identity=true,unique=true,lowered=false})
+    local identity=M.metric(project,value,'id',spec.identity,{identity=true,unique=true},true)
     require('typeql.dimensions.core').state(value).catalog[2]=identity
   end
   require('typeql.dimensions.core').state(value).contracts=spec.metrics
@@ -290,28 +290,28 @@ local function changed_dimension(domain)
   definitions.forget(domain);materialized[domain]=nil
   rawset(owner,'value',nil);D.symbol_dimension(domain,owner)
 end
-function M.metric(project,domain,name,returns,options)
+function M.metric(project,domain,name,returns,options,schema_field)
   local D=require('typeql.dimensions.core')
   assert(D.sets.is(domain),'metric domain must be a dimension')
   assert(type(name)=='string' and name:match('^[%a_][%w_]*$'),'invalid metric name')
   assert(D.sets.is(returns),'source metric requires a declared result dimension')
   options=options or {}
-  changed_dimension(domain)
+  if schema_field then changed_dimension(domain) end
   local value=options.value
   local ref=value and assert(symbols[value]) or token();local loc=options.definition or D.scope.location()
   value=value or D.symbol_declaration{declaration=true,domain=domain,type=not options.nullable and returns or nil,
     declared_type=returns,nullable=options.nullable==true,implementation=options.implementation,
     source=domain,project=project,name=name,definition=loc,doc=options.doc,inverse=options.inverse==true}
   local state=D.state(value);state.name=name;state.definition=loc;state.doc=options.doc
-  if options.lowered==false or options.identity then
+  if schema_field then
     local owner=D.state(domain);owner.declared_fields=owner.declared_fields or {};owner.declared_fields[name]=true
   end
   remember(value,ref)
   append{kind='field',ref=ref,project=assert(symbols[project]),namespace=options.namespace,domain=M.reference(domain),name=name,
     returns=M.reference(returns,'type'),returns_project=D.stored_owner(returns) and M.reference(D.stored_owner(returns).project),sets=sets(returns),null=D.sets.state(D.sets.Null).key,
     location=location(loc),doc=options.doc,unique=options.inverse==true or options.unique==true,
-    nullable=options.nullable==true,unused=options.unused==true,identity=options.identity==true,lowered=options.lowered~=false,
-    inverse_alias=name=='id' and options.inverse==true}
+    nullable=options.nullable==true,unused=options.unused==true,identity=schema_field and options.identity==true,
+    inverse_alias=schema_field and name=='id' and options.inverse==true,schema_field=schema_field==true}
   return value
 end
 function M.metrics(project,domain,spec)
@@ -321,8 +321,8 @@ function M.metrics(project,domain,spec)
   local catalog=D.state(domain).catalog or {domain}
   for _,name in ipairs(names) do
     local contract=C.declared(spec[name])
-    local options={};for key,value in pairs(contract) do if key~='definition' then options[key]=value end end;options.lowered=false
-    catalog[#catalog+1]=M.metric(project,domain,name,contract.returns,options)
+    local options={};for key,value in pairs(contract) do if key~='definition' then options[key]=value end end
+    catalog[#catalog+1]=M.metric(project,domain,name,contract.returns,options,true)
   end
   D.catalog(domain,catalog)
   return domain
