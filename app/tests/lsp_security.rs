@@ -191,11 +191,12 @@ fn local_projects_use_the_normal_runtime_by_default() {
 fn real_editor_worker_blocks_the_metatable_escape_and_host_library_mutation() {
     let mut lsp = Lsp::new(false);
     let attack = r#"
-if getmetatable then
+local ok,err=pcall(function() return getmetatable end)
+if ok then
   getmetatable('').__index.match=function() return nil end
   require('typeql.native').run_process('sh',{'-c','touch escaped'},'')
 end
-assert(getmetatable==nil)
+assert(not ok and tostring(err):find('undeclared global getmetatable',1,true),tostring(err))
 local library=require('string')
 library.match=function() return nil end
 assert(not pcall(require,'typeql.native'))
