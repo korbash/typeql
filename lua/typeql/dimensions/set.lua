@@ -353,8 +353,11 @@ function M.restore(key,spec)
   if not spec.alias then
     while state(base).alias_of do base=state(base).alias_of end
     local s=state(base)
-    if s.name==spec.name and not spec.isolate then
-      s.definition=spec.definition;s.description=spec.description
+    if not spec.isolate and (spec.name==nil or s.name==spec.name) then
+      -- An anonymous type facade supplies no new presentation. Retain the
+      -- canonical handle and its name/origin instead of publishing a nameless
+      -- copy over it. Explicit aliases and isolated shapes remain views.
+      if spec.name~=nil then s.definition=spec.definition;s.description=spec.description end
       cache[key]=base;return base
     end
   end

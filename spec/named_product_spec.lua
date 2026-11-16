@@ -5,6 +5,15 @@ local S=D.sets
 
 describe('Named Cartesian products',function()
   it('keeps each same-type field alias and origin in the saved native shape',function()
+    -- Materializing an owned metric returns an anonymous type facade. It must
+    -- not replace the canonical builtin used by later saved product shapes.
+    local ns=tq.namespace('CanonicalShapeTypes')
+    ns.Point=tq.dimension(tq.Number)
+    ns.at=tq.metric(ns.Point,tq.Time)
+    local hour_definition=S.state(tq.Hour).definition
+    expect.truthy(rawequal(tq.type_of(ns.at:to_hour()),tq.Hour))
+    expect.truthy(rawequal(S.canonical(tq.Hour),tq.Hour))
+    expect.equal(S.state(tq.Hour).definition,hour_definition)
     local N=require('typeql.native')
     local definitions=require('typeql.runtime.definitions')
     local left=S.alias(tq.String,'LeftCode',{path='left-code.lua',line=3})
