@@ -155,6 +155,8 @@ impl Evaluator {
                 serde_json::from_value(formula.literals.clone())
                     .map_err(|_| "invalid unary operator")?,
             )
+        } else if method.is_some_and(super::super::dates::is_method) {
+            kernel::Operation::Date(super::super::dates::decode(method.unwrap(),&kind,&mut arguments)?)
         } else if let Some(method) = method {
             let descriptor = kernel::method(method, &kind, arguments.len()).ok_or_else(|| {
                 crate::CoreError::Internal(format!("saved call method {method} has no evaluator"))

@@ -169,13 +169,8 @@ impl Evaluator {
             } else {
                 let kind = LiteralKind::parse(literal["kind"].as_str().unwrap_or(""))?;
                 let value = &literal["value"];
-                let plan = super::literal(
-                    &mut self.sets,
-                    kind,
-                    value,
-                    Some(&expected),
-                    &self.types,
-                    false,
+                let plan = super::binary_literal(
+                    &mut self.sets, kind, value, &expected, &self.types,
                 )?;
                 let carrier = self.types.get(kind.builtin())?;
                 let dtype = if matches!(kind, LiteralKind::Null) {
@@ -278,6 +273,7 @@ impl Evaluator {
 #[cfg(test)]
 mod tests {
     mod aggregate;
+    mod dates;
     use super::*;
     use crate::{
         formula::Metadata, metric_create::Properties, semantic_plan::values::SetPlan, sets::Node,

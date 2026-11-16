@@ -8,6 +8,7 @@ type Result<T> = std::result::Result<T, crate::CoreError>;
 
 #[derive(Clone)]
 pub(crate) enum Operation {
+    Date(super::dates::Operation),
     Coalesce,
     Where,
     Choose,
@@ -77,6 +78,7 @@ impl Operation {
     pub(crate) fn transport(&self) -> (&'static str, Value) {
         use serde_json::json;
         match self {
+            Self::Date(_) => unreachable!("temporal methods use owned construction"),
             Self::Coalesce => ("coalesce", json!({})),
             Self::Where => ("where", json!({})),
             Self::Choose => ("choose", json!({})),
@@ -123,6 +125,7 @@ pub(crate) fn argument_type(
     types: &impl Builtins,
 ) -> Result<Option<String>> {
     Ok(match operation {
+        Operation::Date(_) => None,
         Operation::Where if position == 0 => Some(types.get("Bool")?.into()),
         Operation::Where | Operation::Choose => {
             let dtype = if matches!(operation, Operation::Where) { Some(receiver) } else { previous };
@@ -165,6 +168,7 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
 ) -> Result<Output<I, S, P, F, G>> {
     use Operation::*;
     let name = match operation {
+        Date(_) => "temporal method",
         Coalesce => "coalesce",
         Where => "where",
         Choose => "choose",
@@ -190,7 +194,9 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
     let mut returns = receiver.value.dtype.clone();
     let mut nullable = receiver.value.nullable || arguments.iter().any(|a| a.value.nullable);
     let mut guards = Guards::default();
+    let date_plan = if let Date(op)=operation {Some(super::dates::plan(e,op,&receiver,&arguments,types)?)}else{None};
     match operation {
+        Date(_) => { returns=date_plan.as_ref().unwrap().returns.clone(); }
         Where | Choose => {
             if arguments.len() != 2 {
                 return Err(format!("{name} expects two arguments").into());
@@ -373,7 +379,9 @@ pub(crate) fn apply<I: Clone, S: Clone, P, F, K: SourceKey, G: Clone>(
             })
         };
         let a = leaf(&receiver);
+        if let Some(plan)=&date_plan {return plan.expression(&receiver,&arguments,formula);}
         let node = match operation {
+            Date(_)=>unreachable!("temporal plan already built"),
             Where | Choose => {
                 let (condition, yes, no) = if matches!(operation, Where) {
                     (leaf(&arguments[0]), a, leaf(&arguments[1]))

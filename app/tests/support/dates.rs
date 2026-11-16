@@ -1,0 +1,39 @@
+//! Temporal method construction and provider-only saved substitutions.
+use super::*;
+fn provider(offset:u64,unit:&str,value_type:&str)->String {
+    format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.Input=tq.dimension(tq.Number)\ncore.base=tq.metric(core.Input,{value_type})\ncore.start=tq.metric(core.Input,tq.Time)\ncore.number=tq.metric(core.Input,tq.Number)\ncore.text=tq.metric(core.Input,tq.String | tq.Null)\ncore.duration=tq.metric(core.Input,tq.Hours)\ntq.use('core')\ncore.value=core.Input.base+core.Input.duration*{offset}\ncore.epoch=core.Input.number:to_datetime{{unit='{unit}'}}\nreturn true\n")
+}
+const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Input=tq.import('core','Input')\nlocal f=assert(io.open('date-consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nout.day=Input.value:to_day()\nout.month=Input.value:to_month()\nout.diff=Input.value:diff(Input.start,{unit='month'})\nout.epoch_day=Input.epoch:to_day()\nout.parsed=Input.text:to_date{format='YYYY-MM-DD'}\nout.zone=Input.value:to_timezone('Europe/Moscow')\nout.seconds=Input.duration:in_seconds()\nout.latest=Input.value:max():to_day()\nreturn true\n";
+fn inspect(model:&Model,report:&Value,name:&str)->Value {model.rpc("typeql/inspect",json!({"cell":named(report,"out",name)}))}
+fn provider_only(model:&Model,report:&Value) {
+    assert_eq!(report["attempt"]["modules"],json!(["demo.provider","demo.model"]),"{report}");
+    assert_eq!(report["attempt"]["modules_executed"],2);
+    assert_eq!(fs::read(model.0.join("date-consumer-calls")).unwrap(),b"x");
+}
+fn counters(report:&Value,modules:u64,cells:u64,writes:u64,deleted:u64) {
+    for (field,expected) in [("modules_executed",modules),("new_cells",cells),("writes",writes),("deleted_cells",deleted),("factory_calls",1),("constructor_calls",0),("barriers",0)] {
+        assert_eq!(report["attempt"][field],expected,"{field}: {}",report["attempt"]);
+    }
+}
+#[test]
+fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hover_without_consumer_lua() {
+    let first_provider=provider(1,"millisecond","tq.Time");
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/provider.lua",&first_provider),("demo/consumer.lua",CONSUMER)]);
+    let first=model.rebuild();assert_eq!(first["errors"],json!([]));eprintln!("date initial {}",first["attempt"]);counters(&first,3,62,1276,0);
+    for (name,needle) in [("day","Day"),("month","Month"),("diff","Number"),("epoch_day","Day"),("parsed","Day | Null"),("seconds","Integer"),("latest","Day")] {
+        let (label,hover)=hover_type(&model,"demo/consumer.lua",CONSUMER,&format!("out.{name}"));assert_eq!(label,needle,"{name}: {hover}");
+        let info=inspect(&model,&first,name);assert!(info["result"]["value"]["Metric"].is_object(),"{info}");
+    }
+    let old_day=inspect(&model,&first,"day");let old_epoch=inspect(&model,&first,"epoch_day");
+    let start=std::time::Instant::now();let body=model.save("demo/provider.lua",&provider(2,"millisecond","tq.Time"));assert_eq!(body["errors"],json!([]));provider_only(&model,&body);counters(&body,2,9,191,9);
+    let (_,hover)=hover_type(&model,"demo/consumer.lua",CONSUMER,"out.day");assert!(hover.contains("[`Day`]"),"{hover}");eprintln!("date body edit-to-hover {:?}: {}",start.elapsed(),body["attempt"]);
+    let body_day=inspect(&model,&body,"day");assert_ne!(named(&first,"out","day"),named(&body,"out","day"));assert_eq!(old_day["result"]["type_hash"],body_day["result"]["type_hash"]);assert_ne!(old_day["result"]["value"],body_day["result"]["value"]);
+    let unit=model.save("demo/provider.lua",&provider(2,"second","tq.Time"));assert_eq!(unit["errors"],json!([]));provider_only(&model,&unit);counters(&unit,2,3,52,3);eprintln!("date unit {}",unit["attempt"]);
+    let unit_epoch=inspect(&model,&unit,"epoch_day");assert_ne!(named(&body,"out","epoch_day"),named(&unit,"out","epoch_day"));assert_eq!(old_epoch["result"]["type_hash"],unit_epoch["result"]["type_hash"]);assert_ne!(old_epoch["result"]["value"],unit_epoch["result"]["value"]);
+    let failed=model.save("demo/provider.lua",&provider(2,"fortnight","tq.Time"));provider_only(&model,&failed);counters(&failed,2,3,56,3);assert!(failed["errors"].to_string().contains("to_datetime unit must be 'second' or 'millisecond'"),"{failed}");eprintln!("date invalid unit {}",failed["attempt"]);
+    let error=inspect(&model,&failed,"epoch_day");assert_eq!(error["result"]["value"]["Error"],"to_datetime unit must be 'second' or 'millisecond'");
+    let repaired=model.save("demo/provider.lua",&provider(2,"second","tq.Time"));assert_eq!(repaired["errors"],json!([]));provider_only(&model,&repaired);counters(&repaired,2,3,56,3);assert_eq!(named(&repaired,"out","epoch_day"),named(&unit,"out","epoch_day"));assert_eq!(inspect(&model,&repaired,"epoch_day")["result"],unit_epoch["result"]);eprintln!("date repair {}",repaired["attempt"]);
+    let typed=model.save("demo/provider.lua",&provider(2,"second","tq.Hour | tq.Null"));assert_eq!(typed["errors"],json!([]));provider_only(&model,&typed);counters(&typed,2,11,310,10);eprintln!("date type {}",typed["attempt"]);
+    let (label,hover)=hover_type(&model,"demo/consumer.lua",CONSUMER,"out.day");assert_eq!(label,"Day | Null","{hover}");
+    let latest=inspect(&model,&typed,"latest");assert_eq!(latest["result"]["type"]["Metric"]["domain"],json!({"Base":{"Builtin":"Unit"}}));
+}

@@ -405,13 +405,12 @@ pub(crate) fn binary(request: &Value) -> Result<Value> {
      -> Result<crate::metric_operation::Operand> {
         let kind = crate::semantic_plan::LiteralKind::parse(arg["kind"].as_str().unwrap_or(""))?;
         let plan = crate::context::with_sets(|engine| {
-            crate::semantic_plan::literal::<usize, usize, crate::formula::FormulaSource>(
+            crate::semantic_plan::binary_literal::<usize, usize, crate::formula::FormulaSource>(
                 engine,
                 kind,
                 &arg["literal"],
-                Some(expected.as_str().ok_or("missing expected type")?),
+                expected.as_str().ok_or("missing expected type")?,
                 &semantics,
-                false,
             )
         })?;
         let id = plan.plan.intern()?;

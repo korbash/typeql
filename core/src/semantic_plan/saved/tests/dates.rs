@@ -1,0 +1,560 @@
+use super::*;
+use crate::semantic_plan::{basic as kernel, dates};
+use crate::temporal::Builtins;
+fn temporal_types() -> (BTreeMap<String, Type>, Type) {
+    use crate::semantic_plan::identity::{BaseIdentity as B, BuiltinKind as K};
+    let (mut types, item) = setup();
+    for (name, kind) in [
+        ("Unit", K::Unit),
+        ("Time", K::Time),
+        ("TimeOfDay", K::TimeOfDay),
+        ("Duration", K::Duration),
+        ("CalendarDuration", K::CalendarDuration),
+    ] {
+        types.insert(name.into(), Type::Base(B::Builtin(kind)));
+    }
+    let mut sets = crate::sets::Engine::default();
+    let mut refine = |name: &str, parent: &str, temporal: &str, unit: &str, step: Option<f64>| {
+        let mut node = Node::syntax(name.into(), "refinement");
+        node.parent = types[parent].restore(&mut sets).unwrap();
+        node.temporal = temporal.into();
+        node.unit = unit.into();
+        node.step = step;
+        let key = sets.insert(node).unwrap();
+        types.insert(name.into(), Type::capture(&sets, &key).unwrap());
+    };
+    for (name, parent, unit, step) in [
+        ("Second", "Time", "second", Some(1.)),
+        ("Minute", "Second", "minute", Some(60.)),
+        ("Hour", "Minute", "hour", Some(3600.)),
+        ("Day", "Hour", "day", Some(86400.)),
+        ("Week", "Day", "week", Some(604800.)),
+        ("Month", "Day", "month", None),
+        ("Quarter", "Month", "quarter", None),
+        ("Year", "Quarter", "year", None),
+    ] {
+        refine(name, parent, "instant", unit, step);
+    }
+    for (name, parent, step) in [
+        ("Seconds", "Duration", 1.),
+        ("Minutes", "Seconds", 60.),
+        ("Hours", "Minutes", 3600.),
+        ("Days", "Hours", 86400.),
+        ("Weeks", "Days", 604800.),
+    ] {
+        refine(name, parent, "duration", "", Some(step));
+    }
+    for (name, parent, step) in [
+        ("Months", "CalendarDuration", 1.),
+        ("Quarters", "Months", 3.),
+        ("Years", "Quarters", 12.),
+    ] {
+        refine(name, parent, "calendar", "", Some(step));
+    }
+    types.insert("Date".into(), types["Day"].clone());
+    (types, item)
+}
+fn scalar(
+    cells: &mut Cells,
+    domain: &CellId,
+    item: &Type,
+    dtype: &Type,
+    v: Json,
+    nullable: bool,
+) -> CellId {
+    let expr = Expr::Node(Box::new(Expression::Literal {
+        meta: Metadata::default(),
+        value: v.clone(),
+    }));
+    insert(
+        cells,
+        CellFormula {
+            operation: "test-date".into(),
+            inputs: vec![CellInput::Cell(domain.clone())],
+            literals: json!({"value":v,"type":dtype}),
+        },
+        Completed::new(
+            Value::Metric(MetricPlan {
+                shape: crate::model::MetricShape::Scalar,
+                source: Source::Input(domain.clone()),
+                expression: expr.clone(),
+                formula: expr,
+                properties: Properties {
+                    nullable,
+                    unused: false,
+                    unused_origins: None,
+                },
+                unique: false,
+            }),
+            StaticType::Metric(MetricType {
+                domain: item.clone(),
+                result: dtype.clone(),
+            }),
+        )
+        .unwrap(),
+    )
+}
+fn call(receiver: &CellId, method: &str, args: Json, peers: &[CellId]) -> CellFormula {
+    CellFormula {
+        operation: "call".into(),
+        inputs: std::iter::once(receiver.clone())
+            .chain(peers.iter().cloned())
+            .map(CellInput::Cell)
+            .collect(),
+        literals: json!({"method":method,"arguments":args}),
+    }
+}
+fn result_is(e: &mut Evaluator, c: &Completed, t: &Type, nullable: bool) {
+    let StaticType::Metric(dtype) = &c.r#type else {
+        panic!("{c:?}")
+    };
+    let actual = dtype.result.restore(&mut e.sets).unwrap();
+    let mut expected = t.restore(&mut e.sets).unwrap();
+    if nullable {
+        expected = e
+            .sets
+            .combine("union", &expected, e.types.get("Null").unwrap())
+            .unwrap();
+    }
+    assert!(
+        e.sets.subtype(&actual, &expected).unwrap() && e.sets.subtype(&expected, &actual).unwrap(),
+        "{actual} != {expected}"
+    );
+    let Value::Metric(p) = &c.value else {
+        panic!("metric")
+    };
+    assert_eq!(p.properties.nullable, nullable);
+}
+#[test]
+fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_nullable_operands() {
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let domain = domain(&mut cells, &item);
+    for nullable in [false, true] {
+        let mut dtype = types["Time"].clone();
+        if nullable {
+            let t = dtype.restore(&mut e.sets).unwrap();
+            let t = e
+                .sets
+                .combine("union", &t, e.types.get("Null").unwrap())
+                .unwrap();
+            dtype = Type::capture(&e.sets, &t).unwrap();
+        }
+        let time = scalar(
+            &mut cells,
+            &domain,
+            &item,
+            &dtype,
+            json!("2026-06-01T12:34:56Z"),
+            nullable,
+        );
+        for (method, expected) in [
+            ("to_second", "Second"),
+            ("to_minute", "Minute"),
+            ("to_hour", "Hour"),
+            ("to_day", "Day"),
+            ("to_week", "Week"),
+            ("to_month", "Month"),
+            ("to_quarter", "Quarter"),
+            ("to_year", "Year"),
+            ("to_date", "Day"),
+            ("to_datetime", "Time"),
+            ("to_time", "TimeOfDay"),
+        ] {
+            let formula = call(&time, method, json!([]), &[]);
+            let result = evaluate(&mut e, &formula, &cells);
+            result_is(&mut e, &result, &types[expected], nullable);
+            result.validate_inputs(&formula).unwrap();
+            let input = Input {
+                cell: time.clone(),
+                formula: cells[&time].0.clone(),
+                value: cells[&time].1.clone(),
+            };
+            let receiver = e
+                .basic_input(&input, &mut |id| Ok(cells[id].clone()))
+                .unwrap();
+            let operation =
+                kernel::Operation::Date(dates::decode(method, "datetime", &mut vec![]).unwrap());
+            let direct: kernel::Output<_, _, Source, Source, _> =
+                kernel::apply(&mut e.sets, &operation, receiver, vec![], &e.types, None).unwrap();
+            let Value::Metric(plan) = &result.value else {
+                panic!("metric")
+            };
+            assert_eq!(
+                serde_json::to_value(&plan.expression).unwrap(),
+                serde_json::to_value(expression(direct.value.expression).unwrap()).unwrap()
+            );
+            assert!(matches!(&plan.source,Source::Input(id) if id==&time));
+        }
+        for args in [
+            json!([{"kind":"string","value":"month"}]),
+            json!([{"kind":"table","entries":{"s:unit":{"kind":"string","value":"month"}}}]),
+            json!([]),
+        ] {
+            let mut full = vec![json!({"input":1})];
+            full.extend(args.as_array().unwrap().iter().cloned());
+            let f = call(&time, "diff", json!(full), std::slice::from_ref(&time));
+            let r = evaluate(&mut e, &f, &cells);
+            result_is(&mut e, &r, &types["Number"], nullable);
+        }
+        let f = call(
+            &time,
+            "to_timezone",
+            json!([{"kind":"string","value":"Europe/Moscow"}]),
+            &[],
+        );
+        let r = evaluate(&mut e, &f, &cells);
+        result_is(&mut e, &r, &types["Time"], nullable);
+    }
+    for (input, method, args, expected) in [
+        ("String", "to_datetime", json!([]), "Time"),
+        ("String", "to_date", json!([]), "Day"),
+        ("String", "to_time", json!([]), "TimeOfDay"),
+        (
+            "String",
+            "to_datetime",
+            json!([{"kind":"table","entries":{"s:format":{"kind":"string","value":"YYYY-MM-DD"}}}]),
+            "Time",
+        ),
+        (
+            "Number",
+            "to_datetime",
+            json!([{"kind":"string","value":"second"}]),
+            "Time",
+        ),
+        (
+            "Number",
+            "to_datetime",
+            json!([{"kind":"table","entries":{"s:unit":{"kind":"string","value":"millisecond"}}}]),
+            "Time",
+        ),
+        ("TimeOfDay", "to_hour", json!([]), "Number"),
+        ("Hours", "in_seconds", json!([]), "Integer"),
+        ("Duration", "in_seconds", json!([]), "Number"),
+        ("Months", "in_months", json!([]), "Integer"),
+        ("Month", "to_day", json!([]), "Month"),
+        ("Hour", "to_minute", json!([]), "Hour"),
+        ("Day", "to_datetime", json!([]), "Day"),
+        ("Null", "to_date", json!([]), "Null"),
+    ] {
+        let receiver = scalar(
+            &mut cells,
+            &domain,
+            &item,
+            &types[input],
+            if input == "String" {
+                json!("2026-06-01")
+            } else {
+                json!(0)
+            },
+            input == "Null",
+        );
+        let f = call(&receiver, method, args, &[]);
+        let r = evaluate(&mut e, &f, &cells);
+        result_is(&mut e, &r, &types[expected], input == "Null");
+        if input == "Number" && f.literals.to_string().contains("millisecond") {
+            let Value::Metric(plan) = &r.value else {
+                panic!()
+            };
+            assert!(
+                matches!(&plan.expression,Expr::Node(n) if matches!(n.as_ref(),Expression::Call{arguments,..} if matches!(&arguments[0],Expr::Node(n) if matches!(n.as_ref(),Expression::Binary{operator:Operator::Divide,..}))))
+            );
+        }
+    }
+    // Null value inputs remain strict through format and timezone operands.
+    let null = scalar(
+        &mut cells,
+        &domain,
+        &item,
+        &types["Null"],
+        json!(null),
+        true,
+    );
+    let text = scalar(
+        &mut cells,
+        &domain,
+        &item,
+        &types["String"],
+        json!("2026-06-01"),
+        false,
+    );
+    let instant = scalar(
+        &mut cells,
+        &domain,
+        &item,
+        &types["Time"],
+        json!("2026-06-01"),
+        false,
+    );
+    for f in [
+        call(
+            &text,
+            "to_date",
+            json!([{"kind":"table","entries":{"s:format":{"input":1}}}]),
+            std::slice::from_ref(&null),
+        ),
+        call(
+            &instant,
+            "to_timezone",
+            json!([{"input":1}]),
+            std::slice::from_ref(&null),
+        ),
+    ] {
+        let r = evaluate(&mut e, &f, &cells);
+        result_is(&mut e, &r, &types["Null"], true);
+    }
+    // Typed and literal arguments use the same source/argument rules.
+    let string = scalar(
+        &mut cells,
+        &domain,
+        &item,
+        &types["String"],
+        json!("2026-06-01"),
+        false,
+    );
+    let format = scalar(
+        &mut cells,
+        &domain,
+        &item,
+        &types["String"],
+        json!("YYYY-MM-DD"),
+        false,
+    );
+    let f = call(
+        &string,
+        "to_date",
+        json!([{"kind":"table","entries":{"s:format":{"input":1}}}]),
+        &[format],
+    );
+    let r = evaluate(&mut e, &f, &cells);
+    result_is(&mut e, &r, &types["Day"], false);
+    let time = scalar(
+        &mut cells,
+        &domain,
+        &item,
+        &types["Time"],
+        json!("2026-06-01"),
+        false,
+    );
+    let f = call(
+        &time,
+        "diff",
+        json!([{"kind":"string","value":"2026-05-01"}]),
+        &[],
+    );
+    let r = evaluate(&mut e, &f, &cells);
+    assert!(
+        matches!(r.value,Value::Error(cause) if cause.contains("diff start expects a temporal metric"))
+    );
+}
+#[test]
+fn saved_temporal_errors_retain_causes_and_repair_and_equal_types_keep_distinct_sources() {
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let d = domain(&mut cells, &item);
+    for (input, method, args, cause) in [
+        ("Number", "to_datetime", json!([]), "requires unit"),
+        (
+            "Number",
+            "to_datetime",
+            json!([{"kind":"string","value":"week"}]),
+            "unit must be",
+        ),
+        (
+            "Time",
+            "diff",
+            json!([{"kind":"number","value":1}]),
+            "diff start expects",
+        ),
+        (
+            "Time",
+            "diff",
+            json!([{"input":0},{"kind":"string","value":"fortnight"}]),
+            "unsupported date difference",
+        ),
+        (
+            "Time",
+            "to_timezone",
+            json!([{"kind":"string","value":""}]),
+            "non-empty timezone",
+        ),
+        ("Duration", "in_months", json!([]), "calendar duration"),
+        (
+            "String",
+            "to_date",
+            json!([{"kind":"table","entries":{"s:format":{"kind":"number","value":1}}}]),
+            "format must be a string",
+        ),
+    ] {
+        let a = scalar(&mut cells, &d, &item, &types[input], json!(0), false);
+        let f = call(&a, method, args, &[]);
+        let error = evaluate(&mut e, &f, &cells);
+        let Value::Error(actual) = &error.value else {
+            panic!("{input} {method}: {error:?}")
+        };
+        assert!(actual.contains(cause), "{actual}");
+        let id = insert(&mut cells, f, error.clone());
+        let downstream = call(&id, "to_date", json!([]), &[]);
+        assert_eq!(
+            serde_json::to_value(evaluate(&mut e, &downstream, &cells).value).unwrap(),
+            serde_json::to_value(error.value).unwrap()
+        );
+    }
+    let a = scalar(
+        &mut cells,
+        &d,
+        &item,
+        &types["Time"],
+        json!("2026-06-01"),
+        false,
+    );
+    let b = scalar(
+        &mut cells,
+        &d,
+        &item,
+        &types["Time"],
+        json!("2026-07-01"),
+        false,
+    );
+    let fa = call(&a, "to_month", json!([]), &[]);
+    let fb = call(&b, "to_month", json!([]), &[]);
+    let ra = evaluate(&mut e, &fa, &cells);
+    let rb = evaluate(&mut e, &fb, &cells);
+    assert_eq!(ra.type_hash, rb.type_hash);
+    assert_ne!(fa.id().unwrap(), fb.id().unwrap());
+    assert_ne!(
+        serde_json::to_value(&ra.value).unwrap(),
+        serde_json::to_value(&rb.value).unwrap()
+    );
+    let invalid = call(&a, "diff", json!([{"kind":"number","value":0}]), &[]);
+    assert!(matches!(
+        evaluate(&mut e, &invalid, &cells).value,
+        Value::Error(_)
+    ));
+    let repaired = call(&a, "diff", json!([{"input":1}]), &[b]);
+    result_is(
+        &mut e,
+        &evaluate(&mut Evaluator::new(&types).unwrap(), &repaired, &cells),
+        &types["Number"],
+        false,
+    );
+}
+#[test]
+fn saved_date_after_filtered_temporal_max_preserves_owned_group_source_and_arithmetic() {
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let d = domain(&mut cells, &item);
+    let a = scalar(
+        &mut cells,
+        &d,
+        &item,
+        &types["Hour"],
+        json!("2026-06-01T12:00:00Z"),
+        false,
+    );
+    let filtered = {
+        let (mut f, mut c) = cells[&a].clone();
+        f.literals["filter"] = json!(true);
+        let Value::Metric(p) = &mut c.value else {
+            panic!()
+        };
+        p.source = Source::Filter {
+            input: Box::new(Source::Input(d.clone())),
+            predicate: Expr::Node(Box::new(Expression::Literal {
+                meta: Metadata::default(),
+                value: json!(true),
+            })),
+        };
+        insert(&mut cells, f, c)
+    };
+    let f = call(&filtered, "max", json!([]), &[]);
+    let result = evaluate(&mut e, &f, &cells);
+    let max = insert(&mut cells, f, result);
+    let round = call(&max, "to_day", json!([]), &[]);
+    let r = evaluate(&mut e, &round, &cells);
+    result_is(&mut e, &r, &types["Day"], false);
+    let Value::Metric(p) = &r.value else { panic!() };
+    let source = crate::semantic_plan::values::resolve_source(&p.source, &round, |id| {
+        Ok((cells[id].0.clone(), cells[id].1.value.clone()))
+    })
+    .unwrap();
+    assert!(
+        matches!(source,Source::Group{input,..} if matches!(input.as_ref(),Source::Filter{..}))
+    );
+    let plain_max_formula = call(&a, "max", json!([]), &[]);
+    let plain_max = evaluate(&mut e, &plain_max_formula, &cells);
+    let plain_max = insert(&mut cells, plain_max_formula, plain_max);
+    let plain_date = evaluate(&mut e, &call(&plain_max, "to_day", json!([]), &[]), &cells);
+    assert_eq!(plain_date.type_hash, r.type_hash);
+    assert_ne!(
+        serde_json::to_value(plain_date.value).unwrap(),
+        serde_json::to_value(r.value).unwrap()
+    );
+    let duration = scalar(&mut cells, &d, &item, &types["Hours"], json!(7200), false);
+    let plus = add(&a, &duration);
+    let r = evaluate(&mut e, &plus, &cells);
+    result_is(&mut e, &r, &types["Hour"], false);
+    let elapsed = CellFormula {
+        operation: "binary".into(),
+        inputs: vec![CellInput::Cell(a.clone()), CellInput::Cell(a)],
+        literals: json!({"operator":"-","literals":[null,null]}),
+    };
+    let r = evaluate(&mut e, &elapsed, &cells);
+    result_is(&mut e, &r, &types["Hours"], false);
+    let bad = add(&filtered, &filtered);
+    assert!(
+        matches!(evaluate(&mut e,&bad,&cells).value,Value::Error(cause) if cause.contains("timestamp + timestamp"))
+    );
+}
+
+#[test]
+fn saved_temporal_binary_literals_and_cells_reach_the_same_validator() {
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let d = domain(&mut cells, &item);
+    let hour = scalar(
+        &mut cells,
+        &d,
+        &item,
+        &types["Hour"],
+        json!("2026-06-01T12:00:00Z"),
+        false,
+    );
+    let number = scalar(&mut cells, &d, &item, &types["Integer"], json!(1), false);
+    let numeric = add(&hour, &number);
+    let literal = CellFormula {
+        operation: "binary".into(),
+        inputs: vec![CellInput::Cell(hour.clone())],
+        literals: json!({"operator":"+","literals":[null,{"kind":"number","value":1}]}),
+    };
+    let typed = evaluate(&mut e, &numeric, &cells);
+    let raw = evaluate(&mut e, &literal, &cells);
+    assert!(
+        matches!(&typed.value,Value::Error(cause) if cause=="a timestamp accepts a duration; timestamp + timestamp is undefined")
+    );
+    assert_eq!(
+        serde_json::to_value(typed).unwrap(),
+        serde_json::to_value(raw).unwrap()
+    );
+    // Fixing the operand to a duration repairs the operation without changing
+    // the arithmetic body; numeric duration scaling keeps its precision.
+    let hours = scalar(&mut cells, &d, &item, &types["Hours"], json!(3600), false);
+    let repaired = evaluate(&mut e, &add(&hour, &hours), &cells);
+    result_is(&mut e, &repaired, &types["Hour"], false);
+    let scale = CellFormula {
+        operation: "binary".into(),
+        inputs: vec![CellInput::Cell(hours)],
+        literals: json!({"operator":"*","literals":[null,{"kind":"number","value":2}]}),
+    };
+    let scaled = evaluate(&mut e, &scale, &cells);
+    result_is(&mut e, &scaled, &types["Hours"], false);
+    // Comparisons retain their nominal/receiver anchoring and diagnostics.
+    let compare = call(&hour, "eq", json!([{"kind":"number","value":1}]), &[]);
+    assert!(
+        matches!(evaluate(&mut e,&compare,&cells).value,Value::Error(cause) if cause.contains("literal type")&&cause.contains("incompatible"))
+    );
+}

@@ -4,6 +4,7 @@ use crate::formula::{Expression, FormulaSource, Metadata, Operator};
 pub(crate) mod identity;
 pub(crate) mod saved;
 pub(crate) mod basic;
+pub(crate) mod dates;
 pub(crate) mod product;
 pub(crate) mod aggregate;
 pub(crate) mod inference;
@@ -418,6 +419,16 @@ pub(crate) struct LiteralValue<I, P, S> {
     pub nullable: bool,
 }
 /// Literal checks and construction are shared by native calls and saved inputs.
+/// Arithmetic temporal operands retain the literal's actual carrier. A plain
+/// number cannot become an instant or duration merely by sharing its receiver.
+/// Other anchoring (including nominal comparisons) stays with its caller.
+pub(crate) fn binary_literal<I,P,S>(
+    engine:&mut crate::sets::Engine,kind:LiteralKind,value:&serde_json::Value,
+    expected:&str,types:&impl crate::temporal::Builtins,
+)->Result<LiteralValue<I,P,S>,crate::CoreError> {
+    let expected=if crate::temporal::is_temporal(engine,expected,types)? {None}else{Some(expected)};
+    literal(engine,kind,value,expected,types,false)
+}
 pub(crate) fn literal<I, P, S>(
     engine: &mut crate::sets::Engine,
     kind: LiteralKind,

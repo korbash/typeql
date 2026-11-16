@@ -111,18 +111,6 @@ fn nullable(
         Ok(t.into())
     }
 }
-fn plan(
-    engine: &mut Engine,
-    mut value: Value,
-    t: &str,
-    a: &str,
-    b: Option<&str>,
-    request: &impl Builtins,
-) -> Result<Value, crate::CoreError> {
-    value["type"] = json!(nullable(engine, t, a, b, request)?);
-    Ok(value)
-}
-
 pub(crate) fn duration_value(
     engine: &Engine,
     dtype: &str,
@@ -300,74 +288,53 @@ pub(crate) fn binary(
     }
     Err(format!("incompatible temporal operands for {op}").into())
 }
+#[derive(Clone, Debug)]
+pub(crate) struct MethodPlan {
+    pub call: Option<String>,
+    pub returns: String,
+    pub cast: bool,
+}
+impl MethodPlan {
+    fn transport(self) -> Value {
+        match self.call {
+            Some(call) => json!({"action":"round","call":call,"type":self.returns}),
+            None if self.cast => json!({"action":"cast","type":self.returns}),
+            None => json!({"action":"identity"}),
+        }
+    }
+}
+/// UTC precision and duration-unit rules shared with owned scalar calls.
+pub(crate) fn method(engine:&mut Engine,input:&str,key:&str,types:&impl Builtins)->Result<Option<MethodPlan>,crate::CoreError> {
+    let Some(i)=info(engine,input,types)? else{return Ok(None)};
+    let target=key.strip_prefix("to_").map(|v|if v=="date"{"day"}else{v});
+    if let Some(unit)=target {
+        let mut chars=unit.chars();
+        let name=chars.next().map(|v|v.to_uppercase().to_string()+chars.as_str()).unwrap_or_default();
+        if i.kind=="instant" && INSTANTS[..INSTANTS.len()-1].contains(&name.as_str()) {
+            let target=types.get(&name)?;
+            let current=clean(engine,input,types)?;
+            return Ok(Some(if engine.subtype(&current,target)? {
+                MethodPlan{call:None,returns:input.into(),cast:false}
+            } else {
+                MethodPlan{call:Some(if unit=="week"{"utc_week".into()}else{format!("utc_period_{unit}")}),returns:nullable(engine,target,input,None,types)?,cast:false}
+            }));
+        }
+    }
+    if i.kind=="instant" && key=="to_datetime" {return Ok(Some(MethodPlan{call:None,returns:input.into(),cast:false}));}
+    let result=match (key,i.kind) {
+        ("in_seconds","duration")=>Some(if i.step.is_some(){"Integer"}else{"Number"}),
+        ("in_months","calendar")=>Some("Integer"),
+        _=>None,
+    };
+    result.map(|name|Ok(MethodPlan{call:None,returns:types.get(name)?.into(),cast:true})).transpose()
+}
 pub(crate) fn analyze(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
     let a = request["left"].as_str().unwrap_or("0");
     let b = request["right"].as_str().unwrap_or("0");
     match request["method"].as_str().unwrap_or("") {
         "temporal_info" => Ok(json!(info(engine, a, request)?)),
         "temporal_accepts" => Ok(json!(accepts_literal(engine,a,&request["value"],request)?)),
-        "temporal_method" => {
-            let Some(i) = info(engine, a, request)? else {
-                return Ok(Value::Null);
-            };
-            let key = request["name"].as_str().unwrap_or("");
-            let unit = key
-                .strip_prefix("to_")
-                .map(|v| if v == "date" { "day" } else { v });
-            if let Some(unit) = unit {
-                let mut chars = unit.chars();
-                let name = chars
-                    .next()
-                    .map(|v| v.to_uppercase().to_string() + chars.as_str())
-                    .unwrap_or_default();
-                if i.kind == "instant" && INSTANTS.contains(&name.as_str()) {
-                    let target = builtin(request, &name)?;
-                    let current = clean(engine, a, request)?;
-                    if engine.subtype(&current, target)? {
-                        return Ok(json!({"action":"identity"}));
-                    }
-                    return plan(
-                        engine,
-                        json!({"action":"round","call":if unit=="week"{"utc_week".into()}else{format!("utc_period_{unit}")}}),
-                        target,
-                        a,
-                        None,
-                        request,
-                    );
-                }
-            }
-            if i.kind == "instant" && key == "to_datetime" {
-                return Ok(json!({"action":"identity"}));
-            }
-            if key == "in_seconds" && i.kind == "duration" {
-                return plan(
-                    engine,
-                    json!({"action":"cast"}),
-                    builtin(
-                        request,
-                        if i.step.is_some() {
-                            "Integer"
-                        } else {
-                            "Number"
-                        },
-                    )?,
-                    a,
-                    None,
-                    request,
-                );
-            }
-            if key == "in_months" && i.kind == "calendar" {
-                return plan(
-                    engine,
-                    json!({"action":"cast"}),
-                    builtin(request, "Integer")?,
-                    a,
-                    None,
-                    request,
-                );
-            }
-            Ok(Value::Null)
-        }
+        "temporal_method" => Ok(method(engine,a,request["name"].as_str().unwrap_or(""),request)?.map(MethodPlan::transport).unwrap_or(Value::Null)),
         "temporal_operation" => Ok(operation(engine,request["name"].as_str().unwrap_or(""),a,request["raw_type"].as_str().unwrap_or("0"),request)?.map(Value::String).unwrap_or(Value::Null)),
         "temporal_binary" => Ok(binary(
             engine,

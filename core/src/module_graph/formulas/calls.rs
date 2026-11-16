@@ -56,7 +56,7 @@ impl Graph {
         }
         if let Some(method) = callee.method.clone() {
             let name = method.as_str();
-            if crate::semantic_plan::aggregate::is_method(name) { return self.product_value(record); }
+            if crate::semantic_plan::aggregate::is_method(name) || crate::semantic_plan::dates::is_method(name) { return self.product_value(record); }
             let formula_arguments =
                 self.argument_formula(&Value::Array(arguments.clone()), &mut inputs)?;
             if name == "inverse" {

@@ -11,43 +11,6 @@ impl Graph {
     ) -> Result<()> {
         let method = callee.method.clone().ok_or("missing method name")?;
         let name = method.as_str();
-        let mut temporal = self.semantics()?;
-        temporal["method"] = json!("temporal_method");
-        temporal["left"] = json!(callee.dtype);
-        temporal["name"] = json!(name);
-        let temporal = crate::set_requests::evaluate(&temporal)?["value"].clone();
-        if temporal.is_object() {
-            let (raw, dtype) = if temporal["action"] == "identity" {
-                (callee.raw, callee.dtype.clone())
-            } else {
-                let dtype = text(&temporal["type"])?.to_owned();
-                let raw = if temporal["action"] == "round" {
-                    let mut semantics = self.semantics()?;
-                    semantics["left"] = json!(callee.dtype);
-                    metric_id(&crate::metric_operation::apply(
-                        crate::metric_operation::Operation::Call,
-                        callee.raw,
-                        &[],
-                        &json!({"call":temporal["call"],"returns":dtype}),
-                        &semantics,
-                        None,
-                    )?)?
-                } else {
-                    self.clone_formula(callee.raw, &dtype, &Value::Null)?
-                };
-                (raw, dtype)
-            };
-            return self.expression_result(
-                record,
-                &callee,
-                raw,
-                &dtype,
-                "call",
-                inputs,
-                json!({"method":name,"arguments":formula_arguments}),
-                None,
-            );
-        }
         if matches!(
             name,
             "filter" | "assign" | "select" | "drop" | "rename" | "alias" | "nest"
