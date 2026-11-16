@@ -281,6 +281,7 @@ mod tests {
     mod aggregate;
     mod application;
     mod projection;
+    mod dimension_product;
     mod dates;
     mod membership;
     use super::*;

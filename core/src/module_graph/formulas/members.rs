@@ -32,7 +32,16 @@ impl Graph {
         }
         if record["access"] != "ops" {
             let formula = self.member_formula(record, &receiver, Value::Null)?;
-            if formula.literals["projection"] == true {
+            let owned_member = receiver.raw == 0 && (formula.literals["path"].is_array()
+                || formula.literals["lookup"]["condition"].is_object() || {
+                let available = self.operation_interface(&receiver)?;
+                !["functions", "common_functions"].iter().flat_map(|key|available[key].as_array().into_iter().flatten())
+                    .any(|operation| operation["kind"] != "operator" && operation["name"] == name)
+            });
+            if receiver.raw == 0 && !owned_member && formula.literals["projection"] != true {
+                return self.method(record, receiver, name, false);
+            }
+            if formula.literals["projection"] == true || owned_member {
                 let cell = complete_record(record, formula)?;
                 let facade = self.cell_view(&cell, None)?;
                 self.cells.insert(facade, cell);
@@ -243,9 +252,13 @@ impl Graph {
         Ok(())
     }
     pub(super) fn operation_interface(&self, receiver: &Expression) -> Result<Value> {
-        let raw = crate::catalog::metric_data(receiver.raw)?;
-        let mut storage = storage(&raw.dtype)?;
-        if raw.shape == crate::catalog::MetricShape::Row {
+        let (dtype, shape) = if receiver.raw == 0 {
+            let completed=crate::context::with(|c|c.store.cell_result_required(&receiver.cell))?;
+            let shape=match completed.value {crate::semantic_plan::values::Value::Metric(plan)=>plan.shape,_=>crate::model::MetricShape::Row};
+            (receiver.dtype.clone(),shape)
+        } else {let raw=crate::catalog::metric_data(receiver.raw)?;(raw.dtype.clone(),raw.shape)};
+        let mut storage = storage(&dtype)?;
+        if shape == crate::catalog::MetricShape::Row {
             let groups = storage["capabilities"]
                 .as_array_mut()
                 .ok_or("missing row operation groups")?;
@@ -260,7 +273,7 @@ impl Graph {
         temporal["left"] = json!(receiver.dtype);
         let temporal = crate::set_requests::evaluate(&temporal)?["value"].clone();
         crate::operations::evaluate(
-            &json!({"method":"interface","groups":storage["capabilities"],"kind":storage["kind"],"shape":raw.shape,
+            &json!({"method":"interface","groups":storage["capabilities"],"kind":storage["kind"],"shape":shape,
             "dimension_kind":if receiver.dimension{"dimension"}else{"expression"},"temporal_kind":if receiver.dimension{Value::Null}else{temporal["kind"].clone()}}),
         )
     }

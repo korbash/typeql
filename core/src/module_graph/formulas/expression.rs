@@ -2,7 +2,12 @@
 use super::*;
 impl Graph {
     pub(in crate::module_graph) fn expression(&self, reference: &Value) -> Result<Expression> {
-        let id = integer(&self.resolve(reference)?)?;
+        let resolved = self.resolve(reference)?;
+        let id = if reference.get("$typeql_name").is_some() || resolved.is_string() {
+            let cell = if let Some(binding) = reference.get("$typeql_name") {self.name_type_input(binding)?}
+                else {type_cell(text(&resolved)?, &self.named_types)?};
+            self.cell_view(&cell, None)?
+        } else {integer(&resolved)?};
         // Method and namespace wrappers use their stored receiver on hot and cold reads.
         if let Some(value) = self
             .expressions
@@ -43,7 +48,7 @@ impl Graph {
             Some("Dimension") => {
                 let owner = &spec["owner"];
                 (
-                    integer(&read(integer(&owner["value"])?)?["native_id"])?,
+                    if owner["value"].is_null() {0} else {integer(&read(integer(&owner["value"])?)?["native_id"])?},
                     text(&spec["key"])?.into(),
                     integer(&owner["project"])?,
                     Some(id),
@@ -54,7 +59,7 @@ impl Graph {
             Some("Expression") => {
                 let syntax = &spec["syntax"];
                 (
-                    integer(&syntax["value"])?,
+                    syntax["value"].as_u64().unwrap_or(0),
                     key(integer(&syntax["dtype"])?)?,
                     syntax["project"]
                         .as_u64()

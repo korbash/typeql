@@ -45,7 +45,10 @@ impl Evaluator {
     )->Result<Selection> {
         if formula.operation=="scope" {return self.select_scope(formula,None,name,fetch);}
         let mut base=formula.clone();
-        if let Some(literals) = base.literals.as_object_mut() { literals.remove("projection"); }
+        if let Some(literals) = base.literals.as_object_mut() {
+            literals.remove("projection");
+            if base.operation == "member" { literals.remove("path"); }
+        }
         if let Some(lookup)=base.literals.get_mut("lookup").and_then(serde_json::Value::as_object_mut) {lookup.remove("condition");}
         let mut decision=self.select_candidates(&base,&mut name,&mut fetch)?;
         if decision.formula.literals["lookup"]["condition"].is_object() {return Ok(decision);}
@@ -122,7 +125,7 @@ impl Evaluator {
         // A named component is structural even when an imported metric has
         // that spelling. Positional sides retain ordinary metric precedence.
         use crate::temporal::Builtins;
-        let structural = if formula.operation == "member" && matches!(value.r#type, StaticType::Metric(_)) {
+        let structural = if formula.operation == "member" {
             formula.literals["lookup"]["name"].as_str()
                 .map(|name| super::super::product::projection_path(&mut self.sets, &receiver_type, name, self.types.get("Null")?))
                 .transpose()?.flatten()

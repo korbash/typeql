@@ -10,6 +10,10 @@ pub(crate) type ExpressionPlan = Expr<CellId, Source, Source>;
 pub(crate) enum Source {
     Unit,
     Input(CellId),
+    Product {
+        left: Box<Source>,
+        right: Box<Source>,
+    },
     Nominal {
         domain: Type,
     },
@@ -142,6 +146,7 @@ impl Source {
         match self {
             Source::Unit | Source::Nominal { .. } => Ok(()),
             Source::Input(id) => visit(id),
+            Source::Product { left, right } => {left.visit_inputs(visit)?;right.visit_inputs(visit)},
             Source::Filter { input, predicate } => {
                 input.visit_inputs(visit)?;
                 predicate.visit_inputs(visit)
@@ -214,6 +219,7 @@ pub(crate) fn resolve_source(
                         source: Some(source),
                         ..
                     } => source,
+                    Value::Set { plan: SetPlan::Static(domain), source: None } => Source::Nominal { domain },
                     _ => return Err("input has no logical source".into()),
                 };
                 let resolved = walk(&source, &input_formula, fetch, active)?;
@@ -221,6 +227,10 @@ pub(crate) fn resolve_source(
                 Ok(resolved)
             }
             Source::Unit | Source::Nominal { .. } => Ok(source.clone()),
+            Source::Product { left, right } => Ok(Source::Product {
+                left: Box::new(walk(left, formula, fetch, active)?),
+                right: Box::new(walk(right, formula, fetch, active)?),
+            }),
             Source::Filter { input, predicate } => Ok(Source::Filter {
                 input: Box::new(walk(input, formula, fetch, active)?),
                 predicate: predicate.clone(),

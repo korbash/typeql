@@ -52,10 +52,14 @@ function M.record(ref) return objects[ref] end
 function M.reference(value,slot)
   if value==nil then return nil end
   assert(not unbound[value],'virtual declarations must be exported to a namespace before use')
+  local S=require('typeql.dimensions.set')
+  if S.is(value) then
+    local binding=rawget(S.state(value),'name_reference')
+    if binding then return {['$typeql_name']=binding} end
+  end
   local symbol=symbols[value]
   if symbol then return symbol..(slot and ':'..slot or '') end
   if type(value)=='function' then return M.callable(value) end
-  local S=require('typeql.dimensions.set')
   local E=require('typeql.metric')
   if E.is_metric(value) and not require('typeql.dimensions.core').is(value) then
     local ref=token();remember(value,ref)
@@ -65,8 +69,6 @@ function M.reference(value,slot)
     return ref
   end
   if S.is(value) then
-    local binding=rawget(S.state(value),'name_reference')
-    if binding then return {['$typeql_name']=binding} end
     local owner=require('typeql.dimensions.core').stored_owner(value)
     if slot~='type' and owner and owner.operation and not owner.value then
       M.set_source(value);return symbols[value]
@@ -674,7 +676,8 @@ function M.member(receiver,name,access)
     end
   end
   if owner and owner.operation and not owner.value then M.set_source(receiver) end
-  local project=(D.is(receiver) and D.state(receiver) or require('typeql.metric').state(receiver)).project
+  local project=D.sets.is(receiver) and (owner and owner.project or require('typeql.project').implicit())
+    or (D.is(receiver) and D.state(receiver) or require('typeql.metric').state(receiver)).project
   local context=lexical(project)
   local raw=not D.is(receiver) and require('typeql.metric').is_metric(receiver)
   local value=node('member',project,{receiver=M.reference(receiver),name=name,scope=context,access=access,raw_result=raw})

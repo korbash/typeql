@@ -229,14 +229,16 @@ impl Graph {
         if unique.len()>1 {return Err(format!("ambiguous namespace export {namespace}.{name}").into());}
         match unique.into_iter().next() {
             Some(cell)=>{
-                if let crate::semantic_plan::values::Completed{value:crate::semantic_plan::values::Value::Set{source:None,..},r#type:crate::semantic_plan::values::StaticType::Set(dtype),..}=crate::context::with(|c|c.store.cell_result_required(&cell))? {
-                    let facade=self.type_view(&dtype)?;
+                if let crate::semantic_plan::values::Completed{value:crate::semantic_plan::values::Value::Set{source,..},r#type:crate::semantic_plan::values::StaticType::Set(dtype),..}=crate::context::with(|c|c.store.cell_result_required(&cell))? {
+                    if matches!(source,None | Some(crate::semantic_plan::values::Source::Product{..} | crate::semantic_plan::values::Source::Input(_))) {
+                    let facade=if source.is_some() {self.cell_view(&cell,None)?} else {self.type_view(&dtype)?};
                     let mut body=crate::context::with(|c|c.store.read_definition(facade))?;
                     body["cell"]=json!(cell.0);body["name_reference"]=json!(crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()});
                     // This is an explicit namespace alias, never the canonical builtin.
                     body["alias"]=json!(true);body["named"]=json!(true);body["name"]=json!(name);
                     crate::context::with(|c|{c.views.borrow_mut().insert(facade,body);});
                     return Ok(json!(facade));
+                    }
                 }
                 if let Some(facade)=candidates.iter().find_map(|binding|binding.metadata["facade"].as_u64()) {
                     if crate::context::with(|c|c.store.read_definition(facade)).is_ok_and(|body|body["cell"]==cell.0) {return Ok(json!(facade));}

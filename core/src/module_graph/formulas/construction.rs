@@ -7,6 +7,9 @@ impl Graph {
             "sdk" => self.sdk(record),
             "binary" => {
                 let operands = [&record["left"], &record["right"]];
+                if operands.iter().filter_map(|argument| argument.get("reference")).map(|reference|self.expression(reference)).collect::<Result<Vec<_>>>()?.iter().any(|value|value.raw==0) {
+                    return self.product_value(record);
+                }
                 let anchor = self.value_anchor(operands)?;
                 let mut inputs = Vec::new();
                 let mut arguments = Vec::new();
@@ -64,6 +67,7 @@ impl Graph {
             }
             "unary" => {
                 let input = self.expression(&record["value"])?;
+                if input.raw == 0 {return self.product_value(record);}
                 let mut semantics = self.semantics()?;
                 semantics["left"] = json!(input.dtype);
                 let result = crate::metric_operation::apply(

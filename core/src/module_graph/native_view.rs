@@ -115,97 +115,127 @@ impl Graph {
     }
     pub(super) fn cell_view(&self, cell: &CellId, name: Option<&crate::storage::CellNameKey>) -> Result<u64> {
         let completed = crate::context::with(|c| c.store.cell_result_required(cell))?;
+        let source = match &completed.value {
+            OwnedValue::Set { source, .. } => source.as_ref(),
+            OwnedValue::Metric(plan) => Some(&plan.source), _ => None,
+        };
+        if let Some(source) = source {
+            fn product(source: &crate::semantic_plan::values::Source) -> bool {
+                use crate::semantic_plan::values::Source;
+                match source { Source::Product { .. } => true,
+                    Source::Filter { input, .. } | Source::Group { input, .. } => product(input), _ => false }
+            }
+            let formula=crate::context::with(|c|c.store.cell_formula(cell))?.ok_or("missing owned view formula")?;
+            let resolved=crate::semantic_plan::values::resolve_source(source,&formula,|id|crate::context::with(|c|Ok((
+                c.store.cell_formula(id)?.ok_or("missing owned source formula")?,c.store.cell_result_required(id)?.value))))?;
+            if product(&resolved) {return self.owned_reference_view(cell,&completed,name);}
+        }
         match (&completed.value, &completed.r#type) {
             (OwnedValue::Set { .. }, StaticType::Set(dtype)) => self.dimension_view(cell,dtype,name),
             (OwnedValue::Error(cause), _) => Ok(crate::context::with(|c|c.definition_view(json!({"kind":"Error","cell":cell.0,"message":cause})))),
-            (OwnedValue::Metric(plan), StaticType::Metric(dtype)) => {
-                let mut allocate = |node| {
-                    crate::context::with(|c| {
-                        let id = c.view_id() as usize;
-                        c.arena.borrow_mut().insert_view(id, node)?;
-                        Ok(id)
-                    })
-                };
-                let view = crate::semantic_plan::presentation::native(
-                    cell,
-                    |id| {
-                        crate::context::with(|c| {
-                            Ok((
-                                c.store
-                                    .cell_formula(id)?
-                                    .ok_or("missing immutable view input")?,
-                                c.store.cell_result_required(id)?,
-                            ))
-                        })
-                    },
-                    |owner, _| {
-                        let dimension = self
-                            .projects
-                            .values()
-                            .flat_map(|p| p.dimensions.values())
-                            .find(|d| &d.cell == owner)
-                            .ok_or("immutable source has no physical binding adapter")?;
-                        // Only the existing binding address crosses this boundary;
-                        // no native logical expression or result is read.
-                        serde_json::from_value(json!({"id":dimension.plan,"tag":"model"}))
-                            .map_err(|e| CoreError::Internal(e.to_string()))
-                    },
-                    &mut allocate,
-                )?;
-                let scalar = crate::context::with_sets(|sets| {
-                    sets.with_scratch(|sets| {
-                        let returns = dtype.result.restore(sets)?;
-                        let null =
-                            Type::Base(crate::semantic_plan::identity::BaseIdentity::Builtin(
-                                crate::semantic_plan::identity::BuiltinKind::Null,
-                            ))
-                            .restore(sets)?;
-                        crate::semantics::scalar_type(sets, &returns, &null, false)
-                    })
-                })?;
-                let project = self.projects.get("");
-                let raw = crate::context::with(|c| -> Result<u64> {
-                    let id = c.view_id();
-                    let mut catalog = c.catalog.borrow_mut();
-                    let source_id = catalog.sources.insert_view(view.source)?;
-                    let metric = crate::model::Metric {
-                        id,
-                        project_id: project.map(|p| p.native),
-                        annotations: Default::default(),
-                        shape: plan.shape,
-                        dtype: scalar.dtype,
-                        returns: scalar.returns,
-                        source_id,
-                        expression: Some(view.expression),
-                        formula: Some(view.formula),
-                        plan: None,
-                        name: None,
-                        doc: None,
-                        nullable: plan.properties.nullable,
-                        unique: plan.unique,
-                        unused: plan.properties.unused,
-                        unused_origins: plan.properties.unused_origins.clone(),
-                        fields: BTreeMap::new(),
-                        semantic_fields: BTreeMap::new(),
-                        ordered_fields: Vec::new(),
-                        parents: Vec::new(),
-                        true_refinements: Vec::new(),
-                        false_refinements: Vec::new(),
-                    };
-                    catalog
-                        .metrics
-                        .insert_ephemeral(id, std::rc::Rc::new(metric));
-                    Ok(id)
-                })?;
-                let dtype = self.type_view(&dtype.result)?;
-                Ok(crate::context::with(|c| {
-                    c.definition_view(json!({"kind":"Expression","cell":cell.0,"syntax":{"value":raw,"dtype":dtype,"project":project.map(|p|p.facade),"components":[],"memo_name":name}}))
-                }))
-            }
+            (OwnedValue::Metric(plan), StaticType::Metric(dtype)) => self.expression_view(cell, &dtype.result, name, plan.shape, &plan.properties, plan.unique),
             _ => Err(CoreError::Internal(
                 "immutable result has no SDK output view".into(),
             )),
         }
+    }
+    /// A ready owned result is sufficient for logical Lua reads. This common
+    /// facade carries its source by Cell reference; no native plan is invented.
+    fn owned_reference_view(&self, cell: &CellId, value: &crate::semantic_plan::values::Completed, name: Option<&crate::storage::CellNameKey>) -> Result<u64> {
+        let project=self.projects.get("").map(|p|p.facade);
+        let (dtype, properties, shape) = match (&value.value, &value.r#type) {
+            (OwnedValue::Set { .. }, StaticType::Set(dtype)) => (dtype, Value::Null, crate::model::MetricShape::Row),
+            (OwnedValue::Metric(plan), StaticType::Metric(dtype)) => (&dtype.result, json!(plan.properties), plan.shape),
+            _ => return Err("owned facade requires a dimension or metric".into()),
+        };
+        let facade=self.type_view(dtype)?;
+        if matches!(value.r#type,StaticType::Set(_)) {
+            let mut body=crate::context::with(|c|c.store.read_definition(facade))?;
+            body["cell"]=json!(cell.0);body["name"]=json!(name.map(|key|key.name.as_str()).unwrap_or(""));
+            body["owner"]=json!({"project":project,"dtype":facade,"value":null,"catalog":[],"row_fields":false,"lifted_fields":{},"owned_source":cell.0});
+            crate::context::with(|c|{c.views.borrow_mut().insert(facade,body);}); Ok(facade)
+        } else {
+            Ok(crate::context::with(|c|c.definition_view(json!({"kind":"Expression","cell":cell.0,"syntax":{
+                "dtype":facade,"project":project,"value":null,"owned_source":cell.0,"properties":properties,"shape":shape,"components":[]}}))))
+        }
+    }
+    fn expression_view(&self, cell: &CellId, result_type: &Type, name: Option<&crate::storage::CellNameKey>, shape: crate::model::MetricShape, properties: &crate::metric_create::Properties, unique: bool) -> Result<u64> {
+        let mut allocate = |node| {
+            crate::context::with(|c| {
+                let id = c.view_id() as usize;
+                c.arena.borrow_mut().insert_view(id, node)?;
+                Ok(id)
+            })
+        };
+        let view = crate::semantic_plan::presentation::native(
+            cell,
+            |id| {
+                crate::context::with(|c| {
+                    Ok((
+                        c.store
+                            .cell_formula(id)?
+                            .ok_or("missing immutable view input")?,
+                        c.store.cell_result_required(id)?,
+                    ))
+                })
+            },
+            |owner, _| {
+                let dimension = self.projects.values().flat_map(|p| p.dimensions.values())
+                    .find(|d| &d.cell == owner).ok_or("immutable source has no explicit binding adapter")?;
+                serde_json::from_value(json!({"id":dimension.plan,"tag":"model"}))
+                    .map_err(|e| CoreError::Internal(e.to_string()))
+            },
+            &mut allocate,
+        )?;
+        let scalar = crate::context::with_sets(|sets| {
+            sets.with_scratch(|sets| {
+                let returns = result_type.restore(sets)?;
+                let null =
+                    Type::Base(crate::semantic_plan::identity::BaseIdentity::Builtin(
+                        crate::semantic_plan::identity::BuiltinKind::Null,
+                    ))
+                    .restore(sets)?;
+                crate::semantics::scalar_type(sets, &returns, &null, false)
+            })
+        })?;
+        let project = self.projects.get("");
+        let raw = crate::context::with(|c| -> Result<u64> {
+            let id = c.view_id();
+            let mut catalog = c.catalog.borrow_mut();
+            let source_id = catalog.sources.insert_view(view.source)?;
+            let metric = crate::model::Metric {
+                id,
+                project_id: project.map(|p| p.native),
+                annotations: Default::default(),
+                shape,
+                dtype: scalar.dtype,
+                returns: scalar.returns,
+                source_id,
+                expression: Some(view.expression),
+                formula: Some(view.formula),
+                plan: None,
+                name: None,
+                doc: None,
+                nullable: properties.nullable,
+                unique,
+                unused: properties.unused,
+                unused_origins: properties.unused_origins.clone(),
+                fields: BTreeMap::new(),
+                semantic_fields: BTreeMap::new(),
+                ordered_fields: Vec::new(),
+                parents: Vec::new(),
+                true_refinements: Vec::new(),
+                false_refinements: Vec::new(),
+            };
+            catalog
+                .metrics
+                .insert_ephemeral(id, std::rc::Rc::new(metric));
+            Ok(id)
+        })?;
+        let dtype = self.type_view(result_type)?;
+        Ok(crate::context::with(|c| {
+            c.definition_view(json!({"kind":"Expression","cell":cell.0,"syntax":{"value":raw,"dtype":dtype,"project":project.map(|p|p.facade),"components":[],"memo_name":name}}))
+        }))
     }
 }
 

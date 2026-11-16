@@ -55,7 +55,16 @@ impl Evaluator {
                     let key=Type::Set(Box::new(node)).restore(&mut self.sets)?;
                     Type::capture(&self.sets,&key)?
                 };
-                static_set(dtype,None)
+                let source = if formula.literals["tag"] == "product" {
+                    let component = |side: &str| -> Result<Box<Source>> {
+                        let index = formula.literals[side].as_u64().ok_or("product has no component input")?;
+                        let (cell, value) = input(index as usize)?;
+                        if !matches!(value.r#type, StaticType::Set(_)) {return Err("product fields must be dimensions".into());}
+                        Ok(Box::new(Source::Input(cell.clone())))
+                    };
+                    Some(Source::Product { left: component("left")?, right: component("right")? })
+                } else {None};
+                static_set(dtype,source)
             }
             "dimension" => {
                 let declaration=NominalDeclKey{
@@ -79,9 +88,9 @@ impl Evaluator {
             }
             "lookup-read" if formula.literals["lookup"]["method"]=="value" => {
                 if inputs.len()!=1 {return Err(format!("no namespace export {}.{}",formula.literals["lookup"]["binding"]["namespace"].as_str().unwrap_or(""),formula.literals["lookup"]["binding"]["name"].as_str().unwrap_or("")).into());}
-                let value=&input(0)?.1;
-                if !matches!(value.value,Value::Set{source:None,..}) {return Err("namespace type reference is not a static dimension".into());}
-                Ok(value.clone())
+                let (selected, value)=input(0)?;
+                let Value::Set { plan: SetPlan::Static(dtype), source } = &value.value else {return Err("namespace type reference is not a static dimension".into());};
+                static_set(dtype.clone(), source.as_ref().map(|_| Source::Input(selected.clone())))
             }
             "lookup-read" => {
                 let names=formula.literals["members"].as_array().ok_or("lookup read has no selected members")?;

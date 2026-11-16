@@ -40,107 +40,9 @@ impl Graph {
         )?;
         integer(&result["id"])
     }
-    fn cross_source(&self, left: u64, right: u64, plan: u64, project: u64) -> Result<u64> {
-        let left = crate::catalog::metric_data(left)?;
-        let mut right = crate::catalog::metric_data(right)?;
-        fn column(name: &str, id: u64) -> Result<Value> {
-            let metric = crate::catalog::metric_data(id)?;
-            Ok(
-                json!({"name":name,"kind":storage(&metric.dtype)?["kind"],"type_key":metric.returns,"nullable":metric.nullable,"unique":metric.unique,
-                "expression":metric.expression,"formula":metric.formula,"description":metric.doc,"unused":metric.unused}),
-            )
-        }
-        fn key(row: &crate::catalog::Metric) -> Result<u64> {
-            let plan = crate::context::with(|c| {
-                c.catalog
-                    .borrow()
-                    .plans
-                    .get(&row.plan.ok_or("product component needs a source plan")?)
-            })?
-            .ok_or("missing product source plan")?;
-            if let Some(name) = plan.identity.as_deref() {
-                if let Some(id) = row.fields.get(name) {
-                    return Ok(*id);
-                }
-            }
-            for name in ["__fact", "value"] {
-                if let Some(id) = row.fields.get(name) {
-                    return Ok(*id);
-                }
-            }
-            let ids = &row.ordered_fields;
-            let first = *ids
-                .first()
-                .ok_or("product component needs at least one metric")?;
-            if ids.len() == 1 {
-                return Ok(first);
-            }
-            let inputs = ids
-                .iter()
-                .skip(1)
-                .map(|id| json!({"handle":id}))
-                .collect::<Vec<_>>();
-            let mut semantics = json!({"method":"scalar_result","null":"0","builtins":{}});
-            crate::context::with(|c| -> Result<()> {
-                for (name, binding) in c.store.cell_members("@sdk")? {
-                    semantics["builtins"][&name] = binding.metadata["key"].clone();
-                }
-                Ok(())
-            })?;
-            semantics["null"] = semantics["builtins"]["Null"].clone();
-            integer(
-                &crate::metric_operation::apply(
-                    crate::metric_operation::Operation::Call,
-                    first,
-                    &inputs,
-                    &json!({"call":"tuple"}),
-                    &semantics,
-                    None,
-                )?["id"],
-            )
-        }
-        if left.plan == right.plan {
-            let duplicate = handle("cross-right-source", &plan)?;
-            let schema = right
-                .ordered_fields
-                .iter()
-                .map(|id| {
-                    let metric = crate::catalog::metric_data(*id)?;
-                    column(metric.name.as_deref().ok_or("unnamed product field")?, *id)
-                })
-                .collect::<Result<Vec<_>>>()?;
-            crate::catalog::register_plans(decode_plans(
-                json!([{"id":duplicate,"tag":"project","input":right.plan,"schema":schema}]),
-            )?)?;
-            right = crate::catalog::metric_data(self.set_row(
-                project,
-                duplicate,
-                &right.returns,
-                &schema,
-            )?)?;
-        }
-        let mut schema = vec![column("left", key(&left)?)?, column("right", key(&right)?)?];
-        let mut projections = json!({"left":{},"right":{}});
-        for (side, row) in [("left", left.as_ref()), ("right", right.as_ref())] {
-            for (index, id) in row.ordered_fields.iter().enumerate() {
-                let field = crate::catalog::metric_data(*id)?;
-                let name = format!("__{side}_{}", index + 1);
-                schema.push(column(&name, *id)?);
-                projections[side][field.name.as_deref().ok_or("unnamed product field")?] =
-                    json!(name);
-            }
-        }
-        crate::catalog::register_plans(decode_plans(
-            json!([{"id":plan,"tag":"cross","name":"CartesianProduct","left":left.plan,"right":right.plan,"schema":schema,"projections":projections}]),
-        )?)?;
-        let record = self.semantics()?["builtins"]["Record"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| left.dtype.clone());
-        self.set_row(project, plan, &record, &schema)
-    }
     pub(super) fn set_source(&mut self, record: &Value) -> Result<()> {
         self.flush()?;
+        if record["operation"] == "product" {return Err("product dimensions use their owned set cell".into());}
         let project = self
             .projects
             .get("")
@@ -170,13 +72,11 @@ impl Graph {
         }
         let semantics = self.semantics()?;
         let identity = record["identity"].as_str().unwrap_or("value");
-        let finite = if source == "product" {
-            Value::Null
-        } else {
+        let finite = {
             crate::set_requests::evaluate(&json!({"method":"finite_values","left":dtype,"null":semantics["null"],"string":semantics["builtins"]["String"],
             "set_operation":source,"element_type":self.resolve(&record["element_type"])?,"candidate_left":left.as_ref().map(|v|&v.dtype),"candidate_right":right.as_ref().map(|v|&v.dtype)}))?["value"].clone()
         };
-        if source != "product" && finite.is_null() {
+        if finite.is_null() {
             source = "virtual";
         }
         let formula = CellFormula {
@@ -189,14 +89,7 @@ impl Graph {
         };
         let cell = complete_record(record,formula)?;
         let plan = handle("set-source-plan", &cell)?;
-        let raw = if source == "product" {
-            self.cross_source(
-                left.as_ref().ok_or("product has no left source")?.raw,
-                right.as_ref().ok_or("product has no right source")?.raw,
-                plan,
-                project,
-            )?
-        } else {
+        let raw = {
             let scalar = record
                 .get("scalar_type")
                 .map(|v| self.resolve(v))
@@ -262,7 +155,7 @@ impl Graph {
         )?;
         let mut body = read(ty)?;
         body["cell"] = json!(cell.0);
-        body["owner"] = json!({"project":project,"dtype":ty,"value":metric,"catalog":[facade],"lifted_fields":{},"row_fields":false,"operation":source,"enumerated":source!="product" && source!="virtual"});
+        body["owner"] = json!({"project":project,"dtype":ty,"value":metric,"catalog":[facade],"lifted_fields":{},"row_fields":false,"operation":source,"enumerated":source!="virtual"});
         definition(facade, body)?;
         self.cells.insert(facade, cell.clone());
         self.expressions.insert(

@@ -75,12 +75,14 @@ pub(crate) fn native(
         pullbacks: Vec::new(),
     };
     let (formula, value) = view.load(cell)?;
-    let Value::Metric(plan) = value.value else {
-        return Err("native expression view is not a metric".into());
+    let (source, plan) = match value.value {
+        Value::Metric(plan) => (plan.source, Some(plan.formula)),
+        Value::Set { source: Some(source), .. } => (source, None),
+        _ => return Err("native expression view has no logical source".into()),
     };
-    let source = view.source(cell, &formula, &plan.source)?;
+    let source = view.source(cell, &formula, &source)?;
     let expression = view.cell(cell)?;
-    let formula = view.expression(cell, &formula, plan.formula)?;
+    let formula = match plan { Some(plan) => view.expression(cell, &formula, plan)?, None => expression };
     Ok(Native {
         expression,
         formula,
@@ -520,6 +522,18 @@ where
             Sha256::digest(crate::storage::canonical_key(&resolved)?)
         ))
     }
+    fn plan(&mut self, tag: &str, result_source: Option<model::Source>, left: Option<usize>, right: Option<usize>, identity: usize) -> Result<usize> {
+        let mut plan = model::Plan {
+            id: 0, tag: tag.into(), name: "Product".into(), identity: Some("value".into()),
+            schema: vec![model::Column { name: "value".into(), kind: "variant".into(), nullable: false, unique: true,
+                physical: None, expression: Some(identity), formula: Some(identity), unused: false, value_type: None,
+                type_key: None, description: None }],
+            fact_domain: None, table: None, reverse: None, input: None, left, right, branches: vec![], conditions: vec![],
+            rows: vec![], result_source, variants: vec![], projections: BTreeMap::new(),
+        };
+        if self.native.is_some() {return Err("product SQL requires explicit logical bindings".into());}
+        let id = self.plans.len() + 1; plan.id = id; self.plans.push(plan); Ok(id)
+    }
     fn source(
         &mut self,
         owner: &CellId,
@@ -548,6 +562,7 @@ where
                         source: Some(source),
                         ..
                     } => source,
+                    Value::Set { plan: super::values::SetPlan::Static(domain), source: None } => Source::Nominal { domain },
                     Value::Error(cause) => return Err(cause.into()),
                     _ => return Err("source input has no logical source".into()),
                 };
@@ -575,6 +590,35 @@ where
                     id: Some(id),
                     ..Default::default()
                 })
+            }
+            Source::Product { left, right } => {
+                let key = format!("product:{}", self.source_key(source, formula)?);
+                let id = if let Some(id) = self.nominal_plans.get(&key) { *id } else {
+                    // Every ordered role is a separate SQL view, including A×A.
+                    // Its only column is the explicit logical fact identity;
+                    // neither schemas nor physical discovery define a product.
+                    let mut roles = Vec::new();
+                    for component in [left.as_ref(), right.as_ref()] {
+                        let population = self.source(owner, formula, component)?;
+                        let identity = self.expression(owner, formula, Expr::Node(Box::new(crate::formula::Expression::Field {
+                            meta: Default::default(), plan: component.clone(), name: "__typeql_fact_identity".into(),
+                        })))?;
+                        roles.push(self.plan("result", Some(population), None, None, identity)?);
+                    }
+                    let mut parts = Vec::new();
+                    for role in &roles {
+                        parts.push(self.allocate(crate::formula::Expression::Field {
+                            meta: Default::default(), plan: *role, name: "value".into(),
+                        })?);
+                    }
+                    let identity = self.allocate(crate::formula::Expression::Call {
+                        meta: Default::default(), name: "tuple".into(), arguments: parts,
+                    })?;
+                    let id = self.plan("cross", None, Some(roles[0]), Some(roles[1]), identity)?;
+                    self.nominal_plans.insert(key, id);
+                    id
+                };
+                Ok(model::Source { tag: "plan".into(), id: Some(id), ..Default::default() })
             }
             Source::Filter { input, predicate } => {
                 let key = self.source_key(source, formula)?;

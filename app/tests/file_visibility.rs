@@ -499,3 +499,5 @@ mod membership;
 mod application;
 #[path="support/projections.rs"]
 mod projections;
+#[path="support/dimension_products.rs"]
+mod dimension_products;

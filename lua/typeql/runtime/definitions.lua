@@ -427,6 +427,7 @@ function M.get_reference(id,seen,target)
     NS.state(value).values=group(spec.members,function(name,member) NS.restore_member(value,name,member) end,get)
   elseif spec.kind=='Dimension' and clean(spec.owner) and clean(spec.cell) then
     value=target or S.symbol(spec.name,nil,clean(spec.definition));seen[id]=value
+    S.state(value).name_reference=clean(spec.name_reference)
     project=M.get(spec.owner.project)
     D.symbol_dimension(value,{project=project,type=value,representation=get(spec.owner.representation),
       row_fields=spec.owner.row_fields,catalog={value},declared_fields=clean(spec.owner.declared_fields)})
@@ -517,7 +518,7 @@ function M.get(id,implementation,target)
     S.state(value).filtered=spec.filtered;S.state(value).literal_variants=clean(spec.literal_variants)
     local st=clean(spec.owner)
     if st then
-      local owner={graph_revision=declared and declared.graph_revision,contracts=declared and declared.contracts,definition=st.physical==true and clean(spec.definition) or nil}
+      local owner={owned_source=clean(st.owned_source),graph_revision=declared and declared.graph_revision,contracts=declared and declared.contracts,definition=st.physical==true and clean(spec.definition) or nil}
       for _,name in ipairs{'project','dtype','value','representation','left','right','element_type','scalar_type','declared_parent'} do owner[name=='dtype' and 'type' or name]=get(st[name]) end
       for _,name in ipairs{'operation','literal_identity','view','group_result','row_fields','enumerated','physical'} do owner[name]=clean(st[name]) end
       owner.masked_fields=clean(st.masked_fields);owner.imported_fields=clean(st.imported_fields);owner.declared_fields=clean(st.declared_fields)
@@ -555,7 +556,8 @@ function M.get(id,implementation,target)
     local st=spec.syntax
     local state={}
     for _,name in ipairs{'project','dtype','source','domain'} do state[name=='dtype' and 'type' or name]=get(st[name]) end
-    state.value=E.from_engine(st.value)
+    state.value=clean(st.value) and E.from_engine(st.value) or nil
+    state.owned_source=clean(st.owned_source)
     state.decl=declarations and declarations.record(clean(st.decl_reference)) or get(st.decl);state.identity_owner=get(st.identity_owner);state.component=get(st.component);state.components={}
     state.member_namespace=clean(st.member_namespace);state.namespace_receiver=get(st.namespace_receiver)
     state.raw_call=clean(st.raw_call)

@@ -152,8 +152,8 @@
 обычные объявления и подстановка сохранённых входов используют одно типизированное
 ядро проверок источника, типа и AST. Прежнее нативное тело конструктора удалено.
 Публичные проекции значений перенесены следующей порцией шага 2 (см. ниже).
-Логические источники произведений dimensions ещё не представлены в owned Set:
-их проекции остаются отдельной незавершённой логической частью этого семейства.
+Логические источники произведений dimensions и их проекции перенесены следующей
+порцией (см. ниже).
 Применение метрики (apply) отложено до порции с общим pullback и логическими
 проверками области; оно не подменяется передачей получателя или объединением типов.
 
@@ -224,11 +224,20 @@ nullable-проекции включают Null, одинаковые типы �
 Существующий resolver PairElement также представляет pair как binary tuple внутри
 исходных application guards; он использует ту же pullback stack и сохраняет
 независимые query populations. Это представление не выводит типы.
-Логические произведения dimensions пока имеют source=None в owned Set: их
-исходники и проекции не восстановлены этой порцией. Этот пробел отличается от
-физических bindings/API и полных физических примеров шага 5; discovery или новый
-источник из физической таблицы не добавлялись. Inverse/relation collections и
+Логические произведения dimensions теперь сохраняют ordered Source::Product с
+прямыми Cell-входами компонентов; исходное построение и saved substitution используют
+тот же evaluator. Проекции dimensions и значений используют общее typed ядро и
+прямой Cell родителя. Native cross_source с восстановлением ключа из схемы удалён,
+как и Lua product-owner materialization. Общий Dimension/Expression facade читает
+готовые Cell/type/properties без native plan; legacy native consumers этих источников
+дают unsupported до explicit bindings шага 5. Закрытый SQL presentation использует
+только explicit binding callback и отдельные ordered roles, включая A×A. Схема 38
+сбрасывает прежние результаты Set с source=None. Inverse/relation collections и
 контекстные defaults `User.deals:count()` также остаются на шаге 5.
+Saved reader пока не проходит local structural цепочку `Product.buyer` через
+`editor_candidates`: это явный пробел шага 4 с отдельным ignored hover-тестом.
+Terminal экспорт проекции (`out.buyer`) уже отвечает из owned Cell: hover и
+completion применимых метрик проверяются без bindings и reader Lua.
 
 Исходное построение coalesce/where/choose использует тот же owned evaluator, что
 и сохранённая подстановка. Их прежний native повторный inference по внутренней

@@ -50,7 +50,7 @@ end
 function M.symbol_expression(project,ref)
   local value=setmetatable({},expr_mt)
   local state=setmetatable({project=project},{__index=function(_,key)
-    if key~='value' and key~='type' and key~='native_id' and key~='internal' and key~='domain' and key~='source' and key~='decl' and key~='projection' and key~='identity_owner' and key~='component' then return nil end
+    if key~='value' and key~='type' and key~='native_id' and key~='internal' and key~='domain' and key~='source' and key~='decl' and key~='projection' and key~='identity_owner' and key~='component' and key~='owned_source' then return nil end
     require('typeql.runtime.declarations').materialize(value)
     local loaded=es[value] or ds[value]
     return loaded[key]
@@ -146,6 +146,8 @@ function M.unwrap(x)
     end
     return engine.literal(nil,f.value,nil,f.type)
   end
+  local owned=ds[x] or es[x]
+  if owned and owned.owned_source then error('owned logical sources require explicit SQL bindings for native consumers',2) end
   if sets.is(x) then return backing(x) end
   if es[x] then return es[x].value end
   if rawequal(x,M.null) then return nil end
@@ -275,6 +277,7 @@ sets.on_operation=function(op,t,a,b)
   local p=owned(a) or owned(b)
   if not p then return t end
   assert(not owned(a) or not owned(b) or owned(a)==owned(b),'set operands belong to different projects')
+  if op=='product' then return t end
   ds[t]={type=t,project=p,operation=op,left=a,right=b}
   return t
 end
@@ -284,8 +287,6 @@ function M.product(raw_fields, options)
   local binary=entries[1].value
   for i=2,#entries do binary=binary*entries[i].value end
   local named=sets.named_product(entries,binary)
-  local state=ds[binary]
-  if state then named=sets.on_operation('product',named,state.left,state.right) end
   if options and options.name then
     assert(type(options.name)=='string' and options.name:match('^[%a_][%w_]*$'),'invalid product name')
     local alias=sets.alias(named,options.name,scope.location())

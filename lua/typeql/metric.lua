@@ -20,6 +20,7 @@ function M.begin_request()
 end
 local function remember_metric(object,state)
   local id=state.native_id
+  if not id then return end
   local expression=state.expression and require('typeql.ast').id(state.expression)
   local previous=metric_ids[object]
   if previous then

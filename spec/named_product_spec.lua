@@ -4,8 +4,33 @@ local D=require('typeql.dimensions.core')
 local S=D.sets
 local projection_ns=tq.namespace('OwnedProjectionValues')
 tq.use(projection_ns)
+tq.use("LogicalProductMethods")
 
 describe('Named Cartesian products',function()
+  it('projects logical dimension products without physical bindings',function()
+    local ns=tq.namespace('LogicalDimensionProducts')
+    ns.A=tq.dimension(tq.Number)
+    ns.B=tq.dimension(tq.String)
+    local named=tq.namespace("LogicalProductMethods")
+    named.is_null=tq.metric(ns.A,tq.String)
+    expect.truthy(S.equal(tq.type_of((ns.A*tq.Number).left.is_null),tq.String))
+    local same=ns.A*ns.A
+    expect.truthy(S.equal(tq.type_of(same.left),ns.A))
+    expect.truthy(S.equal(tq.type_of(same.right),ns.A))
+    local nested=(ns.A*ns.B)*ns.A
+    expect.truthy(S.equal(tq.type_of(nested.left.right),ns.B))
+    local record=tq.product{buyer=ns.A,seller=ns.A,details=tq.product{flag=tq.Bool,text=tq.String}}
+    expect.truthy(S.equal(tq.type_of(record.buyer),ns.A))
+    expect.truthy(S.equal(tq.type_of(record.details.flag:not_()),tq.Bool))
+    expect.truthy(S.equal(tq.type_of((tq.Number*tq.String).left:floor()),tq.Integer))
+    expect.raises('explicit SQL bindings',function() return tq.compile_sql(record.buyer) end)
+    expect.truthy(S.equal(tq.type_of(record.seller),ns.A))
+    expect.truthy(S.equal(tq.type_of(record.details.flag),tq.Bool))
+    local static=tq.product{flag=tq.Bool,missing=tq.Null}
+    expect.truthy(S.equal(tq.type_of(static.flag),tq.Bool))
+    expect.truthy(S.equal(tq.type_of(static.missing),tq.Null))
+    expect.raises('no metric',function() return record.absent end)
+  end)
   it('projects owned public tuple and pair values through selected nullable metrics',function()
     local ns=projection_ns
     ns.Item=tq.dimension(tq.Number)
