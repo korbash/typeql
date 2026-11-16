@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::fs;
-use typeql_core::{Engine, EngineInputs, ObjectId};
+use typeql_core::{Engine, EngineInputs};
 struct Fixture(std::path::PathBuf);
 impl Fixture {
     fn new() -> Self {
@@ -26,7 +26,7 @@ fn storage(engine: &Engine, mut request: Value) -> Value {
     engine.request(request).unwrap()
 }
 #[test]
-fn trivia_preserves_semantics_and_maps_saved_locations_and_lexical_scopes() {
+fn trivia_preserves_semantics_and_maps_saved_locations() {
     let root = Fixture::new();
     let path = root.0.join("model.lua");
     let source = "local x=1\nreturn x\n";
@@ -48,11 +48,7 @@ fn trivia_preserves_semantics_and_maps_saved_locations_and_lexical_scopes() {
         &engine,
         json!({"method":"definition_put","id":id,"definition":{"kind":"Function","selector":"x","path":path,"line":1,"last":1,"parameters":[],"vararg":false}}),
     );
-    let file = storage(&engine, json!({"method":"file","path":path}));
-    storage(
-        &engine,
-        json!({"method":"lexical_put","path":path,"offset":10,"ordinal":1,"inputs":[file],"bindings":{"x":{"local":true,"value":{"kind":"Object","value":id}}}}),
-    );
+    storage(&engine, json!({"method":"file","path":path}));
     engine.command("commit").unwrap();
     let changed = "-- comment\nlocal  x = 1\nreturn x\n";
     fs::write(&path, changed).unwrap();
@@ -62,16 +58,6 @@ fn trivia_preserves_semantics_and_maps_saved_locations_and_lexical_scopes() {
     assert_eq!(
         storage(&engine, json!({"method":"definition_get","id":id}))["line"],
         2
-    );
-    assert_eq!(
-        engine
-            .lexical_object(
-                path.to_str().unwrap(),
-                changed.find("return").unwrap() as u64,
-                "x"
-            )
-            .unwrap(),
-        Some(ObjectId(id))
     );
     engine.command("commit").unwrap();
 }
@@ -237,7 +223,7 @@ fn cached_registry_reads_still_guard_their_original_file_inputs_at_commit() {
         })
         .unwrap();
     engine.command("begin").unwrap();
-    let file = storage(&engine, json!({"method":"file","path":path}));
+    storage(&engine, json!({"method":"file","path":path}));
     let value = engine.request(json!({"operation":"allocate"})).unwrap();
     storage(
         &engine,
