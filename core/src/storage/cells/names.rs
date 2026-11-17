@@ -212,8 +212,9 @@ impl Store {
         // A Name can return to its initial binding after new users observed an
         // intermediate binding. Reselect touched keys; the selector cuts off
         // unchanged users from their current checked inputs.
-        Ok(std::mem::take(&mut draft.changes).into_iter()
-            .map(|(namespace,name)|NameKey::stored(&namespace,&name)).collect())
+        let mut changed=std::mem::take(&mut draft.changes).into_iter().map(|(namespace,name)|NameKey::stored(&namespace,&name)).collect::<BTreeSet<_>>();
+        changed.extend(changed.clone().into_iter().filter(|key|key.domain.is_some()).map(|key|NameKey{domain:Some("*".into()),..key}));
+        Ok(changed)
     }
     pub(crate) fn saved_names_end(&self) {
         self.saved_name_owner.borrow_mut().take();
@@ -451,6 +452,11 @@ impl Store {
     }
     /// A locator addresses an existing candidate: its CellId is the incoming
     /// cells.users key, and key/declared_by are the user value. No new entity.
+    pub(in crate::storage) fn cell_current_metric_key(&self,key:&NameKey,cell:&CellId)->Result<NameKey> {
+        if key.domain.is_none() || key.domain.as_deref()==Some("*") {return Ok(key.clone());}
+        let shape=crate::semantic_plan::saved::Evaluator::metric_shape(cell,|id|Ok((self.cell_formula(id)?.ok_or("missing candidate formula")?,self.cell_result_required(id)?)))?;
+        Ok(match shape {Some(shape)=>NameKey{domain:Some(shape.domain.hash()?),..key.clone()},None=>key.clone()})
+    }
     pub(crate) fn cell_retarget_candidate(
         &self,
         key: &NameKey,
@@ -467,6 +473,16 @@ impl Store {
         };
         let mut candidate = values.remove(index);
         candidate.cell = new.clone();
+        let target=self.cell_current_metric_key(key,new)?;
+        if target!=*key && self.cell_candidates(&target.namespace,&target.storage_name())?.is_empty() {
+            // Both keys are staged in the same Name transaction. Keep the owned
+            // candidate and its refcount, and retire the previous exact key.
+            self.cell_bind(&target.namespace,&target.storage_name(),&candidate)?;
+            self.cell_replace_candidates(&key.namespace,&key.storage_name(),values)?;
+            return Ok(true);
+        }
+        // An occupied target remains an explicit family registration conflict;
+        // retain this rejected candidate for diagnostics and repair.
         if !values.iter().any(|value| same_candidate(value, &candidate)) {
             values.push(candidate);
         }
@@ -646,8 +662,25 @@ impl Store {
             }
             diagnostic["related"]=json!(places);
         }
-        if !conflicts.is_empty() && diagnostic.is_object() {diagnostic["related"]=json!(conflicts);}
-        if cycle_metrics.is_empty() && metadata["related"].is_array() && diagnostic.is_object() {diagnostic["related"]=metadata["related"].clone();}
+        if formula.operation=="metric-family" {
+            let key:NameKey=serde_json::from_value(formula.literals.clone()).map_err(|e|crate::CoreError::Invalid(e.to_string()))?;
+            for binding in self.cell_selector_bindings(&key)? {for candidate in self.cell_candidates(&key.namespace,&binding.name)? {
+                if candidate.metadata["definition"].is_object() {let mut place=candidate.metadata["definition"].clone();place["name"]=json!(format!("{}.{}",key.namespace,key.name));conflicts.push(place);}
+            }}
+        }
+        if !conflicts.is_empty() {
+            for input in &formula.inputs {if let Input::Name(key)=input {
+                if key.namespace==crate::scope::FILE_SCOPES {
+                    for scope in self.cell_candidates(&key.namespace,&key.storage_name())? {
+                        for import in scope.metadata["imports"].as_array().into_iter().flatten() {if import["definition"].is_object() {let mut place=import["definition"].clone();place["name"]=json!(format!("tq.use({})",import["namespace"].as_str().unwrap_or("")));conflicts.push(place);}}
+                    }
+                }else if key.name.starts_with("@include/") {
+                    for include in self.cell_candidates(&key.namespace,&key.storage_name())? {if include.metadata["definition"].is_object() {conflicts.push(include.metadata["definition"].clone());}}
+                }
+            }}
+        }
+        if !conflicts.is_empty() && diagnostic.is_object() {diagnostic["related"]=json!(&conflicts);}
+        if conflicts.is_empty() && cycle_metrics.is_empty() && metadata["related"].is_array() && diagnostic.is_object() {diagnostic["related"]=metadata["related"].clone();}
         if !diagnostic.is_object() {return Ok(())}
         let key=format!("{}:{:x}",cell.0,Sha256::digest(canonical_key(&diagnostic)?));
         let mut metadata=metadata.clone();metadata["diagnostic"]=diagnostic;metadata["scope"]=json!(scope);metadata["name"]=json!(name);
@@ -680,8 +713,13 @@ impl Store {
     /// One selector source for leaf candidates and namespace range facts.
     /// '*' is an unbound names.users subscription, never a copied catalogue Cell.
     pub(crate) fn cell_selector_bindings(&self,key:&NameKey)->Result<Vec<crate::semantic_plan::saved::NameBinding>> {
-        let rows=if key.name=="*" {self.cell_members(&key.namespace)?.into_iter().map(|(name,value)|crate::semantic_plan::saved::NameBinding{name,cell:value.cell,source:value.source}).collect::<Vec<_>>()}else {self.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().map(|value|crate::semantic_plan::saved::NameBinding{name:key.name.clone(),cell:value.cell,source:value.source}).collect()};
+        let rows=if key.domain.as_deref()==Some("*") {self.cell_metric_family(&key.namespace,&key.name)?.into_iter().map(|(name,value)|crate::semantic_plan::saved::NameBinding{name,cell:value.cell,source:value.source}).collect::<Vec<_>>()}else if key.name=="*" {self.cell_members(&key.namespace)?.into_iter().map(|(name,value)|crate::semantic_plan::saved::NameBinding{name,cell:value.cell,source:value.source}).collect::<Vec<_>>()}else {self.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().map(|value|crate::semantic_plan::saved::NameBinding{name:key.name.clone(),cell:value.cell,source:value.source}).collect()};
         Ok(rows.into_iter().collect::<BTreeSet<_>>().into_iter().collect())
+    }
+    fn cell_metric_family(&self,namespace:&str,name:&str)->Result<Vec<(String,Name)>> {
+        let encoded=serde_json::to_string(&format!("{name}\0")).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
+        let prefix=format!("[{},{}",serde_json::to_string(namespace).map_err(|e|crate::CoreError::Storage(e.to_string()))?,encoded.trim_end_matches('"'));
+        Ok(self.cell_name_range(&prefix,&format!("{prefix}\u{10ffff}"))?.into_iter().map(|(_,name,value)|(name,value)).collect())
     }
     pub(crate) fn cell_members(&self, scope: &str) -> Result<Vec<(String, Name)>> {
         let prefix = format!(

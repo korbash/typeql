@@ -132,15 +132,6 @@ fn dot_only_api_rejects_named_local_signature_brackets_and_metric_calls() {
     let output=model.raw(&source);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
 }
 
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
-#[test]
-fn incomparable_domains_conflict_with_both_declaration_places() {
-    let source="local tq=require('typeql');local core=tq.namespace('core');core.User=tq.dimension(tq.Number);local User=core.User;core.Left=tq.dimension(tq.Number,{parent=User});core.Right=tq.dimension(tq.Number,{parent=User});local a=tq.namespace('a');local b=tq.namespace('b');a.value=tq.metric(core.Left,tq.Number);b.value=tq.metric(core.Right,tq.String);tq.use('a');tq.use('b');local out=tq.namespace('out');out.answer=User.value";
-    let report=Model::new(&[("demo/model.lua",source)]).rebuild();assert!(report["errors"].to_string().contains("ambiguous metric value"),"{}",report["errors"]);assert!(report["errors"].as_array().unwrap().iter().any(|error|error["related"].as_array().is_some_and(|places|places.len()>=2)),"{}",report["errors"]);
-    // The visible binding conflict also precedes filtering out dimension values.
-    let mixed=source.replace("a.value=tq.metric(core.Left,tq.Number)","a.value=tq.Number");let model=Model::new(&[("demo/model.lua",&mixed)]);let report=model.rebuild();let value=model.rpc("typeql/inspect",json!({"cell":named(&report,"out","answer")}));assert!(value["result"]["value"]["Error"].as_str().is_some_and(|cause|cause.contains("ambiguous metric value")),"{value}");
-
-}
 #[test]
 fn same_namespace_virtual_dimensions_conflict_and_distinct_namespaces_remain_nominal() {
     let source="local tq=require('typeql');local ns=tq.namespace('demo');ns.User=tq.dimension(tq.Number);ns.User=tq.dimension(tq.Number)";
@@ -175,13 +166,6 @@ fn name_cycle_long_and_fanout_components_diagnose_every_metric() {
         let report=Model::new(&[("demo/model.lua",&source)]).rebuild();cycle_names(&report,&names);
         assert!(report["errors"].as_array().unwrap().iter().any(|error|error["related"].as_array().is_some_and(|places|places.len()>=names.len())),"{}",report["errors"]);
     }
-}
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
-#[test]
-fn hiding_a_nested_domain_collision_preserves_the_unique_broad_read() {
-    let source="local tq=require('typeql');local ns=tq.namespace('demo');ns.User=tq.dimension(tq.Number);local User=ns.User;ns.Bot=tq.dimension(tq.Number,{parent=User});local Bot=ns.Bot;local broad=tq.namespace('broad');local narrow=tq.namespace('narrow');tq.use('broad');tq.use('narrow');broad.a=tq.metric(User,tq.Number);narrow.a=Bot.a+1;local out=tq.namespace('out');out.answer=User.a+1";
-    let model=Model::new(&[("demo/model.lua",source)]);let report=model.rebuild();assert!(report["errors"].to_string().contains("ambiguous metric a"),"{}",report["errors"]);
-    let repaired=model.save("demo/model.lua",&source.replace("tq.use('narrow')","tq.use('narrow',{hide={'a'}})"));assert_eq!(repaired["errors"],json!([]));
 }
 
 const FOREIGN:&str="local tq=require('typeql');local core=tq.namespace('core');core.Input=tq.dimension(tq.Number);core.a=tq.metric(core.Input,tq.Number);return true";
@@ -657,28 +641,6 @@ fn failed_module_before_late_use_keeps_its_cause_after_owner_reopen() {
 
 
 
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
-#[test]
-fn d6_a_new_metric_in_an_imported_namespace_reselects_without_running_consumers() {
-    let base="local tq=require('typeql');local core=tq.namespace('core');core.User=tq.dimension(tq.Number);core.stable=tq.metric(core.User,tq.Number);return true";
-    let empty="local tq=require('typeql');local extra=tq.namespace('extra');return true";
-    let present="local tq=require('typeql');local extra=tq.namespace('extra');extra.vim=tq.metric(tq.import('core','User'),tq.Number);return true";
-    let consumer="local tq=require('typeql');local f=assert(io.open('calls','ab'));f:write('x');f:close();tq.use('extra');tq.use('core');local User=tq.import('core','User');local out=tq.namespace('out');out.selected=User.vim;out.stable=User.stable;return true";
-    let model=Model::new(&[("demo/model.lua","require('demo.base');require('demo.extra');require('demo.consumer');return true"),("demo/base.lua",base),("demo/extra.lua",empty),("demo/consumer.lua",consumer)]);
-    let missing=model.rebuild();assert!(missing["errors"].to_string().contains("no metric vim"),"{missing}");
-    let added=model.save("demo/extra.lua",present);assert_eq!(added["errors"],json!([]));
-    let selected=named(&added,"out","selected");let vim=named(&added,"extra","vim");assert_ne!(named(&missing,"out","selected"),selected);
-    let read=model.rpc("typeql/inspect",json!({"cell":&selected}));assert!(read["formula"]["inputs"].as_array().unwrap().iter().any(|input|input["Cell"]==vim),"{read}");
-    let removed=model.save("demo/extra.lua",empty);assert!(removed["errors"].to_string().contains("no metric vim"),"{removed}");assert_eq!(named(&missing,"out","selected"),named(&removed,"out","selected"));
-    let repaired=model.save("demo/extra.lua",present);assert_eq!(repaired["errors"],json!([]));assert_eq!(named(&repaired,"out","selected"),selected);assert_eq!(named(&repaired,"extra","vim"),vim);
-    let failed=model.save("demo/extra.lua","error('provider broken')");assert!(failed["errors"].to_string().contains("provider broken"),"{failed}");assert_ne!(named(&failed,"out","selected"),selected);
-    let final_report=model.save("demo/extra.lua",present);assert_eq!(final_report["errors"],json!([]));assert_eq!(named(&final_report,"out","selected"),selected);
-    for (report,modules) in [(&added,vec!["demo.extra","demo.model"]),(&removed,vec!["demo.extra","demo.model"]),(&repaired,vec!["demo.extra","demo.model"]),(&failed,vec!["demo.extra"]),(&final_report,vec!["demo.extra","demo.model"])] {
-        assert_eq!(report["attempt"]["modules_executed"],modules.len(),"{}",report["attempt"]);assert_eq!(report["attempt"]["modules"],json!(modules),"{}",report["attempt"]);
-        assert_eq!(named(report,"core","stable"),named(&missing,"core","stable"));assert_eq!(named(report,"out","stable"),named(&missing,"out","stable"));
-    }
-    assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x");
-}
 
 #[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]

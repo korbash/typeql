@@ -129,3 +129,5 @@ fn builtin_unit_accepts_receiver_publication() {
  let value=model.rpc("typeql/inspect",json!({"cell":metric(&report,"totals","value")}));
  assert_eq!(value["result"]["type"]["Metric"]["domain"],json!({"Base":{"Builtin":"Unit"}}),"{value}");
 }
+
+include!("support/domain_selection.rs");

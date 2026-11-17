@@ -105,7 +105,8 @@ end
 M.use=require('typeql.native').file_use(function(path,value,options)
   path=require('typeql.paths').absolute(path)
   local imports=file_imports[path] or J.array();file_imports[path]=imports
-  imports[#imports+1]=normalize(value,options)
+  local fact=normalize(value,options);local where=D().scope.location();fact.definition={path=where.path,line=where.line}
+  imports[#imports+1]=fact
   declarations.file_scope(path,imports)
   return M.namespace(as_view(value).namespace)
 end)

@@ -1,4 +1,4 @@
-//! Unique visible names, then applicability and product projections.
+//! Coverage and domain specificity shared by all metric consumers.
 use crate::set_ops::{nonnull, product};
 use crate::sets::{Component, Engine, Node};
 use serde::{Deserialize, Serialize};
@@ -113,6 +113,8 @@ struct Declaration {
     semantic_id: String,
     eligible: bool,
     #[serde(default)]
+    canonical: bool,
+    #[serde(default)]
     visibility: Option<Value>,
 }
 #[derive(Clone, Serialize)]
@@ -123,27 +125,39 @@ struct Candidate {
     aliases: Vec<usize>,
 }
 fn selected_candidates(
-    engine: &mut Engine, declarations: &[Declaration], parts: &[Access], wanted: Option<&str>, empty_applies:bool,
+    engine: &mut Engine, declarations: &[Declaration], parts: &[Access], wanted: Option<&str>,
 ) -> Result<(Vec<Candidate>, bool), crate::CoreError> {
-    // Bind the visible name before consulting its domain. Equal immutable
-    // identities are reexports of one object, never competing overloads.
+    // Alias identity is structural; independent equal-domain declarations compete.
     let mut unique: Vec<&Declaration> = Vec::new();
     let mut aliases: BTreeMap<usize,Vec<usize>> = BTreeMap::new();
-    for declaration in declarations.iter().filter(|d|d.eligible && wanted.is_none_or(|name|d.name==name)) {
+    let mut ordered=declarations.iter().filter(|d|d.eligible && wanted.is_none_or(|name|d.name==name)).collect::<Vec<_>>();
+    // Only identical aliases prefer the original object; independent declarations
+    // receive no namespace or origin priority.
+    ordered.sort_by_key(|declaration|!declaration.canonical);
+    for declaration in ordered {
         if let Some(first)=unique.iter().find(|first| !declaration.semantic_id.is_empty() && first.semantic_id==declaration.semantic_id) {
             aliases.entry(first.id).or_default().push(declaration.id);
         } else {unique.push(declaration);}
     }
-    let candidate=|d:&Declaration,path:Vec<String>|Candidate{id:d.id,path,result_local:d.result_local,aliases:aliases.get(&d.id).cloned().unwrap_or_default()};
-    if unique.len()>1 {return Ok((unique.iter().map(|d|candidate(d,vec![])).collect(),false));}
-    let Some(declaration)=unique.first() else {return Ok((vec![],false));};
-    let mut values=Vec::new();let mut full=false;
-    for part in parts {
-        if engine.disjoint(&part.dtype,&declaration.domain)? && !(empty_applies && engine.is_empty(&part.dtype)?) {continue;}
-        full |= part.complete && engine.subtype(&part.dtype,&declaration.domain)?;
-        values.push(candidate(declaration,part.projection.clone()));
+    let mut applicable=Vec::new();
+    for declaration in unique {
+        for part in parts {
+            if engine.disjoint(&part.dtype,&declaration.domain)? {continue;}
+            let full=part.complete && engine.subtype(&part.dtype,&declaration.domain)?;
+            applicable.push((declaration,part,full));
+        }
     }
-    Ok((values,full))
+    let full=applicable.iter().any(|(_,_,full)|*full);
+    if full {applicable.retain(|(_,_,full)|*full);}
+    let mut best=Vec::new();
+    for (declaration,part,_) in &applicable {
+        let mut most_specific=true;
+        for (other,_,_) in &applicable {most_specific &= engine.subtype(&declaration.domain,&other.domain)?;}
+        if most_specific {best.push(Candidate{id:declaration.id,path:part.projection.clone(),result_local:declaration.result_local,aliases:aliases.get(&declaration.id).cloned().unwrap_or_default()});}
+    }
+    // No common minimum is an ambiguity, never an empty/missing name.
+    if best.is_empty() {best=applicable.iter().map(|(d,p,_)|Candidate{id:d.id,path:p.projection.clone(),result_local:d.result_local,aliases:aliases.get(&d.id).cloned().unwrap_or_default()}).collect();}
+    Ok((best,full))
 }
 fn resolve(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
     let mut declarations: Vec<Declaration> =
@@ -154,15 +168,11 @@ fn resolve(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreErr
             declaration.eligible &= crate::metrics::visible(visibility);
         }
     }
-    let parts = accessible(
-        engine,
-        request["left"].as_str().unwrap_or("0"),
-        request["null"].as_str().unwrap_or(""),
-    )?;
+    let parts = vec![Access{dtype:nonnull(engine,request["left"].as_str().unwrap_or("0"),request["null"].as_str().unwrap_or(""))?,projection:vec![],complete:true}];
     let by_id: HashMap<_, _> = declarations.iter().map(|d| (d.id, d)).collect();
     if request["method"] != "catalog" && request["method"] != "interface" {
         let (values, full) =
-            selected_candidates(engine, &declarations, &parts, request["name"].as_str(),request["method"]=="resolve")?;
+            selected_candidates(engine, &declarations, &parts, request["name"].as_str())?;
         let best = values;
         return Ok(json!({"candidates":best,"full":full}));
     }
@@ -174,7 +184,7 @@ fn resolve(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreErr
     }
     let mut entries = BTreeMap::new();
     for name in names {
-        let (values, full) = selected_candidates(engine, &declarations, &parts, Some(&name),false)?;
+        let (values, full) = selected_candidates(engine, &declarations, &parts, Some(&name))?;
         let best = values.clone();
         let mut entry = json!({"candidates":values,"best":best,"full":full});
         if request["method"] == "interface" && best.len() == 1 && !by_id[&best[0].id].result.is_empty() {

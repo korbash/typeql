@@ -426,7 +426,10 @@ impl Graph {
         if error.to_string().starts_with("duplicate export ") {
             let namespace=record["namespace"].as_str().unwrap_or("");
             let namespace=self.projects.get("").and_then(|p|p.namespaces.get(namespace)).map(|ns|ns.name.as_str()).unwrap_or(namespace);
-            if let Some(previous)=crate::context::with(|c|c.store.cell_name(namespace,record["name"].as_str().unwrap_or("")))? {
+            let storage_name=if matches!(record["kind"].as_str(),Some("field"|"formula")) {
+                let domain=self.construction_input(&record["domain"])?;metric_declaration_key(record,&domain)?.storage_name()
+            }else{record["name"].as_str().unwrap_or("").into()};
+            if let Some(previous)=crate::context::with(|c|c.store.cell_name(namespace,&storage_name))? {
                 diagnostic["related"]=json!([previous.metadata["definition"],record["location"]]);
             } else if let Some(binding)=self.namespace_code_binding(namespace,record["name"].as_str().unwrap_or(""))? {
                 let path=crate::context::with(|c|c.store.native_source_path(binding["file_id"].as_u64()))?;

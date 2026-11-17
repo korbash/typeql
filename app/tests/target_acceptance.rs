@@ -651,63 +651,7 @@ fn c6_physical_binding_changes_sql_but_creates_no_logical_cells() {
     assert!(String::from_utf8_lossy(&after.stdout).contains("account_id"));
 }
 
-#[test]
-#[ignore = "step 4"]
-fn d7_hover_and_execution_choose_the_same_candidate_in_examples() {
-    let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap();
-    let mut files = Vec::new();
-    let mut stack = vec![sdk.join("examples")];
-    while let Some(directory) = stack.pop() {
-        for entry in fs::read_dir(directory).unwrap().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "lua") {
-                let relative = path
-                    .strip_prefix(sdk.join("examples"))
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned();
-                files.push((relative, fs::read_to_string(&path).unwrap()));
-            }
-        }
-    }
-    let borrowed: Vec<_> = files
-        .iter()
-        .map(|(p, s)| (p.as_str(), s.as_str()))
-        .collect();
-    let mut lsp = project("project", &borrowed);
-    assert_eq!(lsp.errors(), "[]");
-    let mut id = 2;
-    for (path, source) in &files {
-        for (line, text) in source.lines().enumerate() {
-            for (index, _) in text.match_indices('.') {
-                let character = index + 1;
-                if !text[character..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
-                    continue;
-                }
-                let executed = lsp.inspect(
-                    id,
-                    json!({"access":{"path":path,"line":line,"character":character}}),
-                );
-                id += 1;
-                if executed.is_null() {
-                    continue; // not a model access (plain Lua table field)
-                }
-                let hovered = lsp.definition(id, path, line, character);
-                id += 1;
-                assert_eq!(
-                    hovered,
-                    executed["location"]["line"].as_u64().map(|l| l - 1),
-                    "{path}:{}:{character}",
-                    line + 1
-                );
-            }
-        }
-    }
-}
+// D.7 is active on target declarations in declarations_api::d7_*; bulk examples are 4.4.
 
 #[test]
 #[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]

@@ -36,14 +36,14 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     let typed=model.save("demo/provider.lua",&provider(2,"second","tq.Hour |nil"));assert_eq!(typed["errors"],json!([]));provider_only(&model,&typed);/* Type edits retain the same logical work without rebuilding a field catalogue. */eprintln!("date type {}",typed["attempt"]);
     let (label,hover)=hover_type(&model,"demo/consumer.lua",CONSUMER,"out.day");assert_eq!(label,"Day | Null","{hover}");
     let latest=inspect(&model,&typed,"latest");assert_eq!(latest["result"]["type"]["Metric"]["domain"],json!({"Base":{"Builtin":"Unit"}}));
-    // Receiver publications add two provider and eight consumer formula cells.
+    // Receiver publications and immutable registration checks are ordinary cells.
     // A value/type edit replaces value plus day/month/diff/zone/latest (six);
     // a unit/error edit replaces epoch plus epoch_day (two). Exact writes include
     // their Cell/Name ownership edges and current presentation metadata.
-    counters(&first,3,73,1182,0);
-    counters(&body,2,15,254,15);
-    counters(&unit,2,5,92,5);
-    counters(&failed,2,5,98,5);
-    counters(&repaired,2,5,98,5);
-    counters(&typed,2,17,328,16);
+    counters(&first,3,88,1295,0);
+    counters(&body,2,21,334,21);
+    counters(&unit,2,7,120,7);
+    counters(&failed,2,7,126,7);
+    counters(&repaired,2,7,126,7);
+    counters(&typed,2,24,423,23);
 }

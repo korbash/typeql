@@ -94,23 +94,12 @@ impl Graph {
         }
         let raw = crate::catalog::metric_data(receiver.raw)?;
         let body = read(receiver.facade).unwrap_or(Value::Null);
-        let namespaces = record["scope"]["values"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|entry| entry.get("namespace_rank").is_some())
-            .map(|entry| {
-                let namespace = read(integer(&self.resolve(&entry["reference"])?)?)?;
-                Ok(text(&namespace["name"])?.to_owned())
-            })
-            .collect::<Result<Vec<_>>>()?;
         crate::lookup::member(
             crate::lookup::MemberQuery {
                 name: text(&record["name"])?,
                 access: record["access"].as_str(),
                 receiver: &raw,
                 body: &body,
-                namespaces: &namespaces,
             },
             || self.lookup_record_with_formula(record, receiver, "resolve"),
         )
@@ -199,7 +188,6 @@ impl Graph {
                 self.projections.insert(facade,text(&record["ref"])?.into());
                 Ok(())
             }
-            Member::Namespace => self.member_namespace(record, receiver.clone(), name),
             Member::Operation { hidden } => self.method(record, receiver.clone(), name, hidden),
         }
     }

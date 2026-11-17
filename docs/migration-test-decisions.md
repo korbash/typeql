@@ -1353,3 +1353,30 @@ Shared helper используется первыми двумя и `target_acce
 Для локальных целевых запусков `TYPEQL_TEST_LSP_BINARY` явно выбирает matching
 debug executable. Production selection, release artifacts и все константы
 дедлайнов остаются прежними.
+
+## Порция 4.2: выбор по областям
+
+D.5–7 перенесены в `app/tests/support/domain_selection.rs`, подключённый к
+существующему `declarations_api` harness. Старые проверки безусловной коллизии
+в `file_visibility` и bulk D.7 в `target_acceptance` заменены целевыми
+объявлениями; массовый examples остаётся 4.4. В core сохранён реальный users-index
+тест с новым ожиданием: disjoint loser не меняет выбор, nested winner меняет.
+
+Найденный остаток для 5.4/6: Lua-область `(A | B) & A` при публикации
+материализуется через старый `M.reference → set_source`; owned constructor этого
+адаптера отсутствует. Семантика пересечения не менялась. Приёмка равных областей
+здесь использует разные написания нормализованного union: `A | B`, `B | A | A`
+и `A | (B | A)`. Нового skip для пересечения нет; исправление этого маршрута
+не включено в результат 4.2.
+
+Символическая смена domain отдельно сравнивается со свежей сборкой: canonical
+CellId и точный NameKey совпадают, старый ключ снят, users/refcount согласованы.
+Обычное повторное выполнение владельца не дублирует публикацию. Занятый новый
+ключ диагностируется; откат domain восстанавливает зависимый результат без Lua
+читателя. Перенос использует прежнюю транзакцию Names и существующие users.
+
+В temporal saved-fixture сохранены все семантические/hover/zero-consumer-Lua
+assertions и точные счётчики. Холодный сценарий теперь создаёт 88 вместо 73 cells:
+15 обычных registration cells для семейств provider/consumer. Обновлены точные
+writes и замены этих проверок при body/unit/error/type edits; это не новый
+performance budget и не замена исторических 2k/20k fixtures.

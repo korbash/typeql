@@ -2,6 +2,14 @@
 use super::*;
 
 impl Graph {
+    pub(in crate::module_graph) fn validate_metric_family(&self,record:&Value,key:&crate::semantic_plan::identity::MetricDeclKey)->Result<()> {
+        let family=crate::storage::CellNameKey{domain:Some("*".into()),namespace:key.namespace.clone(),name:key.name.clone()};
+        let recipe=CellFormula{operation:"metric-family".into(),inputs:vec![],literals:json!(family)};
+        let formula=cell_evaluator()?.select(&recipe,|key|crate::context::with(|c|c.store.cell_selector_bindings(key)),|id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing family candidate")?,c.store.cell_result_required(id)?))))?;
+        let cell=complete_record(record,formula)?;
+        crate::context::with(|c|c.store.cell_bind(&format!("@metric-validation/{}",c.store.saved_name_context().map(|(module,_)|module).unwrap_or_default()),&format!("{}.{}",key.namespace,key.name),&CellName{source:None,cell,metadata:json!({"definition":record["location"],"name":key.name})}))
+    }
+
     pub(super) fn file_scope(&mut self, record:&Value)->Result<()> {
         let mut scope:crate::scope::FileScope=serde_json::from_value(record["scope"].clone()).map_err(|error|CoreError::Invalid(error.to_string()))?;
         scope.canonicalize();
@@ -16,7 +24,7 @@ impl Graph {
             for old in c.store.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().filter(|old|old.metadata["declared_by"].as_str().unwrap_or("")==owner) {
                 c.store.cell_retarget_candidate(&key,&owner,&old.cell,&cell)?;
             }
-            c.store.cell_bind(&key.namespace,&key.storage_name(),&CellName{source:None,cell,metadata:json!({"definition":{"path":record["path"],"line":1}})})
+            c.store.cell_bind(&key.namespace,&key.storage_name(),&CellName{source:None,cell,metadata:json!({"definition":{"path":record["path"],"line":1},"imports":record["scope"]["imports"]})})
         })?;
         Ok(())
     }

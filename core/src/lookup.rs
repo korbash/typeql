@@ -15,7 +15,6 @@ pub(crate) enum Member {
     Declaration {
         formula: crate::storage::CellFormula,
     },
-    Namespace,
     Operation {
         hidden: bool,
     },
@@ -25,10 +24,9 @@ pub(crate) struct MemberQuery<'a> {
     pub access: Option<&'a str>,
     pub receiver: &'a crate::catalog::Metric,
     pub body: &'a Value,
-    pub namespaces: &'a [String],
 }
 /// Select once, before lowering. Inspector and expression construction consume
-/// the same decision; lexical declaration precedence remains in evaluate().
+/// the same decision; domain selection is fixed before lowering.
 pub(crate) fn member(
     query: MemberQuery<'_>,
     declarations: impl FnOnce() -> Result<(Value, Vec<Value>, crate::storage::CellFormula), crate::CoreError>,
@@ -38,7 +36,6 @@ pub(crate) fn member(
         access,
         receiver,
         body,
-        namespaces,
     } = query;
     if access == Some("ops") {
         return Ok(Member::Operation { hidden: false });
@@ -82,9 +79,6 @@ pub(crate) fn member(
     let hidden = false;
     if access == Some("fields") {
         return Err(format!("no metric {name} in scope").into());
-    }
-    if namespaces.iter().any(|namespace| namespace == name) {
-        return Ok(Member::Namespace);
     }
     Ok(Member::Operation { hidden })
 }

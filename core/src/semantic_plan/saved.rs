@@ -21,6 +21,7 @@ mod aggregate;
 mod inference;
 mod selection;
 mod scopes;
+mod metric_family;
 mod name_cycles;
 pub(crate) use selection::{SelectionCondition,Selection,NameBinding};
 pub(crate) struct Evaluator {
@@ -92,6 +93,7 @@ impl Evaluator {
             "call" if formula.literals["method"]=="parameter" => self.parameter(formula,&mut fetch),
             "call" if formula.literals["method"]=="at" => self.application_call(formula,&mut fetch),
             "unary" | "call" => self.basic(formula,&mut fetch),
+            "metric-family" => self.metric_family(formula,&mut fetch),
             "scope" | "lookup-read" | "set" | "dimension" | "source-field" | "identity-field" | "identity-representation" | "literal" | "formula" | "namespace" | "composition" | "member" => self.declaration(formula, &mut fetch),
             operation => {
                 return Err(crate::CoreError::Internal(format!(
@@ -839,7 +841,7 @@ mod tests {
     }
 
     #[test]
-    fn lookup_conflicts_precede_domains_and_conflict_body_edits_keep_identity() {
+    fn lookup_checks_domains_and_unselected_body_edits_keep_identity() {
         use crate::semantic_plan::identity::{BaseIdentity,NominalDeclKey};
         let (types,broad_type)=setup();let mut cells=Cells::new();
         let narrow_type=Type::OpaqueSubset{declaration:NominalDeclKey{namespace:"demo".into(),name:"Narrow".into()},parent:Box::new(broad_type.clone())};
@@ -861,12 +863,13 @@ mod tests {
         let first=select(&mut evaluator,&formula,&bindings);
         assert_eq!(first.inputs.iter().filter(|input|matches!(input,CellInput::Cell(_))).count(),3);
         bindings.insert(later_key.clone(),vec![other1.clone()]);let conflict=select(&mut evaluator,&first,&bindings);
-        assert_ne!(first.id().unwrap(),conflict.id().unwrap(),"disjoint domains cannot hide a name collision");
-        assert!(matches!(evaluate(&mut evaluator,&conflict,&cells).value,Value::Error(cause) if cause.contains("ambiguous metric choice")));
+        assert_eq!(first.id().unwrap(),conflict.id().unwrap(),"a disjoint candidate does not change the selected input");
+        assert!(matches!(evaluate(&mut evaluator,&conflict,&cells).value,Value::Composition{..}));
         bindings.insert(later_key.clone(),vec![other2.clone()]);let changed=select(&mut evaluator,&conflict,&bindings);
-        assert_eq!(conflict.id().unwrap(),changed.id().unwrap(),"conflict identity contains semantic name keys, not candidate bodies");
+        assert_eq!(conflict.id().unwrap(),changed.id().unwrap(),"unselected bodies are not selected inputs");
         bindings.insert(later_key.clone(),vec![narrow.clone()]);let nested=select(&mut evaluator,&changed,&bindings);
-        assert_eq!(conflict.id().unwrap(),nested.id().unwrap(),"narrower domains cannot resolve a collision");
+        assert_ne!(first.id().unwrap(),nested.id().unwrap(),"the fully covering narrower declaration wins");
+        assert!(nested.inputs.contains(&CellInput::Cell(narrow.clone())));
         bindings.insert(later_key.clone(),vec![]);assert_eq!(first.id().unwrap(),select(&mut evaluator,&nested,&bindings).id().unwrap());
         // Exercise the real reverse index too: unchanged selection must leave
         // every checked Name user alive for a later applicable retarget.
@@ -885,13 +888,13 @@ mod tests {
             let value=evaluator.evaluate(&formula,|id|Ok((db.cell_formula(id)?.unwrap(),db.cell_result_required(id)?)),crate::semantics::binary_type)?;Ok((formula,value))
         }).unwrap();
         db.cell_bind(&later_key.namespace,&later_key.storage_name(),&crate::storage::CellName{source:None,cell:other1.clone(),metadata:json!({})}).unwrap();
-        let changed=wave(&mut evaluator);assert_eq!(changed.modules,std::collections::BTreeSet::from(["reader".to_owned()]));
-        assert_eq!(changed.replacements.get(&read),Some(&conflict.id().unwrap()));
-        db.cell_remove_module_user(&read,"reader").unwrap();db.cell_add_module_user(&conflict.id().unwrap(),"reader").unwrap();
+        let changed=wave(&mut evaluator);assert!(changed.modules.is_empty());
+        assert!(changed.replacements.is_empty(),"an unchanged selection does not create a replacement");
+
         assert!(db.name_users(&later_key).unwrap().contains(&crate::storage::CellUser::Cell(conflict.id().unwrap())));
         db.cell_retarget_candidate(&later_key,"",&other1,&other2).unwrap();assert!(wave(&mut evaluator).modules.is_empty());
         db.cell_unbind(&later_key.namespace,&later_key.storage_name()).unwrap();let repaired=wave(&mut evaluator);
-        assert_eq!(repaired.replacements.get(&conflict.id().unwrap()),Some(&first.id().unwrap()));
+        assert!(repaired.replacements.is_empty(),"removing an inapplicable candidate leaves the original selection alive");
 
 
     }

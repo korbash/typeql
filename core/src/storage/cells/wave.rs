@@ -36,14 +36,18 @@ impl Store {
                 changed.insert(key.clone());continue;
             }
             if self.cell_retarget_candidate(key, module, old, new)? {
+                let target=self.cell_current_metric_key(key,new)?;
+                let target=if self.cell_candidates(&target.namespace,&target.storage_name())?.iter().any(|candidate|candidate.cell==*new && candidate.metadata["declared_by"]==*module) {target}else{key.clone()};
+                changed.insert(target.clone());
                 if !key.namespace.starts_with("@error/") {
-                    for candidate in self.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().filter(|candidate|candidate.cell==*new && candidate.metadata["declared_by"]==*module) {
-                        self.cell_publish_error(new,&candidate.metadata,&key.namespace,&key.storage_name())?;
+                    for candidate in self.cell_candidates(&target.namespace,&target.storage_name())?.into_iter().filter(|candidate|candidate.cell==*new && candidate.metadata["declared_by"]==*module) {
+                        self.cell_publish_error(new,&candidate.metadata,&target.namespace,&target.storage_name())?;
                     }
                 }
                 changed.insert(key.clone());
             }
         }
+        changed.extend(changed.clone().into_iter().filter(|key|key.domain.is_some()).map(|key|NameKey{domain:Some("*".into()),..key}));
         changed.extend(changed.clone().into_iter().filter(|key|key.name!="*").map(|key|NameKey{domain:None,namespace:key.namespace,name:"*".into()}));
         Ok(changed)
     }
