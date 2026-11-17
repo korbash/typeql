@@ -82,6 +82,11 @@ fn argument(db: &Store, arg: &Argument) -> Result<Value> {
     Ok(match arg {
         Argument::Literal(value) => json!({"literal":value}),
         Argument::Object(value) => {
+            if let Some(name)=value.get("$typeql_name") {
+                let name:CellNameKey=serde_json::from_value(name.clone()).map_err(|e|CoreError::Invalid(e.to_string()))?;
+                let selected=db.cell_name(&name.namespace,&name.name)?.ok_or_else(||unavailable(format!("no namespace export {}.{}",name.namespace,name.name)))?;
+                return Ok(json!({"name":name,"cell":selected.cell}));
+            }
             let value = reference(value)?;
             match (value.as_u64(), value.as_str()) {
                 (Some(id), _) => object(db, id)?,

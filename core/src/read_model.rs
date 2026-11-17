@@ -379,7 +379,7 @@ fn read_expression(
     };
     apply_binding(&mut descriptor,&binding);
     if matches!(object["kind"].as_str(),Some("Dimension"|"Expression")) {
-        let selection=engine.request(json!({"operation":"module_graph","method":"editor_candidates","receiver":id,"scope":{"path":path}}))?;
+        let selection=engine.request(json!({"operation":"module_graph","method":"editor_candidates","receiver_cell":object["cell"],"receiver":id,"scope":{"path":path}}))?;
         let mut metrics=Vec::new();
         for name in selection["response"]["value"]["names"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let entry=&selection["response"]["value"]["entries"][name];

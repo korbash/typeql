@@ -616,6 +616,9 @@ impl Store {
     /// A diagnostic is an ordinary Name user of the erroneous operation.
     /// Location and owner remain metadata; no error recipe or reverse index.
     pub(crate) fn cell_publish_error(&self, cell:&CellId, metadata:&Value, scope:&str, name:&str)->Result<()> {
+        // Memo locators retain recipes, not current user declarations. Live
+        // public Names and actual construction users publish the same cause.
+        if scope.starts_with(super::super::calls::CACHE_PREFIX) {return Ok(())}
         if !matches!(self.cell_result_required(cell)?.value,crate::semantic_plan::values::Value::Error(_)) {return Ok(())}
         let mut cycle_metrics=BTreeSet::new();
         let mut pending=vec![cell.clone()];let mut seen=BTreeSet::new();

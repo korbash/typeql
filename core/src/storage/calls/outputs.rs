@@ -27,7 +27,7 @@ pub(super) enum Output {
         store: String,
     },
     Namespace(String),
-    Name(CellNameKey),
+    Name { key:CellNameKey, source:Option<CellNameKey> },
     Container {
         path: Vec<Key>,
         entries: Vec<(Key, Output)>,
@@ -66,13 +66,13 @@ struct Capture<'a> {
     roots: Vec<(CellNameKey, CellId)>,
 }
 impl Capture<'_> {
-    fn leaf(&mut self, input: CellInput, path: &[Key]) -> Result<Output> {
+    fn leaf(&mut self, input: CellInput, path: &[Key], source:Option<CellNameKey>) -> Result<Output> {
         match input {
-            CellInput::Name(key) => Ok(Output::Name(key)),
+            CellInput::Name(key) => Ok(Output::Name{key,source}),
             CellInput::Cell(cell) => {
                 self.db.cell_result_required(&cell)?;
                 if let Some(key) = self.anonymous.get(&cell) {
-                    return Ok(Output::Name(key.clone()));
+                    return Ok(Output::Name{key:key.clone(),source});
                 }
                 let name = canonical_key(&path)?
                     .iter()
@@ -84,14 +84,14 @@ impl Capture<'_> {
                 };
                 self.anonymous.insert(cell.clone(), key.clone());
                 self.roots.push((key.clone(), cell));
-                Ok(Output::Name(key))
+                Ok(Output::Name{key,source})
             }
         }
     }
     fn value(&mut self, id: u64, path: Vec<Key>) -> Result<Output> {
         let value = definition(self.db, id)?;
         if let Some(input) = value.memo_reference(self.db)? {
-            return self.leaf(input, &path);
+            return self.leaf(input, &path,value.name_reference().cloned());
         }
         Ok(match value {
             Definition::Literal { value } => Output::Literal(value),
@@ -168,7 +168,7 @@ pub(super) fn capture(db: &Store, key: &str, caller: &str, results: &[u64]) -> R
 pub(super) fn cache_names(outputs: &[Output]) -> BTreeSet<CellNameKey> {
     fn collect(value: &Output, keys: &mut BTreeSet<CellNameKey>) {
         match value {
-            Output::Name(key) if key.namespace.starts_with(CACHE_PREFIX) => {
+            Output::Name{key,..} if key.namespace.starts_with(CACHE_PREFIX) => {
                 keys.insert(key.clone());
             }
             Output::Container { entries, .. } => {
@@ -310,7 +310,7 @@ mod tests {
         let roots = cache_names(&first);
         assert_eq!(roots.len(), 1);
         let root = roots.iter().next().unwrap();
-        assert!(matches!((&first[0],&first[1]),(Output::Name(a),Output::Name(b))if a==b));
+        assert!(matches!((&first[0],&first[1]),(Output::Name{key:a,..},Output::Name{key:b,..})if a==b));
         db.saved_name_scope("b", true, true).unwrap();
         // code::signature includes the actual caller module. Distinct callers
         // have distinct existing memo Names while sharing one immutable cell.
@@ -364,8 +364,9 @@ pub(super) fn project(db: &Store, outputs: &[Output]) -> Result<Vec<Value>> {
     }
     fn project_value(db: &Store, output: &Output) -> Result<Value> {
         Ok(match output {
-            Output::Name(key) => {
+            Output::Name{key,source} => {
                 let id = crate::context::with(|c| c.module_graph.borrow().name_view(key))?;
+                if let Some(source)=source {crate::context::with(|c|->Result<()> {let mut body=c.store.read_definition(id)?;body["name_reference"]=serde_json::json!(source);c.views.borrow_mut().insert(id,body);Ok(())})?;}
                 json!({"kind":"Reference","value":id})
             }
             Output::Project {

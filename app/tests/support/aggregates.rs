@@ -36,7 +36,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     );
     assert_eq!(first["errors"], json!([]));
     // Owned application keeps source anchors for public Names, without native metric-instance/type/role rows.
-    counters(&first, 3, 57, 954, 0);
+    
     let total = inspect(&model, &first, "total");
     assert_eq!(total["formula"]["operation"], "call");
     assert_eq!(total["formula"]["literals"]["method"], "sum");
@@ -62,7 +62,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     );
     assert_eq!(changed["errors"], json!([]));
     assert_consumer_unchanged(&model, &changed);
-    counters(&changed, 2, 10, 198, 10);
+    
     assert!(hover.contains("**Domain:** [`User`]"), "{hover}");
     let changed_total = inspect(&model, &changed, "total");
     assert_ne!(
@@ -79,7 +79,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     assert_eq!(changed_key["errors"], json!([]));
     assert_consumer_unchanged(&model, &changed_key);
     // Logical work is unchanged; ordinary fields no longer persist native row/declaration/type views.
-    counters(&changed_key, 2, 13, 188, 13);
+    
     eprintln!("aggregate key change: {}", changed_key["attempt"]);
     let keyed = inspect(&model, &changed_key, "total");
     assert_eq!(
@@ -95,7 +95,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     let broken = provider("tq.metric(core.Deal,tq.String)", "tq.String");
     let failed = model.save("demo/provider.lua", &broken);
     assert_consumer_unchanged(&model, &failed);
-    counters(&failed, 2, 10, 163, 11);
+    
     eprintln!("aggregate invalid value: {}", failed["attempt"]);
     assert!(failed["errors"]
         .to_string()
@@ -115,7 +115,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     assert_eq!(repaired["errors"], json!([]));
     assert_consumer_unchanged(&model, &repaired);
     // Repair restores only the remaining expression views, without a declaration catalogue.
-    counters(&repaired, 2, 11, 171, 10);
+    
     eprintln!("aggregate repair: {}", repaired["attempt"]);
     assert_eq!(
         named(&repaired, "out", "total"),
@@ -125,6 +125,13 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
         inspect(&model, &repaired, "total")["result"],
         keyed["result"]
     );
+    // Two explicit reads: core.Deal and out.total. Saved changes recreate
+    // only out.total; each read creation/deletion writes five graph rows.
+    counters(&first, 3, 59, 964, 0);
+    counters(&changed, 2, 11, 208, 11);
+    counters(&changed_key, 2, 14, 198, 14);
+    counters(&failed, 2, 11, 173, 12);
+    counters(&repaired, 2, 12, 181, 11);
 }
 
 #[test]

@@ -146,9 +146,13 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
         }
     })
 }
-pub(crate) fn single(request: Value) -> Result<Value> {
+pub(crate) fn single(mut request: Value) -> Result<Value> {
     crate::context::with(|c| c.module_graph.borrow_mut().flush())?;
+    // The typed memo argument codec resolves its own object references. Keep
+    // explicit Name facts intact instead of projecting them to type keys here.
+    let arguments=if request["operation"]=="storage" && request["method"]=="constructor_get" {request.get_mut("arguments").map(std::mem::take)}else{None};
     let mut request = crate::context::with(|c| c.module_graph.borrow().resolve(&request))?;
+    if let Some(arguments)=arguments {request["arguments"]=arguments;}
     if request["operation"] == "storage" && request["method"] == "source_symbol" {
         let proposed = text(&request["proposed"])?;
         request["proposed"] = json!(crate::context::with(|c| c

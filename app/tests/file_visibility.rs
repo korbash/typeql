@@ -603,3 +603,16 @@ return true";
     }
     assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x");
 }
+
+#[test]
+fn memo_returned_actual_namespace_reference_keeps_its_source_after_replay() {
+    let provider="local tq=require('typeql');local ns=tq.namespace('raw');ns.Item=tq.dimension(tq.Number);ns.base=tq.metric(ns.Item,tq.Number);tq.use('raw');ns.a=ns.Item.base+1;return true";
+    let factory="local tq=require('typeql');return function() local f=assert(io.open('imports','ab'));f:write('x');f:close();return tq.namespace('raw').a end";
+    let consumer="local tq=require('typeql');local marker=1;tq.namespace('out').alias=require('demo.reference')();return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/provider.lua",provider),("demo/reference.lua",factory),("demo/consumer.lua",consumer)]);
+    let first=model.rebuild();assert_eq!(first["errors"],json!([]));assert_eq!(named(&first,"raw","a"),named(&first,"out","alias"));
+    let second=model.save("demo/provider.lua",&provider.replace("+1","+2"));assert_eq!(second["errors"],json!([]));assert_eq!(named(&second,"raw","a"),named(&second,"out","alias"));
+    let replay=model.save("demo/consumer.lua",&consumer.replace("marker=1","marker=2"));assert_eq!(replay["errors"],json!([]));assert_eq!(fs::read(model.0.join("imports")).unwrap(),b"x");
+    let third=model.save("demo/provider.lua",&provider.replace("+1","+3"));assert_eq!(third["errors"],json!([]));assert_eq!(named(&third,"raw","a"),named(&third,"out","alias"));assert_eq!(fs::read(model.0.join("imports")).unwrap(),b"x");
+    let missing=model.save("demo/provider.lua",&provider.replace("ns.a=ns.Item.base+1;",""));assert!(missing["errors"].to_string().contains("no namespace export raw.a"));assert!(missing["names"].as_array().unwrap().iter().any(|row|row[0].as_str().is_some_and(|ns|ns.starts_with("@error/")) && row[2]["metadata"]["scope"]=="out" && row[2]["metadata"]["name"]=="alias"));
+}

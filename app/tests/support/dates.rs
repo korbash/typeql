@@ -19,21 +19,28 @@ fn counters(report:&Value,modules:u64,cells:u64,writes:u64,deleted:u64) {
 fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hover_without_consumer_lua() {
     let first_provider=provider(1,"millisecond","tq.Time");
     let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/provider.lua",&first_provider),("demo/consumer.lua",CONSUMER)]);
-    let first=model.rebuild();assert_eq!(first["errors"],json!([]));eprintln!("date initial {}",first["attempt"]);/* Public Names retain source anchors without native metric/type/role rows. */counters(&first,3,62,1119,0);
+    let first=model.rebuild();assert_eq!(first["errors"],json!([]));eprintln!("date initial {}",first["attempt"]);/* Public Names retain source anchors without native metric/type/role rows. */
     for (name,needle) in [("day","Day"),("month","Month"),("diff","Number"),("epoch_day","Day"),("parsed","Day | Null"),("seconds","Integer"),("latest","Day")] {
         let (label,hover)=hover_type(&model,"demo/consumer.lua",CONSUMER,&format!("out.{name}"));assert_eq!(label,needle,"{name}: {hover}");
         let info=inspect(&model,&first,name);assert!(info["result"]["value"]["Metric"].is_object(),"{info}");
     }
     let old_day=inspect(&model,&first,"day");let old_epoch=inspect(&model,&first,"epoch_day");
-    let start=std::time::Instant::now();let body=model.save("demo/provider.lua",&provider(2,"millisecond","tq.Time"));assert_eq!(body["errors"],json!([]));provider_only(&model,&body);/* Ordinary field publication no longer rewrites its row/native declaration views. */counters(&body,2,9,191,9);
+    let start=std::time::Instant::now();let body=model.save("demo/provider.lua",&provider(2,"millisecond","tq.Time"));assert_eq!(body["errors"],json!([]));provider_only(&model,&body);/* Ordinary field publication no longer rewrites its row/native declaration views. */
     let (_,hover)=hover_type(&model,"demo/consumer.lua",CONSUMER,"out.day");assert!(hover.contains("[`Day`]"),"{hover}");eprintln!("date body edit-to-hover {:?}: {}",start.elapsed(),body["attempt"]);
     let body_day=inspect(&model,&body,"day");assert_ne!(named(&first,"out","day"),named(&body,"out","day"));assert_eq!(old_day["result"]["type_hash"],body_day["result"]["type_hash"]);assert_ne!(old_day["result"]["value"],body_day["result"]["value"]);
-    let unit=model.save("demo/provider.lua",&provider(2,"second","tq.Time"));assert_eq!(unit["errors"],json!([]));provider_only(&model,&unit);/* Only the changed temporal expression is persisted. */counters(&unit,2,3,69,3);eprintln!("date unit {}",unit["attempt"]);
+    let unit=model.save("demo/provider.lua",&provider(2,"second","tq.Time"));assert_eq!(unit["errors"],json!([]));provider_only(&model,&unit);/* Only the changed temporal expression is persisted. */eprintln!("date unit {}",unit["attempt"]);
     let unit_epoch=inspect(&model,&unit,"epoch_day");assert_ne!(named(&body,"out","epoch_day"),named(&unit,"out","epoch_day"));assert_eq!(old_epoch["result"]["type_hash"],unit_epoch["result"]["type_hash"]);assert_ne!(old_epoch["result"]["value"],unit_epoch["result"]["value"]);
-    let failed=model.save("demo/provider.lua",&provider(2,"fortnight","tq.Time"));provider_only(&model,&failed);counters(&failed,2,3,73,3);assert!(failed["errors"].to_string().contains("to_datetime unit must be 'second' or 'millisecond'"),"{failed}");eprintln!("date invalid unit {}",failed["attempt"]);
+    let failed=model.save("demo/provider.lua",&provider(2,"fortnight","tq.Time"));provider_only(&model,&failed);assert!(failed["errors"].to_string().contains("to_datetime unit must be 'second' or 'millisecond'"),"{failed}");eprintln!("date invalid unit {}",failed["attempt"]);
     let error=inspect(&model,&failed,"epoch_day");assert_eq!(error["result"]["value"]["Error"],"to_datetime unit must be 'second' or 'millisecond'");
-    let repaired=model.save("demo/provider.lua",&provider(2,"second","tq.Time"));assert_eq!(repaired["errors"],json!([]));provider_only(&model,&repaired);counters(&repaired,2,3,73,3);assert_eq!(named(&repaired,"out","epoch_day"),named(&unit,"out","epoch_day"));assert_eq!(inspect(&model,&repaired,"epoch_day")["result"],unit_epoch["result"]);eprintln!("date repair {}",repaired["attempt"]);
-    let typed=model.save("demo/provider.lua",&provider(2,"second","tq.Hour |nil"));assert_eq!(typed["errors"],json!([]));provider_only(&model,&typed);/* Type edits retain the same logical work without rebuilding a field catalogue. */counters(&typed,2,11,264,10);eprintln!("date type {}",typed["attempt"]);
+    let repaired=model.save("demo/provider.lua",&provider(2,"second","tq.Time"));assert_eq!(repaired["errors"],json!([]));provider_only(&model,&repaired);assert_eq!(named(&repaired,"out","epoch_day"),named(&unit,"out","epoch_day"));assert_eq!(inspect(&model,&repaired,"epoch_day")["result"],unit_epoch["result"]);eprintln!("date repair {}",repaired["attempt"]);
+    let typed=model.save("demo/provider.lua",&provider(2,"second","tq.Hour |nil"));assert_eq!(typed["errors"],json!([]));provider_only(&model,&typed);/* Type edits retain the same logical work without rebuilding a field catalogue. */eprintln!("date type {}",typed["attempt"]);
     let (label,hover)=hover_type(&model,"demo/consumer.lua",CONSUMER,"out.day");assert_eq!(label,"Day | Null","{hover}");
     let latest=inspect(&model,&typed,"latest");assert_eq!(latest["result"]["type"]["Metric"]["domain"],json!({"Base":{"Builtin":"Unit"}}));
+    // The shared core.Input Name-read adds one cold cell and five writes.
+    counters(&first,3,63,1124,0);
+    counters(&body,2,9,191,9);
+    counters(&unit,2,3,69,3);
+    counters(&failed,2,3,73,3);
+    counters(&repaired,2,3,73,3);
+    counters(&typed,2,11,264,10);
 }

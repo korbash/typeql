@@ -257,6 +257,8 @@ pub(super) enum Definition {
         layer: Option<String>,
     },
     Dimension {
+        #[serde(default,skip_serializing_if="Option::is_none")]
+        name_reference: Option<CellNameKey>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cell: Option<String>,
         key: String,
@@ -283,11 +285,15 @@ pub(super) enum Definition {
         project: Option<u64>,
     },
     Expression {
+        #[serde(default,skip_serializing_if="Option::is_none")]
+        name_reference: Option<CellNameKey>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cell: Option<String>,
         syntax: Syntax,
     },
     Error {
+        #[serde(default,skip_serializing_if="Option::is_none")]
+        name_reference: Option<CellNameKey>,
         cell: String,
         project: u64,
         definition: Option<Location>,
@@ -333,11 +339,13 @@ pub(super) enum Argument {
     Map(BTreeMap<String, Argument>),
 }
 impl Definition {
+    pub(super) fn name_reference(&self)->Option<&CellNameKey> {match self {Self::Dimension{name_reference,..}|Self::Expression{name_reference,..}|Self::Error{name_reference,..}=>name_reference.as_ref(),_=>None}}
     /// Proven declaration provenance, never a search for an alias by CellId.
     pub(super) fn memo_reference(&self,db:&Store)->Result<Option<CellInput>> {
+        if let Some(source)=self.name_reference() {return Ok(Some(CellInput::Name(source.clone())))}
         let cell=match self {
             Self::NamespaceEntry{namespace,name,..}=>return Ok(Some(CellInput::Name(CellNameKey{namespace:namespace.clone(),name:name.clone()}))),
-            Self::Expression{cell:Some(cell),syntax}=>{
+            Self::Expression{cell:Some(cell),syntax,..}=>{
                 if let Some(name)=&syntax.memo_name {return Ok(Some(CellInput::Name(name.clone())));}
                 if syntax.declaration {
                     let formula=db.cell_formula(&CellId(cell.clone()))?.ok_or("memo declaration has no immutable formula")?;

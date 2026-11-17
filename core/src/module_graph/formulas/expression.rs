@@ -74,7 +74,7 @@ impl Graph {
             }
             _ => return Err("expected a dimension or expression reference".into()),
         };
-        let binding=spec["syntax"].get("memo_name").or_else(||spec.get("name_reference")).filter(|value|value.is_object());
+        let binding=spec.get("name_reference").filter(|value|value.is_object());
         let cell = if let Some(binding)=binding {self.name_input(binding)?} else {self
             .cells
             .get(&id)
@@ -206,7 +206,7 @@ impl Graph {
         }
         let id=integer(&resolved)?;
         let spec=read(id)?;
-        if let Some(binding)=spec["syntax"].get("memo_name").or_else(||spec.get("name_reference")).filter(|value|value.is_object()) {return self.name_input(binding);}
+        if let Some(binding)=spec.get("name_reference").filter(|value|value.is_object()) {return self.name_input(binding);}
         if let Some(cell)=self.cells.get(&id) {return Ok(cell.clone())}
         spec["cell"].as_str().map(|s|CellId(s.into())).ok_or_else(||CoreError::Internal("reference has no immutable cell".into()))
     }
