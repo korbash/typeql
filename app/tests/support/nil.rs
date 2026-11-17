@@ -1,9 +1,9 @@
 //! Public nil exports, saved consumers and strict module error ownership.
 use super::*;
 fn provider(value: &str) -> String {
-    format!("local tq=require('typeql')\nlocal ns=tq.namespace('nil_provider')\nns.Row=tq.dimension(tq.Number)\nns.seed=tq.metric(ns.Row,tq.Number|nil)\ntq.use('nil_provider')\nns.value={value}\nreturn true\n")
+    format!("local tq=require('typeql')\nlocal ns=tq.namespace('nil_provider')\nns.Row=tq.dimension(tq.Number)\nns.Row.with_namespace(ns):declare('seed',tq.Number|nil)\ntq.use('nil_provider')\nns.Row.with_namespace(ns).value={value}\nreturn true\n")
 }
-const CONSUMER: &str = "local tq=require('typeql');tq.use('nil_provider');local f=assert(io.open('nil-consumer-calls','ab'));f:write('x');f:close();local out=tq.namespace('nil_out');out.value=tq.import('nil_provider','Row').value:coalesce(nil,0,nil);return true";
+const CONSUMER: &str = "local tq=require('typeql');tq.use('nil_provider');local f=assert(io.open('nil-consumer-calls','ab'));f:write('x');f:close();local out=tq.namespace('nil_provider').Row.with_namespace(tq.namespace('nil_out'));out.value=tq.namespace('nil_provider').Row.value:coalesce(nil,0,nil);return true";
 fn inspect(model: &Model, report: &Value, ns: &str, name: &str) -> Value {
     model.rpc("typeql/inspect",json!({"cell":named(report,ns,name)}))
 }
@@ -19,7 +19,7 @@ fn nil_export_replacement_reopen_and_comparison_error_repair_rebuild_saved_users
     let first=model.rebuild();assert_eq!(first["errors"],json!([]),"{first}");
     let original=named(&first,"nil_provider","value");
     let result=inspect(&model,&first,"nil_provider","value");
-    assert_eq!(result["formula"]["operation"],"formula");assert!(result["formula"]["literals"].is_null());assert!(result["result"]["type"]["Metric"]["domain"].is_object() || result["result"]["type"]["Metric"]["domain"].is_string(),"{result}");
+    assert_eq!(result["formula"]["operation"],"formula");assert_eq!(result["formula"]["literals"],json!({"unique":false}));let body=model.rpc("typeql/inspect",json!({"cell":result["formula"]["inputs"][1]["Cell"]}));assert_eq!(body["formula"]["operation"],"formula");assert!(body["formula"]["literals"].is_null());let literal=model.rpc("typeql/inspect",json!({"cell":body["formula"]["inputs"][1]["Cell"]}));assert_eq!(literal["formula"]["operation"],"literal");assert!(literal["formula"]["literals"].is_null());assert!(result["result"]["type"]["Metric"]["domain"].is_object() || result["result"]["type"]["Metric"]["domain"].is_string(),"{result}");
     let changed=model.save("demo/provider.lua",&provider("ns.Row.seed:coalesce(nil,3,nil)"));
     assert_eq!(changed["errors"],json!([]),"{changed}");unchanged_consumer(&model,&changed);
     assert_ne!(named(&changed,"nil_provider","value"),original);

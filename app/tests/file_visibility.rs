@@ -40,7 +40,16 @@ impl Model {
 impl Drop for Model {fn drop(&mut self) {let _=self.command(&["owner","stop"]);if !std::thread::panicking(){let _=fs::remove_dir_all(&self.0);}else{eprintln!("retained {}",self.0.display());}}}
 const BASE:&str="local tq=require('typeql');local ns=tq.namespace('demo');ns.Item=tq.dimension(tq.Number);local Item=ns.Item;ns.a=tq.metric(Item,tq.Number);";
 fn named(report:&Value,namespace:&str,name:&str)->String {
-    report["names"].as_array().unwrap().iter().find(|row|row[0]==namespace&&row[1]==name).unwrap_or_else(||panic!("missing {namespace}.{name}: {}",report["errors"]))[2]["cell"].as_str().unwrap().to_owned()
+    report["names"].as_array().unwrap().iter().find(|row|row[0]==namespace&&row[1].as_str().is_some_and(|key|key.split('\0').next()==Some(name))).unwrap_or_else(||panic!("missing {namespace}.{name}: {}",report["errors"]))[2]["cell"].as_str().unwrap().to_owned()
+}
+// Receiver publication keeps the original expression as its second input.
+fn published_body(model:&Model, publication:Value)->Value {
+    assert_eq!(publication["formula"]["operation"],"formula","{publication}");
+    assert_eq!(publication["formula"]["literals"],json!({"unique":false}),"{publication}");
+    assert_eq!(publication["formula"]["inputs"].as_array().unwrap().len(),2,"{publication}");
+    let body=model.rpc("typeql/inspect",json!({"cell":publication["formula"]["inputs"][1]["Cell"]}));
+    assert_eq!(publication["result"]["type"],body["result"]["type"],"{publication}: {body}");
+    body
 }
 #[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]

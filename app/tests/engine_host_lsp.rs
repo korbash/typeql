@@ -23,7 +23,6 @@ fn restricted_query_deadline_does_not_limit_the_saved_builder() {
     let started = Instant::now();
     let mut lsp = Lsp::policy(1.5, true);
     lsp.open(SOURCE);
-    lsp.target = Some((lsp.root.join("demo/model.lua"), 4, 8));
     string_hover(&lsp.hover_ready(2));
     assert!(started.elapsed() >= Duration::from_millis(1400));
     assert_eq!(lsp.report()["attempt"]["status"], "success");

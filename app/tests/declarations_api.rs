@@ -121,3 +121,11 @@ fn c4_original_error_and_namespace_diagnostics_disappear_after_repair() {
  let base=model.rpc("typeql/inspect",json!({"cell":metric(&bad,"core","base")}));let alias=model.rpc("typeql/inspect",json!({"cell":metric(&bad,"out","alias")}));assert_eq!(base["result"]["value"]["Error"],alias["result"]["value"]["Error"]);assert!(base["result"]["value"]["Error"].is_string());
  let fixed=model.save("demo/provider.lua",&provider.replace("'a',tq.String","'a',tq.Number"));assert_eq!(fixed["errors"],json!([]));assert!(!fixed["names"].as_array().unwrap().iter().any(|row|matches!(row[0].as_str(),Some("@error/demo.provider"|"@error/demo.consumer"))));assert_eq!(fs::read(model.0.join("executions")).unwrap(),b"x");
 }
+
+#[test]
+fn builtin_unit_accepts_receiver_publication() {
+ let source="local tq=require('typeql');local ns=tq.namespace('totals');tq.Unit.with_namespace(ns).value=1;return true";
+ let model=Model::new(&[("demo/model.lua",source)]);let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{report}");
+ let value=model.rpc("typeql/inspect",json!({"cell":metric(&report,"totals","value")}));
+ assert_eq!(value["result"]["type"]["Metric"]["domain"],json!({"Base":{"Builtin":"Unit"}}),"{value}");
+}

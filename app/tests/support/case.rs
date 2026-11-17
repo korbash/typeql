@@ -1,14 +1,14 @@
 //! Public case construction, branch-local narrowing and saved Name repair.
 use super::*;
 fn provider(offset: u32, kind: &str) -> String {
-    format!("local tq=require('typeql');local ns=tq.namespace('cases');ns.User=tq.dimension(tq.Number);ns.Bot=tq.dimension(tq.Number,{{parent=ns.User}});ns.Contact=tq.dimension(tq.Number);ns.owner=tq.metric(ns.Bot,ns.Contact);ns.contact=tq.metric(ns.User,ns.Contact);ns.email=tq.metric(ns.Contact,tq.String);ns.flag=tq.metric(ns.User,tq.Bool|nil);ns.only=tq.metric(ns.Bot,tq.True);ns.amount=tq.metric(ns.User,tq.Number);ns.raw=tq.metric(ns.Bot,tq.{kind});tq.use('cases');ns.value=ns.Bot.raw+{offset};return true")
+    format!("local tq=require('typeql');local ns=tq.namespace('cases');ns.User=tq.dimension(tq.Number);ns.Bot=tq.dimension(tq.Number,{{parent=ns.User}});ns.Contact=tq.dimension(tq.Number);ns.Bot.with_namespace(ns):declare('owner',ns.Contact);ns.User.with_namespace(ns):declare('contact',ns.Contact);ns.Contact.with_namespace(ns):declare('email',tq.String);ns.User.with_namespace(ns):declare('flag',tq.Bool|nil);ns.Bot.with_namespace(ns):declare('only',tq.True);ns.User.with_namespace(ns):declare('amount',tq.Number);ns.Bot.with_namespace(ns):declare('raw',tq.{kind});tq.use('cases');ns.Bot.with_namespace(ns).value=ns.Bot.raw+{offset};return true")
 }
-const CONSUMER:&str="local tq=require('typeql');tq.use('cases');local User=tq.import('cases','User');local Bot=tq.import('cases','Bot');local f=assert(io.open('case-calls','ab'));f:write('x');f:close();local out=tq.namespace('case_out');out.email=User:case{{Bot,Bot.owner.email},default=User.contact.email};out.value=User:case{{Bot,Bot.value},default=0};out.scalar=User.amount:case{{User.flag,User.amount},default=0};out.false_key=User.flag:case{{false,99},{tq.False,0},{tq.True,1},default=2};out.missing=User:case{{User.flag}};out.partial=User:case{{Bot.only,1}};out.defined=tq.one_of{User.flag,User.amount,User.flag};out.empty=tq.one_of{User.flag:choose(nil,nil),User.flag:choose(nil,nil)};return true";
+const CONSUMER:&str="local tq=require('typeql');tq.use('cases');local User=tq.namespace('cases').User;local Bot=tq.namespace('cases').Bot;local f=assert(io.open('case-calls','ab'));f:write('x');f:close();local out=User.with_namespace(tq.namespace('case_out'));out.email=User:case{{Bot,Bot.owner.email},default=User.contact.email};out.value=User:case{{Bot,Bot.value},default=0};out.scalar=User.amount:case{{User.flag,User.amount},default=0};out.false_key=User.flag:case{{false,99},{tq.False,0},{tq.True,1},default=2};out.missing=User:case{{User.flag}};out.partial=User:case{{Bot.only,1}};tq.namespace('case_out').defined=tq.one_of{User.flag,User.amount,User.flag};tq.namespace('case_out').empty=tq.one_of{User.flag:choose(nil,nil),User.flag:choose(nil,nil)};return true";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
-    model.rpc(
+    published_body(model,model.rpc(
         "typeql/inspect",
         json!({"cell":named(report,"case_out",name)}),
-    )
+    ))
 }
 fn saved(model: &Model, report: &Value) {
     assert!(
@@ -90,7 +90,7 @@ fn case_narrowing_keeps_the_receiver_domain_and_repairs_saved_names_without_cons
     assert_eq!(repaired["errors"], json!([]), "{repaired}");
     saved(&model, &repaired);
     assert_eq!(named(&repaired, "case_out", "value"), changed_cell);
-    let rebound = provider(2, "Number").replace("ns.value=ns.Bot.raw+2", "ns.value=ns.Bot.raw+3");
+    let rebound = provider(2, "Number").replace("ns.Bot.with_namespace(ns).value=ns.Bot.raw+2", "ns.Bot.with_namespace(ns).value=ns.Bot.raw+3");
     let rebound = model.save("demo/provider.lua", &rebound);
     assert_eq!(rebound["errors"], json!([]), "{rebound}");
     saved(&model, &rebound);

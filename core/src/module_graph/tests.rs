@@ -228,8 +228,10 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
     engine.request(super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
         {"kind":"field","ref":"@typeql:compound","domain":both,"name":"compound","project":"@typeql:p","returns":"number","null":"null"}
     ]}))).unwrap();
+    let compound_key=crate::storage::CellNameKey{namespace:"fixture".into(),name:"compound".into(),
+        domain:Some(engine.with(||crate::context::with_sets(|sets|crate::semantic_plan::Type::capture(sets,&both)?.hash())).unwrap())};
     let snapshot=|engine:&crate::Engine|engine.with(||crate::context::with(|c|->Result<Value> {
-        let binding=c.store.cell_name("fixture","compound")?.unwrap();
+        let binding=c.store.cell_name(&compound_key.namespace,&compound_key.storage_name())?.unwrap();
         assert!(c.module_graph.borrow().projects.values().flat_map(|p|p.dimensions.values()).all(|d|d.fields.is_empty()),"ordinary fields do not enter a dimension catalogue");
         Ok(json!({"cell":binding.cell,"result":c.store.cell_result_required(&binding.cell)?}))
     })).unwrap();

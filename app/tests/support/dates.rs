@@ -1,9 +1,9 @@
 //! Temporal method construction and provider-only saved substitutions.
 use super::*;
 fn provider(offset:u64,unit:&str,value_type:&str)->String {
-    format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.Input=tq.dimension(tq.Number)\ncore.base=tq.metric(core.Input,{value_type})\ncore.start=tq.metric(core.Input,tq.Time)\ncore.number=tq.metric(core.Input,tq.Number)\ncore.text=tq.metric(core.Input,tq.String |nil)\ncore.duration=tq.metric(core.Input,tq.Hours)\ntq.use('core')\ncore.value=core.Input.base+core.Input.duration*{offset}\ncore.epoch=core.Input.number:to_datetime{{unit='{unit}'}}\nreturn true\n")
+    format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.Input=tq.dimension(tq.Number)\ncore.Input.with_namespace(core):declare('base',{value_type})\ncore.Input.with_namespace(core):declare('start',tq.Time)\ncore.Input.with_namespace(core):declare('number',tq.Number)\ncore.Input.with_namespace(core):declare('text',tq.String |nil)\ncore.Input.with_namespace(core):declare('duration',tq.Hours)\ntq.use('core')\ncore.Input.with_namespace(core).value=core.Input.base+core.Input.duration*{offset}\ncore.Input.with_namespace(core).epoch=core.Input.number:to_datetime{{unit='{unit}'}}\nreturn true\n")
 }
-const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Input=tq.import('core','Input')\nlocal f=assert(io.open('date-consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nout.day=Input.value:to_day()\nout.month=Input.value:to_month()\nout.diff=Input.value:diff(Input.start,{unit='month'})\nout.epoch_day=Input.epoch:to_day()\nout.parsed=Input.text:to_date{format='YYYY-MM-DD'}\nout.zone=Input.value:to_timezone('Europe/Moscow')\nout.seconds=Input.duration:in_seconds()\nout.latest=Input.value:max():to_day()\nreturn true\n";
+const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Input=tq.namespace('core').Input\nlocal f=assert(io.open('date-consumer-calls','ab'));f:write('x');f:close()\nlocal ns=tq.namespace('out');local out=Input.with_namespace(ns);local total=tq.Unit.with_namespace(ns)\nout.day=Input.value:to_day()\nout.month=Input.value:to_month()\nout.diff=Input.value:diff(Input.start,{unit='month'})\nout.epoch_day=Input.epoch:to_day()\nout.parsed=Input.text:to_date{format='YYYY-MM-DD'}\nout.zone=Input.value:to_timezone('Europe/Moscow')\nout.seconds=Input.duration:in_seconds()\ntotal.latest=Input.value:max():to_day()\nreturn true\n";
 fn inspect(model:&Model,report:&Value,name:&str)->Value {model.rpc("typeql/inspect",json!({"cell":named(report,"out",name)}))}
 fn provider_only(model:&Model,report:&Value) {
     assert_eq!(report["attempt"]["modules"],json!(["demo.provider","demo.model"]),"{report}");
@@ -21,7 +21,7 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/provider.lua",&first_provider),("demo/consumer.lua",CONSUMER)]);
     let first=model.rebuild();assert_eq!(first["errors"],json!([]));eprintln!("date initial {}",first["attempt"]);/* Public Names retain source anchors without native metric/type/role rows. */
     for (name,needle) in [("day","Day"),("month","Month"),("diff","Number"),("epoch_day","Day"),("parsed","Day | Null"),("seconds","Integer"),("latest","Day")] {
-        let (label,hover)=hover_type(&model,"demo/consumer.lua",CONSUMER,&format!("out.{name}"));assert_eq!(label,needle,"{name}: {hover}");
+        let (label,hover)=hover_type(&model,"demo/consumer.lua",CONSUMER,&format!("{}.{name}",if name=="latest" {"total"} else {"out"}));assert_eq!(label,needle,"{name}: {hover}");
         let info=inspect(&model,&first,name);assert!(info["result"]["value"]["Metric"].is_object(),"{info}");
     }
     let old_day=inspect(&model,&first,"day");let old_epoch=inspect(&model,&first,"epoch_day");
@@ -36,11 +36,14 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     let typed=model.save("demo/provider.lua",&provider(2,"second","tq.Hour |nil"));assert_eq!(typed["errors"],json!([]));provider_only(&model,&typed);/* Type edits retain the same logical work without rebuilding a field catalogue. */eprintln!("date type {}",typed["attempt"]);
     let (label,hover)=hover_type(&model,"demo/consumer.lua",CONSUMER,"out.day");assert_eq!(label,"Day | Null","{hover}");
     let latest=inspect(&model,&typed,"latest");assert_eq!(latest["result"]["type"]["Metric"]["domain"],json!({"Base":{"Builtin":"Unit"}}));
-    // The shared core.Input Name-read adds one cold cell and five writes.
-    counters(&first,3,63,1124,0);
-    counters(&body,2,9,191,9);
-    counters(&unit,2,3,69,3);
-    counters(&failed,2,3,73,3);
-    counters(&repaired,2,3,73,3);
-    counters(&typed,2,11,264,10);
+    // Receiver publications add two provider and eight consumer formula cells.
+    // A value/type edit replaces value plus day/month/diff/zone/latest (six);
+    // a unit/error edit replaces epoch plus epoch_day (two). Exact writes include
+    // their Cell/Name ownership edges and current presentation metadata.
+    counters(&first,3,73,1182,0);
+    counters(&body,2,15,254,15);
+    counters(&unit,2,5,92,5);
+    counters(&failed,2,5,98,5);
+    counters(&repaired,2,5,98,5);
+    counters(&typed,2,17,328,16);
 }

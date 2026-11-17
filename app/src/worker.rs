@@ -1024,16 +1024,16 @@ mod tests {
             ));
             let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
             copy_tree(&repository.join("lua/typeql"), &root.join("lua/typeql"));
-            // Match the installed SDK helper. Hashing a large debug-symbol
-            // binary on each fresh owner is unrelated to model reuse.
-            fs::create_dir_all(root.join("app/target/release")).unwrap();
+            // Use the matching debug helper prepared for app tests.
+            // Copy it only into this fixture's isolated SDK.
+            fs::create_dir_all(root.join("app/target/debug")).unwrap();
             fs::copy(
                 repository.join(format!(
-                    "app/target/release/typeql-lsp{}",
+                    "app/target/debug/typeql-lsp{}",
                     std::env::consts::EXE_SUFFIX
                 )),
                 root.join(format!(
-                    "app/target/release/typeql-lsp{}",
+                    "app/target/debug/typeql-lsp{}",
                     std::env::consts::EXE_SUFFIX
                 )),
             )
@@ -1054,7 +1054,9 @@ local count = io.open("builds", "a"); count:write("x"); count:close()
 print("builder diagnostic")
 local ns=tq.namespace('fixture')
 ns.Model=tq.dimension(tq.String)
-ns.field=tq.metric(ns.Model,tq[field_type])
+tq.use(ns)
+ns.Model.with_namespace(ns):declare('field',tq[field_type])
+local field=ns.Model.with_namespace(ns).field
 return true
 "#,
             )
@@ -1104,7 +1106,7 @@ return true
             } else {
                 "sample/project.lua"
             };
-            self.request_at(file, "field=tq.metric")
+            self.request_at(file, "Model=tq.dimension")
         }
         /// A request at the second character of `needle` in a saved model file.
         fn request_at(&self, file: &str, needle: &str) -> Value {
@@ -1787,7 +1789,7 @@ return true
             let path = fixture.root.join(directory).join("project.lua");
             let source = fs::read_to_string(&path).unwrap();
             let uri = file_uri(&path);
-            let offset = source.find("field=tq.metric").unwrap();
+            let offset = source.find("field=ns.Model").unwrap();
             let prefix = &source[..offset];
             let position = Position {
                 line: prefix.bytes().filter(|byte| *byte == b'\n').count(),
@@ -1826,7 +1828,7 @@ return true
         worker
             .evaluate(&fixture.root, "model", json!({}), None)
             .unwrap();
-        let prefix = &source[..source.find("field=tq.metric").unwrap()];
+        let prefix = &source[..source.find("field=ns.Model").unwrap()];
         let position = Position {
             line: prefix.bytes().filter(|b| *b == b'\n').count(),
             character: prefix.rsplit('\n').next().unwrap().len(),
@@ -1847,14 +1849,14 @@ return true
         }
         factory.push_str("}\nreturn true\n");
         for module in 0..modules {
-            let mut source=format!("local tq=require('typeql')\nlocal helper=tq.String\nlocal ns=tq.namespace('m{module}');ns.Model=tq.dimension(tq.Number)\n");
+            let mut source=format!("local tq=require('typeql')\nlocal helper=tq.String\nlocal ns=tq.namespace('m{module}');ns.Model=tq.dimension(tq.Number);tq.use(ns)\n");
             for field in 0..100 {
                 let kind = if field < 2 { "helper" } else { "tq.String" };
                 source.push_str(&format!(
-                    "ns.field{field}=tq.metric(ns.Model,{kind})\n"
+                    "ns.Model.with_namespace(ns):declare('field{field}',{kind})\n"
                 ));
             }
-            source.push_str("return true\n");
+            source.push_str("local field99=ns.Model.field99 -- hover99\nreturn true\n");
             fs::write(
                 fixture.root.join(format!("lua/sample/m{module}.lua")),
                 source,
@@ -1864,7 +1866,7 @@ return true
         fs::write(fixture.root.join("lua/sample/project.lua"), factory).unwrap();
         let module = format!("lua/sample/m{}.lua", modules - 1);
         let mut worker = Worker::default();
-        let initial = fixture.hover_at(&mut worker, &module, "field99=tq.metric");
+        let initial = fixture.hover_at(&mut worker, &module, "field99 -- hover99");
         assert!(
             initial["contents"]["value"]
                 .as_str()
@@ -1876,13 +1878,13 @@ return true
             .join(format!("lua/sample/m{}.lua", modules - 1));
         let original = fs::read_to_string(&path).unwrap();
         let edited = original.replace(
-            "field99=tq.metric(ns.Model,tq.String)",
-            "field99=tq.metric(ns.Model,tq.Bool)",
+            "declare('field99',tq.String)",
+            "declare('field99',tq.Bool)",
         );
         fs::write(&path, &edited).unwrap();
         worker.runtime.as_ref().unwrap().did_save(&path);
         let started = Instant::now();
-        let updated = fixture.hover_at(&mut worker, &module, "field99=tq.metric");
+        let updated = fixture.hover_at(&mut worker, &module, "field99 -- hover99");
         let elapsed = started.elapsed();
         assert!(
             updated["contents"]["value"]

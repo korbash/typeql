@@ -1,3 +1,4 @@
+include!("lsp_binary.rs");
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -12,7 +13,7 @@ use typeql_lsp::{
     protocol::{read_message, write_message},
 };
 const SOURCE: &str =
-    "require('demo.model');local tq=require('typeql');tq.use('demo')\nlocal value=tq.import('demo','Item').field\nlocal result=value\n";
+    "require('demo.model');local tq=require('typeql');tq.use('demo')\nlocal value=tq.namespace('demo').Item.field\nlocal result=value\n";
 struct Lsp {
     root: PathBuf,
     target: Option<(PathBuf, usize, usize)>,
@@ -73,10 +74,7 @@ impl Lsp {
     fn capabilities(root: PathBuf, restricted: bool, pull: bool) -> Self {
         // These scenarios include production request/cancellation deadlines.
         // `typeql-dev check` builds the matching release SDK before this suite.
-        let binary = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "target/release/typeql-lsp{}",
-            std::env::consts::EXE_SUFFIX
-        ));
+        let binary = lsp_test_binary();
         let mut child = Command::new(binary)
             .arg("--stdio")
             .current_dir(&root)
@@ -176,12 +174,19 @@ impl Lsp {
         self.send(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":self.uri(),"version":version},"contentChanges":[{"text":source}]}}));
     }
     /// Hover reads only the model (architecture §7). view.lua is a consumer
-    /// outside it, so by default these scenarios hover `Model` in demo/model.lua.
+    /// outside it, so these scenarios hover the saved `Item.field` reference.
     fn hover(&mut self, id: i64) {
         let (path, line, character) = self
             .target
             .clone()
-            .unwrap_or_else(|| (self.root.join("demo/model.lua"), 4, 4));
+            .unwrap_or_else(|| {
+                let path=self.root.join("demo/model.lua");
+                let source=fs::read_to_string(&path).unwrap();
+                let offset=source.rfind("ns.Item.field").unwrap()+9;
+                let line=source[..offset].matches('\n').count();
+                let character=offset-source[..offset].rfind('\n').map_or(0,|i|i+1);
+                (path,line,character)
+            });
         self.send(json!({"id":id,"method":"textDocument/hover","params":{"textDocument":{"uri":file_uri(&path)},"position":{"line":line,"character":character}}}));
     }
     fn hover_ready(&mut self, id: i64) -> Value {
@@ -255,7 +260,7 @@ fn model(delay: f64, dtype: &str) -> String {
     } else {
         format!("local until_time=os.clock()+{delay};while os.clock()<until_time do end;")
     };
-    format!("local tq=require('typeql');\ntq.use('demo')\nlocal f=assert(io.open('builds','a'));f:write('x');f:close();{delay}\nlocal ns=tq.namespace('demo');ns.Item=tq.dimension(tq.Number)\nns.field=tq.metric(ns.Item,tq.{dtype})\nreturn true\n")
+    format!("local tq=require('typeql');\ntq.use('demo')\nlocal f=assert(io.open('builds','a'));f:write('x');f:close();{delay}\nlocal ns=tq.namespace('demo');ns.Item=tq.dimension(tq.Number)\nns.Item.with_namespace(ns):declare('field',tq.{dtype})\nlocal field=ns.Item.field\nreturn true\n")
 }
 
 fn string_hover(reply: &Value) {
@@ -294,14 +299,11 @@ impl Lsp {
     fn baseline() -> Self {
         let mut lsp = Self::new(0.);
         lsp.open(SOURCE);
-        lsp.target = Some((lsp.root.join("demo/model.lua"), 4, 4));
         string_hover(&lsp.hover_ready(2));
         lsp
     }
     fn cli(&self, command: &str) -> std::process::Output {
-        Command::new(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/typeql-lsp"),
-        )
+        Command::new(lsp_test_binary())
         .arg(command)
         .current_dir(&self.root)
         .env("TYPEQL_SELECTED_LAUNCHER", "test")

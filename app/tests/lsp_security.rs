@@ -1,3 +1,4 @@
+include!("support/lsp_binary.rs");
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -16,8 +17,8 @@ struct Lsp {
     replies: mpsc::Receiver<Value>,
     reader: Option<std::thread::JoinHandle<()>>,
 }
-const MODEL: &str = "local tq=require('typeql');local ns=tq.namespace('demo');ns.Item=tq.dimension(tq.Number);ns.field=tq.metric(ns.Item,tq.String);return true";
-const SOURCE: &str = "require('demo.model');local tq=require('typeql');tq.use('demo')\nlocal value=tq.import('demo','Item').field\n";
+const MODEL: &str = "local tq=require('typeql');local ns=tq.namespace('demo');ns.Item=tq.dimension(tq.Number);tq.use(ns);ns.Item.with_namespace(ns):declare('field',tq.String);local field=ns.Item.field;return true";
+const SOURCE: &str = "require('demo.model');local tq=require('typeql');tq.use('demo')\nlocal value=tq.namespace('demo').Item.field\n";
 impl Lsp {
     fn new(trusted: bool) -> Self {
         Self::configured(trusted, true)
@@ -35,10 +36,7 @@ impl Lsp {
         )
         .unwrap();
         fs::write(root.join("demo/model.lua"), MODEL).unwrap();
-        let binary = sdk.join(format!(
-            "app/target/release/typeql-lsp{}",
-            std::env::consts::EXE_SUFFIX
-        ));
+        let binary = lsp_test_binary();
         let mut child = Command::new(binary)
             .arg("--stdio")
             .current_dir(&root)
@@ -112,11 +110,11 @@ impl Lsp {
         );
     }
     /// Hover reads only the model: view.lua is outside it, so hover the
-    /// `Model` local in demo/model.lua (after any prefix a test inserted).
+    /// saved `Item.field` reference (after any prefix a test inserted).
     fn hover(&mut self, id: i64) -> Value {
         let path = self.root.join("demo/model.lua");
         let source = fs::read_to_string(&path).unwrap();
-        let offset = source.find("ns.field=").unwrap() + 3;
+        let offset = source.rfind("ns.Item.field").unwrap() + 9;
         let line = source[..offset].matches('\n').count();
         let character = offset - source[..offset].rfind('\n').map_or(0, |i| i + 1);
         let uri = typeql_lsp::platform::file_uri(&path);
@@ -145,10 +143,7 @@ impl Drop for Lsp {
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
-        let binary = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "target/release/typeql-lsp{}",
-            std::env::consts::EXE_SUFFIX
-        ));
+        let binary = lsp_test_binary();
         let _ = Command::new(binary)
             .current_dir(&self.root)
             .args(["owner", "stop"])
@@ -231,7 +226,7 @@ fn opening_a_dependency_remains_responsive_while_the_builder_is_busy() {
     // Query a saved export in the model: a consumer-local hover has no model
     // answer and cannot serve as the lazy rebuild trigger.
     let uri = typeql_lsp::platform::file_uri(&path);
-    let character = MODEL.find("ns.field=").unwrap() + 3;
+    let character = MODEL.rfind("ns.Item.field").unwrap() + 9;
     lsp.send(json!({"method":"textDocument/didSave","params":{"textDocument":{"uri":uri}}}));
     lsp.send(json!({"id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":uri},"position":{"line":1,"character":character}}}));
     let deadline = std::time::Instant::now() + Duration::from_secs(20);

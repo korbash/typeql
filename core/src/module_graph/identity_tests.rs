@@ -372,11 +372,18 @@ fn namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue() {
         {"kind":"field","ref":"@typeql:extra","project":"@typeql:p","domain":"@typeql:a","namespace":"models.a","name":"extra","returns":"number","null":"null","location":{"path":"models/extra.lua","line":1}}
     ]}))).unwrap();
     engine.with(||crate::context::with(|c| {
-        assert_eq!(c.store.cell_candidates("models.a","value")?[0].metadata["declared_by"],"one");
-        assert_eq!(c.store.cell_candidates("models.a","extra")?[0].metadata["declared_by"],"two");
+        let domain=c.module_graph.borrow().reference_cell(&json!("@typeql:a"))?;
+        let crate::semantic_plan::values::StaticType::Set(domain)=c.store.cell_result_required(&domain)?.r#type else {panic!("metric domain")};
+        let value_key=crate::storage::CellNameKey{namespace:"models.a".into(),name:"value".into(),domain:Some(domain.hash()?)};
+        let extra_key=crate::storage::CellNameKey{name:"extra".into(),..value_key.clone()};
+        for (key,owner) in [(&value_key,"one"),(&extra_key,"two")] {
+            let candidates=c.store.cell_candidates(&key.namespace,&key.storage_name())?;
+            assert_eq!(candidates.len(),1);assert_eq!(candidates[0].metadata["declared_by"],owner);
+            assert!(c.store.cell_candidates(&key.namespace,&key.name)?.is_empty(),"an object key cannot address a metric");
+        }
         assert!(c.store.cell_candidates("models.a","*")?.is_empty());
         let writes=c.store.stats()["writes"].clone();
-        for _ in 0..2 {let names=c.store.cell_selector_bindings(&crate::storage::CellNameKey{domain:None,namespace:"models.a".into(),name:"*".into()})?;assert!(names.iter().any(|binding|binding.name=="value"));assert!(names.iter().any(|binding|binding.name=="extra"));}
+        for _ in 0..2 {let names=c.store.cell_selector_bindings(&crate::storage::CellNameKey{domain:None,namespace:"models.a".into(),name:"*".into()})?;assert!(names.iter().any(|binding|crate::storage::CellNameKey::stored("models.a",&binding.name)==value_key));assert!(names.iter().any(|binding|crate::storage::CellNameKey::stored("models.a",&binding.name)==extra_key));}
         assert_eq!(c.store.stats()["writes"],writes,"range reads create no catalogue or copied roots");
         Ok::<(),CoreError>(())
     })).unwrap();

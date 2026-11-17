@@ -1,9 +1,10 @@
 //! Provider substitutions update total checks without executing consumer Lua.
 use super::*;
 fn provider(offset: u64, target: &str, candidate: &str) -> String {
-    format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.Input=tq.dimension(tq.Number)\ncore.base=tq.metric(core.Input,tq.Number |nil)\ncore.flag=tq.metric(core.Input,tq.Bool |nil)\ncore.at=tq.metric(core.Input,{candidate})\ncore.anchor=tq.metric(core.Input,tq.Time)\ntq.use('core')\ncore.Target={target}\ncore.value=core.Input.base+{offset}\ncore.window=core.Input.anchor:parameter('window','Time window')\nreturn true\n")
+    let target=if target=="core.Input.base:eq(nil)" {format!("tq.one_of{{{target},{target}}}")} else {target.to_owned()};
+    format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.Input=tq.dimension(tq.Number)\ncore.Input.with_namespace(core):declare('base',tq.Number |nil)\ncore.Input.with_namespace(core):declare('flag',tq.Bool |nil)\ncore.Input.with_namespace(core):declare('at',{candidate})\ncore.Input.with_namespace(core):declare('anchor',tq.Time)\ntq.use('core')\ncore.Target={target}\ncore.Input.with_namespace(core).value=core.Input.base+{offset}\ncore.Input.with_namespace(core).window=core.Input.anchor:parameter('window','Time window')\nreturn true\n")
 }
-const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Input=tq.import('core','Input')\nlocal Target=tq.import('core','Target')\nlocal f=assert(io.open('membership-consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nout.member=Input.value:is(Target)\nout.present=Input.value:is(tq.Number)\nout.absent=Input.value:is_not(tq.Number)\nout.null=Input.value:is()\nout.defined=Input:is(Input.flag)\nout.grouped=Input.value:sum():is(tq.Number)\nout.multiple=Input.value:is(nil,{false,0,''},Target)\nout.empty=Input.value:is({})\nout.nonempty=Input.value:is_not({})\nreturn true\n";
+const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Input=tq.namespace('core').Input\nlocal Target=tq.namespace('core').Target\nlocal f=assert(io.open('membership-consumer-calls','ab'));f:write('x');f:close()\nlocal ns=tq.namespace('out');local out=Input.with_namespace(ns);local total=tq.Unit.with_namespace(ns)\nout.member=Input.value:is(Target)\nout.present=Input.value:is(tq.Number)\nout.absent=Input.value:is_not(tq.Number)\nout.null=Input.value:is()\nout.defined=Input:is(Input.flag)\ntotal.grouped=Input.value:sum():is(tq.Number)\nout.multiple=Input.value:is(nil,{false,0,''},Target)\nout.empty=Input.value:is({})\nout.nonempty=Input.value:is_not({})\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     model.rpc("typeql/inspect", json!({"cell":named(report,"out",name)}))
 }
@@ -48,7 +49,7 @@ fn membership_provider_value_target_and_error_repair_recompute_without_consumer_
             &model,
             "demo/consumer.lua",
             CONSUMER,
-            &format!("out.{name}"),
+            &format!("{}.{name}",if name=="grouped" {"total"} else {"out"}),
         );
         assert_eq!(label, "false | true", "{hover}");
         let info = inspect(&model, &first, name);

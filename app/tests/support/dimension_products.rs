@@ -1,10 +1,10 @@
 use super::*;
 fn provider(reverse: bool, name: &str) -> String {
     let (a,b)=if reverse {("ns.B","ns.A")}else{("ns.A","ns.B")};
-    format!("local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.A=tq.dimension(tq.Number)\nns.B=tq.dimension(tq.String)\nns.Product=tq.product{{{name}={a},seller={b}}}\nns.Same=ns.A*ns.A\nns.Nested=(ns.A*ns.B)*ns.A\nns.Static=tq.Number*tq.String\nns.score=tq.metric(ns.A,tq.Number)\nreturn true\n")
+    format!("local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.A=tq.dimension(tq.Number)\nns.B=tq.dimension(tq.String)\nns.Product=tq.product{{{name}={a},seller={b}}}\nns.Same=ns.A*ns.A\nns.Nested=(ns.A*ns.B)*ns.A\nns.Static=tq.Number*tq.String\nns.A.with_namespace(ns):declare('score',tq.Number)\nreturn true\n")
 }
-const CONSUMER: &str="local tq=require('typeql')\ntq.use('core')\nlocal Product=tq.import('core','Product')\nlocal Same=tq.import('core','Same')\nlocal Nested=tq.import('core','Nested')\nlocal Static=tq.import('core','Static')\nlocal f=assert(io.open('product-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nout.buyer=Product.buyer\nout.seller=Product.seller\nout.left=Same.left\nout.right=Same.right\nout.nested=Nested.left.right\nout.rounded=Static.left:floor()\nout.score=Product.buyer.score\nout.reader=out.buyer.score\nreturn true\n";
-fn inspect(model: &Model, report: &Value, name: &str) -> Value {model.rpc("typeql/inspect",json!({"cell":named(report,"out",name)}))}
+const CONSUMER: &str="local tq=require('typeql')\ntq.use('core')\nlocal Product=tq.namespace('core').Product\nlocal Same=tq.namespace('core').Same\nlocal Nested=tq.namespace('core').Nested\nlocal Static=tq.namespace('core').Static\nlocal f=assert(io.open('product-calls','ab'));f:write('x');f:close()\nlocal ns=tq.namespace('out');local out=Product.with_namespace(ns);local same=Same.with_namespace(ns);local nested=Nested.with_namespace(ns);local static=Static.with_namespace(ns)\nout.buyer=Product.buyer\nout.seller=Product.seller\nsame.left=Same.left\nsame.right=Same.right\nnested.nested=Nested.left.right\nstatic.rounded=Static.left:floor()\nout.score=Product.buyer.score\nout.reader=Product.buyer.score\nreturn true\n";
+fn inspect(model: &Model, report: &Value, name: &str) -> Value {published_body(model,model.rpc("typeql/inspect",json!({"cell":named(report,"out",name)})))}
 #[test]
 fn public_dimension_product_sources_and_projections_rebind_without_consumer_lua() {
     let first=provider(false,"buyer");
@@ -42,7 +42,7 @@ fn public_dimension_product_sources_and_projections_rebind_without_consumer_lua(
     assert_eq!(named(&initial,"out","buyer"),named(&repaired,"out","buyer"),"before {} repaired {}",before,inspect(&model,&repaired,"buyer"));assert_eq!(fs::read(model.0.join("product-calls")).unwrap(),b"x");
     assert!(hover_type(&model,"demo/consumer.lua",CONSUMER,"out.buyer").0.contains('A'));
     let line=CONSUMER.lines().position(|line|line.starts_with("out.reader=")).unwrap();
-    let completion=model.rpc("textDocument/completion",json!({"textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join("demo/consumer.lua"))},"position":{"line":line,"character":"out.reader=out.buyer.".len()}}));
+    let completion=model.rpc("textDocument/completion",json!({"textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join("demo/consumer.lua"))},"position":{"line":line,"character":"out.reader=Product.buyer.".len()}}));
     let score=completion["items"].as_array().unwrap().iter().find(|item|item["label"]=="score").unwrap_or_else(||panic!("missing applicable score: {completion}"));
     assert!(score["detail"].as_str().is_some_and(|detail|detail.contains("full") && detail.contains("core.score")),"{score}");
     let quiet=model.rebuild();assert_eq!(quiet["attempt"]["modules_executed"],0);assert_eq!(quiet["attempt"]["new_cells"],0);

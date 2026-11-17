@@ -301,9 +301,9 @@ impl Graph {
                     literals:json!({"declaration":metric_declaration_key(record,&domain)?,"column":record["name"],"unique":record["unique"]==true,"unused":record["unused"]==true})});
             }
             "formula"=> {
-                let domain=self.expression(&record["domain"])?;
-                let body=if let Some(reference)=record["formula"].get("reference") {self.reference_cell(reference)?} else {self.literal(&record["formula"],&domain)?.2};
-                let mut inputs=vec![Cell(domain.cell.clone()),Cell(body)];
+                let domain=self.construction_input(&record["domain"])?;
+                let body=if let Some(reference)=record["formula"].get("reference") {self.reference_cell(reference)?} else {self.literal(&record["formula"],&self.expression(&record["domain"])?)?.2};
+                let mut inputs=vec![Cell(domain),Cell(body)];
                 if let Some(returns)=record.get("returns").filter(|returns|!returns.is_null()) {inputs.push(Cell(self.type_reference_cell(returns)?));}
                 (inputs,json!({"unique":record["unique"]==true}))
             }

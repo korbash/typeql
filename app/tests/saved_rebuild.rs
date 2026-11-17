@@ -250,12 +250,12 @@ fn twenty() -> Lsp {
     let lsp=Lsp::new(0.);let mut entry=String::new();
     for i in 0..20 {
         entry+=&format!("require('demo.m{i}');\n");
-        let mut source=format!("local tq=require('typeql')\nlocal ns=tq.namespace('m{i}');ns.Item=tq.dimension(tq.Number)\n");
-        for j in 0..100 {source+=&format!("ns.field{j}=tq.metric(ns.Item,tq.String)\n");}
-        source+="return true\n";fs::write(lsp.root.join(format!("demo/m{i}.lua")),source).unwrap();
+        let mut source=format!("local tq=require('typeql')\nlocal ns=tq.namespace('m{i}');ns.Item=tq.dimension(tq.Number);tq.use(ns)\n");
+        for j in 0..100 {source+=&format!("ns.Item.with_namespace(ns):declare('field{j}',tq.String)\n");}
+        source+="local field0=ns.Item.field0\nreturn true\n";fs::write(lsp.root.join(format!("demo/m{i}.lua")),source).unwrap();
     }
     entry+="return true\n";fs::write(lsp.root.join("demo/model.lua"),entry).unwrap();
-    let mut lsp=lsp;lsp.open(&SOURCE);lsp.target=Some((lsp.root.join("demo/m0.lua"),2,4));string_hover(&lsp.hover_ready(2));lsp
+    let mut lsp=lsp;lsp.open(&SOURCE);let path=lsp.root.join("demo/m0.lua");let source=fs::read_to_string(&path).unwrap();let offset=source.rfind("ns.Item.field0").unwrap()+9;let line=source[..offset].matches('\n').count();let character=offset-source[..offset].rfind('\n').map_or(0,|i|i+1);lsp.target=Some((path,line,character));string_hover(&lsp.hover_ready(2));lsp
 }
 
 fn edited_twenty_module_model() -> (Lsp, Value, Value) {
@@ -265,8 +265,8 @@ fn edited_twenty_module_model() -> (Lsp, Value, Value) {
     let before = lsp.report();
     let path = lsp.root.join("demo/m0.lua");
     let source = fs::read_to_string(path).unwrap().replacen(
-        "tq.metric(ns.Item,tq.String)",
-        "tq.metric(ns.Item,tq.Bool)",
+        "declare('field0',tq.String)",
+        "declare('field0',tq.Bool)",
         1,
     );
     let edit = Instant::now();
@@ -356,7 +356,8 @@ fn moving_saved_declaration_only_rewrites_name_locations() {
             "position edit wrote semantic table {table}: {report}"
         );
     }
-    lsp.send(json!({"id":4,"method":"textDocument/definition","params":{"textDocument":{"uri":lsp.uri()},"position":{"line":5,"character":8}}}));
+    let (_,line,character)=lsp.target.as_ref().unwrap();
+    lsp.send(json!({"id":4,"method":"textDocument/definition","params":{"textDocument":{"uri":lsp.uri()},"position":{"line":line,"character":character}}}));
     let definition = lsp.response(4);
     assert!(
         definition["result"]["range"]["start"]["line"]

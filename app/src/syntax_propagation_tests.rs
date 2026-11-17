@@ -48,8 +48,8 @@ impl Fixture {
     fn hover(&self, worker: &mut Worker, name: &str) -> Value {
         let path = self.0.join("lua/sample/models.lua");
         let source = fs::read_to_string(&path).unwrap();
-        let namespace = if name == "Right" { "r" } else { "l" };
-        let offset = source.find(&format!("{namespace}.field=")).unwrap() + namespace.len() + 2;
+        let namespace=if name=="Right" {"r"} else {"l"};
+        let offset=source.find(&format!("{namespace}field.field=")).unwrap()+namespace.len()+8;
         let prefix = &source[..offset];
         let position = Position {
             line: prefix.matches('\n').count(),
@@ -82,14 +82,14 @@ impl Drop for Fixture {
         }
     }
 }
-const MODELS:&str="local tq=require('typeql');tq.use('left');tq.use('right')\nlocal function left(p) local Left=tq.dimension(tq.Number);local l=tq.namespace('left');l.Left=Left;l.field=tq.metric(Left,tq.String);return Left end\nlocal function right(p) local Right=tq.dimension(tq.Number);local r=tq.namespace('right');r.Right=Right;r.field=tq.metric(Right,tq.String);return Right end\nreturn {left=left,right=right}\n";
+const MODELS:&str="local tq=require('typeql');tq.use('left');tq.use('right')\nlocal function left(p) local Left=tq.dimension(tq.Number);local l=tq.namespace('left');l.Left=Left;local lfield=Left.with_namespace(l);lfield:declare('raw',tq.String);lfield.field=lfield.raw;return Left end\nlocal function right(p) local Right=tq.dimension(tq.Number);local r=tq.namespace('right');r.Right=Right;local rfield=Right.with_namespace(r);rfield:declare('raw',tq.String);rfield.field=rfield.raw;return Right end\nreturn {left=left,right=right}\n";
 
 #[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn another_declaration_in_the_changed_file_is_current_after_saved_rebuild() {
     let fixture = Fixture::new();
     let path = fixture.0.join("lua/sample/models.lua");
-    let source = "local tq=require('typeql');tq.use('left');tq.use('right')\nlocal function left(p)\n local Left=tq.dimension(tq.Number);local l=tq.namespace('left');l.Left=Left;l.field=tq.metric(Left,tq.String)\n return Left\nend\nlocal function right(p)\n local Right=tq.dimension(tq.Number);local r=tq.namespace('right');r.Right=Right;r.field=tq.metric(Right,tq.String)\n return Right\nend\nreturn {left=left,right=right}\n";
+    let source = "local tq=require('typeql');tq.use('left');tq.use('right')\nlocal function left(p)\n local Left=tq.dimension(tq.Number);local l=tq.namespace('left');l.Left=Left;local lfield=Left.with_namespace(l);lfield:declare('raw',tq.String);lfield.field=lfield.raw\n return Left\nend\nlocal function right(p)\n local Right=tq.dimension(tq.Number);local r=tq.namespace('right');r.Right=Right;local rfield=Right.with_namespace(r);rfield:declare('raw',tq.String);rfield.field=rfield.raw\n return Right\nend\nreturn {left=left,right=right}\n";
     fs::write(&path, source).unwrap();
     let mut writer = Worker::default();
     current(&fixture.hover(&mut writer, "Right"), "String");
@@ -129,12 +129,12 @@ fn broken_constructor_rebuild() -> (Fixture, Worker, Value) {
     current(&fixture.hover(&mut worker, "Right"), "String");
     let text = MODELS
         .replace(
-            "l.field=tq.metric(Left,tq.String)",
-            "l.field=foo.",
+            "local lfield=Left.with_namespace(l);lfield:declare('raw',tq.String);lfield.field=lfield.raw",
+            "local lfield=Left.with_namespace(l);lfield.field=foo.",
         )
         .replace(
-            "r.field=tq.metric(Right,tq.String)",
-            "r.field=tq.metric(Right,tq.Bool)",
+            "local rfield=Right.with_namespace(r);rfield:declare('raw',tq.String);rfield.field=rfield.raw",
+            "local rfield=Right.with_namespace(r);rfield:declare('raw',tq.Bool);rfield.field=rfield.raw",
         );
     fixture.save(&text);
     worker

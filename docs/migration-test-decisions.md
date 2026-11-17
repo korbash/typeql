@@ -1284,3 +1284,72 @@ C.1 переименован в `independent_runs_and_positions_preserve_cell_id
 Удалена безусловная проверка конфликта всех видимых имён в scope: отдельные
 ключи объектов и метрик требуют этого уже в 4.1. Проверка совместимости областей
 при регистрации и полный выбор остаются 4.2.
+
+Уточнение двух сохранённых core fixtures после 4.1: `namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue` обращается к точным ключам метрик с семантическим domain и проверяет отсутствие метрики под ключом объекта; проверки владельцев и отсутствия записей при range-read сохранены. `changing_realization_does_not_invalidate_a_logical_member` читает compound по точному ключу nullable-domain; проверки полного логического результата до/после physical realization и после открытия нового reader сохранены. Новых ignores/skips нет.
+
+## Порция 4.1: активные fixtures после удаления API
+
+Эта запись уточняет прежние строки «semantic audit не выполнен» только для
+перечисленных тестов. Новых ignores/skips нет; 92 отложенных проверки из предыдущей
+порции остаются отдельным инвентарём 4.4/5. Выбор областей 4.2 этим не объявляется
+готовым. Fixtures используют именованные `declare`, публикацию через получателя,
+объектный доступ через namespace и точные ключи метрик с областью.
+
+| Активные тесты | Сохранённое покрытие |
+|---|---|
+| `syntax_propagation_tests::a_broken_constructor_keeps_other_constructors_and_their_consumers_current` | независимый конструктор после синтаксической ошибки; тип, область и счётчики сохранены |
+| `worker::tests::a_failed_generation_is_not_retained_after_the_dependency_is_repaired`, `cached_hover_rejects_a_lock_changed_without_the_manifest`, `cancellation_kills_only_the_request_and_preserves_the_saved_engine`, `consumer_edits_and_unrelated_lua_changes_do_not_rebuild_the_saved_model`, `modules_loaded_before_the_model_keep_their_dependency_in_the_registry`, `ready_declarations_and_dependency_edits_invalidate_presentations`, `repaired_disk_module_is_not_poisoned_by_previous_wave_failure`, `reuses_transport_and_module_functions_without_rebuilding_model`, `reuses_project_and_invalidates_disk_dependencies_even_at_the_same_length` | сохранённый движок, отмена, зависимости, исправление ошибок, lock и отсутствие лишнего Lua; исходные assertions сохранены |
+| `worker::tests::change_propagation_one_module` | исторический генератор и пороги сохранены; только синтаксис объявлений и адрес hover перенесены; локальный performance-запуск не выполняется, проверка остаётся в gate |
+| `case::case_narrowing_keeps_the_receiver_domain_and_repairs_saved_names_without_consumer_lua` | ветвь, исходная область, nullable и восстановление сохранённых пользователей; исходная case-формула проверяется под узлом публикации |
+| `dates::temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hover_without_consumer_lua` | body/unit/type/error edits, hover, Unit и consumer execution; точные счётчики сохранены с новой структурой графа |
+| `dimension_products::public_dimension_product_sources_and_projections_rebind_without_consumer_lua`, `saved_local_structural_product_receiver_chain_has_hover` | разные проекции, Name-зависимости, типы, ошибки, completion получателя и тихий rebuild; исходная проекция проверяется под публикацией |
+| `membership::membership_provider_value_target_and_error_repair_recompute_without_consumer_lua` | total checks, смена target и исходная ошибка `x:is()` с восстановлением без consumer Lua; ошибочный metric-target выражен как Defined через one_of |
+| `nil::nil_export_replacement_reopen_and_comparison_error_repair_rebuild_saved_users` | nil, смена значения, исходная ошибка, reopen и сохранённые пользователи; проверяются публикация, прежняя формула и null literal |
+| `large_saved_models_ignore_unsaved_text_with_default_and_overridden_disk_stores`, `large_saved_models_complete_fields_with_default_and_overridden_disk_stores`, `saved_namespace_helpers_are_not_inferred_from_the_caller_file` | saved-only ответы, большие строки, обе disk store конфигурации, helper scope, точные ranges, reopen и счётчик Lua; namespace completion содержит объекты, метрики читаются на получателях через явный prefix-view |
+
+В temporal fixture добавлены 10 узлов публикации: два в provider, восемь в
+consumer. Body/type edit заменяет ещё шесть публикаций (`value`, `day`, `month`,
+`diff`, `zone`, `latest`); unit/error edit — две (`epoch`, `epoch_day`). Поэтому
+точные `(new_cells, writes, deleted_cells)` теперь: initial `(73,1182,0)`, body
+`(15,254,15)`, unit `(5,92,5)`, error/repair `(5,98,5)`, type `(17,328,16)`.
+Writes включают их Cell/Name ownership edges и актуальные метаданные представления;
+проверки не заменены диапазонами или нижними границами.
+
+Дополнительно `builtin_unit_accepts_receiver_publication` проверяет публикацию на
+встроенном Unit. Общий конструктор формулы использует существующий
+`construction_input` для семантической ячейки области, без ненужного восстановления
+нативного Expression и без назначения проектного контекста чужим ссылкам.
+
+## Порция 4.1: production helpers после gate 165
+
+Gate 165 подтвердил исправление предыдущих 20 сценариев, но выявил ещё 20
+production-сценариев с общим старым `support/saved_lsp.rs` и отдельным
+`lsp_security` factory. 4.1 не считается интегрированным до успешного gate.
+Следующие записи уточняют прежний статус этих активных проверок; ignores/skips
+не добавляются, старые отложенные тела других тестов не переносятся этой порцией.
+
+| Активные проверки | Перенос и сохранённые проверки |
+|---|---|
+| `engine_host_lsp::{owner_crash_reconnects_and_resynchronizes_the_open_client, independent_modules_progress_and_cyclic_imports_finish_with_diagnostics, root_alias_reuses_owner_and_incompatible_peer_cannot_stop_it, saved_diagnostics_move_after_a_comment_edit, saved_input_change_during_build_restarts_once_for_the_new_version, shutdown_of_an_idle_builder_cannot_lose_an_input_notification, restricted_query_deadline_does_not_limit_the_saved_builder, shutdown_of_one_client_preserves_the_owner_and_other_client}` | shared factory использует declare и чтение `Item.field`; сохранены reconnect, scope, diagnostics, compatibility, дедлайны и счётчики исполнения |
+| `lsp_security::{real_editor_worker_blocks_the_metatable_escape_and_host_library_mutation, local_projects_use_the_normal_runtime_by_default}` | отдельный factory и hover перенесены; metatable/native/debug escape checks и ограничения среды сохранены |
+| `saved_rebuild::{first_request_after_save_rebuilds_and_waits, request_without_save_reports_zero_rebuild_work, save_during_rebuild_waits_for_the_next_revision, rebuild_and_check_build_saved_files_and_check_fails, save_records_pending_without_parse_or_lua, two_saves_coalesce_until_one_request, unchanged_owner_restart_creates_no_cells}` | сохранены saved-only barrier, SIGSTOP/SIGCONT сценарий, CLI check failures, coalescing, restart, точные нулевые счётчики и все временные ограничения |
+| `saved_rebuild::{one_of_twenty_saved_modules_executes_and_rebuilds_only_users, saved_trivia_produces_zero_module_or_cell_work, moving_saved_declaration_only_rewrites_name_locations}` | исторические 20×100 объявлений сохранены; перенесены только declare, field read и адрес definition/hover; прежние semantic-table/cell/module assertions сохранены; локальный запуск 2k не выполняется, проверка остаётся в gate |
+
+Локальная проверка 17 перечисленных сценариев без 2k fixture и пяти
+контрольных сценариев тех же factories: `engine_host_lsp` 10 passed,
+`lsp_security` 5 passed, `saved_rebuild` 7 passed. Три активных 2k сценария
+исключены только фильтром запуска, не атрибутами ignore.
+
+Gate разделяет обычную app-группу и production-группу из `saved_rebuild`,
+`engine_host_lsp`, `persistent_model`, `workspace_owner`, `lsp_security`.
+Shared helper используется первыми двумя и `target_acceptance`; оставшиеся
+старые API в `target_acceptance` относятся к уже отложенным телам.
+В production factories `persistent_model` и `workspace_owner` старые формы
+остались только в уже отложенных тестах. Отдельный security factory перенесён.
+Обычная app-группа прошла gate 165; старые helpers отложенных случаев не
+превращаются этой записью в активное покрытие.
+
+Общий test-only `lsp_test_binary` по умолчанию выбирает прежний release executable.
+Для локальных целевых запусков `TYPEQL_TEST_LSP_BINARY` явно выбирает matching
+debug executable. Production selection, release artifacts и все константы
+дедлайнов остаются прежними.

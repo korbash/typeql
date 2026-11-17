@@ -44,17 +44,17 @@ fn saved_model_inputs(check_completion: bool, helper_namespace: bool) {
             r#"
 local tq = require('typeql')
 local builds=assert(io.open('builds','a'));builds:write('x');builds:close()
-local ns=tq.namespace('inputs');ns.Item=tq.dimension(tq.Number);ns.field=tq.metric(ns.Item,tq.String);ns.number_field=tq.metric(ns.Item,tq.Number)
+local ns=tq.namespace('inputs');ns.Item=tq.dimension(tq.Number);ns.Item.with_namespace(ns):declare('field',tq.String);ns.Item.with_namespace(ns):declare('number_field',tq.Number)
 tq.use('inputs');tq.use('inputs',{rename={field='renamed'}});local model=ns.Item;tq.namespace('file:demo/model')
 local file=tq.file_namespace()
 file.Item=ns.Item
-for i=1,2 do file['short_'..i]=ns.field end
+local file_view=ns.Item;tq.use(file,{prefix='saved_'});for i=1,2 do ns.Item.with_namespace(file)['short_'..i]=model.field end
 local first_value=file.Item
 local file_alias=tq.file_namespace()
 local chained=file_alias.Item
 local chain_again=chained
 local file_value=file_alias.Item
-local repeated_value=file_alias.short_1
+local repeated_value=file_view.saved_short_1
 require('demo.empty')
 -- helper namespace scenario
 local chain_value=chain_again.renamed
@@ -62,20 +62,20 @@ local standard_value=ns.Item
 local short=tq.ns('inputs')
 local short_value=short.Item
 if false then
-  local emoji='😀';local numeric=ns.number_field:abs()
-  local bad=ns.field:abs()
-  local unknown=ns.number_field:missing_method()
-  local anonymous=(function() return ns.number_field end)():abs()
-  local textual=file_alias.short_1:upper()
-  local dynamic=file_alias.short_1:abs()
+  local emoji='😀';local numeric=model.number_field:abs()
+  local bad=model.field:abs()
+  local unknown=model.number_field:missing_method()
+  local anonymous=(function() return model.number_field end)():abs()
+  local textual=file_view.saved_short_1:upper()
+  local dynamic=file_view.saved_short_1:abs()
   local missing_ns=tq.ns('missing.saved')
   local missing_value=missing_ns.Item
 end
-local imported=tq.import('inputs','Item')
+local imported=tq.namespace('inputs').Item
 local imported_alias=imported
 local imported_value=imported_alias.renamed
 if false then
-  local missing=tq.import('no.such.provider','Item')
+  local missing=tq.namespace('no.such.provider').Item
   local missing_value=missing.field
 end
   local value = model.field
@@ -98,10 +98,8 @@ return true
         );
         // Queries read only the model (architecture §7); view.lua is outside it.
         let model_uri = typeql_lsp::platform::file_uri(&root.join("demo/model.lua"));
-        let line = model[..model.find("local ns=tq.namespace").unwrap()]
-            .matches('\n')
-            .count();
-        let position = json!({"line":line,"character":"local ns=tq.namespace('inputs');ns.Item=tq.dimension(tq.Number);ns.f".len()});
+        let line=model[..model.find("local chain_value=chain_again.renamed").unwrap()].matches('\n').count();
+        let position = json!({"line":line,"character":"local chain_value=chain_again.ren".len()});
         send(
             json!({"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":position}}),
         );
@@ -152,17 +150,17 @@ return true
                 (29,"local short_value=short.Item","Item","hover"),
                 (30,"local short_value=short.Item","Item","definition"),
                 (31,"local short_value=short.Item","Item","completion"),
-                (32,"local numeric=ns.number_field:abs()","abs","hover"),
-                (33,"local bad=ns.field:abs()","abs","hover"),
-                (34,"local unknown=ns.number_field:missing_method()","missing_method","hover"),
-                (35,"local dynamic=file_alias.short_1:abs()","abs","hover"),
+                (32,"local numeric=model.number_field:abs()","abs","hover"),
+                (33,"local bad=model.field:abs()","abs","hover"),
+                (34,"local unknown=model.number_field:missing_method()","missing_method","hover"),
+                (35,"local dynamic=file_view.saved_short_1:abs()","abs","hover"),
                 (36,"local missing_value=missing_ns.Item","Item","hover"),
                 (38,"local missing_value=missing_ns.Item","Item","definition"),
                 (39,"local missing_value=missing_ns.Item","Item","completion"),
-                (40,"local anonymous=(function() return ns.number_field end)():abs()","abs","hover"),
+                (40,"local anonymous=(function() return model.number_field end)():abs()","abs","hover"),
                 (41,"local short_value=short.Item","short.Item","hover"),
                 (42,"local standard_value=ns.Item","Item","definition"),
-                (43,"local textual=file_alias.short_1:upper()","upper","hover"),
+                (43,"local textual=file_view.saved_short_1:upper()","upper","hover"),
             ] {
                 let line=model[..model.find(needle).unwrap()].matches('\n').count();
                 let text=model.lines().nth(line).unwrap();
@@ -179,15 +177,15 @@ return true
             let character=model.lines().nth(line).unwrap().find("ns.Item").unwrap();
             send(json!({"id":10,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":{"line":line+2,"character":character+1}}}));
             send(json!({"id":11,"method":"textDocument/completion","params":{"textDocument":{"uri":model_uri},"position":{"line":line+2,"character":character+3}}}));
-            let repeated_line=model[..model.find("local repeated_value=file_alias.short_1").unwrap()].matches('\n').count()+2;
-            send(json!({"id":24,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":{"line":repeated_line,"character":"local repeated_value=file_alias.short".len()}}}));
+            let repeated_line=model[..model.find("local repeated_value=file_view.saved_short_1").unwrap()].matches('\n').count()+2;
+            send(json!({"id":24,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":{"line":repeated_line,"character":"local repeated_value=file_view.saved_short".len()}}}));
             send(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":model_uri}}}));
             send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":model_uri,"languageId":"lua","version":2,"text":"ignored unsaved text"}}}));
-            send(json!({"id":25,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":{"line":repeated_line,"character":"local repeated_value=file_alias.short".len()}}}));
-            let line=model[..model.find("local dynamic=file_alias.short_1:abs()").unwrap()].matches('\n').count()+2;
+            send(json!({"id":25,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":{"line":repeated_line,"character":"local repeated_value=file_view.saved_short".len()}}}));
+            let line=model[..model.find("local dynamic=file_view.saved_short_1:abs()").unwrap()].matches('\n').count()+2;
             let character=model.lines().nth(line-2).unwrap().find("abs").unwrap();
             send(json!({"id":37,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":{"line":line,"character":character}}}));
-            let line=model[..model.find("local textual=file_alias.short_1:upper()").unwrap()].matches('\n').count()+2;
+            let line=model[..model.find("local textual=file_view.saved_short_1:upper()").unwrap()].matches('\n').count()+2;
             let character=model.lines().nth(line-2).unwrap().find("upper").unwrap();
             send(json!({"id":44,"method":"textDocument/hover","params":{"textDocument":{"uri":model_uri},"position":{"line":line,"character":character}}}));
             send(json!({"id":12,"method":"typeql/rebuildReport","params":{}}));
@@ -225,7 +223,7 @@ return true
             if message["id"]==10 {
                 // A saved rebind replaces the current dynamic Name; neither
                 // the original alias nor reopening may keep its old Cell.
-                let changed=model.replace("file['short_'..i]=ns.field", "file['short_'..i]=ns.number_field");
+                let changed=model.replace("ns.Item.with_namespace(file)['short_'..i]=model.field", "ns.Item.with_namespace(file)['short_'..i]=model.number_field");
                 fs::write(root.join("demo/model.lua"),format!("-- shifted constructor\n\n{changed}")).unwrap();
                 write_message(&mut writer,&json!({"jsonrpc":"2.0","method":"textDocument/didSave","params":{"textDocument":{"uri":model_uri}}})).unwrap();
             }
@@ -278,7 +276,7 @@ return true
             assert!(!result(30).is_null(),"{}",result(30));
             assert_eq!(result(30),result(42));
             assert_eq!(result(31),result(6));
-            for (id,needle,shift) in [(32,"local numeric=ns.number_field:abs()",0),(37,"local dynamic=file_alias.short_1:abs()",2)] {
+            for (id,needle,shift) in [(32,"local numeric=model.number_field:abs()",0),(37,"local dynamic=file_view.saved_short_1:abs()",2)] {
                 let line=model[..model.find(needle).unwrap()].matches('\n').count();
                 let text=model.lines().nth(line).unwrap();
                 let start=text[..text.find("abs").unwrap()].encode_utf16().count();
@@ -297,7 +295,7 @@ return true
                 let reply=replies.iter().find(|r|r["id"]==id).unwrap();
                 let items=reply["result"]["items"].as_array().unwrap_or_else(||panic!("{reply}"));
                 assert!(items.iter().any(|i|i["label"]=="Item"),"{reply}");
-                assert!(items.iter().any(|i|i["label"]=="field"),"{reply}");
+                assert!(!items.iter().any(|i|i["label"]=="field"),"{reply}");
                 assert!(!items.iter().any(|i|i["label"]=="renamed"),"{reply}");
             }
             for (id,expected) in [(8,"dimension"),(9,"namespace"),(10,"namespace")] {
@@ -315,7 +313,7 @@ return true
                 let reply=replies.iter().find(|r|r["id"]==id).unwrap();
                 assert!(reply["result"]["contents"]["value"].as_str().is_some_and(|s|s.contains(expected)),"{reply}");
             }
-            for (id,expected) in [(13,"short_1"),(13,"short_2"),(15,"renamed"),(17,"renamed")] {
+            for (id,expected) in [(13,"Item"),(15,"renamed"),(17,"renamed")] {
                 let reply=replies.iter().find(|r|r["id"]==id).unwrap();
                 assert!(reply["result"]["items"].as_array().unwrap().iter().any(|i|i["label"]==expected),"{reply}");
             }

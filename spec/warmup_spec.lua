@@ -56,7 +56,7 @@ describe('Warmup caches',function()
   local function scoped_construction_errors()
     local ns=tq.namespace('WarmErrorScope')
     ns.Row=tq.dimension(tq.Number)
-    ns.text=tq.metric(ns.Row,tq.String)
+    ns.Row.with_namespace(ns):declare('text',tq.String)
     local Row=ns.Row
     expect.raises('no metric missing_one',function() return Row.text.missing_one end)
     expect.raises('expected callback to fail',function()
