@@ -91,7 +91,7 @@ Returning a dimension selects rows; visible applicable metrics select columns.
 There is no separate result or select-column entity in the target API.
 Physical materializations describe existing storage; recovery uses explicit builders.
 Automatic inversion and codecs are future work. See the
-[full binding contract](docs/reverse-sources.md) and [agent handoff](docs/migration-plan.md#02-ответ-агенту-и-уточнение-цели-согласовано-2026-11-17).
+[full binding contract](docs/reverse-sources.md) and [migration goals](docs/migration-plan.md#0-что-хотим-получить).
 
 
 ### Configuration files
