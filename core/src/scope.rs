@@ -11,11 +11,10 @@ pub(crate) struct View {
     #[serde(default)] pub rename: BTreeMap<String,String>,
     #[serde(default)] pub prefix: String,
     #[serde(default)] pub suffix: String,
-    #[serde(default)] pub map: Option<BTreeMap<String,String>>,
 }
 impl View {
     fn originals(&self,visible:&str)->BTreeSet<String> {
-        let renamed=match &self.map {Some(mapping)=>mapping.iter().filter(|(_,target)|target.as_str()==visible).map(|(name,_)|name.as_str()).collect::<Vec<_>>(),None=>vec![visible]};
+        let renamed=vec![visible];
         let mut names=BTreeSet::new();
         for name in renamed {if let Some(name)=name.strip_prefix(&self.prefix).and_then(|name|name.strip_suffix(&self.suffix)) {
             if !self.rename.contains_key(name) {names.insert(name.to_owned());}
@@ -27,7 +26,7 @@ impl View {
         if self.only.as_ref().is_some_and(|only|!only.contains(original)) || self.hide.contains(original) {return None;}
         let name=self.rename.get(original).map(String::as_str).unwrap_or(original);
         let name=format!("{}{}{}",self.prefix,name,self.suffix);
-        match &self.map {Some(names)=>names.get(&name).cloned(),None=>Some(name)}
+        Some(name)
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,18 +63,20 @@ pub(crate) fn visible_names(
         load:&mut impl FnMut(&str)->Result<(Vec<String>,Vec<Import>),crate::CoreError>,
         names:&mut BTreeSet<(CellNameKey,String)>,checked:&mut BTreeSet<CellNameKey>,
     )->Result<(),crate::CoreError> {
-        checked.insert(CellNameKey{namespace:import.namespace.clone(),name:"*".into()});
+        checked.insert(CellNameKey{domain:None,namespace:import.namespace.clone(),name:"*".into()});
         if !active.insert(import.namespace.clone()) {return Ok(());}
         let (members,includes)=load(&import.namespace)?;
         let views=import.views.iter().chain(outer).cloned().collect::<Vec<_>>();
         let members=if let Some(wanted)=wanted {
             // Exact inverse view mapping registers missing leaf keys as normal
             // repair subscriptions; namespace range changes use the same index.
-            views.iter().rev().fold(BTreeSet::from([wanted.to_owned()]),|names,view|names.iter().flat_map(|name|view.originals(name)).collect())
+            { let originals=views.iter().rev().fold(BTreeSet::from([wanted.to_owned()]),|names,view|names.iter().flat_map(|name|view.originals(name)).collect());
+ let mut selected=members.into_iter().filter(|name|originals.contains(&CellNameKey::stored(&import.namespace,name).name)).collect::<BTreeSet<_>>();selected.extend(originals);selected }
         }else {members.into_iter().collect()};
         for original in members {
-            let visible=views.iter().try_fold(original.clone(),|name,view|view.name(&name));
-            if let Some(visible)=visible {names.insert((CellNameKey{namespace:import.namespace.clone(),name:original},visible));}
+            let key=CellNameKey::stored(&import.namespace,&original);
+            let visible=views.iter().try_fold(key.name.clone(),|name,view|view.name(&name));
+            if let Some(visible)=visible {names.insert((key,visible));}
         }
         for include in includes {visit(&include,&views,wanted,active,load,names,checked)?;}
         active.remove(&import.namespace);Ok(())

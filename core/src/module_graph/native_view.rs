@@ -20,7 +20,7 @@ impl Graph {
         Ok(value.facade)
     }
     pub(crate) fn name_view(&self, key: &crate::storage::CellNameKey) -> Result<u64> {
-        let cell = crate::context::with(|c| c.store.cell_name(&key.namespace, &key.name))?
+        let cell = crate::context::with(|c| c.store.cell_name(&key.namespace,&key.storage_name()))?
             .ok_or("memo output name is absent")?
             .cell;
         self.cell_view(
@@ -84,7 +84,7 @@ impl Graph {
             let value=crate::context::with(|c|c.store.cell_result_required(&current.cell))?;
             let OwnedValue::Composition{members,..}=value.value else { return Err("dimension interface is not a composition".into()) };
             for (field,cell) in members {
-                let view=self.cell_view(&cell,Some(&crate::storage::CellNameKey{namespace:dimension.cell.0.clone(),name:field.clone()}))?;
+                let view=self.cell_view(&cell,Some(&crate::storage::CellNameKey{domain:None,namespace:dimension.cell.0.clone(),name:field.clone()}))?;
                 let body=crate::context::with(|c|c.store.read_definition(view))?;
                 if body["kind"]!="Error" {fields.insert(field,integer(&body["syntax"]["value"])?);}
             }

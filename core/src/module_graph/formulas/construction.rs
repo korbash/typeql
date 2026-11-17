@@ -196,91 +196,14 @@ impl Graph {
             })?;
         Ok((integer(&response["id"])?, dtype, cell))
     }
-    pub(super) fn formula_declaration(&mut self, record: &Value) -> Result<()> {
-        let domain = self.expression(&record["domain"])?;
-        let body = if let Some(reference) = record["formula"].get("reference") {
-            self.expression(reference)?
-        } else {
-            let (raw, dtype, cell) = self.literal(&record["formula"], &domain)?;
-            Expression {
-                raw,
-                dtype,
-                cell,
-                ..domain.clone()
-            }
-        };
-        let returns = record.get("returns").map(|v| self.resolve(v)).transpose()?;
-        let dtype = returns
-            .as_ref()
-            .and_then(Value::as_str)
-            .unwrap_or(&body.dtype);
-        if !crate::context::with_sets(|e| e.subtype(&body.dtype, dtype))? {
-            return Err("metric formula has incompatible result type".into());
-        }
-        let null = self.semantics()?["null"].clone();
-        if record["unique"] == true
-            && !crate::context::with_sets(|e| e.disjoint(dtype, text(&null)?))?
-        {
-            return Err("invertible metric cannot return null on its domain".into());
-        }
-        let key=metric_declaration_key(record,&domain.cell)?;
+    pub(super) fn formula_declaration(&mut self,record:&Value)->Result<()> {
+        let domain=self.construction_input(&record["domain"])?;
+        let key=metric_declaration_key(record,&domain)?;
         crate::context::with(|c|c.store.cell_check_metric_declaration(&key,&record["ref"]))?;
-        let cell = complete_record(record,self.construction_formula(record)?)?;
-        let name = text(&record["name"])?;
-        let facade = handle("cell-formula-facade", &(&cell, name))?;
-        let native = handle("cell-formula-declaration", &(&cell, name))?;
-        let project = integer(&read(domain.project)?["native_id"])?;
-        let proposed = self.legacy_symbol(&format!("m0_{name}"), &json!(project));
-        let internal = source_symbol(&cell, &proposed)?;
-        let dtype_facade = type_facade(
-            dtype,
-            &self.type_facades,
-            &self.named_types,
-            None,
-            &Value::Null,
-        )?;
-        definition(
-            facade,
-            json!({"kind":"Expression","cell":cell.0,"syntax":{
-            "value":body.raw,"dtype":dtype_facade,"project":domain.project,"source":domain.facade,"domain":domain.facade,"native_id":native,
-            "name":name,"internal":internal,"doc":record["doc"],"definition":record["location"],"declaration":true,"identity":false,"inverse":record["unique"]==true,"formula":true,"components":[]}}))?;
-        let raw_domain = crate::catalog::metric_data(domain.raw)?;
-        crate::catalog::register_declarations(json!([{"id":native,"cell":cell.0,"project":project,"name":name,"domain":domain.dtype,"result":dtype,
-            "definition":record["location"],"doc":record["doc"],"identity":false,"application":{"value":body.raw,"domain":domain.raw,"internal":internal,"formula":true,"identity":false,
-            "source_type":raw_domain.source(),"graph":{"version":1,"arena":true,"plans":[],"source":{"tag":"unit"}}}}]).as_array().unwrap())?;
-        bind_declaration(
-            &mut self.declaration_bindings,
-            &domain.cell.0,
-            name,
-            &cell,
-            facade,
-            native,
-            record,
-            dtype,
-        )?;
-        self.cells.insert(facade, cell.clone());
-        self.values
-            .insert(text(&record["ref"])?.into(), json!(facade));
-        self.values
-            .insert(format!("{}:native", text(&record["ref"])?), json!(native));
-        self.expressions.insert(
-            facade,
-            Expression {
-                facade,
-                cell,
-                raw: body.raw,
-                dtype: dtype.into(),
-                project: domain.project,
-                source: Some(domain.facade),
-                declaration: Some(facade),
-                dimension: false,
-                method: None,
-                namespace: None,
-                projection: None,
-            },
-        );
-        self.projections
-            .insert(facade, text(&record["ref"])?.into());
-        Ok(())
+        let formula=self.construction_formula(record)?;
+        let cell=complete_record(record,formula)?;
+        crate::context::with(|c|c.store.cell_bind(&key.namespace,&key.storage_name(),&CellName{source:None,cell:cell.clone(),metadata:json!({"kind":"metric-declaration","declaration_ref":record["ref"],"definition":record["location"],"doc":c.store.name_documentation(&record["location"],&record["doc"])?})}))?;
+        let facade=self.cell_view(&cell,Some(&key.name_key()))?;
+        self.cells.insert(facade,cell);self.values.insert(text(&record["ref"])?.into(),json!(facade));self.projections.insert(facade,text(&record["ref"])?.into());Ok(())
     }
 }

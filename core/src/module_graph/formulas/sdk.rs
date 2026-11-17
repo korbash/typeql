@@ -1,5 +1,5 @@
 //! SDK combinators resolve their symbolic inputs in the same executor as calls.
-use super::rows::{RowField, RowOutput};
+use super::rows::RowOutput;
 use super::*;
 
 impl Graph {
@@ -117,10 +117,11 @@ impl Graph {
                     vec![type_cell(&dtype, &self.named_types)?], json!(value), None)
             }
             "literal" => {
-                let null = type_cell(text(&self.semantics()?["null"])?, &self.named_types)?;
+                let carrier=match record["value"]["kind"].as_str() {Some("string")=>"String",Some("number")=>"Number",Some("boolean")=>"Bool",_=>"Null"};
+                let literal_type=type_cell(text(&self.semantics()?["builtins"][carrier])?,&self.named_types)?;
                 let literal = complete(CellFormula {
                     operation: "literal".into(),
-                    inputs: vec![crate::storage::CellInput::Cell(null)],
+                    inputs: vec![crate::storage::CellInput::Cell(literal_type)],
                     literals: record["value"]["value"].clone(),
                 })?;
                 let cell = complete(CellFormula {
@@ -135,9 +136,6 @@ impl Graph {
                 self.projections.insert(facade, text(&record["ref"])?.into());
                 Ok(())
             }
-            "result" => self
-                .sdk_result(record)
-                .map_err(|error| format!("result {}: {error}", record["description"]).into()),
             "model" | "physical" => self.model(record),
             "reverse_read" => self.reverse_read(record),
             "reverse" => self.reverse_bind(record),
@@ -145,7 +143,6 @@ impl Graph {
             "catalog" => self
                 .sdk_catalog(record)
                 .map_err(|error| format!("catalog {}: {error}", record["label"]).into()),
-            "import" => self.sdk_import(record),
             "values" => self.sdk_values(record),
             "enumeration" => self.enumeration(record),
             "membership_check" => self.sdk_check(record),
@@ -213,101 +210,6 @@ impl Graph {
         self.set_source(&json!({"kind":"set_source","ref":record["ref"],"dtype":dtype,"name":record["label"],"operation":"union",
             "scalar_type":dtype,"element_type":expected,"identity":record["identity"],"location":record["location"],
             "sets":{"names":{(dtype.clone()):{"name":record["label"],"named":true,"alias":true,"definition":record["location"]}}}}))
-    }
-
-    fn sdk_import(&mut self, record: &Value) -> Result<()> {
-        let mut receiver = self.expression(&record["receiver"])?;
-        let names = record["names"]
-            .as_array()
-            .ok_or("import expects an array")?;
-        let mut fields = serde_json::Map::new();
-        let mut original = BTreeMap::new();
-        let mut reuse = BTreeMap::new();
-        for (index, name) in names.iter().enumerate() {
-            let name = text(name)?;
-            let field = self.selected_field(record, &receiver, name)?;
-            if let Some(old) = field.declaration {
-                let spec = read(old)?;
-                let domain = self.expression(&spec["syntax"]["domain"])?;
-                if crate::context::with_sets(|sets| {
-                    Ok(sets.subtype(&receiver.dtype, &domain.dtype)?
-                        && sets.subtype(&domain.dtype, &receiver.dtype)?)
-                })? {
-                    reuse.insert(name.to_owned(), old);
-                }
-            }
-            original.insert(name.to_owned(), field);
-            fields.insert(
-                format!("n:{}", index + 1),
-                json!({"kind":"string","value":name}),
-            );
-        }
-        let entries = json!({"kind":"table","entries":fields});
-        receiver.method = Some("select".into());
-        let mut projection = record.clone();
-        projection["reuse"] = json!(reuse);
-        self.row_call(
-            &projection,
-            &receiver,
-            &[entries],
-            vec![receiver.cell.clone()],
-            json!({"import":names}),
-        )?;
-        let result = self.expression(&record["ref"])?;
-        let mut body = read(result.facade)?;
-        let mut catalog = vec![json!(result.facade)];
-        for item in body["owner"]["catalog"].as_array().into_iter().flatten() {
-            let id = integer(item)?;
-            let mut declaration = read(id)?;
-            let Some(name) = declaration["syntax"]["name"].as_str() else {
-                continue;
-            };
-            if let Some(value) = original.get(name) {
-                if let Some(old) = value.declaration {
-                    let spec = read(old)?;
-                    let domain = self.expression(&spec["syntax"]["domain"])?;
-                    let same = crate::context::with_sets(|sets| {
-                        Ok(sets.subtype(&receiver.dtype, &domain.dtype)?
-                            && sets.subtype(&domain.dtype, &receiver.dtype)?)
-                    })?;
-                    if same {
-                        catalog.push(json!(old));
-                        continue;
-                    }
-                    if spec["syntax"]["result_local"] != true
-                        && crate::context::with_sets(|sets| {
-                            sets.subtype(&receiver.dtype, &domain.dtype)
-                        })?
-                    {
-                        declaration["syntax"]["result_local"] = json!(false);
-                        if spec["syntax"]["formula"] == true {
-                            declaration["syntax"]["formula"] = json!(true);
-                            declaration["syntax"]["value"] = json!(value.raw);
-                            declaration["syntax"]["source"] = json!(receiver.facade);
-                            declaration["syntax"]["domain"] = json!(receiver.facade);
-                        }
-                        let native = integer(&declaration["syntax"]["native_id"])?;
-                        definition(id, declaration)?;
-                        let expression = self.expression(&json!(id))?;
-                        crate::context::with(|c| {
-                            c.store.cell_bind(crate::storage::PROJECT_DECLARATIONS,&native.to_string(),
-                            &CellName{source:None,cell:expression.cell,metadata:json!({"facade":id,"declaration":native,"project_rank":0})})
-                        })?;
-                    }
-                }
-                catalog.push(item.clone());
-            }
-        }
-        body["owner"]["catalog"] = json!(catalog);
-        body["owner"]["imported_fields"] = json!(names
-            .iter()
-            .filter_map(Value::as_str)
-            .map(|name| (name.to_owned(), true))
-            .collect::<BTreeMap<_, _>>());
-        body["name"] = read(receiver.facade)?["name"].clone();
-        body["owner"]["declared_parent"] =
-            read(receiver.facade)?["owner"]["declared_parent"].clone();
-        definition(result.facade, body)
     }
 
     fn sdk_catalog(&mut self, record: &Value) -> Result<()> {
@@ -436,223 +338,4 @@ impl Graph {
         self.set_row(value.project, plan, &row.returns, &schema)
     }
 
-    fn align_result_field(
-        &self,
-        raw: u64,
-        target: &crate::catalog::Metric,
-        source: &Value,
-        dimensions: &[Value],
-        aligned: &mut BTreeMap<u64, u64>,
-    ) -> Result<u64> {
-        if let Some(value) = aligned.get(&raw) {
-            return Ok(*value);
-        }
-        let metric = crate::catalog::metric_data(raw)?;
-        let from = crate::context::with(|c| c.catalog.borrow().sources.expand(metric.source_id))?;
-        let expression = metric
-            .expression
-            .map(crate::arena::node)
-            .transpose()?
-            .unwrap_or(Value::Null);
-        let grouped = if metric.shape == crate::catalog::MetricShape::Scalar {
-            crate::metrics::group_dimension(
-                source,
-                dimensions,
-                &json!(crate::arena::keys(&[json!(metric.expression)])?[0]),
-            )
-        } else {
-            false
-        };
-        let action = crate::metrics::align(
-            &from,
-            source,
-            metric.shape,
-            expression["tag"].as_str(),
-            grouped,
-        )?;
-        let mut changes = json!({"source":target.source()});
-        if action == crate::metrics::Alignment::Children {
-            let mut fields = BTreeMap::new();
-            let mut semantic = BTreeMap::new();
-            let mut ordered = Vec::new();
-            for (name, id) in &metric.fields {
-                fields.insert(
-                    name.clone(),
-                    self.align_result_field(*id, target, source, dimensions, aligned)?,
-                );
-            }
-            for id in &metric.ordered_fields {
-                ordered.push(self.align_result_field(*id, target, source, dimensions, aligned)?);
-            }
-            for (name, id) in &metric.semantic_fields {
-                semantic.insert(
-                    name.clone(),
-                    self.align_result_field(*id, target, source, dimensions, aligned)?,
-                );
-            }
-            changes["fields"] = json!(fields);
-            changes["ordered_fields"] = json!(ordered);
-            changes["semantic_fields"] = json!(semantic);
-        } else if metric.source_id == target.source_id {
-            aligned.insert(raw, raw);
-            return Ok(raw);
-        }
-        let value = self.clone_formula(raw, &metric.returns, &changes)?;
-        aligned.insert(raw, value);
-        Ok(value)
-    }
-
-    fn sdk_result(&mut self, record: &Value) -> Result<()> {
-        let entries = record["fields"]["entries"]
-            .as_array()
-            .ok_or("result expects fields")?;
-        if entries.is_empty() {
-            return Err("result expects at least one metric".into());
-        }
-        let mut anchor = None;
-        for entry in entries {
-            if let Some(reference) = entry["value"].get("reference") {
-                let value = self.expression(reference)?;
-                let metric = crate::catalog::metric_data(value.raw)?;
-                let source =
-                    crate::context::with(|c| c.catalog.borrow().sources.expand(metric.source_id))?;
-                if source["tag"] != "unit" && (anchor.is_none() || source["tag"] == "group") {
-                    anchor = Some(value);
-                }
-            }
-        }
-        let anchor = anchor.ok_or("a result needs at least one metric to determine its project")?;
-        let parent = crate::catalog::metric_data(anchor.raw)?;
-        let source = crate::context::with(|c| c.catalog.borrow().sources.expand(parent.source_id))?;
-        let semantics = self.semantics()?;
-        let project = integer(&read(anchor.project)?["native_id"])?;
-        let mut inputs = Vec::new();
-        let mut fields: Vec<RowField> = Vec::new();
-        let mut members = BTreeMap::new();
-        let mut public_types = BTreeMap::new();
-        let dimensions=source["dimensions"].as_array().into_iter().flatten().map(|value| {
-            let node=crate::arena::node(integer(value)? as usize)?;
-            Ok(json!({"key":crate::arena::keys(std::slice::from_ref(value))?[0],
-                "inner_key":if matches!(node["tag"].as_str(),Some("cube"|"top")){Some(crate::arena::keys(&[node["value"].clone()])?[0].clone())}else{None}}))
-        }).collect::<Result<Vec<_>>>()?;
-        let mut aligned = BTreeMap::new();
-        for entry in entries {
-            let name = text(&entry["name"])?;
-            let (native, dtype) = if let Some(reference) = entry["value"].get("reference") {
-                let value = self.expression(reference)?;
-                if value.project != 0 && value.project != anchor.project {
-                    return Err("result fields belong to another project".into());
-                }
-                inputs.push(value.cell.clone());
-                if let Some(dtype) = read(value.facade)?["syntax"]["dtype"].as_u64() {
-                    public_types.insert(name.to_owned(), dtype);
-                }
-                if crate::catalog::metric_data(value.raw)?.shape == crate::catalog::MetricShape::Row
-                {
-                    if let Some(composition) =
-                        crate::context::with(|c| c.store.cell_name(&value.cell.0, "*"))?
-                    {
-                        inputs.push(composition.cell);
-                    }
-                }
-                (value.raw, value.dtype)
-            } else {
-                let (raw, dtype, cell) = self.literal(&entry["value"], &anchor)?;
-                inputs.push(cell);
-                (raw, dtype)
-            };
-            let native =
-                self.align_result_field(native, &parent, &source, &dimensions, &mut aligned)?;
-            let metric = crate::catalog::metric_data(native)?;
-            let doc = entry
-                .get("doc")
-                .filter(|v| !v.is_null())
-                .cloned()
-                .unwrap_or(json!(metric.doc));
-            let native = self.clone_formula(
-                native,
-                &metric.returns,
-                &json!({"name":name,"doc":doc,"project_id":project}),
-            )?;
-            let origins = crate::dependencies::evaluate(&json!({"method":"origins","id":native}))?;
-            if let Some(origins) = origins.as_array().filter(|v| !v.is_empty()) {
-                return Err(format!(
-                    "result field {name} depends on unused metric {}",
-                    origins
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-                .into());
-            }
-            members.insert(name.to_owned(), native);
-            fields.push((name.into(), native, dtype, doc));
-        }
-        let formula = CellFormula {
-            operation: "result".into(),
-            inputs: (inputs)
-                .into_iter()
-                .map(crate::storage::CellInput::Cell)
-                .collect(),
-            literals: json!(fields.iter().map(|f| &f.0).collect::<Vec<_>>()),
-        };
-        let cell = crate::context::with(|c| c.store.cell_put(&formula))?;
-        let grouping = crate::rows::grouping(&json!({"source":source,"semantics":semantics}))?;
-        let grouped = grouping["branches"]["value"].is_array();
-        let dtype = if grouped {
-            text(&grouping["domain"]["value"]["type"])?.to_owned()
-        } else {
-            let mut types = Vec::new();
-            if let Some(source) = anchor.source {
-                types.push(type_cell(
-                    &self.expression(&json!(source))?.dtype,
-                    &self.named_types,
-                )?);
-            }
-            for field in &fields {
-                types.push(type_cell(&field.2, &self.named_types)?);
-            }
-            let shape = CellFormula {
-                operation: "result-domain".into(),
-                inputs: (types)
-                    .into_iter()
-                    .map(crate::storage::CellInput::Cell)
-                    .collect(),
-                literals: json!(fields.iter().map(|f| &f.0).collect::<Vec<_>>()),
-            };
-            let domain = complete_record(record,shape)?;
-            let key = format!("r{}", handle("cell-result-type", &domain)?);
-            let mut node = crate::sets::Node::syntax(key.clone(), "atom");
-            node.name = "Result".into();
-            node.base_union = true;
-            crate::context::with_sets(|sets| sets.insert(node))?;
-            self.named_types.insert(key.clone(), domain);
-            key
-        };
-        let record_type = text(&semantics["builtins"]["Record"])?;
-        let result = crate::metric_create::create(
-            &json!({"scalar":{"method":"scalar_result","left":record_type,"null":semantics["null"]},
-            "expression":{"tag":"result","description":record["description"]},"formula":{"tag":"result","description":record["description"]}}),
-            crate::metric_create::Draft {
-                project_id: Some(project),
-                shape: crate::catalog::MetricShape::Row,
-                source: parent.source(),
-                source_id: Some(parent.source_id),
-                fields: members,
-                ordered_fields: fields.iter().map(|f| f.1).collect(),
-                parents: fields.iter().map(|f| f.1).collect(),
-                name: Some("Result".into()),
-                doc: record["description"].as_str().map(str::to_owned),
-                annotations: crate::catalog::Annotations {
-                    is_result: true,
-                    ..Default::default()
-                },
-                explicit_returns: true,
-                ..Default::default()
-            },
-        )?;
-        self.row_output(record,&anchor,RowOutput{raw:metric_id(&result)?,fields,formula,cell,owner:Value::Null,
-            info:json!({"type":dtype,"action":"infer","group_result":grouped,"masked":{},"imported":null,"public_types":public_types})})
-    }
 }

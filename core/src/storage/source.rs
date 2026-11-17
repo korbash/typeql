@@ -70,7 +70,7 @@ impl Store {
         let starts = std::iter::once(0).chain(before.match_indices('\n').map(|(i,_)| i+1)).collect::<Vec<_>>();
         let next_starts = std::iter::once(0).chain(after.match_indices('\n').map(|(i,_)| i+1)).collect::<Vec<_>>();
         for key in self.source_export_names(&file.path)? {
-            let mut candidates = self.cell_candidates(&key.namespace, &key.name)?;
+            let mut candidates = self.cell_candidates(&key.namespace,&key.storage_name())?;
             let mut changed = false;
             for candidate in &mut candidates {
                 let location = &candidate.metadata["definition"];
@@ -716,7 +716,7 @@ mod propagation_tests {
         let db=Store::memory().unwrap();let first_file=db.file(first.to_str().unwrap()).unwrap();db.file(second.to_str().unwrap()).unwrap();
         let cell=|name:&str| {let cell=db.cell_put(&CellFormula{operation:"namespace".into(),inputs:vec![],literals:serde_json::json!(name)}).unwrap();db.cell_complete(&cell,&Completed::new(OwnedValue::Namespace(name.into()),StaticType::Namespace).unwrap()).unwrap();cell};
         let one=cell("one");let two=cell("two");
-        let first_key=CellNameKey{namespace:"sample".into(),name:"first".into()};let alias_key=CellNameKey{namespace:"sample".into(),name:"alias".into()};
+        let first_key=CellNameKey{domain:None,namespace:"sample".into(),name:"first".into()};let alias_key=CellNameKey{domain:None,namespace:"sample".into(),name:"alias".into()};
         let named=|cell:CellId,path:&std::path::Path,line:u64|CellName{source:None,cell,metadata:serde_json::json!({"declared_by":"caller","definition":{"path":path,"line":line},"export_definition":{"path":path,"line":line},"doc":"alias","explicit_doc":"alias"})};
         db.cell_bind("sample","first",&named(one.clone(),&first,1)).unwrap();
         db.cell_bind("sample","alias",&named(one.clone(),&second,1)).unwrap();

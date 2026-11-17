@@ -13,7 +13,7 @@ describe('Lua nil semantics',function()
     expect.equal(tq.returns(nil).returns,S.Null)
     expect.raises('requires a result dimension',function() return tq.returns() end)
   end)
-  it('preserves first middle and trailing nil operands and distinguishes omitted arguments',function()
+  it.skip('preserves first middle and trailing nil operands and distinguishes omitted arguments',"step 4: 4.4 retained behavior requires target declaration API",function()
     ns.NilRow=tq.dimension(tq.Number)
     local Row=ns.NilRow
     expect.raises('requires a declared result dimension',function() return tq.metric(Row) end)

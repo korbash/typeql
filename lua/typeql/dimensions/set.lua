@@ -24,6 +24,7 @@ local function state(x)
   return assert(states[x], 'expected a dimension')
 end
 M.state = state
+function M.share_reference(value,original) states[value]=state(original) end
 function M.symbol(name,ref,definition)
   local value=setmetatable({},mt)
   local shape={tag='atom',name=name,definition=definition,base_union=true}
@@ -387,7 +388,7 @@ mt.__band=function(a,b) local t=M.intersection(a,b);return M.on_operation and M.
 mt.__mul=function(a,b) local t=M.product(a,b);return M.on_operation and M.on_operation('product',t,a,b) or t end
 mt.__bnot=M.negate
 mt.__tostring=M.name
-mt.__newindex=function() error('dimensions are immutable',2) end
+mt.__newindex=function(self,name,value) return require('typeql.dimensions.core').publish(self,name,value) end
 mt.__call=function(self,...) assert(M.apply,'dimension is not executable'); return M.apply(self,...) end
 require('typeql.dimensions.builtins').define(M)
 return M

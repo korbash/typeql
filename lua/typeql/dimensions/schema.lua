@@ -14,11 +14,6 @@ function M.returns(...)
   spec.definition=core.scope.location()
   return C.metric(dtype,spec)
 end
--- Imports are an explicit interface over the same facts, not new nominal types.
--- Nested lists let regular Lua modules compose reusable metric bundles.
-function M.import(d,specification)
-  return require("typeql.runtime.declarations").import(d,specification)
-end
 function M.dimension(p,spec)
   if not spec.one_of then return require('typeql.runtime.declarations').schema(p,spec) end
   assert(spec.relations==nil and spec.fields==nil,'dimension declarations use metrics')
@@ -26,16 +21,16 @@ function M.dimension(p,spec)
   if not S.is(spec.one_of[1]) then
     assert(not spec.identity,'literal one_of infers its representation; omit identity')
     assert(not spec.metrics and not spec.relations,'literal one_of does not accept metrics or relations')
-    return M.import(require("typeql.runtime.declarations").enumeration(p,spec),spec.import)
+    return require("typeql.runtime.declarations").enumeration(p,spec)
   end
-  return M.import(require("typeql.runtime.declarations").dimension_sum(p,spec),spec.import)
+  return require("typeql.runtime.declarations").dimension_sum(p,spec)
 end
 function M.derive(p,spec)
   assert(spec.relations==nil and spec.fields==nil,'derive declarations use metrics')
   local formula=spec.source~=nil or spec.relation~=nil or core.is(spec.metrics)
   if not formula then for _,value in pairs(spec.metrics or {}) do if not C.is_field(value) then formula=true;break end end end
   if not formula then return M.dimension(p,spec) end
-  return M.import(require('typeql.runtime.declarations').model(p,spec,true),spec.import)
+  return require('typeql.runtime.declarations').model(p,spec,true)
 end
 function M.catalog(p,spec)
   assert(spec.relations==nil and spec.fields==nil,"catalog declarations use metrics")
@@ -61,10 +56,7 @@ function M.catalog_method(d,key)
   end end
 end
 function M.union(values,options)
-  return M.import(require("typeql.runtime.declarations").union(values,options),options and options.import)
-end
-function M.result(description,columns)
-  return require('typeql.runtime.declarations').result(description,columns)
+  return require("typeql.runtime.declarations").union(values,options)
 end
 function M.unused(dtype,options)
   options=options or {};options.unused=true;return M.returns(dtype,options)

@@ -26,7 +26,7 @@ impl Store {
                 // Diagnostic keys contain the current erroneous CellId. Retarget
                 // by ordinary remove+publish, so a public root and its existing
                 // diagnostic converge on one canonical Name/refcount.
-                let diagnostics=self.cell_candidates(&key.namespace,&key.name)?.into_iter().filter(|value|value.cell==*old && value.metadata["declared_by"]==*module).collect::<Vec<_>>();
+                let diagnostics=self.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().filter(|value|value.cell==*old && value.metadata["declared_by"]==*module).collect::<Vec<_>>();
                 self.cell_remove_candidate(key,module,old)?;
                 if matches!(self.cell_result_required(new)?.value,crate::semantic_plan::values::Value::Error(_)) {
                     for value in diagnostics {
@@ -37,14 +37,14 @@ impl Store {
             }
             if self.cell_retarget_candidate(key, module, old, new)? {
                 if !key.namespace.starts_with("@error/") {
-                    for candidate in self.cell_candidates(&key.namespace,&key.name)?.into_iter().filter(|candidate|candidate.cell==*new && candidate.metadata["declared_by"]==*module) {
-                        self.cell_publish_error(new,&candidate.metadata,&key.namespace,&key.name)?;
+                    for candidate in self.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().filter(|candidate|candidate.cell==*new && candidate.metadata["declared_by"]==*module) {
+                        self.cell_publish_error(new,&candidate.metadata,&key.namespace,&key.storage_name())?;
                     }
                 }
                 changed.insert(key.clone());
             }
         }
-        changed.extend(changed.clone().into_iter().filter(|key|key.name!="*").map(|key|NameKey{namespace:key.namespace,name:"*".into()}));
+        changed.extend(changed.clone().into_iter().filter(|key|key.name!="*").map(|key|NameKey{domain:None,namespace:key.namespace,name:"*".into()}));
         Ok(changed)
     }
     fn cell_name_dependents(&self, seeds:impl IntoIterator<Item=NameKey>)->Result<BTreeSet<NameKey>> {
@@ -57,7 +57,7 @@ impl Store {
         // The existing selector rejects cyclic Names before topological updates.
         // Every valid alias continues to point directly at its selected Cell.
         let mut pending=BTreeMap::new();
-        for key in &keys {for candidate in self.cell_candidates(&key.namespace,&key.name)? {if let Some(source)=&candidate.source {
+        for key in &keys {for candidate in self.cell_candidates(&key.namespace,&key.storage_name())? {if let Some(source)=&candidate.source {
             let seed=Formula{operation:"lookup-read".into(),inputs:vec![Input::Name(source.clone())],literals:serde_json::json!({"lookup":{"binding":source,"method":"value"}})};
             let formula=select(&seed,&keys)?;pending.insert(key.clone(),(candidate,formula));
         }}}
@@ -71,11 +71,11 @@ impl Store {
                 let new=match new {Some(cell)=>cell,None=>{let (formula,result)=evaluate(&formula)?;let cell=self.cell_put(&formula)?;self.cell_complete(&cell,&result)?;cell}};
                 if candidate.cell!=new && self.cell_retarget_candidate(&key,candidate.metadata["declared_by"].as_str().unwrap_or(""),&candidate.cell,&new)? {
                     for (error_key,module) in self.cell_root_users(&candidate.cell)? {
-                        if error_key.namespace.starts_with("@error/") {for error in self.cell_candidates(&error_key.namespace,&error_key.name)? {
+                        if error_key.namespace.starts_with("@error/") {for error in self.cell_candidates(&error_key.namespace,&error_key.storage_name())? {
                             if error.metadata["scope"]==key.namespace && error.metadata["name"]==key.name {self.cell_remove_candidate(&error_key,&module,&candidate.cell)?;}
                         }}
                     }
-                    self.cell_publish_error(&new,&candidate.metadata,&key.namespace,&key.name)?;changed.insert(key);
+                    self.cell_publish_error(&new,&candidate.metadata,&key.namespace,&key.storage_name())?;changed.insert(key);
                 }
             }
         }
@@ -90,7 +90,7 @@ impl Store {
                 }
                 User::Name { key, .. } => {
                     let mut names=self.cell_name_dependents([key])?;
-                    names.extend(names.clone().into_iter().filter(|key|key.name!="*").map(|key|NameKey{namespace:key.namespace,name:"*".into()}));
+                    names.extend(names.clone().into_iter().filter(|key|key.name!="*").map(|key|NameKey{domain:None,namespace:key.namespace,name:"*".into()}));
                     for key in names {for user in self.name_users(&key)? {
                         if let User::Cell(child) = user {
                             users.insert(child);
@@ -112,9 +112,9 @@ impl Store {
         let mut updated_names = changed_names.clone();
         // Namespace range readers subscribe in the same names.users index.
         // No bound wildcard Cell or materialized export catalogue is needed.
-        updated_names.extend(changed_names.iter().filter(|key|key.name!="*").map(|key|NameKey{namespace:key.namespace.clone(),name:"*".into()}));
+        updated_names.extend(changed_names.iter().filter(|key|key.name!="*").map(|key|NameKey{domain:None,namespace:key.namespace.clone(),name:"*".into()}));
         updated_names.extend(self.cell_reselect_aliases(changed_names,&mut select,&mut evaluate)?);
-        updated_names.extend(updated_names.clone().into_iter().filter(|key|key.name!="*").map(|key|NameKey{namespace:key.namespace,name:"*".into()}));
+        updated_names.extend(updated_names.clone().into_iter().filter(|key|key.name!="*").map(|key|NameKey{domain:None,namespace:key.namespace,name:"*".into()}));
         let mut frontier = BTreeSet::new();
         // Explicit replacements are already evaluated formulas, never inferred
         // from rebinding one alias. A direct A rebind only seeds names.users[A].
@@ -325,7 +325,7 @@ mod tests {
     #[test]
     fn a_checked_miss_can_reselect_without_a_changed_selected_input() {
         let db = Store::memory().unwrap();
-        let key = NameKey {
+        let key = NameKey {domain:None,
             namespace: "scope".into(),
             name: "x".into(),
         };
@@ -361,11 +361,11 @@ mod tests {
         let db = Store::memory().unwrap();
         let old = put(&db, "literal", vec![], 1);
         let new = put(&db, "literal", vec![], 2);
-        let key_a = NameKey {
+        let key_a = NameKey {domain:None,
             namespace: "scope".into(),
             name: "A".into(),
         };
-        let key_b = NameKey {
+        let key_b = NameKey {domain:None,
             namespace: "scope".into(),
             name: "B".into(),
         };

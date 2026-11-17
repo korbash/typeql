@@ -69,7 +69,7 @@ impl Store {
                             let graph = c.module_graph.try_borrow().map_err(|_| crate::CoreError::Internal(
                                 "project name projection requested during active graph construction".into(),
                             ))?;
-                            graph.name_view(&NameKey{namespace:scope.into(),name:name.clone()})
+                            graph.name_view(&NameKey{domain:None,namespace:scope.into(),name:name.clone()})
                         })?
                     };
                     Ok((format!("s:{name}"), facade))

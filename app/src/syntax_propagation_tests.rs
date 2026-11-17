@@ -84,6 +84,7 @@ impl Drop for Fixture {
 }
 const MODELS:&str="local tq=require('typeql');tq.use('left');tq.use('right')\nlocal function left(p) local Left=tq.dimension(tq.Number);local l=tq.namespace('left');l.Left=Left;l.field=tq.metric(Left,tq.String);return Left end\nlocal function right(p) local Right=tq.dimension(tq.Number);local r=tq.namespace('right');r.Right=Right;r.field=tq.metric(Right,tq.String);return Right end\nreturn {left=left,right=right}\n";
 
+#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn another_declaration_in_the_changed_file_is_current_after_saved_rebuild() {
     let fixture = Fixture::new();

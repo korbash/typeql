@@ -13,7 +13,7 @@ impl Graph {
         let name = method.as_str();
         if matches!(
             name,
-            "filter" | "assign" | "select" | "drop" | "rename" | "alias" | "nest"
+            "filter" | "assign" | "drop" | "rename" | "alias" | "nest"
         ) {
             return self.row_call(record, &callee, &arguments, inputs, formula_arguments);
         }

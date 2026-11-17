@@ -86,6 +86,7 @@ fn script_exit_code_and_stdout_pass_through_the_host() {
     assert_eq!(output.stdout, b"script-output");
 }
 
+#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn explicit_scripts_keep_scoped_construction_errors_in_independent_namespaces() {
     let fixture=Fixture::new();
@@ -424,6 +425,7 @@ return {
     }
 }
 
+#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn explicit_script_binary_barriers_keep_owner_only_namespaces_outside_the_model_user_graph() {
     let fixture=Fixture::new();

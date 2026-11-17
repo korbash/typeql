@@ -84,7 +84,7 @@ fn argument(db: &Store, arg: &Argument) -> Result<Value> {
         Argument::Object(value) => {
             if let Some(name)=value.get("$typeql_name") {
                 let name:CellNameKey=serde_json::from_value(name.clone()).map_err(|e|CoreError::Invalid(e.to_string()))?;
-                let selected=db.cell_name(&name.namespace,&name.name)?.ok_or_else(||unavailable(format!("no namespace export {}.{}",name.namespace,name.name)))?;
+                let selected=db.cell_name(&name.namespace,&name.storage_name())?.ok_or_else(||unavailable(format!("no namespace export {}.{}",name.namespace,name.name)))?;
                 return Ok(json!({"name":name,"cell":selected.cell}));
             }
             let value = reference(value)?;
@@ -247,7 +247,7 @@ mod tests {
             db.cell_complete(&cell,&Completed::new(V::Literal{expression},StaticType::Literal(crate::semantic_plan::Type::Base(BaseIdentity::Builtin(BuiltinKind::Number)))).unwrap()).unwrap();cell
         };
         let old=literal(1);let new=literal(2);
-        let key=CellNameKey{namespace:"core".into(),name:"a".into()};
+        let key=CellNameKey{domain:None,namespace:"core".into(),name:"a".into()};
         for name in ["a","b"] {db.cell_bind("core",name,&CellName{source:None,cell:old.clone(),metadata:json!({})}).unwrap();}
         let named=|name:&str,cell:&CellId|save(json!({"kind":"Expression","cell":cell.0,"syntax":{"value":1,"dtype":2,"memo_name":{"namespace":"core","name":name}}}));
         let a=object(&db,named("a",&old)).unwrap();

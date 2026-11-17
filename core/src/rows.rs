@@ -130,7 +130,7 @@ pub(crate) fn view(request: &Value) -> Result<Value> {
     let mut hints = std::collections::BTreeMap::new();
     if matches!(
         r.name.as_str(),
-        "assign" | "alias" | "drop" | "rename" | "select"
+        "assign" | "alias" | "drop" | "rename"
     ) {
         for name in fields.iter().chain(
             result["semantic_fields"]
@@ -160,7 +160,7 @@ pub(crate) fn view(request: &Value) -> Result<Value> {
     }
     let action = if r.row_fields && r.name != "filter" {
         match r.name.as_str() {
-            "assign" | "rename" | "drop" | "select" => "local",
+            "assign" | "rename" | "drop" => "local",
             "alias" | "nest" | "describe" | "materialized_as" => "inherit",
             _ => "infer",
         }

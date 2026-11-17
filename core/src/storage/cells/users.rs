@@ -81,7 +81,7 @@ impl Store {
             for input in self.cell_formula(&cell)?.ok_or("missing consumed input")?.inputs {match input {
                 Input::Cell(cell)=>pending.push(cell),
                 Input::Name(key) if key.namespace==crate::scope::FILE_SCOPES && changed.contains(&key)=> {
-                    for candidate in self.cell_candidates(&key.namespace,&key.name)? {if let Some(owner)=candidate.metadata["declared_by"].as_str().filter(|owner|!owner.is_empty()) {owners.insert(owner.into(),candidate.metadata);}}
+                    for candidate in self.cell_candidates(&key.namespace,&key.storage_name())? {if let Some(owner)=candidate.metadata["declared_by"].as_str().filter(|owner|!owner.is_empty()) {owners.insert(owner.into(),candidate.metadata);}}
                 },_=>{},
             }}
         }Ok(owners)
@@ -100,7 +100,7 @@ impl Store {
             let mut outputs=Vec::new();
             for key in store.cell_module_exports(module)? {
                 if key.namespace.starts_with('@') || key.name=="*" || key.name.starts_with("@include/") {continue;}
-                let candidates=store.cell_candidates(&key.namespace,&key.name)?;
+                let candidates=store.cell_candidates(&key.namespace,&key.storage_name())?;
                 for candidate in candidates.iter().filter(|candidate|candidate.metadata["declared_by"]==module) {
                     if store.cell_nominal_origin(&candidate.cell)?.is_some_and(|metadata|metadata["declared_by"]==module) {
                         outputs.push((Node::Cell(candidate.cell.0.clone()),candidate.metadata.clone()));
@@ -122,13 +122,13 @@ impl Store {
                 Node::Cell(cell)=>for user in store.cell_users(&CellId(cell.clone()))? {
                     match user {
                         User::Cell(child)=>out.push(Node::Cell(child.0)),
-                        User::Name{key,..}=>if store.cell_candidates(&key.namespace,&key.name)?.iter().any(|candidate|candidate.cell.0==*cell) {
+                        User::Name{key,..}=>if store.cell_candidates(&key.namespace,&key.storage_name())?.iter().any(|candidate|candidate.cell.0==*cell) {
                             out.push(Node::Name{namespace:key.namespace,name:key.name,cell:cell.clone()});
                         },
                         User::Module(module)=>out.push(Node::Module(module)),
                     }
                 },
-                Node::Name{namespace,name,cell}=>for user in store.name_users(&NameKey{namespace:namespace.clone(),name:name.clone()})? {
+                Node::Name{namespace,name,cell}=>for user in store.name_users(&NameKey{domain:None,namespace:namespace.clone(),name:name.clone()})? {
                     let User::Cell(child)=user else{continue};
                     let formula=store.cell_formula(&child)?.ok_or("missing reverse user formula")?;
                     if !matches!(formula.operation.as_str(),"member"|"lookup-read") {continue;}
@@ -281,7 +281,7 @@ impl Store {
         read!(self, tx, {
             tx.open_multimap_table(NAME_USERS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .get((key.namespace.as_str(), key.name.as_str()))
+                .get((key.namespace.as_str(), key.storage_name().as_str()))
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .map(|r| {
                     decode(
@@ -312,7 +312,7 @@ impl Store {
                 Input::Name(key) => tx
                     .open_multimap_table(NAME_USERS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .insert((key.namespace.as_str(), key.name.as_str()), data.as_slice()),
+                    .insert((key.namespace.as_str(), key.storage_name().as_str()), data.as_slice()),
             }
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             if !existed {
@@ -341,7 +341,7 @@ impl Store {
                 Input::Name(key) => tx
                     .open_multimap_table(NAME_USERS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .remove((key.namespace.as_str(), key.name.as_str()), data.as_slice()),
+                    .remove((key.namespace.as_str(), key.storage_name().as_str()), data.as_slice()),
             }
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             if removed {
@@ -438,7 +438,7 @@ mod tests {
     fn bind(db: &Store, name: &str, id: &CellId) {
         if let Some(previous) = db.cell_name("test", name).unwrap() {
             db.cell_retarget_candidate(
-                &NameKey {
+                &NameKey {domain:None,
                     namespace: "test".into(),
                     name: name.into(),
                 },
@@ -486,7 +486,7 @@ mod tests {
         assert_eq!(db.cell_refcount(&value).unwrap(),1);
         assert_eq!(db.cell_members("shared").unwrap().len(),1);
         assert_eq!(db.cell_name("shared","value").unwrap().unwrap().metadata["declared_by"],"one");
-        module(&db,"one",vec![NameKey{namespace:"shared".into(),name:"value".into()}]);
+        module(&db,"one",vec![NameKey{domain:None,namespace:"shared".into(),name:"value".into()}]);
         db.saved_names_begin("entry").unwrap();db.saved_name_scope("one",false,true).unwrap();db.cell_names_finish().unwrap();db.saved_names_end();
         assert!(db.cell_name("shared","value").unwrap().is_none());
         db.cell_collect_garbage().unwrap();assert!(db.cell_formula(&value).unwrap().is_none());
@@ -494,9 +494,9 @@ mod tests {
     #[test]
     fn rejected_replacement_preserves_users_and_retarget_releases_old_cell() {
         let db=Store::memory().unwrap();let a=cell(&db,1,vec![]);let b=cell(&db,2,vec![]);
-        let key=NameKey{namespace:"shared".into(),name:"value".into()};
-        db.cell_bind(&key.namespace,&key.name,&Name{source:None,cell:a.clone(),metadata:json!({"declared_by":"one"})}).unwrap();
-        let error=db.cell_bind(&key.namespace,&key.name,&Name{source:None,cell:b.clone(),metadata:json!({"declared_by":"two"})}).unwrap_err();
+        let key=NameKey{domain:None,namespace:"shared".into(),name:"value".into()};
+        db.cell_bind(&key.namespace,&key.storage_name(),&Name{source:None,cell:a.clone(),metadata:json!({"declared_by":"one"})}).unwrap();
+        let error=db.cell_bind(&key.namespace,&key.storage_name(),&Name{source:None,cell:b.clone(),metadata:json!({"declared_by":"two"})}).unwrap_err();
         assert!(error.to_string().contains("duplicate export shared.value"));
         assert_eq!(db.cell_name("shared","value").unwrap().unwrap().cell,a);
         assert_eq!(db.cell_refcount(&a).unwrap(),1);assert_eq!(db.cell_refcount(&b).unwrap(),0);
@@ -510,7 +510,7 @@ mod tests {
         let db = Store::memory().unwrap();
         let a = cell(&db, 1, vec![]);
         let b = cell(&db, 2, vec![]);
-        let key = NameKey {
+        let key = NameKey {domain:None,
             namespace: "shared".into(),
             name: "value".into(),
         };
@@ -543,7 +543,7 @@ mod tests {
     fn indexes_include_misses_and_count_users_not_repeated_input_slots() {
         let db = Store::memory().unwrap();
         let base = cell(&db, 1, vec![]);
-        let miss = NameKey {
+        let miss = NameKey {domain:None,
             namespace: "empty".into(),
             name: "absent".into(),
         };
@@ -577,7 +577,7 @@ mod tests {
     fn rebinding_one_alias_keeps_the_other_then_collects_the_whole_unrooted_chain() {
         let db = Store::memory().unwrap();
         let base = cell(&db, 1, vec![]);
-        let key = NameKey {
+        let key = NameKey {domain:None,
             namespace: "test".into(),
             name: "candidate".into(),
         };
@@ -609,7 +609,7 @@ mod tests {
         let db=Store::memory().unwrap();
         module(&db,"reader",vec![]);
         let value=cell(&db,1,vec![]);
-        let name=NameKey{namespace:"provider".into(),name:"missing".into()};
+        let name=NameKey{domain:None,namespace:"provider".into(),name:"missing".into()};
         db.saved_names_begin("reader").unwrap();
         db.saved_name_scope("reader",false,true).unwrap();
         db.cell_observe_module_read(Input::Cell(value.clone())).unwrap();
@@ -677,7 +677,7 @@ mod alias_candidate_tests {
     fn direct_alias_source_edges_replace_atomically_without_an_extra_cell_reference() {
         let db=Store::memory().unwrap();
         let cell=db.cell_put(&Formula{operation:"literal".into(),inputs:vec![],literals:json!(1)}).unwrap();db.cell_complete(&cell,&super::super::test_result(json!(1))).unwrap();
-        let a=NameKey{namespace:"source".into(),name:"a".into()};let b=NameKey{namespace:"source".into(),name:"b".into()};let alias=NameKey{namespace:"out".into(),name:"alias".into()};
+        let a=NameKey{domain:None,namespace:"source".into(),name:"a".into()};let b=NameKey{domain:None,namespace:"source".into(),name:"b".into()};let alias=NameKey{domain:None,namespace:"out".into(),name:"alias".into()};
         let candidate=Name{cell:cell.clone(),source:Some(a.clone()),metadata:json!({"declared_by":"consumer"})};
         db.cell_bind(&alias.namespace,&alias.name,&candidate).unwrap();db.commit().unwrap();db.begin().unwrap();
         let user=User::Name{key:alias.clone(),declared_by:"consumer".into()};assert_eq!(db.cell_refcount(&cell).unwrap(),1);assert_eq!(db.name_users(&a).unwrap(),vec![user.clone()]);

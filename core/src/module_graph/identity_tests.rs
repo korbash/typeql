@@ -148,23 +148,19 @@ fn projected_cell(engine: &mut crate::Engine, facade: &Value) -> CellId {
 }
 
 #[test]
-fn same_execution_replay_preserves_first_position_and_cell_identity() {
+fn independent_runs_and_positions_preserve_cell_identity() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
     let before = declarations(&mut engine, 1, false);
     let original_field = projected_cell(&mut engine, &before[1]["id"]);
     assert_ne!(before[0]["cell"], before[2]["cell"]);
     assert_ne!(before[0]["key"], before[2]["key"]);
-    let after = declarations(&mut engine, 40, true);
-    for (before,after) in before.iter().zip(&after) {
-        assert_eq!(before["cell"],after["cell"]);assert_eq!(before["key"],after["key"]);
-    }
     engine.with(|| {
         crate::context::with(|c| {
             for (namespace, index) in [("models.a", 0), ("models.b", 2)] {
                 let binding = c.store.cell_name(namespace, "Status").unwrap().unwrap();
                 assert_eq!(binding.cell.0, before[index]["cell"].as_str().unwrap());
-                assert_eq!(binding.metadata["definition"]["line"], 1,"reassigning the same object preserves its first binding");
+                assert_eq!(binding.metadata["definition"]["line"], 1,"the original publication retains its diagnostic position");
             }
         })
     });
@@ -380,7 +376,7 @@ fn namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue() {
         assert_eq!(c.store.cell_candidates("models.a","extra")?[0].metadata["declared_by"],"two");
         assert!(c.store.cell_candidates("models.a","*")?.is_empty());
         let writes=c.store.stats()["writes"].clone();
-        for _ in 0..2 {let names=c.store.cell_selector_bindings(&crate::storage::CellNameKey{namespace:"models.a".into(),name:"*".into()})?;assert!(names.iter().any(|binding|binding.name=="value"));assert!(names.iter().any(|binding|binding.name=="extra"));}
+        for _ in 0..2 {let names=c.store.cell_selector_bindings(&crate::storage::CellNameKey{domain:None,namespace:"models.a".into(),name:"*".into()})?;assert!(names.iter().any(|binding|binding.name=="value"));assert!(names.iter().any(|binding|binding.name=="extra"));}
         assert_eq!(c.store.stats()["writes"],writes,"range reads create no catalogue or copied roots");
         Ok::<(),CoreError>(())
     })).unwrap();

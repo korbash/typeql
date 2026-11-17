@@ -344,20 +344,20 @@ impl Definition {
     pub(super) fn memo_reference(&self,db:&Store)->Result<Option<CellInput>> {
         if let Some(source)=self.name_reference() {return Ok(Some(CellInput::Name(source.clone())))}
         let cell=match self {
-            Self::NamespaceEntry{namespace,name,..}=>return Ok(Some(CellInput::Name(CellNameKey{namespace:namespace.clone(),name:name.clone()}))),
+            Self::NamespaceEntry{namespace,name,..}=>return Ok(Some(CellInput::Name(CellNameKey{domain:None,namespace:namespace.clone(),name:name.clone()}))),
             Self::Expression{cell:Some(cell),syntax,..}=>{
                 if let Some(name)=&syntax.memo_name {return Ok(Some(CellInput::Name(name.clone())));}
                 if syntax.declaration {
                     let formula=db.cell_formula(&CellId(cell.clone()))?.ok_or("memo declaration has no immutable formula")?;
                     let key:crate::semantic_plan::identity::MetricDeclKey=serde_json::from_value(formula.literals["declaration"].clone()).map_err(|error|crate::CoreError::Internal(format!("memo declaration has no namespace identity: {error}")))?;
-                    return Ok(Some(CellInput::Name(CellNameKey{namespace:key.namespace,name:key.name})));
+                    return Ok(Some(CellInput::Name(CellNameKey{domain:None,namespace:key.namespace,name:key.name})));
                 }
                 cell.clone()
             }
             Self::Dimension{cell:Some(cell),key,..}=>{
                 use crate::semantic_plan::identity::BaseIdentity;
                 if let Ok(identity)=BaseIdentity::from_key(key) {
-                    let name=match identity {BaseIdentity::Declared(key)=>CellNameKey{namespace:key.namespace,name:key.name},BaseIdentity::Builtin(kind)=>CellNameKey{namespace:"@sdk".into(),name:kind.name().into()}};
+                    let name=match identity {BaseIdentity::Declared(key)=>CellNameKey{domain:None,namespace:key.namespace,name:key.name},BaseIdentity::Builtin(kind)=>CellNameKey{domain:None,namespace:"@sdk".into(),name:kind.name().into()}};
                     if db.cell_candidates(&name.namespace,&name.name)?.iter().any(|value|value.cell.0==*cell){return Ok(Some(CellInput::Name(name)))}
                 }
                 cell.clone()

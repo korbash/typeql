@@ -28,6 +28,7 @@ function M.model_factory(factory,publication)
 end
 M.file_use=native.file_use
 M.file_context=native.file_context
+M.file_access=native.file_access
 M.construction_scope=native.construction_scope
 M.transmissions=native.transmissions;M.same_store=native.same_store
 M.transport_totals=native.transport_totals

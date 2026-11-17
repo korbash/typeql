@@ -14,7 +14,7 @@ local function project() return require('typeql.project').implicit() end
 local function copy(t) local out={};for k,v in pairs(t or {}) do out[k]=v end;return out end
 function M.begin_request() file_imports={};projects=setmetatable({}, {__mode='k'}) end
 function M.begin_file(path)
-  path=require('typeql.paths').absolute(path);file_imports[path]=J.array();declarations.file_scope(path,file_imports[path])
+  path=require('typeql.paths').absolute(path);file_imports[path]=J.array();declarations.file_scope(path,file_imports[path],true)
 end
 function M.project(value)
   value=value or project();projects[value]=projects[value] or {project=value,spaces={},order={},members=setmetatable({}, {__mode='k'}),revision=0}
@@ -67,11 +67,13 @@ function M.namespace(name)
   return value
 end
 function M.get(_,name) return M.namespace(name) end
-function M.import(namespace,name)
-  return (assert(M.namespace(namespace)[name],'no namespace export '..namespace..'.'..tostring(name)))
-end
-M.file_namespace=require('typeql.native').file_context(function(name)
-  return M.namespace(name)
+M.file_namespace=require('typeql.native').file_context(function(path,name)
+  assert(name==nil or type(name)=='string','file namespace name must be a string')
+  return M.namespace(name==nil and path or 'file-named:'..J.encode(J.array{path,name}))
+end)
+M.set_default_namespace=require('typeql.native').file_use(function(path,ns)
+  assert(spaces[ns],'default requires an original namespace')
+  declarations.default_namespace(path,spaces[ns].name)
 end)
 local function as_view(value)
   if type(value)=='string' then value=M.namespace(value) end
@@ -87,7 +89,7 @@ local function view(value,options)
 end
 local function names(values) local out=J.array();for i,name in ipairs(values) do out[i]=name end;return out end
 for _,key in ipairs{'only','hide'} do methods[key]=function(self,value) return view(self,{[key]=names(value)}) end end
-for _,key in ipairs{'rename','prefix','suffix','map'} do methods[key]=function(self,value) return view(self,{[key]=value}) end end
+for _,key in ipairs{'rename','prefix','suffix'} do methods[key]=function(self,value) return view(self,{[key]=value}) end end
 M.ns=M.namespace
 local function normalize(value,options)
   local state=as_view(value)
@@ -95,17 +97,7 @@ local function normalize(value,options)
   local chain=J.array()
   for i,original in ipairs(state.views) do
     local fact=copy(original)
-    if type(fact.map)=='function' then
-      local mapping=J.object()
-      local before=copy(fact);before.map=nil
-      local current=J.array();for j,v in ipairs(chain) do current[j]=v end;current[#current+1]=before
-      local selected=require('typeql.native').request{operation='module_graph',method='namespace_names',project=declarations.reference(state.project),namespace=state.namespace,views=current}
-      for _,name in ipairs(selected) do
-        local target=fact.map(name)
-        if target~=nil then assert(type(target)=='string','namespace map must return a string or nil');mapping[name]=target end
-      end
-      fact.map=mapping
-    end
+    assert(fact.map==nil,'namespace map has been removed')
     chain[i]=fact
   end
   return {namespace=state.namespace,views=chain}
@@ -115,6 +107,7 @@ M.use=require('typeql.native').file_use(function(path,value,options)
   local imports=file_imports[path] or J.array();file_imports[path]=imports
   imports[#imports+1]=normalize(value,options)
   declarations.file_scope(path,imports)
+  return M.namespace(as_view(value).namespace)
 end)
 function methods:include(value)
   assert(spaces[self],'include requires a namespace')

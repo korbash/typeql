@@ -78,7 +78,7 @@ impl Capture<'_> {
                     .iter()
                     .map(|byte| format!("{byte:02x}"))
                     .collect::<String>();
-                let key = CellNameKey {
+                let key = CellNameKey {domain:None,
                     namespace: self.namespace.clone(),
                     name,
                 };
@@ -154,8 +154,7 @@ pub(super) fn capture(db: &Store, key: &str, caller: &str, results: &[u64]) -> R
     // No partial cache roots if a later output is unsupported.
     for (key, cell) in capture.roots {
         db.cell_bind(
-            &key.namespace,
-            &key.name,
+            &key.namespace,&key.storage_name(),
             &CellName {source:None,
                 cell,
                 metadata: json!({"declared_by":caller,"kind":"call-output","declaration_phase":if db.saved_name_owner.borrow().as_ref().is_some_and(|(_,factory)|*factory){"factory"}else{"module"}}),

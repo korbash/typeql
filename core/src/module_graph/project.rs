@@ -11,12 +11,12 @@ impl Graph {
         let mut declaration=record.clone();declaration["location"]=json!({"path":record["path"],"line":1});
         let cell=complete_record(&declaration,formula)?;
         crate::context::with(|c| {
-            let key=crate::storage::CellNameKey{namespace:crate::scope::FILE_SCOPES.into(),name:c.store.canonical_file_path(text(&record["path"])?)};
+            let key=crate::storage::CellNameKey{domain:None,namespace:crate::scope::FILE_SCOPES.into(),name:c.store.canonical_file_path(text(&record["path"])?)};
             let owner=c.store.saved_name_context().map(|(module,_)|module).unwrap_or_default();
-            for old in c.store.cell_candidates(&key.namespace,&key.name)?.into_iter().filter(|old|old.metadata["declared_by"].as_str().unwrap_or("")==owner) {
+            for old in c.store.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().filter(|old|old.metadata["declared_by"].as_str().unwrap_or("")==owner) {
                 c.store.cell_retarget_candidate(&key,&owner,&old.cell,&cell)?;
             }
-            c.store.cell_bind(&key.namespace,&key.name,&CellName{source:None,cell,metadata:json!({"definition":{"path":record["path"],"line":1}})})
+            c.store.cell_bind(&key.namespace,&key.storage_name(),&CellName{source:None,cell,metadata:json!({"definition":{"path":record["path"],"line":1}})})
         })?;
         Ok(())
     }
@@ -164,7 +164,7 @@ impl Graph {
             |cell|crate::context::with(|c|Ok((c.store.cell_formula(cell)?.ok_or("missing editor input")?,c.store.cell_result_required(cell)?))))?;
         let mut candidates=Vec::new();
         for (index,(key,cell)) in decision.candidates.iter().enumerate() {
-            let binding=crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.name))?.into_iter().find(|binding|binding.cell==*cell).ok_or("missing editor candidate")?;
+            let binding=crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.storage_name()))?.into_iter().find(|binding|binding.cell==*cell).ok_or("missing editor candidate")?;
             let mut row=decision.declarations[index].clone();
             row["cell"]=json!(cell.0);
             row["reference"]=json!(self.cell_view(cell,Some(key))?);
@@ -181,7 +181,7 @@ impl Graph {
         let mut visible = BTreeMap::<String, std::collections::BTreeSet<CellId>>::new();
         if request["types"]==true {
             for (key,name) in &names {
-                for binding in crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.name))? {
+                for binding in crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.storage_name()))? {
                     visible.entry(name.clone()).or_default().insert(binding.cell);
                 }
             }
@@ -189,7 +189,7 @@ impl Graph {
         for (key,name) in names {
             if request["name"].as_str().is_some_and(|wanted|wanted!=name) {continue;}
             if request["types"]==true && visible.get(&name).is_some_and(|cells|cells.len()!=1) {continue;}
-            for binding in crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.name))? {
+            for binding in crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.storage_name()))? {
                 let result=crate::context::with(|c|c.store.cell_result_required(&binding.cell))?;
                 let kind=match result.r#type {crate::semantic_plan::values::StaticType::Set(_)=>"dimension",crate::semantic_plan::values::StaticType::Metric(_)=>"metric",_=>continue};
                 if request["types"]==true && kind!="dimension" {continue;}
@@ -212,7 +212,7 @@ impl Graph {
         for user in crate::context::with(|c|c.store.cell_users(&cell))? {
             let crate::storage::CellUser::Name{key,..}=user else {continue};
             if key.namespace.starts_with('@') || key.name=="*" {continue;}
-            for binding in crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.name))?.into_iter().filter(|binding|binding.cell==cell) {
+            for binding in crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.storage_name()))?.into_iter().filter(|binding|binding.cell==cell) {
                 exports.push(json!({"namespace":key.namespace,"name":key.name,"path":format!("namespaces.{}.{}",key.namespace,key.name),"definition":binding.metadata["definition"]}));
             }
         }
@@ -233,16 +233,16 @@ impl Graph {
                     if matches!(source,None | Some(crate::semantic_plan::values::Source::Product{..} | crate::semantic_plan::values::Source::Union(_) | crate::semantic_plan::values::Source::Input(_))) {
                     let facade=if source.is_some() {self.cell_view(&cell,None)?} else {self.type_view(&dtype)?};
                     let mut body=crate::context::with(|c|c.store.read_definition(facade))?;
-                    body["cell"]=json!(cell.0);body["name_reference"]=json!(crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()});
+                    body["cell"]=json!(cell.0);body["name_reference"]=json!(crate::storage::CellNameKey{domain:None,namespace:namespace.into(),name:name.into()});
                     // This is an explicit namespace alias, never the canonical builtin.
                     body["alias"]=json!(true);body["named"]=json!(true);body["name"]=json!(name);
                     crate::context::with(|c|{c.views.borrow_mut().insert(facade,body);});
                     return Ok(json!(facade));
                     }
                 }
-                let facade=self.cell_view(&cell,Some(&crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()}))?;
+                let facade=self.cell_view(&cell,Some(&crate::storage::CellNameKey{domain:None,namespace:namespace.into(),name:name.into()}))?;
                 let mut body=crate::context::with(|c|c.store.read_definition(facade))?;
-                body["name_reference"]=json!(crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()});
+                body["name_reference"]=json!(crate::storage::CellNameKey{domain:None,namespace:namespace.into(),name:name.into()});
                 crate::context::with(|c|{c.views.borrow_mut().insert(facade,body);});
                 Ok(json!(facade))
             },None=>Ok(self.namespace_code_binding(namespace,name)?.map(|binding|binding["target_id"].clone()).unwrap_or(Value::Null))
@@ -266,7 +266,7 @@ impl Graph {
             return Err(format!("duplicate export {namespace}.{name}; step 5: callable replacement is unsupported").into());
         }
         if let Some(previous)=crate::context::with(|c|c.store.cell_name(&namespace,name))? {
-            let retiring=crate::context::with(|c|c.store.saved_name_context().is_some_and(|(module,_)|previous.metadata["declared_by"]==module && c.store.cell_declaration_retiring(&module,&crate::storage::CellNameKey{namespace:namespace.clone(),name:name.into()})));
+            let retiring=crate::context::with(|c|c.store.saved_name_context().is_some_and(|(module,_)|previous.metadata["declared_by"]==module && c.store.cell_declaration_retiring(&module,&crate::storage::CellNameKey{domain:None,namespace:namespace.clone(),name:name.into()})));
             if !retiring && (previous.metadata.get("export_definition").is_some() || previous.metadata["declaration_ref"]!=record["value"]) {
                 return Err(format!("duplicate export {namespace}.{name}").into());
             }
@@ -282,8 +282,11 @@ impl Graph {
                 &Value::Null,
             )?
         };
+        if let Some(cell)=self.cells.get(&value) {
+            if matches!(crate::context::with(|c|c.store.cell_result_required(cell))?.r#type,crate::semantic_plan::values::StaticType::Metric(_)) {return Err("publish metrics through Receiver.name".into());}
+        }
         let exported_cell = if let Some(source)=&source {
-            Some(crate::context::with(|c|c.store.cell_name(&source.namespace,&source.name))?.ok_or("alias source is absent")?.cell)
+            Some(crate::context::with(|c|c.store.cell_name(&source.namespace,&source.storage_name()))?.ok_or("alias source is absent")?.cell)
         } else if let Some(cell) = self.cells.get(&value) {
             Some(cell.clone())
         } else if let Some(key) = target.as_str() {

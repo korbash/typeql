@@ -83,7 +83,7 @@ pub(super) fn read_chain(store:&Store,engine:&crate::Engine,types:&TypePresentat
         if let Some(value)=views.get(cell) {return Ok(value.clone());}
         Ok((store.cell_formula(cell)?.ok_or("missing chain input formula")?,store.cell_result_required(cell)?))
     };
-    let scope=CellNameKey{namespace:crate::scope::FILE_SCOPES.into(),name:store.canonical_file_path(path)};
+    let scope=CellNameKey{domain:None,namespace:crate::scope::FILE_SCOPES.into(),name:store.canonical_file_path(path)};
     let mut current=root.clone();let mut binding=Value::Null;
     for member in members {
         let name=member.as_str().ok_or("invalid chain member")?;
@@ -92,7 +92,7 @@ pub(super) fn read_chain(store:&Store,engine:&crate::Engine,types:&TypePresentat
         binding=Value::Null;
         if decision.names.len()==1 && decision.formula.literals["projection"]!=true {
             let (key,cell)=&decision.names[0];
-            if let Some(candidate)=store.cell_candidates(&key.namespace,&key.name)?.into_iter().find(|candidate|candidate.cell==*cell) {
+            if let Some(candidate)=store.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().find(|candidate|candidate.cell==*cell) {
                 binding=binding_descriptor(key,cell,&json!(name),&candidate.metadata,Some(path));
             }
         }
@@ -103,7 +103,7 @@ pub(super) fn read_chain(store:&Store,engine:&crate::Engine,types:&TypePresentat
     let decision=evaluator.select_decision(&formula,|key|store.cell_selector_bindings(key),|cell|fetch(&views,cell))?;
     let mut candidates=Vec::new();
     for (index,(key,cell)) in decision.candidates.iter().enumerate() {
-        let candidate=store.cell_candidates(&key.namespace,&key.name)?.into_iter().find(|candidate|candidate.cell==*cell).ok_or("missing chain candidate")?;
+        let candidate=store.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().find(|candidate|candidate.cell==*cell).ok_or("missing chain candidate")?;
         let mut row=decision.declarations[index].clone();row["cell"]=json!(cell.0);
         row["binding"]=binding_descriptor(key,cell,&row["name"],&candidate.metadata,Some(path));
         row["definition"]=candidate.metadata["definition"].clone();row["doc"]=candidate.metadata["doc"].clone();candidates.push(row);
@@ -163,12 +163,12 @@ mod tests {
             };
             let before = reader.stats();
             for name in ["first", "second"] {
-                let key = crate::storage::CellNameKey {
+                let key = crate::storage::CellNameKey {domain:None,
                     namespace: "sample".into(),
                     name: name.into(),
                 };
                 let selected = reader
-                    .cell_name(&key.namespace, &key.name)
+                    .cell_name(&key.namespace,&key.storage_name())
                     .unwrap()
                     .unwrap();
                 let binding = binding_descriptor(

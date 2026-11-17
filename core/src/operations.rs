@@ -138,7 +138,6 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
             "assign",
             "rename",
             "drop",
-            "select",
             "describe",
             "materialized_as",
             "materialization",

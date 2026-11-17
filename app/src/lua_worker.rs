@@ -15,7 +15,7 @@ pub const ABI: u64 = 4;
 type Channel = Rc<RefCell<Transport>>;
 // A C boundary retains a tail-calling Lua frame while reading its source.
 // No source positions, block identity or local values enter this fact.
-fn file_fact(lua:&Lua,callback:Function,top_level:bool)->mlua::Result<Function> {
+fn file_fact(lua:&Lua,callback:Function,top_level:bool,namespace_address:bool)->mlua::Result<Function> {
             lua.create_function(move |lua, mut arguments:MultiValue| {
                 let mut caller=None;
                 for level in 0..64 {
@@ -29,7 +29,7 @@ fn file_fact(lua:&Lua,callback:Function,top_level:bool)->mlua::Result<Function> 
                 }
                 let Some((what,path))=caller else {return Err(mlua::Error::runtime("missing access file"));};
                 if top_level && what!="main" {return Err(mlua::Error::runtime("tq.use must be called at file top level"));}
-                let address = if top_level { path } else {
+                let address = if !namespace_address { path } else {
                     let cwd = std::env::current_dir().map_err(mlua::Error::external)?;
                     let absolute = |path: &Path| crate::platform::normalized(&if path.is_absolute() {path.to_path_buf()} else {cwd.join(path)});
                     let path = absolute(Path::new(&path));
@@ -234,8 +234,9 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
         }
         let module = lua.create_table()?;
         module.set("abi", ABI)?;
-        module.set("file_use",lua.create_function(|lua,callback:Function|file_fact(lua,callback,true))?)?;
-        module.set("file_context",lua.create_function(|lua,callback:Function|file_fact(lua,callback,false))?)?;
+        module.set("file_use",lua.create_function(|lua,callback:Function|file_fact(lua,callback,true,false))?)?;
+        module.set("file_context",lua.create_function(|lua,callback:Function|file_fact(lua,callback,false,true))?)?;
+        module.set("file_access",lua.create_function(|lua,callback:Function|file_fact(lua,callback,false,false))?)?;
         let construction = Rc::new(Cell::new(false));
         let building = construction.clone();
         module.set(

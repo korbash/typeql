@@ -145,7 +145,7 @@ impl Evaluator {
         let scope_key:CellNameKey=serde_json::from_value(formula.literals["lookup"]["file_scope"].clone())
             .map_err(|error|crate::CoreError::Invalid(format!("lookup has no file Scope: {error}")))?;
         let mut scope=crate::scope::FileScope::default();let mut scope_cell=None;
-        for NameBinding{cell,..} in name(&scope_key)? {
+        for NameBinding{cell,..} in if formula.literals["lookup"]["qualified"]==true {vec![]} else {name(&scope_key)?} {
             if let Some(context)=Self::scope_context(&fetch(&cell)?.0)? {scope=context;scope_cell=Some(cell);break;}
         }
         if scope_cell.is_none() {
@@ -154,14 +154,14 @@ impl Evaluator {
         let wanted=formula.literals["lookup"]["name"].as_str();
         let (visible,mut checked)=crate::scope::visible_names(&scope,wanted,|namespace| {
             let mut members=Vec::new();let mut includes=Vec::new();
-            for NameBinding{name:member,cell,..} in name(&CellNameKey{namespace:namespace.into(),name:"*".into()})? {
+            for NameBinding{name:member,cell,..} in name(&CellNameKey{domain:None,namespace:namespace.into(),name:"*".into()})? {
                 if member.starts_with("@include/") {
                     if let Value::Scope(scope)=fetch(&cell)?.1.value {includes.extend(scope.imports);}
                 } else if member!="*" && !member.starts_with('@') {members.push(member);}
             }
             Ok((members,includes))
         })?;
-        checked.insert(scope_key);
+        if formula.literals["lookup"]["qualified"]!=true {checked.insert(scope_key);}
         let mut expanded=BTreeMap::new();
         for (key,visible) in visible {
             if wanted.is_some_and(|wanted|visible!=wanted) {continue;}
@@ -177,12 +177,12 @@ impl Evaluator {
             let key: CellNameKey = serde_json::from_value(fact["key"].clone())
                 .map_err(|e| crate::CoreError::Internal(e.to_string()))?;
             for NameBinding{cell,..} in name(&key)? {
-                visible_bindings.entry(fact["name"].as_str().unwrap_or(&key.name).into()).or_default().push((key.clone(),cell.clone()));
                 let (_,value) = fetch(&cell)?;
                 // Even a rejected declaration has its original domain and
                 // declared result inputs. Selection must keep that candidate
                 // so consumers inherit its first cause through the unique binding.
                 let dtype=match &value.r#type {StaticType::Metric(dtype)=>dtype.clone(),StaticType::Error=>match Self::metric_shape(&cell,&mut fetch)? {Some(dtype)=>dtype,None=>{untyped_errors.push((key.clone(),cell.clone()));continue}},_=>continue};
+                visible_bindings.entry(fact["name"].as_str().unwrap_or(&key.name).into()).or_default().push((key.clone(),cell.clone()));
                 let domain = dtype.domain.restore(&mut self.sets)?;
                 // A failed inferred declaration has a domain but no result
                 // type. Preserve the original Error without inventing a result type.

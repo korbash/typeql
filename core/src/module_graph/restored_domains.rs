@@ -57,7 +57,7 @@ impl Graph {
             ) {
                 continue;
             }
-            let id = self.declaration_view(&crate::storage::CellNameKey{namespace:domain.into(),name:name.clone()},&binding)?;
+            let id = self.declaration_view(&crate::storage::CellNameKey{domain:None,namespace:domain.into(),name:name.clone()},&binding)?;
             let member = read(id)?;
             let syntax = &member["syntax"];
             let result = crate::context::with(|c| c.store.cell_result_required(&binding.cell))?;

@@ -53,15 +53,15 @@ impl Store {
     pub(crate) fn cell_declaration_retiring(&self,module:&str,key:&NameKey)->bool {
         self.name_draft.borrow().as_ref().is_some_and(|draft|draft.retiring.iter().any(|((owner,_),keys)|owner==module && keys.contains(key)))
     }
-    pub(crate) fn cell_check_export(&self,namespace:&str,name:&str,cell:Option<&CellId>,reference:&Value)->Result<Option<Name>> {
-        let key=NameKey{namespace:namespace.into(),name:name.into()};
+    pub(crate) fn cell_check_export(&self,namespace:&str,name:&str,_cell:Option<&CellId>,reference:&Value)->Result<Option<Name>> {
+        let key=NameKey::stored(namespace,name);
         let Some(candidate)=self.cell_name(namespace,name)? else {return Ok(None)};
         if self.saved_name_context().is_some_and(|(module,_)|owner(&candidate)==module && self.cell_declaration_retiring(&module,&key)) {return Ok(None);}
-        if cell.is_some_and(|cell|*cell==candidate.cell) || reference.is_string() && candidate.metadata["declaration_ref"]==*reference {return Ok(Some(candidate));}
+        if reference.is_string() && candidate.metadata["declaration_ref"]==*reference {return Ok(Some(candidate));}
         Err(format!("duplicate export {namespace}.{name}").into())
     }
-    pub(crate) fn cell_check_metric_declaration(&self,key:&crate::semantic_plan::identity::MetricDeclKey,reference:&Value)->Result<()> {
-        self.cell_check_export(&key.namespace,&key.name,None,reference).map(|_|())
+    pub(crate) fn cell_check_metric_declaration(&self,key:&crate::semantic_plan::identity::MetricDeclKey,_reference:&Value)->Result<()> {
+        self.cell_check_export(&key.namespace,&key.storage_name(),None,&Value::Null).map(|_|())
     }
     pub(crate) fn cell_check_dimension_declaration(&self,namespace:&str,name:&str,reference:&Value)->Result<()> {
         self.cell_check_export(namespace,name,None,reference).map(|_|())
@@ -110,7 +110,7 @@ impl Store {
                 draft.exports.entry(module.into()).or_default();
             }
             for key in keys {
-                let values=self.cell_candidates(&key.namespace,&key.name)?;
+                let values=self.cell_candidates(&key.namespace,&key.storage_name())?;
                 let own=values.iter().filter(|value|owner(value)==module).collect::<Vec<_>>();
                 let phase=|value: &&Name| (value.metadata["declaration_phase"]=="factory")==factory;
                 if own.iter().any(phase) && !own.iter().any(|value|!phase(value)) {
@@ -144,9 +144,9 @@ impl Store {
         // remove this module/phase's candidates while preserving other owners.
         let keys=self.name_draft.borrow_mut().as_mut().and_then(|draft|draft.retiring.remove(&(module.into(),factory))).unwrap_or_default();
         for key in &keys {
-            let mut values=self.cell_candidates(&key.namespace,&key.name)?;
+            let mut values=self.cell_candidates(&key.namespace,&key.storage_name())?;
             values.retain(|value|owner(value)!=module || (value.metadata["declaration_phase"]=="factory")!=factory);
-            self.cell_replace_candidates(&key.namespace,&key.name,values)?;
+            self.cell_replace_candidates(&key.namespace,&key.storage_name(),values)?;
         }
         let mut changed=keys;
         if let Some(draft)=self.name_draft.borrow().as_ref() {changed.extend(draft.exports.get(module).into_iter().flatten().cloned());}
@@ -155,12 +155,12 @@ impl Store {
     pub(crate) fn saved_name_failure(&self, module: &str, factory: bool) -> Result<()> {
         for key in self.cell_module_export_keys(module)? {
             if key.namespace.starts_with(ERRORS) {continue;}
-            let mut values = self.cell_candidates(&key.namespace, &key.name)?;
+            let mut values = self.cell_candidates(&key.namespace,&key.storage_name())?;
             values.retain(|value| {
                 owner(value) != module
                     || factory && value.metadata["declaration_phase"] != "factory"
             });
-            self.cell_replace_candidates(&key.namespace, &key.name, values)?;
+            self.cell_replace_candidates(&key.namespace,&key.storage_name(), values)?;
         }
         Ok(())
     }
@@ -178,7 +178,7 @@ impl Store {
         self.cell_module_export_keys(module)?
             .into_iter()
             .filter_map(
-                |key| match self.cell_candidates(&key.namespace, &key.name) {
+                |key| match self.cell_candidates(&key.namespace,&key.storage_name()) {
                     Ok(values) if values.iter().any(|value| owner(value) == module) => {
                         Some(Ok(key))
                     }
@@ -213,7 +213,7 @@ impl Store {
         // intermediate binding. Reselect touched keys; the selector cuts off
         // unchanged users from their current checked inputs.
         Ok(std::mem::take(&mut draft.changes).into_iter()
-            .map(|(namespace,name)|NameKey{namespace,name}).collect())
+            .map(|(namespace,name)|NameKey::stored(&namespace,&name)).collect())
     }
     pub(crate) fn saved_names_end(&self) {
         self.saved_name_owner.borrow_mut().take();
@@ -251,9 +251,9 @@ impl Store {
         for module in retired {
             self.cell_replace_module_reads(&module,true)?;
             for key in self.cell_module_export_keys(&module)? {
-                let mut values=self.cell_candidates(&key.namespace,&key.name)?;
+                let mut values=self.cell_candidates(&key.namespace,&key.storage_name())?;
                 values.retain(|value|owner(value)!=module || value.metadata["declaration_phase"]!="factory");
-                self.cell_replace_candidates(&key.namespace,&key.name,values)?;
+                self.cell_replace_candidates(&key.namespace,&key.storage_name(),values)?;
             }
         }
         let retiring = {
@@ -289,12 +289,12 @@ impl Store {
                 {
                     continue;
                 }
-                let mut values = self.cell_candidates(&key.namespace, &key.name)?;
+                let mut values = self.cell_candidates(&key.namespace,&key.storage_name())?;
                 values.retain(|value| {
                     owner(value) != module
                         || factory && value.metadata["declaration_phase"] != "factory"
                 });
-                self.cell_replace_candidates(&key.namespace, &key.name, values)?;
+                self.cell_replace_candidates(&key.namespace,&key.storage_name(), values)?;
             }
         }
 
@@ -330,7 +330,7 @@ impl Store {
             let published = published
                 .into_iter()
                 .filter_map(
-                    |key| match self.cell_candidates(&key.namespace, &key.name) {
+                    |key| match self.cell_candidates(&key.namespace,&key.storage_name()) {
                         Ok(values) if values.iter().any(|value| owner(value) == module) => {
                             Some(Ok(key))
                         }
@@ -368,7 +368,7 @@ impl Store {
                 self.composition_projections.borrow_mut().insert(facade);
             }
         }
-        let key=NameKey {namespace:scope.into(),name:name.into()};
+        let key=NameKey::stored(scope,name);
         let factory=value.metadata["declaration_phase"]=="factory";
         let replace=self.name_draft.borrow_mut().as_mut().and_then(|draft|draft.retiring.get_mut(&(owner(&value).into(),factory))).is_some_and(|keys|keys.remove(&key));
         if replace {
@@ -394,10 +394,7 @@ impl Store {
                     .exports
                     .entry(owner(&value).into())
                     .or_default()
-                    .insert(NameKey {
-                        namespace: scope.into(),
-                        name: name.into(),
-                    });
+                    .insert(NameKey::stored(scope,name));
             }
         }
         self.cell_replace_candidates(scope,name,vec![value])
@@ -405,7 +402,7 @@ impl Store {
     /// The retained composition adapter updates one internal metadata slot;
     /// this is not public declaration insertion or global Cell replacement.
     pub(crate) fn cell_bind_composition(&self, scope: &str, value: &Name) -> Result<()> {
-        let key = NameKey {
+        let key = NameKey {domain:None,
             namespace: scope.into(),
             name: "*".into(),
         };
@@ -430,7 +427,7 @@ impl Store {
         }
     }
     pub(in crate::storage) fn cell_update_name_metadata(&self, key: &NameKey, values: Vec<Name>) -> Result<()> {
-        self.cell_replace_candidates(&key.namespace, &key.name, values)
+        self.cell_replace_candidates(&key.namespace,&key.storage_name(), values)
     }
     fn cell_replace_candidates(
         &self,
@@ -461,7 +458,7 @@ impl Store {
         old: &CellId,
         new: &CellId,
     ) -> Result<bool> {
-        let mut values = self.cell_candidates(&key.namespace, &key.name)?;
+        let mut values = self.cell_candidates(&key.namespace,&key.storage_name())?;
         let Some(index) = values
             .iter()
             .position(|value| &value.cell == old && owner(value) == module)
@@ -473,23 +470,20 @@ impl Store {
         if !values.iter().any(|value| same_candidate(value, &candidate)) {
             values.push(candidate);
         }
-        self.cell_replace_candidates(&key.namespace, &key.name, values)?;
+        self.cell_replace_candidates(&key.namespace,&key.storage_name(), values)?;
         Ok(true)
     }
     pub(crate) fn cell_remove_candidate(&self,key:&NameKey,module:&str,cell:&CellId)->Result<()> {
-        let mut values=self.cell_candidates(&key.namespace,&key.name)?;
+        let mut values=self.cell_candidates(&key.namespace,&key.storage_name())?;
         values.retain(|value|value.cell!=*cell || owner(value)!=module);
-        self.cell_replace_candidates(&key.namespace,&key.name,values)
+        self.cell_replace_candidates(&key.namespace,&key.storage_name(),values)
     }
     fn cell_store_candidates(&self, scope: &str, name: &str, values: &[Name]) -> Result<()> {
         let previous = self.cell_previous_candidates(scope, name)?;
         if canonical_key(&previous)? == canonical_key(values)? {
             return Ok(());
         }
-        let key = NameKey {
-            namespace: scope.into(),
-            name: name.into(),
-        };
+        let key = NameKey::stored(scope,name);
         if !scope.starts_with('@') && name!="*" {
             for old in &previous {
                 if !values.iter().any(|value|owner(value)==owner(old)) {self.remove_name_region(&key,owner(old))?;}
@@ -578,7 +572,7 @@ impl Store {
             for user in self.cell_users(&value.cell)? {
                 let User::Name { key, declared_by } = user else { continue };
                 if declared_by.is_empty() { continue; }
-                for candidate in self.cell_candidates(&key.namespace, &key.name)? {
+                for candidate in self.cell_candidates(&key.namespace,&key.storage_name())? {
                     if value.metadata["diagnostic"].is_object()
                         && candidate.cell == value.cell && owner(&candidate) == declared_by
                         && (candidate.metadata["definition"] == value.metadata["diagnostic"]
@@ -632,7 +626,7 @@ impl Store {
         if let Some(condition)=formula.literals["lookup"].get("condition") {
             if let crate::semantic_plan::saved::SelectionCondition::RejectedNameConflict{conflicts:groups}=serde_json::from_value(condition.clone()).map_err(|e|crate::CoreError::Internal(e.to_string()))? {
                 for group in groups {for key in group.bindings {
-                    if let Some(binding)=self.cell_name(&key.namespace,&key.name)? {
+                    if let Some(binding)=self.cell_name(&key.namespace,&key.storage_name())? {
                         if binding.metadata["definition"].is_object() {let mut place=binding.metadata["definition"].clone();place["name"]=json!(format!("{}.{}",key.namespace,key.name));conflicts.push(place);}
                     }
                 }}
@@ -642,7 +636,7 @@ impl Store {
         if !cycle_metrics.is_empty() && diagnostic.is_object() {
             let mut places=Vec::new();
             for key in &cycle_metrics {
-                for candidate in self.cell_candidates(&key.namespace,&key.name)? {
+                for candidate in self.cell_members(&key.namespace)?.into_iter().filter(|(name,_)|NameKey::stored(&key.namespace,name).name==key.name).map(|(_,candidate)|candidate) {
                     let shape=crate::semantic_plan::saved::Evaluator::metric_shape(&candidate.cell,|id|Ok((self.cell_formula(id)?.ok_or("missing diagnostic candidate")?,self.cell_result_required(id)?)))?;
                     let rejected=self.cell_formula(&candidate.cell)?.and_then(|formula|formula.literals["lookup"].get("condition").cloned()).map(serde_json::from_value::<crate::semantic_plan::saved::SelectionCondition>).transpose().map_err(|e|crate::CoreError::Internal(e.to_string()))?.is_some_and(|condition|condition.metrics().contains(key));
                     if !rejected && !shape.is_some_and(|shape|shape.domain.hash().is_ok_and(|domain|domain==key.domain)) {continue;}
@@ -686,7 +680,7 @@ impl Store {
     /// One selector source for leaf candidates and namespace range facts.
     /// '*' is an unbound names.users subscription, never a copied catalogue Cell.
     pub(crate) fn cell_selector_bindings(&self,key:&NameKey)->Result<Vec<crate::semantic_plan::saved::NameBinding>> {
-        let rows=if key.name=="*" {self.cell_members(&key.namespace)?.into_iter().map(|(name,value)|crate::semantic_plan::saved::NameBinding{name,cell:value.cell,source:value.source}).collect::<Vec<_>>()}else {self.cell_candidates(&key.namespace,&key.name)?.into_iter().map(|value|crate::semantic_plan::saved::NameBinding{name:key.name.clone(),cell:value.cell,source:value.source}).collect()};
+        let rows=if key.name=="*" {self.cell_members(&key.namespace)?.into_iter().map(|(name,value)|crate::semantic_plan::saved::NameBinding{name,cell:value.cell,source:value.source}).collect::<Vec<_>>()}else {self.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().map(|value|crate::semantic_plan::saved::NameBinding{name:key.name.clone(),cell:value.cell,source:value.source}).collect()};
         Ok(rows.into_iter().collect::<BTreeSet<_>>().into_iter().collect())
     }
     pub(crate) fn cell_members(&self, scope: &str) -> Result<Vec<(String, Name)>> {
@@ -1015,7 +1009,7 @@ mod side_effect_exports_tests {
         db.saved_names_end();
         assert_eq!(
             db.module_export_names("consumer").unwrap(),
-            vec![NameKey {
+            vec![NameKey {domain:None,
                 namespace: "Item".into(),
                 name: "total".into()
             }]

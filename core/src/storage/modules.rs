@@ -443,7 +443,7 @@ impl Store {
         let mut names=std::collections::BTreeSet::new();
         for owner in owners {
             let source::RegionOwner::Name{key,declared_by}=owner else {continue};
-            if self.cell_candidates(&key.namespace,&key.name)?.iter().any(|candidate|candidate.metadata["declared_by"].as_str().unwrap_or("")==declared_by
+            if self.cell_candidates(&key.namespace,&key.storage_name())?.iter().any(|candidate|candidate.metadata["declared_by"].as_str().unwrap_or("")==declared_by
                 && candidate.metadata["definition"]["path"].as_str().is_some_and(|definition|self.canonical_file_path(definition)==self.canonical_file_path(path))) {names.insert(key);}
         }
         Ok(names.into_iter().collect())

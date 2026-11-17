@@ -5,16 +5,14 @@ local M = {
   namespace = require("typeql.namespaces").namespace,
   ns = require("typeql.namespaces").ns,
   file_namespace = require("typeql.namespaces").file_namespace,
-  import = require("typeql.namespaces").import,
-  fields = require("typeql.fields").new,
   tuple = dimensions.tuple,
   product = dimensions.product,
   pair = dimensions.pair,
-  result = schema.result,
   one_of = schema.union,
   returns = schema.returns,
   undefined = schema.unused,
   use = require("typeql.namespaces").use,
+  set_default_namespace = require("typeql.namespaces").set_default_namespace,
   unit = dimensions.unit,
   witness = dimensions.witness,
   membership = dimensions.membership,
@@ -38,10 +36,6 @@ end
 
 function M.dimension(representation,options)
   return require('typeql.runtime.declarations').virtual_dimension(representation,options)
-end
-function M.metric(domain,...)
-  assert(select('#',...)>=1,'metric requires a declared result dimension')
-  return require('typeql.runtime.declarations').virtual_metric(domain,...)
 end
 function M.type_of(value)
   return dimensions.type_of(value)

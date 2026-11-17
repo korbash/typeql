@@ -51,6 +51,7 @@ function M.symbol(value) return symbols[value] end
 function M.record(ref) return objects[ref] end
 function M.reference(value,slot)
   if value==nil then return nil end
+  value=require("typeql.dimensions.core").qualified_receiver(value) or value
   assert(not unbound[value],'virtual declarations must be exported to a namespace before use')
   local S=require('typeql.dimensions.set')
   if S.is(value) then
@@ -158,7 +159,7 @@ function M.export(namespace,name,value,where)
   local ns=require('typeql.namespaces').state(namespace)
   local valid_name=type(name)=='string' and name:match('^[%a_][%w_]*$')~=nil
   if value==nil then value=M.literal(value,ns.project) end
-  local valid=require('typeql.dimensions.core').is(value) or type(value)=='function'
+  local valid=require('typeql.dimensions.core').sets.is(value) or type(value)=='function'
   -- Unsupported Lua keys are shape facts, never serialized tables/functions.
   -- Rust validates the write and publishes its diagnostic through this ref.
   if valid_name and valid then M.bind_virtual(value,ns.name,name,where) end
@@ -200,20 +201,6 @@ function M.virtual_dimension(representation,options)
     local spec={};for key,child in pairs(options or {}) do spec[key]=child end
     spec.value=value;spec.namespace=namespace;spec.definition=location
     return M.dimension(project,name,representation,spec)
-  end
-  return value
-end
-function M.virtual_metric(domain,returns,options)
-  local D=require('typeql.dimensions.core');assert(D.sets.is(domain),'metric domain must be a dimension')
-  if returns==nil then returns=D.sets.Null end
-  assert(D.sets.is(returns),'metric result must be a dimension; named metric signatures have been removed')
-  local project=require('typeql.project').implicit();local where=D.scope.location()
-  local value=D.symbol_declaration{declaration=true,domain=domain,declared_type=returns,source=domain,project=project,definition=where}
-  remember(value,token())
-  unbound[value]=function(namespace,name,location)
-    local spec={};for key,child in pairs(options or {}) do spec[key]=child end
-    spec.value=value;spec.namespace=namespace;spec.definition=location
-    return M.metric(project,domain,name,returns,spec)
   end
   return value
 end
@@ -275,7 +262,8 @@ function M.schema(project,spec)
     end
     append{kind='variants',project=assert(symbols[project]),domain=assert(symbols[value]),alternatives=alternatives,null=require('typeql.dimensions.set').state(require('typeql.dimensions.set').Null).key,location=location()}
   end
-  return require('typeql.dimensions.schema').import(value,spec.import)
+  assert(spec.import==nil,'dimension import lists have been removed; use tq.use')
+  return value
 end
 local function changed_dimension(domain)
   if not materialized[domain] then return end
@@ -290,6 +278,25 @@ local function changed_dimension(domain)
   end
   definitions.forget(domain);materialized[domain]=nil
   rawset(owner,'value',nil);D.symbol_dimension(domain,owner)
+end
+local function publication_namespace(namespace)
+  if not namespace then return nil end
+  local state=assert(require('typeql.namespaces').state(namespace),'expected a namespace')
+  assert(state.name,'cannot publish through a namespace view')
+  return state.name
+end
+function M.declare(domain,name,returns,options,namespace,path)
+  local spec={};for key,value in pairs(options or {}) do spec[key]=value end
+  spec.namespace=publication_namespace(namespace);spec.access_path=path
+  return M.metric(require('typeql.project').implicit(),domain,name,returns,spec)
+end
+function M.publish_metric(domain,name,value,namespace,path)
+  local D=require('typeql.dimensions.core');assert(D.sets.is(domain),'metric receiver must be a dimension')
+  local p=require('typeql.project').implicit()
+  local expression=D.is(value) and value or M.literal(value,p)
+  local ref=token()
+  append{kind='formula',declaration=true,ref=ref,project=M.reference(p),namespace=publication_namespace(namespace),
+    access_path=path,domain=M.reference(domain),name=name,formula={reference=M.reference(expression)},location=location()}
 end
 function M.metric(project,domain,name,returns,options,schema_field)
   local D=require('typeql.dimensions.core')
@@ -308,7 +315,7 @@ function M.metric(project,domain,name,returns,options,schema_field)
     local owner=D.state(domain);owner.declared_fields=owner.declared_fields or {};owner.declared_fields[name]=true
   end
   remember(value,ref)
-  append{kind='field',ref=ref,project=assert(symbols[project]),namespace=options.namespace,domain=M.reference(domain),name=name,
+  append{kind='field',ref=ref,project=assert(symbols[project]),namespace=options.namespace,access_path=options.access_path,domain=M.reference(domain),name=name,
     returns=M.reference(returns,'type'),returns_project=D.stored_owner(returns) and M.reference(D.stored_owner(returns).project),sets=sets(returns),null=D.sets.state(D.sets.Null).key,
     location=location(loc),doc=options.doc,unique=options.inverse==true or options.unique==true,
     nullable=options.nullable==true,unused=options.unused==true,identity=schema_field and options.identity==true,
@@ -333,9 +340,12 @@ local function file_scope_context(project,context)
   local actual=require('typeql.dimensions.scope').capture()
   return {path=actual.path},project or require('typeql.project').implicit()
 end
-function M.file_scope(path,imports)
+function M.default_namespace(path,namespace)
+  append{kind="default_namespace",path=path,namespace=namespace,location=location()}
+end
+function M.file_scope(path,imports,reset_default)
   local project=require('typeql.project').implicit()
-  append{kind='file_scope',project=assert(symbols[project]),path=path,scope={imports=imports}}
+  append{kind='file_scope',project=assert(symbols[project]),path=path,scope={imports=imports},reset_default=reset_default}
 end
 local function catalogue_request(value,context,fields)
   local D=require('typeql.dimensions.core')
@@ -433,20 +443,6 @@ function M.duration(name,value)
   local result=node('sdk',nil,{name='duration',value=syntax})
   require('typeql.dimensions.core').state(result).literal_syntax=syntax
   return result
-end
-function M.result(description,columns)
-  local fields=require('typeql.fields').new(columns)
-  local D=require('typeql.dimensions.core')
-  local E=require('typeql.metric')
-  local project,names=nil,{}
-  for _,entry in ipairs(fields:entries()) do
-    names[entry.name]=true
-    local value=entry.value
-    local state=D.is(value) and D.state(value) or E.is_metric(value) and E.state(value)
-    if state then project=project or state.project end
-  end
-  return node('sdk',project,{name='result',fields=argument(fields),description=description,
-    dimension_result=true,declared_fields=names,scope=file_scope_context(project)})
 end
 function M.model(project,spec,dimension)
   local D=require('typeql.dimensions.core')
@@ -608,28 +604,6 @@ function M.support(name,value,dimension)
   if dimension then local state=D.state(result);state.member_of=dimension;state.member=value end
   return result
 end
-function M.import(value,specification)
-  if specification==nil then return value end
-  assert(type(specification)=='table','import expects a list of metric names or imported lists')
-  local D=require('typeql.dimensions.core')
-  local names,seen,visiting=J.array(),{},{}
-  local function collect(list)
-    assert(not visiting[list],'cyclic metric import');visiting[list]=true
-    for key in pairs(list) do assert(type(key)=='number' and key>=1 and key<=#list and key%1==0,'import expects an array') end
-    for _,item in ipairs(list) do
-      if type(item)=='table' and not D.is(item) then collect(item)
-      else
-        assert(type(item)=='string','import expects metric names or imported lists')
-        if not seen[item] then seen[item]=true;names[#names+1]=item end
-      end
-    end
-    visiting[list]=nil
-  end
-  collect(specification)
-  local project=D.state(value).project
-  return node('sdk',project,{name='import',receiver=M.reference(value),names=names,
-    dimension_result=true,declared_fields=seen,imported_fields=seen,scope=file_scope_context(project)})
-end
 function M.union(values,options)
   assert(type(values)=='table' and #values>=2,'tq.one_of expects an array of at least two metrics')
   local D=require('typeql.dimensions.core')
@@ -643,7 +617,7 @@ function M.union(values,options)
   return node('sdk',D.state(first).project,{name='one_of',alternatives=references,
     label=options.name or 'Union',description=options.doc,dimension_result=true,scope=file_scope_context()})
 end
-function M.member(receiver,name,access)
+function M.member(receiver,name,access,namespace)
   assert(type(name)=='string','metric application uses receiver.name; receiver[metric] has been removed')
   local D=require('typeql.dimensions.core')
   local owner=D.stored_owner(receiver)
@@ -658,6 +632,7 @@ function M.member(receiver,name,access)
   local project=D.sets.is(receiver) and (owner and owner.project or require('typeql.project').implicit())
     or (D.is(receiver) and D.state(receiver) or require('typeql.metric').state(receiver)).project
   local context=file_scope_context(project)
+  if namespace then context.namespace=namespace.namespace or namespace.name;context.views=namespace.views end
   local raw=not D.is(receiver) and require('typeql.metric').is_metric(receiver)
   local value=node('member',project,{receiver=M.reference(receiver),name=name,scope=context,access=access,raw_result=raw})
   if not raw and not access and (name=='fields' or name=='ops') then

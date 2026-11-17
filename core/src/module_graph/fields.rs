@@ -97,12 +97,11 @@ impl Graph {
         let key=metric_declaration_key(record,&domain)?;
         crate::context::with(|c|c.store.cell_check_metric_declaration(&key,&record["ref"]))?;
         let cell=complete_record(record,self.construction_formula(record)?)?;
-        let name=text(&record["name"])?;
         let namespace=text(&record["namespace"])?;
-        crate::context::with(|c|c.store.cell_bind(namespace,name,&CellName{source:None,cell:cell.clone(),metadata:json!({
+        crate::context::with(|c|c.store.cell_bind(namespace,&key.storage_name(),&CellName{source:None,cell:cell.clone(),metadata:json!({
             "kind":"metric-declaration","declaration_ref":record["ref"],
             "definition":record["location"],"explicit_doc":record["doc"],"doc":c.store.name_documentation(&record["location"],&record["doc"])?})}))?;
-        let facade=self.cell_view(&cell,Some(&crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()}))?;
+        let facade=self.cell_view(&cell,Some(&key.name_key()))?;
         self.cells.insert(facade,cell);
         self.values.insert(text(&record["ref"])?.into(),json!(facade));
         self.projections.insert(facade,text(&record["ref"])?.into());

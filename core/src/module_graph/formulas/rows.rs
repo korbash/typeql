@@ -29,16 +29,6 @@ impl Graph {
         )?;
         metric_id(&result)
     }
-    pub(super) fn selected_field(
-        &mut self,
-        record: &Value,
-        receiver: &Expression,
-        name: &str,
-    ) -> Result<Expression> {
-        let reference = format!("@typeql:field:{}:{name}", text(&record["ref"])?);
-        self.member(&json!({"kind":"member","ref":reference,"receiver":receiver.facade,"name":name,"scope":record["scope"],"location":record["location"]}))?;
-        self.expression(&json!(reference))
-    }
     pub(super) fn row_fields(
         &mut self,
         record: &Value,
@@ -68,36 +58,7 @@ impl Graph {
             }
         }
         let mut fields = Vec::new();
-        if name == "select" {
-            let entries = arguments
-                .first()
-                .map(|v| &v["entries"])
-                .and_then(Value::as_object)
-                .ok_or("select expects field names")?;
-            for index in 1..=entries.len() {
-                let name = text(
-                    &entries
-                        .get(&format!("n:{index}"))
-                        .ok_or("select expects an array")?["value"],
-                )?;
-                if read(receiver.facade)?["kind"] == "Metric"
-                    && !original.fields.contains_key(name)
-                    && !original.semantic_fields.contains_key(name)
-                {
-                    return Err(format!("select references absent field {name}").into());
-                }
-                let value = self.selected_field(record, receiver, name)?;
-                inputs.push(value.cell.clone());
-                let raw = crate::catalog::metric_data(value.raw)?;
-                fields.push((
-                    name.into(),
-                    value.raw,
-                    value.dtype,
-                    raw.doc.clone().map(Value::String).unwrap_or(Value::Null),
-                ));
-            }
-            return Ok(fields);
-        }
+
         for &id in &original.ordered_fields {
             let value = crate::catalog::metric_data(id)?;
             let name = value.name.clone().ok_or("row field has no name")?;
@@ -401,7 +362,7 @@ impl Graph {
                 fields = self.row_fields(record, &refined, &[], &mut inputs)?;
             }
         }
-        if name != "select" {
+        {
             let owner_cell = read(receiver.facade)?["cell"].as_str().map(str::to_owned);
             if let Some(owner_cell) = owner_cell {
                 if let Some(composition) =

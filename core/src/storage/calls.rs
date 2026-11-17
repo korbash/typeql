@@ -32,7 +32,7 @@ impl Store {
         let owner = value.metadata["declared_by"].as_str().unwrap_or("");
         for frame in self.call_frames.borrow_mut().iter_mut() {
             if owner == frame.caller {
-                frame.names.insert((CellNameKey {
+                frame.names.insert((CellNameKey {domain:None,
                     namespace: scope.into(),
                     name: name.into(),
                 },value.cell.clone()),value.clone());
@@ -66,9 +66,9 @@ impl Store {
         caller: &str,
         cache: bool,
     ) -> Result<Option<CellName>> {
-        let mut values = self.cell_candidates(&key.namespace, &key.name)?;
+        let mut values = self.cell_candidates(&key.namespace,&key.storage_name())?;
         if values.is_empty() {
-            values = self.cell_previous_candidates(&key.namespace, &key.name)?;
+            values = self.cell_previous_candidates(&key.namespace,&key.storage_name())?;
         }
         let cells = values
             .iter()
@@ -149,8 +149,8 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                         let mut public_value=value;
                         // Presentation remains in ordinary current Name candidates,
                         // never in the immutable memo entry.
-                        let current=db.cell_candidates(&public.namespace,&public.name)?;
-                        let current=if current.is_empty(){db.cell_previous_candidates(&public.namespace,&public.name)?}else{current};
+                        let current=db.cell_candidates(&public.namespace,&public.storage_name())?;
+                        let current=if current.is_empty(){db.cell_previous_candidates(&public.namespace,&public.storage_name())?}else{current};
                         if let Some(current)=current.iter().find(|value|value.metadata["declared_by"]==caller).or_else(||current.first()) {
                             for key in ["definition","doc","bindings","facade","order"] {
                                 if matches!(key,"facade"|"order") && public.namespace!=PROJECT_NAMESPACES {continue;}
@@ -158,6 +158,7 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                             }
                         }
                         bindings.push((cache.clone(),cache_value));
+                        if !public.namespace.starts_with('@') {db.cell_check_export(&public.namespace,&public.storage_name(),None,&Value::Null)?;}
                         bindings.push((public.clone(),public_value));
                     }
                     None=>available=false,
@@ -172,7 +173,7 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             }
             if available {
                 for (name, value) in bindings {
-                    db.cell_bind(&name.namespace, &name.name, &value)?;
+                    db.cell_bind(&name.namespace,&name.storage_name(), &value)?;
                 }
                 let namespaces = db
                     .cell_members(PROJECT_NAMESPACES)?
@@ -213,7 +214,7 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
         // A produced declaration is rooted independently of its mutable public
         // binding. Borrowed Name outputs do not enter this map.
         let name=format!("declaration/{:x}",Sha256::digest(canonical_key(&(&public,initial))?));
-        let cache=CellNameKey {namespace:format!("{CACHE_PREFIX}{key}"),name};
+        let cache=CellNameKey {domain:None,namespace:format!("{CACHE_PREFIX}{key}"),name};
         if let Some(metadata)=value.metadata.as_object_mut() {
             // Namespace code descriptors are existing mutable transport metadata.
             // Stripping their facade would overwrite the public Name with an

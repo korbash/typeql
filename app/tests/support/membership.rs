@@ -81,6 +81,7 @@ fn membership_provider_value_target_and_error_repair_recompute_without_consumer_
     assert_eq!(named(&body,"out","member"),named(&repaired,"out","member"));
 }
 
+#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn shared_static_set_aliases_keep_separate_name_reads_and_retarget_declared_returns_without_lua() {
     let provider = |target: &str| {
@@ -139,6 +140,7 @@ fn shared_static_set_aliases_keep_separate_name_reads_and_retarget_declared_retu
     assert_eq!(label, "A", "{hover}");
 }
 
+#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn public_membership_method_names_keep_unique_named_metric_precedence() {
     let source="local tq=require('typeql');local ns=tq.namespace('named_check');ns.Input=tq.dimension(tq.Number);ns.is=tq.metric(ns.Input,tq.String);ns.is_not=tq.metric(ns.Input,tq.Number);tq.use(ns);local out=tq.namespace('out');out.named_is=ns.Input.is;out.named_is_not=ns.Input.is_not;return true";

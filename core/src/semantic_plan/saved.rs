@@ -349,7 +349,7 @@ mod tests {
     }
     type Cells = BTreeMap<CellId, (CellFormula, Completed)>;
     fn file_selection(cells:&mut Cells,receiver:&CellId,name:Option<&str>,method:Option<&str>,imports:Vec<crate::scope::Import>)->(CellFormula,crate::storage::CellNameKey,CellId) {
-        let key=crate::storage::CellNameKey{namespace:crate::scope::FILE_SCOPES.into(),name:"fixture.lua".into()};
+        let key=crate::storage::CellNameKey{domain:None,namespace:crate::scope::FILE_SCOPES.into(),name:"fixture.lua".into()};
         let scope=crate::scope::FileScope{imports};let cell=insert(cells,CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(scope)},Completed::new(Value::Scope(scope),StaticType::Scope).unwrap());
         (CellFormula{operation:if method.is_some(){"lookup-read"}else{"member"}.into(),inputs:vec![CellInput::Cell(receiver.clone()),CellInput::Cell(cell.clone()),CellInput::Name(key.clone())],literals:json!({"lookup":{"name":name,"method":method,"file_scope":key}})},key,cell)
     }
@@ -454,7 +454,7 @@ mod tests {
         let body=insert(&mut cells,CellFormula{operation:"tuple".into(),inputs:vec![],literals:json!({"values":[]})},Completed::new(Value::Error(cause.into()),StaticType::Error).unwrap());
         let declaration=CellFormula{operation:"formula".into(),inputs:vec![CellInput::Cell(domain.clone()),CellInput::Cell(body)],literals:json!({})};
         let error=evaluate(&mut evaluator,&declaration,&cells);let declaration=insert(&mut cells,declaration,error);
-        let key=crate::storage::CellNameKey{namespace:"demo".into(),name:"broken".into()};
+        let key=crate::storage::CellNameKey{domain:None,namespace:"demo".into(),name:"broken".into()};
         let mut optional=item.restore(&mut evaluator.sets).unwrap();optional=evaluator.sets.combine("union",&optional,evaluator.types.get("Null").unwrap()).unwrap();let optional=Type::capture(&evaluator.sets,&optional).unwrap();
         let receiver=insert(&mut cells,CellFormula{operation:"test-optional-domain".into(),inputs:vec![],literals:json!(null)},Completed::new(Value::Set{plan:SetPlan::Static(optional.clone()),source:None},StaticType::Set(optional)).unwrap());
         for operation in ["member","lookup-read"] {
@@ -711,7 +711,7 @@ mod tests {
                 operation: "member".into(),
                 inputs: vec![
                     CellInput::Cell(domain),
-                    CellInput::Name(crate::storage::CellNameKey {
+                    CellInput::Name(crate::storage::CellNameKey {domain:None,
                         namespace: "demo".into(),
                         name: "missing".into(),
                     }),
@@ -739,8 +739,8 @@ mod tests {
         let domain=domain(&mut cells,&dtype);
         let a=constant(&mut cells,&domain,&dtype,&types["Integer"],2);
         let b=constant(&mut cells,&domain,&dtype,&types["Integer"],3);
-        let key_a=CellNameKey{namespace:"provider".into(),name:"a".into()};
-        let key_b=CellNameKey{namespace:"other".into(),name:"a".into()};
+        let key_a=CellNameKey{domain:None,namespace:"provider".into(),name:"a".into()};
+        let key_b=CellNameKey{domain:None,namespace:"other".into(),name:"a".into()};
         let (formula,scope_key,scope_cell)=file_selection(&mut cells,&domain,Some("a"),None,vec![imported("provider"),imported("other")]);
         let mut bindings=BTreeMap::from([(scope_key,vec![scope_cell])]);
         let mut evaluator=Evaluator::new(&types).unwrap();
@@ -767,16 +767,16 @@ mod tests {
         let (types,dtype)=setup();let mut cells=Cells::new();
         let domain=domain(&mut cells,&dtype);
         let shared=constant(&mut cells,&domain,&dtype,&types["Integer"],2);
-        let foreign=CellNameKey{namespace:"foreign".into(),name:"a".into()};
-        let own=CellNameKey{namespace:"own".into(),name:"b".into()};
+        let foreign=CellNameKey{domain:None,namespace:"foreign".into(),name:"a".into()};
+        let own=CellNameKey{domain:None,namespace:"own".into(),name:"b".into()};
         let (formula,scope_key,scope_cell)=file_selection(&mut cells,&domain,Some("a"),None,vec![imported("foreign"),imported("own")]);
         let db=Store::memory().unwrap();
         for id in [&domain,&shared,&scope_cell] {
             db.cell_put(&cells[id].0).unwrap();db.cell_complete(id,&cells[id].1).unwrap();
         }
-        db.cell_bind(&scope_key.namespace,&scope_key.name,&CellName{source:None,cell:scope_cell,metadata:json!({})}).unwrap();
+        db.cell_bind(&scope_key.namespace,&scope_key.storage_name(),&CellName{source:None,cell:scope_cell,metadata:json!({})}).unwrap();
         for (key,module) in [(&foreign,"provider"),(&own,"reader")] {
-            db.cell_bind(&key.namespace,&key.name,&CellName{source:None,cell:shared.clone(),metadata:json!({"declared_by":module,"definition":{"path":format!("{module}.lua"),"line":1}})}).unwrap();
+            db.cell_bind(&key.namespace,&key.storage_name(),&CellName{source:None,cell:shared.clone(),metadata:json!({"declared_by":module,"definition":{"path":format!("{module}.lua"),"line":1}})}).unwrap();
         }
         let mut evaluator=Evaluator::new(&types).unwrap();
         let select=|evaluator:&mut Evaluator,formula:&CellFormula|evaluator.select_with_names(formula,
@@ -851,8 +851,8 @@ mod tests {
         let narrow=constant(&mut cells,&narrow_domain,&narrow_type,&types["Integer"],2);
         let other1=constant(&mut cells,&other_domain,&other_type,&types["Integer"],1);
         let other2=constant(&mut cells,&other_domain,&other_type,&types["Integer"],2);
-        let broad_key=crate::storage::CellNameKey{namespace:"arbitrary".into(),name:"broad".into()};
-        let later_key=crate::storage::CellNameKey{namespace:"arbitrary".into(),name:"later".into()};
+        let broad_key=crate::storage::CellNameKey{domain:None,namespace:"arbitrary".into(),name:"broad".into()};
+        let later_key=crate::storage::CellNameKey{domain:None,namespace:"arbitrary".into(),name:"later".into()};
         let mut import=imported("arbitrary");import.views.push(crate::scope::View{rename:[("broad".into(),"choice".into()),("later".into(),"choice".into())].into(),..Default::default()});
         let (formula,scope_key,scope_cell)=file_selection(&mut cells,&narrow_domain,Some("choice"),Some("resolve"),vec![import]);
         let mut bindings=BTreeMap::from([(broad_key.clone(),vec![broad.clone()]),(later_key.clone(),vec![]),(scope_key.clone(),vec![scope_cell.clone()])]);
@@ -877,20 +877,20 @@ mod tests {
             assert_eq!(db.cell_put(&cells[id].0).unwrap(),*id);db.cell_complete(id,&cells[id].1).unwrap();
         }
         for id in cells.keys(){save(&db,&cells,id);}
-        db.cell_bind(&scope_key.namespace,&scope_key.name,&crate::storage::CellName{source:None,cell:scope_cell,metadata:json!({})}).unwrap();
-        db.cell_bind(&broad_key.namespace,&broad_key.name,&crate::storage::CellName{source:None,cell:broad,metadata:json!({})}).unwrap();
+        db.cell_bind(&scope_key.namespace,&scope_key.storage_name(),&crate::storage::CellName{source:None,cell:scope_cell,metadata:json!({})}).unwrap();
+        db.cell_bind(&broad_key.namespace,&broad_key.storage_name(),&crate::storage::CellName{source:None,cell:broad,metadata:json!({})}).unwrap();
         let read=db.cell_put(&first).unwrap();let value=evaluate(&mut evaluator,&first,&cells);db.cell_complete(&read,&value).unwrap();db.cell_add_module_user(&read,"reader").unwrap();
         let wave=|evaluator:&mut Evaluator|db.cell_substitute(BTreeMap::new(),&std::collections::BTreeSet::from([later_key.clone()]),|formula,_|Ok(formula.clone()),|formula| {
             let formula=evaluator.select(formula,|key|db.cell_selector_bindings(key),|id|Ok((db.cell_formula(id)?.ok_or("missing selection formula")?,db.cell_result_required(id)?)))?;
             let value=evaluator.evaluate(&formula,|id|Ok((db.cell_formula(id)?.unwrap(),db.cell_result_required(id)?)),crate::semantics::binary_type)?;Ok((formula,value))
         }).unwrap();
-        db.cell_bind(&later_key.namespace,&later_key.name,&crate::storage::CellName{source:None,cell:other1.clone(),metadata:json!({})}).unwrap();
+        db.cell_bind(&later_key.namespace,&later_key.storage_name(),&crate::storage::CellName{source:None,cell:other1.clone(),metadata:json!({})}).unwrap();
         let changed=wave(&mut evaluator);assert_eq!(changed.modules,std::collections::BTreeSet::from(["reader".to_owned()]));
         assert_eq!(changed.replacements.get(&read),Some(&conflict.id().unwrap()));
         db.cell_remove_module_user(&read,"reader").unwrap();db.cell_add_module_user(&conflict.id().unwrap(),"reader").unwrap();
         assert!(db.name_users(&later_key).unwrap().contains(&crate::storage::CellUser::Cell(conflict.id().unwrap())));
         db.cell_retarget_candidate(&later_key,"",&other1,&other2).unwrap();assert!(wave(&mut evaluator).modules.is_empty());
-        db.cell_unbind(&later_key.namespace,&later_key.name).unwrap();let repaired=wave(&mut evaluator);
+        db.cell_unbind(&later_key.namespace,&later_key.storage_name()).unwrap();let repaired=wave(&mut evaluator);
         assert_eq!(repaired.replacements.get(&conflict.id().unwrap()),Some(&first.id().unwrap()));
 
 

@@ -22,7 +22,7 @@ impl Evaluator {
         let mut out=BTreeSet::new();
         match node {
             Node::Metric{key,cell}=>{
-                let binding=CellNameKey{namespace:key.namespace.clone(),name:key.name.clone()};
+                let binding=CellNameKey{domain:None,namespace:key.namespace.clone(),name:key.name.clone()};
                 let sources=name(&binding)?.into_iter().filter(|binding|binding.cell==*cell).filter_map(|binding|binding.source).collect::<BTreeSet<_>>();
                 if sources.is_empty() {out.insert(Node::Cell(cell.clone()));}
                 else {for source in sources {for binding in name(&source)? {if let Some(node)=Self::cycle_metric(&source,&binding.cell,fetch)? {out.insert(node);}}}}

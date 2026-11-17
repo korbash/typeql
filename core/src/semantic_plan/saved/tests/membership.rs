@@ -301,7 +301,7 @@ fn static_namespace_name_reads_reselect_current_cells_with_same_and_different_ty
     let same_type = cells[&first].1.clone();
     let other = insert(&mut cells, other_formula, same_type);
     let boolean = set(&mut cells, &types["Bool"]);
-    let key = crate::storage::CellNameKey {
+    let key = crate::storage::CellNameKey {domain:None,
         namespace: "core".into(),
         name: "Target".into(),
     };

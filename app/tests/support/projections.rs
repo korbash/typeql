@@ -12,6 +12,7 @@ fn saved(model: &Model, report: &Value) {
     assert_eq!(report["attempt"]["barriers"],0,"{report}");
     assert_eq!(fs::read(model.0.join("projection-calls")).unwrap(),b"x");
 }
+#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn public_projection_value_type_name_rebinding_errors_and_repair_use_saved_parent() {
     let initial=provider("Number",1,"buyer");

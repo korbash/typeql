@@ -281,7 +281,7 @@ fn read_expression(
         // they never supply DSL visibility or immutable Cell identity.
         let mut matches = std::collections::BTreeSet::new();
         for key in store.source_export_names(path)? {
-          for binding in store.cell_candidates(&key.namespace, &key.name)? {
+          for binding in store.cell_candidates(&key.namespace,&key.storage_name())? {
             let namespace = &key.namespace;
             let location = &binding.metadata["definition"];
             if !namespace.starts_with('@') && key.name == name
@@ -294,7 +294,7 @@ fn read_expression(
         if matches.len() != 1 { return Ok(missing()); }
         let (namespace, name, cell) = matches.into_iter().next().unwrap();
         if let Some(candidate) = store.cell_candidates(&namespace,&name)?.into_iter().find(|candidate|candidate.cell==cell) {
-            binding = binding_descriptor(&crate::storage::CellNameKey{namespace:namespace.clone(),name:name.clone()}, &candidate.cell, &json!(name), &candidate.metadata, None);
+            binding = binding_descriptor(&crate::storage::CellNameKey{domain:None,namespace:namespace.clone(),name:name.clone()}, &candidate.cell, &json!(name), &candidate.metadata, None);
         }
         if let Some(packet)=owned_metric_packet(store,engine,&types,&cell,&name,path,&binding)? {return Ok(packet);}
         let facade = engine.request(json!({"operation":"module_graph","method":"namespace_member","namespace":namespace,"name":name}))?;
@@ -337,14 +337,14 @@ fn read_expression(
         let candidates=store.cell_candidates(namespace,name)?;
         if members.len()==1 && candidates.len()==1 {
             let candidate=&candidates[0];
-            let binding=binding_descriptor(&crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()},&candidate.cell,&json!(name),&candidate.metadata,None);
+            let binding=binding_descriptor(&crate::storage::CellNameKey{domain:None,namespace:namespace.into(),name:name.into()},&candidate.cell,&json!(name),&candidate.metadata,None);
             if let Some(packet)=owned_metric_packet(store,engine,&types,&candidate.cell,name,path,&binding)? {return Ok(packet);}
         }
         if members.len()>1 {
             if candidates.len()!=1 {return Ok(missing());}
             return owned_metrics::read_chain(store,engine,&types,&candidates[0].cell,&members[1..],path);
         }
-        if candidates.len()==1 {binding=binding_descriptor(&crate::storage::CellNameKey{namespace:namespace.into(),name:name.into()},&candidates[0].cell,&json!(name),&candidates[0].metadata,None);}
+        if candidates.len()==1 {binding=binding_descriptor(&crate::storage::CellNameKey{domain:None,namespace:namespace.into(),name:name.into()},&candidates[0].cell,&json!(name),&candidates[0].metadata,None);}
         let value=engine.request(json!({"operation":"module_graph","method":"namespace_member","namespace":namespace,"name":name}))?;
         let Some(current)=value.as_u64() else {return Ok(missing())};
         current

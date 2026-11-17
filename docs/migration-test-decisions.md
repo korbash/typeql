@@ -521,7 +521,7 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbacks`, `same_execution_replay_preserves_first_position_and_cell_identity`, `nominal_type_hash_uses_namespace_and_not_a_native_key`, `inference_shape_reuses_input_types_after_formula_changes`, `shared_error_cells_preserve_each_references_original_cause`, `error_results_distinguish_causes_and_ignore_declaration_locations`, `changed_binary_formulas_keep_the_descendants_type_hash`, `namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue` |
+| оставить на месте; полный semantic audit не выполнен | `conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbacks`, `independent_runs_and_positions_preserve_cell_identity`, `nominal_type_hash_uses_namespace_and_not_a_native_key`, `inference_shape_reuses_input_types_after_formula_changes`, `shared_error_cells_preserve_each_references_original_cause`, `error_results_distinguish_causes_and_ignore_declaration_locations`, `changed_binary_formulas_keep_the_descendants_type_hash`, `namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue` |
 | переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `a_memory_engine_with_its_own_saved_module_frame_diagnoses_a_real_barrier_cycle` |
 
 ### `core/src/module_graph/native_view.rs`
@@ -1165,3 +1165,122 @@ member/composition publication → шаг 6; physical SQL/reverse/bindings/finit
 Найдено: 541 Rust tests в 123 файлах; 220 регистраций it/it.skip с буквальным полным именем в spec/*.lua
 плюс одна динамическая регистрация golden (три runtime instances).
 Runtime skips этой инвентаризацией не измеряются; успешный запуск не выводится из классификации.
+
+## Порция 4.1: точечная disposition удалённых API
+
+Только перечисленные тела прямо используют удалённые формы (в file_visibility также
+явные константы BASE/FOREIGN со старым API). Поведение сохранено для переноса 4.4;
+физические сценарии требуют 5.1. Это статическая проверка зависимости от API,
+не полный semantic audit. Новые D/C проверки в declarations_api не отключены.
+
+| Файл | Тест | Решение |
+|---|---|---|
+| `app/src/syntax_propagation_tests.rs` | `another_declaration_in_the_changed_file_is_current_after_saved_rebuild` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/src/worker.rs` | `saved_name_documentation_refreshes_without_executing_modules` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/src/worker.rs` | `saved_explorer_link_uses_selected_name_and_reads_without_lua_or_bindings` | step 5: physical fixture requires explicit target bindings after declaration API removal |
+| `app/src/worker.rs` | `saved_failure_before_late_import_keeps_original_cause_and_repairs` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/src/worker.rs` | `opening_and_closing_saved_builders_preserves_the_graph_and_captured_scopes` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/src/worker.rs` | `a_saved_constructor_binding_is_read_without_executing_modules` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/src/worker.rs` | `module_change_runs_the_project_factory_with_cached_imports` | step 5: physical fixture requires explicit target bindings after declaration API removal |
+| `app/src/worker.rs` | `unchanged_module_constructors_reuse_saved_cell_outputs` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/embedded_lua.rs` | `explicit_scripts_keep_scoped_construction_errors_in_independent_namespaces` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/embedded_lua.rs` | `explicit_script_binary_barriers_keep_owner_only_namespaces_outside_the_model_user_graph` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `whole_file_use_before_and_after_expression_has_the_same_cell` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `own_export_without_use_is_not_visible_and_equal_domains_have_no_priority` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `independent_virtual_declarations_conflict_but_alias_and_structural_cse_survive` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `file_namespace_is_an_ordinary_global_namespace_with_dynamic_exports` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `explicit_views_and_include_preserve_the_chosen_object` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `namespace_import_does_not_require_a_file_and_mutual_use_is_not_a_loading_cycle` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `a_helper_uses_its_definition_file_scope_including_tail_returns` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `dot_only_api_rejects_named_local_signature_brackets_and_metric_calls` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `nested_domains_conflict_until_import_names_are_distinct` | removed obsolete mechanism / replaced by declarations_api |
+| `app/tests/file_visibility.rs` | `incomparable_domains_conflict_with_both_declaration_places` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `name_cycle_self_and_pair_are_original_operations_with_closed_chains_and_stable_cutoff` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `name_cycle_long_and_fanout_components_diagnose_every_metric` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `hiding_a_nested_domain_collision_preserves_the_unique_broad_read` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `namespace_map_receives_rust_transformed_names_after_only_hide_rename_prefix_suffix` | removed obsolete mechanism / replaced by declarations_api |
+| `app/tests/file_visibility.rs` | `module_barrier_own_unnamed_binary_fails_atomically_and_code_edit_recovers` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `module_barrier_foreign_reexport_requires_a_free_key` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `module_barrier_mixed_structural_outputs_cycle_and_break_edge_recover_without_replay` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `name_cycle_cross_module_break_edge_repairs_dependents_and_collects_rejections` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `module_barrier_single_closing_read_diagnoses_the_whole_fanout_component` | step 5: physical fixture requires explicit target bindings after declaration API removal |
+| `app/tests/file_visibility.rs` | `module_barrier_consumed_retiring_own_metric_is_not_erased_by_cleanup` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `module_barrier_same_read_external_candidate_change_recovers_and_late_writer_reexecutes` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `owner_only_raw_binary_barrier_remains_supported` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `late_file_use_after_actual_barrier_cannot_replay_a_stale_lua_branch` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `namespace_memo_canonical_arguments_recreate_collected_nominal_results` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `namespace_memo_structural_cse_keeps_both_caller_roots_until_last_removal` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `namespace_memo_retained_second_caller_does_not_retain_the_first_nominal` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `namespace_barrier_null_metadata_and_nil_return_slots_keep_the_nonnull_type` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `namespace_mid_module_foreign_barrier_keeps_early_published_and_not_yet_republished_outputs` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `namespace_memo_presentation_tracks_current_source_without_changing_identity` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `namespace_memo_replayed_helper_declaration_still_causes_its_actual_owners_barrier_cycle` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `namespace_saved_provider_substitution_repairs_original_errors_without_consumer_lua` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `namespace_disjoint_own_publication_keeps_the_same_observed_read_without_lua_replay` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `same_namespace_different_domains_are_rejected_and_first_binding_survives` | removed obsolete mechanism / replaced by declarations_api |
+| `app/tests/file_visibility.rs` | `shared_unused_scope_conflicts_belong_to_both_readers_and_repair_without_replay` | removed obsolete mechanism / replaced by declarations_api |
+| `app/tests/file_visibility.rs` | `saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_context` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `saved_type_alias_views_and_provider_edits_read_current_names_without_lua_on_requests` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `saved_type_aliases_format_exact_nullable_and_shortest_union_covers` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `saved_type_aliases_use_executed_include_and_map_views` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `namespace_export_reexecution_replaces_own_candidates_and_updates_saved_consumers` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `compound_metric_domains_publish_and_rebind_saved_consumers` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `direct_namespace_aliases_follow_saved_rebinding_without_consumer_lua` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `direct_alias_deletion_error_and_cycle_repair_preserve_independent_cells_and_metadata` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `memo_returned_actual_namespace_reference_keeps_its_source_after_replay` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `failed_module_before_late_use_keeps_its_cause_after_owner_reopen` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `d1_assignment_exports_and_unassigned_declarations_stay_local` | removed obsolete mechanism / replaced by declarations_api |
+| `app/tests/file_visibility.rs` | `d2_namespaces_span_files_and_files_span_namespaces` | removed obsolete mechanism / replaced by declarations_api |
+| `app/tests/file_visibility.rs` | `d3_import_views_chains_and_explicit_reexport_without_transitivity` | removed obsolete mechanism / replaced by declarations_api |
+| `app/tests/file_visibility.rs` | `d6_a_new_metric_in_an_imported_namespace_reselects_without_running_consumers` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/file_visibility.rs` | `namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/persistent_model.rs` | `initialize_and_shutdown_remain_responsive_while_preparation_waits_for_database_lock` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/saved_rebuild.rs` | `did_change_without_save_uses_disk_hover` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/saved_rebuild.rs` | `failed_rebuild_rolls_back_and_next_request_retries_pending` | step 5: physical fixture requires explicit target bindings after declaration API removal |
+| `app/tests/saved_rebuild.rs` | `a_created_module_is_discovered_and_built_on_the_next_request` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/saved_syntax.rs` | `saved_broken_constructor_keeps_other_models_available_to_a_cold_lua_vm` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/support/aggregates.rs` | `aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execution` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/support/aggregates.rs` | `owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/support/aggregates.rs` | `expression_export_comments_are_authoritative_in_sdk_inspection` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/support/aggregates.rs` | `logical_interface_operations_keep_the_symbolic_receiver` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/support/application.rs` | `application_provider_body_rebinding_and_error_repair_preserve_consumer_lua_and_domain` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/support/case.rs` | `case_public_literals_order_defaults_and_retired_names` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/support/case.rs` | `case_over_independent_base_union_uses_namespace_bindings_and_saved_substitution` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/support/membership.rs` | `shared_static_set_aliases_keep_separate_name_reads_and_retarget_declared_returns_without_lua` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/support/membership.rs` | `public_membership_method_names_keep_unique_named_metric_precedence` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/support/projections.rs` | `public_projection_value_type_name_rebinding_errors_and_repair_use_saved_parent` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `app/tests/workspace_owner.rs` | `http_uses_saved_files_and_exposes_no_environment` | step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal |
+| `spec/builtin_dimensions_spec.lua` | `tracks rounding, arithmetic, nullability and conversions` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/builtin_dimensions_spec.lua` | `keeps scalar temporal formats, units and arguments` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/core_spec.lua` | `does not expose removed constructors or a compatibility entry point` | переписан и активен: целевой API, без второго compatibility-входа |
+| `spec/dimensions_spec.lua` | `uses one imported binding for a dimension and its subtype` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/dimensions_spec.lua` | `keeps namespace values separate from transformed file names and Lua locals` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/dimensions_spec.lua` | `reports both declarations before considering broad and narrow domains` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/dimensions_spec.lua` | `resolves a helper in its definition file rather than its caller` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/inference_spec.lua` | `keeps conditional branches and null guards without dropping false zero or empty text` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/inference_spec.lua` | `uses ordered coalesce fallbacks without treating false zero or empty text as missing` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/logical_checks_spec.lua` | `builds total boolean symbolic checks and complements without reading values` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/named_product_spec.lua` | `projects logical dimension products without physical bindings` | step 5: physical fixture requires explicit target bindings |
+| `spec/named_product_spec.lua` | `projects owned public tuple and pair values through selected nullable metrics` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/named_product_spec.lua` | `keeps each same-type field alias and origin in the saved native shape` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/namespaces_spec.lua` | `retains shared type origins and rejects repeated factory exports` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/namespaces_spec.lua` | `creates stable global namespaces and validates names and values` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/namespaces_spec.lua` | `publishes logical dimensions and metrics to the catalog and imports` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/namespaces_spec.lua` | `publishes compound-domain metrics independently of a row owner` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/namespaces_spec.lua` | `shares registration with export and reports the first binding on every replacement` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/namespaces_spec.lua` | `refreshes file imports and receiver lookup after direct registration` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/namespaces_spec.lua` | `requires explicit reexports and resolves equal-domain conflicts by renamed file imports` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/nil_spec.lua` | `preserves first middle and trailing nil operands and distinguishes omitted arguments` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/set_union_spec.lua` | `uses metric inputs as Defined(f), including repeated and empty populations` | step 4: 4.4 retained behavior requires target declaration API |
+| `spec/warmup_spec.lua` | `keeps failed namespace expressions separate from valid file bindings` | step 4: 4.4 retained behavior requires target declaration API |
+
+Итого точечной disposition 4.1: 87 отложены в 4.4, 5 в шаг 5; 7 прежних механизмов/заменённых тел удалены; 1 переписан и активен.
+C.1 переименован в `independent_runs_and_positions_preserve_cell_identity`: убран
+старый повтор публикации в том же построении, сравнение независимых движков,
+позиций и порядка создания сохранено. C.4 дополнительно активен в
+`c4_original_error_and_namespace_diagnostics_disappear_after_repair`.
+Удалена безусловная проверка конфликта всех видимых имён в scope: отдельные
+ключи объектов и метрик требуют этого уже в 4.1. Проверка совместимости областей
+при регистрации и полный выбор остаются 4.2.

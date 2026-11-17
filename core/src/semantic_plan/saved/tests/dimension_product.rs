@@ -86,7 +86,7 @@ fn dimension_product_inputs_substitute_with_separate_formula_type_and_primary_er
     let (types,item)=setup();let mut e=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
     let a=domain(&mut cells,&item);
     let read=|e:&mut Evaluator,cells:&mut Cells,name:&str| {
-        let f=CellFormula{operation:"lookup-read".into(),inputs:vec![CellInput::Cell(a.clone()),CellInput::Name(crate::storage::CellNameKey{namespace:"demo".into(),name:name.into()})],literals:json!({"lookup":{"method":"value"}})};
+        let f=CellFormula{operation:"lookup-read".into(),inputs:vec![CellInput::Cell(a.clone()),CellInput::Name(crate::storage::CellNameKey{domain:None,namespace:"demo".into(),name:name.into()})],literals:json!({"lookup":{"method":"value"}})};
         let value=evaluate(e,&f,cells);insert(cells,f,value)
     };
     let one=read(&mut e,&mut cells,"A");let two=read(&mut e,&mut cells,"Alias");

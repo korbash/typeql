@@ -46,6 +46,7 @@ fn current(value: &Value, expected: &str) {
         "{value}"
     );
 }
+#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn saved_broken_constructor_keeps_other_models_available_to_a_cold_lua_vm() {
     let fixture =

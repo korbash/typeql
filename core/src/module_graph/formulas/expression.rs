@@ -202,7 +202,7 @@ impl Graph {
     pub(in crate::module_graph) fn reference_identity(&self,reference:&Value)->Result<CellId> {
         self.reference_selected(reference,|binding| {
             let key:crate::storage::CellNameKey=serde_json::from_value(binding.clone()).map_err(|e|CoreError::Invalid(e.to_string()))?;
-            crate::context::with(|c|c.store.cell_name(&key.namespace,&key.name))?.map(|binding|binding.cell)
+            crate::context::with(|c|c.store.cell_name(&key.namespace,&key.storage_name()))?.map(|binding|binding.cell)
                 .ok_or_else(||CoreError::Invalid(format!("no namespace export {}.{}",key.namespace,key.name)))
         })
     }
@@ -305,7 +305,7 @@ impl Graph {
                 let body=if let Some(reference)=record["formula"].get("reference") {self.reference_cell(reference)?} else {self.literal(&record["formula"],&domain)?.2};
                 let mut inputs=vec![Cell(domain.cell.clone()),Cell(body)];
                 if let Some(returns)=record.get("returns").filter(|returns|!returns.is_null()) {inputs.push(Cell(self.type_reference_cell(returns)?));}
-                (inputs,json!({"declaration":metric_declaration_key(record,&domain.cell)?,"unique":record["unique"]==true}))
+                (inputs,json!({"unique":record["unique"]==true}))
             }
             _=>return Err(CoreError::Internal(format!("operation {operation} has no owned constructor"))),
         };

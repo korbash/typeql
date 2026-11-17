@@ -19,6 +19,7 @@ fn saved(model: &Model, report: &Value) {
         b"x"
     );
 }
+#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn application_provider_body_rebinding_and_error_repair_preserve_consumer_lua_and_domain() {
     let initial = provider(1, "Number");

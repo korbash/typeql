@@ -20,8 +20,17 @@ pub(super) const CELL_NAMES: TableDefinition<&str, &[u8]> = TableDefinition::new
 pub(crate) struct CellId(pub String);
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct NameKey {
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub domain: Option<String>,
     pub namespace: String,
     pub name: String,
+}
+impl NameKey {
+    pub(crate) fn stored(namespace:&str,name:&str)->Self {
+        let (name,domain)=name.split_once('\0').map(|(name,domain)|(name,Some(domain.into()))).unwrap_or((name,None));
+        Self{namespace:namespace.into(),name:name.into(),domain}
+    }
+    pub(crate) fn storage_name(&self)->String {match &self.domain {Some(domain)=>format!("{}\0{domain}",self.name),None=>self.name.clone()}}
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum Input {
@@ -223,11 +232,11 @@ mod tests {
                 value: None,
                 conservative: vec![],
                 exports: vec![
-                    NameKey {
+                    NameKey {domain:None,
                         namespace: "model".into(),
                         name: "removed".into(),
                     },
-                    NameKey {
+                    NameKey {domain:None,
                         namespace: "model".into(),
                         name: "retained".into(),
                     },
@@ -368,7 +377,7 @@ mod tests {
                     .unwrap();
                 c.store
                     .cell_retarget_candidate(
-                        &NameKey {
+                        &NameKey {domain:None,
                             namespace: "sales".into(),
                             name: "amount".into(),
                         },

@@ -1,5 +1,6 @@
 //! Formula cell results and native facade metadata.
 use super::*;
+#[cfg(test)]
 pub(super) fn hash(value: &impl serde::Serialize) -> Result<String> {
     Ok(format!(
         "{:x}",
@@ -106,7 +107,7 @@ pub(super) fn complete_record(record:&Value,formula:CellFormula)->Result<CellId>
                 |id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing ambiguity input")?,c.store.cell_result_required(id)?))))?;
             let mut related=Vec::new();
             for (key,cell) in chosen {
-                for binding in crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.name))?.into_iter().filter(|binding|binding.cell==cell) {
+                for binding in crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.storage_name()))?.into_iter().filter(|binding|binding.cell==cell) {
                     if binding.metadata["definition"].is_object() {let mut place=binding.metadata["definition"].clone();place["name"]=json!(format!("{}.{}",key.namespace,key.name));related.push(place);}
                 }
             }
@@ -139,7 +140,7 @@ pub(super) fn cell_type_hash(cell: &CellId) -> Result<String> {
 /// remains Name metadata and never changes an exported alias's identity.
 pub(super) fn metric_declaration_key(record:&Value,domain:&CellId)->Result<crate::semantic_plan::identity::MetricDeclKey> {
     if record["kind"]!="field" && !(record["kind"]=="formula" && record["declaration"]==true) {return Err(CoreError::Internal("nominal key requested for a non-declaration".into()))}
-    Ok(crate::semantic_plan::identity::MetricDeclKey {namespace:text(&record["namespace"])?.into(),name:text(&record["name"])?.into(),domain:domain.clone()})
+    Ok(crate::semantic_plan::identity::MetricDeclKey {namespace:text(&record["namespace"])?.into(),name:text(&record["name"])?.into(),domain:crate::context::with(|c|match c.store.cell_result_required(domain)?.r#type {crate::semantic_plan::values::StaticType::Set(dtype)=>Ok(CellId(dtype.hash()?)),_=>Err(CoreError::Invalid("metric domain must be a dimension".into()))})?})
 }
 pub(super) fn bind_declaration(
     bindings: &mut BTreeMap<u64, Vec<Value>>,

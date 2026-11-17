@@ -3672,7 +3672,7 @@ mod tests {
         rows.flush().unwrap();
         store.bind_formula(b"incomplete", id).unwrap();
         let input = store.cell_put(&CellFormula { operation: "input".into(), inputs: vec![], literals: json!(1) }).unwrap();
-        let name = CellNameKey { namespace: "test".into(), name: "value".into() };
+        let name = CellNameKey {domain:None, namespace: "test".into(), name: "value".into() };
         let output = store.cell_put(&CellFormula { operation: "output".into(), inputs: vec![CellInput::Cell(input.clone()), CellInput::Name(name.clone())], literals: json!(null) }).unwrap();
         store.cell_bind("test", "value", &CellName {source:None, cell: output.clone(), metadata: json!({"declared_by":"test"}) }).unwrap();
         assert_eq!(store.cell_refcount(&input).unwrap(), 1);

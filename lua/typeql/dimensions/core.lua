@@ -25,11 +25,13 @@ local facts=setmetatable({}, {__mode='k'})
 local projects=setmetatable({}, {__mode='k'})
 local sources_by_plan=setmetatable({}, {__mode='k'})
 local expr_mt, decl_mt={},{}
+local qualified=setmetatable({}, {__mode="k"})
 function M.is_value(x) return type(x)=='table' and facts[x]~=nil end
 function M.fact_state(x) return facts[x] end
 function M.is_expr(x) return type(x)=='table' and es[x]~=nil end
 function M.state(x) return assert(es[x] or ds[x],'expected a dimension or metric') end
 function M.stored_owner(x) return ds[x] end
+function M.qualified_receiver(x) return qualified[x] and qualified[x].receiver end
 function M.symbol_dimension(value,state)
   ds[value]=setmetatable(state,{__index=function(_,key)
     if key=='value' then require('typeql.runtime.declarations').materialize(value);return ds[value].value end
@@ -493,8 +495,28 @@ local function read_fields(self,method)
 end
 function methods:metrics() return read_fields(self,'metrics') end
 function methods:storage_fields() return read_fields(self,'storage_fields') end
+local publish=require('typeql.native').file_access(function(path,receiver,name,value)
+  local q=qualified[receiver];local domain=q and q.receiver or receiver
+  return require('typeql.runtime.declarations').publish_metric(domain,name,value,q and q.namespace,path)
+end)
+local declare=require('typeql.native').file_access(function(path,receiver,name,dtype,options)
+  local q=qualified[receiver];local domain=q and q.receiver or receiver
+  return require('typeql.runtime.declarations').declare(domain,name,dtype,options,q and q.namespace,path)
+end)
+function methods:declare(name,dtype,options) return declare(self,name,dtype,options) end
+function methods.with_namespace(receiver,namespace)
+  local NS=require('typeql.namespaces');local ns=assert(NS.state(namespace),'expected a namespace or view')
+  local q=setmetatable({}, {__index=function(_,key)
+    if key=='declare' then return methods.declare end
+    if key=='with_namespace' then return function(next) return methods.with_namespace(receiver,next) end end
+    return methods[key] or require('typeql.runtime.declarations').member(receiver,key,nil,ns)
+  end,__newindex=publish,__metatable=false})
+  qualified[q]={receiver=receiver,namespace=namespace};sets.share_reference(q,receiver);ds[q]=ds[receiver];return q
+end
+function M.publish(receiver,name,value) return publish(receiver,name,value) end
 member=function(receiver,key)
   assert(type(key)=='string','metric application uses receiver.name; receiver[metric] has been removed')
+  if key=='with_namespace' then return function(ns) return methods.with_namespace(receiver,ns) end end
   local state=es[receiver]
   if state and rawget(state,'member_namespace') then
     return require('typeql.runtime.declarations').member(state.namespace_receiver,key,state.member_namespace)
@@ -509,7 +531,7 @@ expr_mt.__tostring=function(x) local s=es[x];return s and (sets.name(s.type)..'[
 expr_mt.__eq=function(a,b)
   return rawequal(a,b)
 end
-expr_mt.__newindex=function() error('metrics are immutable',2) end
+expr_mt.__newindex=M.publish
 decl_mt.__index=member
 decl_mt.__call=apply
 decl_mt.__tostring=function(x) return sets.name(es[x].domain)..'.'..es[x].name end

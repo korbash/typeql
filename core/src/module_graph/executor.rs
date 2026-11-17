@@ -252,7 +252,7 @@ impl Graph {
                 Some(serde_json::from_value::<crate::storage::CellNameKey>(name.clone()).map_err(|e|CoreError::Internal(e.to_string()))?)
             } else if spec["syntax"]["declaration"]==true {
                 let domain=formulas::read(integer(&spec["syntax"]["domain"])?)?;
-                Some(crate::storage::CellNameKey{namespace:text(&domain["cell"])?.into(),name:text(&spec["syntax"]["name"])?.into()})
+                Some(crate::storage::CellNameKey{domain:None,namespace:text(&domain["cell"])?.into(),name:text(&spec["syntax"]["name"])?.into()})
             } else {None};
         // The facade supplies a binding context for a directly materialized
         // declaration. Cell users alone cannot distinguish equal CSE aliases.
@@ -321,6 +321,22 @@ impl Graph {
             Ok(())
         }
         names(self, record)?;
+        if record["kind"]=="default_namespace" {
+            let path=text(&record["path"])?;let path=crate::context::with(|c|c.store.canonical_file_path(path));
+            return crate::context::with(|c| {
+                c.store.cell_check_export("@project/default-namespaces",&path,None,&Value::Null)?;
+                let cell=complete(CellFormula{operation:"namespace".into(),inputs:vec![],literals:record["namespace"].clone()})?;
+                c.store.cell_bind("@project/default-namespaces",&path,&CellName{source:None,cell,metadata:json!({"namespace":record["namespace"],"definition":record["location"]})})
+            });
+        }
+        if matches!(record["kind"].as_str(),Some("field"|"formula")) && record["namespace"].is_null() {
+            let path=crate::context::with(|c|c.store.canonical_file_path(record["access_path"].as_str().or(record["location"]["path"].as_str()).unwrap_or("")));
+            let namespace=crate::context::with(|c| {
+                let binding=c.store.cell_name("@project/default-namespaces",&path)?;
+                Ok::<_,CoreError>(binding.filter(|binding|!c.store.saved_name_context().is_some_and(|(owner,_)|binding.metadata["declared_by"]==owner && c.store.cell_declaration_retiring(&owner,&crate::storage::CellNameKey{domain:None,namespace:"@project/default-namespaces".into(),name:path.clone()}))))
+            })?.ok_or("metric publication requires set_default_namespace or with_namespace")?;
+            record["namespace"]=namespace.metadata["namespace"].clone();
+        }
         match record["kind"].as_str().unwrap_or("") {
             "project" => self.project(record),
             "restore" => self.restore(record),
