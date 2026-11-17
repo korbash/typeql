@@ -183,7 +183,10 @@
 - Source-free Product/Union DTO и native SQL lowering, legacy SQL/Explorer и relation contexts; row projections/assignments/grouped/cube union fixtures не объявляются восстановленными.
 - Коррелированные source-row variants через row unions и product projections: существующий skipped `spec/inference_spec.lua` «uses correlated source variants through row unions and product projections» остаётся на шаге 5. Typed contract validation восстановлена; correlated branch inference не заявляется.
 - Finite literal enumeration/metadata/attribute materialization остаётся отдельным finite declaration path; его native boundary и saved construction переносятся на шаге 5. Это не новый независимый nominal union.
-- Несколько cube-ветвей одного типа: идентичность открыта в архитектуре; новое tagging rule не выдумывается.
+- Куб: согласована семантика собственного структурного dimension строк с явными
+  метриками ключей (семантика §6.2, архитектура §3.11); реализация остаётся на шаге 5.
+  Идентичность сохраняет оси, поэтому итоги `buyer: User` и `seller: User` не
+  склеиваются. Прежний cube union не является целевым представлением.
 
 Прежний skipped rejection metric inputs заменён активной проверкой Defined(f); новых skips нет. Strict editor baseline в gate пока пропущен; full equivalence PASS не заявляется. Следующая порция — удаления capture locals/upvalues/lexical на шаге 4, затем остальные порции шага 4 → шаг 3 → только документ bindings API шага 5 и остановка для согласования.
 
@@ -308,6 +311,15 @@ CellResults через общий selector/evaluator во временных з�
 4. Удалить `sets::Engine` (также часть шага 6).
 
 В этих порциях вернуть применимые отложенные возможности и тесты, перечисленные в состоянии шага 2, согласно целевой семантике.
+
+Приёмка куба: отдельный dimension и обе стрелки ключей в schema/Explorer при
+`buyer: User` / `seller: User`; разные итоги одного пользователя; композиция через
+ключ; общий итог без осей; частичный куб с несворачиваемым ключом; сохранение осей
+при переименовании; одинаковая размерность при смене фильтра/агрегата; `0` для
+пустой группы внутри области; исключение исходных `null`-ключей до всех уровней;
+SQL roundtrip с `GROUPING`; эквивалентные исходной агрегации `avg` и `uniq` на итогах.
+Выбор уровня с переносом на ключи проверяется отдельно от фильтрации строк куба.
+Это требования будущей реализации, а не заявление о восстановленных проверках.
 
 ### Шаг 6. Идентичность и типы ячеек
 

@@ -26,6 +26,11 @@ Key rules:
 - Empty aggregates (`sum`, `count`, `uniq`, `avg`, `min`, `max`) return `0` only
   inside their domain. Aggregating from `Bot` preserves that domain: a bot without
   deals gets `0`; a non-bot user gets `null`.
+- A cube has its own structural row dimension with explicit key metrics in the
+  logical schema. Fact identity includes the schema, present axes and key facts;
+  buyer/seller totals remain distinct even when both keys target `User`. Rolled
+  axes project to null. Ordinary group-by retains the key domain; no-key
+  aggregation uses `Unit`. See semantics §6.2 and architecture §3.11.
 - `tq.use(ns, {only, hide, rename, prefix, suffix, map})` is written at file top
   level and imports into the whole file. Calling it inside a function is an error.
   Export alone does not make a metric name visible, even in its exporting file.
