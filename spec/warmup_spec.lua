@@ -823,41 +823,6 @@ describe('Warmup caches',function()
     expect.equal(doc.parameters[1].name,'candidate')
     expect.equal(doc.parameters[2].name,'expected')
   end)
-  it.skip('shares indexed imports and refreshes existing bundles after exports and dependencies change',"step 4: removed project/named-local or lexical-catalogue fixture; file namespace selection is active in app/tests/file_visibility.rs",function()
-    local p=tq.project()
-    local Row=p:dimension{name='WarmRow',metrics={amount=tq.returns(tq.Number)}}
-    local one=p:metric(Row,'one',tq.Number,function(r) return r.amount end)
-    local two=p:metric(Row,'two',tq.Number,function(r) return r.amount*2 end)
-    p:export{first={Row=Row,one=one},second={two=two},report={}}
-    p:import_namespaces{report={'first'}}
-    local use=tq.use{p:namespace('report')}
-    local context={values={use=use}}
-    local index=N.import_index(context)
-    expect.truthy(rawequal(index,N.import_index({values={use=use}})))
-    expect.equal(#index.by_name['first.one'],1)
-    expect.equal(#index.by_name['first.Row.amount'],1)
-    expect.equal(#D.scope.candidates(context,'first.Row.amount'),1)
-    expect.truthy(rawequal(use.one,one))
-    p:export{first={two=two}}
-    expect.truthy(rawequal(use.two,two))
-    expect.falsy(rawequal(index,N.import_index(context)))
-    p:import_namespaces{report={'second'}}
-    expect.equal(use.one,nil)
-    expect.equal(#N.selected(context),2)
-    expect.equal(N.import_index(context).by_name.one,nil)
-    expect.truthy(rawequal(use.two,two))
-    local three=p:metric(Row,'three',tq.Number,function(r) return r.amount*3 end)
-    p:export{second={three=three}}
-    local changed=N.import_index(context)
-    expect.falsy(rawequal(changed,index))
-    expect.equal(#changed.by_name['second.three'],1)
-    expect.truthy(rawequal(use.three,three))
-    local before=changed
-    local four=p:metric(Row,'four',tq.Number,function(r) return r.amount*4 end)
-    p:export{second={four=four}}
-    expect.falsy(rawequal(before,N.import_index(context)))
-    expect.truthy(rawequal(use.four,four))
-  end)
   it.skip('builds graph labels in one batch and rebuilds them after registry and model edits',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local p=tq.project();local A,B=p:dimension('WarmA'),p:dimension('WarmB')
     local registry={project=p,base={A=A,B=B},dimensions={Both=(A|B):named('Both')}}

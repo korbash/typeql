@@ -27,16 +27,37 @@ Helper/fixture без it сохраняется с владельцем даль
 `assert_probe_reads_current_right` из target_acceptance.rs; это не удаление
 дополнительных тестов. D/N/S в warmup используются оставшимися тестами.
 
+## Активная приёмка namespace после базы 71f73095
+
+Старые тела D.1/D.2/D.3/D.6 удалены из target_acceptance.rs и перенесены в существующий
+[file_visibility.rs](../app/tests/file_visibility.rs), без второго harness:
+
+| Активный тест | Сохранённый целевой контракт |
+|---|---|
+| `d1_assignment_exports_and_unassigned_declarations_stay_local` | Экспорт присваиванием; обычные локальные метрика и выражение не вводят имя для точки. Старое разрешение named-local в блоке удалено. |
+| `d2_namespaces_span_files_and_files_span_namespaces` | Общее пространство из разных файлов и несколько пространств одного файла. |
+| `d3_import_views_chains_and_explicit_reexport_without_transitivity` | Все шесть view-опций, цепочки, явный include через два пространства, отсутствие неявного реэкспорта tq.use, конфликт переименованного имени с обоими местами и его устранение. Блочная видимость удалена. |
+| `d6_a_new_metric_in_an_imported_namespace_reselects_without_running_consumers` | missing → present → removed → repair → module error → repair; точные CellId и счётчики, сохранение независимых имён, один запуск consumer Lua. Narrower-wins удалён. |
+| `namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change` | Перенос смешанного warmup-теста: новые exports, переключение include, появление имени и изменение определения обновляют сохранённые reads без consumer Lua. Старое тело с import_index/captured context удалено. |
+
+Пять тестов активны и проходят. Это не полная приёмка шага 4 или редактора: D.7,
+examples/editor и physical-зависимые fixtures остаются в очереди.
+Отдельный обнаруженный пробел: использование анонимного виртуального объявления
+в выражении до экспорта (например, local hidden=tq.metric(User,tq.Number); hidden+1)
+сейчас отклоняется runtime/declarations.lua: «virtual declarations must be exported
+to a namespace before use». Семантика §7.2 допускает анонимные метрики; D.1 проверяет
+неэкспортированное объявление без его применения, поэтому этот пробел не объявлен закрытым.
+
 ## Прочитанные смешанные проверки: сохранить и перенести
 
 | Тест/группа | Решение |
 |---|---|
-| warmup: shares indexed imports and refreshes existing bundles after exports and dependencies change | переписать, шаг 4: сохранить обновление exports/include, удалить import_index/captured context assertions. Активное частичное покрытие: namespace_export_reexecution_replaces_own_candidates_and_updates_saved_consumers; не объявлять полную эквивалентность. |
+| warmup: shares indexed imports and refreshes existing bundles after exports and dependencies change | перенесён и активен: namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change; exports/include/dependency refresh сохранён, import_index/captured context assertions удалены. |
 | core responsiveness: module_output_cutoff_preserves_consumers_but_changed_output_does_not | сохранить до разбора/переписи: обычный Lua require и изменение output остаются; отсечение по значению — открытый вопрос архитектуры §12, прежняя очередь module_work не целевая приёмка. |
 | core responsiveness: byte_reads_of_lua_files_do_not_use_the_source_semantic_fingerprint | переписать обычные byte-input зависимости через целевой граф; не удалять поведение по причине старого module_work fixture. |
 | warmup: restores cached and fresh projects across garbage collection without facade observations | удалить старый facade механизм на шаге 5 по плану §1; в этой порции оставлен. |
 | warmup: combines ordinary resolution and application while keeping explicit apply available; decodes a resolved winner with its own result alias among same-name declarations | переписать сохраняемую семантику применения/алиаса на dot-only namespace API; физический SQL — шаг 5, origin/explicit apply удалить. |
-| target_acceptance D.1/D.3/D.6 | переписать: namespace export/import поведение сохранить, named-local/block scope/specificity удалить; текущие тела не целевой контракт. |
+| target_acceptance D.1/D.2/D.3/D.6 | старые тела удалены; активные целевые тесты с теми же именами перенесены в file_visibility.rs (таблица выше). |
 | editor_snapshot_tests: все три ignored теста, включая public_examples_editor_snapshot_equivalence | оставить полные bodies/golden; переписать зависимые physical/native source части на шаге 5. Full equivalence PASS не заявляется. |
 | core semantic/type property tests, SQL/reverse/bindings/finite fixtures | сохранить язык и assertions; порт на шаге 5. Наличие старого setsEngine не делает семантику ненужной. |
 | активные ModuleUser/barrier/replay tests (включая warmup counts each model semantic barrier...) | удалить механизм или переписать сохраняемое поведение на шаге 5 по F.2. Сейчас активны, но не целевые. Запрет symbolic Lua conditions контрактный, авто-диагностику не требовать. |
@@ -382,7 +403,7 @@ Helper/fixture без it сохраняется с владельцем даль
 | переписать/включить: step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility) | `c4_graph_only_invalid_result_is_diagnostic_and_cli_failure`, `c4_provider_name_repair_rebuilds_errors_without_consumer_lua`, `c2_saved_conditionals_recompute_without_consumer_lua`, `c2_saved_coalesce_recomputes_without_consumer_lua`, `c2_saved_unary_recomputes_without_consumer_lua`, `c2_saved_basic_calls_recompute_without_consumer_lua`, `c2_cross_module_descendants_rebuild_without_executing_unchanged_lua`, `c2_an_unchanged_exported_factory_body_executes_zero_times`, `c2_anonymous_factory_outputs_follow_graph_rewrites_and_survive_another_memo_hit`, `c2_named_factory_outputs_keep_the_original_symbolic_name`, `c2_same_name_and_domain_with_different_call_arguments_reports_ambiguity`, `c3_removing_the_entry_factory_retires_its_old_declarations_and_call_roots`, `c2_distinct_public_names_from_different_call_arguments_remain_independent`, `c2_created_declarations_recreate_the_canonical_cell_when_code_reverts`, `c2_cold_literal_branches_have_completed_number_metric_results`, `c4_saved_unary_type_error_keeps_its_cause_and_repairs_without_consumer_lua`, `c4_saved_conditional_type_errors_keep_their_cause_and_repair_without_consumer_lua`, `c4_saved_coalesce_type_error_keeps_its_cause_and_repairs_without_consumer_lua`, `c2_coalesce_provider_only_nullable_type_change_replaces_consumer_type_and_plan`, `c2_conditionals_provider_only_nullable_type_change_replaces_consumer_type_and_plan`, `c2_saved_products_recompute_without_consumer_lua`, `c4_saved_products_preserve_original_errors_and_repair_independently_without_lua` |
 | переписать/включить: step 6 | `c5_bases_are_nominal_and_structural_formulas_share_one_cell` |
 | переписать/включить: step 5 | `c6_physical_binding_changes_sql_but_creates_no_logical_cells` |
-| переписать/включить: step 4 | `d1_assignment_exports_and_unassigned_declarations_stay_local`, `d2_namespaces_span_files_and_files_span_namespaces`, `d3_import_views_chains_and_explicit_reexport_without_transitivity`, `d6_a_new_metric_in_an_imported_namespace_reselects_without_running_consumers`, `d7_hover_and_execution_choose_the_same_candidate_in_examples` |
+| переписать/включить: step 4 | `d7_hover_and_execution_choose_the_same_candidate_in_examples` |
 | переписать/включить: step 6: Integer \| {0:Number} canonical normalization | `c2_coalesce_literal_fallback_has_the_canonical_integer_result` |
 
 ### `app/tests/workspace_owner.rs`
@@ -1117,7 +1138,7 @@ member/composition publication → шаг 6; physical SQL/reverse/bindings/finit
 | переписать/включить: step 5: legacy constructor memo restoration returns no usable dimension/metric DTO | `reuses whole exported constructors through public declarations`, `removes members when a cached constructor augmentation is removed` |
 | переписать/включить: step 4: legacy namespace duplicate-export callback is accepted instead of producing the expected conflict | `executes repeated constructor calls without hiding duplicate exports` |
 | переписать/включить: step 5: native namespace memo restoration lacks an executable descriptor | `keeps same-name models when a preceding constructor is reused` |
-| разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `restores cached and fresh projects across garbage collection without facade observations`, `constructs public declarations and namespace exports without synchronous exchanges`, `describes a function when unrelated lexical bindings are unavailable`, `shares indexed imports and refreshes existing bundles after exports and dependencies change`, `refreshes source snapshots between metadata reads and cleans up failed reads` |
+| разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `restores cached and fresh projects across garbage collection without facade observations`, `constructs public declarations and namespace exports without synchronous exchanges`, `describes a function when unrelated lexical bindings are unavailable`, `refreshes source snapshots between metadata reads and cleans up failed reads` |
 | переписать/включить: step 5: legacy native setup queues unsupported variants until command completion; replace it with target owned plan/constraint construction | `constructs parent dimensions and variants without synchronous exchanges` |
 | переписать/включить: step 5: legacy operation validation does not produce the expected checked rejection; restore this constructor validation through owned results | `keeps a semantic error on its node and evaluates independent declarations`, `keeps distinct failed calls as independent diagnostics` |
 

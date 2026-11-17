@@ -640,3 +640,91 @@ fn failed_module_before_late_use_keeps_its_cause_after_owner_reopen() {
     assert_eq!(fs::read(model.0.join("attempts")).unwrap().len(),3,"repair must execute once");
     named(&repaired,"healthy","Item");
 }
+
+#[test]
+fn d1_assignment_exports_and_unassigned_declarations_stay_local() {
+    let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.User=tq.dimension(tq.Number);ns.name=tq.metric(ns.User,tq.String);local hidden=tq.metric(ns.User,tq.Number);tq.use('core');local computed=ns.User.name;return true";
+    let consumer="local tq=require('typeql');tq.use('core');local User=tq.import('core','User');local out=tq.namespace('out');out.visible=User.name;out.missing=User.hidden;return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/provider.lua",provider),("demo/consumer.lua",consumer)]);
+    let report=model.rebuild();named(&report,"core","User");named(&report,"core","name");named(&report,"out","visible");
+    assert!(!report["names"].as_array().unwrap().iter().any(|row|row[0]=="core"&&matches!(row[1].as_str(),Some("hidden"|"computed"))));
+    let errors=report["errors"].as_array().unwrap();assert!(!errors.is_empty());
+    assert!(errors.iter().all(|e|e["message"].as_str().unwrap().contains("no metric hidden")&&e.to_string().contains("consumer.lua")),"{errors:?}");
+}
+
+#[test]
+fn d2_namespaces_span_files_and_files_span_namespaces() {
+    let a="local tq=require('typeql');local core=tq.namespace('core');core.User=tq.dimension(tq.Number);core.name=tq.metric(core.User,tq.String);return true";
+    let b="local tq=require('typeql');local User=tq.import('core','User');local core=tq.namespace('core');local finance=tq.namespace('finance');core.email=tq.metric(User,tq.String);finance.ltv=tq.metric(User,tq.Number);return true";
+    let report=Model::new(&[("demo/model.lua","require('demo.a');require('demo.b');return true"),("demo/a.lua",a),("demo/b.lua",b)]).rebuild();assert_eq!(report["errors"],json!([]));
+    for name in ["User","name","email"] {named(&report,"core",name);}named(&report,"finance","ltv");
+    assert!(!report["names"].as_array().unwrap().iter().any(|row|row[0]=="finance"&&row[1]=="email"));
+}
+
+#[test]
+fn d3_import_views_chains_and_explicit_reexport_without_transitivity() {
+    let provider="local tq=require('typeql');local core=tq.namespace('core');core.User=tq.dimension(tq.Number);local fin=tq.namespace('finance');fin.ltv=tq.metric(core.User,tq.Number);fin.arpu=tq.metric(core.User,tq.Number);fin.debug_score=tq.metric(core.User,tq.Number);return true";
+    for (view,visible,hidden) in [
+        ("tq.use('finance',{only={'ltv'}})","ltv","arpu"),
+        ("tq.use('finance',{hide={'debug_score'}})","arpu","debug_score"),
+        ("tq.use('finance',{rename={ltv='lifetime_value'}})","lifetime_value","ltv"),
+        ("tq.use('finance',{prefix='fin_'})","fin_ltv","ltv"),
+        ("tq.use('finance',{suffix='_fin'})","ltv_fin","ltv"),
+        ("tq.use('finance',{map=function(n) return n:upper() end})","LTV","ltv"),
+        ("tq.use(tq.ns('finance'):only{'ltv','arpu'}:suffix('_x'))","arpu_x","arpu"),
+    ] {
+        let source=format!("local tq=require('typeql');require('demo.provider');{view};local User=tq.import('core','User');local out=tq.namespace('out');out.visible=User.{visible};out.hidden=User.{hidden};return true");
+        let model=Model::new(&[("demo/model.lua",&source),("demo/provider.lua",provider)]);let report=model.rebuild();
+        let actual=model.rpc("typeql/inspect",json!({"cell":named(&report,"out","visible")}));assert!(actual["result"]["value"]["Error"].is_null(),"{actual}");
+        assert!(report["errors"].to_string().contains(&format!("no metric {hidden}")),"{report}");
+    }
+    let bridge="local tq=require('typeql');tq.use('finance');local bridge=tq.namespace('bridge');bridge:include(tq.ns('finance'):only{'ltv'}:suffix('_fin'));local all=tq.namespace('all');all:include(tq.ns('bridge'));return true";
+    let source="local tq=require('typeql');require('demo.provider');require('demo.bridge');tq.use('all');local User=tq.import('core','User');local out=tq.namespace('out');out.visible=User.ltv_fin;out.hidden=User.arpu;return true";
+    let model=Model::new(&[("demo/model.lua",source),("demo/provider.lua",provider),("demo/bridge.lua",bridge)]);let report=model.rebuild();
+    assert!(report["errors"].to_string().contains("no metric arpu"),"{report}");
+    let actual=model.rpc("typeql/inspect",json!({"cell":named(&report,"out","visible")}));assert!(actual["result"]["value"]["Error"].is_null(),"{actual}");
+    assert!(!report["names"].as_array().unwrap().iter().any(|row|matches!(row[0].as_str(),Some("bridge"|"all"))&&row[1]=="ltv_fin"),"include stores views rather than copied candidates");
+    let collision=source.replace("tq.use('all')","tq.use('all');tq.use('finance',{rename={arpu='ltv_fin'},only={'arpu'}})");
+    let collided=Model::new(&[("demo/model.lua",&collision),("demo/provider.lua",provider),("demo/bridge.lua",bridge)]).rebuild();
+    assert!(collided["errors"].as_array().unwrap().iter().any(|e|e["message"].as_str().is_some_and(|m|m.contains("ambiguous metric ltv_fin"))&&e["related"].as_array().is_some_and(|p|p.len()>=2)),"{}",collided["errors"]);
+    let repaired=collision.replace("arpu='ltv_fin'","arpu='separate_arpu'");
+    let report=Model::new(&[("demo/model.lua",&repaired),("demo/provider.lua",provider),("demo/bridge.lua",bridge)]).rebuild();assert!(!report["errors"].to_string().contains("ambiguous"),"{}",report["errors"]);
+}
+
+#[test]
+fn d6_a_new_metric_in_an_imported_namespace_reselects_without_running_consumers() {
+    let base="local tq=require('typeql');local core=tq.namespace('core');core.User=tq.dimension(tq.Number);core.stable=tq.metric(core.User,tq.Number);return true";
+    let empty="local tq=require('typeql');local extra=tq.namespace('extra');return true";
+    let present="local tq=require('typeql');local extra=tq.namespace('extra');extra.vim=tq.metric(tq.import('core','User'),tq.Number);return true";
+    let consumer="local tq=require('typeql');local f=assert(io.open('calls','ab'));f:write('x');f:close();tq.use('extra');tq.use('core');local User=tq.import('core','User');local out=tq.namespace('out');out.selected=User.vim;out.stable=User.stable;return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.base');require('demo.extra');require('demo.consumer');return true"),("demo/base.lua",base),("demo/extra.lua",empty),("demo/consumer.lua",consumer)]);
+    let missing=model.rebuild();assert!(missing["errors"].to_string().contains("no metric vim"),"{missing}");
+    let added=model.save("demo/extra.lua",present);assert_eq!(added["errors"],json!([]));
+    let selected=named(&added,"out","selected");let vim=named(&added,"extra","vim");assert_ne!(named(&missing,"out","selected"),selected);
+    let read=model.rpc("typeql/inspect",json!({"cell":&selected}));assert!(read["formula"]["inputs"].as_array().unwrap().iter().any(|input|input["Cell"]==vim),"{read}");
+    let removed=model.save("demo/extra.lua",empty);assert!(removed["errors"].to_string().contains("no metric vim"),"{removed}");assert_eq!(named(&missing,"out","selected"),named(&removed,"out","selected"));
+    let repaired=model.save("demo/extra.lua",present);assert_eq!(repaired["errors"],json!([]));assert_eq!(named(&repaired,"out","selected"),selected);assert_eq!(named(&repaired,"extra","vim"),vim);
+    let failed=model.save("demo/extra.lua","error('provider broken')");assert!(failed["errors"].to_string().contains("provider broken"),"{failed}");assert_ne!(named(&failed,"out","selected"),selected);
+    let final_report=model.save("demo/extra.lua",present);assert_eq!(final_report["errors"],json!([]));assert_eq!(named(&final_report,"out","selected"),selected);
+    for (report,modules) in [(&added,vec!["demo.extra","demo.model"]),(&removed,vec!["demo.extra","demo.model"]),(&repaired,vec!["demo.extra","demo.model"]),(&failed,vec!["demo.extra"]),(&final_report,vec!["demo.extra","demo.model"])] {
+        assert_eq!(report["attempt"]["modules_executed"],modules.len(),"{}",report["attempt"]);assert_eq!(report["attempt"]["modules"],json!(modules),"{}",report["attempt"]);
+        assert_eq!(named(report,"core","stable"),named(&missing,"core","stable"));assert_eq!(named(report,"out","stable"),named(&missing,"out","stable"));
+    }
+    assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x");
+}
+
+#[test]
+fn namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change() {
+    let provider="local tq=require('typeql');local core=tq.namespace('core');core.Row=tq.dimension(tq.Number);local first=tq.namespace('first');local second=tq.namespace('second');first.one=tq.metric(core.Row,tq.Number);second.two=tq.metric(core.Row,tq.Number);return true";
+    let bridge="local tq=require('typeql');local report=tq.namespace('report');report:include(tq.ns('first'));return true";
+    let consumer="local tq=require('typeql');local f=assert(io.open('calls','ab'));f:write('x');f:close();tq.use('report');local Row=tq.import('core','Row');local out=tq.namespace('out');out.one=Row.one;out.two=Row.two;out.three=Row.three;return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.bridge');require('demo.consumer');return true"),("demo/provider.lua",provider),("demo/bridge.lua",bridge),("demo/consumer.lua",consumer)]);
+    let first=model.rebuild();assert!(first["errors"].to_string().contains("no metric two"));
+    let expanded=model.save("demo/provider.lua",&provider.replace("return true","first.two=second.two;return true"));assert!(!expanded["errors"].to_string().contains("no metric two"),"{expanded}");assert_ne!(named(&first,"out","two"),named(&expanded,"out","two"));
+    let switched=model.save("demo/bridge.lua",&bridge.replace("'first'","'second'"));assert!(switched["errors"].to_string().contains("no metric one"),"{switched}");assert_ne!(named(&expanded,"out","two"),named(&switched,"out","two"));
+    let selected=model.rpc("typeql/inspect",json!({"cell":named(&switched,"out","two")}));assert!(selected["formula"]["inputs"].as_array().unwrap().iter().any(|i|i["Cell"]==named(&switched,"second","two")),"{selected}");
+    let grown=model.save("demo/provider.lua",&provider.replace("return true","second.three=second.two+3;return true"));assert!(!grown["errors"].to_string().contains("no metric three"),"{grown}");assert_ne!(named(&switched,"out","three"),named(&grown,"out","three"));
+    let changed=model.save("demo/provider.lua",&provider.replace("second.two=tq.metric(core.Row,tq.Number)","second.two=tq.metric(core.Row,tq.String)").replace("return true","second.three=second.two;return true"));assert_eq!(named(&changed,"second","two"),named(&changed,"second","three"));assert_ne!(named(&grown,"out","two"),named(&changed,"out","two"));
+    for (report,module) in [(&expanded,"demo.provider"),(&switched,"demo.bridge"),(&grown,"demo.provider"),(&changed,"demo.provider")] {assert_eq!(report["attempt"]["modules_executed"],2,"{}",report["attempt"]);assert_eq!(report["attempt"]["modules"],json!([module,"demo.model"]));assert_eq!(named(report,"core","Row"),named(&first,"core","Row"));}
+    assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x");
+}
