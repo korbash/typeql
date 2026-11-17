@@ -10,6 +10,10 @@ struct ModuleRecord {
     path: String,
     code: String,
     value: Option<u64>,
+    #[serde(default)]
+    display_dimension: Option<CellInput>,
+    #[serde(default)]
+    display_view: Option<crate::scope::Import>,
 }
 fn module_record(db: &Store, id: u64) -> Result<Option<ModuleRecord>> {
     db.record_bytes(Role::Definition, &id)?
@@ -33,6 +37,7 @@ pub(super) fn cell_exports(db: &Store, id: u64, seen: &mut HashSet<u64>) -> Resu
         | Definition::Dimension { .. }
         | Definition::Expression { .. }
         | Definition::Metric { .. } => true,
+        Definition::Module {display_dimension:Some(_),..} => true,
         Definition::Module {
             value: Some(value), ..
         } => cell_exports(db, value, seen)?,
@@ -224,6 +229,8 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             // Keep current ownership until the existing execution scope retires
             // it; successful module_put supplies the new exported Lua value.
             db.save(Role::Definition, &id, &Definition::Module {
+                display_dimension: None,
+                display_view: None,
                 name:name.into(), path:path.into(), code:current.clone(), value:None,
                 exports:db.cell_module_exports(name)?, barrier_reads:db.module_barrier_reads(name)?,
                 requires:policy.imports.clone(), conservative:policy.conservative.clone(),
@@ -235,11 +242,13 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
         return Ok(match cached {
             Some(ModuleRecord {
                 value,
+                display_dimension,
+                display_view,
                 path: cached_path,
                 code,
                 ..
             }) if cached_path == path && code == current => {
-                json!({"id":id,"value":value,"policy":policy})
+                json!({"id":id,"value":value,"display_dimension":display_dimension,"display_view":display_view,"policy":policy})
             }
             _ => json!({"id":id,"policy":policy}),
         });
@@ -266,11 +275,22 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             .map(|policy| policy.imports)
             .unwrap_or_default()
     };
+    let display_dimension:Option<CellInput>=serde_json::from_value(request["display_dimension"].clone()).map_err(|e|crate::CoreError::Invalid(e.to_string()))?;
+    let display_dimension=match display_dimension {
+        Some(CellInput::Cell(cell))=> {
+            let key=CellNameKey{domain:None,namespace:"@project/module-returns".into(),name:name.into()};
+            db.cell_bind(&key.namespace,&key.name,&CellName{source:None,cell,metadata:json!({"declared_by":name,"declaration_phase":"module","definition":{"path":path,"line":1}})})?;
+            Some(CellInput::Name(key))
+        },
+        other=>other,
+    };
     let code = code_version(db, path, &mut HashSet::new())?;
     db.save(
         Role::Definition,
         &id,
         &Definition::Module {
+            display_dimension: display_dimension.clone(),
+            display_view: serde_json::from_value(request["display_view"].clone()).map_err(|e|crate::CoreError::Invalid(e.to_string()))?,
             name: name.into(),
             path: path.into(),
             code,
@@ -279,8 +299,8 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             requires,
             // Code observations belong to the workspace, but values of a
             // disposable project must never become durable module exports.
-            value: Some(request["value"].as_u64().ok_or("missing module value")?)
-                .filter(|id| !crate::project_stores::temporary(*id)),
+            value: if display_dimension.is_some() {None}else {Some(request["value"].as_u64().ok_or("missing module value")?)
+                .filter(|id| !crate::project_stores::temporary(*id))},
             conservative,
         },
     )?;
@@ -304,6 +324,22 @@ fn index_module(db:&Store,name:&str,file_id:u64,id:u64)->Result<()> {
 }
 
 impl Store {
+    pub(crate) fn module_return(&self,path:&str)->Result<Option<(CellInput,Option<crate::scope::Import>)>> {
+        let path=self.canonical_file_path(path);
+        for row in self.module_inventory()?["modules"].as_array().into_iter().flatten() {
+            if row["path"].as_str().map(|p|self.canonical_file_path(p)).as_deref()!=Some(path.as_str()) {continue;}
+            let Some(file)=self.source_record(row["path"].as_str().ok_or("missing module path")?)? else {return Ok(None)};
+            if file.disk_hash.is_none() {return Ok(None);}
+            // A previous return is not evidence that it is independent of a
+            // syntax error in the current saved file. Refuse the whole return.
+            if !file.syntax.is_empty() {return Err("saved file has syntax errors; returned dimension is unavailable".into());}
+            let name=row["name"].as_str().ok_or("missing module name")?;
+            let Some(id)=self.find_selected_id(Role::Definition,&format!("module:{name}"))? else {continue};
+            if let Some(Definition::Module{display_dimension:Some(value),display_view,..})=self.load(Role::Definition,&id)? {return Ok(Some((value,display_view)));}
+        }
+        Ok(None)
+    }
+
     /// A cached execution still reads the saved source of its imported code.
     /// These are command-local conflict guards, with no persisted record edges.
     pub(super) fn observe_module_sources(&self, name: &str) -> Result<()> {
@@ -613,6 +649,8 @@ mod code_observation_tests {
             Role::Definition,
             &id,
             &Definition::Module {
+                display_dimension: None,
+                display_view: None,
                 name: "unknown".into(),
                 path: "missing.lua".into(),
                 code: "unknown".into(),
@@ -625,5 +663,33 @@ mod code_observation_tests {
         )
         .unwrap();
         assert!(!cell_exports(&db, id, &mut HashSet::new()).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod returned_dimension_tests {
+    use super::*;
+    use crate::semantic_plan::{Type,identity::{BaseIdentity,BuiltinKind},values::{Completed,StaticType,SetPlan,Value as OwnedValue}};
+    #[test]
+    fn anonymous_module_return_uses_export_users_and_retires_with_its_module() {
+        let root=std::env::temp_dir().join(format!("typeql-return-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&root).unwrap();let path=root.join("model.lua");std::fs::write(&path,"return true\n").unwrap();
+        let db=Store::memory().unwrap();db.prepare(root.to_str().unwrap(),"engine").unwrap();db.file(path.to_str().unwrap()).unwrap();
+        let dtype=Type::Base(BaseIdentity::Builtin(BuiltinKind::Number));
+        let cell=db.cell_put(&CellFormula{operation:"anonymous-return-fixture".into(),inputs:vec![],literals:json!(1)}).unwrap();
+        db.cell_complete(&cell,&Completed::new(OwnedValue::Set{plan:SetPlan::Static(dtype.clone()),source:None},StaticType::Set(dtype)).unwrap()).unwrap();
+        db.saved_names_begin("model").unwrap();db.saved_name_scope("model",false,true).unwrap();
+        evaluate(&db,&json!({"method":"module_put","name":"model","path":path,"display_dimension":CellInput::Cell(cell.clone()),"requires":[],"conservative":[]})).unwrap();
+        db.cell_names_finish().unwrap();db.saved_names_end();db.cell_collect_garbage().unwrap();
+        assert_eq!(db.cell_refcount(&cell).unwrap(),1);
+        let (CellInput::Name(key),_)=db.module_return(path.to_str().unwrap()).unwrap().unwrap() else {panic!("return must retain a live Name")};
+        assert!(db.cell_module_exports("model").unwrap().contains(&key));assert_eq!(db.cell_name(&key.namespace,&key.name).unwrap().unwrap().cell,cell);
+        let cached=evaluate(&db,&json!({"method":"module_get","name":"model","path":path})).unwrap();assert_eq!(cached["display_dimension"],json!(CellInput::Name(key.clone())));assert!(cached["value"].is_null());
+        db.saved_names_begin("model").unwrap();db.saved_name_scope("model",false,true).unwrap();
+        let value=db.allocate().unwrap();db.save(Role::Definition,&value,&Definition::Literal{value:json!(true)}).unwrap();
+        evaluate(&db,&json!({"method":"module_put","name":"model","path":path,"value":value,"requires":[],"conservative":[]})).unwrap();
+        db.cell_names_finish().unwrap();db.saved_names_end();db.cell_collect_garbage().unwrap();
+        assert!(db.cell_name(&key.namespace,&key.name).unwrap().is_none());assert!(db.cell_formula(&cell).unwrap().is_none());assert!(db.module_return(path.to_str().unwrap()).unwrap().is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

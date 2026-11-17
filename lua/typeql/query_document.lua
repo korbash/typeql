@@ -5,6 +5,7 @@ local metric = require("typeql.metric")
 local M = {}
 
 function M.document(value, title, options)
+  assert(not require("typeql.dimensions.set").is(value), "dimension display requires a saved file or expression scope; use Explorer display")
   options = options or {}
   local documentation = options.inspection or require("typeql.inspection").describe(value, { path = options.path, name = options.name, context = options.context, scope=options.scope })
   value=require("typeql.dimensions.core").unwrap(value)

@@ -857,6 +857,8 @@ mod saved_wave_tests {
                 Role::Definition,
                 &id,
                 &crate::storage::facade::Definition::Module {
+                    display_dimension: None,
+                    display_view: None,
                     name: name.into(),
                     path: format!("/{name}.lua"),
                     code: "test".into(),
@@ -1012,6 +1014,8 @@ mod side_effect_exports_tests {
             Role::Definition,
             &id,
             &crate::storage::facade::Definition::Module {
+                display_dimension: None,
+                display_view: None,
                 name: "consumer".into(),
                 path: "/consumer.lua".into(),
                 code: "test".into(),

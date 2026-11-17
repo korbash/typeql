@@ -164,12 +164,7 @@ impl Graph {
     /// Read the ordinary selector without publishing an inspection cell or Scope.
     pub(super) fn editor_candidates(&self, request:&Value)->Result<Value> {
         let receiver=match request["receiver_cell"].as_str() {Some(cell)=>CellId(cell.into()),None=>self.reference_cell(&request["receiver"])?};
-        let key=Self::file_scope_key(request);
-        let formula=CellFormula{operation:"lookup-read".into(),inputs:vec![crate::storage::CellInput::Cell(receiver)],
-            literals:json!({"lookup":{"method":"interface","file_scope":key}})};
-        let mut evaluator=cell_evaluator()?;
-        let decision=evaluator.select_decision(&formula,|key|crate::context::with(|c|c.store.cell_selector_bindings(key)),
-            |cell|crate::context::with(|c|Ok((c.store.cell_formula(cell)?.ok_or("missing editor input")?,c.store.cell_result_required(cell)?))))?;
+        let decision=crate::context::with(|c|crate::dimension_display::select(&c.store,&receiver,&request["scope"]))?;
         let mut candidates=Vec::new();
         for (index,(key,cell)) in decision.candidates.iter().enumerate() {
             let binding=crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.storage_name()))?.into_iter().find(|binding|binding.cell==*cell).ok_or("missing editor candidate")?;

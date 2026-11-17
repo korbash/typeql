@@ -31,6 +31,7 @@ function M.fact_state(x) return facts[x] end
 function M.is_expr(x) return type(x)=='table' and es[x]~=nil end
 function M.state(x) return assert(es[x] or ds[x],'expected a dimension or metric') end
 function M.stored_owner(x) return ds[x] end
+function M.qualified_namespace(x) return qualified[x] and qualified[x].namespace end
 function M.qualified_receiver(x) return qualified[x] and qualified[x].receiver end
 function M.symbol_dimension(value,state)
   ds[value]=setmetatable(state,{__index=function(_,key)

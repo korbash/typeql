@@ -10,6 +10,7 @@ pub fn file_namespace_name(path: &str, root: &str) -> String {
     format!("file:{}", path.strip_suffix(".lua").unwrap_or(&path))
 }
 mod read_model;
+mod dimension_display;
 pub use read_model::PublishedModel;
 pub const SEMANTICS_VERSION: u32 = storage::SEMANTICS_VERSION;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

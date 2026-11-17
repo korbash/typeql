@@ -224,6 +224,8 @@ mod tests {
             Role::Definition,
             &module,
             &crate::storage::facade::Definition::Module {
+                display_dimension: None,
+                display_view: None,
                 name: "model".into(),
                 path: "/model.lua".into(),
                 code: "test".into(),

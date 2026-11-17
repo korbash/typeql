@@ -201,6 +201,8 @@ mod tests {
             Role::Definition,
             &id,
             &Definition::Module {
+                display_dimension: None,
+                display_view: None,
                 name: name.into(),
                 path: format!("/{name}.lua"),
                 code: "fixture".into(),

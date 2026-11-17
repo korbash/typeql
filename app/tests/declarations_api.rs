@@ -131,3 +131,124 @@ fn builtin_unit_accepts_receiver_publication() {
 }
 
 include!("support/domain_selection.rs");
+
+fn display(model:&Model,path:&str)->Value {
+ model.rpc("typeql/explorer",json!({"args":["--explorer",json!({"method":"display","selector":{"path":model.0.join(path)}}).to_string()]}))
+}
+fn column_names(display:&Value)->Vec<&str> {display["columns"].as_array().unwrap().iter().map(|column|column["name"].as_str().unwrap()).collect()}
+
+#[test]
+fn d9_returned_dimension_uses_request_scope_and_direct_imported_names() {
+ let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension(tq.Number);ns.User=tq.dimension(tq.Number);local Item=ns.Item;tq.set_default_namespace(ns);tq.use(ns);Item:declare('id',tq.Number,{inverse=true});Item:declare('amount',tq.Number);Item:declare('optional',tq.String,{nullable=true});Item:declare('buyer',ns.User);ns.User:declare('email',tq.String);Item.total=Item.amount+1;return Item";
+ let model=Model::new(&[("demo/model.lua",provider),("demo/view.lua","local tq=require('typeql');local Item=require('demo.model');tq.use('core',{only={'amount','optional','buyer','total'},hide={'amount'},rename={total='sum'},prefix='out_',suffix='_v'});return Item")]);
+ let first=model.rebuild();assert_eq!(first["errors"],json!([]),"{first}");
+ let original=display(&model,"demo/model.lua");
+ assert_eq!(column_names(&original),vec!["amount","buyer","id","optional","total"]);
+ // Load the view as part of the saved model, then show its returned set.
+ let main=provider.replace("return Item","require('demo.view');return Item");
+ // Avoid a runtime require cycle: view addresses the namespace, not provider code.
+ fs::write(model.0.join("demo/view.lua"),"local tq=require('typeql');tq.use('core',{only={'optional','buyer','total'},rename={total='sum'},prefix='out_',suffix='_v'});return tq.namespace('core').Item").unwrap();
+ let report=model.save("demo/model.lua",&main);assert_eq!(report["errors"],json!([]),"{report}");
+ let shown=display(&model,"demo/view.lua");
+ assert_eq!(column_names(&shown),vec!["out_buyer_v","out_optional_v","out_sum_v"]);
+ assert_eq!(shown["dimension"],original["dimension"],"display scope must not alter the returned set or its identity");
+ assert_eq!(shown["columns"][0]["value"]["kind"],"reference");
+ assert!(shown["columns"][0]["value"].get("label").is_none());
+ assert!(shown["columns"][0].get("columns").is_none());
+ assert_eq!(shown["columns"][1]["nullable"],true);
+ assert_eq!(shown["columns"][2]["binding"]["exported_name"],"total");
+ let before=model.rpc("typeql/rebuild",json!({}));
+ for _ in 0..3 {assert_eq!(display(&model,"demo/view.lua"),shown);}
+ let after=model.rpc("typeql/rebuild",json!({}));
+ assert_eq!(before["names"],after["names"]);
+ assert_eq!(after["attempt"]["modules_executed"],0);
+ assert_eq!(after["attempt"]["new_cells"],0);
+ let out=model.command(&["preview","--explorer",&json!({"method":"display","selector":{"path":model.0.join("demo/view.lua")}}).to_string()]);
+ assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
+ assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(),shown);
+}
+
+#[test]
+fn d9_qualified_return_and_saved_expression_choose_the_explicit_namespace_view() {
+ let source=format!("{SETUP}Item:declare('a',tq.Number);Item.total=Item.with_namespace(ns).a+1;return Item.with_namespace(ns:only{{'total'}}:rename{{total='answer'}}:prefix('v_'))");
+ let model=Model::new(&[("demo/model.lua",&source)]);let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{report}");
+ let shown=display(&model,"demo/model.lua");assert_eq!(column_names(&shown),vec!["v_answer"]);
+ let row=report["names"].as_array().unwrap().iter().find(|row|row[0]=="core"&&row[1]=="Item").unwrap();
+ let request=json!({"method":"display","selector":{"saved":{"cell":row[2]["cell"],"namespace":"core","name":"Item"}},"scope":{"path":model.0.join("demo/model.lua"),"namespace":"core","views":[{"only":["a"]}]}});
+ let explicit=model.rpc("typeql/explorer",json!({"args":["--explorer",request.to_string()]}));
+ assert_eq!(column_names(&explicit),vec!["a"]);assert_eq!(shown["dimension"],explicit["dimension"]);
+ let none=model.save("demo/model.lua",&source.replace("tq.use(ns);", "").replace("return Item.with_namespace(ns:only{'total'}:rename{total='answer'}:prefix('v_'))","return Item"));
+ assert_eq!(none["errors"],json!([]),"{none}");assert!(column_names(&display(&model,"demo/model.lua")).is_empty());
+}
+
+#[test]
+fn d9_ambiguity_is_an_error_and_inapplicable_names_are_not_columns() {
+ let source=format!("{SETUP}Item:declare('a',tq.Number);local other=tq.namespace('other');Item.with_namespace(other):declare('a',tq.Number);tq.use(other);return Item");
+ let model=Model::new(&[("demo/model.lua",&source)]);assert_eq!(model.rebuild()["errors"],json!([]));
+ let out=model.command(&["preview","--explorer",&json!({"method":"display","selector":{"path":model.0.join("demo/model.lua")}}).to_string()]);
+ assert!(!out.status.success());let error=String::from_utf8_lossy(&out.stderr);assert!(error.contains("ambiguous metric a")&&error.contains("core")&&error.contains("other"),"{error}");
+ let report=model.save("demo/model.lua",&source.replace("tq.use(other);", ""));assert_eq!(report["errors"],json!([]));assert_eq!(column_names(&display(&model,"demo/model.lua")),vec!["a"]);
+}
+
+#[test]
+fn d9_namespace_changes_refresh_columns_without_reexecuting_the_saved_reader() {
+ let provider=format!("{SETUP}Item:declare('a',tq.Number);require('demo.view');return Item");
+ let view="local tq=require('typeql');tq.use('core',{prefix='v_'});return tq.namespace('core').Item";
+ let model=Model::new(&[("demo/model.lua",&provider),("demo/view.lua",view)]);assert_eq!(model.rebuild()["errors"],json!([]));
+ let before=display(&model,"demo/view.lua");assert_eq!(column_names(&before),vec!["v_a"]);
+ let report=model.save("demo/model.lua",&provider.replace("require('demo.view')","Item:declare('late',tq.String,{nullable=true});require('demo.view')"));assert_eq!(report["errors"],json!([]),"{report}");
+ assert_eq!(report["attempt"]["modules_executed"],1,"{report}");
+ let after=display(&model,"demo/view.lua");assert_eq!(column_names(&after),vec!["v_a","v_late"]);assert_eq!(before["dimension"],after["dimension"]);
+ // Reopening the owner restores the same current module descriptor.
+ assert!(model.command(&["owner","stop"]).status.success());assert_eq!(display(&model,"demo/view.lua"),after);
+}
+
+#[test]
+fn d9_anonymous_return_preserves_the_exact_set_through_reuse_reopen_and_replacement() {
+ let source=format!("{SETUP}Item:declare('amount',tq.Number);ns.Other=tq.dimension(tq.Number);ns.Third=tq.dimension(tq.Number);return Item | ns.Other");
+ let model=Model::new(&[("demo/model.lua",&source)]);let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{report}");
+ let first=display(&model,"demo/model.lua");let cell=first["dimension"]["cell"].clone();assert_eq!(column_names(&first),vec!["amount"]);
+ assert!(model.command(&["owner","stop"]).status.success());assert_eq!(display(&model,"demo/model.lua"),first);
+ let report=model.save("demo/model.lua",&source.replace("return Item | ns.Other","return Item | ns.Third"));assert_eq!(report["errors"],json!([]),"{report}");
+ let second=display(&model,"demo/model.lua");assert_ne!(second["dimension"]["cell"],cell);assert_ne!(second["dimension"]["source"],first["dimension"]["source"]);
+ let report=model.save("demo/model.lua","return true");assert_eq!(report["errors"],json!([]));
+ let out=model.command(&["preview","--explorer",&json!({"method":"display","selector":{"path":model.0.join("demo/model.lua")}}).to_string()]);assert!(!out.status.success());
+ assert!(report["names"].as_array().unwrap().iter().all(|row|row[0]!="@project/module-returns"));
+}
+
+#[test]
+fn d9_partial_metric_is_nullable_without_narrowing_the_returned_dimension() {
+ let source=format!("{SETUP}ns.Bot=tq.dimension(tq.Number,{{parent=Item}});ns.Bot:declare('bot_value',tq.String);Item:declare('id',tq.Number,{{inverse=true}});return Item");
+ let model=Model::new(&[("demo/model.lua",&source)]);assert_eq!(model.rebuild()["errors"],json!([]));
+ let full=display(&model,"demo/model.lua");assert_eq!(column_names(&full),vec!["bot_value","id"]);assert_eq!(full["columns"][0]["nullable"],true);assert_eq!(full["columns"][0]["applicability"],"partial");
+ let report=model.save("demo/model.lua",&source.replace("tq.use(ns);","tq.use(ns,{only={'bot_value'}});"));assert_eq!(report["errors"],json!([]));
+ let hidden=display(&model,"demo/model.lua");assert_eq!(column_names(&hidden),vec!["bot_value"]);assert_eq!(hidden["dimension"],full["dimension"],"hiding ID and adding a nullable column never projects or merges the row set");
+}
+
+#[test]
+fn d9_legacy_query_documents_cannot_unwrap_dimensions_into_another_display_path() {
+ let model=Model::new(&[("demo/model.lua","return true")]);
+ let out=model.raw("local tq=require('typeql');local ok,error=pcall(require('typeql.query_document').document,tq.Number);assert(not ok and tostring(error):find('saved file or expression scope',1,true));print('ok')");
+ assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn d9_invalid_saved_source_never_displays_its_previous_return() {
+ let source=format!("{SETUP}Item:declare('a',tq.Number);return Item");
+ let model=Model::new(&[("demo/model.lua",&source)]);assert_eq!(model.rebuild()["errors"],json!([]));let before=display(&model,"demo/model.lua");
+ let broken=model.save("demo/model.lua",&source.replace("return Item","local broken = ("));assert!(!broken["errors"].as_array().unwrap().is_empty());
+ let out=model.command(&["preview","--explorer",&json!({"method":"display","selector":{"path":model.0.join("demo/model.lua")}}).to_string()]);assert!(!out.status.success());
+ assert_eq!(model.save("demo/model.lua",&source)["errors"],json!([]));assert_eq!(display(&model,"demo/model.lua"),before);
+}
+
+#[test]
+fn d9_cached_return_keeps_its_live_name_when_a_consumer_is_replayed() {
+ let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.A=tq.dimension(tq.Number);ns.B=tq.dimension(tq.Number);tq.set_default_namespace(ns);ns.A:declare('value',tq.Number);ns.B:declare('value',tq.String);ns.Selected=ns.A;return ns.Selected";
+ let consumer="local tq=require('typeql');local value=require('demo.provider');tq.use('core');local f=assert(io.open('executions','ab'));f:write('x');f:close();tq.namespace('out').Saved=value;return value";
+ let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/provider.lua",provider),("demo/consumer.lua",consumer)]);assert_eq!(model.rebuild()["errors"],json!([]));
+ assert!(model.command(&["owner","stop"]).status.success());
+ let replay=model.save("demo/consumer.lua",&consumer.replace("write('x')","write('y')"));assert_eq!(replay["errors"],json!([]),"{}",replay["errors"]);
+ let alias=replay["names"].as_array().unwrap().iter().find(|row|row[0]=="out"&&row[1]=="Saved").unwrap();assert_eq!(alias[2]["source"]["namespace"],"core");assert_eq!(alias[2]["source"]["name"],"Selected");
+ let changed=model.save("demo/provider.lua",&provider.replace("ns.Selected=ns.A","ns.Selected=ns.B"));assert_eq!(changed["errors"],json!([]),"{}",changed["errors"]);
+ assert_eq!(fs::read(model.0.join("executions")).unwrap(),b"xy");let shown=display(&model,"demo/consumer.lua");assert_eq!(column_names(&shown),vec!["value"]);assert_eq!(shown["columns"][0]["type"]["name"],"String");
+}

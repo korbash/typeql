@@ -144,6 +144,10 @@ impl PublishedModel {
                 }
                 _ => return Ok(Value::Null),
             };
+            if packet["method"]=="display" {
+                let result=engine.with(||crate::dimension_display::read(&store,&engine,&packet))?;
+                return Ok(json!({"result":result,"revision":store.read_revision()}));
+            }
             if packet["selector"].get("locator").is_some() {
                 return Err("Ссылки на выражения из редактора временно недоступны.".into());
             }
@@ -410,12 +414,12 @@ fn apply_binding(descriptor:&mut Value,binding:&Value) {
 
 /// One transient inventory per pinned request, from current file Scope and Names.
 /// Lua locals and declaration source names never supply visible aliases.
-struct TypePresentation {
+pub(crate) struct TypePresentation {
     aliases: Vec<Value>,
     boolean: String,
 }
 impl TypePresentation {
-    fn current(engine: &crate::Engine, store: &Store, path: &str) -> Result<Self, CoreError> {
+    pub(crate) fn current(engine: &crate::Engine, store: &Store, path: &str) -> Result<Self, CoreError> {
         let entries = engine.request(json!({"operation":"module_graph","method":"file_entries","scope":{"path":path},"types":true}))?;
         let mut aliases = Vec::new();
         for entry in entries.as_array().into_iter().flatten() {
@@ -432,7 +436,7 @@ impl TypePresentation {
         })))?;
         Ok(Self { aliases, boolean })
     }
-    fn owned(&self,engine:&crate::Engine,store:&Store,dtype:&crate::semantic_plan::Type)->Result<Value,CoreError> {
+    pub(crate) fn owned(&self,engine:&crate::Engine,store:&Store,dtype:&crate::semantic_plan::Type)->Result<Value,CoreError> {
         use crate::semantic_plan::{Type,identity::BaseIdentity,values::StaticType};
         // Definition fallback only: visible alias spelling is still chosen by
         // describe from the exact saved file Scope. No global alias search.

@@ -221,6 +221,10 @@ pub(super) enum Definition {
         factory_id: Option<u64>,
     },
     Module {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_view: Option<crate::scope::Import>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_dimension: Option<CellInput>,
         name: String,
         path: String,
         code: String,

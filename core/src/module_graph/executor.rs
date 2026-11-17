@@ -80,6 +80,21 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
     crate::context::with(|c| {
         let mut graph = c.module_graph.borrow_mut();
         match request["method"].as_str().unwrap_or("") {
+            "module_dimension_view" => {
+                graph.flush()?;
+                let input:crate::storage::CellInput=serde_json::from_value(request["input"].clone()).map_err(|e|CoreError::Invalid(e.to_string()))?;
+                let view=match input {
+                    crate::storage::CellInput::Name(key)=> {
+                        let view=graph.name_view(&key)?;
+                        let mut descriptor=c.store.read_definition(view)?;
+                        descriptor["name_reference"]=json!(key);
+                        c.views.borrow_mut().insert(view,descriptor);
+                        view
+                    },
+                    crate::storage::CellInput::Cell(cell)=>graph.cell_view(&cell,None)?,
+                };
+                Ok(json!(view))
+            },
             "editor_candidates" => {graph.flush()?;graph.editor_candidates(request)},
             "file_entries" => {graph.flush()?;graph.file_entries(request)},
             "namespace_catalog" => {graph.flush()?;graph.namespace_catalog()},
@@ -151,9 +166,11 @@ pub(crate) fn single(mut request: Value) -> Result<Value> {
     if request["operation"]=="module_graph" && request["method"]=="cell_identity" {return execute(&request);}
     // The typed memo argument codec resolves its own object references. Keep
     // explicit Name facts intact instead of projecting them to type keys here.
+    let display=if request["operation"]=="storage" && request["method"]=="module_put" {request.get_mut("display_dimension").map(std::mem::take).filter(|value|!value.is_null()).map(|reference|crate::context::with(|c|c.module_graph.borrow().returned_reference(&reference))).transpose()?}else{None};
     let arguments=if request["operation"]=="storage" && request["method"]=="constructor_get" {request.get_mut("arguments").map(std::mem::take)}else{None};
     let mut request = crate::context::with(|c| c.module_graph.borrow().resolve(&request))?;
     if let Some(arguments)=arguments {request["arguments"]=arguments;}
+    if let Some(display)=display {request["display_dimension"]=json!(display);}
     if request["operation"] == "storage" && request["method"] == "source_symbol" {
         let proposed = text(&request["proposed"])?;
         request["proposed"] = json!(crate::context::with(|c| c

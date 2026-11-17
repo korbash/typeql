@@ -60,18 +60,23 @@ function M.new(failures,retry_modules,read_only)
     if failures and failures[name] then error(failures[name],0) end
     local info=native.request{operation='storage',method='module_get',name=name,path=path}
     local definitions=require('typeql.runtime.definitions')
-    local cached=(info.last_good or not force) and info.value and info.value~=require('typeql.json').null
+    local cached=(info.last_good or not force) and ((info.display_dimension and info.display_dimension~=require('typeql.json').null) or (info.value and info.value~=require('typeql.json').null))
     if cached then
       native.request{operation='catalog',method='restore'}
       local ok,value=pcall(function()
-        local value=definitions.get(info.value,true)
+        local value
+        if info.display_dimension and info.display_dimension~=require('typeql.json').null then
+          local reference=native.request{operation='module_graph',method='module_dimension_view',input=info.display_dimension}
+          value=definitions.get_reference(reference)
+          if info.display_view and info.display_view~=require('typeql.json').null then value=value.with_namespace(require('typeql.namespaces').restore_view(info.display_view)) end
+        else value=definitions.get(info.value,true) end
         return value
       end)
       if ok then
         self.modules[name]=value;self.module_ids[name]=info.id
         return value
       end
-      if info.last_good then error(value,0) end
+      if info.last_good or (info.display_dimension and info.display_dimension~=require('typeql.json').null) then error(value,0) end
     end
     self.loading[name]=true
     local compiled_source
@@ -106,10 +111,13 @@ function M.new(failures,retry_modules,read_only)
     -- Runtime-only modules retain their actual values in this command, not
     -- saved callable facades or constructor memo entries.
     local cacheable,value=false
-    if not self.read_only then cacheable,value=pcall(definitions.publish,result,'@module:'..name,true) end
+    local dimension_return=require('typeql.dimensions.set').is(result)
+    if not self.read_only then
+      if dimension_return then cacheable=true else cacheable,value=pcall(definitions.publish,result,'@module:'..name,true) end
+    end
     M.flush(self,path)
     if cacheable and not self.read_only then
-      local id=native.request{operation='storage',method='module_put',name=name,path=path,value=value,conservative=info.policy.conservative,requires=info.policy.imports}
+      local id=native.request{operation='storage',method='module_put',name=name,path=path,value=value,display_dimension=dimension_return and require('typeql.runtime.declarations').reference(result) or nil,display_view=(function() local ns=require('typeql.dimensions.core').qualified_namespace(result);if ns then local state=require('typeql.namespaces').state(ns);return {namespace=state.namespace or state.name,views=state.views or require('typeql.json').array()} end end)(),conservative=info.policy.conservative,requires=info.policy.imports}
       self.module_ids[name]=id
     else
       if not self.read_only then native.request{operation='storage',method='observe_effect',event='module.opaque'} end

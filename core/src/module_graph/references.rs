@@ -26,6 +26,24 @@ pub(crate) fn check_references(references: &[Value]) -> Result<()> {
     })
 }
 impl Graph {
+    pub(super) fn returned_reference(&self,reference:&Value)->Result<crate::storage::CellInput> {
+        use crate::{storage::{CellInput,CellNameKey},semantic_plan::{values::StaticType,Type,identity::BaseIdentity}};
+        if let Some(key)=reference.get("$typeql_name") {return Ok(CellInput::Name(serde_json::from_value(key.clone()).map_err(|e|CoreError::Invalid(e.to_string()))?));}
+        // Capturing a return is construction: an anonymous type key must have
+        // its ordinary owned result before module metadata can retain it.
+        let resolved=self.resolve(reference)?;
+        let cell=if let Some(key)=resolved.as_str() {self.type_cell(key)?}else{self.reference_identity(reference)?};
+        if let Some(id)=resolved.as_u64() {
+            let spec=crate::context::with(|c|c.store.read_definition(id))?;
+            if let Some(key)=spec.get("name_reference").filter(|key|key.is_object()) {return Ok(CellInput::Name(serde_json::from_value(key.clone()).map_err(|e|CoreError::Invalid(e.to_string()))?));}
+        }
+        if let StaticType::Set(Type::Base(BaseIdentity::Declared(declaration)))=crate::context::with(|c|c.store.cell_result_required(&cell))?.r#type {
+            let key=CellNameKey{domain:None,namespace:declaration.namespace,name:declaration.name};
+            if crate::context::with(|c|c.store.cell_name(&key.namespace,&key.storage_name()))?.is_some_and(|binding|binding.cell==cell) {return Ok(CellInput::Name(key));}
+        }
+        Ok(CellInput::Cell(cell))
+    }
+
     /// References diagnose the immutable operation result, including transient views.
     fn error_message(&self, id: u64) -> Result<Option<String>> {
         let Some(cell) = self.cells.get(&id) else { return Ok(None); };

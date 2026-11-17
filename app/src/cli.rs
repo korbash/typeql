@@ -395,6 +395,12 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         println!("{report}");
         return Ok(if command == "check" && errors { 1 } else { 0 });
     }
+    if command == "preview" && args.first().is_some_and(|arg|arg=="--explorer")
+        && args.get(1).and_then(|arg|serde_json::from_str::<Value>(arg).ok()).is_some_and(|packet|packet["method"]=="display") {
+        let model=crate::model_builder::ModelBuilder::shared(w)?;
+        println!("{}",model.execute_saved("explorer",json!({"args":args}),None,||false)?);
+        return Ok(0);
+    }
     if command == "doctor" {
         let read_json = |path| {
             fs::read(path)
