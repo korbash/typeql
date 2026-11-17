@@ -439,6 +439,9 @@ impl Store {
         values: Vec<Name>,
     ) -> Result<()> {
         if values.len()>1 {return Err(crate::CoreError::Internal(format!("multiple bindings for {scope}.{name}")));}
+        // Replayed publication is not a mutation. Compare against the current
+        // draft, so real intermediate changes remain touched even if reversed.
+        if canonical_key(&self.cell_candidates(scope,name)?)?==canonical_key(&values)? {return Ok(());}
         if scope != "@sdk" {
             if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
                 let key = (scope.into(), name.into());
