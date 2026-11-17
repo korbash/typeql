@@ -87,31 +87,6 @@ fn line_of(source: &str, needle: &str) -> u64 {
     at(source, needle).0 as u64
 }
 
-// ---- C. Graph (current model API at step 2) ----
-
-const ITEMS: &str = "local tq=require('typeql')\nreturn function()\nlocal p=tq.project()\nlocal Item=p:dimension('Item',tq.Number)\nlocal a=p:metric(Item,'a',tq.Number)\nlocal b=p:metric(Item,'b',tq.Number)\nlocal total=p:metric(Item,'total',tq.Number,function(i) return i.a+i.b end)\nreturn {project=p,Item=Item}\nend\n";
-fn items(source: &str) -> Lsp {
-    let lsp = project("demo.model", &[("demo/model.lua", source)]);
-    lsp.rebuild();
-    lsp
-}
-fn cell(report: &Value, name: &str) -> Value {
-    let cells = report["cells"]["demo.model"].as_object().unwrap();
-    let (_, id) = cells
-        .iter()
-        .find(|(key, _)| key.ends_with(&format!("::{name}")))
-        .unwrap_or_else(|| panic!("no cell named {name}: {report}"));
-    id.clone()
-}
-
-
-
-
-
-
-
-
-
 #[test]
 #[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c4_graph_only_invalid_result_is_diagnostic_and_cli_failure() {
@@ -507,20 +482,6 @@ fn c2_named_factory_outputs_keep_the_original_symbolic_name() {
 
 
 
-fn assert_probe_reads_current_right(lsp:&mut Lsp,right:&Value) {
-    let probe=owned_name_cell(&lsp.report(),"demo.left","probe");
-    let probe=lsp.inspect(88,json!({"cell":probe}));
-    assert!(probe["result"]["value"]["Metric"].is_object(),"{probe}");
-    let body=lsp.inspect(89,json!({"cell":probe["formula"]["inputs"][1]["Cell"]}));
-    let member=lsp.inspect(90,json!({"cell":body["formula"]["inputs"][0]["Cell"]}));
-    assert_eq!(member["formula"]["operation"],"member");
-    assert!(member["formula"]["inputs"].as_array().unwrap().iter().any(|input|input["Cell"]==*right),"actual dereference must use the current right declaration: {member}");
-    assert!(member["result"]["value"]["Metric"].is_object(),"{member}");
-}
-
-
-
-
 fn owned_name_cell(report: &Value, module: &str, name: &str) -> Value {
     report["names"].as_array().unwrap().iter().find(|row|row[1]==name && row[2]["metadata"]["declared_by"]==module).unwrap_or_else(||panic!("missing owned {module}.{name}: {report}"))[2]["cell"].clone()
 }
@@ -805,50 +766,6 @@ fn d3_import_views_chains_and_explicit_reexport_without_transitivity() {
             "line {line} must not resolve: {errors:?}"
         );
     }
-}
-
-#[test]
-#[ignore = "step 4"]
-fn d5_selection_specificity_conflicts_and_locals_over_imports() {
-    let names = "local tq=require('typeql')\nlocal core=tq.namespace 'core'\ncore.Email=tq.dimension(tq.Number)\ncore.BotUser=tq.dimension(tq.Number)\ncore.User=core.Email|core.BotUser\ncore.name=tq.metric(core.User,tq.String)\nlocal bots=tq.namespace 'bots'\nbots.name=tq.metric(core.BotUser,tq.String)\nlocal other=tq.namespace 'other'\nother.name=tq.metric(core.User,tq.String)\n";
-    let consumer = "local tq=require('typeql')\nlocal core=tq.namespace 'core'\ntq.use 'core'\ntq.use 'bots'\n\
-        local b=core.BotUser.name\nlocal u=core.User.name\nlocal e=(core.Email|core.BotUser).name\n\
-        do local own=tq.metric(core.User,'name',tq.String);local l=core.User.name end\n\
-        do tq.use 'core';tq.use 'other';local c=core.User.name end\n";
-    let mut lsp = project(
-        "main",
-        &[
-            ("main.lua", "require('names')\nrequire('consumer')\n"),
-            ("names.lua", names),
-            ("consumer.lua", consumer),
-        ],
-    );
-    let errors = lsp.errors();
-    let mut pick = |id, needle: &str| {
-        let (line, character) = at(consumer, needle);
-        lsp.definition(id, "consumer.lua", line, character + needle.len() - 4)
-    };
-    let (core_name, bot_name) = (line_of(names, "core.name="), line_of(names, "bots.name="));
-    assert_eq!(
-        pick(2, "core.BotUser.name"),
-        Some(bot_name),
-        "narrower domain wins"
-    );
-    assert_eq!(
-        pick(3, "u=core.User.name"),
-        Some(core_name),
-        "full before partial"
-    );
-    assert_eq!(pick(4, "core.BotUser).name"), Some(core_name));
-    assert_eq!(
-        pick(5, "l=core.User.name"),
-        Some(line_of(consumer, "local own")),
-        "local over import"
-    );
-    assert!(
-        errors.contains("conflict") && errors.contains("names.lua"),
-        "{errors}"
-    );
 }
 
 #[test]

@@ -1,0 +1,1126 @@
+# Матрица решений по тестам миграции
+
+Инвентаризация после базы `be29a851c5b32af1f5bb88e308023e760dddb229`.
+Дополняет [план §1](migration-plan.md#1-тесты-что-удалить-или-переписать).
+Это classification/inventory, **не полный semantic audit**. «Оставить» означает
+сохранить существующее покрытие до предметного чтения и переноса, а не признать
+его целевым или успешно выполненным. Решение принимается по контракту тела,
+не по имени теста; широкие группы ниже обозначают очередь разбора, не разрешение
+на автоматическое удаление. Rust перечислен по буквальным атрибутам тестов
+(включая async test); Lua — по каждому файлу `spec/*.lua`, с перечнем it/it.skip.
+Helper/fixture без it сохраняется с владельцем дальнейшего переноса.
+
+## Прочитанные и удалённые тела этой порции
+
+| Тест | Причина / активный контракт |
+|---|---|
+| `spec/warmup_spec.lua: keeps restored SDK source addresses outside the model lexical scope` | удалить, шаг 4. Чистый механизм scope.capture и SDK-path exclusion; замена capture не нужна. Определение файла функции: `a_helper_uses_its_definition_file_scope_including_tail_returns`. |
+| `spec/warmup_spec.lua: retains formula declarations in the project directory after symbolic members are published` | удалить, шаг 4. Чистый project facade directory; в цели нет project. Экспорт формулы в Names: `independent_virtual_declarations_conflict_but_alias_and_structural_cse_survive`. |
+| `spec/warmup_spec.lua: includes lexical declarations on an unowned built-in type interface` | удалить, шаг 4. Позиция и captured local больше не вводят имён; `dot_only_api_rejects_named_local_signature_brackets_and_metric_calls` проверяет отсутствие named-local API; `top_level_use_checks_the_actual_frame_including_tail_calls_and_aliases` — область файла. |
+| `spec/warmup_spec.lua: keeps local declaration identities separate from cached namespace imports` | удалить, шаг 4. Чистая идентичность Lua import-index и origin=local; замена cache identity не нужна. Единственный namespace binding: `same_namespace_different_domains_are_rejected_and_first_binding_survives`. |
+| `spec/warmup_spec.lua: preserves a local metric name when the same declaration is imported under another name` | удалить, шаг 4. Локальное имя не конкурирует с импортом и не имеет приоритета. Явные alias/import views: `explicit_views_and_include_preserve_the_chosen_object`; конфликты: `nested_domains_conflict_until_import_names_are_distinct`. |
+| `app/tests/target_acceptance.rs: d5_selection_specificity_conflicts_and_locals_over_imports` | удалить, шаг 4: старые «narrower wins», «full before partial», «local over import» противоречат §7.5. Активны `nested_domains_conflict_until_import_names_are_distinct`, `incomparable_domains_conflict_with_both_declaration_places`, `dot_only_api_rejects_named_local_signature_brackets_and_metric_calls` в file_visibility.rs. |
+
+Все названные эквиваленты находятся в [file_visibility.rs](../app/tests/file_visibility.rs).
+Они заменяют только указанный целевой контракт, не внутренние cache/capture asserts.
+Удалены также уже не имеющие callers scaffolds `ITEMS`, `items`, `cell` и
+`assert_probe_reads_current_right` из target_acceptance.rs; это не удаление
+дополнительных тестов. D/N/S в warmup используются оставшимися тестами.
+
+## Прочитанные смешанные проверки: сохранить и перенести
+
+| Тест/группа | Решение |
+|---|---|
+| warmup: shares indexed imports and refreshes existing bundles after exports and dependencies change | переписать, шаг 4: сохранить обновление exports/include, удалить import_index/captured context assertions. Активное частичное покрытие: namespace_export_reexecution_replaces_own_candidates_and_updates_saved_consumers; не объявлять полную эквивалентность. |
+| core responsiveness: module_output_cutoff_preserves_consumers_but_changed_output_does_not | сохранить до разбора/переписи: обычный Lua require и изменение output остаются; отсечение по значению — открытый вопрос архитектуры §12, прежняя очередь module_work не целевая приёмка. |
+| core responsiveness: byte_reads_of_lua_files_do_not_use_the_source_semantic_fingerprint | переписать обычные byte-input зависимости через целевой граф; не удалять поведение по причине старого module_work fixture. |
+| warmup: restores cached and fresh projects across garbage collection without facade observations | удалить старый facade механизм на шаге 5 по плану §1; в этой порции оставлен. |
+| warmup: combines ordinary resolution and application while keeping explicit apply available; decodes a resolved winner with its own result alias among same-name declarations | переписать сохраняемую семантику применения/алиаса на dot-only namespace API; физический SQL — шаг 5, origin/explicit apply удалить. |
+| target_acceptance D.1/D.3/D.6 | переписать: namespace export/import поведение сохранить, named-local/block scope/specificity удалить; текущие тела не целевой контракт. |
+| editor_snapshot_tests: все три ignored теста, включая public_examples_editor_snapshot_equivalence | оставить полные bodies/golden; переписать зависимые physical/native source части на шаге 5. Full equivalence PASS не заявляется. |
+| core semantic/type property tests, SQL/reverse/bindings/finite fixtures | сохранить язык и assertions; порт на шаге 5. Наличие старого setsEngine не делает семантику ненужной. |
+| активные ModuleUser/barrier/replay tests (включая warmup counts each model semantic barrier...) | удалить механизм или переписать сохраняемое поведение на шаге 5 по F.2. Сейчас активны, но не целевые. Запрет symbolic Lua conditions контрактный, авто-диагностику не требовать. |
+| saved files/lazy rebuild, syntax errors, cancellation/crash, CLI/security, independent stores | оставить поведение; старые API переносить без ослабления. Исторические 2k/20k сохранить до измерений шага 7. |
+
+## Полный Rust inventory
+
+Группировка по файлу и решению; каждый найденный test function перечислен один раз.
+Причина ignore приведена буквально как очередь переноса, а не подтверждённый target design.
+
+### `app/examples/compare_snapshots.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `comparison_preserves_argument_order_and_literal_values` |
+
+### `app/examples/support/sql.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `cube_preserves_null_groups_totals_and_window_partitions`, `parameter_values_keep_sql_null_and_quote_semantics`, `bindings_support_arbitrary_names_typed_sets_and_empty_sets`, `declared_parameter_without_a_value_fails`, `undeclared_binding_fails`, `forward_cte_reference_fails`, `calendar_boundary_and_unknown_timezone` |
+
+### `app/src/bin/typeql-check.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `binary_allocator_records_semantic_requests` |
+
+### `app/src/descriptor.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `descriptor_contract_and_sdk_precedence`, `dependency_requires_an_exact_complete_declaration` |
+
+### `app/src/engine_host.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `repeated_binding_preserves_references_but_executor_rebind_resets_them`, `disconnected_writer_aborts_and_unblocks_another_session_without_reopening`, `batches_preserve_order_and_session_ownership`, `identity_maps_have_the_same_canonical_order_in_both_transports`, `failed_write_is_reported_at_its_boundary_and_rolls_back_the_callback`, `aborted_sessions_reject_implicit_work_until_explicit_begin`, `oversized_reply_returns_an_error_instead_of_holding_the_session`, `external_sigkill_rolls_back_without_reopening_the_saved_database` |
+
+### `app/src/input_provider.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `owner_retains_only_observed_values_after_the_launcher_disconnects` |
+
+### `app/src/local_transport.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `listener_wait_observes_queued_connections_and_timeouts` |
+
+### `app/src/model_builder.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `wait_checks_newly_observed_inputs_before_returning_ready`, `saved_checks_stamps_synchronously_and_preserves_the_accepted_version` |
+
+### `app/src/native_lsp.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `hover_links_exact_selected_name_and_candidate_cell_only` |
+
+### `app/src/platform.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `canonical_document_uris_keep_files_and_resolve_missing_descendants`, `file_uri_round_trips_unix_drive_and_unc_paths` |
+
+### `app/src/syntax.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `callable_source_uses_parsed_method_parameters_and_preserves_comments`, `saved_namespace_short_alias_uses_the_same_literal_address`, `rejects_strings_and_resolves_member_calls`, `resolves_declarations_assign_fields_and_visible_bindings`, `constructor_hovers_read_the_completed_declaration`, `resolves_metric_fields_in_model_builders`, `resolves_model_names_but_ignores_ordinary_strings`, `ordinary_record_keys_do_not_resolve_as_lua_variables`, `module_probes_include_branches_without_claiming_uncalled_function_bodies`, `completion_does_not_treat_concatenation_or_varargs_as_member_access`, `completion_keeps_valid_receivers_and_source_intact`, `completes_empty_and_partial_fields_from_the_ast`, `rejects_comments_and_all_lua_string_forms`, `converts_lsp_utf16_positions_without_losing_the_identifier_range`, `navigation_symbols_and_highlighting_do_not_need_a_model` |
+| разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `keeps_bindings_inside_their_lexical_scope` |
+| переписать/включить: isolated timing check: make responsiveness-check | `large_document_tokens_are_linear_in_lines_and_keep_utf16_columns` |
+
+### `app/src/syntax_propagation_tests.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `another_declaration_in_the_changed_file_is_current_after_saved_rebuild`, `a_broken_constructor_keeps_other_constructors_and_their_consumers_current` |
+| переписать/включить: step 2: legacy input-check cutoff executes extra alias/project modules; restore only changed-module execution through Cell/Name users | `broken_constructor_rebuild_executes_only_the_changed_module` |
+| переписать/включить: step 2: last-good syntax restoration loops through legacy factory input readiness; restore retention without factory fallback after old graph deletion | `an_unclosed_comment_preserves_the_last_module_without_execution` |
+
+### `app/src/web/address.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `arguments_and_derived_generation_survive_saved_urls` |
+
+### `app/src/web/auth.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `jwt_verifies_and_refreshes_with_plain_escaped_and_encrypted_keys`, `selects_only_requested_secret_and_sanitizes_errors` |
+
+### `app/src/web/freshness.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `prebuilt_assets_need_no_node_and_detect_missing_or_changed_inputs` |
+
+### `app/src/web/in_flight.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `concurrent_clients_share_the_workspace_queue`, `cancellation_retains_started_work_and_removes_queued_work`, `subscribers_share_queue_capacity_and_other_subscribers_survive` |
+
+### `app/src/web/query.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `integer_bindings_keep_precision_and_work_in_integer_positions`, `execution_keeps_strings_dates_and_repeated_parameters_in_bindings`, `placeholders_preserve_quotes_comments_and_casts`, `sql_numbers_and_arrays_keep_javascript_number_formatting`, `typed_values_reject_injection` |
+
+### `app/src/web/settings.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `runtime_paths_follow_the_resolved_project_and_assets_follow_the_library`, `port_accepts_existing_integer_number_formats`, `dotenv_preserves_secrets_without_expansion` |
+
+### `app/src/web/snowflake.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `retries_with_same_request_id_polls_loads_partitions_and_preserves_precision`, `cancellation_and_deadline_cancel_pending_statement_with_independent_deadline`, `errors_are_sanitized_and_permanent_failures_are_not_retried`, `incomplete_and_invalid_rows_are_rejected` |
+
+### `app/src/web/tests.rs`
+
+| Решение | Тесты |
+|---|---|
+| переписать/включить: step 5: Explorer inspect fixture fails before disconnect checks with invalid formula allocation boundary; restore owned inspection first | `disconnect_drops_queued_work_keeps_started_worker_and_reloads_changed_inputs` |
+| переписать/включить: step 5: SQL cancellation fixture cannot warm up because physical has no saved evaluator; restore bindings/SQL setup first | `http_disconnect_cancels_sql_and_releases_query_limit` |
+| оставить на месте; полный semantic audit не выполнен | `http_request_after_recorded_save_does_not_share_older_work` |
+
+### `app/src/worker.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `saved_name_documentation_refreshes_without_executing_modules`, `saved_explorer_link_uses_selected_name_and_reads_without_lua_or_bindings`, `completed_reply_wins_at_the_deadline_and_cancellation_is_explicit`, `progress_is_rate_limited_and_keeps_the_final_count`, `restricted_background_model_times_out_and_the_queue_can_continue`, `saved_failure_before_late_import_keeps_original_cause_and_repairs`, `repaired_disk_module_is_not_poisoned_by_previous_wave_failure`, `ready_declarations_and_dependency_edits_invalidate_presentations`, `cancellation_kills_only_the_request_and_preserves_the_saved_engine`, `reuses_transport_and_module_functions_without_rebuilding_model`, `consumer_edits_and_unrelated_lua_changes_do_not_rebuild_the_saved_model`, `modules_loaded_before_the_model_keep_their_dependency_in_the_registry`, `cached_hover_rejects_a_lock_changed_without_the_manifest`, `reuses_project_and_invalidates_disk_dependencies_even_at_the_same_length`, `a_saved_constructor_binding_is_read_without_executing_modules`, `change_propagation_one_module`, `module_change_runs_the_project_factory_with_cached_imports`, `unchanged_module_constructors_reuse_saved_cell_outputs`, `a_failed_generation_is_not_retained_after_the_dependency_is_repaired` |
+| переписать/включить: step 5: derived presentation fixture requires row-field which has no saved evaluator | `saved_editor_roles_and_derived_provenance_use_declarations` |
+| разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `explorer_snapshot_matches_the_lua_publication_and_the_catalog_golden`, `opening_and_closing_saved_builders_preserves_the_graph_and_captured_scopes` |
+| переписать/включить: step 2: changed byte input leaves the field String instead of Number; restore byte-read module scheduling through users | `saved_user_byte_reads_invalidate_after_function_metadata_scans` |
+| переписать/включить: step 2: legacy module cutoff executes the project as well as the edited module; restore exact one-module scheduling through users | `change_propagation_one_module_legacy_cutoff` |
+| переписать/включить: step 7: isolated release 20k budget acceptance | `change_propagation_full_twenty_thousand_declarations` |
+| переписать/включить: step 2: changed imported SDK type leaves the factory field String instead of Bool; restore module input scheduling through users | `imported_sdk_values_refresh_through_the_project_factory` |
+| переписать/включить: step 2: legacy constructor/module cutoff executes two modules instead of one; restore saved-call memo and module scheduling criteria through users | `unchanged_module_constructors_preserve_legacy_execution_counters` |
+| переписать/включить: step 5: native Explorer inspection rejects transient formula allocation boundary before source-path checks | `explorer_keeps_sources_when_parent_pwd_is_another_workspace` |
+
+### `app/src/worker/editor_snapshot_tests.rs`
+
+| Решение | Тесты |
+|---|---|
+| переписать/включить: step 5: example replay lacks a logical source for saved native source input; restore owned source construction first | `dimensions_entrypoint_replay_keeps_registered_declarations_current` |
+| переписать/включить: step 5: realization SQL fixture requires the unported physical saved evaluator | `changing_only_realization_refreshes_sql_with_the_same_result_type` |
+| переписать/включить: step 5: public example editor baselines require unported set-source-union, physical and saved logical-source reconstruction; restore owned kernels before exact equivalence | `public_examples_editor_snapshot_equivalence` |
+
+### `app/src/workspace.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `generated_lock_tracks_dependency_changes_even_with_a_local_override`, `installed_package_rejects_corruption_and_wrong_pin`, `project_and_library_paths_are_relative_to_the_descriptor` |
+
+### `app/src/workspace_owner.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `client_sends_only_observed_environment_digests_after_peer_verification` |
+
+### `app/tests/build_cache.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `cargo_waits_for_the_cache_lock` |
+
+### `app/tests/cli.rs`
+
+| Решение | Тесты |
+|---|---|
+| переписать/включить: step 5: legacy native project repair fails with unresolved graph reference @typeql:2:1; target C4 repair remains covered | `repaired_module_removes_committed_semantic_diagnostics` |
+| переписать/включить: step 5: legacy SQL repair fixture fails because sdk has no owned constructor; target C4 CLI error repair remains covered | `sql_rejects_an_unused_model_error_and_succeeds_after_repair` |
+| переписать/включить: step 5: restarted native query construction fails because sdk has no owned constructor | `ready_query_survives_process_restart_without_running_model_modules` |
+| переписать/включить: step 5: callable SQL fixture requires physical which has no saved evaluator | `ready_callable_misses_keep_project_identity_after_reading_model_in_one_owner` |
+| переписать/включить: step 5: legacy reopened Explorer construction fails because sdk has no owned constructor | `ready_explorer_reopens_without_replaying_model_and_preserves_its_description` |
+| переписать/включить: step 5: namespace SQL fixture requires materialized_as which has no saved evaluator | `sql_lists_direct_namespace_queries` |
+| переписать/включить: step 5: native asof materialization fails with unknown project reference @typeql:2:53 | `durable_restart_rebinds_sources_decoded_from_asof_formulas` |
+| переписать/включить: step 5: durable native project replay fails with unknown project reference @typeql:2:8:native | `durable_owner_restart_reuses_definitions_plans_and_callable_bindings` |
+| оставить на месте; полный semantic audit не выполнен | `run_keeps_the_calling_directory_when_the_project_is_redirected` |
+| переписать/включить: step 5: filtered CLI inspect requires physical which has no saved evaluator | `public_cli_uses_an_unrelated_project` |
+
+### `app/tests/dependency_lock.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `cli_generates_and_checks_lock_without_loading_a_model_or_sdk` |
+
+### `app/tests/dev_cargo_environment.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `nested_cargo_does_not_rebuild_when_launcher_manifest_metadata_changes` |
+
+### `app/tests/diagnostic_retention.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `retention_age_budget_recent_and_symlinks`, `old_directories_are_deleted_but_recent_descendants_are_protected` |
+
+### `app/tests/embedded_lua.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `embedded_runtime_preserves_data_debug_and_pure_lua_without_external_tools`, `script_exit_code_and_stdout_pass_through_the_host`, `explicit_scripts_keep_scoped_construction_errors_in_independent_namespaces`, `semantic_commands_keep_their_protected_call_after_global_replacement`, `engine_identity_is_a_stable_build_constant`, `transport_rejects_lossy_lua_values_and_preserves_json_markers`, `cli_run_reads_from_its_foreground_terminal`, `restricted_protected_calls_preserve_tracebacks_and_coroutine_yields`, `cli_commands_isolate_user_modules_globals_files_and_specs` |
+| переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `explicit_script_binary_barriers_keep_owner_only_namespaces_outside_the_model_user_graph` |
+
+### `app/tests/engine_host_lsp.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `saved_input_change_during_build_restarts_once_for_the_new_version`, `restricted_query_deadline_does_not_limit_the_saved_builder`, `shutdown_of_one_client_preserves_the_owner_and_other_client`, `pull_diagnostics_are_scoped_to_connection_and_all_inputs`, `shutdown_of_an_idle_builder_cannot_lose_an_input_notification`, `root_alias_reuses_owner_and_incompatible_peer_cannot_stop_it`, `owner_crash_reconnects_and_resynchronizes_the_open_client`, `invalid_cold_definition_is_a_request_error_and_the_server_keeps_serving`, `saved_diagnostics_move_after_a_comment_edit`, `independent_modules_progress_and_cyclic_imports_finish_with_diagnostics` |
+| переписать/включить: step 2: changing an imported SDK type returns empty hover instead of Bool; restore discovered module-input scheduling through users | `a_dependency_discovered_during_build_keeps_its_prebuild_input_version` |
+| переписать/включить: step 2: changing a closed imported SDK dependency leaves hover empty; restore saved dependency scheduling through users | `a_closed_dependency_changed_on_disk_recalculates_without_reopening` |
+
+### `app/tests/file_visibility.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `whole_file_use_before_and_after_expression_has_the_same_cell`, `own_export_without_use_is_not_visible_and_equal_domains_have_no_priority`, `independent_virtual_declarations_conflict_but_alias_and_structural_cse_survive`, `top_level_use_checks_the_actual_frame_including_tail_calls_and_aliases`, `file_namespace_is_an_ordinary_global_namespace_with_dynamic_exports`, `explicit_views_and_include_preserve_the_chosen_object`, `namespace_import_does_not_require_a_file_and_mutual_use_is_not_a_loading_cycle`, `a_helper_uses_its_definition_file_scope_including_tail_returns`, `dot_only_api_rejects_named_local_signature_brackets_and_metric_calls`, `nested_domains_conflict_until_import_names_are_distinct`, `incomparable_domains_conflict_with_both_declaration_places`, `same_namespace_virtual_dimensions_conflict_and_distinct_namespaces_remain_nominal`, `name_cycle_self_and_pair_are_original_operations_with_closed_chains_and_stable_cutoff`, `name_cycle_long_and_fanout_components_diagnose_every_metric`, `hiding_a_nested_domain_collision_preserves_the_unique_broad_read`, `namespace_map_receives_rust_transformed_names_after_only_hide_rename_prefix_suffix`, `name_cycle_cross_module_break_edge_repairs_dependents_and_collects_rejections`, `namespace_memo_canonical_arguments_recreate_collected_nominal_results`, `namespace_memo_structural_cse_keeps_both_caller_roots_until_last_removal`, `namespace_memo_retained_second_caller_does_not_retain_the_first_nominal`, `namespace_memo_presentation_tracks_current_source_without_changing_identity`, `namespace_saved_provider_substitution_repairs_original_errors_without_consumer_lua`, `namespace_disjoint_own_publication_keeps_the_same_observed_read_without_lua_replay`, `same_namespace_different_domains_are_rejected_and_first_binding_survives`, `shared_unused_scope_conflicts_belong_to_both_readers_and_repair_without_replay`, `saved_type_alias_views_and_provider_edits_read_current_names_without_lua_on_requests`, `saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports`, `saved_type_aliases_format_exact_nullable_and_shortest_union_covers`, `saved_type_aliases_use_executed_include_and_map_views`, `selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata`, `namespace_export_reexecution_replaces_own_candidates_and_updates_saved_consumers`, `compound_metric_domains_publish_and_rebind_saved_consumers`, `direct_namespace_aliases_follow_saved_rebinding_without_consumer_lua`, `direct_alias_deletion_error_and_cycle_repair_preserve_independent_cells_and_metadata`, `memo_returned_actual_namespace_reference_keeps_its_source_after_replay`, `failed_module_before_late_use_keeps_its_cause_after_owner_reopen` |
+| переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `module_barrier_own_unnamed_binary_fails_atomically_and_code_edit_recovers`, `module_barrier_foreign_reexport_requires_a_free_key`, `module_barrier_mixed_structural_outputs_cycle_and_break_edge_recover_without_replay`, `module_barrier_single_closing_read_diagnoses_the_whole_fanout_component`, `module_barrier_consumed_retiring_own_metric_is_not_erased_by_cleanup`, `module_barrier_same_read_external_candidate_change_recovers_and_late_writer_reexecutes`, `owner_only_raw_binary_barrier_remains_supported`, `late_file_use_after_actual_barrier_cannot_replay_a_stale_lua_branch`, `namespace_barrier_null_metadata_and_nil_return_slots_keep_the_nonnull_type`, `namespace_mid_module_foreign_barrier_keeps_early_published_and_not_yet_republished_outputs`, `namespace_memo_replayed_helper_declaration_still_causes_its_actual_owners_barrier_cycle` |
+| разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_context` |
+
+### `app/tests/lsp_cancellation.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `cancellation_and_shutdown_interrupt_busy_workers_and_queued_requests` |
+
+### `app/tests/lsp_inputs.rs`
+
+| Решение | Тесты |
+|---|---|
+| разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `large_saved_models_ignore_unsaved_text_with_default_and_overridden_disk_stores` |
+| оставить на месте; полный semantic audit не выполнен | `large_saved_models_complete_fields_with_default_and_overridden_disk_stores`, `saved_namespace_helpers_are_not_inferred_from_the_caller_file` |
+
+### `app/tests/lsp_security.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `local_projects_use_the_normal_runtime_by_default`, `real_editor_worker_blocks_the_metatable_escape_and_host_library_mutation`, `opening_a_dependency_remains_responsive_while_the_builder_is_busy`, `edits_and_explicit_cancellation_do_not_wait_for_unrelated_explorer_work`, `a_full_queue_keeps_edits_and_cancellation_responsive` |
+
+### `app/tests/packaging.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `runtime_tree_contains_only_lua_sources` |
+| переписать/включить: requires typeql-dev package and TYPEQL_TEST_PACKAGE | `generated_package_has_no_native_lua_dependency_and_valid_checksums` |
+
+### `app/tests/persistent_model.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `initialize_and_shutdown_remain_responsive_while_preparation_waits_for_database_lock` |
+| переписать/включить: step 5: persisted native identity fixture requires physical which has no saved evaluator | `restored_identity_metric_keeps_its_owner_without_rebuilding_the_registry` |
+| переписать/включить: step 5: persisted set-union SQL fixture requires physical which has no saved evaluator | `set_union_fact_identity_survives_saved_plan_and_result_restarts` |
+| переписать/включить: step 5: persisted CLI/LSP SQL setup requires physical which has no saved evaluator | `default_disk_model_serves_cli_and_restarted_lsp_without_reexecuting_modules` |
+| переписать/включить: step 5: this persisted SQL crash fixture fails at physical setup before owner termination; target transaction rollback tests remain active | `killing_an_owner_mid_transaction_preserves_the_last_completed_model` |
+| переписать/включить: step 5: persisted SQL source-edit fixture requires physical which has no saved evaluator | `saved_source_changes_invalidate_the_persisted_model` |
+| переписать/включить: step 5: concurrent persisted SQL model setup requires physical which has no saved evaluator | `concurrent_cli_processes_share_one_completed_default_model` |
+| переписать/включить: requires TYPEQL_PREVIOUS_RUNTIME with matching storage and semantics versions | `compiled_engine_change_preserves_model_with_the_same_storage_and_semantics` |
+
+### `app/tests/project_layout.rs`
+
+| Решение | Тесты |
+|---|---|
+| переписать/включить: requires release artifacts and the built Angular frontend; run make layout-check | `separate_project_runtime` |
+
+### `app/tests/saved_rebuild.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `did_change_without_save_uses_disk_hover`, `save_records_pending_without_parse_or_lua`, `first_request_after_save_rebuilds_and_waits`, `two_saves_coalesce_until_one_request`, `request_without_save_reports_zero_rebuild_work`, `save_during_rebuild_waits_for_the_next_revision`, `rebuild_and_check_build_saved_files_and_check_fails`, `failed_rebuild_rolls_back_and_next_request_retries_pending`, `one_of_twenty_saved_modules_executes_and_rebuilds_only_users`, `saved_trivia_produces_zero_module_or_cell_work`, `moving_saved_declaration_only_rewrites_name_locations`, `unchanged_owner_restart_creates_no_cells`, `a_created_module_is_discovered_and_built_on_the_next_request` |
+| переписать/включить: step 2: legacy cutoff also executes demo.model after demo.m0; restore exact one-module scheduling through users | `one_of_twenty_saved_modules_preserves_legacy_execution_cutoff` |
+
+### `app/tests/saved_syntax.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `saved_broken_constructor_keeps_other_models_available_to_a_cold_lua_vm` |
+
+### `app/tests/support/aggregates.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execution`, `owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover`, `expression_export_comments_are_authoritative_in_sdk_inspection`, `logical_namespace_expression_documentation_spec`, `logical_interface_operations_keep_the_symbolic_receiver` |
+
+### `app/tests/support/application.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `application_provider_body_rebinding_and_error_repair_preserve_consumer_lua_and_domain` |
+
+### `app/tests/support/case.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `case_narrowing_keeps_the_receiver_domain_and_repairs_saved_names_without_consumer_lua`, `case_public_literals_order_defaults_and_retired_names`, `case_over_independent_base_union_uses_namespace_bindings_and_saved_substitution` |
+
+### `app/tests/support/dates.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hover_without_consumer_lua` |
+
+### `app/tests/support/dimension_products.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `public_dimension_product_sources_and_projections_rebind_without_consumer_lua`, `saved_local_structural_product_receiver_chain_has_hover` |
+
+### `app/tests/support/membership.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `membership_provider_value_target_and_error_repair_recompute_without_consumer_lua`, `shared_static_set_aliases_keep_separate_name_reads_and_retarget_declared_returns_without_lua`, `public_membership_method_names_keep_unique_named_metric_precedence` |
+
+### `app/tests/support/nil.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `nil_export_replacement_reopen_and_comparison_error_repair_rebuild_saved_users`, `undeclared_module_global_is_owned_error_and_repair_preserves_standards_require_and_external_reads` |
+
+### `app/tests/support/projections.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `public_projection_value_type_name_rebinding_errors_and_repair_use_saved_parent` |
+
+### `app/tests/target_acceptance.rs`
+
+| Решение | Тесты |
+|---|---|
+| переписать/включить: step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility) | `c4_graph_only_invalid_result_is_diagnostic_and_cli_failure`, `c4_provider_name_repair_rebuilds_errors_without_consumer_lua`, `c2_saved_conditionals_recompute_without_consumer_lua`, `c2_saved_coalesce_recomputes_without_consumer_lua`, `c2_saved_unary_recomputes_without_consumer_lua`, `c2_saved_basic_calls_recompute_without_consumer_lua`, `c2_cross_module_descendants_rebuild_without_executing_unchanged_lua`, `c2_an_unchanged_exported_factory_body_executes_zero_times`, `c2_anonymous_factory_outputs_follow_graph_rewrites_and_survive_another_memo_hit`, `c2_named_factory_outputs_keep_the_original_symbolic_name`, `c2_same_name_and_domain_with_different_call_arguments_reports_ambiguity`, `c3_removing_the_entry_factory_retires_its_old_declarations_and_call_roots`, `c2_distinct_public_names_from_different_call_arguments_remain_independent`, `c2_created_declarations_recreate_the_canonical_cell_when_code_reverts`, `c2_cold_literal_branches_have_completed_number_metric_results`, `c4_saved_unary_type_error_keeps_its_cause_and_repairs_without_consumer_lua`, `c4_saved_conditional_type_errors_keep_their_cause_and_repair_without_consumer_lua`, `c4_saved_coalesce_type_error_keeps_its_cause_and_repairs_without_consumer_lua`, `c2_coalesce_provider_only_nullable_type_change_replaces_consumer_type_and_plan`, `c2_conditionals_provider_only_nullable_type_change_replaces_consumer_type_and_plan`, `c2_saved_products_recompute_without_consumer_lua`, `c4_saved_products_preserve_original_errors_and_repair_independently_without_lua` |
+| переписать/включить: step 6 | `c5_bases_are_nominal_and_structural_formulas_share_one_cell` |
+| переписать/включить: step 5 | `c6_physical_binding_changes_sql_but_creates_no_logical_cells` |
+| переписать/включить: step 4 | `d1_assignment_exports_and_unassigned_declarations_stay_local`, `d2_namespaces_span_files_and_files_span_namespaces`, `d3_import_views_chains_and_explicit_reexport_without_transitivity`, `d6_a_new_metric_in_an_imported_namespace_reselects_without_running_consumers`, `d7_hover_and_execution_choose_the_same_candidate_in_examples` |
+| переписать/включить: step 6: Integer \| {0:Number} canonical normalization | `c2_coalesce_literal_fallback_has_the_canonical_integer_result` |
+
+### `app/tests/workspace_owner.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `explorer_is_owned_and_stop_closes_http_and_all_client_sessions`, `knowing_the_http_port_does_not_grant_workspace_access`, `foreground_web_sigint_detaches_without_stopping_other_clients`, `unused_explorer_waits_for_explicit_owner_stop`, `stale_tcp_discovery_is_never_contacted_and_socket_is_private`, `http_uses_saved_files_and_exposes_no_environment`, `semantic_errors_commit_but_executor_failures_roll_back_until_retry` |
+
+### `core/src/arena.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `identical_nodes_share_handles_and_queries_keep_sparse_ids`, `compile_closes_persistent_formulas_without_lua_nodes`, `transformations_return_handles_and_keep_original_nodes_immutable`, `registered_plans_close_transitively_and_preserve_explicit_reverse_updates`, `registered_runtime_targets_close_their_plan_without_lua_discovery`, `runtime_sources_are_closed_and_missing_declarations_are_rejected` |
+
+### `core/src/arena_transform_tests.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `shared_roots_reuse_unchanged_nodes_and_process_each_dag_node_once`, `pullback_projection_precedes_identity_and_visits_nested_candidates`, `rebase_preserves_nested_source_boundaries_and_source_metadata`, `registered_keys_match_legacy_keys_for_formula_variants_and_renamed_fields`, `current_runtime_sources_targets_and_plan_identity_are_seen_after_updates`, `malformed_handles_cycles_and_runtime_sources_return_errors_without_borrow_panics`, `external_adapter_keeps_origin_metadata_and_matches_the_legacy_algorithm` |
+
+### `core/src/catalog.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `membership_source_survives_a_fresh_owner_without_lua_runtime_aliases` |
+
+### `core/src/context.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `persisted_formula_dag_reopens_in_a_fresh_owner_and_keeps_shared_arguments`, `isolated_contexts_are_released_and_nested_calls_restore_the_owner` |
+
+### `core/src/dependencies.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `reads_current_canonical_metrics_through_cycles_and_filter_conditions` |
+
+### `core/src/error.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `messages_cannot_impersonate_control_errors` |
+
+### `core/src/explorer/budget.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `bounds_wide_presentations_deterministically_and_preserves_root` |
+
+### `core/src/explorer/graph.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `identical_metric_keeps_canonical_target_with_redundant_literal_in_inspection` |
+| разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `canonical_snapshot_keeps_applications_of_partial_metrics` |
+
+### `core/src/explorer/mod.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `views_are_complete_reconstructible_and_do_not_write_semantic_rows`, `selected_document_is_graph_root_instead_of_its_parent_context`, `provenance_reads_typed_arena_and_bounds_cycles` |
+
+### `core/src/explorer/model.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `paths_are_relative_to_the_project_regardless_of_source_folder` |
+
+### `core/src/formula.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `rejects_unknown_variants_bad_reference_types_and_unknown_fields`, `absent_required_references_are_errors_and_optional_metadata_stays_optional`, `one_walk_handles_branches_named_fields_and_source_dimensions` |
+
+### `core/src/inspection.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `graph_index_ignores_unrelated_projects_and_storage_primitive_names`, `bitset_lattice_crosses_word_boundaries_and_retains_only_immediate_edges` |
+
+### `core/src/metric_create.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `creation_reads_current_parents_and_honors_explicit_nullability` |
+
+### `core/src/module_graph/executor.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `module_work_enumeration_retains_unstarted_rows_and_a_later_external_event`, `module_errors_keep_semantic_causes_without_source_prefixes_or_tracebacks` |
+
+### `core/src/module_graph/identity_tests.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbacks`, `same_execution_replay_preserves_first_position_and_cell_identity`, `nominal_type_hash_uses_namespace_and_not_a_native_key`, `inference_shape_reuses_input_types_after_formula_changes`, `shared_error_cells_preserve_each_references_original_cause`, `error_results_distinguish_causes_and_ignore_declaration_locations`, `changed_binary_formulas_keep_the_descendants_type_hash`, `namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue` |
+| переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `a_memory_engine_with_its_own_saved_module_frame_diagnoses_a_real_barrier_cycle` |
+
+### `core/src/module_graph/native_view.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `projected_metric_and_type_survive_scratch_and_next_decode_without_saved_writes` |
+
+### `core/src/module_graph/restored_domains.rs`
+
+| Решение | Тесты |
+|---|---|
+| переписать/включить: step 5: retire mutable native project publication and queued composition projections | `a_new_publication_omits_old_dimensions_with_queued_projection_work` |
+| переписать/включить: step 5: retire cold native facade reconstruction; saved field extension has no owned constructor yet | `a_cold_saved_dimension_accepts_members_without_replaying_its_constructor` |
+
+### `core/src/module_graph/tests.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `lua_catalog_registration_is_retired`, `rejected_records_without_project_keep_the_cause_and_clear_after_repair`, `cold_type_metadata_copy_uses_the_saved_declaration_cell`, `changing_realization_does_not_invalidate_a_logical_member`, `cold_product_construction_publishes_owned_cells_and_survives_view_reset` |
+| переписать/включить: step 5: retire restored native declaration handle equality; owned immutable declaration identity is covered separately | `restored_identity_members_keep_their_declaration_and_formula` |
+| переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `anonymous_type_projection_is_identical_at_construction_and_read_barriers` |
+| переписать/включить: step 5: retire distinct native alias facade handles; recover name origins through owned names | `native_type_aliases_preserve_each_name_origin_and_store` |
+| переписать/включить: step 5: retire bare native type facade publication; owned dimension reconstruction does not support view aliases yet | `bare_type_publication_does_not_adopt_an_unrelated_owned_view` |
+| переписать/включить: step 5: retire cold storage identity reconstruction from unregistered native type keys | `cold_nominal_identities_share_source_path_spellings_but_not_declarations` |
+
+### `core/src/project_stores.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `script_modules_own_independent_project_errors_and_end_with_the_command` |
+
+### `core/src/read_model.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `saved_revision_zero_and_one_are_presentation_strings_in_a_read_only_context`, `saved_explorer_reads_logical_result_and_exact_current_name_without_bindings` |
+
+### `core/src/read_model/owned_metrics.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `owned_terminal_metric_reads_need_no_native_binding_and_preserve_current_names_without_writes` |
+
+### `core/src/semantic_plan.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `binary_plan_has_only_its_formal_cell_inputs_and_nested_owned_nodes`, `saved_cell_operands_use_binary_semantics_without_catalog_or_arena` |
+
+### `core/src/semantic_plan/basic.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `comparison_boolean_and_null_guards_and_source_validation_use_one_body` |
+
+### `core/src/semantic_plan/inference.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `ordered_fallback_keeps_false_zero_empty_string_and_only_reachable_types`, `declared_source_worlds_preserve_correlated_missing_fields`, `existing_case_guard_assumptions_and_unknown_default_feed_coalesce` |
+
+### `core/src/semantic_plan/saved.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `saved_product_error_without_an_explicit_return_type_remains_selectable`, `saved_product_source_guards_and_error_repair_keep_the_original_formula`, `saved_product_preserves_exact_literals_and_ordered_shape`, `coalesce_null_fallback_retains_domain_and_distinct_formula_hashes`, `saved_conditionals_preserve_false_zero_empty_and_null_else_paths`, `saved_coalesce_uses_ordered_inference_without_native_state`, `saved_chain_recomputes_values_with_stable_types_and_direct_input_leaves`, `literal_operands_are_owned_nodes_without_synthetic_cell_edges`, `unsupported_and_internal_failures_never_become_completed_model_errors`, `saved_dependents_keep_the_original_error_without_calling_semantics_again`, `a_checked_name_miss_repairs_the_saved_member_without_lua_and_losers_can_become_ambiguous`, `direct_input_saved_chain_compiles_like_the_flat_owned_plan_without_native_state`, `lookup_conflicts_precede_domains_and_conflict_body_edits_keep_identity`, `universal_literal_formulas_are_source_free_and_nominal_formulas_retain_their_population`, `saved_basic_operations_share_types_plans_and_primary_errors_without_native_state` |
+| переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `barrier_cycles_follow_selected_names_and_transitive_cells_without_cse_false_ownership` |
+
+### `core/src/semantic_plan/saved/scopes.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `unused_collision_and_sparse_repair_keep_valid_scope_identity`, `include_leaf_dependencies_support_sparse_checks_and_view_repair` |
+
+### `core/src/semantic_plan/saved/tests/aggregate.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inputs`, `saved_aggregate_family_empty_keys_fact_count_and_original_error_repair`, `saved_aggregate_nullable_values_empty_key_domain_and_nonnull_false_zero_empty_string`, `saved_aggregate_duration_rules_reuse_temporal_typing`, `owned_aggregate_presentation_preserves_pre_group_filters_pair_keys_and_fact_counts` |
+
+### `core/src/semantic_plan/saved/tests/application.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `strict_application_checks_null_wider_disjoint_unknown_and_keeps_direct_sources`, `relation_chain_pullback_uses_selected_fields_identity_and_strict_constant_guards`, `grouped_filtered_application_preserves_input_and_keys_in_member_and_at`, `filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fields`, `nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_populations`, `compound_function_domain_guards_its_whole_population_on_a_wider_receiver`, `defined_union_function_domain_keeps_predicates_when_its_static_type_matches_user` |
+
+### `core/src/semantic_plan/saved/tests/case.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `ordered_case_keeps_falsy_values_and_exhaustive_singleton_sets_without_filtering_rows` |
+
+### `core/src/semantic_plan/saved/tests/dates.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_nullable_operands`, `saved_temporal_errors_retain_causes_and_repair_and_equal_types_keep_distinct_sources`, `saved_date_after_filtered_temporal_max_preserves_owned_group_source_and_arithmetic`, `saved_temporal_binary_literals_and_cells_reach_the_same_validator` |
+
+### `core/src/semantic_plan/saved/tests/dimension_product.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `dimension_products_have_direct_ordered_sources_and_structural_projection_metrics`, `saved_product_results_and_names_survive_store_reopen`, `dimension_product_inputs_substitute_with_separate_formula_type_and_primary_error_identity`, `null_components_remain_tuple_facts_and_false_zero_empty_are_bound_values` |
+
+### `core/src/semantic_plan/saved/tests/membership.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_facts`, `nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_distinct_cells`, `metric_as_dimension_uses_nonnullness_and_preserves_target_and_filtered_grouped_sources`, `fixed_finite_set_check_and_its_not_complement_lower_to_total_sql_with_an_explicit_query_source`, `static_namespace_name_reads_reselect_current_cells_with_same_and_different_types`, `public_is_truth_table_distinguishes_no_arguments_empty_list_explicit_null_and_long_lists`, `public_target_lists_keep_defined_populations_and_always_null_metrics_distinct_from_null_literals` |
+
+### `core/src/semantic_plan/saved/tests/projection.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `owned_public_projections_keep_order_same_type_roles_nested_shapes_and_parent_cells`, `selected_nullable_pair_projection_preserves_whole_parent_guard_original_error_and_repair` |
+
+### `core/src/semantic_plan/saved/tests/union.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `union_preserves_disjoint_nominal_facts_and_deduplicates_type_without_new_base`, `variants_validate_nullable_contracts_and_recompute_after_input_substitution`, `metric_union_uses_defined_input_facts_and_keeps_falsy_values` |
+
+### `core/src/semantic_plan/types.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `normal_form_and_hash_ignore_native_keys_and_roundtrip_through_another_engine`, `an_unknown_atom_is_not_identified_by_its_name_or_carrier`, `owned_literal_sets_accept_their_value_and_reject_another_after_restore`, `sdk_number_and_owned_number_have_the_same_proven_base_in_both_directions`, `distinct_declared_bases_with_the_same_carrier_remain_disjoint`, `structural_refinement_names_do_not_change_identity_and_unions_restore_structurally` |
+
+### `core/src/semantic_plan/values.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `a_transitive_source_walk_keeps_only_direct_inputs_in_the_saved_descendant`, `a_saved_result_cannot_hide_a_cell_reference_in_an_expression_plan` |
+
+### `core/src/semantics.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `storage_representation_does_not_create_semantic_inheritance`, `nullable_storage_keeps_the_declared_scalar_kind` |
+
+### `core/src/sets.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `lattice_scratch_is_discarded_and_escaping_types_are_promoted_transitively`, `compact_keys_and_product_shortcuts_match_the_general_evaluator` |
+
+### `core/src/sources.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `aliases_and_nested_sources_share_records_and_preserve_metadata`, `cyclic_source_expansion_returns_an_error`, `runtime_groups_keep_native_source_links_without_lua_revisions`, `versioned_handles_require_current_canonical_records_and_fresh_contexts` |
+
+### `core/src/storage.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `typed_map_reports_corrupt_records_without_unwinding`, `storage_preserves_nonfinite_and_binary_bodies_verbatim`, `audit_does_not_promote_a_read_only_owner`, `incompatible_schema_discards_unregistered_cache_tables`, `fresh_shared_store_survives_first_command_abort`, `abandoned_empty_database_is_repaired_on_shared_open`, `workspace_database_stays_open_between_commands_and_rejects_a_second_owner`, `scratch_ids_do_not_modify_the_persisted_allocator`, `ready_rows_use_read_transactions_and_writes_upgrade_only_when_needed`, `unrelated_added_modules_preserve_results_but_observed_mid_command_edits_cannot_publish`, `native_handles_are_canonical_across_commands_and_reopening`, `caught_input_errors_cannot_commit_a_stale_graph`, `literal_json_and_column_names_are_data_but_source_slots_reject_runtime_handles`, `changed_code_refreshes_policy_and_an_incompatible_engine_resets_the_cache`, `dimension_columns_store_ids_and_round_trip_the_existing_engine_api`, `aliases_and_ambiguous_names_share_the_object_table_and_roll_back_together`, `changed_namespace_imports_preserve_explicit_local_bindings`, `command_commit_reloads_typed_nodes_without_retaining_decoded_records`, `repeated_reads_go_to_redb_without_retaining_records_or_index_keys`, `rollback_removes_rows_formulas_names_users_and_refcounts`, `reopening_the_file_preserves_ids_and_typed_record_codecs`, `flattened_metadata_preserves_the_existing_transport_field_precedence` |
+| переписать/включить: step 2: file-as-data observations no longer invalidate unported native records; restore through explicit module observations | `retargeting_a_file_link_invalidates_the_logical_file_dependency` |
+| переписать/включить: step 2: native record dependency recomputation removed; port this saved import scenario to Cell/Name users | `changed_lua_inputs_invalidate_only_their_dependents_and_preserve_the_registry` |
+
+### `core/src/storage/calls.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `rollback_discards_observed_frames_before_the_next_call` |
+| переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `an_actual_inner_barrier_prevents_memo_for_every_active_outer_call` |
+
+### `core/src/storage/calls/code.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `named_argument_keeps_its_exact_name_across_rebind_without_merging_aliases`, `write_only_code_does_not_disable_memo_or_add_output_files_to_its_key` |
+
+### `core/src/storage/calls/outputs.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `literals_containers_aliases_and_nil_keep_their_data_shape`, `anonymous_aliases_share_one_cache_name_and_caller_roots_retire_atomically` |
+
+### `core/src/storage/cells.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `a_name_publication_replaces_roots_without_rewriting_retained_names_or_cells`, `discarded_name_publications_and_their_diagnostics_do_not_replace_saved_roots`, `removing_a_name_keeps_aliases_and_historical_cell_results`, `formula_versions_share_types_but_keep_results_and_names_independent` |
+
+### `core/src/storage/cells/names.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `errors_outside_execution_use_the_matching_candidate_owner_never_a_filepath`, `executing_a_module_replaces_all_its_errors_and_preserves_other_modules`, `saved_wave_ownership_preserves_other_modules_and_new_top_level_names`, `a_return_true_module_exports_and_releases_its_side_effect_names` |
+
+### `core/src/storage/cells/project.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `project_catalogues_follow_current_names_without_republishing_a_descriptor` |
+
+### `core/src/storage/cells/users.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `owner_only_commands_have_no_orphan_module_user_and_local_model_frames_do`, `one_name_keeps_one_owner_and_reference_on_idempotent_assignment`, `rejected_replacement_preserves_users_and_retarget_releases_old_cell`, `candidate_retarget_and_cascade_rollback_restore_names_and_user_edges`, `indexes_include_misses_and_count_users_not_repeated_input_slots`, `rebinding_one_alias_keeps_the_other_then_collects_the_whole_unrooted_chain`, `actual_module_reads_replace_by_phase_and_rollback_with_the_outer_transaction`, `aborted_rebinding_and_collection_restore_names_results_and_indexes`, `direct_alias_source_edges_replace_atomically_without_an_extra_cell_reference` |
+| переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `a_module_barrier_keeps_its_input_until_that_execution_is_replaced` |
+
+### `core/src/storage/cells/wave.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `graph_error_roots_retarget_without_duplicate_references_and_repair_collects_them`, `a_checked_miss_can_reselect_without_a_changed_selected_input`, `rebinding_a_does_not_substitute_through_an_unchanged_b_alias` |
+| переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `diamond_substitution_evaluates_each_affected_cell_once_and_returns_barrier_modules` |
+
+### `core/src/storage/codec.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `rebasing_a_declaration_carrier_keeps_its_payload` |
+
+### `core/src/storage/facade.rs`
+
+| Решение | Тесты |
+|---|---|
+| разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `presentation_reads_select_only_matching_bindings_and_track_renamed_members` |
+
+### `core/src/storage/modules.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `first_failed_module_preserves_direct_reads_and_repeated_get_is_noop`, `cell_exports_do_not_change_consumer_executable_version`, `scalar_import_changes_consumer_executable_version`, `callable_import_changes_consumer_executable_version`, `absent_export_descriptor_is_not_a_cell_export` |
+
+### `core/src/storage/source.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `trivia_updates_native_binding_bytes_and_function_line_ranges_without_model_writes`, `table_field_tokens_select_the_observed_named_declaration`, `name_source_anchors_follow_retarget_relocation_aliases_and_trivia_without_cell_roots`, `a_broken_operator_is_localized_without_rewriting_other_payloads` |
+
+### `core/src/storage/transaction.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `sparse_insert_does_not_inspect_untouched_payloads`, `sparse_insert_preserves_nonfinite_payloads_without_json_conversion`, `identical_objects_drop_build_stamps_and_encoding_copies`, `sparse_multimap_keeps_membership_order_and_tombstones_at_high_fanout` |
+| переписать/включить: isolated release timing check: typeql-dev check | `one_record_commit_scaling_stays_within_twenty_percent` |
+| разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `one_record_units_keep_snapshots_and_incremental_accounting_at_both_scales` |
+
+### `core/src/type_presentation.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `explicit_composite_names_preserve_explorer_parts` |
+
+### `core/tests/engine_epoch.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `source_epoch_changes_for_semantic_updates_and_runtime_rebinding` |
+
+### `core/tests/engine_lock.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `one_owner_retains_the_database_until_explicit_drop` |
+
+### `core/tests/fingerprint.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `comments_and_formatting_do_not_invalidate_but_persisted_types_do`, `protocol_and_dependency_inputs_change_storage_identity` |
+
+### `core/tests/layers.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `layer_check_handles_grouping_aliases_relative_imports_and_test_scopes`, `lower_layers_do_not_import_request_routers_or_ui` |
+
+### `core/tests/responsiveness.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `trivia_preserves_semantics_and_maps_saved_locations`, `repeated_loaded_source_validation_still_rejects_a_changed_payload`, `cached_registry_reads_still_guard_their_original_file_inputs_at_commit` |
+| переписать/включить: step 2: replace legacy module readiness cutoff with Cell/Name user scheduling | `module_output_cutoff_preserves_consumers_but_changed_output_does_not` |
+| переписать/включить: step 2: restore byte-input module scheduling through owned Cell/Name users after old graph deletion | `byte_reads_of_lua_files_do_not_use_the_source_semantic_fingerprint` |
+
+### `core/tests/semantic_version.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `golden_outputs_match_the_explicit_semantics_version` |
+
+### `core/tests/semantics.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `matrix_keeps_same_name_declarations_and_null_for_inapplicability`, `hidden_specific_declaration_cannot_shadow_visible_general_declaration`, `product_projection_is_access_not_set_inclusion`, `lattice_reduces_transitive_edges`, `sql_compilation_accepts_closed_graph_without_lua`, `set_refinement_preserves_null_only_when_requested`, `literal_identity_normalizes_float_integers_without_rounding_large_integers`, `finite_lookups_preserve_false_and_validate_exact_integer_uniqueness`, `pullback_transforms_only_the_selected_domain_fields`, `unary_empty_results_never_reference_an_absent_right_operand`, `canonical_scalar_results_preserve_null_without_nominal_declarations`, `rebase_preserves_a_renamed_projection_by_formula_identity`, `sql_rejects_cyclic_expression_graphs` |
+
+### `editors/zed/src/lib.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `launches_only_the_sdk_executable_with_an_empty_tool_path` |
+
+### `protocol/src/contract.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `rejects_missing_and_mistyped_fields_and_validates_recursive_links` |
+
+### `protocol/src/engine.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `both_codecs_preserve_order_empty_containers_null_false_and_coded_failures` |
+
+### `protocol/src/inputs.rs`
+
+| Решение | Тесты |
+|---|---|
+| разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `cancelled_scans_never_publish_a_partial_or_reused_snapshot` |
+| оставить на месте; полный semantic audit не выполнен | `shared_hashes_cover_tree_dependencies_and_startup_handoff`, `startup_hint_does_not_hide_same_size_preserved_mtime_replacement`, `overlapping_sdk_and_project_inventory_reads_each_file_once` |
+| переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `failed_background_scan_is_an_error_at_the_barrier` |
+
+### `protocol/src/lua.rs`
+
+| Решение | Тесты |
+|---|---|
+| разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `documentation_is_adjacent_contiguous_and_lexical` |
+| оставить на месте; полный semantic audit не выполнен | `modules_with_untracked_inputs_or_mutations_are_conservative`, `trivia_is_ignored_but_literals_and_invalid_syntax_are_not`, `token_diff_keeps_independent_changes_separate_and_ignores_trivia`, `token_diff_handles_insertions_deletions_empty_streams_and_large_rewrites` |
+
+### `protocol/src/lua_module_policy.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `constructor_memo_does_not_hide_mutation_in_another_export_or_external_reads`, `local_export_function_declarations_are_not_global_mutations` |
+
+### `protocol/src/lua_recovery.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `restores_whole_broken_assignment_and_executes_other_edits`, `separate_errors_restore_separate_operators`, `bracket_text_in_short_strings_and_comments_does_not_block_recovery`, `new_broken_operator_is_skipped_and_an_extra_end_is_not_guessed`, `open_comment_or_function_does_not_execute_the_module` |
+
+### `protocol/src/protocol.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `framing_rejects_oversized_and_truncated_messages_before_allocating`, `saved_address_requires_explicit_cell_and_one_name` |
+
+### `tools/frontend-assets/src/lib.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `freshness_requires_matching_inputs_and_complete_assets` |
+
+### `tools/typeql-dev/src/cache.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `evicts_old_units_across_projects_and_keeps_recent_incremental_and_release`, `busy_cargo_lock_removes_nothing`, `symlink_refusal_happens_before_any_deletion` |
+
+### `tools/typeql-dev/src/gate.rs`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `stops_both_fixture_owners_and_accepts_already_stopped_roots`, `failed_stop_is_fatal_if_owner_remains_but_still_cleans_the_other_root`, `numbered_deferral_applies_only_to_the_adjacent_exact_test`, `general_unrelated_and_malformed_ignores_do_not_defer_editor_gate` |
+
+### `tools/typeql-dev/src/main.rs`
+
+| Решение | Тесты |
+|---|---|
+| переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `only_observed_examples_in_check_or_barrier_phases_are_deferred` |
+| оставить на месте; полный semantic audit не выполнен | `unlisted_examples_suites_and_phases_are_not_deferred`, `only_the_two_observed_fixture_setup_failures_are_deferred`, `supported_kernels_other_fixtures_and_commands_are_not_deferred` |
+
+## Полный spec/*.lua inventory
+
+Точные групповые overrides имеют приоритет над предварительными строками ниже:
+project/constructor facade restore и GC → удалить механизм на шаге 5 (§1);
+member/composition publication → шаг 6; physical SQL/reverse/bindings/finite →
+перенести семантику на шаге 5. Старые specificity/origin/block-scope assertions →
+удалить на шаге 4, сохранив прочие assertions смешанного тела. Одно слово
+«snapshot» или «capture» в имени не доказывает наличие старого механизма.
+
+
+### `spec/asof_sql_fixtures.lua`
+
+Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+
+### `spec/builtin_dimensions_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `constructs durations without semantic barriers and reuses their syntax across projects` |
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `types row_number as an integer even on a nullable receiver and validates ordering`, `canonicalizes typed literals without confusing their carriers`, `retains temporal types through grouping and navigation`, `keeps shifted calendar dates compatible with compound lookup keys`, `uses DATE buckets when looking up stored calendar days`, `preserves refined columns through queries, enumeration and windows`, `projects component metrics through products and queries ambiguous paths`, `compiles finite set operations, self products and nested products` |
+| оставить на месте; полный semantic audit не выполнен | `models refinements and overlapping calendar boundaries`, `tracks rounding, arithmetic, nullability and conversions`, `keeps scalar temporal formats, units and arguments` |
+| переписать/включить: step 5: duration constructor anchor and explicit as_type/literal saved calls remain unported | `checks temporal constructors and explicit casts` |
+
+### `spec/compiler_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| переписать/включить: step 5: legacy native facade validation/publication is unavailable: expected error containing \"has no reverse_from\ | `allows binding and extending a project after compilation and preview` |
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `uses one ordered WITH block and shares repeated row inputs`, `reads only live columns and shares semantic joins without changing row multiplicity`, `compiles finite values, empty relations and typed missing union fields`, `preserves the level of nested cube subtotals`, `compiles semantic aggregates through the receiver key`, `binds typed JSON sets and prunes parameters from unused columns`, `collects parameters required only by a semantic target's reverse read`, `escapes Snowflake strings and rejects non-finite numeric literals`, `queries recursive physical realizations instead of overflowing the stack` |
+
+### `spec/conformance_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `checks an observed catalog against the declared storage contract` |
+
+### `spec/constants_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| переписать/включить: step 5: owned Product public type DTO materialization missing SDK definition in the full Lua suite; restore exact falsy literal and positional metadata assertions | `constructs owned tuple and pair values with exact falsy literals` |
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `keeps exact source-free tuple values including false and empty strings`, `accepts mixed tuples in either field order and binds constant declarations` |
+| переписать/включить: step 5: legacy operation validation does not produce the expected checked rejection; restore this constructor validation through owned results | `requires an explicit domain when no field supplies rows` |
+
+### `spec/constants_sql_fixtures.lua`
+
+Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+
+### `spec/construction_barriers.lua`
+
+Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+
+### `spec/core_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| переписать/включить: step 5: transient native definition is unavailable through saved facade restoration; restore owned Cell/Name DTO projection | `uses declaration dimensions directly in fields, results and storage plans`, `keeps ordinary name, kind and property metric names available`, `records arithmetic without synchronous exchanges and reuses literal handles`, `shares one return contract between schema and navigation` |
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `isolates identical finite dimensions across independent projects`, `keeps nested result fields when applying a local metric`, `keeps unused sibling fields out of a scalar dependency`, `retains public grouping handles after collecting temporary adapters` |
+| оставить на месте; полный semantic audit не выполнен | `does not expose removed constructors or a compatibility entry point` |
+
+### `spec/dimension_sql_fixtures.lua`
+
+Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+
+### `spec/dimensions_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `keeps inferred classification nodes available while decoding native responses`, `decides inclusion, complements, finite booleans and product differences`, `uses one imported binding for a dimension and its subtype`, `keeps namespace values separate from transformed file names and Lua locals`, `reports both declarations before considering broad and narrow domains`, `resolves a helper in its definition file rather than its caller` |
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `infers finite classification values through formulas, projections and unions`, `infers filtered subsets and preserves them through row views and unions`, `keeps names of private filtered branches when inferring union types`, `declares finite literal dimensions and preserves them across nullable lowering`, `infers independent metrics from literal metadata without losing false or optional values`, `reuses variant declarations through nested sums and compiles reference navigation`, `infers literal result sets through finite actors, nested sums and projections`, `uses explicit literal ids consistently before and after inclusion in a sum`, `keeps declarations independent and null-absorbing`, `selects an explicit physical source and recovers projections automatically`, `recovers a reference through an invertible non-identity metric`, `uses IS NOT NULL for membership and preserves false`, `compiles the complete modular example including inverse joins and null-free groups`, `exposes one syntax and keeps row-engine constructors internal` |
+| переписать/включить: step 6: legacy nominal parent/as_type validation does not produce the expected cannot-prove rejection; restore semantic type validation | `declares overlapping nominal subtypes with compatible identities` |
+| разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `uses visible names and expands aliases outside their scope`, `uses the shortest exact union of visible model names including nullable aliases`, `keeps composite alias display identical after registry indexing`, `finds visible aliases through shared modules at different lexical depths`, `releases abandoned project graphs while retaining semantic equality` |
+| переписать/включить: step 5: legacy operation validation does not produce the expected checked rejection; restore this constructor validation through owned results | `requires a manual inverse when stored formulas lose information` |
+
+### `spec/finite_actor_sql_fixtures.lua`
+
+Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+
+### `spec/golden_spec.lua`
+
+Динамический it.skip в цикле: `keeps relation stable through the public DSL`,
+`keeps union stable through the public DSL`, `keeps metric_relation stable through the public DSL`.
+Переписать/включить physical SQL на шаге 5, golden сохранить. Это одна статическая
+регистрация и три runtime skips; строки с буквальным полным именем ниже её не включают.
+
+| Решение | Тесты |
+|---|---|
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `does not leak global plan creation order into SQL aliases` |
+
+### `spec/import_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `keeps imported metrics on identical finite sets isolated between projects`, `reuses externally declared formulas and documentation in namespace views`, `keeps equivalent identity aliases usable as a row membership filter`, `limits access and inspection without changing union membership or source metrics`, `supports declaration imports, literal metadata, and validates import bundles` |
+
+### `spec/import_sql_fixtures.lua`
+
+Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+
+### `spec/inference_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `keeps conditional branches and null guards without dropping false zero or empty text`, `uses ordered coalesce fallbacks without treating false zero or empty text as missing` |
+| переписать/включить: step 5: pure Null receiver DTO materialization missing SDK definition | `selects the else branch for a pure Null CHOOSE receiver` |
+| переписать/включить: step 5: transient native definition is unavailable through saved facade restoration; restore owned Cell/Name DTO projection | `preserves missing referenced identities without a primitive cast` |
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `uses identity carrier types in aggregate lookups and record projections`, `keeps inferred literal types in derived fields and reverse bindings`, `infers declared formula metrics and retains explicit source contracts`, `infers nominal participants through membership guards without casts`, `narrows closed codes through equality filters combined with decoder hints`, `narrows guarded values without changing the source contract`, `removes an unreachable case default only for exhaustive domains`, `preserves explicit nominal targets and their optional properties`, `uses correlated source variants through row unions and product projections` |
+
+### `spec/logical_checks_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `keeps the private literal validator on the membership kernel`, `builds total boolean symbolic checks and complements without reading values` |
+
+### `spec/lsp_sandbox_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `rejects undeclared globals while preserving local and declared nil in both environments`, `passes standard require arguments to project module loaders`, `keeps saved module globals isolated and blocks process, native module and write access` |
+
+### `spec/money_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `looks up historical values without hiding absent lookup data`, `keeps the fact domain through assigned and renamed view metrics`, `preserves products, nested projections and heterogeneous identities` |
+
+### `spec/money_sql_fixtures.lua`
+
+Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+
+### `spec/named_product_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `projects logical dimension products without physical bindings`, `projects owned public tuple and pair values through selected nullable metrics`, `keeps each same-type field alias and origin in the saved native shape`, `names record shapes without changing their structural identity`, `canonicalizes fields and includes names in type identity and set operations` |
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `projects arbitrary arity and nested fields through physical recovery and nullable unions`, `projects inherited metrics and disambiguates same-type roles in named cross joins` |
+
+### `spec/namespace_fixture.lua`
+
+Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+
+### `spec/namespace_sources_fixture.lua`
+
+Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+
+### `spec/namespaces_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `retains shared type origins and rejects repeated factory exports`, `creates stable global namespaces and validates names and values`, `publishes logical dimensions and metrics to the catalog and imports`, `publishes compound-domain metrics independently of a row owner`, `shares registration with export and reports the first binding on every replacement`, `refreshes file imports and receiver lookup after direct registration`, `requires explicit reexports and resolves equal-domain conflicts by renamed file imports` |
+| переписать/включить: step 5: physical catalog, filter, assignment and SQL bindings | `keeps row columns ahead of same-name namespace qualifiers` |
+| переписать/включить: step 5: physical catalog bindings and callable inspection projection | `projects callable namespace queries and compiles union sources` |
+| переписать/включить: step 5: independent store factories and store boundary | `instantiates one required module independently for different projects` |
+
+### `spec/native_support.lua`
+
+Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+
+### `spec/nil_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `uses nil as the only public null spelling and as a nullable type operand`, `preserves first middle and trailing nil operands and distinguishes omitted arguments`, `keeps nil named options and record fields structurally absent`, `rejects only literal nil equality comparisons through the Rust semantic path` |
+
+### `spec/normalization_sql_fixtures.lua`
+
+Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+
+### `spec/packaging_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `uses the embedded worker contract` |
+
+### `spec/paths_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `round trips Unix, Windows drive and UNC file URIs` |
+
+### `spec/product_sql_fixtures.lua`
+
+Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+
+### `spec/reverse_sources_fixture.lua`
+
+Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+
+### `spec/reverse_sources_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `keeps assigned identity metadata in a scalar interface outside its lexical scope` |
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `compiles both selected physical reads as a set union`, `compiles independent filters and explicit archive membership`, `runs the public example without private modules` |
+| переписать/включить: step 5: legacy operation validation does not produce the expected checked rejection; restore this constructor validation through owned results | `requires named sources and an explicit builder`, `rejects incompatible branch types atomically` |
+| переписать/включить: step 5: selected physical/manual reverse binding is unavailable to native SQL compilation | `supports a named singleton and a selected finite catalog` |
+| переписать/включить: step 5: query-output candidates need an explicit bound value-set API; is(metric) checks Defined source facts, and foreign-binding validation must be ported | `rejects unselected physical and virtual dependencies, including membership` |
+
+### `spec/reverse_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| переписать/включить: step 5: legacy native setup queues unsupported model-domain until command completion; replace it with target owned plan/constraint construction | `keeps a saved source proxy out of the plan cache`, `does not discover an undeclared reverse during compilation` |
+| переписать/включить: step 5: transient native definition is unavailable through saved facade restoration; restore owned Cell/Name DTO projection | `restores renamed fields without changing model identity or lineage`, `exposes reverse methods through the dynamic editor interface` |
+| переписать/включить: step 5: selected physical/manual reverse binding is unavailable to native SQL compilation | `uses only the explicitly selected materialization`, `normalizes identity property navigation`, `accepts an explicitly supplied NULL only for a nullable manual result` |
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `recomputes derived fields from stored operands`, `does not turn a stored sum into either of its alternatives` |
+| переписать/включить: step 5: legacy operation validation does not produce the expected checked rejection; restore this constructor validation through owned results | `rejects incomplete or lossy formulas atomically`, `never treats a nullable missing field as a constant NULL`, `rejects row loss and unrelated sources even with matching field names`, `supports manual read formulas without reversing forward expressions`, `validates manual field types, nullability, completeness and unused dependencies`, `rejects recursive manual definitions and requires an actual physical source`, `validates transitive filter dependencies while allowing unused extra columns`, `rejects duplicate bindings before and after compilation` |
+
+### `spec/run.lua`
+
+Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+
+### `spec/rust_core_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `restores Lua map iteration without nil entries and retains false values`, `replays immutable type metadata without mixing different type keys`, `replays union results with each callers known-node inventory`, `invalidates semantic-ID transport replies when a runtime source is rebound`, `keeps false, Null, empty arrays and transport errors distinct`, `grows the Lua stack for deeply nested native input and output`, `restores distinct display names without changing a shared semantic type`, `sends one metric draft with parent IDs and lets Rust inherit state`, `computes display forms in one Rust call with exact visible aliases` |
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `reads known example declarations directly with the same locations as Lua`, `interns equal derived plans while preserving explicit projection order and project ownership`, `constructs builtin formulas and infers public results in one Rust operation`, `records case branches without synchronous construction and preserves false, null and row sources`, `narrows an entire record once and reports the narrowed type in its interface`, `computes union schemas together, including typed missing fields`, `registers plans at declaration time and compiles without Lua graph discovery`, `infers builder results through the shared Rust public operation API`, `registers type packets even when a native group projection is empty`, `gets builtin method descriptors from Rust and binds every implementation`, `looks up catalogue data in Rust and preserves false values` |
+| разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `batches namespace semantic IDs without changing individual results`, `stores function aliases as bindings to one callable definition`, `snapshots definition packets before the caller mutates its Lua tables`, `returns global Null rows and filters lexical visibility by declaration identity` |
+| переписать/включить: step 5: transient native definition is unavailable through saved facade restoration; restore owned Cell/Name DTO projection | `keeps the actual operand source when canonical sources have collected Lua aliases` |
+| переписать/включить: step 5: this native column fixture queues physical construction and fails at command flush; restore the physical evaluator before materializing this case | `stores a column named _runtime as data` |
+
+### `spec/set_union_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `returns a dimension and keeps its facts after hiding the visible ID` |
+| оставить на месте; полный semantic audit не выполнен | `uses metric inputs as Defined(f), including repeated and empty populations` |
+
+### `spec/set_union_sql_fixtures.lua`
+
+Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+
+### `spec/sql_fixtures.lua`
+
+Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+
+### `spec/sql_suite.lua`
+
+Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+
+### `spec/support.lua`
+
+Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+
+### `spec/unit_cube_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| оставить на месте; полный semantic audit не выполнен | `keeps unit distinct from null, false, zero and the empty string` |
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `normalizes symbolic support to Unit and accepts witnesses in filters`, `models optional cube axes as omitted keys and the empty grouping as Unit` |
+
+### `spec/warmup_spec.lua`
+
+| Решение | Тесты |
+|---|---|
+| переписать/удалить механизм, шаг 5 (F.2); поведение сохранить | `counts each model semantic barrier and restores query mode after a failure`, `executes constructors with closures and semantic barriers on each build` |
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `sends builtin metadata once per unowned formula packet`, `records derive, physical sources and reverse builders without synchronous exchanges`, `keeps copied physical type metadata on the original declaration cells`, `records SDK rows, imports, grouping keys and results without synchronous exchanges`, `resolves projected contract types before hashing and keeps unused fields out of selected data`, `keeps inherited metrics after narrowing and prefers the more specific declarations`, `records methods on restored metrics without synchronous exchanges`, `includes resolved field cells in selection identity`, `records explicit field and operation namespaces without synchronous exchanges`, `keeps finite set identity fields inside their population`, `records set operators and product projections without synchronous exchanges`, `records formula members, calls and operators without synchronous exchanges`, `retains anonymous type names and declared aliases when publishing member compositions`, `restores saved construction references without semantic queries`, `prefers group keys to ambiguous applicable declarations in editor catalogues`, `builds graph labels in one batch and rebuilds them after registry and model edits`, `combines ordinary resolution and application while keeping explicit apply available`, `keeps the published graph after temporary queries and invalidates public catalogue edits` |
+| оставить на месте; полный semantic audit не выполнен | `matches construction errors only inside the asserted callback`, `publishes callable metadata without capturing Lua upvalue values`, `keeps failed namespace expressions separate from valid file bindings`, `describes a built-in interface without constructing a temporary project`, `reads composite type exports without publishing new cells`, `preserves scalar names, components and declaration identities in the display batch`, `reuses known Lua types and decodes new nodes after the owner map was collected`, `sends source declarations once and refreshes unversioned child mutations and conflicting handles`, `confirms source updates only after a successful metric response`, `keeps preferred aliases in fresh packets and resends nodes after a failed send`, `bounds packet combinations while retaining alias identity across eviction and GC`, `reads positive and negative product field paths without a local result cache` |
+| переписать/включить: step 5: post-error tq.type_of(Row.text) materialization references an unavailable transient SDK definition; restore owned type DTO projection | `restores native metric type metadata after scoped construction errors` |
+| переписать/включить: step 5: legacy publication or memo restoration supplies no expected facade/binding | `changes the reverse cell when an inverse declaration changes`, `restores constructor namespaces, symbolic arguments and nil return slots` |
+| переписать/включить: step 5: transient native definition is unavailable through saved facade restoration; restore owned Cell/Name DTO projection | `keeps conversion formats and temporal method arguments in symbolic calls`, `decodes a resolved winner with its own result alias among same-name declarations` |
+| переписать/включить: step 5: legacy model-factory project/store identity predicate is unavailable through native facades | `uses one project in a model factory and independent stores outside it` |
+| переписать/включить: step 5: legacy constructor memo restoration returns no usable dimension/metric DTO | `reuses whole exported constructors through public declarations`, `removes members when a cached constructor augmentation is removed` |
+| переписать/включить: step 4: legacy namespace duplicate-export callback is accepted instead of producing the expected conflict | `executes repeated constructor calls without hiding duplicate exports` |
+| переписать/включить: step 5: native namespace memo restoration lacks an executable descriptor | `keeps same-name models when a preceding constructor is reused` |
+| разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `restores cached and fresh projects across garbage collection without facade observations`, `constructs public declarations and namespace exports without synchronous exchanges`, `describes a function when unrelated lexical bindings are unavailable`, `shares indexed imports and refreshes existing bundles after exports and dependencies change`, `refreshes source snapshots between metadata reads and cleans up failed reads` |
+| переписать/включить: step 5: legacy native setup queues unsupported variants until command completion; replace it with target owned plan/constraint construction | `constructs parent dimensions and variants without synchronous exchanges` |
+| переписать/включить: step 5: legacy operation validation does not produce the expected checked rejection; restore this constructor validation through owned results | `keeps a semantic error on its node and evaluates independent declarations`, `keeps distinct failed calls as independent diagnostics` |
+
+Найдено: 541 Rust tests в 123 файлах; 220 регистраций it/it.skip с буквальным полным именем в spec/*.lua
+плюс одна динамическая регистрация golden (три runtime instances).
+Runtime skips этой инвентаризацией не измеряются; успешный запуск не выводится из классификации.

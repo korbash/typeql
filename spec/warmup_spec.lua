@@ -251,14 +251,6 @@ describe('Warmup caches',function()
     end
     for name in pairs(expected) do expect.truthy(seen[name],'missing metric '..name) end
   end)
-  it('keeps restored SDK source addresses outside the model lexical scope',function()
-    for _,path in ipairs{'lua/typeql/dimensions/schema.lua','/saved/workspace/lua/typeql/dimensions/schema.lua','/sdk/share/lua/5.4/typeql/dimensions/schema.lua'} do
-      local helper=assert(load('return function() return scope.location(),scope.capture() end','@'..path,'t',{scope=D.scope}))()
-      local location,context=helper()
-      expect.truthy(location.path:match('spec/warmup_spec.lua$'))
-      expect.truthy(context.path:match('spec/warmup_spec.lua$'))
-    end
-  end)
   it.skip('keeps conversion formats and temporal method arguments in symbolic calls',"step 5: transient native definition is unavailable through saved facade restoration; restore owned Cell/Name DTO projection",function()
     local native=require('typeql.native')
     local records=require('typeql.runtime.declarations')
@@ -508,19 +500,6 @@ describe('Warmup caches',function()
     expect.equal(#S.state(enum).literal_variants,2)
     expect.equal(D.scope.entry(enum).name,'MemberEnum')
   end)
-  it.skip('retains formula declarations in the project directory after symbolic members are published',"step 4: removed project/named-local or lexical-catalogue fixture; file namespace selection is active in app/tests/file_visibility.rs",function()
-    local native=require('typeql.native')
-    local definitions=require('typeql.runtime.definitions')
-    local records=require('typeql.runtime.declarations')
-    local project=tq.project()
-    local Row=project:dimension('FormulaDirectoryRow',tq.String)
-    project:metric(Row,'name',tq.String)
-    local upper=project:metric(Row,'upper',tq.String,function(row) return row.name:upper() end)
-    local id=native.request{operation='module_graph',method='resolve',value=definitions.publish(upper)}
-    local facade=native.request{operation='module_graph',method='resolve',value=records.symbol(project)}
-    local saved=native.request{operation='storage',method='definition_get',id=facade}
-    expect.equal(saved.declarations[tostring(D.state(upper).native_id)],id)
-  end)
   it.skip('restores saved construction references without semantic queries',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local native=require('typeql.native')
     local definitions=require('typeql.runtime.definitions')
@@ -755,27 +734,6 @@ describe('Warmup caches',function()
     expect.equal(exports[1].name,'Product')
     expect.equal(native.request{operation='diagnostics'}.storage.cells_created,before)
   end)
-  it.skip('includes lexical declarations on an unowned built-in type interface',"step 4: legacy lexical/import candidate lookup does not preserve the checked declaration or captured scope: unresolved graph reference @typeql:2:2309:type",function()
-    local p=tq.project()
-    local Source=p:dimension{name='BuiltinInterfaceSource',one_of={'old','current'}}
-    expect.truthy(S.subtype(Source,tq.String))
-    local id=Source.id
-    local context=D.scope.capture()
-    context.values={Source=Source,id=id};context.locals={Source=true,id=true}
-    local interface=tq.String:interface(context,{semantic=true})
-    expect.equal(#interface.metrics,1)
-    expect.equal(interface.metrics[1].name,'id')
-    expect.truthy(S.equal(tq.type_of(interface.metrics[1].metric),tq.String| nil))
-    local definition=D.scope.entry(Source).definition
-    expect.equal(interface.metrics[1].definition.path,definition.path)
-    expect.equal(interface.metrics[1].definition.line,definition.line)
-    local line=context.line
-    context.line=definition.line-1
-    expect.equal(#tq.String:interface(context,{semantic=true}).metrics,0)
-    context.line=line
-    context.values={unrelated=p:namespace('UnrelatedInterface')}
-    expect.equal(#tq.String:interface(context,{semantic=true}).metrics,0)
-  end)
   it.skip('prefers group keys to ambiguous applicable declarations in editor catalogues',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local p=tq.project()
     local Numeric=p:dimension(tq.Number,'CatalogueKeyNumbers')
@@ -899,55 +857,6 @@ describe('Warmup caches',function()
     p:export{second={four=four}}
     expect.falsy(rawequal(before,N.import_index(context)))
     expect.truthy(rawequal(use.four,four))
-  end)
-  it.skip('keeps local declaration identities separate from cached namespace imports',"step 4: removed project/named-local or lexical-catalogue fixture; file namespace selection is active in app/tests/file_visibility.rs",function()
-    local p=tq.project();local Row=p:dimension('WarmLocalRow')
-    local a=p:metric(Row,'same',tq.Number)
-    local b=p:metric(Row,'same',tq.String)
-    p:export{remote={same=a}}
-    local use=tq.use{p:namespace('remote')}
-    local imported={values={use=use}}
-    local entry=D.scope.entry(b)
-    local context={values={use=use,b=b},locals={b=true},path=entry.definition.path}
-    local index=N.import_index(imported)
-    local values=D.scope.candidates(context,'same')
-    local identities={};for _,candidate in ipairs(values) do identities[candidate.value]=candidate end
-    expect.truthy(identities[a]);expect.truthy(identities[b])
-    expect.equal(identities[b].origin,'local')
-    expect.truthy(rawequal(index,N.import_index(context)))
-    expect.equal(#D.scope.candidates(imported,'same'),1)
-  end)
-  it.skip('preserves a local metric name when the same declaration is imported under another name',"step 4: legacy lexical/import candidate lookup does not preserve the checked declaration or captured scope: unresolved graph reference @typeql:2:2685",function()
-    local p=tq.project();local Row=p:dimension('WarmRenamedRow')
-    local same=p:metric(Row,'same',tq.Number)
-    p:export{remote={renamed=same}}
-    local use=tq.use{p:namespace('remote')}
-    local context={values={use=use,same=same},locals={same=true},
-      path=D.scope.entry(same).definition.path}
-    for _=1,2 do
-      local candidates=D.scope.candidates(context,'same')
-      expect.equal(#candidates,1)
-      expect.truthy(rawequal(candidates[1].value,same))
-      expect.equal(candidates[1].origin,'local')
-      D.scope.with(context,function()
-        expect.equal(tq.type_of(Row.same),tq.Number)
-        expect.equal(tq.type_of(Row.remote.renamed),tq.Number)
-      end)
-    end
-    -- Looking up the imported alias still returns one imported declaration.
-    local candidates=D.scope.candidates(context,'renamed')
-    expect.equal(#candidates,1)
-    expect.equal(candidates[1].origin,'import')
-    expect.truthy(rawequal(candidates[1].value,same))
-    -- Without a requested name, the imported alias replaces the local entry.
-    candidates=D.scope.candidates(context)
-    expect.equal(#candidates,1)
-    expect.equal(candidates[1].entry.name,'renamed')
-    p:export{remote={same=same}}
-    candidates=D.scope.candidates(context,'same')
-    expect.equal(#candidates,1)
-    expect.equal(candidates[1].origin,'import')
-    expect.truthy(rawequal(candidates[1].value,same))
   end)
   it.skip('builds graph labels in one batch and rebuilds them after registry and model edits',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local p=tq.project();local A,B=p:dimension('WarmA'),p:dimension('WarmB')
