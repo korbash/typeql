@@ -9,3 +9,5 @@ regex = "1"
 sha2 = "0.10"
 serde_json = "1"
 typeql-frontend-assets = { path = "../frontend-assets" }
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }

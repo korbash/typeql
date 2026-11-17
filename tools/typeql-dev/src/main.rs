@@ -3,6 +3,7 @@ mod cache;
 mod command;
 mod diagnostics;
 mod gate;
+mod metrics;
 use command::run;
 use std::{
     env, fs,
@@ -188,6 +189,7 @@ fn main() -> ExitCode {
             return Err("Use a native host build without CARGO_BUILD_TARGET/CARGO_TARGET_DIR for SDK installation".into());
         }
         match env::args().nth(1).as_deref() {
+            Some("metrics") => metrics::run(sdk, &env::args().skip(2).collect::<Vec<_>>()),
             Some("package") => package(sdk),
             Some("debug") => build(sdk, false),
             Some("build") => build(sdk, true),
@@ -195,7 +197,7 @@ fn main() -> ExitCode {
             Some("gate") => gate::check(sdk, false),
             Some("check") => gate::check(sdk, true),
             Some("cache") => cache::prune(sdk).map_err(Into::into),
-            _ => Err("usage: cargo run --manifest-path tools/typeql-dev/Cargo.toml -- debug|build|zed|gate|check|package|cache".into()),
+            _ => Err("usage: cargo run --manifest-path tools/typeql-dev/Cargo.toml -- debug|build|zed|gate|check|package|cache|metrics".into()),
         }
     })();
     match result {
