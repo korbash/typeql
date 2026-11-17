@@ -10,6 +10,25 @@
 (включая async test); Lua — по каждому файлу `spec/*.lua`, с перечнем it/it.skip.
 Helper/fixture без it сохраняется с владельцем дальнейшего переноса.
 
+## Уточнение контрактов 2026-11-17 — приоритет над исторической инвентаризацией
+
+Пользователь утвердил [новую цель и ответ агенту](migration-plan.md#02-ответ-агенту-и-уточнение-цели-согласовано-2026-11-17).
+Записи ниже фиксируют прежние порции и наличие тестов, а не подтверждают новую
+семантику. Реализация и перенос этих проверок ещё нужны.
+
+| Семейство / прежняя проверка | Новое решение |
+|---|---|
+| Анонимный tq.metric(User, type), запрет до первого экспорта | Заменить именованным declare; анонимные базовые свойства запрещены, computed-формулы разрешены. Не чинить старый путь новым nominal ID. |
+| same_namespace_different_domains_are_rejected_and_first_binding_survives; nested_domains_conflict_until_import_names_are_distinct | Переписать: disjoint/nested области допустимы; равные дублируют ключ; невложенные пересечения запрещены уже при регистрации. |
+| d5_selection_specificity_conflicts_and_locals_over_imports (удалён) | Вернуть покрытие full-before-partial и наиболее специфичного кандидата по новому контракту; local-over-import и lexical scope не возвращать. |
+| d1_assignment_exports_and_unassigned_declarations_stay_local | Разделить declare базового свойства и публикацию computed-формулы; отсутствие публикации допустимо для формул, не базовых свойств. |
+| d3_import_views_chains_and_explicit_reexport_without_transitivity; namespace_map_receives_rust_transformed_names_after_only_hide_rename_prefix_suffix | Пять преобразований только метрик; use возвращает исходный namespace объектов. Lua map и отдельный tq.import удалить из целевой приёмки. |
+| d6_a_new_metric_in_an_imported_namespace_reselects_without_running_consumers | Сохранить zero consumer Lua, добавить перевыбор при новом кандидате другой области и изменение колонок показа по составу namespace. |
+| same_namespace_virtual_dimensions_conflict_and_distinct_namespaces_remain_nominal | Сохранить отдельные номинальные базы; добавить сосуществование объекта user и метрики Purchase.user, локальные Lua-алиасы объектов. |
+| file_namespace_is_an_ordinary_global_namespace_with_dynamic_exports | Дополнить name?, несколькими namespaces одного файла, стабильностью пары путь/имя, отсутствием автоимпорта. |
+| physical/reverse/SQL fixtures | Сохраняемые сценарии перенести на обязательный явный builder, views и выбранный ключ; auto_reverse отнести к будущему этапу. |
+| result/select/assign columns, группировки и cube | Перенести именование колонок в namespaces, показывать возвращённый dimension; сохранить идентичность, null и явные проекции куба. |
+
 ## Прочитанные и удалённые тела этой порции
 
 | Тест | Причина / активный контракт |
@@ -17,9 +36,9 @@ Helper/fixture без it сохраняется с владельцем даль
 | `spec/warmup_spec.lua: keeps restored SDK source addresses outside the model lexical scope` | удалить, шаг 4. Чистый механизм scope.capture и SDK-path exclusion; замена capture не нужна. Определение файла функции: `a_helper_uses_its_definition_file_scope_including_tail_returns`. |
 | `spec/warmup_spec.lua: retains formula declarations in the project directory after symbolic members are published` | удалить, шаг 4. Чистый project facade directory; в цели нет project. Экспорт формулы в Names: `independent_virtual_declarations_conflict_but_alias_and_structural_cse_survive`. |
 | `spec/warmup_spec.lua: includes lexical declarations on an unowned built-in type interface` | удалить, шаг 4. Позиция и captured local больше не вводят имён; `dot_only_api_rejects_named_local_signature_brackets_and_metric_calls` проверяет отсутствие named-local API; `top_level_use_checks_the_actual_frame_including_tail_calls_and_aliases` — область файла. |
-| `spec/warmup_spec.lua: keeps local declaration identities separate from cached namespace imports` | удалить, шаг 4. Чистая идентичность Lua import-index и origin=local; замена cache identity не нужна. Единственный namespace binding: `same_namespace_different_domains_are_rejected_and_first_binding_survives`. |
+| `spec/warmup_spec.lua: keeps local declaration identities separate from cached namespace imports` | удалить, шаг 4. Чистая идентичность Lua import-index и origin=local; замена cache identity не нужна. Прежний namespace contract проверял `same_namespace_different_domains_are_rejected_and_first_binding_survives`; он подлежит переписи по таблице уточнений. |
 | `spec/warmup_spec.lua: preserves a local metric name when the same declaration is imported under another name` | удалить, шаг 4. Локальное имя не конкурирует с импортом и не имеет приоритета. Явные alias/import views: `explicit_views_and_include_preserve_the_chosen_object`; конфликты: `nested_domains_conflict_until_import_names_are_distinct`. |
-| `app/tests/target_acceptance.rs: d5_selection_specificity_conflicts_and_locals_over_imports` | удалить, шаг 4: старые «narrower wins», «full before partial», «local over import» противоречат §7.5. Активны `nested_domains_conflict_until_import_names_are_distinct`, `incomparable_domains_conflict_with_both_declaration_places`, `dot_only_api_rejects_named_local_signature_brackets_and_metric_calls` в file_visibility.rs. |
+| `app/tests/target_acceptance.rs: d5_selection_specificity_conflicts_and_locals_over_imports` | удалить, шаг 4: на момент порции «narrower wins», «full before partial», «local over import» противоречили тогдашнему §7.5; теперь первые два контракта возвращаются по таблице уточнений, local priority остаётся удалённым. Активны `nested_domains_conflict_until_import_names_are_distinct`, `incomparable_domains_conflict_with_both_declaration_places`, `dot_only_api_rejects_named_local_signature_brackets_and_metric_calls` в file_visibility.rs. |
 
 Все названные эквиваленты находятся в [file_visibility.rs](../app/tests/file_visibility.rs).
 Они заменяют только указанный целевой контракт, не внутренние cache/capture asserts.
@@ -36,17 +55,18 @@ Helper/fixture без it сохраняется с владельцем даль
 |---|---|
 | `d1_assignment_exports_and_unassigned_declarations_stay_local` | Экспорт присваиванием; обычные локальные метрика и выражение не вводят имя для точки. Старое разрешение named-local в блоке удалено. |
 | `d2_namespaces_span_files_and_files_span_namespaces` | Общее пространство из разных файлов и несколько пространств одного файла. |
-| `d3_import_views_chains_and_explicit_reexport_without_transitivity` | Все шесть view-опций, цепочки, явный include через два пространства, отсутствие неявного реэкспорта tq.use, конфликт переименованного имени с обоими местами и его устранение. Блочная видимость удалена. |
-| `d6_a_new_metric_in_an_imported_namespace_reselects_without_running_consumers` | missing → present → removed → repair → module error → repair; точные CellId и счётчики, сохранение независимых имён, один запуск consumer Lua. Narrower-wins удалён. |
+| `d3_import_views_chains_and_explicit_reexport_without_transitivity` | Исторически шесть view-опций (map теперь удаляется), цепочки, явный include через два пространства, отсутствие неявного реэкспорта tq.use, конфликт переименованного имени с обоими местами и его устранение. Блочная видимость удалена. |
+| `d6_a_new_metric_in_an_imported_namespace_reselects_without_running_consumers` | missing → present → removed → repair → module error → repair; точные CellId и счётчики, сохранение независимых имён, один запуск consumer Lua. В этой порции narrower-wins был удалён; теперь требуется новая приёмка по §7.5. |
 | `namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change` | Перенос смешанного warmup-теста: новые exports, переключение include, появление имени и изменение определения обновляют сохранённые reads без consumer Lua. Старое тело с import_index/captured context удалено. |
 
 Пять тестов активны и проходят. Это не полная приёмка шага 4 или редактора: D.7,
 examples/editor и physical-зависимые fixtures остаются в очереди.
-Отдельный обнаруженный пробел: использование анонимного виртуального объявления
-в выражении до экспорта (например, local hidden=tq.metric(User,tq.Number); hidden+1)
-сейчас отклоняется runtime/declarations.lua: «virtual declarations must be exported
-to a namespace before use». Семантика §7.2 допускает анонимные метрики; D.1 проверяет
-неэкспортированное объявление без его применения, поэтому этот пробел не объявлен закрытым.
+Прежний блокирующий вопрос об анонимном базовом объявлении решён пользователем:
+цель — именованный declare, а не использование анонимной заготовки до экспорта.
+Анонимные computed-формулы остаются допустимыми. Старые D.1 и сообщение
+«virtual declarations must be exported to a namespace before use» не проверяют
+новый API; требуется перенос по таблице уточнений выше. Семантического вопроса
+для повторного согласования больше нет, реализация ещё не объявлена завершённой.
 
 ## Прочитанные смешанные проверки: сохранить и перенести
 

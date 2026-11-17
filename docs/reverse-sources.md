@@ -1,120 +1,192 @@
-# Reverse bindings
+# Физические представления и явное восстановление
 
-`Model:from(source[, builder])` binds a virtual dimension to an explicitly
-selected materialized model or finite catalog. The existing single-source form
-is unchanged: without a builder, TypeQL attempts automatic recovery; with a
-builder, the callback receives that source's physical read and returns a row
-model or a field map matching the target contract.
+Целевой контракт прототипа; реализация и перенос старых примеров выполняются на
+шаге 5 [миграционного плана](migration-plan.md). Этот текст заменяет прежнее
+описание row model, `select`/`assign` и автоматического `from(source)`.
+Источник истины — [семантика §5](semantics.md#5-обратимость-и-физическая-привязка).
+Фрагменты ниже специфицируют новый API, а не утверждают, что он уже реализован.
 
-For several sources, use a nonempty map of names to sources and a required
-builder:
+## Три независимых описания
 
-```lua
-Event:from({ old = OldEvents, current = CurrentEvents }, function(reads)
-  -- reads.old and reads.current are separate physical reads.
-  return tq.one_of {
-    restore_old(reads.old),
-    restore_current(reads.current),
-  }
-end)
-```
+1. Базовая схема: факты и именованные свойства с типами.
+2. Формулы: производные метрики, фильтры, объединения, группировки.
+3. Bindings: сохранённое представление и явные формулы получения нужных фактов
+   и значений из выбранных источников.
 
-Names are nonempty strings. Each source must be a materialized model or finite
-catalog in the target's project. A union of materializations is not itself a
-physical source: select its members explicitly. The callback runs once; its
-result must recover every required field with a compatible type and nullability.
-The binding is registered only after validation succeeds. Each target accepts
-one binding. All selected reads can be used in expressions, filters and set
-membership within that binding. An unselected physical read or unrelated
-virtual model is rejected, even in a filter or membership expression.
+Свойство не обязано храниться отдельной колонкой. Одно представление может
+смешивать несколько баз, раскладывать структуры, кодировать статусы или хранить
+агрегат. Не требуется полное восстановление всех исходных свойств из каждой
+таблицы. Наличие физического источника не меняет логическую схему.
 
-`one_of` follows [set semantics and fact identity](../README.md#set-unions-and-fact-identity).
-It removes repeated occurrences of the same fact; it does not choose a source
-priority or reconcile conflicting metric values. Independent source dimensions
-remain distinct even when their raw IDs match. When recovering a common target
-identity, include explicit provenance if equal raw IDs denote different facts.
+## Сохранённое представление
 
-## Complete public example
-
-[examples/reverse_sources.lua](../examples/reverse_sources.lua) constructs one
-`Event` with identity `{source, native_id}`, a finite `source` dimension
-(`old | current`), `time: Time`, `amount: Number` and
-`comment: String | Null`. The physical tables have different column names;
-the old table stores hundredths of the amount. Neither table stores `source`.
-
-The core of the builder is:
+Файл возвращает dimension; видимые метрики задают колонки. То же правило
+использует `materialized_as`:
 
 ```lua
-local function restore(read, source, id, time, amount)
-  local origin = id:literal(source, Source)
-  return read:assign {
-    id = tq.tuple { source = origin, native_id = id }:as_type(Event),
-    source = origin, native_id = id, time = time,
-    amount = amount, comment = read.note,
-  }:select { 'id', 'source', 'native_id', 'time', 'amount', 'comment' }
-end
+-- storage/money.lua; Money уже объявлен в базовой схеме.
+local Money = tq.namespace("domain").Money
+local schema = tq.namespace("money_schema")
+local logical = Money.with_namespace(schema)
+local storage = tq.file_namespace("storage")
+tq.use(storage)
 
-Event:from({ old = OldEvents, current = CurrentEvents }, function(reads)
-  local old, current = reads.old, reads.current
-  return tq.one_of {
-    restore(old, 'old', old.legacy_id, old.recorded_at, old.units / 100),
-    restore(current, 'current', current.event_uuid, current.created_at, current.units),
-  }
-end)
+local out = Money.with_namespace(storage)
+out.operation_id = logical.id
+out.amount_cents = logical.amount * 100
+out.created_at = logical.created_at
+
+return Money:materialized_as {
+    database = "main",
+    table = "money_operations",
+}
 ```
 
-The anchored `literal` supplies a branch constant without a physical column.
-`tq.tuple` constructs the named identity; `as_type(Event)` gives it the
-target's semantic type after checking representation compatibility.
-Thus `('old', '42')` and `('current', '42')` identify different events. Read nullable fields directly;
-do not use Lua truthiness to supply defaults. `NULL`, `false`, `0` and `''`
-retain their values. Use an anchored `id:literal(nil)` when deliberately
-supplying a constant null field.
+Это утверждение о существующей таблице, не создание таблицы и не ETL.
+Обычный `materialized_as` берёт метрики из области файла. Для явного ограничения
+допустим тот же квалифицированный получатель:
+`Money.with_namespace(storage):materialized_as { ... }`.
+Он не меняет Money и не создаёт result/model.
 
-To apply independent filters, filter each read before restoring it:
+Колонки фиксируются относительно namespace/view автора представления.
+Импорты читателя не меняют физический контракт. Изменения импортов автора
+пересобирают контракт; точный `only` защищает фиксированный набор от случайного
+добавления других метрик.
+
+У возвращаемого handle источника `source.columns` — квалификатор чтения его
+сохранённых колонок под физическими именами. Это namespace/view входов реализации,
+не namespace базовых свойств и не отдельное базовое множество. Он позволяет явно
+обращаться к колонкам через тот же `with_namespace`, не импортируя их глобально.
+
+## Явное восстановление: полная форма
 
 ```lua
-old = old:filter(old.units:gte(100))
-current = current:filter(current.units:lte(5))
+Target.with_namespace(target_view):from(source, builder, {
+    identity = "id",
+})
 ```
 
-## Current records with archive fallback
+- Target задаёт точное восстанавливаемое множество. Для части базы явно
+  используется соответствующее подмножество, а не ложное обещание всей базы.
+- target_view задаёт конечный контракт метрик через обычный namespace/view.
+  `only` выбирает свойства; переименования определяют имена сопоставления.
+- identity — имя в этом контракте, которое разрешается в объявленную обратимую
+  метрику целевого множества. Оно обязательно; строка `id` не является соглашением,
+  из которого компилятор сам выводит уникальность. При нескольких ключах выбор явный.
+- source — явно выбранный физический источник или конечный каталог. Для нескольких
+  источников передаётся непустая именованная таблица handles; builder получает
+  такую же таблицу отдельных символических чтений.
+- builder обязателен. Он строит формулу в Lua и не читает реальные данные.
+- Возвращается dimension чтения, квалифицированный namespace/view метрик
+  декодирования. Это тот же dimension, без обёртки result или таблицы полей.
+  Его метрики сопоставляются с целевыми по именам после преобразований views.
+  Требуются все выбранные целевые метрики, включая ключ; лишние колонки декодера
+  не расширяют обещания привязки.
+- `with_namespace` не создаёт область Lua: `tq.use` внутри builder по-прежнему
+  запрещён. Квалификаторы с обеих сторон делают контракт независимым от служебных
+  метрик, импортированных для построения формул.
 
-Select both tables, then explicitly exclude overlapping archive IDs:
+Пример базовой схемы:
 
 ```lua
-Event:from({ archive = ArchiveEvents, current = CurrentEvents }, function(reads)
-  local current = reads.current
-  local archive = reads.archive
-  archive = archive:filter(archive.legacy_id:isin(current.event_uuid):not_())
-  return tq.one_of {
-    restore(current, 'current', current.event_uuid, current.created_at, current.units),
-    restore(archive, 'old', archive.legacy_id, archive.recorded_at, archive.units / 100),
-  }
-end)
+local Money = tq.namespace("domain").Money
+local schema = tq.namespace("money_schema")
+local money = Money.with_namespace(schema)
+money:declare("id", tq.String, { inverse = true })
+money:declare("amount", tq.Number)
+money:declare("created_at", tq.Time)
 ```
 
-This retains all current rows plus archive rows whose non-null ID is absent
-from the selected current read. The example uses non-null string IDs. The
-membership expression supplies the priority; selecting multiple sources alone
-does not imply it. If priority should consider only filtered current rows,
-filter `current` before constructing membership.
+Пример восстановления из источника, хранящего несколько видов операций.
+Operations здесь — handle представления, объявленного в другом файле; его
+физические колонки включают kind, operation_id, amount_cents и created_at.
 
-## Running and inspecting
+```lua
+local Money = tq.namespace("domain").Money
+local schema = tq.namespace("money_schema")
+local target = schema:only { "id", "amount", "created_at" }
+local decoded = tq.file_namespace("decoded")
+local Operations = require("storage.operations")
 
-From the SDK checkout after building:
+Money.with_namespace(target):from(Operations, function(read)
+    local raw = read.with_namespace(Operations.columns)
+    local money = raw:filter(raw.kind:eq("money"))
+    local out = money.with_namespace(decoded)
 
-```sh
-bin/typeql --run examples/reverse_sources.lua
-bin/typeql-check spec.sql_suite reverse_sources
-bin/typeql-check spec.sql_suite reverse_sources_filtered
-bin/typeql-check spec.sql_suite reverse_sources_archive
+    out.id = raw.operation_id
+    out.amount = raw.amount_cents / 100
+    out.created_at = raw.created_at
+
+    return money.with_namespace(decoded)
+end, { identity = "id" })
 ```
 
-The example returns `{project, Event, tables}`. Use
-`tq.compile_sql(example.Event)` to compile it without connecting to a database.
-The SQL fixtures seed fictional rows and execute assertions, including duplicate
-IDs, duplicate rows, independent filters, archive priority and missing values.
-`Event:reverse_binding().from` and `project:reverse_bindings()` expose the named
-selection as a map of engine model handles; the single-source form still exposes
-its original source handle. Returned selection maps are defensive copies.
+Связь между физической строкой и фактом задаётся выбранной обратимой Money.id,
+а не приведением по совпавшему типу String. Полнота, уникальность и принадлежность
+декодированного ключа образу Money.id входят в объявленный контракт. На семантику
+логической обратной функции распространяются правила §5.1–5.2.
+
+Фабрика декодеров может получать отдельный namespace аргументом. Два вызова,
+публикующих метрики в один точный ключ, запрещены, как и любые другие повторы
+объявлений. Пересборка модуля атомарно заменяет его прежние объявления.
+
+## Несколько источников, union и сложные формулы
+
+`from({ current = Current, archive = Archive }, builder, options)` даёт builder
+два явно выбранных чтения. Можно использовать фильтры, связи по ключам, группировки,
+окна, составные значения и `one_of`. Другие физические чтения нельзя подключать
+неявно; зависимости lookup должны иметь явно выбранную физическую реализацию.
+
+Для приоритета current явно исключаются архивные строки с уже присутствующим
+ключом. При объединении независимых событий общий ключ включает происхождение,
+если совпадающие исходные ID означают разные факты. Для двух копий одного события
+такое искусственное происхождение, наоборот, неверно: оно размножило бы событие.
+
+`one_of` объединяет факты, не выбирает значения одноимённых метрик. Если декодеры
+двух ветвей определены на разных областях, нужно явно построить общую метрику
+на объединении через `Receiver:case`. Объединённый получатель не включает скрытый
+dispatch по ветвям; правила выбора метрик из семантики §7.5 сохраняются.
+
+Из группировки сделок можно восстановить каталог встретившихся товаров.
+Полнота всего каталога и функциональные зависимости вроде «ID определяет название»
+требуют объявленных условий. Произвольный min по конфликтующим названиям не является
+доказательством такой зависимости. Агрегат не восстанавливает исходные сделки.
+
+## Что проверяет Rust
+
+Builder записывается как граф выражений над параметрами выбранных чтений.
+Rust разрешает target_view и decoded_view, сопоставляет имена, проверяет типы,
+nullable, условия ключа/покрытия, доступные источники и циклы без физической опоры.
+На основе явной формулы строится SQL. Привязка публикуется только после статической
+проверки. Неоднозначные реализации не выбираются по порядку объявления.
+
+Объявления о данных принимаются как факты. Компилятор не проверяет содержимое БД
+и не доказывает, что произвольный decoder обращает encode. Декодер с ошибочным
+делителем может пройти проверку типов. Проверка реальности будущими генерируемыми
+тестами не входит в текущую миграцию.
+
+Физическое чтение — терминальный вход реализации. Записанное утверждение
+«колонка хранит Money.amount * 100» не заставляет вычислять Money.amount, прежде
+чем прочитать колонку. Иначе получился бы искусственный цикл.
+
+## Будущее автоматическое восстановление
+
+После прототипа можно добавить `from(source)` с выводом по ограниченным правилам:
+
+- прямое соответствие сохранённому выражению;
+- сборка структуры при наличии компонентов и признаков её null;
+- объявленные обратимые связи и ключи;
+- ветви union с доказанно различимыми сохранёнными признаками;
+- числовые преобразования при условиях отсутствия потери точности/переполнения.
+
+Для каждого вывода нужны правило, предпосылки и объяснение. При недостатке правил
+требуется ручной builder. Произвольные уравнения не решаются. Пользовательские
+codecs, автообращение и автоматическая подстановка сохранённых агрегатов не входят
+в текущую приёмку.
+
+## Перенос прежних примеров
+
+`examples/reverse_sources.lua` и соответствующие SQL fixtures пока используют
+старый API. Сохранить их сценарии нескольких источников, фильтров, null, одинаковых
+ID и архивного приоритета; перенести на этот контракт на шаге 5. Само наличие
+прежнего автоматического reverse в коде не делает его требованием прототипа.

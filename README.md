@@ -6,6 +6,12 @@ Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
 
 [Быстрый запуск в Zed](STARTUP.md) — сборка и подключение LSP.
 
+The SDK is being migrated. [Language semantics](docs/semantics.md),
+[target architecture](docs/architecture.md) and the [migration plan](docs/migration-plan.md)
+define the approved target; existing runnable examples may still use earlier APIs.
+The target uses named base properties, receiver-scoped metric names, namespace-driven
+columns and explicit recovery builders. Documentation approval is not implementation status.
+
 ## Structure
 
 - `core/`: Rust semantics and Snowflake SQL compilation.
@@ -39,8 +45,8 @@ from several explicitly selected physical sources, including archive fallback.
 
 `tq.one_of` accepts dimensions and returns their set union. Each fact occurs
 once, including repeated inputs, overlapping filters and nested unions.
-The compiler retains fact identity through `select`, `drop`, `rename`, `assign`
-and filters, even when the visible ID is omitted. Equal displayed values of
+Filtering and changing displayed metric names/columns preserve fact identity,
+even when the visible ID is omitted. Equal displayed values of
 different facts remain separate. Independent nominal dimensions retain their
 distinct identities when their raw IDs happen to match.
 
@@ -55,56 +61,38 @@ Repeated occurrences must agree on requested metrics. Conflicting values for
 one fact raise a query error; no arbitrary first row is selected. This includes
 an absent metric on an overlapping branch conflicting with a present value.
 
-### Inferred formula metrics
+### Declarations, namespaces and display
 
-Formula metrics infer their result type, including nullability:
-
-```lua
-core.doubled = project:metric(raw.Record, "doubled", {
-  formula = function(row) return row.amount * 2 end,
-})
-```
-
-The third argument may also be the formula function itself. The existing form
-with an explicit result dimension remains available and checks the formula
-against that contract. Source metrics without a formula require a result
-dimension because there is no expression from which to infer one.
-
-### Project namespaces
-
-`project:namespace(name)` creates a namespace or returns the same handle in that
-project. Assign dimensions, metrics and Lua functions directly to it:
+The approved target separates named base properties from computed expressions:
 
 ```lua
-local raw = project:namespace("raw")
-local core = project:namespace("core")
-require("datamodel.base.items").declare(project, raw)
-require("datamodel.semantic.items").declare(project, raw, core, sources)
+local core = tq.use("core")
+local User = core.User
+local finance = tq.namespace("finance")
+tq.set_default_namespace(finance)
+tq.use(finance)
+
+User:declare("salary", tq.Number)
+User:declare("bonus", tq.Number)
+User.income = User.salary + User.bonus
+return User
 ```
 
-An independently reusable declaration module keeps `return M` and registers
-objects when called, so the same required module can serve several projects:
+Base declarations are named immediately; computed expressions may remain anonymous.
+Object keys and receiver-scoped metric keys are separate. Compatible disjoint/nested
+domains may use the same metric name; overlapping incomparable domains are rejected.
 
-```lua
-local tq = require("typeql")
-local M = {}
-function M.declare(project, raw, core, sources)
-  core.Items = tq.one_of(sources, { name = "Items" })
-end
-return M
-```
+Imports only/hide/rename/prefix/suffix affect metric names, not namespace objects.
+use returns the namespace, so dimensions are accessed explicitly as core.User.
+File namespaces accept an optional name: tq.file_namespace("storage").
+A precise declaration key may be published once, including when the value is identical.
 
-`core.Items` is immediately available to other modules, Explorer, inspection and
-`tq.use{core}`. No returned model table, merge or extra export is needed. Namespace
-and member names must be identifiers. Replacing or deleting an existing binding
-fails with its qualified name and the first registration's source location;
-registering the identical object again is allowed.
+Returning a dimension selects rows; visible applicable metrics select columns.
+There is no separate result or select-column entity in the target API.
+Physical materializations describe existing storage; recovery uses explicit builders.
+Automatic inversion and codecs are future work. See the
+[full binding contract](docs/reverse-sources.md) and [agent handoff](docs/migration-plan.md#02-ответ-агенту-и-уточнение-цели-согласовано-2026-11-17).
 
-During migration, `project:export{core={Items=items}}` uses the same registration
-mechanism and namespace handle. Existing `project:import_namespaces` inheritance,
-`project:describe_namespaces` metadata and `tq.use` metric resolution also apply
-to declarations registered by assignment. Namespace handles belong to a project;
-keep reusable modules free of cached project handles or model instances.
 
 ### Configuration files
 

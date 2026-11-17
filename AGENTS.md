@@ -16,13 +16,16 @@ Key rules:
   not metrics. Null grouping keys are dropped before aggregation.
 - Distinct base virtual dimensions are disjoint. Subtyping is semantic:
   `A <: B ⇔ Empty(A ∩ ¬B)`. Without a provable narrowing the wider type stays.
-- Named metrics belong to namespaces; assignment `ns.x = ...` exports. Ordinary Lua
-  values do not introduce metric names. `tq.file_namespace()` returns an ordinary
-  globally available namespace derived from the file path.
-- A namespace key permits one assignment per construction of the current
-  declarations, even for the same object. Repeated factory exports need distinct
-  keys. Rebuilding a module replaces its previous declarations atomically.
-  Metrics and formulas without a namespace name are anonymous.
+- Base properties are named immediately with `Dimension:declare(name, type)`.
+  Anonymous base properties are absent; computed expressions may be anonymous.
+  `Receiver.name = expression` publishes a metric on that exact domain, using
+  `tq.set_default_namespace(ns)` or `Receiver.with_namespace(ns)`.
+- Object keys are `(namespace, name)`; metric keys include the declaration domain.
+  `ns.user` reads a non-metric object; `Purchase.user` resolves a metric. A precise
+  key permits one publication, even for the same object. Factories need distinct
+  keys. Rebuilding replaces the module's previous declarations atomically.
+- `tq.file_namespace(name?)` returns an ordinary globally addressable namespace
+  keyed by the file path and optional suffix name. Creation does not import it.
 - Empty aggregates (`sum`, `count`, `uniq`, `avg`, `min`, `max`) return `0` only
   inside their domain. Aggregating from `Bot` preserves that domain: a bot without
   deals gets `0`; a non-bot user gets `null`.
@@ -31,18 +34,25 @@ Key rules:
   buyer/seller totals remain distinct even when both keys target `User`. Rolled
   axes project to null. Ordinary group-by retains the key domain; no-key
   aggregation uses `Unit`. See semantics §6.2 and architecture §3.11.
-- `tq.use(ns, {only, hide, rename, prefix, suffix, map})` is written at file top
-  level and imports into the whole file. Calling it inside a function is an error.
-  Export alone does not make a metric name visible, even in its exporting file.
-  Mutual namespace imports do not execute files or form a loading cycle.
+- `tq.use(ns, {only, hide, rename, prefix, suffix})` is file-top-level only and
+  returns the namespace for explicit access to non-metric objects. Options affect
+  only metrics, not object names/access. Separate tq.import and Lua map are absent.
+  Export/default alone does not import metrics. Mutual imports do not execute files.
+- Same-name metric domains within a namespace must be provably disjoint or strictly
+  nested. Equal domains duplicate the key; overlapping incomparable or unproved
+  compatible domains are registration errors, even without readers.
 - Metric application uses only `x.name`; `x[metric]` and `metric(x)` are absent.
-  Builder methods such as `User.deals:count()` remain. Each namespace key and each
-  visible file-scope name binds exactly one metric; different metrics with the
-  same name conflict with both locations, regardless of domains or origin.
-  Resolve the unique binding before checking the receiver domain; outside that
-  domain the result is null. The binding is fixed in the expression.
-- Physical tables are bindings that restore base metrics. They are not dimensions;
+  Select full coverage before partial applicability, then the most specific domain.
+  Ambiguity is an error; there is no per-fact dispatch, import-order priority or
+  fallback on null. The selection is fixed in the expression. Builder methods remain.
+- Return a dimension for display: its facts are rows, visible applicable metric
+  names are columns. There is no tq.result or separate select-column entity.
+  Show direct metrics; related facts are references, not recursively expanded fields.
+- Physical tables are bindings representing dimensions and selected expressions;
   logical cells and types never depend on them. SQL = plan + bindings.
+  Prototype recovery uses mandatory explicit from builders, selected namespace
+  views and an explicit inverse identity metric (docs/reverse-sources.md).
+  Automatic recovery and codecs are future work, not migration requirements.
   User-declared data constraints are trusted as facts. Formula validation uses
   those facts; reality is not checked now. Generated data-validation tests are
   future work, not a prerequisite for bindings.
