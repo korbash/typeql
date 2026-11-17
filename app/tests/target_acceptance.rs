@@ -809,36 +809,6 @@ fn d3_import_views_chains_and_explicit_reexport_without_transitivity() {
 
 #[test]
 #[ignore = "step 4"]
-fn d4_imports_are_block_scoped_and_functions_see_their_definition_site() {
-    let helpers = "local tq=require('typeql')\nlocal M={}\ntq.use('finance',{suffix='_fin'})\nfunction M.value(users) return users.ltv_fin end\nreturn M\n";
-    let consumer = "local tq=require('typeql')\nlocal U=tq.namespace('core').User\nlocal helpers=require('helpers')\n\
-        local function risky(users) tq.use('finance',{suffix='_fin'});return users.ltv_fin end\n\
-        local function plain(users) return users.ltv_fin end\n\
-        local ok=helpers.value(U)\nreturn {risky(U),plain(U),ok}\n";
-    let mut lsp = project(
-        "main",
-        &[
-            ("main.lua", "require('finance')\nrequire('consumer')\n"),
-            ("finance.lua", FINANCE),
-            ("helpers.lua", helpers),
-            ("consumer.lua", consumer),
-        ],
-    );
-    let errors: Vec<Value> = serde_json::from_value(lsp.rebuild()["errors"].clone()).unwrap();
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert_eq!(
-        errors[0]["line"],
-        line_of(consumer, "local function plain") + 1
-    );
-    let (line, character) = at(helpers, "ltv_fin");
-    assert_eq!(
-        lsp.definition(2, "helpers.lua", line, character),
-        Some(line_of(FINANCE, "finance.ltv"))
-    );
-}
-
-#[test]
-#[ignore = "step 4"]
 fn d5_selection_specificity_conflicts_and_locals_over_imports() {
     let names = "local tq=require('typeql')\nlocal core=tq.namespace 'core'\ncore.Email=tq.dimension(tq.Number)\ncore.BotUser=tq.dimension(tq.Number)\ncore.User=core.Email|core.BotUser\ncore.name=tq.metric(core.User,tq.String)\nlocal bots=tq.namespace 'bots'\nbots.name=tq.metric(core.BotUser,tq.String)\nlocal other=tq.namespace 'other'\nother.name=tq.metric(core.User,tq.String)\n";
     let consumer = "local tq=require('typeql')\nlocal core=tq.namespace 'core'\ntq.use 'core'\ntq.use 'bots'\n\

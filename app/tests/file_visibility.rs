@@ -616,3 +616,27 @@ fn memo_returned_actual_namespace_reference_keeps_its_source_after_replay() {
     let third=model.save("demo/provider.lua",&provider.replace("+1","+3"));assert_eq!(third["errors"],json!([]));assert_eq!(named(&third,"raw","a"),named(&third,"out","alias"));assert_eq!(fs::read(model.0.join("imports")).unwrap(),b"x");
     let missing=model.save("demo/provider.lua",&provider.replace("ns.a=ns.Item.base+1;",""));assert!(missing["errors"].to_string().contains("no namespace export raw.a"));assert!(missing["names"].as_array().unwrap().iter().any(|row|row[0].as_str().is_some_and(|ns|ns.starts_with("@error/")) && row[2]["metadata"]["scope"]=="out" && row[2]["metadata"]["name"]=="alias"));
 }
+
+#[test]
+fn failed_module_before_late_use_keeps_its_cause_after_owner_reopen() {
+    let valid=format!("require('demo.independent');local f=assert(io.open('attempts','a'));f:write('x');f:close();{BASE}ns.total=Item.a+1;tq.use('demo');return true");
+    let model=Model::new(&[("demo/model.lua",&valid),("demo/independent.lua",
+        "local tq=require('typeql');local ns=tq.namespace('healthy');ns.Item=tq.dimension(tq.String);return true")]);
+    assert_eq!(model.rebuild()["errors"],json!([]));
+    let broken=valid.replace("tq.use('demo')","error('before late import');tq.use('demo')");
+    let report=model.save("demo/model.lua",&broken);
+    assert!(report["errors"].to_string().contains("before late import"),"{report}");
+    assert_eq!(fs::read(model.0.join("attempts")).unwrap().len(),2);
+    let stopped=model.command(&["owner","stop"]);
+    assert!(stopped.status.success(),"{}",String::from_utf8_lossy(&stopped.stderr));
+    let cold=model.rebuild();
+    assert!(cold["errors"].to_string().contains("before late import"),"{cold}");
+    assert_eq!(cold["revision"],report["revision"],"{cold}");
+    assert_eq!(fs::read(model.0.join("attempts")).unwrap().len(),2,"cold read replayed failed Lua");
+    named(&cold,"healthy","Item");
+    fs::write(model.0.join("demo/model.lua"),&valid).unwrap();
+    let repaired=model.rebuild();
+    assert_eq!(repaired["errors"],json!([]));
+    assert_eq!(fs::read(model.0.join("attempts")).unwrap().len(),3,"repair must execute once");
+    named(&repaired,"healthy","Item");
+}

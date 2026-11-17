@@ -38,7 +38,7 @@ pub(in crate::storage) struct Draft {
     names: BTreeMap<(String, String), Option<Name>>,
     exports: BTreeMap<String, BTreeSet<NameKey>>,
     pub(in crate::storage) barrier_reads: BTreeMap<String, BTreeSet<super::users::ModuleRead>>,
-    changes: BTreeMap<(String, String), BTreeSet<(CellId,Option<NameKey>)>>,
+    changes: BTreeSet<(String, String)>,
 }
 impl Store {
     pub(crate) fn saved_name_context(&self) -> Option<(String, bool)> {
@@ -195,7 +195,7 @@ impl Store {
         let Some(draft) = current.as_ref() else {
             return Ok(());
         };
-        for key in draft.changes.keys() {
+        for key in &draft.changes {
             self.cell_store_candidates(
                 &key.0,
                 &key.1,
@@ -209,20 +209,11 @@ impl Store {
         let Some(draft) = current.as_mut() else {
             return Ok(BTreeSet::new());
         };
-        Ok(std::mem::take(&mut draft.changes)
-            .into_iter()
-            .filter_map(|(key, before)| {
-                let after = draft
-                    .names
-                    .get(&key)
-                    .map(|value| value.iter().map(|value| (value.cell.clone(),value.source.clone())).collect())
-                    .unwrap_or_default();
-                (before != after).then_some(NameKey {
-                    namespace: key.0,
-                    name: key.1,
-                })
-            })
-            .collect())
+        // A Name can return to its initial binding after new users observed an
+        // intermediate binding. Reselect touched keys; the selector cuts off
+        // unchanged users from their current checked inputs.
+        Ok(std::mem::take(&mut draft.changes).into_iter()
+            .map(|(namespace,name)|NameKey{namespace,name}).collect())
     }
     pub(crate) fn saved_names_end(&self) {
         self.saved_name_owner.borrow_mut().take();
@@ -320,7 +311,7 @@ impl Store {
             }
             current.take().unwrap()
         };
-        for key in draft.changes.keys() {
+        for key in &draft.changes {
             self.cell_store_candidates(
                 &key.0,
                 &key.1,
@@ -448,11 +439,10 @@ impl Store {
         values: Vec<Name>,
     ) -> Result<()> {
         if values.len()>1 {return Err(crate::CoreError::Internal(format!("multiple bindings for {scope}.{name}")));}
-        let before = self.cell_candidates(scope,name)?.into_iter().map(|value|(value.cell,value.source)).collect();
         if scope != "@sdk" {
             if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
                 let key = (scope.into(), name.into());
-                draft.changes.entry(key.clone()).or_insert(before);
+                draft.changes.insert(key.clone());
                 draft.names.insert(key, values.into_iter().next());
                 return Ok(());
             }

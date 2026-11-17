@@ -218,13 +218,14 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             .unwrap_or(policy.conservative);
         let cached = module_record(db, id)?;
         let current = code_version(db, path, &mut HashSet::new())?;
-        if cached.is_none() && !db.read_only {
-            // A first execution can fail after observing a barrier. Its existing
-            // Module row must already own the direct facts needed to detach
-            // ModuleUsers on retry; successful module_put supplies the value.
+        if !db.read_only && cached.as_ref().is_none_or(|row|row.path!=path || row.code!=current) {
+            // Record the current attempt before Lua can fail. Otherwise repair
+            // to the previous successful bytes looks unchanged after restart.
+            // Keep current ownership until the existing execution scope retires
+            // it; successful module_put supplies the new exported Lua value.
             db.save(Role::Definition, &id, &Definition::Module {
                 name:name.into(), path:path.into(), code:current.clone(), value:None,
-                exports:Vec::new(), barrier_reads:Vec::new(),
+                exports:db.cell_module_exports(name)?, barrier_reads:db.module_barrier_reads(name)?,
                 requires:policy.imports.clone(), conservative:policy.conservative.clone(),
             })?;
             index_module(db,name,file.id,id)?;

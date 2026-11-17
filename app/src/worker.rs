@@ -1385,6 +1385,48 @@ return true
     }
 
     #[test]
+    fn saved_failure_before_late_import_keeps_original_cause_and_repairs() {
+        for (failure, cause) in [("error('failure before late import')", "failure before late import"),
+            ("ns.field=ns.field", "duplicate export fixture.field")] {
+            let fixture = Fixture::new();
+            let path = fixture.root.join("lua/sample/project.lua");
+            let valid = "local count=assert(io.open('builds','a'));count:write('x');count:close()\nlocal tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension(tq.String)\nns.field=tq.metric(ns.Model,tq.String)\nns.applied=ns.Model.field\ntq.use(ns)\ntq.use(ns,{only={'field'}})\nreturn true\n";
+            fs::write(&path, valid).unwrap();
+            let mut worker = Worker::default();
+            let initial = fixture.hover_at(&mut worker, "lua/sample/project.lua", "applied=ns.Model.field");
+            assert!(initial.to_string().contains("String"), "{initial}");
+            assert_eq!(fixture.builds(),1);
+            let broken = valid.replace("tq.use(ns)", &format!("{failure}\ntq.use(ns)"));
+            fs::write(&path, &broken).unwrap();
+            publish_saved_change(&worker, &path).unwrap();
+            let rebuilt = worker.runtime.as_ref().unwrap().rebuild(|| false).unwrap();
+            assert_eq!(fixture.builds(),2);
+            assert!(rebuilt["errors"].to_string().contains(cause), "{rebuilt}");
+            let diagnostics = worker.evaluate(&fixture.root, "diagnostic",
+                json!({"uri":file_uri(&path)}), None).unwrap();
+            assert!(diagnostics.to_string().contains(cause), "{diagnostics}");
+            let unavailable = worker.evaluate(&fixture.root, "hover",
+                fixture.request_at("lua/sample/project.lua", "applied=ns.Model.field"), None);
+            if failure.starts_with("error") {
+                let error=unavailable.unwrap_err();assert!(error.contains(cause), "{error}");
+                let saved=worker.evaluate(&fixture.root, "diagnostic", json!({"uri":file_uri(&path)}), None).unwrap();
+                assert!(saved.to_string().contains(cause), "{saved}");
+            } else {
+                assert!(unavailable.unwrap().to_string().contains("String"));
+                assert_eq!(diagnostics["items"].as_array().unwrap().len(), 1, "{diagnostics}");
+            }
+            fs::write(&path, valid.replace("ns.Model,tq.String", "ns.Model,tq.Number")).unwrap();
+            publish_saved_change(&worker, &path).unwrap();
+            let repaired = fixture.hover_at(&mut worker, "lua/sample/project.lua", "applied=ns.Model.field");
+            assert_eq!(fixture.builds(),3);
+            assert!(repaired.to_string().contains("Number"), "{repaired}");
+            let diagnostics = worker.evaluate(&fixture.root, "diagnostic",
+                json!({"uri":file_uri(&path)}), None).unwrap();
+            assert_eq!(diagnostics["items"], json!([]), "{diagnostics}");
+        }
+    }
+
+    #[test]
     fn repaired_disk_module_is_not_poisoned_by_previous_wave_failure() {
         let fixture = Fixture::new();
         let mut worker = Worker::default();
