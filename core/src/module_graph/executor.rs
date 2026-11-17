@@ -90,7 +90,7 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
                 let scope=crate::scope::FileScope{imports:vec![crate::scope::Import{namespace:text(&request["namespace"])?.into(),views:serde_json::from_value(request.get("views").cloned().unwrap_or_else(||json!([]))).map_err(|error|CoreError::Invalid(error.to_string()))?}]};
                 let (names,_)=graph.file_scope_names(&scope)?;Ok(json!(names.into_iter().map(|(_,name)|name).collect::<std::collections::BTreeSet<_>>()))
             },
-            "cell_identity" => {graph.flush()?;Ok(json!(graph.reference_cell(&graph.resolve(&request["value"])?)?.0))},
+            "cell_identity" => {graph.flush()?;Ok(json!(graph.reference_identity(&request["value"])?.0))},
             "names_begin" => {
                 c.store.cell_names_begin();
                 Ok(json!(true))
@@ -148,6 +148,7 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
 }
 pub(crate) fn single(mut request: Value) -> Result<Value> {
     crate::context::with(|c| c.module_graph.borrow_mut().flush())?;
+    if request["operation"]=="module_graph" && request["method"]=="cell_identity" {return execute(&request);}
     // The typed memo argument codec resolves its own object references. Keep
     // explicit Name facts intact instead of projecting them to type keys here.
     let arguments=if request["operation"]=="storage" && request["method"]=="constructor_get" {request.get_mut("arguments").map(std::mem::take)}else{None};

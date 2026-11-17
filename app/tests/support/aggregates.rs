@@ -265,7 +265,7 @@ fn expression_export_comments_are_authoritative_in_sdk_inspection() {
 #[test]
 fn logical_namespace_expression_documentation_spec() {
     let model=Model::new(&[]);
-    let output=model.raw("function describe(_,f) f() end;it=setmetatable({skip=function() end},{__call=function(_,name,f) if name=='publishes logical dimensions and metrics to the catalog and imports' then f() end end});require('spec.namespaces_spec')");
+    let output=model.raw("function describe(_,f) f() end;it=setmetatable({skip=function() end},{__call=function(_,name,f) if name=='publishes logical dimensions and metrics to the catalog and imports' or name=='publishes compound-domain metrics independently of a row owner' or name=='shares registration with export and reports the first binding on every replacement' then f() end end});require('spec.namespaces_spec')");
     assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
 }
 

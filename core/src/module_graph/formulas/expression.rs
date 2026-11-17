@@ -197,7 +197,18 @@ impl Graph {
     /// and selected Cell inputs. A miss is a result, never a different recipe.
     pub(super) fn member_formula(&self,record:&Value,input:&Expression,_path:Value)->Result<CellFormula> {self.lookup_formula(record,input,None)}
     pub(in crate::module_graph) fn reference_cell(&self,reference:&Value)->Result<CellId> {
-        if let Some(binding)=reference.get("$typeql_name") {return self.name_input(binding);}
+        self.reference_selected(reference,|binding|self.name_input(binding))
+    }
+    pub(in crate::module_graph) fn reference_identity(&self,reference:&Value)->Result<CellId> {
+        self.reference_selected(reference,|binding| {
+            let key:crate::storage::CellNameKey=serde_json::from_value(binding.clone()).map_err(|e|CoreError::Invalid(e.to_string()))?;
+            crate::context::with(|c|c.store.cell_name(&key.namespace,&key.name))?.map(|binding|binding.cell)
+                .ok_or_else(||CoreError::Invalid(format!("no namespace export {}.{}",key.namespace,key.name)))
+        })
+    }
+    /// Formula inputs retain Name reads; object identity selects the current Cell.
+    fn reference_selected(&self,reference:&Value,name:impl Fn(&Value)->Result<CellId>)->Result<CellId> {
+        if let Some(binding)=reference.get("$typeql_name") {return name(binding);}
         let resolved = self.resolve(reference)?;
         // Canonical type keys and symbolic/numeric views share one identity
         // boundary. Reading a type identity never publishes its formula cells.
@@ -206,7 +217,7 @@ impl Graph {
         }
         let id=integer(&resolved)?;
         let spec=read(id)?;
-        if let Some(binding)=spec.get("name_reference").filter(|value|value.is_object()) {return self.name_input(binding);}
+        if let Some(binding)=spec.get("name_reference").filter(|value|value.is_object()) {return name(binding);}
         if let Some(cell)=self.cells.get(&id) {return Ok(cell.clone())}
         spec["cell"].as_str().map(|s|CellId(s.into())).ok_or_else(||CoreError::Internal("reference has no immutable cell".into()))
     }
@@ -216,7 +227,7 @@ impl Graph {
         let formula=cell_evaluator()?.select(&formula,|key|crate::context::with(|c|c.store.cell_selector_bindings(key)),|id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing namespace type formula")?,c.store.cell_result_required(id)?))))?;
         complete(formula)
     }
-    /// Constructors need live type cells; reference_cell is an identity-only read.
+    /// Constructors need live type cells; plain reference keys only read identity.
     pub(in crate::module_graph) fn construction_input(&self,reference:&Value)->Result<CellId> {
         if let Some(binding)=reference.get("$typeql_name") {return self.name_input(binding);}
         let resolved=self.resolve(reference)?;

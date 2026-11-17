@@ -177,6 +177,15 @@ fn same_execution_replay_preserves_first_position_and_cell_identity() {
     for (old, new) in before.iter().zip(fresh) {
         assert_eq!(old["cell"], new["cell"]);
     }
+    for (namespace,index) in [("models.a",0),("models.b",2)] {
+        let reference=json!({"$typeql_name":{"namespace":namespace,"name":"Status"}});
+        assert_eq!(engine.request(json!({"operation":"module_graph","method":"cell_identity","value":reference})).unwrap(),before[index]["cell"]);
+        engine.with(||crate::context::with(|c| {
+            let graph=c.module_graph.borrow();let input=graph.reference_cell(&reference).unwrap();
+            assert_ne!(input.0,before[index]["cell"].as_str().unwrap());
+            assert_eq!(c.store.cell_formula(&input).unwrap().unwrap().operation,"lookup-read");
+        }));
+    }
 }
 
 #[test]
