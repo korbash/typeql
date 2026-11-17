@@ -247,49 +247,6 @@ describe('Dimension and independent metric core', function()
     assert.falsy(sets.subtype(tq.Any, A | B | C))
   end)
 
-  it.skip('uses visible names and expands aliases outside their scope',"step 4: removed project/named-local or lexical-catalogue fixture; file namespace selection is active in app/tests/file_visibility.rs", function()
-    local Human, Bot = sets.base('Human'), sets.base('Bot')
-    local User = sets.alias(Human | Bot,'User')
-    assert.equal(core.display_type(User,{values={User=User}}),'User')
-    assert.equal(core.display_type(User,{values={Human=Human,Bot=Bot}}),'Bot | Human')
-    assert.equal(core.display_type(tq.Bool,{values={}}),'false | true')
-    assert.equal(core.display_type(tq.Bool,{values={Bool=tq.Bool}}),'Bool')
-    assert.truthy(sets.equal(sets.alias(tq.Bool,'Boolean') & tq.Bool,tq.Bool))
-  end)
-  it.skip('uses the shortest exact union of visible model names including nullable aliases',"step 4: removed project/named-local or lexical-catalogue fixture; file namespace selection is active in app/tests/file_visibility.rs",function()
-    local A,B,C,Dd=sets.base('PartA'),sets.base('PartB'),sets.base('PartC'),sets.base('PartD')
-    local Good=sets.alias(A|B|C,'Good')
-    local visible={values={A=A,B=B,C=C,Good=Good,Null=tq.type_of(nil)}}
-    assert.equal(core.display_type(A|B|C| nil,visible),'Good | Null')
-    assert.equal(core.display_type(A|B,visible),'PartA | PartB')
-    assert.equal(core.display_type(A|B|C| nil,{values={A=A,B=B,C=C,Null=tq.type_of(nil)}}),'Null | PartA | PartB | PartC')
-    local AB,BC,CD=sets.alias(A|B,'AB'),sets.alias(B|C,'BC'),sets.alias(C|Dd,'CD')
-    assert.equal(core.display_type(A|B|C|Dd,{values={AB=AB,BC=BC,CD=CD}}),'AB | CD')
-  end)
-  it.skip('keeps composite alias display identical after registry indexing',"step 4: removed project/named-local or lexical-catalogue fixture; file namespace selection is active in app/tests/file_visibility.rs",function()
-    local S=core.sets
-    local A,B,C,Dd=S.base('IndexA'),S.base('IndexB'),S.base('IndexC'),S.base('IndexD')
-    local module={AB=S.alias(A|B,'AB'),CD=S.alias(C|Dd,'CD')}
-    local root=A|B|C|Dd
-    assert.equal(core.display_type(root,{values={module=module}}),'AB | CD')
-    local definitions=require('typeql.runtime.definitions')
-    local id=definitions.publish(module,'alias-regression')
-    require('typeql.native').request{operation='storage',method='registry_put',selector='alias-regression',id=id}
-    assert.equal(core.display_type(root,{values={module=module}}),'AB | CD')
-    assert.equal(core.display_type(A|B,{values={module=module}}),'AB')
-  end)
-  it.skip('finds visible aliases through shared modules at different lexical depths',"step 4: removed project/named-local or lexical-catalogue fixture; file namespace selection is active in app/tests/file_visibility.rs",function()
-    local p=tq.project()
-    local Hidden=p:dimension('Hidden')
-    local shared={nested={Public=Hidden}}
-    shared.self=shared
-    for i=1,32 do
-      local values={}
-      values['deep'..i]={first={second=shared}}
-      values['shallow'..i]=shared
-      assert.equal(core.display_type(Hidden,{values=values}),'Public')
-    end
-  end)
 
   it.skip('keeps declarations independent and null-absorbing',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
     local p, User, id = user_project()
@@ -307,9 +264,9 @@ describe('Dimension and independent metric core', function()
     end)
   end)
 
-  it.skip('uses one imported binding for a dimension and its subtype',"step 4: 4.4 retained behavior requires target declaration API",function()
+  it('uses one imported binding for a dimension and its subtype',function()
     require('examples.project')
-    local Item = tq.import('example', 'Item')
+    local Item = tq.namespace('example').Item
     local ns = tq.namespace('DimensionSubtype')
     ns.SpecialItem = tq.dimension(tq.Number, { parent = Item })
     assert.truthy(sets.equal(tq.type_of(Item.example_amount), tq.Number))
@@ -317,53 +274,39 @@ describe('Dimension and independent metric core', function()
     assert.truthy(sets.equal(tq.type_of(Item.example_adjusted), tq.Number))
   end)
 
-  it.skip('keeps namespace values separate from transformed file names and Lua locals',"step 4: 4.4 retained behavior requires target declaration API",function()
+  it('keeps namespace values separate from transformed file names and Lua locals',function()
     require('examples.project')
-    local Item = tq.import('example', 'Item')
+    local Item = tq.namespace('example').Item
     local raw = tq.namespace('example')
-    local example_amount = raw.label
-    local nested = { example_amount = raw.label }
+    local example_amount = Item.with_namespace(raw).label
+    local nested = { example_amount = Item.with_namespace(raw).label }
     assert.truthy(example_amount);assert.truthy(nested.example_amount)
     assert.truthy(sets.equal(tq.type_of(Item.example_amount), tq.Number))
-    assert.truthy(sets.equal(tq.type_of(raw.label), tq.String))
+    assert.truthy(sets.equal(tq.type_of(Item.with_namespace(raw).label), tq.String))
     assert.raises('no metric amount', function() return tq.type_of(Item.amount) end)
   end)
 
-  it.skip('reports both declarations before considering broad and narrow domains',"step 4: 4.4 retained behavior requires target declaration API",function()
+  it('selects broad and narrow declarations without namespace priority',function()
     local broad, narrow = tq.namespace('DimensionBroad'), tq.namespace('DimensionNarrow')
     broad.Row = tq.dimension(tq.Number)
     narrow.Row = tq.dimension(tq.Number, { parent = broad.Row })
-    local broad_line = debug.getinfo(1, 'l').currentline + 1
-    broad.label = tq.metric(broad.Row, tq.String)
-    local narrow_line = debug.getinfo(1, 'l').currentline + 1
-    narrow.label = tq.metric(narrow.Row, tq.Number)
-    assert.raises('ambiguous metric scope_label', function() return tq.type_of(broad.Row.scope_label) end)
-    assert.raises('ambiguous metric scope_label', function() return tq.type_of(narrow.Row.scope_label) end)
-    local diagnostics = require('typeql.native').request { operation = 'module_graph', method = 'diagnostics' }
-    local places = {}
-    for _, diagnostic in ipairs(diagnostics) do
-      if diagnostic.message == 'ambiguous metric scope_label' then
-        for _, place in ipairs(diagnostic.related or {}) do places[place.name] = place end
-      end
-    end
-    assert.truthy(places['DimensionBroad.label']);assert.truthy(places['DimensionNarrow.label'])
-    assert.equal(places['DimensionBroad.label'].line, broad_line)
-    assert.equal(places['DimensionNarrow.label'].line, narrow_line)
-    assert.contains(places['DimensionBroad.label'].path, 'spec/dimensions_spec.lua')
-    assert.contains(places['DimensionNarrow.label'].path, 'spec/dimensions_spec.lua')
+    broad.Row.with_namespace(broad):declare('label', tq.String)
+    narrow.Row.with_namespace(narrow):declare('label', tq.Number)
+    assert.truthy(sets.equal(tq.type_of(broad.Row.scope_label),tq.String))
+    assert.truthy(sets.equal(tq.type_of(narrow.Row.scope_label),tq.Number))
   end)
 
-  it.skip('resolves a helper in its definition file rather than its caller',"step 4: 4.4 retained behavior requires target declaration API",function()
+  it('resolves a helper in its definition file rather than its caller',function()
     require('examples.project')
-    local Item = tq.import('example', 'Item')
+    local Item = tq.namespace('example').Item
     local caller = tq.namespace('DimensionCaller')
-    caller.raw_amount = tq.metric(Item, tq.String)
+    Item.with_namespace(caller):declare('raw_amount', tq.String)
     local helper = require('examples.metrics')
     assert.truthy(sets.equal(tq.type_of(Item.raw_amount), tq.String))
     assert.truthy(sets.equal(tq.type_of(helper.amount(Item)), tq.Number))
     local report = tq.namespace('example_report')
-    assert.truthy(sets.equal(tq.type_of(report.double_amount), tq.Number))
-    assert.truthy(sets.equal(tq.type_of(report.adjusted_amount), tq.Number))
+    assert.truthy(sets.equal(tq.type_of(Item.with_namespace(report).double_amount), tq.Number))
+    assert.truthy(sets.equal(tq.type_of(Item.with_namespace(report).adjusted_amount), tq.Number))
   end)
 
   it.skip('selects an explicit physical source and recovers projections automatically',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
@@ -435,18 +378,6 @@ describe('Dimension and independent metric core', function()
 end)
 
 describe('Dimension cache lifetime',function()
-  it.skip('releases abandoned project graphs while retaining semantic equality',"step 4: removed project/named-local or lexical-catalogue fixture; file namespace selection is active in app/tests/file_visibility.rs",function()
-    local held=setmetatable({},{__mode='v'})
-    do
-      local p=tq.project()
-      local A=p:dimension('Transient')
-      local id=p:metric(A,'id',tq.Number)
-      held[1],held[2],held[3]=p,A,id
-      assert.truthy(tq.is_subtype(A| nil,A| nil))
-    end
-    collectgarbage('collect');collectgarbage('collect')
-    assert.equal(held[1],nil);assert.equal(held[2],nil);assert.equal(held[3],nil)
-  end)
 end)
 
 

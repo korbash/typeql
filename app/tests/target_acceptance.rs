@@ -1,4 +1,4 @@
-//! Legacy operation fixtures awaiting the numbered namespace API migration.
+//! Saved logical operations use target namespace declarations and receiver publication.
 //! Active source-graph acceptance is in file_visibility.rs.
 //! Completed port map (old bodies removed rather than duplicated as ignores):
 //! canonical arguments -> namespace_memo_canonical_arguments_recreate_collected_nominal_results;
@@ -47,20 +47,9 @@ impl Lsp {
         );
         serde_json::from_slice(&output.stdout).unwrap()
     }
-    fn errors(&self) -> String {
-        self.rebuild()["errors"].to_string()
-    }
-    /// Line (0-based) of the declaration that `textDocument/definition` selects.
-    fn definition(&mut self, id: i64, path: &str, line: usize, character: usize) -> Option<u64> {
-        let uri = file_uri(&self.root.join(path));
-        self.send(json!({"id":id,"method":"textDocument/definition","params":{"textDocument":{"uri":uri},"position":{"line":line,"character":character}}}));
-        let reply = self.response(id);
-        assert!(reply.get("error").is_none(), "{reply}");
-        reply["result"]["range"]["start"]["line"].as_u64()
-    }
     fn run(&self, args: &[&str]) -> std::process::Output {
         Command::new(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/typeql-lsp"),
+            lsp_test_binary(),
         )
         .args(args)
         .current_dir(&self.root)
@@ -73,9 +62,9 @@ impl Lsp {
     }
 }
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
+#[ignore = "step 5: 5.1 retained SQL --list and check scenario needs explicit physical query bindings"]
 fn c4_graph_only_invalid_result_is_diagnostic_and_cli_failure() {
-    let mut lsp=cross_module_graph(false);
+    let mut lsp=cross_module_graph();
     let provider=fs::read_to_string(lsp.root.join("demo/provider.lua")).unwrap();
     lsp.saved("demo/provider.lua",&provider.replace("p:metric(Item,'a',tq.Number)\n",""));
     let rebuilt=lsp.rebuild();
@@ -92,12 +81,11 @@ fn c4_graph_only_invalid_result_is_diagnostic_and_cli_failure() {
 }
 
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c4_provider_name_repair_rebuilds_errors_without_consumer_lua() {
-    let provider="local tq=require('typeql')\nlocal p=tq.project()\nlocal Item=p:dimension('Item',tq.Number)\np:metric(Item,'safe',tq.Number)\nreturn {project=p,Item=Item}\n";
-    let consumer="local tq=require('typeql')\nlocal provider=require('demo.provider')\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\nlocal p,Item=provider.project,provider.Item\np:metric(Item,'total',tq.Number,function(i) return i.missing_metric+1 end)\np:metric(Item,'uses',tq.Number,function(i) return i.total*2 end)\nreturn true\n";
-    let unrelated="local tq=require('typeql')\nlocal provider=require('demo.provider')\nprovider.project:metric(provider.Item,'unrelated',tq.Number,function(i) return i.other_missing end)\nreturn true\n";
-    let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nrequire('demo.unrelated')\nreturn function() return provider end\n";
+    let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension(tq.Number);local Item=p.Item\nItem:declare('safe',tq.Number)\nreturn {namespace=p,Item=Item}\n";
+    let consumer="local tq=require('typeql')\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\nlocal Item=ns.Item;local i=Item\nItem.total=i.missing_metric+1\nItem.uses=i.total*2\nreturn true\n";
+    let unrelated="local tq=require('typeql')\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal i=ns.Item;ns.Item.unrelated=i.other_missing\nreturn true\n";
+    let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nrequire('demo.unrelated')\nreturn provider.Item\n";
     let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/consumer.lua",consumer),("demo/unrelated.lua",unrelated)]);
     let cold=lsp.rebuild();
     assert!(!cold["errors"].to_string().contains("not a composition"),"{cold}");
@@ -120,11 +108,11 @@ fn c4_provider_name_repair_rebuilds_errors_without_consumer_lua() {
     }
     let unrelated_errors=lsp.inspect(203,json!({"namespace":"@error/demo.unrelated"}));
     assert_cli_model_error(&lsp,original.as_deref().unwrap());
-    let repaired=provider.replace("return {project", "p:metric(Item,'missing_metric',tq.Number)\nreturn {project");
+    let repaired=provider.replace("return {namespace", "Item:declare('missing_metric',tq.Number)\nreturn {namespace");
     for (source,broken) in [(repaired.as_str(),false),(provider,true),(repaired.as_str(),false)] {
         lsp.saved("demo/provider.lua",source);
         let report=lsp.rebuild();
-        assert_eq!(report["attempt"]["modules"],json!(["demo.provider"]),"{report}");
+        assert_eq!(report["attempt"]["modules"],json!(["demo.provider","demo.model"]),"{report}");
         assert_eq!(fs::read(lsp.root.join("consumer-executions")).unwrap(),executions,"unchanged consumer executed");
         let errors=lsp.inspect(204,json!({"namespace":"@error/demo.consumer"}));
         assert_eq!(errors.as_object().is_some_and(|e|!e.is_empty()),broken,"{errors}");
@@ -141,12 +129,8 @@ fn c4_provider_name_repair_rebuilds_errors_without_consumer_lua() {
 }
 
 fn assert_current_safe_interface(lsp:&mut Lsp) {
-    let domain=module_cell(&lsp.report(),"demo.provider","Item");
-    let interface=lsp.inspect(207,json!({"namespace":domain,"name":"*"}));
-    let observed=lsp.inspect(208,json!({"cell":interface[0]["cell"]}));
-    let members=observed["result"]["value"]["Composition"]["members"].as_array().unwrap_or_else(||panic!("a bad member must preserve the interface container: {observed}"));
-    let safe=members.iter().find(|member|member[0]=="safe").unwrap_or_else(||panic!("unaffected member disappeared: {observed}"));
-    let result=lsp.inspect(209,json!({"cell":safe[1]}));
+    let safe=module_cell(&lsp.report(),"demo.provider","safe");
+    let result=lsp.inspect(209,json!({"cell":safe}));
     assert!(result["result"]["value"]["Metric"].is_object(),"{result}");
 }
 
@@ -161,14 +145,10 @@ fn assert_cli_model_error(lsp:&Lsp,cause:&str) {
 
 // A changed provider and unchanged consumer distinguish graph propagation from
 // running the consumer's Lua constructor again.
-fn cross_module_graph(barrier: bool) -> Lsp {
-    let provider = "local tq=require('typeql')\nlocal p=tq.project()\nlocal Item=p:dimension('Item',tq.Number)\np:metric(Item,'a',tq.Number)\nlocal Output=p:dimension('Output',tq.Number);return {project=p,Item=Item,Output=Output}\n";
-    let consumer = if barrier {
-        "local tq=require('typeql')\nlocal provider=require('demo.provider')\nlocal p,Item=provider.project,provider.Item\nlocal observed=Item:interface()\nassert(#observed.metrics>0)\np:metric(provider.Output,'total',tq.Number,function(i) return Item.a+1 end)\nreturn true\n"
-    } else {
-        "local tq=require('typeql')\nlocal provider=require('demo.provider')\nlocal p,Item=provider.project,provider.Item\np:metric(Item,'total',tq.Number,function(i) return i.a+1 end)\nreturn true\n"
-    };
-    let entry = "local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn function() return {project=provider.project,Item=provider.Item,queries={}} end\n";
+fn cross_module_graph() -> Lsp {
+    let provider = "local tq=require('typeql')\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension(tq.Number);local Item=p.Item\nItem:declare('a',tq.Number)\np.Output=tq.dimension(tq.Number);local Output=p.Output;return {namespace=p,Item=Item,Output=Output}\n";
+    let consumer = "local tq=require('typeql')\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal Item=ns.Item;local i=Item\nItem.total=i.a+1\nreturn true\n";
+    let entry = "local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn provider.Item\n";
     let lsp = project(
         "demo.model",
         &[
@@ -185,7 +165,7 @@ fn module_cell(report: &Value, module: &str, name: &str) -> Value {
         .as_object()
         .unwrap_or_else(||panic!("missing module {module}: {report}"))
         .iter()
-        .find(|(key, _)| key.ends_with(&format!("::{name}")))
+        .find(|(key, _)| key.rsplit("::").next().is_some_and(|key|key.split('\0').next()==Some(name)))
         .unwrap_or_else(|| panic!("missing {module}.{name}: {report}"))
         .1
         .clone()
@@ -199,9 +179,9 @@ fn change_provider(lsp: &mut Lsp) {
 }
 
 fn assert_saved_basic_operation(expression: &str, returns: &str, operation: &str, expected_plan: Value) {
-    let provider="local tq=require('typeql')\nlocal p=tq.project()\nlocal Item=p:dimension('Item',tq.Number)\np:metric(Item,'a',tq.Number)\nreturn {project=p,Item=Item}\n";
-    let consumer=format!("local tq=require('typeql')\nlocal provider=require('demo.provider')\nlocal p,Item=provider.project,provider.Item\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\np:metric(Item,'total',tq.{returns},function(i) return {expression} end)\nreturn true\n");
-    let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn function() return provider end\n";
+    let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension(tq.Number);local Item=p.Item\nItem:declare('a',tq.Number)\nreturn {namespace=p,Item=Item}\n";
+    let consumer=format!("local tq=require('typeql')\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal Item=ns.Item;local i=Item\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\nItem.total={expression}\nreturn true\n");
+    let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn provider.Item\n";
     let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/consumer.lua",&consumer)]);
     assert_clean_rebuild(&lsp);
     let executions=fs::read(lsp.root.join("consumer-executions")).unwrap();
@@ -225,17 +205,16 @@ fn assert_saved_basic_operation(expression: &str, returns: &str, operation: &str
     change_provider(&mut lsp);
     assert_clean_rebuild(&lsp);
     let after=lsp.report();
-    assert_eq!(after["attempt"]["modules"],json!(["demo.provider"]),"{after}");
+    assert_eq!(after["attempt"]["modules"],json!(["demo.provider","demo.model"]),"{after}");
     assert_eq!(fs::read(lsp.root.join("consumer-executions")).unwrap(),executions);
     let new=module_cell(&after,"demo.consumer","total");
     assert_ne!(old,new);
     let changed=lsp.inspect(222,json!({"cell":new}));
     assert!(changed["result"]["value"]["Metric"].is_object(),"{changed}");
-    assert_eq!(changed["result"]["type_hash"],original["result"]["type_hash"],"changed formula retains its static type");
+    assert_eq!(changed["result"]["type"]["Metric"]["domain"],original["result"]["type"]["Metric"]["domain"],"inferred result changes retain the declaration domain");
 }
 
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c2_saved_conditionals_recompute_without_consumer_lua() {
     for expression in ["i.a:gt(0):choose(i.a,i.a)","(function() local select=i.a:gt(0).choose; return select(i.a:gt(0),i.a,i.a) end)()"] {
         assert_saved_basic_operation(expression,"Number","call",json!({"tag":"case"}));
@@ -243,7 +222,6 @@ fn c2_saved_conditionals_recompute_without_consumer_lua() {
 }
 
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c2_saved_coalesce_recomputes_without_consumer_lua() {
     for expression in ["i.a:coalesce(0)","(function() local fallback=i.a.coalesce; return fallback(i.a,0) end)()"] {
         assert_saved_basic_operation(expression,"Number","call",json!({"tag":"coalesce"}));
@@ -251,13 +229,11 @@ fn c2_saved_coalesce_recomputes_without_consumer_lua() {
 }
 
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c2_saved_unary_recomputes_without_consumer_lua() {
     assert_saved_basic_operation("-i.a","Number","unary",json!({"tag":"unary","operator":"-"}));
 }
 
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c2_saved_basic_calls_recompute_without_consumer_lua() {
     for (expression,returns,plan) in [
         ("i.a:floor()","Integer",json!({"tag":"call","name":"floor"})),
@@ -277,9 +253,8 @@ fn c2_saved_basic_calls_recompute_without_consumer_lua() {
     ] {assert_saved_basic_operation(expression,returns,"call",plan);}
 }
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c2_cross_module_descendants_rebuild_without_executing_unchanged_lua() {
-    let mut lsp = cross_module_graph(false);
+    let mut lsp = cross_module_graph();
     let before = lsp.report();
     let old = module_cell(&before, "demo.consumer", "total");
     change_provider(&mut lsp);
@@ -291,11 +266,11 @@ fn c2_cross_module_descendants_rebuild_without_executing_unchanged_lua() {
     );
     assert_eq!(
         after["attempt"]["modules"],
-        json!(["demo.provider"]),
+        json!(["demo.provider","demo.model"]),
         "unchanged consumer must run zero Lua: {}",
         after["attempt"]
     );
-    assert_eq!(after["attempt"]["modules_executed"], 1);
+    assert_eq!(after["attempt"]["modules_executed"], 2);
     let new = module_cell(&after, "demo.consumer", "total");
     assert_ne!(old, new);
     assert!(lsp.inspect(5, json!({"cell":new}))["result"]["value"].is_object());
@@ -307,7 +282,7 @@ fn c2_cross_module_descendants_rebuild_without_executing_unchanged_lua() {
 // An exported factory has an observable execution side effect: the module
 // counter alone cannot distinguish native graph evaluation from factory replay.
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
+#[ignore = "step 5: 5.4 retained legacy entry-factory and memo-output Cell/Name projection requires owned constructor migration"]
 fn c2_an_unchanged_exported_factory_body_executes_zero_times() {
     let provider = "local tq=require('typeql')\nreturn function() local p=tq.project(); local Item=p:dimension('Item',tq.Number); p:metric(Item,'a',tq.Number); return p,Item end\n";
     let consumer = "local tq=require('typeql')\nreturn function(p,Item) local out=assert(io.open('consumer-executions','ab')); out:write('x'); out:close(); p:metric(Item,'total',tq.Number,function(i) return i.a+1 end) end\n";
@@ -383,7 +358,7 @@ fn no_call_cache_name_inputs(lsp: &mut Lsp, cell: &Value) {
     }
 }
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
+#[ignore = "step 5: 5.4 retained legacy entry-factory and memo-output Cell/Name projection requires owned constructor migration"]
 fn c2_anonymous_factory_outputs_follow_graph_rewrites_and_survive_another_memo_hit() {
     let mut lsp = returned_factory(false);
     let executions = fs::read(lsp.root.join("consumer-executions")).unwrap();
@@ -433,7 +408,7 @@ fn c2_anonymous_factory_outputs_follow_graph_rewrites_and_survive_another_memo_h
     assert_eq!(lsp.report()["attempt"]["modules"], json!(["demo.model"]));
 }
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
+#[ignore = "step 5: 5.4 retained legacy entry-factory and memo-output Cell/Name projection requires owned constructor migration"]
 fn c2_named_factory_outputs_keep_the_original_symbolic_name() {
     let mut lsp = returned_factory(true);
     let executions = fs::read(lsp.root.join("consumer-executions")).unwrap();
@@ -468,39 +443,30 @@ fn c2_named_factory_outputs_keep_the_original_symbolic_name() {
 
 
 fn owned_name_cell(report: &Value, module: &str, name: &str) -> Value {
-    report["names"].as_array().unwrap().iter().find(|row|row[1]==name && row[2]["metadata"]["declared_by"]==module).unwrap_or_else(||panic!("missing owned {module}.{name}: {report}"))[2]["cell"].clone()
+    report["names"].as_array().unwrap().iter().find(|row|row[1].as_str().is_some_and(|key|key.split('\0').next()==Some(name)) && row[2]["metadata"]["declared_by"]==module).unwrap_or_else(||panic!("missing owned {module}.{name}: {report}"))[2]["cell"].clone()
 }
 
 
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
-fn c2_same_name_and_domain_with_different_call_arguments_reports_ambiguity() {
-    let provider="local tq=require('typeql')\nlocal p=tq.project();local Item=p:dimension('Item',tq.Number);return {p=p,Item=Item}\n";
-    let declare="local tq=require('typeql')\nreturn function(p,Item,kind) return p:metric(Item,'a',kind=='integer' and tq.Integer or tq.Number) end\n";
-    let caller=|kind: &str|format!("local v=require('demo.provider')\nrequire('demo.declare')(v.p,v.Item,'{kind}')\nreturn true\n");
-    let entry="local v=require('demo.provider')\nrequire('demo.left')\nrequire('demo.right')\nreturn function() local found=false;for _,e in ipairs(v.Item:interface().metrics) do if e.name=='a' then assert(e.error and e.error:match('ambiguous'));found=true end end;assert(found);return v.p end\n";
-    let mut lsp=project("demo.model", &[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/declare.lua",declare),("demo/left.lua",&caller("number")),("demo/right.lua",&caller("integer"))]);
-    assert_clean_rebuild(&lsp);
-    let first=lsp.report();
-    let left=owned_name_cell(&first,"demo.left","a");
-    let right=owned_name_cell(&first,"demo.right","a");
-    assert_ne!(left,right);
-    let left_type=lsp.inspect(89,json!({"cell":left}))["result"]["type_hash"].clone();
-    let right_type=lsp.inspect(90,json!({"cell":right}))["result"]["type_hash"].clone();
-    assert_ne!(left_type,right_type);
+#[ignore = "step 5: 5.4 target Namespace argument replay loses SDK definition 4503599627370496 on caller/code edits"]
+fn c2_same_name_and_domain_with_different_call_arguments_reports_duplicate_publication() {
+    let provider="local tq=require('typeql');local p=tq.namespace('target');p.Item=tq.dimension(tq.Number);return {p=p,Item=p.Item}";
+    let declare="local tq=require('typeql');return function(p,Item,kind) return Item.with_namespace(p):declare('a',kind=='integer' and tq.Integer or tq.Number) end";
+    let caller=|kind:&str|format!("local v=require('demo.provider');require('demo.declare')(v.p,v.Item,'{kind}');return true");
+    let entry="local v=require('demo.provider');require('demo.left');require('demo.right');return v.Item";
+    let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/declare.lua",declare),("demo/left.lua",&caller("number")),("demo/right.lua",&caller("integer"))]);
+    let first=lsp.rebuild();assert!(first["errors"].to_string().contains("duplicate export target.a"),"{first}");
+    let accepted=owned_name_cell(&first,"demo.left","a");
+    let result=lsp.inspect(89,json!({"cell":accepted}));assert_eq!(result["result"]["type"]["Metric"]["result"],json!({"Base":{"Builtin":"Number"}}));
     lsp.saved("demo/left.lua",&format!("local marker=1;{}",caller("number")));
-    let rebuilt=lsp.rebuild();
-    assert!(rebuilt["errors"].to_string().contains("ambiguous"),"{rebuilt}");
-    let checked=lsp.run(&["check"]);
-    assert!(!checked.status.success(),"conflicting live declarations must fail check");
-    assert!(String::from_utf8_lossy(&checked.stdout).contains("ambiguous") || String::from_utf8_lossy(&checked.stderr).contains("ambiguous"),"check must report the actual conflict");
-    let after=lsp.report();
-    assert_eq!(owned_name_cell(&after,"demo.right","a"),right);
+    let rebuilt=lsp.rebuild();assert!(rebuilt["errors"].to_string().contains("duplicate export target.a"),"{rebuilt}");
+    let checked=lsp.run(&["check"]);assert!(!checked.status.success());assert!(format!("{}{}",String::from_utf8_lossy(&checked.stdout),String::from_utf8_lossy(&checked.stderr)).contains("duplicate export target.a"));
+    assert_eq!(owned_name_cell(&lsp.report(),"demo.left","a"),accepted);
 }
 
 
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
+#[ignore = "step 5: 5.4 retained legacy entry-factory and memo-output Cell/Name projection requires owned constructor migration"]
 fn c3_removing_the_entry_factory_retires_its_old_declarations_and_call_roots() {
     let mut lsp=returned_factory(false);
     let before=lsp.report();let old=module_cell(&before,"demo.model","total");
@@ -513,12 +479,12 @@ fn c3_removing_the_entry_factory_retires_its_old_declarations_and_call_roots() {
 }
 
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
+#[ignore = "step 5: 5.4 target Namespace argument replay loses SDK definition 4503599627370496 on caller/code edits"]
 fn c2_distinct_public_names_from_different_call_arguments_remain_independent() {
-    let provider="local tq=require('typeql')\nlocal p=tq.project();local Item=p:dimension('Item',tq.Number);return {p=p,Item=Item}\n";
-    let declare="local tq=require('typeql')\nreturn function(p,Item,name,kind) local out=assert(io.open('declare-executions','ab'));out:write('x');out:close();return p:metric(Item,name,kind=='integer' and tq.Integer or tq.Number) end\n";
+    let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');p.Item=tq.dimension(tq.Number);return {p=p,Item=p.Item}\n";
+    let declare="local tq=require('typeql')\nreturn function(p,Item,name,kind) local out=assert(io.open('declare-executions','ab'));out:write('x');out:close();return Item.with_namespace(p):declare(name,kind=='integer' and tq.Integer or tq.Number) end\n";
     let caller=|name: &str,kind: &str|format!("local v=require('demo.provider')\nrequire('demo.declare')(v.p,v.Item,'{name}','{kind}')\nreturn true\n");
-    let entry="local tq=require('typeql')\nlocal v=require('demo.provider')\nrequire('demo.left')\nrequire('demo.right')\nreturn function() local found={};for _,e in ipairs(v.Item:interface().metrics) do if e.name=='lefta' or e.name=='righta' then assert(not e.error);assert(require('typeql.dimensions.core').sets.equal(tq.type_of(e.metric),e.name=='lefta' and tq.Number or tq.Integer));found[e.name]=true end end;assert(found.lefta and found.righta);return v.p end\n";
+    let entry="local tq=require('typeql')\nlocal v=require('demo.provider')\nrequire('demo.left')\nrequire('demo.right')\nreturn v.Item\n";
     let mut lsp=project("demo.model", &[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/declare.lua",declare),("demo/left.lua",&caller("lefta","number")),("demo/right.lua",&caller("righta","integer"))]);
     assert_clean_rebuild(&lsp);
     let before=lsp.report();
@@ -551,12 +517,12 @@ fn c2_distinct_public_names_from_different_call_arguments_remain_independent() {
 
 
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
+#[ignore = "step 5: 5.4 target Namespace argument replay loses SDK definition 4503599627370496 on caller/code edits"]
 fn c2_created_declarations_recreate_the_canonical_cell_when_code_reverts() {
-    let provider="local tq=require('typeql')\nlocal p=tq.project();local Item=p:dimension('Item',tq.Number);return {p=p,Item=Item}\n";
-    let declare="local tq=require('typeql')\nreturn function(p,Item) local out=assert(io.open('code-executions','ab'));out:write('x');out:close();return p:metric(Item,'a',tq.Number) end\n";
+    let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');p.Item=tq.dimension(tq.Number);return {p=p,Item=p.Item}\n";
+    let declare="local tq=require('typeql')\nreturn function(p,Item) local out=assert(io.open('code-executions','ab'));out:write('x');out:close();return Item.with_namespace(p):declare('a',tq.Number) end\n";
     let caller="local v=require('demo.provider')\nrequire('demo.declare')(v.p,v.Item)\nreturn true\n";
-    let entry="local v=require('demo.provider')\nrequire('demo.caller')\nreturn function() return v.p end\n";
+    let entry="local v=require('demo.provider')\nrequire('demo.caller')\nreturn v.Item\n";
     let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/declare.lua",declare),("demo/caller.lua",caller)]);
     assert_clean_rebuild(&lsp);let first=owned_name_cell(&lsp.report(),"demo.caller","a");
     let number=lsp.inspect(194,json!({"cell":first}))["result"]["type_hash"].clone();
@@ -577,11 +543,10 @@ fn c2_created_declarations_recreate_the_canonical_cell_when_code_reverts() {
 
 
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c2_cold_literal_branches_have_completed_number_metric_results() {
     let mut results=Vec::new();
     for branch in [1,2] {
-        let source=format!("local tq=require('typeql')\nreturn function() local p=tq.project();local Output=p:dimension('Output',tq.Number);p:metric(Output,'seen',tq.Number,function(i) return {branch} end);return p end\n");
+        let source=format!("local tq=require('typeql')\nlocal ns=tq.namespace('target');ns.Output=tq.dimension(tq.Number);ns.Output.with_namespace(ns).seen={branch};return ns.Output\n");
         let mut lsp=project("demo.model",&[("demo/model.lua",&source)]);assert_clean_rebuild(&lsp);
         let seen=owned_name_cell(&lsp.report(),"demo.model","seen");let result=lsp.inspect(200+branch,json!({"cell":seen}))["result"].clone();
         results.push((branch,result));
@@ -654,31 +619,20 @@ fn c6_physical_binding_changes_sql_but_creates_no_logical_cells() {
 // D.7 is active on target declarations in declarations_api::d7_*; bulk examples are 4.4.
 
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c4_saved_unary_type_error_keeps_its_cause_and_repairs_without_consumer_lua() {
     assert_saved_scalar_type_error("-i.a","unary - is not available");
 }
-#[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
-fn c4_saved_conditional_type_errors_keep_their_cause_and_repair_without_consumer_lua() {
-    for expression in ["i.a:is_not():choose(i.a,0)"] {
-        assert_saved_scalar_type_error(expression,"literal type");
-    }
-}
-#[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
-fn c4_saved_coalesce_type_error_keeps_its_cause_and_repairs_without_consumer_lua() {
-    assert_saved_scalar_type_error("i.a:coalesce(0)","literal type");
-}
+
+
 fn assert_saved_scalar_type_error(expression:&str,cause_fragment:&str) {
-    let provider="local tq=require('typeql')\nlocal p=tq.project()\nlocal Item=p:dimension('Item',tq.Number)\np:metric(Item,'a',tq.Number)\nreturn {project=p,Item=Item}\n";
-    let consumer=format!("local tq=require('typeql')\nlocal provider=require('demo.provider')\nlocal p,Item=provider.project,provider.Item\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\np:metric(Item,'total',tq.Number,function(i) return {expression} end)\np:metric(Item,'uses',tq.Number,function(i) return i.total+1 end)\nreturn true\n");
-    let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn function() return provider end\n";
+    let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension(tq.Number);local Item=p.Item\nItem:declare('a',tq.Number)\nreturn {namespace=p,Item=Item}\n";
+    let consumer=format!("local tq=require('typeql')\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal Item=ns.Item;local i=Item\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\nItem.total={expression}\nItem.uses=i.total+1\nreturn true\n");
+    let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn provider.Item\n";
     let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/consumer.lua",&consumer)]);
     assert_clean_rebuild(&lsp);let executions=fs::read(lsp.root.join("consumer-executions")).unwrap();
     lsp.saved("demo/provider.lua",&provider.replace("'a',tq.Number","'a',tq.String"));
     let failed=lsp.rebuild();assert!(!failed["errors"].as_array().unwrap().is_empty(),"{failed}");
-    assert_eq!(lsp.report()["attempt"]["modules"],json!(["demo.provider"]));
+    assert_eq!(lsp.report()["attempt"]["modules"],json!(["demo.provider","demo.model"]));
     let total=module_cell(&lsp.report(),"demo.consumer","total");
     let total=lsp.inspect(225,json!({"cell":total}));let cause=&total["result"]["value"]["Error"];
     assert!(cause.as_str().is_some_and(|cause|cause.contains(cause_fragment)),"{total}");
@@ -691,14 +645,13 @@ fn assert_saved_scalar_type_error(expression:&str,cause_fragment:&str) {
     let errors=lsp.inspect(227,json!({"namespace":"@error/demo.consumer"}));assert!(!errors.as_object().unwrap().is_empty());
     let old_errors=errors.as_object().unwrap().values().flat_map(|v|v.as_array().unwrap()).map(|v|v["cell"].clone()).collect::<Vec<_>>();
     lsp.saved("demo/provider.lua",&provider.replace("'a',tq.Number","'a',tq.Integer"));assert_clean_rebuild(&lsp);
-    assert_eq!(lsp.report()["attempt"]["modules"],json!(["demo.provider"]));
+    assert_eq!(lsp.report()["attempt"]["modules"],json!(["demo.provider","demo.model"]));
     assert_eq!(fs::read(lsp.root.join("consumer-executions")).unwrap(),executions);
     assert!(lsp.inspect(228,json!({"namespace":"@error/demo.consumer"})).as_object().unwrap().is_empty());
     for cell in old_errors {assert!(lsp.inspect(229,json!({"cell":cell})).is_null());}
 }
 
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c2_coalesce_provider_only_nullable_type_change_replaces_consumer_type_and_plan() {
     assert_coalesce_provider_type_change("i.a:coalesce(i.fallback)");
 }
@@ -714,7 +667,6 @@ fn assert_coalesce_provider_type_change(expression:&str) {
 }
 
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c2_conditionals_provider_only_nullable_type_change_replaces_consumer_type_and_plan() {
     for expression in ["i.a:is_not():choose(i.a,i.fallback)"] {
         assert_saved_provider_type_change(expression,"case");
@@ -722,14 +674,14 @@ fn c2_conditionals_provider_only_nullable_type_change_replaces_consumer_type_and
 }
 
 fn assert_saved_provider_type_change(expression:&str,plan_tag:&str) {
-    let provider="local tq=require('typeql')\nlocal p=tq.project()\nlocal Item=p:dimension('Item',tq.Number)\np:metric(Item,'a',tq.Number|nil)\np:metric(Item,'fallback',tq.Integer)\nreturn {project=p,Item=Item}\n";
-    let consumer=format!("local tq=require('typeql')\nlocal provider=require('demo.provider')\nlocal p,Item=provider.project,provider.Item\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\np:metric(Item,'total',function(i) return {expression} end)\nreturn true\n");
-    let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn function() return provider end\n";
+    let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension(tq.Number);local Item=p.Item\nItem:declare('a',tq.Number|nil)\nItem:declare('fallback',tq.Integer)\nreturn {namespace=p,Item=Item}\n";
+    let consumer=format!("local tq=require('typeql')\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal Item=ns.Item;local i=Item\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\nItem.total={expression}\nreturn true\n");
+    let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn provider.Item\n";
     let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/consumer.lua",&consumer)]);
     assert_clean_rebuild(&lsp);let executions=fs::read(lsp.root.join("consumer-executions")).unwrap();
     let old=module_cell(&lsp.report(),"demo.consumer","total");let original=lsp.inspect(231,json!({"cell":old}));
     lsp.saved("demo/provider.lua",&provider.replace("'a',tq.Number|nil","'a',tq.Integer|nil"));assert_clean_rebuild(&lsp);
-    let after=lsp.report();assert_eq!(after["attempt"]["modules"],json!(["demo.provider"]));
+    let after=lsp.report();assert_eq!(after["attempt"]["modules"],json!(["demo.provider","demo.model"]));
     assert_eq!(fs::read(lsp.root.join("consumer-executions")).unwrap(),executions);
     let new=module_cell(&after,"demo.consumer","total");assert_ne!(old,new);
     let changed=lsp.inspect(232,json!({"cell":new}));assert_ne!(changed["result"]["type_hash"],original["result"]["type_hash"]);
@@ -741,7 +693,6 @@ fn assert_saved_provider_type_change(expression:&str,plan_tag:&str) {
 }
 
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c2_saved_products_recompute_without_consumer_lua() {
     for (expression,operation,tag) in [
         ("tq.tuple(i.a,i.fallback)","tuple","call"),
@@ -750,9 +701,9 @@ fn c2_saved_products_recompute_without_consumer_lua() {
         ("(function() local amount=i.a; return tq.tuple(amount,i.fallback) end)()","tuple","call"),
         ("(function() local tuple=tq.tuple; return tuple(i.a,i.fallback) end)()","tuple","call"),
     ] {
-        let provider="local tq=require('typeql')\nlocal p=tq.project()\nlocal Item=p:dimension('Item',tq.Number)\np:metric(Item,'a',tq.Number|nil)\np:metric(Item,'fallback',tq.Integer)\nreturn {project=p,Item=Item}\n";
-        let consumer=format!("local tq=require('typeql')\nlocal provider=require('demo.provider')\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\nprovider.project:metric(provider.Item,'total',function(i) return {expression} end)\nreturn true\n");
-        let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn function() return provider end\n";
+        let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension(tq.Number);local Item=p.Item\nItem:declare('a',tq.Number|nil)\nItem:declare('fallback',tq.Integer)\nreturn {namespace=p,Item=Item}\n";
+        let consumer=format!("local tq=require('typeql')\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\nlocal i=ns.Item;ns.Item.total={expression}\nreturn true\n");
+        let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn provider.Item\n";
         let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/consumer.lua",&consumer)]);
         assert_clean_rebuild(&lsp);let executions=fs::read(lsp.root.join("consumer-executions")).unwrap();
         let old=module_cell(&lsp.report(),"demo.consumer","total");let original=lsp.inspect(270,json!({"cell":old}));
@@ -760,7 +711,7 @@ fn c2_saved_products_recompute_without_consumer_lua() {
         assert_eq!(body["formula"]["operation"],operation);assert_eq!(body["result"]["value"]["Metric"]["expression"]["Node"]["tag"],tag);
         let domain=body["result"]["type"]["Metric"]["domain"].clone();
         lsp.saved("demo/provider.lua",&provider.replace("'a',tq.Number|nil","'a',tq.Integer|nil"));assert_clean_rebuild(&lsp);
-        let after=lsp.report();assert_eq!(after["attempt"]["modules"],json!(["demo.provider"]));assert_eq!(fs::read(lsp.root.join("consumer-executions")).unwrap(),executions);
+        let after=lsp.report();assert_eq!(after["attempt"]["modules"],json!(["demo.provider","demo.model"]));assert_eq!(fs::read(lsp.root.join("consumer-executions")).unwrap(),executions);
         let new=module_cell(&after,"demo.consumer","total");assert_ne!(old,new);
         let changed=lsp.inspect(272,json!({"cell":new}));assert_ne!(changed["result"]["type_hash"],original["result"]["type_hash"]);
         let next=lsp.inspect(273,json!({"cell":changed["formula"]["inputs"][1]["Cell"]}));assert_eq!(next["result"]["type"]["Metric"]["domain"],domain);
@@ -770,16 +721,15 @@ fn c2_saved_products_recompute_without_consumer_lua() {
 }
 
 #[test]
-#[ignore = "step 4: retained legacy project/named-local/entry-factory fixture; port this operation through the namespace API (active target coverage: file_visibility)"]
 fn c4_saved_products_preserve_original_errors_and_repair_independently_without_lua() {
-    let provider="local tq=require('typeql')\nlocal p=tq.project()\nlocal Item=p:dimension('Item',tq.Number)\np:metric(Item,'a',tq.Number)\np:metric(Item,'b',tq.Number)\nreturn {project=p,Item=Item}\n";
-    let consumer="local tq=require('typeql')\nlocal provider=require('demo.provider')\nlocal p,Item=provider.project,provider.Item\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\np:metric(Item,'total',function(i) return tq.tuple(i.a+1,0) end)\np:metric(Item,'independent',function(i) return tq.tuple(-i.b,0) end)\np:metric(Item,'uses',function(i) return tq.tuple(i.total,1) end)\nreturn true\n";
-    let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn function() return provider end\n";
+    let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension(tq.Number);local Item=p.Item\nItem:declare('a',tq.Number)\nItem:declare('b',tq.Number)\nreturn {namespace=p,Item=Item}\n";
+    let consumer="local tq=require('typeql')\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal Item=ns.Item;local i=Item\nlocal out=assert(io.open('consumer-executions','ab'));out:write('x');out:close()\nItem.total=tq.tuple(i.a+1,0)\nItem.independent=tq.tuple(-i.b,0)\nItem.uses=tq.tuple(i.total,1)\nreturn true\n";
+    let entry="local provider=require('demo.provider')\nrequire('demo.consumer')\nreturn provider.Item\n";
     let mut lsp=project("demo.model",&[("demo/model.lua",entry),("demo/provider.lua",provider),("demo/consumer.lua",consumer)]);
     assert_clean_rebuild(&lsp);let executions=fs::read(lsp.root.join("consumer-executions")).unwrap();
     let broken=provider.replace("'a',tq.Number","'a',tq.String").replace("'b',tq.Number","'b',tq.String");
     lsp.saved("demo/provider.lua",&broken);let failed=lsp.rebuild();assert!(!failed["errors"].as_array().unwrap().is_empty());
-    let report=lsp.report();assert_eq!(report["attempt"]["modules"],json!(["demo.provider"]));
+    let report=lsp.report();assert_eq!(report["attempt"]["modules"],json!(["demo.provider","demo.model"]));
     let total=lsp.inspect(280,json!({"cell":module_cell(&report,"demo.consumer","total")}));let cause=total["result"]["value"]["Error"].clone();assert!(cause.as_str().is_some_and(|cause|cause.contains("literal type")),"{total}");
     let body=lsp.inspect(281,json!({"cell":total["formula"]["inputs"][1]["Cell"]}));assert_eq!(body["formula"]["operation"],"tuple");assert_eq!(body["result"]["value"]["Error"],cause);
     let primary=lsp.inspect(287,json!({"cell":body["formula"]["inputs"][0]["Cell"]}));assert_eq!(primary["formula"]["operation"],"binary");assert_eq!(primary["result"]["value"]["Error"],cause,"product must retain the original operand error");
@@ -787,7 +737,7 @@ fn c4_saved_products_preserve_original_errors_and_repair_independently_without_l
     assert_cli_model_error(&lsp,cause.as_str().unwrap());
     let independent=lsp.inspect(283,json!({"cell":module_cell(&report,"demo.consumer","independent")}));let remaining=independent["result"]["value"]["Error"].clone();assert_ne!(remaining,cause,"independent errors must keep distinct causes");
     lsp.saved("demo/provider.lua",&broken.replace("'a',tq.String","'a',tq.Integer"));let partial=lsp.rebuild();assert!(!partial["errors"].as_array().unwrap().is_empty());
-    let report=lsp.report();assert_eq!(report["attempt"]["modules"],json!(["demo.provider"]));
+    let report=lsp.report();assert_eq!(report["attempt"]["modules"],json!(["demo.provider","demo.model"]));
     for name in ["total","uses"] {let result=lsp.inspect(284,json!({"cell":module_cell(&report,"demo.consumer",name)}));assert!(result["result"]["value"]["Metric"].is_object(),"{result}");}
     let independent=lsp.inspect(285,json!({"cell":module_cell(&report,"demo.consumer","independent")}));assert_eq!(independent["result"]["value"]["Error"],remaining);
     lsp.saved("demo/provider.lua",&provider.replace("'a',tq.Number","'a',tq.Integer").replace("'b',tq.Number","'b',tq.Integer"));assert_clean_rebuild(&lsp);

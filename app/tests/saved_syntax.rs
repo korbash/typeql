@@ -30,7 +30,7 @@ impl Drop for Fixture {
 fn hover(worker: &mut Worker, root: &Path) -> Value {
     let path = root.join("models.lua");
     let source = fs::read_to_string(&path).unwrap();
-    let offset = source.find("r.field=").unwrap() + "r.f".len();
+    let offset = source.find("rfield.field=").unwrap() + "rfield.f".len();
     let prefix = &source[..offset];
     let position = Position {
         line: prefix.matches('\n').count(),
@@ -46,7 +46,6 @@ fn current(value: &Value, expected: &str) {
         "{value}"
     );
 }
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn saved_broken_constructor_keeps_other_models_available_to_a_cold_lua_vm() {
     let fixture =
@@ -60,7 +59,7 @@ fn saved_broken_constructor_keeps_other_models_available_to_a_cold_lua_vm() {
     )
     .unwrap();
     fs::write(root.join("project.lua"),"local tq=require('typeql')\nlocal build=require('models')\nbuild.left();build.right();return true\n").unwrap();
-    let models="local tq=require('typeql');tq.use('left');tq.use('right')\nlocal function left(p) local Left=tq.dimension(tq.Number);local l=tq.namespace('left');l.Left=Left;l.field=tq.metric(Left,tq.String);return Left end\nlocal function right(p) local Right=tq.dimension(tq.Number);local r=tq.namespace('right');r.Right=Right;r.field=tq.metric(Right,tq.String);return Right end\nreturn {left=left,right=right}\n";
+    let models="local tq=require('typeql');tq.use('left');tq.use('right')\nlocal function left(p) local Left=tq.dimension(tq.Number);local l=tq.namespace('left');l.Left=Left;local lfield=Left.with_namespace(l);lfield:declare('raw',tq.String);lfield.field=lfield.raw;return Left end\nlocal function right(p) local Right=tq.dimension(tq.Number);local r=tq.namespace('right');r.Right=Right;local rfield=Right.with_namespace(r);rfield:declare('raw',tq.String);rfield.field=rfield.raw;return Right end\nreturn {left=left,right=right}\n";
     let path = root.join("models.lua");
     fs::write(&path, models).unwrap();
     let mut writer = Worker::default();
@@ -68,12 +67,12 @@ fn saved_broken_constructor_keeps_other_models_available_to_a_cold_lua_vm() {
     let runtime = ModelBuilder::shared(Workspace::load(root).unwrap()).unwrap();
     let broken = models
         .replace(
-            "l.field=tq.metric(Left,tq.String)",
-            "l.field=foo.",
+            "local lfield=Left.with_namespace(l);lfield:declare('raw',tq.String);lfield.field=lfield.raw",
+            "local lfield=Left.with_namespace(l);lfield.field=foo.",
         )
         .replace(
-            "r.field=tq.metric(Right,tq.String)",
-            "r.field=tq.metric(Right,tq.Bool)",
+            "local rfield=Right.with_namespace(r);rfield:declare('raw',tq.String);rfield.field=rfield.raw",
+            "local rfield=Right.with_namespace(r);rfield:declare('raw',tq.Bool);rfield.field=rfield.raw",
         );
     fs::write(&path, broken).unwrap();
     runtime.did_save(&path);

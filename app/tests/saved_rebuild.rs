@@ -1,10 +1,9 @@
 include!("support/saved_lsp.rs");
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn did_change_without_save_uses_disk_hover() {
     let mut lsp = Lsp::baseline();
     let before = lsp.builds();
-    lsp.change(2, &SOURCE.replace("tq.import('demo','Item').field", "true"));
+    lsp.change(2, &SOURCE.replace("tq.namespace('demo').Item.field", "true"));
     string_hover(&lsp.hover_ready(3));
     assert_eq!(lsp.builds(), before);
     let r = lsp.report();
@@ -385,12 +384,11 @@ fn unchanged_owner_restart_creates_no_cells() {
     assert_eq!(after["attempt"]["modules_executed"], 0);
     assert_eq!(after["cells"], before["cells"]);
 }
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn a_created_module_is_discovered_and_built_on_the_next_request() {
     let mut lsp = Lsp::baseline();
     let extra = lsp.root.join("demo/extra.lua");
-    fs::write(&extra, "local tq=require('typeql');local ns=tq.namespace('extra');ns.Extra=tq.dimension(tq.Number);ns.tag=tq.metric(ns.Extra,tq.String);return true\n").unwrap();
+    fs::write(&extra, "local tq=require('typeql');local ns=tq.namespace('extra');ns.Extra=tq.dimension(tq.Number);ns.Extra.with_namespace(ns):declare('tag',tq.String);return true\n").unwrap();
     // The entry point now requires the new module; only the created file is
     // reported, so the edited entry point must be found by rehashing known paths.
     fs::write(

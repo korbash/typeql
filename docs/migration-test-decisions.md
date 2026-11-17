@@ -1380,3 +1380,196 @@ assertions и точные счётчики. Холодный сценарий �
 15 обычных registration cells для семейств provider/consumer. Обновлены точные
 writes и замены этих проверок при body/unit/error/type edits; это не новый
 performance budget и не замена исторических 2k/20k fixtures.
+
+
+## Порция 4.4: целевые логические fixtures и точный остаток
+
+База: main `35ae820c86db7cf6600efc68283dc79176a15e56`. Это уточнение
+исторических строк выше для перечисленных тел; полный аудит остальных fixtures
+не заявляется. Возвращены 75 отложенных тестов, удалены 10 тестов
+заменённых механизмов. Исходный сценарий saved Explorer links отделён от активного
+Name-doc теста и сохранён отдельным ignore 4.5, поэтому суммарное снижение skips —
+84: 321 → 237. Официальные metrics: production Rust 60143 → 60144, test Rust
+23615 → 23541, Lua SDK 6810 → 6810. Прирост одной production-строки связан
+с исправлением порядка перевыбора affected lookup в существующем users-wave;
+сокращение старых facade/transport механизмов остаётся 5.4. Исправление сохраняется.
+
+### Возвращённые проверки
+
+Все перечисленные assertions сохранённого поведения проверены целевыми запусками.
+
+| Файл | Активные тесты |
+|---|---|
+| `app/src/syntax_propagation_tests.rs` | `another_declaration_in_the_changed_file_is_current_after_saved_rebuild` |
+| `app/src/worker.rs` | `saved_name_documentation_refreshes_without_executing_modules`; `saved_failure_before_late_import_keeps_original_cause_and_repairs`; `opening_and_closing_saved_builders_preserves_the_graph`; `a_saved_constructor_binding_is_read_without_executing_modules`; `unchanged_module_constructors_reuse_saved_cell_outputs` |
+| `app/tests/embedded_lua.rs` | `explicit_scripts_keep_scoped_construction_errors_in_independent_namespaces` |
+| `app/tests/file_visibility.rs` | `whole_file_use_before_and_after_expression_has_the_same_cell`; `own_export_without_use_is_not_visible_and_equal_domains_have_no_priority`; `independent_virtual_declarations_conflict_but_alias_and_structural_cse_survive`; `file_namespace_is_an_ordinary_global_namespace_with_dynamic_exports`; `explicit_views_and_include_preserve_the_chosen_object`; `namespace_import_does_not_require_a_file_and_mutual_use_is_not_a_loading_cycle`; `a_helper_uses_its_definition_file_scope_including_tail_returns`; `dot_only_api_rejects_named_local_signature_brackets_and_metric_calls`; `name_cycle_self_and_pair_are_original_operations_with_closed_chains_and_stable_cutoff`; `name_cycle_long_and_fanout_components_diagnose_every_metric`; `name_cycle_cross_module_break_edge_repairs_dependents_and_collects_rejections`; `namespace_memo_canonical_arguments_recreate_collected_nominal_results`; `namespace_memo_structural_cse_keeps_both_caller_roots_until_last_removal`; `namespace_memo_retained_second_caller_does_not_retain_the_first_nominal`; `namespace_memo_presentation_tracks_current_source_without_changing_identity`; `namespace_saved_provider_substitution_repairs_original_errors_without_consumer_lua`; `namespace_export_reexecution_replaces_own_candidates_and_updates_saved_consumers`; `compound_metric_domains_publish_and_rebind_saved_consumers`; `direct_namespace_aliases_follow_saved_rebinding_without_consumer_lua`; `direct_alias_deletion_error_and_cycle_repair_preserve_independent_cells_and_metadata`; `memo_returned_actual_namespace_reference_keeps_its_source_after_replay`; `failed_module_before_late_use_keeps_its_cause_after_owner_reopen`; `namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change` |
+| `app/tests/persistent_model.rs` | `initialize_and_shutdown_remain_responsive_while_preparation_waits_for_database_lock` |
+| `app/tests/saved_rebuild.rs` | `did_change_without_save_uses_disk_hover`; `a_created_module_is_discovered_and_built_on_the_next_request` |
+| `app/tests/saved_syntax.rs` | `saved_broken_constructor_keeps_other_models_available_to_a_cold_lua_vm` |
+| `app/tests/support/application.rs` | `application_provider_body_rebinding_and_error_repair_preserve_consumer_lua_and_domain` |
+| `app/tests/support/case.rs` | `case_public_literals_order_defaults_and_retired_names`; `case_over_independent_base_union_uses_namespace_bindings_and_saved_substitution` |
+| `app/tests/support/membership.rs` | `shared_static_set_aliases_keep_separate_name_reads_and_retarget_declared_returns_without_lua`; `public_membership_method_names_keep_unique_named_metric_precedence` |
+| `app/tests/support/projections.rs` | `public_projection_value_type_name_rebinding_errors_and_repair_use_saved_parent` |
+| `app/tests/target_acceptance.rs` | `c4_provider_name_repair_rebuilds_errors_without_consumer_lua`; `c2_saved_conditionals_recompute_without_consumer_lua`; `c2_saved_coalesce_recomputes_without_consumer_lua`; `c2_saved_unary_recomputes_without_consumer_lua`; `c2_saved_basic_calls_recompute_without_consumer_lua`; `c2_cross_module_descendants_rebuild_without_executing_unchanged_lua`; `c2_cold_literal_branches_have_completed_number_metric_results`; `c4_saved_unary_type_error_keeps_its_cause_and_repairs_without_consumer_lua`; `c2_coalesce_provider_only_nullable_type_change_replaces_consumer_type_and_plan`; `c2_conditionals_provider_only_nullable_type_change_replaces_consumer_type_and_plan`; `c2_saved_products_recompute_without_consumer_lua`; `c4_saved_products_preserve_original_errors_and_repair_independently_without_lua` |
+| `app/tests/workspace_owner.rs` | `http_uses_saved_files_and_exposes_no_environment` |
+| `spec/builtin_dimensions_spec.lua` | `tracks rounding, arithmetic, nullability and conversions`; `keeps scalar temporal formats, units and arguments` |
+| `spec/dimensions_spec.lua` | `uses one imported binding for a dimension and its subtype`; `keeps namespace values separate from transformed file names and Lua locals`; `selects broad and narrow declarations without namespace priority`; `resolves a helper in its definition file rather than its caller` |
+| `spec/inference_spec.lua` | `keeps conditional branches and null guards without dropping false zero or empty text`; `uses ordered coalesce fallbacks without treating false zero or empty text as missing` |
+| `spec/logical_checks_spec.lua` | `builds total boolean symbolic checks and complements without reading values` |
+| `spec/named_product_spec.lua` | `projects owned public tuple and pair values through selected nullable metrics`; `keeps each same-type field alias and origin in the saved native shape` |
+| `spec/namespaces_spec.lua` | `retains shared type origins and rejects repeated factory exports`; `creates stable global namespaces and validates names and values`; `publishes logical dimensions and metrics to the catalog and imports`; `publishes compound-domain metrics independently of a row owner`; `shares registration with export and reports the first binding on every replacement`; `refreshes file imports and receiver lookup after direct registration`; `requires explicit reexports and resolves equal-domain conflicts by renamed file imports` |
+| `spec/nil_spec.lua` | `preserves first middle and trailing nil operands and distinguishes omitted arguments` |
+| `spec/set_union_spec.lua` | `uses metric inputs as Defined(f), including repeated and empty populations` |
+| `spec/warmup_spec.lua` | `keeps failed namespace expressions separate from valid file bindings`; `executes repeated constructor calls without hiding duplicate exports` |
+
+Вместо p:metric с объявленным возвращаемым типом используются Receiver-публикации
+с выводом результата. Domain, план операции, nullable/type changes, исходные причины
+ошибок и нулевое выполнение consumer Lua сохраняются. Лишняя ordinary Lua
+require-table зависимость заменена явным tq.use namespace; entrypoint по-прежнему
+исполняется при изменении обычного provider-кода. Это не изменение правил require.
+Точные исторические 2k/20k fixtures, пороги и счётчики не менялись и локально не запускались.
+
+Alias-регрессии используют настоящий целевой metric alias через Receiver.
+Сохранены исходный Name-источник, renamed read, retarget на другой Name, цепочка
+b → c → applied, независимая ветвь, удаление, исходная ошибка, цикл и ремонт
+без consumer Lua. Одинаковый CellId старого ns.metric alias и копия Name.source
+заменены проверкой зависимости от выбранной исходной ячейки. В users-wave affected
+member/lookup-read сначала перевыбирается, затем существующие waits выбранных входов
+ставят его после ещё изменяющегося кандидата; отдельного графа нет. Метаданные
+ошибок содержат semantic NameKey.name, а не storage_name с доменом.
+
+Name docs и definition остаются актуальны (включая Unicode, явный doc, multiline
+и dynamic объявления); селектор Rust editor_candidates сохраняет comment. Старый
+I.describe receiver-facade пока не переносит этот doc: его поведение оставлено 4.5.
+
+### Удалённые проверки заменённых механизмов
+
+| Файл | Тест | Основание |
+|---|---|---|
+| `app/tests/target_acceptance.rs` | `c4_saved_conditional_type_errors_keep_their_cause_and_repair_without_consumer_lua` | Удалённый computed-callback return annotation: целевая формула выводит тип. Nullability/coalesce/case и независимые operand-error/repair проверки активны. |
+| `app/tests/target_acceptance.rs` | `c4_saved_coalesce_type_error_keeps_its_cause_and_repairs_without_consumer_lua` | Удалённый computed-callback return annotation: целевая формула выводит тип. Nullability/coalesce/case и независимые operand-error/repair проверки активны. |
+| `spec/dimensions_spec.lua` | `uses visible names and expands aliases outside their scope` | Удалённый lexical/value-map catalogue, публичный project lifetime/restore или его private cache. Файловые namespaces, видимость и aliases проверяются активными сохранёнными моделями. |
+| `spec/dimensions_spec.lua` | `uses the shortest exact union of visible model names including nullable aliases` | Удалённый lexical/value-map catalogue, публичный project lifetime/restore или его private cache. Файловые namespaces, видимость и aliases проверяются активными сохранёнными моделями. |
+| `spec/dimensions_spec.lua` | `keeps composite alias display identical after registry indexing` | Удалённый lexical/value-map catalogue, публичный project lifetime/restore или его private cache. Файловые namespaces, видимость и aliases проверяются активными сохранёнными моделями. |
+| `spec/dimensions_spec.lua` | `finds visible aliases through shared modules at different lexical depths` | Удалённый lexical/value-map catalogue, публичный project lifetime/restore или его private cache. Файловые namespaces, видимость и aliases проверяются активными сохранёнными моделями. |
+| `spec/dimensions_spec.lua` | `releases abandoned project graphs while retaining semantic equality` | Удалённый lexical/value-map catalogue, публичный project lifetime/restore или его private cache. Файловые namespaces, видимость и aliases проверяются активными сохранёнными моделями. |
+| `spec/rust_core_spec.lua` | `batches namespace semantic IDs without changing individual results` | Удалённый prepare_semantic_ids batching helper. Целевые Cell/Name identity и CSE проверяются активными namespace fixtures. |
+| `spec/rust_core_spec.lua` | `returns global Null rows and filters lexical visibility by declaration identity` | Удалённый lexical/value-map catalogue, публичный project lifetime/restore или его private cache. Файловые namespaces, видимость и aliases проверяются активными сохранёнными моделями. |
+| `spec/warmup_spec.lua` | `restores cached and fresh projects across garbage collection without facade observations` | Удалённый lexical/value-map catalogue, публичный project lifetime/restore или его private cache. Файловые namespaces, видимость и aliases проверяются активными сохранёнными моделями. |
+
+### Сохранённые отложенные тела и владельцы
+
+Это полный остаток прежних step-4 тел из затронутой очереди, включая отдельную
+полную проверку Explorer links. Ни один из этих случаев не заявлен активным.
+
+| Файл | Тест | Точная причина / владелец |
+|---|---|---|
+| `app/tests/embedded_lua.rs` | `explicit_script_binary_barriers_keep_owner_only_namespaces_outside_the_model_user_graph` | step 5: explicit-script binary barrier bookkeeping is removed with semantic observations in 5.4 |
+| `app/tests/file_visibility.rs` | `module_barrier_own_unnamed_binary_fails_atomically_and_code_edit_recovers` | step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel |
+| `app/tests/file_visibility.rs` | `module_barrier_foreign_reexport_requires_a_free_key` | step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel |
+| `app/tests/file_visibility.rs` | `module_barrier_mixed_structural_outputs_cycle_and_break_edge_recover_without_replay` | step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel |
+| `app/tests/file_visibility.rs` | `module_barrier_consumed_retiring_own_metric_is_not_erased_by_cleanup` | step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel |
+| `app/tests/file_visibility.rs` | `module_barrier_same_read_external_candidate_change_recovers_and_late_writer_reexecutes` | step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel |
+| `app/tests/file_visibility.rs` | `owner_only_raw_binary_barrier_remains_supported` | step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel |
+| `app/tests/file_visibility.rs` | `late_file_use_after_actual_barrier_cannot_replay_a_stale_lua_branch` | step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel |
+| `app/tests/file_visibility.rs` | `namespace_barrier_null_metadata_and_nil_return_slots_keep_the_nonnull_type` | step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel |
+| `app/tests/file_visibility.rs` | `namespace_mid_module_foreign_barrier_keeps_early_published_and_not_yet_republished_outputs` | step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel |
+| `app/tests/file_visibility.rs` | `namespace_memo_replayed_helper_declaration_still_causes_its_actual_owners_barrier_cycle` | step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel |
+| `app/tests/file_visibility.rs` | `namespace_disjoint_own_publication_keeps_the_same_observed_read_without_lua_replay` | step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel |
+| `app/tests/file_visibility.rs` | `saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_context` | step 4: 4.5 receiver/namespace editor positions, exact display names and transformed import provenance |
+| `app/tests/file_visibility.rs` | `saved_type_alias_views_and_provider_edits_read_current_names_without_lua_on_requests` | step 4: 4.5 receiver/namespace editor positions, exact display names and transformed import provenance |
+| `app/tests/file_visibility.rs` | `saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports` | step 4: 4.5 receiver/namespace editor positions, exact display names and transformed import provenance |
+| `app/tests/file_visibility.rs` | `saved_type_aliases_format_exact_nullable_and_shortest_union_covers` | step 4: 4.5 receiver/namespace editor positions, exact display names and transformed import provenance |
+| `app/tests/file_visibility.rs` | `saved_type_aliases_use_executed_include_and_map_views` | step 4: 4.5 receiver/namespace editor positions, exact display names and transformed import provenance |
+| `app/tests/file_visibility.rs` | `selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata` | step 4: 4.5 receiver/namespace editor positions, exact display names and transformed import provenance |
+| `app/tests/support/aggregates.rs` | `aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execution` | step 5: 5.4 Key type-alias and product receiver operands lose Name dependencies; key changes leave paired/dependent domains stale |
+| `app/tests/support/aggregates.rs` | `owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover` | step 4: 4.5 exact Name metadata, definition/completion and method hover rendering |
+| `app/tests/support/aggregates.rs` | `expression_export_comments_are_authoritative_in_sdk_inspection` | step 4: 4.5 SDK inspection must project saved Name docs through receiver metric reads; Name metadata is active |
+| `app/tests/support/aggregates.rs` | `logical_interface_operations_keep_the_symbolic_receiver` | step 5: 5.4 interface-driven Lua construction depends on the old semantic observation kernel |
+| `app/tests/target_acceptance.rs` | `c4_graph_only_invalid_result_is_diagnostic_and_cli_failure` | step 5: 5.1 retained SQL --list and check scenario needs explicit physical query bindings |
+| `app/tests/target_acceptance.rs` | `c2_an_unchanged_exported_factory_body_executes_zero_times` | step 5: 5.4 retained legacy entry-factory and memo-output Cell/Name projection requires owned constructor migration |
+| `app/tests/target_acceptance.rs` | `c2_anonymous_factory_outputs_follow_graph_rewrites_and_survive_another_memo_hit` | step 5: 5.4 retained legacy entry-factory and memo-output Cell/Name projection requires owned constructor migration |
+| `app/tests/target_acceptance.rs` | `c2_named_factory_outputs_keep_the_original_symbolic_name` | step 5: 5.4 retained legacy entry-factory and memo-output Cell/Name projection requires owned constructor migration |
+| `app/tests/target_acceptance.rs` | `c2_same_name_and_domain_with_different_call_arguments_reports_duplicate_publication` | step 5: 5.4 target Namespace argument replay loses SDK definition 4503599627370496 on caller/code edits |
+| `app/tests/target_acceptance.rs` | `c3_removing_the_entry_factory_retires_its_old_declarations_and_call_roots` | step 5: 5.4 retained legacy entry-factory and memo-output Cell/Name projection requires owned constructor migration |
+| `app/tests/target_acceptance.rs` | `c2_distinct_public_names_from_different_call_arguments_remain_independent` | step 5: 5.4 target Namespace argument replay loses SDK definition 4503599627370496 on caller/code edits |
+| `app/tests/target_acceptance.rs` | `c2_created_declarations_recreate_the_canonical_cell_when_code_reverts` | step 5: 5.4 target Namespace argument replay loses SDK definition 4503599627370496 on caller/code edits |
+| `core/src/storage/facade.rs` | `presentation_reads_select_only_matching_bindings_and_track_renamed_members` | step 5: 5.4 retained copied Group/Namespace catalogue and selected-facade cache; target Name selection has separate active coverage |
+| `spec/reverse_sources_spec.lua` | `keeps assigned identity metadata in a scalar interface outside its lexical scope` | step 5: assigned identity fixture requires physical reverse restoration and an explicit decoder |
+| `spec/rust_core_spec.lua` | `stores function aliases as bindings to one callable definition` | step 5: callable semantic_id has no immutable cell; retain alias binding assertions for owned callable projection |
+| `spec/warmup_spec.lua` | `constructs public declarations and namespace exports without synchronous exchanges` | step 5: target declarations currently perform 400 synchronous exchanges for 100 rows; remove facade observations in 5.4 |
+| `app/src/worker.rs` | `saved_name_documentation_keeps_explorer_links_after_metadata_edits` | step 4: 4.5 saved Explorer links must retain exact metric-domain keys after comment edits |
+
+Подтверждённые owned зависимости: aggregate fixture проходит body edit без consumer
+Lua; смена Key User → String оставляет Pair = Key * Bool и receiver зависимыми
+от прежнего type key, затем paired/dependent неприменимы. Это F.1 из 5.4, а не
+новый контракт агрегатов. Три target Namespace-argument factory fixtures строятся
+с новым declare, но marker/code replay теряет SDK definition 4503599627370496.
+Их bodies и assertions сохранены до 5.4; обход другим способом передачи аргумента
+не объявляется исправлением. Транспорт 100 rows сейчас делает ровно 400 sync
+exchanges; исходный assert 0 сохранён в отложенном теле 5.4.
+
+### Примеры и обычные gate-входы
+
+| Вход | Статус и остаток |
+|---|---|
+| `examples/project.lua`, `examples/metrics.lua` | Target declare/publication, file use/views, explicit source qualification, возвращённый Item. Existing construction_barriers для examples.project активирован: 0. |
+| `examples/dimensions/schema.lua` | Target User/Bot declarations, core alias и отдельный bots namespace. Existing construction_barriers вручную: 0. Возвращает только логические User/Bot. |
+| `examples/dimensions/main.lua`, `storage.lua`, `verify.lua` | Сохранённый physical fixture 5.1–5.2. Потребители требуют отсутствующие schema.project, Deal, user_id/bot_id/bot_name и свойства registration_date/kind/confirmed; main использует tq.result и старые projection/inverse/group-by входы, storage — project:table и automatic from. Ни schema-map, ни bridge не добавлялись. |
+| `examples/dimensions/builtins.lua` | Сохранённый physical fixture 5.1–5.3: project/finite/catalog/query/result, источник union/product, temporal grouping и cube. |
+| `examples/reverse_sources.lua` | Сохранённый physical/reverse fixture 5.1: project, selected row/select, decoder source tables. Нужен полный explicit from decoder и inverse identity. |
+| `examples/project_legacy.lua.step5`, `examples/dimensions/schema_legacy.lua.step5` | Полные исторические physical тела сохранены без удаления. |
+| `spec/run.lua` | 63 passed, 0 failed, 152 skipped. Logical bodies активны, исторические physical bodies сохранены. |
+| `spec/construction_barriers.lua examples.project` | Удалена прежняя physical deferral в typeql-dev; команда реально даёт 0 и снова входит в обычный gate. |
+| Проверки main/builtins/reverse в typeql-dev | Сохранены точные deferrals 5.1; unit tests разрешают только эти три примера/фазы. |
+| `sql_check spec/dimension_sql_fixtures.lua`, `typeql-check spec.sql_suite` | Два прежних SQL setup deferrals сохранены, включая import_sql_fixtures; fixtures и golden SQL не удалены/не обновлены. |
+| `spec/golden/editor` | Исторические golden без изменений; позиции/format/columns — 4.5, physical-backed snapshots — 5.1. |
+
+### Grep старых форм
+
+Команда: `rg -n 'tq\.(metric|import|result|project|null|Null)\b|:select\s*[{(]|:named\s*[(]' lua examples spec --glob '*.lua' --glob '*.step5'`.
+В Lua SDK нет публичных tq.metric/import/result/project/null/Null вызовов. Единственный
+`:select` в `lua/typeql/query_document.lua` — private physical materialization
+preview, владелец 5.1; логический returned-dimension путь его не использует.
+
+В живых logical example modules старых форм нет. Остаток examples — только
+physical пути таблицы выше. В specs negative checks удалённых имён
+(`core_spec.lua`, `nil_spec.lua`) сохранены; SQL/physical fixtures, skipped
+owned/facade bodies и их helpers сохранены до перечисленных 5.x. Исходные
+физические fixtures не превращены в пустые replacements. Golden SQL/editor
+не считаются живым API и сохранены как историческая приёмка.
+
+Grep по .rs/.lua ignores step 4 оставляет только девять конкретных проверок 4.5:
+worker Explorer link, шесть file_visibility editor/provenance сценариев и две
+SDK/Name inspection проверки aggregates. Generic step-4 API skips больше нет.
+D.9 остаётся полным runtime пунктом 5.1; девять logical tests 4.3 перечислены в плане.
+
+Финальные целевые проверки: Lua 63 passed; file_visibility 39 passed/22 ignored;
+target_acceptance 12 passed/11 ignored; embedded_lua 9 passed/1 ignored;
+saved_syntax 1 passed; шесть worker/syntax проверок passed; два saved_rebuild,
+один persistent_model lock и один workspace_owner HTTP сценарий passed.
+Существующие users-wave regressions — 4 passed (diamond, checked miss, alias
+independence, error roots); example deferral tests — 2 passed. Cargo check
+затронутых core и app прошёл. Полный gate/editor/release/performance локально
+не запускался; normal submit запускает серверный gate.
+
+HTTP fixture прежде жёстко запускал target/release/typeql-lsp и на локальном старом
+release не находил native.file_access. Fixture использует существующий test-only
+TYPEQL_TEST_LSP_BINARY helper, как остальные saved tests: opt-in matching debug
+прошёл реальный HTTP hover. Default остаётся release, обычный gate проверяет
+production путь после собственной сборки. Проверка status/String и отсутствие
+environment сохранены; бинарники в shared release не копировались.
+
+Дополнительный grep: p:/project/named, scope.with, старые membership/case имена
+и metric-call/bracket формы. p:metric/project и email(nil) остаются только в
+сохранённых deferred/physical fixtures и их helpers; helper.amount(Item) —
+обычная Lua-функция, не применение метрики. SDK scope.with/with_origin/with_bound
+в inspection_registry, explorer, interaction и runtime/definitions — старые
+private диагностические/facade wrappers до 5.4: capture берёт только executing
+file и не использует их values/override для metric visibility. Три
+debug.getlocal(function, parameter_index) в inspection/interaction/definitions
+читают только метки параметров функции для callable metadata; stack-level
+getlocal и getupvalue для захвата значений/видимости отсутствуют. Встроенные
+String:contains и target Receiver:case не относятся к удалённым membership/case
+формам; negative checks прежних имён сохранены.

@@ -71,7 +71,7 @@ fact inputs. Связанные отложенные тесты удаляютс
 | 1. Сохранённые файлы, ленивая пересборка | готов | — |
 | 2. Граф без старого пересчёта | готов | отложенное передано в шаг 5 (§3, шаг 5) |
 | Синтаксис `nil`, `:is`, `Receiver:case` | готов | — |
-| 4. Namespaces и видимость | частично | 4.2–4.5 |
+| 4. Namespaces и видимость | частично | 4.5; перечисленный physical/owned остаток — шаг 5 |
 | 3. Хранилище | не начат | всё |
 | 5. Граница Lua — Rust и привязки | не начат | 5.1–5.6 |
 | 6. Идентичность и типы | 5 из 8 | `sets::Engine`, служебные `Composition`/`Namespace`, §4.2.C.5 |
@@ -106,16 +106,20 @@ upvalues и `lexical`, `project`/`p:`, `named`; прямые алиасы `B = A
 
 **4.3. Показ dimension — готов логический вход.** Возвращённый dimension показывает
 прямые видимые применимые метрики (§7.8), выбранные тем же механизмом, что `x.name`
-и LSP. Активирован §4.2.D.9 для сохранённого читателя и preview. Физическое
-исполнение этого логического представления через bindings и SQL остаётся шагу 5.
+и LSP. Активны девять логических проверок §4.2.D.9 для сохранённого читателя и
+preview; полный runtime-контракт через bindings и SQL остаётся в 5.1.
 
-**4.4. Примеры и спеки.** Переписать `examples/` и `spec/` на целевой API. После
-порции в `lua/`, `examples/`, `spec/` нет старых форм (проверка grep в отчёте).
+**4.4. Примеры и спеки.** Переписать логические `examples/` и `spec/` на целевой API.
+После порции в живых логических fixtures нет старых форм (проверка grep в отчёте).
+По решению пользователя физические/SQL/reverse/cube fixtures и подтверждённые
+зависимости от owned kernels сохраняются на месте до шага 5; точные пути,
+несовместимости и владелец остатка перечисляются в отчёте, без compatibility bridge.
 
 **4.5. Ответы редактора.** Вернуть позиции таблицы приложения А, completion по
 группам §8, обновить `spec/golden/editor`.
 
-**Готово, когда:** §4.2.D активен полностью, ignores/skips с причиной «step 4» = 0,
+**Готово, когда:** §4.2.D.1–8 и D.10 активны, логическая часть D.9 проверена;
+полный runtime-контракт D.9 включается в 5.1. Ignores/skips с причиной «step 4» = 0,
 эталоны редактора обновлены и проходят в gate.
 
 ### Шаг 3. Хранилище
@@ -293,7 +297,7 @@ C.4 — `executing_a_module_replaces_all_its_errors_and_preserves_other_modules`
 8. **активен** — Повторная публикация точного ключа ошибочна даже для того же объекта и при мемо.
    Пересборка заменяет только объявления владельца. Alias сохраняет исходную
    зависимость; BotUser.email не изменяет User.email.
-9. **активен (логический показ; исполнение через bindings/SQL — шаг 5)** — Возвращённый dimension показывает прямые применимые метрики scope под
+9. **5.1** — Возвращённый dimension показывает прямые применимые метрики scope под
    импортированными именами. Nullable-колонка не фильтрует строки; отсутствие ID
    не склеивает факты; связи не разворачиваются рекурсивно. Ошибки выбора не скрываются.
 10. **активен** — Старые tq.import/result и конструктор анонимного базового свойства не остаются
@@ -313,19 +317,30 @@ C.4 — `executing_a_module_replaces_all_its_errors_and_preserves_other_modules`
 
 E задаёт целевой контракт пустых агрегатов; прежние правила не считаются
 выполнением этой приёмки. Реализация E остаётся частью шага 5.2.
-D.1–10 покрываются активными `app/tests/declarations_api.rs`. D.9 проверяет
+D.1–8 и D.10 покрываются активными `app/tests/declarations_api.rs`. Девять
+логических тестов D.9 из 4.3 проверяют
 сохранённый return и scope/view, импортированные имена, ошибки выбора, прямые
 ссылочные колонки, nullable/частичную применимость, сохранение Name provenance
 при replay consumer после reopen, неизменность dimension при
 скрытии ID, повторное чтение и обновление namespace без Lua читателя. Полный
 целевой D.9 сохраняет проверку фактического множества строк: nullable не
 фильтрует, отсутствие ID не склеивает факты, связанные факты не раскрываются.
-Исполнение этих сценариев через новые bindings/SQL включается на шаге 5;
-действующие поведенческие SQL-тесты сохранены. Массовый перенос примеров/спек
-остаётся 4.4, ответы редактора и их эталоны — 4.5. Анонимный return проверяется
-через union; target `filter` на новом объявлении пока отклоняется saved call
-lowering до показа (`binary operation requires a metric`), его перенос и
-проверка исполнения остаются шагам 4.4/5.
+Логические тесты: `d9_returned_dimension_uses_request_scope_and_direct_imported_names`,
+`d9_qualified_return_and_saved_expression_choose_the_explicit_namespace_view`,
+`d9_ambiguity_is_an_error_and_inapplicable_names_are_not_columns`,
+`d9_namespace_changes_refresh_columns_without_reexecuting_the_saved_reader`,
+`d9_anonymous_return_preserves_the_exact_set_through_reuse_reopen_and_replacement`,
+`d9_partial_metric_is_nullable_without_narrowing_the_returned_dimension`,
+`d9_legacy_query_documents_cannot_unwrap_dimensions_into_another_display_path`,
+`d9_invalid_saved_source_never_displays_its_previous_return`,
+`d9_cached_return_keeps_its_live_name_when_a_consumer_is_replayed`.
+Исполнение этих сценариев через новые bindings/SQL включается в 5.1;
+действующие поведенческие SQL-тесты сохранены. Логические примеры/спеки перенесены
+в 4.4; точный physical/owned остаток записан в инвентаре и относится к шагу 5.
+Ответы редактора и их эталоны — 4.5. Анонимный return проверяется через union;
+target `filter` на новом объявлении пока отклоняется saved call lowering до
+показа (`binary operation requires a metric`), owned перенос — 5.4,
+исполнение через bindings — 5.1.
 
 **F. Граница Lua и восстановление после ошибок** — архитектура §4, §6.5.
 

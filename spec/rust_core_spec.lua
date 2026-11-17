@@ -92,15 +92,7 @@ describe('Rust core boundary',function()
     source(3,'semantic-before')
     expect.equal(native.request(request).values[1],before)
   end)
-  it.skip('batches namespace semantic IDs without changing individual results',"step 4: removed project/named-local or lexical-catalogue fixture; file namespace selection is active in app/tests/file_visibility.rs",function()
-    local namespaces=require('typeql.namespaces')
-    local p=tq.project()
-    local Row=p:dimension{name='SemanticBatchRow',identity=tq.Number,metrics={first=tq.returns(tq.String),second=tq.returns(tq.Number)}}
-    local values={Row.id,Row.first,Row.second,Row.first,Row}
-    local expected={};for i,value in ipairs(values) do expected[i]=namespaces.semantic_id(value) end
-    local _,ids=namespaces.prepare_semantic_ids(values)
-    for i,value in ipairs(values) do expect.equal(ids[value],expected[i]) end
-  end)
+
   it.skip('interns equal derived plans while preserving explicit projection order and project ownership',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local p=tq.project()
     local Item=p:dimension{name='InternedPlanItem',identity=tq.Number,metrics={amount=tq.returns(tq.Number)}}
@@ -128,17 +120,17 @@ describe('Rust core boundary',function()
     expect.equal(E.state(D.unwrap(result)).source,original.source)
     expect.equal((Item.id+2)~=nil,true)
   end)
-  it.skip('stores function aliases as bindings to one callable definition',"step 4: removed project/named-local or lexical-catalogue fixture; file namespace selection is active in app/tests/file_visibility.rs",function()
-    local p=tq.project()
+  it.skip('stores function aliases as bindings to one callable definition','step 5: callable semantic_id has no immutable cell; retain alias binding assertions for owned callable projection',function()
     local identity=function(value) return value end
-    p:export{first={one=identity,two=identity},second={three=identity}}
+    local first,second=tq.namespace('CallableFirst'),tq.namespace('CallableSecond')
+    first.one=identity;first.two=identity;second.three=identity
     local namespaces=require('typeql.namespaces')
     local function target(space,name)
-      return native.request{operation='storage',method='name',scope_id=namespaces.state(p:namespace(space)).id,name=name}[1].binding.target_id
+      return native.request{operation='storage',method='name',scope_id=namespaces.state(tq.namespace(space)).id,name=name}[1].binding.target_id
     end
-    expect.equal(target('first','one'),target('first','two'))
-    expect.equal(target('first','one'),target('second','three'))
-    expect.equal(namespaces.semantic_id(identity),'function:'..target('first','one'))
+    expect.equal(target('CallableFirst','one'),target('CallableFirst','two'))
+    expect.equal(target('CallableFirst','one'),target('CallableSecond','three'))
+    expect.equal(namespaces.semantic_id(identity),'function:'..target('CallableFirst','one'))
   end)
   it.skip('stores a column named _runtime as data','step 5: this native column fixture queues physical construction and fails at command flush; restore the physical evaluator before materializing this case',function()
     local p=tq.project()
@@ -189,24 +181,7 @@ describe('Rust core boundary',function()
     expect.equal(S.state(named).key,S.state(anonymous).key)
     expect.truthy(S.equal(named,anonymous))
   end)
-  it.skip('returns global Null rows and filters lexical visibility by declaration identity',"step 4: removed project/named-local or lexical-catalogue fixture; file namespace selection is active in app/tests/file_visibility.rs",function()
-    local p=tq.project()
-    local A=p:dimension('MatrixA')
-    local B=p:dimension('MatrixB')
-    local first=p:metric(A,'value',tq.Number)
-    local second=p:metric(B,'value',tq.String)
-    local matrix=tq.get_matrix(A,nil,{global=true})
-    expect.equal(#matrix,2)
-    local rows={};for _,row in ipairs(matrix) do rows[row.declaration]=row end
-    expect.equal(rows[first].result,tq.Number)
-    expect.equal(rows[second].result,tq.type_of(nil))
-    expect.equal(rows[second].applicable,false)
-    local scope={values={selected=first}}
-    local local_rows=A:get_matrix(scope)
-    expect.equal(#local_rows,1);expect.equal(local_rows[1].declaration,first)
-    collectgarbage('collect')
-    expect.equal(rows[first].result,tq.Number)
-  end)
+
   local function trace(callback)
     local original=native.request
     local requests={}

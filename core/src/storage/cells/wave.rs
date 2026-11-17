@@ -41,7 +41,7 @@ impl Store {
                 changed.insert(target.clone());
                 if !key.namespace.starts_with("@error/") {
                     for candidate in self.cell_candidates(&target.namespace,&target.storage_name())?.into_iter().filter(|candidate|candidate.cell==*new && candidate.metadata["declared_by"]==*module) {
-                        self.cell_publish_error(new,&candidate.metadata,&target.namespace,&target.storage_name())?;
+                        self.cell_publish_error(new,&candidate.metadata,&target.namespace,&target.name)?;
                     }
                 }
                 changed.insert(key.clone());
@@ -79,7 +79,7 @@ impl Store {
                             if error.metadata["scope"]==key.namespace && error.metadata["name"]==key.name {self.cell_remove_candidate(&error_key,&module,&candidate.cell)?;}
                         }}
                     }
-                    self.cell_publish_error(&new,&candidate.metadata,&key.namespace,&key.storage_name())?;changed.insert(key);
+                    self.cell_publish_error(&new,&candidate.metadata,&key.namespace,&key.name)?;changed.insert(key);
                 }
             }
         }
@@ -171,7 +171,9 @@ impl Store {
             let mut substituted=false;
             for input in &mut formula.inputs {if let Input::Cell(cell)=input {if let Some(new)=wave.replacements.get(cell) {if cell!=new {*cell=new.clone();substituted=true;}}}}
             let name_changed=formula.inputs.iter().any(|input|matches!(input,Input::Name(key) if updated_names.contains(key)));
-            if substituted || name_changed {
+            // An affected lookup may run before its selected candidate is retargeted.
+            // Reselect now so the existing input waits order it after that candidate.
+            if substituted || name_changed || matches!(formula.operation.as_str(),"member"|"lookup-read") {
                 let selected=select(&formula,&updated_names)?;
                 let dependencies=selected.inputs.iter().filter_map(|input|if let Input::Cell(cell)=input {Some(cell)}else{None}).filter(|cell|affected.contains(*cell) && !done.contains(*cell)).cloned().collect::<BTreeSet<_>>();
                 if !dependencies.is_empty() {

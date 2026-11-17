@@ -4,6 +4,6 @@ local M={}
 function M.declare(base,semantic)
   semantic.Items=base.Items | base.Archive
   --- Twice the amount.
-  semantic.double=base.Items.amount*2
+  base.Items.with_namespace(semantic).double=base.Items.amount*2
 end
 return M

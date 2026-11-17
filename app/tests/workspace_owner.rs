@@ -1,4 +1,5 @@
 //! Production owner transport, lifecycle and failed rebuilds, across real processes.
+include!("support/lsp_binary.rs");
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -23,10 +24,7 @@ impl Fixture {
         Self(root)
     }
     fn command(&self) -> Command {
-        let mut command = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-            "target/release/typeql-lsp{}",
-            std::env::consts::EXE_SUFFIX
-        )));
+        let mut command = Command::new(lsp_test_binary());
         command
             .current_dir(&self.0)
             .env("TYPEQL_SELECTED_LAUNCHER", "test")
@@ -241,12 +239,11 @@ fn stale_tcp_discovery_is_never_contacted_and_socket_is_private() {
     );
 }
 
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn http_uses_saved_files_and_exposes_no_environment() {
     let fixture = Fixture::new();
     // Queries read only the model (architecture §7): hover a model declaration.
-    let source = "local tq=require('typeql')\nlocal ns=tq.namespace('owner')\nns.Item=tq.dimension(tq.Number)\nns.field=tq.metric(ns.Item,tq.String)\nreturn true\n";
+    let source = "local tq=require('typeql')\nlocal ns=tq.namespace('owner')\nns.Item=tq.dimension(tq.Number)\nns.Item.with_namespace(ns):declare('field',tq.String)\ntq.use(ns)\nlocal value=ns.Item.field\nreturn true\n";
     fs::write(fixture.0.join("lua/demo/model.lua"), source).unwrap();
     let explorer: Value =
         serde_json::from_slice(&fixture.success(&["--web-start"]).stdout).unwrap();
@@ -264,7 +261,10 @@ fn http_uses_saved_files_and_exposes_no_environment() {
         .json()
         .unwrap();
     assert!(session.get("environment").is_none());
-    let response=http.post(format!("{url}/api/code/lsp")).header("x-typeql-token",token).json(&json!({"operation":"hover","path":"lua/demo/model.lua","source":source,"position":{"line":3,"character":4}})).send().unwrap();
+    let offset=source.rfind("ns.Item.field").unwrap()+"ns.Item.".len();
+    let prefix=&source[..offset];
+    let position=json!({"line":prefix.matches('\n').count(),"character":prefix.rsplit('\n').next().unwrap().len()});
+    let response=http.post(format!("{url}/api/code/lsp")).header("x-typeql-token",token).json(&json!({"operation":"hover","path":"lua/demo/model.lua","source":source,"position":position})).send().unwrap();
     let status = response.status();
     let body = response.text().unwrap();
     assert!(

@@ -110,9 +110,8 @@ fn example_migration_deferral(args: &[&str]) -> Option<&'static str> {
         _ => return None,
     };
     match module {
-        "examples.project" => Some("step 5: initial example build requires physical; restore owned physical bindings before check/barrier measurement"),
-        "examples.dimensions.main" => Some("step 5: initial dimensions build has no logical source; restore owned source projection before check/barrier measurement"),
-        "examples.dimensions.builtins" | "examples.reverse_sources" => Some("step 5: initial example build requires set-source-union; restore its owned evaluator before check/barrier measurement"),
+        "examples.dimensions.main" => Some("step 5: retained physical main/storage expect schema.project/Deal and old result/reverse APIs; port explicit bindings in 5.1 before check/barrier measurement"),
+        "examples.dimensions.builtins" | "examples.reverse_sources" => Some("step 5: retained physical fixtures require removed project/result/select APIs and owned set-source-union; port explicit bindings in 5.1 before check/barrier measurement"),
         _ => None,
     }
 }
@@ -291,7 +290,6 @@ mod example_deferral_tests {
     #[test]
     fn only_observed_examples_in_check_or_barrier_phases_are_deferred() {
         for (path, module) in [
-            ("examples/project.lua", "examples.project"),
             ("examples/dimensions/main.lua", "examples.dimensions.main"),
             ("examples/dimensions/builtins.lua", "examples.dimensions.builtins"),
             ("examples/reverse_sources.lua", "examples.reverse_sources"),

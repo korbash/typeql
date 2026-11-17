@@ -198,11 +198,10 @@ impl Drop for Lsp {
     }
 }
 
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn initialize_and_shutdown_remain_responsive_while_preparation_waits_for_database_lock() {
     let fixture = Fixture::new();
-    fs::write(fixture.0.join("lua/demo/model.lua"),"local tq=require('typeql');local ns=tq.namespace('owner');ns.Item=tq.dimension(tq.Number);ns.field=tq.metric(ns.Item,tq.String);return true").unwrap();
+    fs::write(fixture.0.join("lua/demo/model.lua"),"local tq=require('typeql');local ns=tq.namespace('owner');ns.Item=tq.dimension(tq.Number);ns.Item.with_namespace(ns):declare('field',tq.String);return true").unwrap();
     fs::create_dir_all(fixture.0.join(".typeql")).unwrap();
     let lock = fs::File::options()
         .read(true)

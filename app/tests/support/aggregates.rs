@@ -1,11 +1,11 @@
 //! Saved namespace changes exercise aggregate graph substitution, never consumer Lua.
 use super::*;
 fn provider(value: &str, key: &str) -> String {
-    format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension(tq.Number)\ncore.Deal=tq.dimension(tq.Number)\ncore.base=tq.metric(core.Deal,tq.Integer)\ncore.key=tq.metric(core.Deal,{key} |nil)\ncore.flag=tq.metric(core.Deal,tq.Bool)\ntq.use('core')\ncore.value={value}\nreturn true\n")
+    format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension(tq.Number)\ncore.Deal=tq.dimension(tq.Number)\ncore.Deal.with_namespace(core):declare('base',tq.Integer)\ncore.Key={key}\ncore.Deal.with_namespace(core):declare('key',core.Key|nil)\ncore.Deal.with_namespace(core):declare('flag',tq.Bool)\ntq.use('core')\ncore.Deal.with_namespace(core).value={value}\nreturn true\n")
 }
-const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.import('core','Deal')\nlocal f=assert(io.open('consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nout.total=Deal.value:sum{by=Deal.key}\nout.paired=Deal.value:sum{by=tq.pair(Deal.key,Deal.flag)}\nout.all=Deal:count()\nout.values=Deal.value:count{by=Deal.key}\nout.distinct=Deal.value:uniq{by=Deal.key}\nout.minimum=Deal.value:min{by=Deal.key}\nout.maximum=Deal.value:max{by=Deal.key}\nout.average=Deal.value:avg{by=Deal.key}\nout.flags=Deal.flag:sum{by=Deal.key}\nout.dependent=out.total+1\nreturn true\n";
+const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.namespace('core').Deal\nlocal Key=tq.namespace('core').Key\nlocal Pair=Key*tq.Bool\nlocal f=assert(io.open('consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nKey.with_namespace(out).total=Deal.value:sum{by=Deal.key}\nPair.with_namespace(out).paired=Deal.value:sum{by=tq.pair(Deal.key,Deal.flag)}\ntq.Unit.with_namespace(out).all=Deal:count()\nKey.with_namespace(out).values=Deal.value:count{by=Deal.key}\nKey.with_namespace(out).distinct=Deal.value:uniq{by=Deal.key}\nKey.with_namespace(out).minimum=Deal.value:min{by=Deal.key}\nKey.with_namespace(out).maximum=Deal.value:max{by=Deal.key}\nKey.with_namespace(out).average=Deal.value:avg{by=Deal.key}\nKey.with_namespace(out).flags=Deal.flag:sum{by=Deal.key}\nKey.with_namespace(out).dependent=Key.total+1\ntq.use('out',{only={'total'}})\nlocal observed_total=Key.total\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
-    model.rpc("typeql/inspect", json!({"cell":named(report,"out",name)}))
+    published_body(model,model.rpc("typeql/inspect", json!({"cell":named(report,"out",name)})))
 }
 fn assert_consumer_unchanged(model: &Model, report: &Value) {
     assert_eq!(
@@ -16,7 +16,7 @@ fn assert_consumer_unchanged(model: &Model, report: &Value) {
     assert_eq!(report["attempt"]["modules_executed"], 2);
     assert_eq!(fs::read(model.0.join("consumer-calls")).unwrap(), b"x");
 }
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
+#[ignore = "step 5: 5.4 Key type-alias and product receiver operands lose Name dependencies; key changes leave paired/dependent domains stale"]
 #[test]
 fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execution() {
     let initial = provider("core.Deal.base+1", "core.User");
@@ -50,12 +50,12 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
         all["result"]["type"]["Metric"]["domain"],
         json!({"Base":{"Builtin":"Unit"}})
     );
-    let (_, hover) = hover_type(&model, "demo/consumer.lua", CONSUMER, "out.total");
-    assert!(hover.contains("**Domain:** [`User`]"), "{hover}");
+    let (_, hover) = hover_type(&model, "demo/consumer.lua", CONSUMER, "Key.total");
+    assert!(hover.contains("**Domain:** [`Key`]"), "{hover}");
     let body = provider("core.Deal.base+2", "core.User");
     let begin = std::time::Instant::now();
     let changed = model.save("demo/provider.lua", &body);
-    let (_, hover) = hover_type(&model, "demo/consumer.lua", CONSUMER, "out.total");
+    let (_, hover) = hover_type(&model, "demo/consumer.lua", CONSUMER, "Key.total");
     eprintln!(
         "aggregate body edit-to-hover {:?}: {}",
         begin.elapsed(),
@@ -64,7 +64,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     assert_eq!(changed["errors"], json!([]));
     assert_consumer_unchanged(&model, &changed);
     
-    assert!(hover.contains("**Domain:** [`User`]"), "{hover}");
+    assert!(hover.contains("**Domain:** [`Key`]"), "{hover}");
     let changed_total = inspect(&model, &changed, "total");
     assert_ne!(
         named(&first, "out", "total"),
@@ -91,9 +91,9 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
         keyed["result"]["type_hash"],
         changed_total["result"]["type_hash"]
     );
-    let (_, hover) = hover_type(&model, "demo/consumer.lua", CONSUMER, "out.total");
-    assert!(hover.contains("**Domain:** [`String`]"), "{hover}");
-    let broken = provider("tq.metric(core.Deal,tq.String)", "tq.String");
+    let (_, hover) = hover_type(&model, "demo/consumer.lua", CONSUMER, "Key.total");
+    assert!(hover.contains("**Domain:** [`Key`]"), "{hover}");
+    let broken = provider("core.Deal.with_namespace(core):declare('bad',tq.String)", "tq.String");
     let failed = model.save("demo/provider.lua", &broken);
     assert_consumer_unchanged(&model, &failed);
     
@@ -135,7 +135,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     counters(&repaired, 2, 12, 181, 11);
 }
 
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
+#[ignore = "step 4: 4.5 exact Name metadata, definition/completion and method hover rendering"]
 #[test]
 fn owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover() {
     let provider="local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension(tq.Number)\n--- Main score\ncore.score=tq.metric(core.User,tq.String)\n--- Alias score\ncore.alias=core.score\nreturn true\n";
@@ -250,7 +250,7 @@ fn counters(report: &Value, modules: u64, cells: u64, writes: u64, deleted: u64)
     }
 }
 
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
+#[ignore = "step 4: 4.5 SDK inspection must project saved Name docs through receiver metric reads; Name metadata is active"]
 #[test]
 fn expression_export_comments_are_authoritative_in_sdk_inspection() {
     let provider="local tq=require('typeql')\nlocal ns=tq.namespace('docs')\ntq.use('docs')\nns.Item=tq.dimension(tq.Number)\nlocal Item=ns.Item\n--- This comment is overridden.\nns.amount=tq.metric(Item,tq.Number,{doc='Explicit amount'})\n--- Twice the amount.\nns.double=Item.amount*2\n--- Alias description.\nns.alias=ns.double\nns.bare=ns.double\nreturn true\n";
@@ -272,7 +272,7 @@ fn logical_namespace_expression_documentation_spec() {
     assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
 }
 
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
+#[ignore = "step 5: 5.4 interface-driven Lua construction depends on the old semantic observation kernel"]
 #[test]
 fn logical_interface_operations_keep_the_symbolic_receiver() {
     let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension(tq.Number);ns.amount=tq.metric(ns.Item,tq.Number);return true";

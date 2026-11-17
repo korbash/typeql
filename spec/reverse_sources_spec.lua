@@ -6,7 +6,7 @@ local tq = require('typeql')
 local fixture = require('spec.reverse_sources_fixture')
 
 describe('Named reverse sources', function()
-  it.skip('keeps assigned identity metadata in a scalar interface outside its lexical scope',"step 4: legacy lexical/import candidate lookup does not preserve the checked declaration or captured scope: unknown project reference @typeql:2:1214", function()
+  it.skip('keeps assigned identity metadata in a scalar interface outside its lexical scope',"step 5: assigned identity fixture requires physical reverse restoration and an explicit decoder", function()
     local f = fixture(nil, false)
     local read = f.tables.old
     local row = f.restore(read, 'old', read.legacy_id, read.recorded_at, read.units / 100)

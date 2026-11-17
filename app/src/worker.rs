@@ -1056,7 +1056,7 @@ local ns=tq.namespace('fixture')
 ns.Model=tq.dimension(tq.String)
 tq.use(ns)
 ns.Model.with_namespace(ns):declare('field',tq[field_type])
-local field=ns.Model.with_namespace(ns).field
+local field=ns.Model.field
 return true
 "#,
             )
@@ -1133,17 +1133,26 @@ return true
         }
     }
 
-    #[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
     #[test]
     fn saved_name_documentation_refreshes_without_executing_modules() {
+        saved_name_documentation(false);
+    }
+
+    #[test]
+    #[ignore = "step 4: 4.5 saved Explorer links must retain exact metric-domain keys after comment edits"]
+    fn saved_name_documentation_keeps_explorer_links_after_metadata_edits() {
+        saved_name_documentation(true);
+    }
+
+    fn saved_name_documentation(editor_links: bool) {
         let fixture = Fixture::new();
         let file = "lua/sample/project.lua";
         let path = fixture.root.join(file);
-        let source = "local tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension(tq.Number)\nlocal metric=tq.metric(ns.Model,tq.String)\n--- First export\nns.first=metric\n--- Second export\nns.second=metric\n--- Source fallback\nns.explicit=tq.metric(ns.Model,tq.Bool,{doc='Explicit parameter'})\nns.base=tq.metric(ns.Model,tq.Number)\ntq.use(ns)\nlocal calculated=ns.Model.base+1\n--- Calculated export\nns.calculated=calculated\n--- Calculation alias\nns.calculated_alias=calculated\n--- Multiline export\nns.multiline=tq.metric(\n ns.Model,\n tq.Number\n)\nfor i=1,2 do ns[\"dynamic_\"..i]=tq.metric(ns.Model,tq.String,{doc=\"Dynamic \"..i}) end\nns.applied=ns.Model.first\nreturn true\n";
+        let source = "local tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension(tq.Number)\nlocal Row=ns.Model.with_namespace(ns);Row:declare('raw',tq.String);local metric=Row.raw\n--- First export\nRow.first=metric\n--- Second export\nRow.second=metric\n--- Source fallback\nRow:declare('explicit',tq.Bool,{doc='Explicit parameter'})\nRow:declare('base',tq.Number)\ntq.use(ns)\nlocal calculated=ns.Model.base+1\n--- Calculated export\nRow.calculated=calculated\n--- Calculation alias\nRow.calculated_alias=calculated\n--- Multiline export\nRow:declare('multiline',\n tq.Number\n)\nfor i=1,2 do Row:declare(\"dynamic_\"..i,tq.String,{doc=\"Dynamic \"..i}) end\nRow.applied=ns.Model.first\nlocal explicit_doc=ns.Model.explicit\nreturn true\n";
         fs::write(&path, source).unwrap();
         let mut worker = Worker::default();
         let explorer = Explorer {url:"http://localhost:4311".into(), directory:String::new(), access_token:None};
-        let first = worker.evaluate(&fixture.root, "hover", fixture.request_at(file, "first=metric"), Some(&explorer)).unwrap();
+        let first = worker.evaluate(&fixture.root, "hover", fixture.request_at(file, "first\n"), Some(&explorer)).unwrap();
         assert!(first["contents"]["value"].as_str().unwrap().contains("First export"), "{first}");
         let hex = first["contents"]["value"].as_str().unwrap().split("/c/").nth(1).unwrap().split('?').next().unwrap();
         let bytes = hex.as_bytes().chunks_exact(2).map(|pair|u8::from_str_radix(std::str::from_utf8(pair).unwrap(),16).unwrap()).collect::<Vec<_>>();
@@ -1152,7 +1161,7 @@ return true
         let host = worker.runtime.as_ref().unwrap().host.clone();
         let lookup = |name: &str| {
             host.read_model(json!({"kind":"inspect_names"})).unwrap().as_array().unwrap().iter()
-                .find(|row|row[0]=="fixture" && row[1]==name).unwrap()[2].clone()
+                .find(|row|row[0]=="fixture" && row[1].as_str().is_some_and(|key|key.split('\0').next()==Some(name))).unwrap()[2].clone()
         };
         let original = lookup("first");
         let cells = host.read_model(json!({"kind":"inspect_cells"})).unwrap();
@@ -1177,7 +1186,7 @@ return true
             fs::write(&path, &saved).unwrap();
             publish_saved_change(&worker, &path).unwrap();
             let report = rebuild_report(&worker);
-            let hover = fixture.hover_at(&mut worker, file, "first=metric");
+            let hover = fixture.hover_at(&mut worker, file, "first\n");
             assert_eq!(report["modules_executed"], 0, "{report}");
             assert_eq!(report["new_cells"], 0, "{report}");
             assert_eq!(report["factory_calls"], 0, "{report}");
@@ -1188,9 +1197,11 @@ return true
             assert_eq!(lookup("multiline")["metadata"]["doc"], "Multiline export");
             for i in 1..=2 {assert_eq!(lookup(&format!("dynamic_{i}"))["metadata"]["doc"], format!("Dynamic {i}"));}
             let before_reads = host.stats().unwrap()["calls"].clone();
+            if editor_links {
             let opened = worker.evaluate(&fixture.root, "explorer", open.clone(), None).unwrap();
             assert_eq!(opened["document"]["description"], expected);
-            assert_eq!(opened["document"]["definition"]["line"], saved[..saved.find("ns.first=metric").unwrap()].matches('\n').count()+1);
+            assert_eq!(opened["document"]["definition"]["line"], saved[..saved.find("Row.first=metric").unwrap()].matches('\n').count()+1);
+            }
             let offset = saved.find("ns.Model.first").unwrap()+"ns.Model.".len();
             let prefix = &saved[..offset];
             let position = Position {line:prefix.matches('\n').count(), character:prefix.rsplit('\n').next().unwrap().len()};
@@ -1207,11 +1218,11 @@ return true
         let edited = source.replace("Explicit parameter", "Changed explicit parameter");
         fs::write(&path, &edited).unwrap();
         publish_saved_change(&worker, &path).unwrap();
-        fixture.hover_at(&mut worker, file, "explicit=tq.metric");
+        fixture.hover_at(&mut worker, file, "explicit\nreturn");
         assert_eq!(lookup("explicit")["metadata"]["doc"], "Changed explicit parameter");
         assert_eq!(lookup("explicit")["cell"], explicit_cell);
         assert_eq!(host.read_model(json!({"kind":"inspect","cell":explicit_cell})).unwrap()["result"], explicit_result);
-        let mut unsaved = fixture.request_at(file,"explicit=tq.metric");
+        let mut unsaved = fixture.request_at(file,"explicit\nreturn");
         unsaved["source"] = json!(edited.replace("Changed explicit parameter", "Unsaved explicit parameter"));
         let hover = worker.evaluate(&fixture.root,"hover",unsaved,None).unwrap();
         assert!(hover["contents"]["value"].as_str().unwrap().contains("Changed explicit parameter"),"{hover}");
@@ -1388,14 +1399,13 @@ return true
         host.rebuild_finish(true, Default::default()).unwrap();
     }
 
-    #[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
     #[test]
     fn saved_failure_before_late_import_keeps_original_cause_and_repairs() {
         for (failure, cause) in [("error('failure before late import')", "failure before late import"),
-            ("ns.field=ns.field", "duplicate export fixture.field")] {
+            ("Row.field=Row.field", "duplicate export fixture.field")] {
             let fixture = Fixture::new();
             let path = fixture.root.join("lua/sample/project.lua");
-            let valid = "local count=assert(io.open('builds','a'));count:write('x');count:close()\nlocal tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension(tq.String)\nns.field=tq.metric(ns.Model,tq.String)\nns.applied=ns.Model.field\ntq.use(ns)\ntq.use(ns,{only={'field'}})\nreturn true\n";
+            let valid = "local count=assert(io.open('builds','a'));count:write('x');count:close()\nlocal tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension(tq.String)\nlocal Row=ns.Model.with_namespace(ns);Row:declare('field',tq.String)\nRow.applied=ns.Model.field\ntq.use(ns)\ntq.use(ns,{only={'field'}})\nreturn true\n";
             fs::write(&path, valid).unwrap();
             let mut worker = Worker::default();
             let initial = fixture.hover_at(&mut worker, "lua/sample/project.lua", "applied=ns.Model.field");
@@ -1420,7 +1430,7 @@ return true
                 assert!(unavailable.unwrap().to_string().contains("String"));
                 assert_eq!(diagnostics["items"].as_array().unwrap().len(), 1, "{diagnostics}");
             }
-            fs::write(&path, valid.replace("ns.Model,tq.String", "ns.Model,tq.Number")).unwrap();
+            fs::write(&path, valid.replace("declare('field',tq.String)", "declare('field',tq.Number)")).unwrap();
             publish_saved_change(&worker, &path).unwrap();
             let repaired = fixture.hover_at(&mut worker, "lua/sample/project.lua", "applied=ns.Model.field");
             assert_eq!(fixture.builds(),3);
@@ -1774,9 +1784,8 @@ return true
         assert_eq!(fixture.builds(), before + 1);
     }
 
-    #[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
     #[test]
-    fn opening_and_closing_saved_builders_preserves_the_graph_and_captured_scopes() {
+    fn opening_and_closing_saved_builders_preserves_the_graph() {
         for directory in ["lua/sample", "sample"] {
             let fixture = Fixture::new();
             if directory == "sample" {
@@ -1789,7 +1798,7 @@ return true
             let path = fixture.root.join(directory).join("project.lua");
             let source = fs::read_to_string(&path).unwrap();
             let uri = file_uri(&path);
-            let offset = source.find("field=ns.Model").unwrap();
+            let offset = source.find("ns.Model.field").unwrap()+"ns.Model.".len();
             let prefix = &source[..offset];
             let position = Position {
                 line: prefix.bytes().filter(|byte| *byte == b'\n').count(),
@@ -1817,7 +1826,6 @@ return true
         }
     }
 
-    #[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
     #[test]
     fn a_saved_constructor_binding_is_read_without_executing_modules() {
         let fixture = Fixture::new();
@@ -1828,7 +1836,7 @@ return true
         worker
             .evaluate(&fixture.root, "model", json!({}), None)
             .unwrap();
-        let prefix = &source[..source.find("field=ns.Model").unwrap()];
+        let prefix = &source[..source.find("ns.Model.field").unwrap()+"ns.Model.".len()];
         let position = Position {
             line: prefix.bytes().filter(|b| *b == b'\n').count(),
             character: prefix.rsplit('\n').next().unwrap().len(),
@@ -2039,12 +2047,12 @@ return true
     fn changed_constructor_outputs() -> (Fixture, Worker) {
         let fixture = Fixture::new();
         let first_path = fixture.root.join("lua/sample/first.lua");
-        let first = "local tq=require('typeql')\nreturn function() local ns=tq.namespace('first');ns.Row=tq.dimension(tq.String);ns.field=tq.metric(ns.Row,tq.String);return ns.field end\n";
+        let first = "local tq=require('typeql')\nreturn function() local ns=tq.namespace('first');ns.Row=tq.dimension(tq.String);local Row=ns.Row.with_namespace(ns);Row:declare('raw',tq.String);Row.field=Row.raw;return Row.field end\n";
         fs::write(&first_path, first).unwrap();
-        fs::write(fixture.root.join("lua/sample/second.lua"), "local tq=require('typeql')\nreturn function() local ns=tq.namespace('second');ns.Row=tq.dimension(tq.String);ns.field=tq.metric(ns.Row,tq.String);return ns.field end\n").unwrap();
+        fs::write(fixture.root.join("lua/sample/second.lua"), "local tq=require('typeql')\nreturn function() local ns=tq.namespace('second');ns.Row=tq.dimension(tq.String);local Row=ns.Row.with_namespace(ns);Row:declare('raw',tq.String);Row.field=Row.raw;return Row.field end\n").unwrap();
         fs::write(fixture.root.join("lua/sample/project.lua"), "local first=require('sample.first');local second=require('sample.second');first();second();return true\n").unwrap();
         let mut worker = Worker::default();
-        let initial = fixture.hover_at(&mut worker, "lua/sample/first.lua", "field=tq.metric");
+        let initial = fixture.hover_at(&mut worker, "lua/sample/first.lua", ".field=Row.raw");
         assert!(
             initial["contents"]["value"]
                 .as_str()
@@ -2052,7 +2060,7 @@ return true
                 .contains("String"),
             "{initial}"
         );
-        let edited = first.replace("field=tq.metric(ns.Row,tq.String)", "field=tq.metric(ns.Row,tq.Bool)");
+        let edited = first.replace("declare('raw',tq.String)", "declare('raw',tq.Bool)");
         let documents = std::collections::HashMap::from([(
             file_uri(&first_path),
             crate::requests::Document {
@@ -2091,11 +2099,10 @@ return true
         assert_eq!(rebuild_report(&worker)["barriers"], 0, "{:?}", worker.wave);
     }
 
-    #[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
     #[test]
     fn unchanged_module_constructors_reuse_saved_cell_outputs() {
         let (fixture, mut worker) = changed_constructor_outputs();
-        let hover = fixture.hover_at(&mut worker, "lua/sample/first.lua", "field=tq.metric");
+        let hover = fixture.hover_at(&mut worker, "lua/sample/first.lua", ".field=Row.raw");
         assert!(
             hover["contents"]["value"]
                 .as_str()

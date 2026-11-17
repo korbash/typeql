@@ -852,7 +852,7 @@ mod tests {
 
 
     #[test]
-    #[ignore = "step 4: restore presentation member selection through current names and lexical scopes"]
+    #[ignore = "step 5: 5.4 retained copied Group/Namespace catalogue and selected-facade cache; target Name selection has separate active coverage"]
     fn presentation_reads_select_only_matching_bindings_and_track_renamed_members() {
         let db = Store::memory().unwrap();
         let root = db.allocate().unwrap();

@@ -1,18 +1,17 @@
 //! Public structural components survive provider edits without consumer Lua.
 use super::*;
 fn provider(kind: &str, offset: u64, field: &str) -> String {
-    format!("local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.Item=tq.dimension(tq.Number)\nns.Other=tq.dimension(tq.Number)\nns.raw=tq.metric(ns.Item,tq.{kind})\nns.other=tq.metric(ns.Item,tq.Integer)\nns.link=tq.metric(ns.Other,ns.Item|nil)\ntq.use('core')\nns.payload=tq.tuple{{{field}=ns.Item.raw+{offset},seller=ns.Item.other,nested=tq.tuple{{amount=ns.Item.other,flag=false}}}}\nns.paired=tq.pair(ns.Item.raw,ns.Item.other)\nreturn true\n")
+    format!("local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.Item=tq.dimension(tq.Number)\nns.Other=tq.dimension(tq.Number)\nns.Item.with_namespace(ns):declare('raw',tq.{kind})\nns.Item.with_namespace(ns):declare('other',tq.Integer)\nns.Other.with_namespace(ns):declare('link',ns.Item|nil)\ntq.use('core')\nns.Item.with_namespace(ns).payload=tq.tuple{{{field}=ns.Item.raw+{offset},seller=ns.Item.other,nested=tq.tuple{{amount=ns.Item.other,flag=false}}}}\nns.Item.with_namespace(ns).paired=tq.pair(ns.Item.raw,ns.Item.other)\nreturn true\n")
 }
-const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Item=tq.import('core','Item')\nlocal Other=tq.import('core','Other')\nlocal f=assert(io.open('projection-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nout.buyer=Item.payload.buyer\nout.seller=Item.payload.seller\nout.nested=Item.payload.nested.amount\nout.pair_left=Item.paired.left\nout.pair_right=Other.link.paired.right\nout.dependent=Item.payload.buyer+1\nreturn true\n";
+const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Item=tq.namespace('core').Item\nlocal Other=tq.namespace('core').Other\nlocal f=assert(io.open('projection-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nItem.with_namespace(out).buyer=Item.payload.buyer\nItem.with_namespace(out).seller=Item.payload.seller\nItem.with_namespace(out).nested=Item.payload.nested.amount\nItem.with_namespace(out).pair_left=Item.paired.left\nOther.with_namespace(out).pair_right=Other.link.paired.right\nItem.with_namespace(out).dependent=Item.payload.buyer+1\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
-    model.rpc("typeql/inspect",json!({"cell":named(report,"out",name)}))
+    published_body(model,model.rpc("typeql/inspect",json!({"cell":named(report,"out",name)})))
 }
 fn saved(model: &Model, report: &Value) {
     assert_eq!(report["attempt"]["modules"],json!(["demo.provider","demo.model"]),"{report}");
     assert_eq!(report["attempt"]["barriers"],0,"{report}");
     assert_eq!(fs::read(model.0.join("projection-calls")).unwrap(),b"x");
 }
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn public_projection_value_type_name_rebinding_errors_and_repair_use_saved_parent() {
     let initial=provider("Number",1,"buyer");
@@ -46,7 +45,7 @@ fn public_projection_value_type_name_rebinding_errors_and_repair_use_saved_paren
     let rebound=model.save("demo/provider.lua",&rebound);
     saved(&model,&rebound);assert_eq!(rebound["errors"],json!([]),"{rebound}");
     assert_ne!(named(&integer,"out","buyer"),named(&rebound,"out","buyer"));
-    let foreign=provider("Integer",2,"buyer").lines().map(|line|if line.starts_with("ns.payload=") {"ns.payload=tq.metric(ns.Other,tq.product{buyer=tq.Integer,seller=tq.Integer,nested=tq.product{amount=tq.Integer,flag=tq.Bool}})"}else{line}).collect::<Vec<_>>().join("\n");
+    let foreign=provider("Integer",2,"buyer").lines().map(|line|if line.starts_with("ns.Item.with_namespace(ns).payload=") {"ns.Other.with_namespace(ns):declare('payload',tq.product{buyer=tq.Integer,seller=tq.Integer,nested=tq.product{amount=tq.Integer,flag=tq.Bool}})"}else{line}).collect::<Vec<_>>().join("\n");
     let foreign=model.save("demo/provider.lua",&foreign);
     saved(&model,&foreign);
     let cause=inspect(&model,&foreign,"buyer")["result"]["value"]["Error"].clone();

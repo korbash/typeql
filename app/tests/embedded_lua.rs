@@ -86,7 +86,6 @@ fn script_exit_code_and_stdout_pass_through_the_host() {
     assert_eq!(output.stdout, b"script-output");
 }
 
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn explicit_scripts_keep_scoped_construction_errors_in_independent_namespaces() {
     let fixture=Fixture::new();
@@ -98,20 +97,20 @@ local first,second=tq.namespace('first'),tq.namespace('second')
 assert(first~=second,'independent namespace declarations must remain distinct')
 tq.use('first',{prefix='first_'});tq.use('second',{prefix='second_'})
 for _,ns in ipairs{first,second} do
- ns.Row=tq.dimension(tq.Number);local Row=ns.Row;ns.text=tq.metric(Row,tq.String)
- expect.raises('no metric missing_one',function() return ns.text.missing_one end)
- expect.raises('no metric missing_one',function() return ns.text.missing_one end)
- expect.raises('expected callback to fail',function() expect.raises(nil,function() return ns.text end) end)
- expect.raises('no metric missing_two',function() return ns.text.missing_two end)
+ ns.Row=tq.dimension(tq.Number);local Row=ns.Row.with_namespace(ns);Row:declare('text',tq.String)
+ expect.raises('no metric missing_one',function() return Row.text.missing_one end)
+ expect.raises('no metric missing_one',function() return Row.text.missing_one end)
+ expect.raises('expected callback to fail',function() expect.raises(nil,function() return Row.text end) end)
+ expect.raises('no metric missing_two',function() return Row.text.missing_two end)
  expect.raises('expected callback to fail',function()
-  expect.raises(nil,function() expect.raises('no metric missing_three',function() return ns.text.missing_three end) end)
+  expect.raises(nil,function() expect.raises('no metric missing_three',function() return Row.text.missing_three end) end)
  end)
 end
 io.write('script-errors-ready\n')
 "#);
     assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.stdout,b"script-errors-ready\n");
-    let failed=fixture.run("local tq=require('typeql');local ns=tq.namespace('first');ns.Row=tq.dimension(tq.Number);ns.text=tq.metric(ns.Row,tq.String);tq.use(ns);local value=ns.Row.text.missing;require('typeql.native').request{operation='module_graph',method='validate'}");
+    let failed=fixture.run("local tq=require('typeql');local ns=tq.namespace('first');ns.Row=tq.dimension(tq.Number);ns.Row.with_namespace(ns):declare('text',tq.String);tq.use(ns);local value=ns.Row.text.missing;require('typeql.native').request{operation='module_graph',method='validate'}");
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("no metric missing"),"{}",String::from_utf8_lossy(&failed.stderr));
 }
@@ -425,7 +424,7 @@ return {
     }
 }
 
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
+#[ignore = "step 5: explicit-script binary barrier bookkeeping is removed with semantic observations in 5.4"]
 #[test]
 fn explicit_script_binary_barriers_keep_owner_only_namespaces_outside_the_model_user_graph() {
     let fixture=Fixture::new();

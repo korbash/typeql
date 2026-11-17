@@ -20,15 +20,15 @@ describe('Lua nil semantics',function()
     expect.equal(tq.returns(nil).returns,S.Null)
     expect.raises('requires a result dimension',function() return tq.returns() end)
   end)
-  it.skip('preserves first middle and trailing nil operands and distinguishes omitted arguments',"step 4: 4.4 retained behavior requires target declaration API",function()
+  it('preserves first middle and trailing nil operands and distinguishes omitted arguments',function()
     ns.NilRow=tq.dimension(tq.Number)
     local Row=ns.NilRow
-    expect.raises('requires a declared result dimension',function() return tq.metric(Row) end)
-    ns.nil_amount=tq.metric(Row,tq.Number|nil)
-    ns.nil_flag=tq.metric(Row,tq.Bool|nil)
-    ns.nil_text=tq.metric(Row,tq.String|nil)
-    ns.always_nil=nil
-    expect.equal(tq.type_of(tq.import('NilSemantics','always_nil')),S.Null)
+    expect.raises('requires a declared result dimension',function() return Row.with_namespace(ns):declare('omitted') end)
+    Row.with_namespace(ns):declare('nil_amount',tq.Number|nil)
+    Row.with_namespace(ns):declare('nil_flag',tq.Bool|nil)
+    Row.with_namespace(ns):declare('nil_text',tq.String|nil)
+    Row.with_namespace(ns).always_nil=nil
+    expect.equal(tq.type_of(Row.always_nil),S.Null)
     for _,value in ipairs{
       Row.nil_amount:coalesce(nil,0,nil),Row.nil_amount:coalesce(nil,nil,0),
       Row.nil_flag:choose(nil,false),Row.nil_flag:choose(false,nil),

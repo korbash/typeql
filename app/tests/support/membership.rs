@@ -82,13 +82,12 @@ fn membership_provider_value_target_and_error_repair_recompute_without_consumer_
     assert_eq!(named(&body,"out","member"),named(&repaired,"out","member"));
 }
 
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn shared_static_set_aliases_keep_separate_name_reads_and_retarget_declared_returns_without_lua() {
     let provider = |target: &str| {
-        format!("local tq=require('typeql')\nlocal ns=tq.namespace('schema')\nns.Input=tq.dimension(tq.Number)\nns.value=tq.metric(ns.Input,tq.Number|nil)\nns.A={target}\nns.B=tq.Number|nil\nns.Alias=ns.A\nreturn true\n")
+        format!("local tq=require('typeql')\nlocal ns=tq.namespace('schema')\nns.Input=tq.dimension(tq.Number)\nns.Input.with_namespace(ns):declare('value',tq.Number|nil)\nns.A={target}\nns.B=tq.Number|nil\nns.Alias=ns.A\nreturn true\n")
     };
-    let consumer="local tq=require('typeql')\ntq.use('schema')\nlocal Input=tq.import('schema','Input')\nlocal A=tq.import('schema','A')\nlocal B=tq.import('schema','B')\nlocal f=assert(io.open('alias-consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nout.a=Input.value:is(A)\nout.b=Input.value:is(B)\nout.typed=tq.metric(Input,A)\nreturn true\n";
+    let consumer="local tq=require('typeql')\ntq.use('schema')\nlocal Input=tq.namespace('schema').Input\nlocal A=tq.namespace('schema').A\nlocal B=tq.namespace('schema').B\nlocal f=assert(io.open('alias-consumer-calls','ab'));f:write('x');f:close()\nlocal out=tq.namespace('out')\nInput.with_namespace(out).a=Input.value:is(A)\nInput.with_namespace(out).b=Input.value:is(B)\nInput.with_namespace(out):declare('typed',A)\ntq.use('out',{only={'typed'}})\nlocal typed=Input.typed\nreturn true\n";
     let initial = provider("tq.Number|nil");
     let model = Model::new(&[
         (
@@ -137,15 +136,14 @@ fn shared_static_set_aliases_keep_separate_name_reads_and_retarget_declared_retu
     );
     let after = inspect(&model, &changed, "typed");
     assert_ne!(before["result"]["type_hash"], after["result"]["type_hash"]);
-    let (label, hover) = hover_type(&model, "demo/consumer.lua", consumer, "out.typed");
+    let (label, hover) = hover_type(&model, "demo/consumer.lua", consumer, "Input.typed");
     assert_eq!(label, "A", "{hover}");
 }
 
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn public_membership_method_names_keep_unique_named_metric_precedence() {
-    let source="local tq=require('typeql');local ns=tq.namespace('named_check');ns.Input=tq.dimension(tq.Number);ns.is=tq.metric(ns.Input,tq.String);ns.is_not=tq.metric(ns.Input,tq.Number);tq.use(ns);local out=tq.namespace('out');out.named_is=ns.Input.is;out.named_is_not=ns.Input.is_not;return true";
+    let source="local tq=require('typeql');local ns=tq.namespace('named_check');ns.Input=tq.dimension(tq.Number);ns.Input.with_namespace(ns):declare('is',tq.String);ns.Input.with_namespace(ns):declare('is_not',tq.Number);tq.use(ns);local out=tq.namespace('out');ns.Input.with_namespace(out).named_is=ns.Input.is;ns.Input.with_namespace(out).named_is_not=ns.Input.is_not;tq.use('out');local selected=ns.Input.named_is;local selected_not=ns.Input.named_is_not;return true";
     let model=Model::new(&[("demo/model.lua",source)]);let report=model.rebuild();assert_eq!(report["errors"],json!([]));
-    assert_eq!(hover_type(&model,"demo/model.lua",source,"out.named_is").0,"String");
-    assert_eq!(hover_type(&model,"demo/model.lua",source,"out.named_is_not").0,"Number");
+    assert_eq!(hover_type(&model,"demo/model.lua",source,"ns.Input.named_is").0,"String");
+    assert_eq!(hover_type(&model,"demo/model.lua",source,"ns.Input.named_is_not").0,"Number");
 }

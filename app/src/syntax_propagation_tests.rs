@@ -84,7 +84,6 @@ impl Drop for Fixture {
 }
 const MODELS:&str="local tq=require('typeql');tq.use('left');tq.use('right')\nlocal function left(p) local Left=tq.dimension(tq.Number);local l=tq.namespace('left');l.Left=Left;local lfield=Left.with_namespace(l);lfield:declare('raw',tq.String);lfield.field=lfield.raw;return Left end\nlocal function right(p) local Right=tq.dimension(tq.Number);local r=tq.namespace('right');r.Right=Right;local rfield=Right.with_namespace(r);rfield:declare('raw',tq.String);rfield.field=rfield.raw;return Right end\nreturn {left=left,right=right}\n";
 
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn another_declaration_in_the_changed_file_is_current_after_saved_rebuild() {
     let fixture = Fixture::new();
@@ -95,9 +94,9 @@ fn another_declaration_in_the_changed_file_is_current_after_saved_rebuild() {
     current(&fixture.hover(&mut writer, "Right"), "String");
     let host = writer.read_handle().unwrap();
     let query = |source: &str| {
-        let offset = source.find("r.field=").unwrap();
+        let offset = source.find("rfield.field=").unwrap();
         let line = source[..offset].matches('\n').count();
-        json!({"path":path,"offset":offset,"expression":"r.field","source":source,
+        json!({"path":path,"offset":offset,"expression":"rfield.field","source":source,
             "declaration":{"name":"field","range":{"start":{"line":line}}}})
     };
     let before = host.read_model(query(source)).unwrap();

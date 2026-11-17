@@ -100,12 +100,11 @@ fn case_narrowing_keeps_the_receiver_domain_and_repairs_saved_names_without_cons
     saved(&model, &restored);
     assert_eq!(named(&restored, "case_out", "value"), changed_cell);
 }
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn case_public_literals_order_defaults_and_retired_names() {
     let model = Model::new(&[("demo/model.lua", "return true")]);
     let source = r#"local tq=require('typeql');local S=require('typeql.dimensions.set');local E={equal=function(a,b) assert(S.equal(a,b)) end}
-local literals=tq.namespace('literal_cases');literals.Row=tq.dimension(tq.Number);literals.seed=tq.metric(literals.Row,tq.Number);tq.use('literal_cases');local function literal(v) return literals.Row.seed:eq(0):choose(v,v) end
+local literals=tq.namespace('literal_cases');literals.Row=tq.dimension(tq.Number);literals.Row.with_namespace(literals):declare('seed',tq.Number);tq.use('literal_cases');local function literal(v) return literals.Row.seed:eq(0):choose(v,v) end
 local function same(value,want) E.equal(tq.type_of(value),tq.type_of(want)) end
 same(literal(0):case{{false,99},{true,false},{true,'wrong'},default='wrong'},false)
 same(literal(false):case{{false,99},{tq.False,0},{tq.True,1},default=2},0)
@@ -116,7 +115,7 @@ same(literal(0):case{{false,1}},nil)
 same(literal(0):case{{false,1},default=nil},nil)
 same(literal(0):case{default=false},false)
 assert(tq.case==nil)
-local ns=tq.namespace('api');ns.Row=tq.dimension(tq.Number);ns.amount=tq.metric(ns.Row,tq.Number);tq.use('api',{only={'amount'}})
+local ns=tq.namespace('api');ns.Row=tq.dimension(tq.Number);ns.Row.with_namespace(ns):declare('amount',tq.Number);tq.use('api',{only={'amount'}})
 local iface=ns.Row.amount:interface();for _,group in ipairs{'functions','common_functions'} do for _,method in ipairs(iface[group] or {}) do assert(method.name~='where' and method.name~='map') end end
 for _,name in ipairs{'where','map'} do local ok=pcall(function() return tq.type_of(ns.Row.amount[name]) end);assert(not ok,'retired '..name) end
 print('case literals pass')"#;
@@ -130,18 +129,17 @@ print('case literals pass')"#;
     assert!(String::from_utf8_lossy(&output.stdout).contains("case literals pass"));
 }
 
-#[ignore = "step 4: 4.4 retained behavior requires target declarations after tq.metric/import/result removal"]
 #[test]
 fn case_over_independent_base_union_uses_namespace_bindings_and_saved_substitution() {
     for union in ["ns.Human|ns.Bot", "tq.one_of{ns.Human,ns.Bot,ns.Human}"] {
     let initial=provider(1,"Number").replace("ns.User=tq.dimension(tq.Number);ns.Bot=tq.dimension(tq.Number,{parent=ns.User});", &format!("ns.Human=tq.dimension(tq.Number);ns.Bot=tq.dimension(tq.Number);ns.User={union};"));
     let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/provider.lua",&initial),("demo/consumer.lua",CONSUMER)]);
     let first=model.rebuild();assert_eq!(first["errors"],json!([]),"{first}");
-    let defined=inspect(&model,&first,"defined");assert!(defined["result"]["value"]["Set"]["source"]["Union"].as_array().unwrap().iter().all(|part|part["Filter"].is_object()),"{defined}");
-    let empty=inspect(&model,&first,"empty");assert_eq!(empty["result"]["type"]["Set"]["Set"]["tag"],"empty","{empty}");
+    let defined=model.rpc("typeql/inspect",json!({"cell":named(&first,"case_out","defined")}));assert!(defined["result"]["value"]["Set"]["source"]["Union"].as_array().unwrap().iter().all(|part|part["Filter"].is_object()),"{defined}");
+    let empty=model.rpc("typeql/inspect",json!({"cell":named(&first,"case_out","empty")}));assert_eq!(empty["result"]["type"]["Set"]["Set"]["tag"],"empty","{empty}");
     let email=inspect(&model,&first,"email");assert_eq!(email["result"]["value"]["Metric"]["properties"]["nullable"],false,"{email}");
     let changed=model.save("demo/provider.lua",&initial.replace("ns.Bot.raw+1","ns.Bot.raw+2"));assert_eq!(changed["errors"],json!([]),"{changed}");saved(&model,&changed);
-    let broken=model.save("demo/provider.lua",&initial.replace("ns.raw=tq.metric(ns.Bot,tq.Number)","ns.raw=tq.metric(ns.Bot,tq.String)"));assert!(!broken["errors"].as_array().unwrap().is_empty(),"{broken}");saved(&model,&broken);
+    let broken=model.save("demo/provider.lua",&initial.replace("declare('raw',tq.Number)","declare('raw',tq.String)"));assert!(!broken["errors"].as_array().unwrap().is_empty(),"{broken}");saved(&model,&broken);
     let repaired=model.save("demo/provider.lua",&initial);assert_eq!(repaired["errors"],json!([]),"{repaired}");saved(&model,&repaired);assert_eq!(named(&first,"case_out","value"),named(&repaired,"case_out","value"));
     }
 }
