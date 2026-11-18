@@ -5,9 +5,7 @@ mod catalogue;
 mod finite;
 mod lexical;
 mod members;
-mod presentation;
 mod products;
-mod inverse;
 mod rows;
 mod sdk;
 mod support;
@@ -20,7 +18,6 @@ pub(super) struct Expression {
     pub(super) dtype: String,
     pub(super) project: u64,
     pub(super) source: Option<u64>,
-    pub(super) declaration: Option<u64>,
     pub(super) dimension: bool,
     pub(super) method: Option<String>,
     pub(super) namespace: Option<String>,

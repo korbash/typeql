@@ -29,11 +29,12 @@ Key rules:
   keys. Rebuilding replaces the module's previous declarations atomically.
 - `tq.file_namespace(name?)` returns an ordinary globally addressable namespace
   keyed by the file path and optional suffix name. Creation does not import it.
-- Empty `sum`, `count`, `uniq` return `0` inside their domain; empty `avg`, `min`,
-  `max` return `null`. Extrema and averages ignore null values and return null if
-  none remain. Their types include Null unless nonemptiness is proven. The result
-  domain is the `by` key domain: with a key narrowed to `Bot`, a bot without deals
-  gets `0` for count, null for min; a non-bot user always gets `null`.
+- All six aggregates (`sum`, `count`, `uniq`, `avg`, `min`, `max`) skip null values
+  and return `null` when no observations remain. Their types include Null unless
+  nonemptiness is proven. Count over facts counts existing facts even if a separate
+  value is null. The result domain follows the `by` keys. Publishing an aggregate
+  on `Bot` sets its declaration domain to `Bot`; a bot without observations and
+  every user outside `Bot` get `null`.
 - Relations are declared only on the many side as single-valued metrics
   (`Deal.buyer`). There are no reverse collections such as `User.deals`;
   aggregate with `by` and publish the result as an ordinary metric.

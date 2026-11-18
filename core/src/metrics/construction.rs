@@ -7,20 +7,6 @@ type Result<T> = std::result::Result<T, crate::CoreError>;
 pub(crate) fn same_source(left: &Value, right: &Value) -> bool {
     source(left) == source(right)
 }
-pub(crate) fn relation_key(left: &str, right: &str, same_project: bool) -> Result<()> {
-    if !same_project {
-        return Err("computed relation metrics must belong to the same TypeQL project".into());
-    }
-    crate::context::with_sets(|sets| {
-        if !sets.subtype(left, right)? && !sets.subtype(right, left)? {
-            return Err(format!(
-                "computed relation key {right} is incompatible with dimension {left}"
-            )
-            .into());
-        }
-        Ok(())
-    })
-}
 pub(crate) struct GroupKeyName {
     pub name: String,
     pub index: f64,

@@ -48,6 +48,8 @@ fn expression(value: Expr<Argument, Source, Source>) -> Result<ExpressionPlan> {
         Expr::Input(Argument::Literal(plan)) => Ok(plan),
         Expr::Apply{function:Argument::Cell(function),receiver:Argument::Cell(receiver)} => Ok(Expr::Apply{function,receiver}),
         Expr::Apply{..} => Err("literal cannot be a saved application input".into()),
+        Expr::Lookup{function:Argument::Cell(function),receiver:Argument::Cell(receiver),lookup} => Ok(Expr::Lookup{function,receiver,lookup}),
+        Expr::Lookup{..} => Err("lookup inputs require cells".into()),
         Expr::Node(node) => Ok(Expr::Node(Box::new(node.try_map_refs(
             &mut expression,
             &mut Ok,
@@ -96,6 +98,7 @@ impl Evaluator {
             "call" if matches!(formula.literals["method"].as_str(),Some("is"|"is_not")) => self.membership_call(formula,&mut fetch),
             "call" if formula.literals["method"]=="parameter" => self.parameter(formula,&mut fetch),
             "call" if formula.literals["method"]=="at" => self.application_call(formula,&mut fetch),
+            "call" if matches!(formula.literals["method"].as_str(), Some("asof" | "inverse")) => self.lookup_call(formula, &mut fetch),
             "unary" | "call" => self.basic(formula,&mut fetch),
             "metric-family" => self.metric_family(formula,&mut fetch),
             "scope" | "lookup-read" | "set" | "dimension" | "source-field" | "identity-field" | "identity-representation" | "literal" | "formula" | "namespace" | "composition" | "member" => self.declaration(formula, &mut fetch),

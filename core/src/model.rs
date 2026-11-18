@@ -31,6 +31,13 @@ impl Source {
         self.id
             .or_else(|| self.input.as_ref().and_then(|v| v.plan()))
     }
+    pub(crate) fn grouping(&self) -> Option<&Self> {
+        match self.tag.as_str() {
+            "group" => Some(self),
+            "filter" => self.input.as_deref()?.grouping(),
+            _ => None,
+        }
+    }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Column<T = String> {

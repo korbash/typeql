@@ -58,12 +58,9 @@ impl Graph {
         if let Some(method) = callee.method.clone() {
             let name = method.as_str();
             if callee.raw == 0 {return self.product_value(record);}
-            if matches!(name,"at"|"coalesce"|"case"|"choose"|"is"|"is_not") || crate::semantic_plan::aggregate::is_method(name) || crate::semantic_plan::dates::is_method(name) { return self.product_value(record); }
+            if matches!(name,"at"|"asof"|"inverse"|"coalesce"|"case"|"choose"|"is"|"is_not") || crate::semantic_plan::aggregate::is_method(name) || crate::semantic_plan::dates::is_method(name) { return self.product_value(record); }
             let formula_arguments =
                 self.argument_formula(&Value::Array(arguments.clone()), &mut inputs)?;
-            if name == "inverse" {
-                return self.inverse_call(record, &callee, &arguments, inputs, formula_arguments);
-            }
             if name == "keys" {
                 return self.keys_call(record, &callee, &arguments, inputs, formula_arguments);
             }
@@ -73,9 +70,6 @@ impl Graph {
                 }
                 "semantic_subtype" => {
                     self.semantic_subtype_call(record, callee, arguments, inputs, formula_arguments)
-                }
-                "at" | "asof" => {
-                    self.relation_call(record, &callee, &arguments, inputs, formula_arguments)
                 }
                 _ => self.type_call(record, callee, arguments, inputs, formula_arguments),
             }

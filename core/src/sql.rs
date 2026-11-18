@@ -123,6 +123,7 @@ struct Compiler {
     compiling: HashSet<(Id, String)>,
     fact_domains: HashMap<String, String>,
     fact_dependencies: HashMap<Id, BTreeSet<String>>,
+    unit_plan: Option<Id>,
 }
 impl Compiler {
     fn new(graph: Graph) -> Result<Self> {
@@ -147,7 +148,27 @@ impl Compiler {
             compiling: HashSet::new(),
             fact_domains: HashMap::new(),
             fact_dependencies: HashMap::new(),
+            unit_plan: None,
         })
+    }
+    fn source_plan(&mut self, source: &Source) -> Option<Id> {
+        if let Some(plan) = source.plan() {
+            return Some(plan);
+        }
+        if source.tag != "unit" {
+            return source.input.as_deref().and_then(|input| self.source_plan(input));
+        }
+        let plan = *self.unit_plan.get_or_insert_with(|| {
+            let id = self.plans.keys().max().copied().unwrap_or(0) + 1;
+            self.plans.insert(id, Plan {
+                id, tag: "values".into(), name: "Unit".into(), schema: vec![], identity: None,
+                fact_domain: None, table: None, input: None, left: None, right: None, branches: vec![],
+                conditions: vec![], rows: vec![BTreeMap::new()], result_source: None,
+                variants: vec![], projections: BTreeMap::new(),
+            });
+            id
+        });
+        Some(plan)
     }
     fn expr(&self, id: Id) -> Result<Expression> {
         self.graph
@@ -614,22 +635,9 @@ impl Compiler {
                         .map_err(|e| crate::CoreError::Invalid(e.to_string()))?,
                 )
                 .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
-                let plan = source.plan().ok_or("IN query candidate has no row plan")?;
-                let mut expressions=vec![*candidate];
-                expressions.extend(source.dimension_filter);
-                let wanted = self.required(&expressions, plan)?;
-                let input = self.compile_plan(plan, Some(wanted))?;
-                let alias = self.alias(plan, "set");
-                let mut candidate_renderer = Renderer::at(plan, alias.clone());
-                let selected = self.render(*candidate, &mut candidate_renderer)?;
-                let predicate=source.dimension_filter.map(|predicate|self.render(predicate,&mut candidate_renderer)).transpose()?;
-                let mut lines = vec![
-                    format!("SELECT {selected} AS \"__value\""),
-                    format!("FROM {} AS {}", self.cte(&input, None), quote(&alias)),
-                ];
-                lines.extend(self.joins(&candidate_renderer)?);
-                if let Some(predicate)=predicate {lines.push(format!("WHERE {predicate}"));}
-                let candidates = self.cte(&lines.join("\n"), Some("candidates"));
+                let entries = vec![Entry { name: "__value".into(), expression: *candidate }];
+                let sql = self.compile_entries(entries, source)?;
+                let candidates = self.cte(&sql, Some("candidates"));
                 format!(
                     "({} IN (SELECT \"__value\" FROM {candidates}))",
                     self.render(*value, r)?
@@ -668,16 +676,20 @@ impl Compiler {
             }
             Expression::Property { .. } => self.property(id, &e, r)?,
             Expression::Relation { .. } => self.relation(&e, r)?,
-            Expression::MetricRelation { .. } => self.metric_relation(&e, r)?,
+            Expression::MetricRelation { .. } => self.metric_relation(id, &e, r)?,
             Expression::Aggregate {
                 metric, name, meta, ..
             } => {
                 let value = self.render(*metric, r)?;
                 match name.as_str() {
-                    "uniq" => format!("COUNT(DISTINCT {value})"),
-                    "count" => format!("COUNT({value})"),
+                    "uniq" => format!("NULLIF(COUNT(DISTINCT {value}), 0)"),
+                    "count" => format!("NULLIF(COUNT({value}), 0)"),
                     "sum" if meta.metric_type.as_deref().unwrap_or("") == "boolean" => {
-                        format!("COALESCE(COUNT_IF({value}), 0)")
+                        format!("SUM(CASE {value} WHEN TRUE THEN 1 WHEN FALSE THEN 0 END)")
+                    }
+                    "min" | "max" if meta.metric_type.as_deref() == Some("boolean") => {
+                        let op = name.to_ascii_uppercase();
+                        format!("CASE {op}(CASE {value} WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) WHEN 1 THEN TRUE WHEN 0 THEN FALSE END")
                     }
                     name => format!("{}({value})", name.to_ascii_uppercase()),
                 }
@@ -962,14 +974,9 @@ impl Compiler {
         };
         Ok(format!("{}.{}", quote(&alias), quote(&target.column)))
     }
-    fn metric_relation(&mut self, e: &Expression, r: &mut Renderer) -> Result<String> {
+    fn metric_relation(&mut self, id: Id, e: &Expression, r: &mut Renderer) -> Result<String> {
         let parent = self.render(e.id(crate::formula::Field::Parent)?, r)?;
-        let key = format!(
-            "{parent}->metric:{}:{}:asof:{}",
-            self.key(e.id(crate::formula::Field::Key)?)?,
-            self.key(e.id(crate::formula::Field::Value)?)?,
-            e.text(crate::formula::Field::Asof)?
-        );
+        let key = format!("{parent}->{}", self.key(id)?);
         let alias = if let Some(alias) = r.join_by_key.get(&key) {
             alias.clone()
         } else {
@@ -993,14 +1000,13 @@ impl Compiler {
                     expression: e.id(crate::formula::Field::Value)?,
                 },
             ];
-            let plan = source
-                .plan()
+            let plan = self
+                .source_plan(&source)
                 .ok_or("computed metric relation has no source plan")?;
             let (outer, inner) = self.levels(&entries)?;
-            if outer.is_empty() && inner.is_empty() {
-                return Err("computed metric relation must contain an aggregation".into());
-            }
-            let mut sql = if inner.is_empty() {
+            let mut sql = if outer.is_empty() && inner.is_empty() {
+                self.compile_entries(entries, source)?
+            } else if inner.is_empty() {
                 self.flat(entries, plan, outer, false)?
             } else {
                 self.nested(entries, plan, outer, inner, false)?
@@ -1397,16 +1403,26 @@ impl Compiler {
     ) -> Result<Vec<String>> {
         let mut tail = Vec::new();
         let mut predicates = Vec::new();
+        let mut having = Vec::new();
         let mut seen = HashSet::new();
         for id in aggregates {
             let expr = self.expr(*id)?;
             let Some(predicate) = expr.meta().dimension_filter else {
                 continue;
             };
-            if seen.insert(self.key(predicate)?) {
-                r.dimension_filter = true;
-                predicates.push(self.render(predicate, r)?);
-                r.dimension_filter = false;
+            let mut conjuncts = vec![predicate];
+            while let Some(predicate) = conjuncts.pop() {
+                if let Expression::Boolean { operator: crate::formula::Operator::And, left, right, .. } = self.expr(predicate)? {
+                    conjuncts.extend([right, left]);
+                    continue;
+                }
+                if seen.insert(self.key(predicate)?) {
+                    let aggregate = self.contains(predicate, "aggregate")?;
+                    r.dimension_filter = !aggregate;
+                    let sql = self.render(predicate, r)?;
+                    r.dimension_filter = false;
+                    if aggregate { having.push(sql); } else { predicates.push(sql); }
+                }
             }
         }
         if !predicates.is_empty() {
@@ -1423,6 +1439,9 @@ impl Compiler {
                 });
             }
             tail.push(format!("GROUP BY {}", groups.join(", ")));
+        }
+        if !having.is_empty() {
+            tail.push(format!("HAVING {}", having.join(" AND ")));
         }
         Ok(tail)
     }
@@ -1588,18 +1607,20 @@ impl Compiler {
         }
         let mut tail = self.tail(&[], &mut r, &outer)?;
         if !groups.is_empty() {
-            tail.push(format!("GROUP BY {}", groups.join(", ")));
+            let index = tail.iter().position(|clause| clause.starts_with("HAVING ")).unwrap_or(tail.len());
+            tail.insert(index, format!("GROUP BY {}", groups.join(", ")));
         }
         self.select(columns, sql, level, &r, tail)
     }
     fn compile_entries(&mut self, entries: Vec<Entry>, source: Source) -> Result<String> {
-        let plan = source
-            .plan()
+        let plan = self
+            .source_plan(&source)
             .ok_or("SQL query requires at least one physical or constructed source")?;
         let (mut outer, inner) = self.levels(&entries)?;
-        if source.dimension_filter.is_some() || (outer.is_empty() && source.tag == "group") {
+        let group = source.grouping();
+        if source.dimension_filter.is_some() || (outer.is_empty() && group.is_some()) {
             let mut data = BTreeMap::new();
-            data.insert("dimensions".into(), json!(source.dimensions));
+            data.insert("dimensions".into(), json!(group.map_or(source.dimensions.as_slice(), |group| &group.dimensions)));
             if let Some(filter) = source.dimension_filter {
                 data.insert("dimension_filter".into(), json!(filter));
             }

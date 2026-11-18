@@ -32,7 +32,6 @@ impl Graph {
             dtype,
             project,
             source: None,
-            declaration: None,
             dimension: true,
             method: None,
             namespace: None,

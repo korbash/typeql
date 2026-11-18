@@ -410,6 +410,7 @@ local function node(kind,project,fields)
 end
 local function argument(value)
   local D=require('typeql.dimensions.core')
+  value=D.qualified_receiver(value) or value
   if D.sets.is(value) then return {reference=D.stored_owner(value) and M.reference(value),dimension=M.reference(value,'type'),sets=sets(value)} end
   if D.is(value) or require('typeql.metric').is_metric(value) then
     local state=D.is(value) and D.state(value)

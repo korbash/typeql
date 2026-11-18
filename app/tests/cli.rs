@@ -319,50 +319,6 @@ end
 // execute in declarations_api::h_cli_sql and target_acceptance::C4.
 
 #[test]
-#[ignore = "step 5: native asof materialization fails with unknown project reference @typeql:2:53"]
-fn durable_restart_rebinds_sources_decoded_from_asof_formulas() {
-    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let dir = std::env::temp_dir().join(format!("typeql asof restart {}", uuid::Uuid::new_v4()));
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("typeql.json"), json!({"library":sdk}).to_string()).unwrap();
-    fs::write(dir.join("model.lua"),r#"
-local fixture=require('spec.asof_sql_fixtures')()
-local queries={}
-for _,name in ipairs{'lookup','renamed','aggregate'} do queries[name]=fixture.project:compile_sql(fixture.queries[name]) end
-print(require('typeql.json').encode(queries))
-"#).unwrap();
-    fs::write(dir.join("audit.lua"),"local n=require('typeql.native'); print(require('typeql.json').encode(n.request{operation='storage',method='audit'}))").unwrap();
-    let run = |script| {
-        let out = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
-            .args(["--run", script])
-            .current_dir(&dir)
-            .env("TYPEQL_SELECTED_LAUNCHER", "test")
-            .env("TYPEQL_ROOT", &dir)
-            .env("TYPEQL_STORE_FILE", dir.join("graph.redb"))
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
-    };
-    let first = run("model.lua");
-    let before = run("audit.lua");
-    assert_eq!(first, run("model.lua"));
-    let after = run("audit.lua");
-    assert_eq!(before["valid"], true);
-    assert_eq!(after["valid"], true);
-    assert_eq!(
-        before["objects"], after["objects"],
-        "reconstructed sources duplicated formula objects"
-    );
-    typeql_lsp::workspace_owner::stop(&typeql_lsp::workspace::Workspace::load(&dir).unwrap())
-        .unwrap();
-    fs::remove_dir_all(dir).unwrap();
-}
-#[test]
 #[ignore = "step 5: durable native project replay fails with unknown project reference @typeql:2:8:native"]
 fn durable_owner_restart_reuses_definitions_plans_and_callable_bindings() {
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();

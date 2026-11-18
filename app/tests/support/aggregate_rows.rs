@@ -1,0 +1,458 @@
+const AGGREGATE_SOURCE: &str = r#"
+local tq=require('typeql')
+local schema=tq.namespace('observations')
+schema.Group=tq.dimension(tq.Number)
+schema.Observation=tq.dimension(tq.Number)
+local Group=schema.Group.with_namespace(schema)
+local Observation=schema.Observation.with_namespace(schema)
+Group:declare('id',tq.Number,{inverse=true})
+Observation:declare('id',tq.Number,{inverse=true})
+Observation:declare('group',schema.Group|nil)
+Observation:declare('amount',tq.Number|nil)
+Observation:declare('flag',tq.Bool|nil)
+Observation:declare('note',tq.String|nil)
+Observation:declare('day',tq.Date|nil)
+local function bind(target, table_name, columns)
+  local source=target:materialized_as{database='main',table=table_name}
+  local decoder=tq.file_namespace(table_name)
+  target:from(source,function(read)
+    local raw=read.with_namespace(source.columns)
+    local out=read.with_namespace(decoder)
+    for _,name in ipairs(columns) do out[name]=raw[name] end
+    return out
+  end,{identity='id'})
+end
+bind(Group,'groups',{'id'})
+bind(Observation,'observations',{'id','group','amount','flag','note','day'})
+return schema
+"#;
+
+const AGGREGATE_QUERY: &str = r#"
+local tq=require('typeql')
+require('demo.observations')
+local schema=tq.namespace('observations')
+local Observation=schema.Observation.with_namespace(schema)
+local out=schema.Group.with_namespace(tq.file_namespace('totals'))
+out.id=schema.Group.with_namespace(schema).id
+local key={by=Observation.group}
+out.total=Observation.amount:sum(key)
+out.amounts=Observation.amount:count(key)
+out.distinct_amounts=Observation.amount:uniq(key)
+out.mean=Observation.amount:avg(key)
+out.low=Observation.amount:min(key)
+out.high=Observation.amount:max(key)
+out.facts=Observation:count(key)
+out.earliest=Observation.day:min(key)
+out.latest=Observation.day:max(key)
+out.month=out.earliest:to_month()
+out.latest_day=out.latest:to_day()
+out.flags=Observation.flag:sum(key)
+out.flag_min=Observation.flag:min(key)
+out.flag_max=Observation.flag:max(key)
+out.notes=Observation.note:count(key)
+out.note_min=Observation.note:min(key)
+require('demo.total_zero')
+require('demo.total_all_null')
+require('demo.total_no_facts')
+return out
+"#;
+
+fn aggregate_unit_query(group: u8) -> String {
+    format!(
+        r#"
+local tq=require('typeql')
+require('demo.observations')
+local schema=tq.namespace('observations')
+local observations=schema.Observation.with_namespace(schema)
+local selected=observations:filter({selection}).with_namespace(schema)
+local out=tq.Unit.with_namespace(tq.file_namespace('totals'))
+out.total=selected.amount:sum()
+out.amounts=selected.amount:count()
+out.distinct_amounts=selected.amount:uniq()
+out.mean=selected.amount:avg()
+out.low=selected.amount:min()
+out.high=selected.amount:max()
+out.facts=selected:count()
+return out
+"#,
+        selection = match group {
+            1 => "observations.id:lt(12)",
+            2 => "observations.id:eq(12)",
+            3 => "observations.id:lt(0)",
+            _ => unreachable!(),
+        }
+    )
+}
+
+fn aggregate_sql(model: &Model, file: &str) -> Value {
+    model.rpc(
+        "typeql/explorer",
+        json!({"args":["--compile",json!({
+        "selector":{"path":model.0.join(file)}
+    }).to_string()]}),
+    )
+}
+
+#[test]
+fn e1_e3_aggregate_observations_keep_zero_null_temporal_types_and_unit() {
+    let model = Model::new(&[
+        ("demo/observations.lua", AGGREGATE_SOURCE),
+        ("demo/model.lua", AGGREGATE_QUERY),
+        ("demo/total_zero.lua", &aggregate_unit_query(1)),
+        ("demo/total_all_null.lua", &aggregate_unit_query(2)),
+        ("demo/total_no_facts.lua", &aggregate_unit_query(3)),
+    ]);
+    assert_eq!(model.rebuild()["errors"], json!([]));
+    let shown = display(&model, "demo/model.lua");
+    for name in [
+        "total",
+        "amounts",
+        "distinct_amounts",
+        "mean",
+        "low",
+        "high",
+        "facts",
+        "earliest",
+        "latest",
+        "month",
+        "latest_day",
+        "flags",
+        "flag_min",
+        "flag_max",
+        "notes",
+        "note_min",
+    ] {
+        let column = shown["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == name)
+            .unwrap();
+        assert_eq!(column["nullable"], true, "{name}: {column}");
+        if matches!(name, "earliest" | "latest") {
+            assert!(
+                matches!(
+                    column["type"]["name"].as_str(),
+                    Some("Date | Null" | "Day | Null")
+                ),
+                "{column}"
+            );
+        }
+    }
+    let grouped = json!([
+        {"id":1,"total":0,"amounts":2,"distinct_amounts":1,"mean":0,"low":0,"high":0,"facts":2,
+         "earliest":"2026-02-03","latest":"2026-02-03","month":"2026-02-01","latest_day":"2026-02-03",
+         "flags":0,"flag_min":false,"flag_max":false,"notes":1,"note_min":""},
+        {"id":2,"total":null,"amounts":null,"distinct_amounts":null,"mean":null,"low":null,"high":null,
+         "facts":1,"earliest":null,"latest":null,"month":null,"latest_day":null,
+         "flags":null,"flag_min":null,"flag_max":null,"notes":null,"note_min":null},
+        {"id":3,"total":null,"amounts":null,"distinct_amounts":null,"mean":null,"low":null,"high":null,
+         "facts":null,"earliest":null,"latest":null,"month":null,"latest_day":null,
+         "flags":null,"flag_min":null,"flag_max":null,"notes":null,"note_min":null}
+    ]);
+    let mut queries = Vec::new();
+    for (file, expected) in [
+        ("demo/model.lua", grouped),
+        (
+            "demo/total_zero.lua",
+            json!([{"total":0,"amounts":2,"distinct_amounts":1,"mean":0,"low":0,"high":0,"facts":2}]),
+        ),
+        (
+            "demo/total_all_null.lua",
+            json!([{"total":null,"amounts":null,"distinct_amounts":null,"mean":null,"low":null,"high":null,"facts":1}]),
+        ),
+        (
+            "demo/total_no_facts.lua",
+            json!([{"total":null,"amounts":null,"distinct_amounts":null,"mean":null,"low":null,"high":null,"facts":null}]),
+        ),
+    ] {
+        let query = aggregate_sql(&model, file);
+        queries.push(json!({"name":file,"sql":query["sql"],"parameters":query["parameters"],"expected":expected}));
+    }
+    let fixture = json!({"tables":[
+        {"database":"main","name":"groups","fields":[{"name":"id","kind":"number"}],
+         "rows":[{"id":1},{"id":2},{"id":3}]},
+        {"database":"main","name":"observations","fields":[{"name":"id","kind":"number"},{"name":"group","kind":"number"},
+         {"name":"amount","kind":"number"},{"name":"flag","kind":"boolean"},{"name":"note","kind":"string"},{"name":"day","kind":"date"}],
+         "rows":[{"id":10,"group":1,"amount":0,"flag":false,"note":"","day":"2026-02-03"},
+          {"id":11,"group":1,"amount":0},{"id":12,"group":2},{"id":13,"amount":100,"flag":true,"note":"ungrouped","day":"2026-05-01"}]}
+    ],"queries":queries});
+    assert_eq!(sql_execution::check(&fixture, true), 4);
+}
+
+#[test]
+fn durable_restart_rebinds_saved_asof_and_preserves_original_rows() {
+    let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    let fixture_source = fs::read_to_string(sdk.join("spec/asof_sql_fixtures.lua")).unwrap();
+    let provider =
+        format!("local fixture=(function()\n{fixture_source}\nend)()\nreturn fixture.model()");
+    let model = Model::new(&[
+        ("demo/rates.lua", &provider),
+        ("demo/model.lua", "local q=require('demo.rates').queries;require('demo.renamed');require('demo.total');return q.lookup"),
+        ("demo/renamed.lua", "return require('demo.rates').queries.renamed"),
+        ("demo/total.lua", "return require('demo.rates').queries.aggregate"),
+    ]);
+    let first = model.rebuild();
+    assert_eq!(first["errors"], json!([]), "{}", first["errors"]);
+    let shown = display(&model, "demo/model.lua");
+    let filled = shown["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "filled")
+        .unwrap();
+    assert_eq!(filled["nullable"], true, "{filled}");
+    assert_eq!(filled["type"]["name"], "Null | Number", "{filled}");
+    let paths = ["demo/model.lua", "demo/renamed.lua", "demo/total.lua"];
+    let compiled = paths.map(|file| aggregate_sql(&model, file));
+    let sql = compiled[0]["sql"].as_str().unwrap();
+    assert!(
+        sql.contains("LEAD(") && sql.contains("IS NOT NULL"),
+        "{sql}"
+    );
+    let stop = model.command(&["owner", "stop"]);
+    assert!(
+        stop.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    assert_eq!(paths.map(|file| aggregate_sql(&model, file)), compiled);
+    let second = model.rebuild();
+    assert_eq!(second["errors"], json!([]), "{}", second["errors"]);
+    assert_eq!(second["names"], first["names"]);
+
+    let data = model.raw("local fixture=require('spec.asof_sql_fixtures');print(require('typeql.json').encode({rows=fixture.rows,expected=fixture.expected}))");
+    assert!(
+        data.status.success(),
+        "{}",
+        String::from_utf8_lossy(&data.stderr)
+    );
+    let data: Value = serde_json::from_slice(&data.stdout).unwrap();
+    let queries = [
+        (
+            "lookup",
+            &["id", "day", "previous", "filled", "exact", "empty"][..],
+        ),
+        ("renamed", &["id", "rate"][..]),
+        ("aggregate", &["total"][..]),
+    ]
+    .into_iter()
+    .zip(compiled)
+    .map(|((name, columns), query)| {
+        let expected = data["expected"][name]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let row = row.as_array().unwrap();
+                assert_eq!(row.len(), columns.len());
+                Value::Object(
+                    columns
+                        .iter()
+                        .map(|name| (*name).into())
+                        .zip(row.iter().cloned())
+                        .collect(),
+                )
+            })
+            .collect::<Vec<_>>();
+        json!({"name":name,"sql":query["sql"],"parameters":query["parameters"],"expected":expected})
+    })
+    .collect::<Vec<_>>();
+    let fixture = json!({"tables":[
+        {"database":"main","name":"RateHistory","fields":[{"name":"day","kind":"number"},{"name":"value","kind":"number"}],"rows":data["rows"]["rates"]},
+        {"database":"main","name":"RateEvents","fields":[{"name":"id","kind":"number"},{"name":"day","kind":"number"}],"rows":data["rows"]["events"]}
+    ],"queries":queries});
+    assert_eq!(sql_execution::check(&fixture, false), 3);
+
+    let invalid = model.save("demo/model.lua",
+        "local f=require('demo.rates');local invalid=f.mapping:asof(f.event.day,{fallback='nearest'});return f.queries.lookup");
+    assert!(
+        invalid["errors"].to_string().contains("asof fallback"),
+        "{}",
+        invalid["errors"]
+    );
+}
+
+#[test]
+fn declared_inverse_navigates_identity_and_returns_null_for_a_missing_key() {
+    let query = r#"
+local tq=require('typeql')
+require('demo.observations')
+local schema=tq.namespace('observations')
+tq.use(schema,{only={'note'}})
+local Observation=schema.Observation.with_namespace(schema)
+local out=schema.Observation.with_namespace(tq.file_namespace('inverse'))
+out.id=Observation.id
+out.label=Observation.id:inverse(Observation.id).note
+out.next_label=Observation.id:inverse(Observation.id+1).note
+return out
+"#;
+    let model = Model::new(&[
+        ("demo/observations.lua", AGGREGATE_SOURCE),
+        ("demo/model.lua", query),
+    ]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let fixture = json!({"tables":[
+        {"database":"main","name":"observations","fields":[{"name":"id","kind":"number"},{"name":"group","kind":"number"},
+         {"name":"amount","kind":"number"},{"name":"flag","kind":"boolean"},{"name":"note","kind":"string"},{"name":"day","kind":"date"}],
+         "rows":[{"id":10,"note":""},{"id":11,"note":"next"},{"id":13,"note":null}]}
+    ],"queries":[{"name":"inverse","sql":query["sql"],"parameters":query["parameters"],
+        "expected":[{"id":10,"label":"","next_label":"next"},{"id":11,"label":"next","next_label":null},
+                    {"id":13,"label":null,"next_label":null}]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn empty_sql_cube_total_preserves_the_fact_and_has_null_observations() {
+    let nodes = [
+        ("1", json!({"tag":"field","plan":1,"name":"key"})),
+        ("2", json!({"tag":"field","plan":1,"name":"amount"})),
+        ("3", json!({"tag":"cube","value":1})),
+        ("4", json!({"tag":"null_check","value":1,"negated":true})),
+    ];
+    let mut nodes: serde_json::Map<String, Value> =
+        nodes.into_iter().map(|(k, v)| (k.into(), v)).collect();
+    let mut entries = vec![json!({"name":"key","expression":3})];
+    for (index, name) in ["sum", "count", "uniq", "avg", "min", "max"]
+        .into_iter()
+        .enumerate()
+    {
+        let id = index + 5;
+        nodes.insert(
+            id.to_string(),
+            json!({"tag":"aggregate","name":name,"metric":2,"dimensions":[3],"dimension_filter":4}),
+        );
+        entries.push(json!({"name":name,"expression":id}));
+    }
+    let graph = json!({"version":1,"expressions":{"next":11,"nodes":nodes},"entries":entries,"export_grouping":true,
+        "source":{"tag":"plan","id":1},"plans":[{"id":1,"tag":"values","name":"source",
+            "schema":[{"name":"key","kind":"string"},{"name":"amount","kind":"number"}],"rows":[{"amount":100}]}]});
+    let result = typeql_core::Engine::memory()
+        .unwrap()
+        .request(json!({"operation":"compile","graph":graph}))
+        .unwrap();
+    let fixture = json!({"tables":[],"queries":[{"name":"empty cube total","sql":result["sql"],
+        "parameters":result["parameters"],"expected":[{"key":null,"sum":null,"count":null,"uniq":null,
+        "avg":null,"min":null,"max":null,"__typeql_grouping_1":1}]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn e2_aggregates_published_on_bots_preserve_their_exact_domain() {
+    let source = r#"
+local tq=require('typeql')
+local schema=tq.namespace('actors')
+local User=tq.dimension(tq.Number)
+schema.User=User
+local Bot=tq.dimension(tq.Number,{parent=User})
+local Deal=tq.dimension(tq.Number)
+schema.Bot=Bot;schema.Deal=Deal
+local user,deal=User.with_namespace(schema),Deal.with_namespace(schema)
+user:declare('id',tq.Number,{inverse=true})
+user:declare('is_bot',tq.Bool)
+deal:declare('id',tq.Number,{inverse=true})
+deal:declare('buyer',User|nil)
+deal:declare('amount',tq.Number|nil)
+local users=user:materialized_as{database='main',table='users'}
+local deals=deal:materialized_as{database='main',table='deals'}
+local function bind(target,source,columns,condition,name)
+  target:from(source,function(read)
+    local raw=read.with_namespace(source.columns)
+    local rows=read
+    if condition then rows=read:filter(raw.is_bot:eq(true)) end
+    local out=rows.with_namespace(tq.file_namespace(name))
+    for _,column in ipairs(columns) do out[column]=raw[column] end
+    return out
+  end,{identity='id'})
+end
+bind(user,users,{'id','is_bot'},false,'user')
+bind(Bot.with_namespace(schema:only{'id'}),users,{'id'},true,'bot')
+bind(deal,deals,{'id','buyer','amount'},false,'deal')
+local output=tq.file_namespace('metrics')
+local bot=Bot.with_namespace(output)
+local key={by=deal.buyer}
+bot.deal_count=Deal:count(key)
+bot.deal_min=deal.amount:min(key)
+local users_out=User.with_namespace(output)
+users_out.id=user.id
+return users_out
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
+    let shown = display(&model, "demo/model.lua");
+    assert_eq!(column_names(&shown), vec!["deal_count", "deal_min", "id"]);
+    for column in &shown["columns"].as_array().unwrap()[..2] {
+        assert_eq!(column["applicability"], "partial");
+        assert_eq!(column["nullable"], true);
+    }
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let fixture = json!({"tables":[
+        {"database":"main","name":"users","fields":[{"name":"id","kind":"number"},{"name":"is_bot","kind":"boolean"}],
+         "rows":[{"id":1,"is_bot":true},{"id":2,"is_bot":true},{"id":3,"is_bot":false},{"id":4,"is_bot":false}]},
+        {"database":"main","name":"deals","fields":[{"name":"id","kind":"number"},{"name":"buyer","kind":"number"},{"name":"amount","kind":"number"}],
+         "rows":[{"id":100,"buyer":1,"amount":0},{"id":101,"buyer":1},{"id":102,"buyer":3,"amount":99}]}
+    ],"queries":[{"name":"Bot on User","sql":query["sql"],"parameters":query["parameters"],"expected":[
+        {"id":1,"deal_count":2,"deal_min":0},{"id":2,"deal_count":null,"deal_min":null},
+        {"id":3,"deal_count":null,"deal_min":null},{"id":4,"deal_count":null,"deal_min":null}]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn asof_uses_calendar_date_buckets_with_date_keys() {
+    let source = r#"
+local tq=require('typeql')
+local schema=tq.namespace('calendar')
+local Rate,Event=tq.dimension(tq.Date),tq.dimension(tq.Number)
+schema.Rate=Rate;schema.Event=Event
+local rate,event=Rate.with_namespace(schema),Event.with_namespace(schema)
+rate:declare('id',tq.Date,{inverse=true})
+rate:declare('value',tq.Number)
+event:declare('id',tq.Number,{inverse=true})
+event:declare('timestamp',tq.Time|nil)
+local function bind(target,name,field)
+  local stored=target:materialized_as{database='main',table=name}
+  target:from(stored,function(read)
+    local raw=read.with_namespace(stored.columns)
+    local out=read.with_namespace(tq.file_namespace(name))
+    out.id=raw.id
+    out[field]=raw[field]
+    return out
+  end,{identity='id'})
+end
+bind(rate,'rates','value')
+bind(event,'events','timestamp')
+local mapping=rate.value:min{by=rate.id}
+local out=Event.with_namespace(tq.file_namespace('asof'))
+out.id=event.id
+out.hour=event.timestamp:to_hour()
+for _,name in ipairs{'to_day','to_date','to_week','to_month','to_quarter','to_year'} do
+  local timestamp=event.timestamp
+  out[name]=mapping:asof(timestamp[name](timestamp))
+end
+return out
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let sql = query["sql"].as_str().unwrap();
+    assert!(
+        sql.contains("LEAD(") && sql.contains("CAST(DATE") && sql.contains("AS DATE)"),
+        "{sql}"
+    );
+    let fixture = json!({"tables":[
+        {"database":"main","name":"rates","fields":[{"name":"id","kind":"date"},{"name":"value","kind":"number"}],
+         "rows":[{"id":"2025-12-31","value":-1},{"id":"2026-01-01","value":10},{"id":"2026-01-05","value":50},{"id":"2026-01-08","value":80}]},
+        {"database":"main","name":"events","fields":[{"name":"id","kind":"number"},{"name":"timestamp","kind":"datetime"}],
+         "rows":[{"id":1,"timestamp":"2026-01-08T12:34:56Z"},{"id":2,"timestamp":null}]}
+    ],"queries":[{"name":"calendar buckets","sql":sql,"parameters":query["parameters"],"expected":[
+        {"id":1,"hour":"2026-01-08T12:00:00Z","to_day":80,"to_date":80,"to_week":50,"to_month":10,"to_quarter":10,"to_year":10},
+        {"id":2,"hour":null,"to_day":null,"to_date":null,"to_week":null,"to_month":null,"to_quarter":null,"to_year":null}
+    ]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}

@@ -48,10 +48,10 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inpu
         item.hash().unwrap(),
         "population cannot narrow a User key domain"
     );
-    assert_eq!(
-        dtype.result.hash().unwrap(),
-        types["Integer"].hash().unwrap()
-    );
+    let integer = types["Integer"].restore(&mut evaluator.sets).unwrap();
+    let null = evaluator.types.0["Null"].clone();
+    let result_type = evaluator.sets.combine("union", &integer, &null).unwrap();
+    assert_eq!(dtype.result.hash().unwrap(), Type::capture(&evaluator.sets, &result_type).unwrap().hash().unwrap());
     let Value::Metric(plan) = &result.value else {
         panic!("metric")
     };
@@ -222,9 +222,12 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
                 panic!("{method} {expected}: {completed:?}")
             };
             assert_eq!(dtype.domain.hash().unwrap(), types["Unit"].hash().unwrap());
+            let wanted = types[expected].restore(&mut evaluator.sets).unwrap();
+            let null = evaluator.types.0["Null"].clone();
+            let wanted = evaluator.sets.combine("union", &wanted, &null).unwrap();
             assert_eq!(
                 dtype.result.hash().unwrap(),
-                types[expected].hash().unwrap()
+                Type::capture(&evaluator.sets, &wanted).unwrap().hash().unwrap()
             );
             let Value::Metric(plan) = completed.value else {
                 panic!("metric")
@@ -399,14 +402,9 @@ fn saved_aggregate_nullable_values_empty_key_domain_and_nonnull_false_zero_empty
         let Value::Metric(plan) = &result.value else {
             panic!("metric")
         };
-        let nullable = !matches!(method, "count" | "uniq");
-        assert_eq!(plan.properties.nullable, nullable);
+        assert!(plan.properties.nullable);
         let wanted = types[expected].restore(&mut evaluator.sets).unwrap();
-        let wanted = if nullable {
-            evaluator.sets.combine("union", &wanted, &null).unwrap()
-        } else {
-            wanted
-        };
+        let wanted = evaluator.sets.combine("union", &wanted, &null).unwrap();
         let wanted = Type::capture(&evaluator.sets, &wanted).unwrap();
         assert_eq!(dtype.result.hash().unwrap(), wanted.hash().unwrap());
     }
@@ -505,11 +503,10 @@ fn saved_aggregate_duration_rules_reuse_temporal_typing() {
         let StaticType::Metric(dtype) = result.r#type else {
             panic!("{input}:{method} {result:?}")
         };
-        assert_eq!(
-            dtype.result.hash().unwrap(),
-            types[expected].hash().unwrap(),
-            "{input}:{method}"
-        );
+        let wanted = types[expected].restore(&mut evaluator.sets).unwrap();
+        let null = evaluator.types.0["Null"].clone();
+        let wanted = evaluator.sets.combine("union", &wanted, &null).unwrap();
+        assert_eq!(dtype.result.hash().unwrap(), Type::capture(&evaluator.sets, &wanted).unwrap().hash().unwrap(), "{input}:{method}");
     }
 }
 

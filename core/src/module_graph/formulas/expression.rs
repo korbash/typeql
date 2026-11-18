@@ -32,7 +32,7 @@ impl Graph {
             receiver.cell = CellId(text(&spec["cell"])?.into());
             return Ok(receiver);
         }
-        let (raw, dtype, project, source, declaration, dimension) = match spec["kind"].as_str() {
+        let (raw, dtype, project, source, dimension) = match spec["kind"].as_str() {
             Some("Metric") => {
                 let raw = integer(&spec["native_id"])?;
                 let metric = crate::catalog::metric_data(raw)?;
@@ -40,7 +40,6 @@ impl Graph {
                     raw,
                     metric.returns.clone(),
                     spec["project"].as_u64().unwrap_or(0),
-                    None,
                     None,
                     false,
                 )
@@ -52,7 +51,6 @@ impl Graph {
                     text(&spec["key"])?.into(),
                     integer(&owner["project"])?,
                     Some(id),
-                    None,
                     true,
                 )
             }
@@ -66,9 +64,6 @@ impl Graph {
                         .or_else(|| self.projects.get("").map(|p| p.facade))
                         .unwrap_or(0),
                     syntax["source"].as_u64(),
-                    Some(id)
-                        .filter(|_| syntax["declaration"] == true)
-                        .or_else(|| syntax["decl"].as_u64()),
                     false,
                 )
             }
@@ -105,7 +100,6 @@ impl Graph {
             dtype,
             project,
             source,
-            declaration,
             dimension,
             method: None,
             namespace: None,
@@ -175,7 +169,6 @@ impl Graph {
             dtype: dtype.into(),
             project: input.project,
             source: input.source,
-            declaration,
             dimension: false,
             method: None,
             namespace: None,
@@ -296,7 +289,12 @@ impl Graph {
                 let method=callee.and_then(|c|c.method).or_else(||spec["syntax"]["method_name"].as_str().map(str::to_owned));
                 if method.as_deref()==Some("case") {return self.case_formula(receiver,&arguments);}
                 let mut inputs=vec![receiver];
-                let arguments=self.argument_formula(&json!(arguments),&mut inputs)?;
+                let arguments=if matches!(method.as_deref(),Some("asof"|"inverse")) && !arguments.is_empty() {
+                    inputs.push(self.scalar_argument(&arguments[0])?);
+                    let mut formula=vec![json!({"input":1})];
+                    for arg in &arguments[1..] {formula.push(self.argument_formula(arg,&mut inputs)?);}
+                    json!(formula)
+                } else {self.argument_formula(&json!(arguments),&mut inputs)?};
                 let literals=if let Some(builtin)=record["builtin"].as_str(){if builtin=="filter" {json!({"method":builtin,"arguments":arguments})} else {json!({"builtin":builtin,"arguments":arguments,"options":self.resolve(&record["options"])?})}}else{json!({"method":method,"arguments":arguments})};
                 (inputs.into_iter().map(Cell).collect(),literals)
             }

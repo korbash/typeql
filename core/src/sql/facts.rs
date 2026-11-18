@@ -78,7 +78,7 @@ impl Compiler {
                 vec![self.graph.expressions.add(Expression::from_value(json!({
                     "tag":"literal","value":domain
                 }))?)?];
-            for dimension in &source.dimensions {
+            for dimension in source.grouping().map_or(source.dimensions.as_slice(), |group| &group.dimensions) {
                 arguments.push(*dimension);
                 if self.expr(*dimension)?.tag() == "cube" {
                     arguments.push(self.graph.expressions.add(Expression::from_value(json!({

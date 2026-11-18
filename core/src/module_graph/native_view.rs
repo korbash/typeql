@@ -131,6 +131,9 @@ impl Graph {
     }
     fn result_view(&self, cell: &CellId, name: Option<&crate::storage::CellNameKey>) -> Result<u64> {
         let completed = crate::context::with(|c| c.store.cell_result_required(cell))?;
+        if matches!(&completed.value, OwnedValue::Metric(plan) if matches!(plan.expression, crate::semantic_plan::Expr::Lookup { .. })) {
+            return self.owned_reference_view(cell, &completed, name);
+        }
         if matches!(completed.r#type,StaticType::Set(_)) && crate::context::with(|c|c.store.cell_formula(cell))?.is_some_and(|formula|formula.operation=="lookup-read" && formula.literals["lookup"]["method"]=="value") {
             return self.owned_reference_view(cell,&completed,name);
         }

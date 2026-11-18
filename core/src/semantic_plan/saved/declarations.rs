@@ -153,7 +153,8 @@ impl Evaluator {
                 let body=if let StaticType::Metric(dtype)=&body.r#type {
                     let body_domain=dtype.domain.restore(&mut self.sets)?;
                     let unit=Type::Base(BaseIdentity::Builtin(crate::semantic_plan::identity::BuiltinKind::Unit)).restore(&mut self.sets)?;
-                    if !self.sets.subtype(&body_domain,&unit)? {
+                    let declaration_domain = domain.restore(&mut self.sets)?;
+                    if !self.sets.subtype(&body_domain,&unit)? || self.sets.subtype(&declaration_domain,&unit)? {
                         let applied=self.application(domain_id,domain_input,body_id,body,fetch)?;
                         if let Value::Metric(plan)=&applied.value {expression=plan.expression.clone();}
                         applied

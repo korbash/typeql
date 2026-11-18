@@ -17,10 +17,16 @@ pub(crate) mod values;
 use serde::{Deserialize, Serialize};
 pub(crate) use types::Type;
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) enum Lookup {
+    Asof { next: bool },
+    Inverse,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(bound(deserialize = "I: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>"))]
 pub(crate) enum Expr<I, P = (), S = ()> {
     Input(I),
     Apply { function: I, receiver: I },
+    Lookup { function: I, receiver: I, lookup: Lookup },
     /// A product component retains its containing Cell as the formal input.
     PairElement { input: I, index: usize },
     Node(Box<Expression<Expr<I, P, S>, P, S>>),
@@ -49,6 +55,7 @@ impl Expr<usize, usize, FormulaSource> {
             Self::Input(id) => Ok(id),
             Self::PairElement{..} => Err(crate::CoreError::Internal("pair component needs the cell adapter".into())),
             Self::Apply{..} => Err(crate::CoreError::Internal("owned application needs the cell adapter".into())),
+            Self::Lookup{..} => Err(crate::CoreError::Internal("owned lookup needs the cell adapter".into())),
             Self::Node(node) => {
                 let node = node.try_map_refs(&mut |child| child.intern(), &mut Ok, &mut Ok)?;
                 crate::context::with(|c| c.arena.borrow_mut().intern_typed(node))

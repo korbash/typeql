@@ -432,9 +432,7 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
                 .filter_map(Value::as_str)
                 .collect();
             let mut out = r["temporal_type"].as_str().map(str::to_owned);
-            if crate::semantic_plan::aggregate::is_method(key) {
-                out=Some(crate::semantic_plan::aggregate::result_type(e,key,t,out.as_deref(),integer,r["raw_type"].as_str().unwrap_or(t),null)?);
-            } else if key=="lag" {
+            if key=="lag" {
                 let result=clean(e,t,null)?;out=Some(e.combine("union",&result,null)?);
             }
             match key {

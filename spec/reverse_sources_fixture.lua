@@ -1,4 +1,4 @@
--- Original fixture retained while its full nullable-copy decoder needs 5.2.
+-- Historical input rows for the explicit grouped copy decoder.
 -- Active saved SQL coverage: declarations_api::h_reverse_sources_example_*.
 -- Explicit grouped replacement, with every expected row below preserved:
 -- declarations_api::h_grouped_copies_preserve_all_original_nullable_reverse_source_rows

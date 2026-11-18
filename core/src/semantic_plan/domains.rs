@@ -575,6 +575,11 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
                 function: self.cell(function)?,
                 receiver: self.cell(receiver)?,
             },
+            Expr::Lookup { function, receiver, lookup } => Expr::Lookup {
+                function: self.cell(function)?,
+                receiver: self.cell(receiver)?,
+                lookup,
+            },
             Expr::Node(node) => {
                 let keys = RefCell::new(self);
                 Expr::Node(Box::new(node.try_map_refs(

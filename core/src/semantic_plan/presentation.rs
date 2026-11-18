@@ -3,7 +3,7 @@
 //! become model identity, saved formulas or mutable native plan authority.
 use super::{
     values::{Completed, ExpressionPlan, Source, Value},
-    Expr, Type,
+    Expr, Lookup, Type,
 };
 use crate::{
     formula::{Expressions, FormulaSource},
@@ -232,6 +232,11 @@ where
                 Self::checked(formula, &receiver)?;
                 self.apply(&function, &receiver)
             }
+            Expr::Lookup { function, receiver, lookup } => {
+                Self::checked(formula, &function)?;
+                Self::checked(formula, &receiver)?;
+                self.lookup(&function, &receiver, lookup)
+            }
             Expr::Node(node) => {
                 if let crate::formula::Expression::Call { name, arguments, .. } = node.as_ref() {
                     if (name.starts_with("tuple_left_") || name.starts_with("tuple_right_")) && arguments.len() == 1 {
@@ -288,6 +293,9 @@ where
                     }
                     if name == "__typeql_fact_identity" {
                         let source = self.source(owner, formula, plan)?;
+                        if source.tag == "unit" {
+                            return self.unit_value();
+                        }
                         let mut population = &source;
                         while population.tag == "filter" {
                             population = population
@@ -436,6 +444,45 @@ where
     fn apply(&mut self, function: &CellId, receiver: &CellId) -> Result<usize> {
         self.apply_component(function, receiver, None)
     }
+    fn lookup(&mut self, function: &CellId, receiver: &CellId, lookup: Lookup) -> Result<usize> {
+        use crate::formula::{Expression, Metadata};
+        let parent = self.cell(receiver)?;
+        self.independent(|view| {
+            let (formula, completed) = view.load(function)?;
+            let Value::Metric(plan) = completed.value else { return Err("lookup input is not a metric".into()); };
+            let source = view.source(function, &formula, &plan.source)?;
+            let (key, value, asof, name) = match lookup {
+                Lookup::Asof { next } => (
+                    *source.dimensions.first().ok_or("asof lost its grouping key")?,
+                    view.cell(function)?,
+                    Some(if next { "next" } else { "none" }.into()),
+                    "asof",
+                ),
+                Lookup::Inverse => {
+                    let key = view.cell(function)?;
+                    let value = view.expression(function, &formula, Expr::Node(Box::new(Expression::Field {
+                        meta: Metadata::default(),
+                        plan: plan.source,
+                        name: "__typeql_fact_identity".into(),
+                    })))?;
+                    (key, value, None, "inverse")
+                }
+            };
+            view.allocate(Expression::MetricRelation {
+                meta: Metadata { asof, name: Some(name.into()), ..Default::default() },
+                parent,
+                key,
+                value,
+                value_source: FormulaSource::Data(Box::new(source)),
+            })
+        })
+    }
+    fn unit_value(&mut self) -> Result<usize> {
+        self.allocate(crate::formula::Expression::Literal {
+            meta: Default::default(),
+            value: "unit".into(),
+        })
+    }
     fn function_component(&mut self, function: &CellId, component: Option<PairView>) -> Result<usize> {
         match component { Some(view) => self.pair_cell(function, view), None => self.cell(function) }
     }
@@ -507,7 +554,7 @@ where
         })?;
         let from_key = from.comparison_key()?;
         let receiver_key = self.resolved_source_key(&receiver_source, &receiver_formula)?;
-        if self.physical.is_some() && component.is_none() {
+        if row && self.physical.is_some() && component.is_none() {
             let resolved=super::values::resolve_source(&receiver_source,&receiver_formula,|id|{let(formula,value)=self.load(id)?;Ok((formula,value.value))})?;
             let mut base=&resolved;while let Source::Filter{input,..}=base{base=input;}
             if let Source::Nominal{domain}=base {
@@ -576,7 +623,7 @@ where
                     name: "tuple".into(),
                     arguments: keys.to_vec(),
                 })?,
-                _ => return self.function_component(function, component),
+                _ => self.unit_value()?,
             };
             let value = self.independent(|view| view.function_component(function, component))?;
             return self.allocate(crate::formula::Expression::MetricRelation {
@@ -638,10 +685,8 @@ where
             if let Some(source)=self.physical_population(source,formula)? {return Ok(source);}
         }
         match source {
-            Source::Unit => Ok(model::Source {
-                tag: "unit".into(),
-                ..Default::default()
-            }),
+            Source::Unit | Source::Nominal { domain: Type::Base(super::identity::BaseIdentity::Builtin(super::identity::BuiltinKind::Unit)) } =>
+                Ok(model::Source { tag: "unit".into(), ..Default::default() }),
             Source::Read { binding } => self.physical_read(binding),
             Source::Input(id) => {
                 Self::checked(formula, id)?;
@@ -692,10 +737,15 @@ where
                     for part in parts {
                         let population=self.source(owner,formula,part)?;
                         let identity=self.expression(owner,formula,Expr::Node(Box::new(crate::formula::Expression::Field{meta:Default::default(),plan:part.clone(),name:"__typeql_fact_identity".into()})))?;
-                        let input=population.plan().ok_or("union component requires a bound plan")?;
-                        let branch=self.plan("project",None,None,None,identity)?;
-                        self.plans[branch-1].input=Some(input);
-                        self.plans[branch-1].conditions=population.dimension_filter.into_iter().collect();
+                        let branch=if population.grouping().is_some() {
+                            self.plan("result",Some(population),None,None,identity)?
+                        } else {
+                            let input=population.plan().ok_or("union component requires a bound plan")?;
+                            let branch=self.plan("project",None,None,None,identity)?;
+                            self.plans[branch-1].input=Some(input);
+                            self.plans[branch-1].conditions=population.dimension_filter.into_iter().collect();
+                            branch
+                        };
                         branches.push(branch);
                     }
                     let identity=self.allocate(crate::formula::Expression::Null{meta:Default::default()})?;

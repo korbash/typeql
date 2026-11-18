@@ -3,7 +3,7 @@ return {
  sample=require('spec.sql_fixtures')(),
  set_union=require('spec.set_union_sql_fixtures')(),
  money=require('spec.money_sql_fixtures')(),
- asof=require('spec.asof_sql_fixtures')(),
+ -- The saved asof fixture runs in declarations_api through explicit bindings.
  imports=require('spec.import_sql_fixtures')(),
  products=require('spec.product_sql_fixtures')(),
  normalization=require('spec.normalization_sql_fixtures')(),

@@ -335,7 +335,7 @@ fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
     let group = insert(&mut cells, f, result);
     let direct = member(&users, &group);
     let result = evaluate(&mut e, &direct, &cells);
-    assert!(!metric_plan(&result).properties.nullable,"an empty aggregate remains zero inside its full key domain");
+    assert!(metric_plan(&result).properties.nullable,"an empty aggregate remains null inside its full key domain");
     let direct = insert(&mut cells, direct, result);
     let at = CellFormula {
         operation: "call".into(),

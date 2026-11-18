@@ -1,5 +1,4 @@
-//! Aggregate semantics over owned typed operands. Both declaration construction
-//! and immutable input substitution use this body; adapters only project sources.
+//! Aggregate semantics over owned typed operands.
 use super::{Expr, Operand, SourceKey};
 use crate::formula::{Expression, Metadata, Operator};
 use crate::temporal::Builtins;
@@ -46,7 +45,9 @@ pub(crate) fn apply<I: Clone, P: Clone, S: Clone, K: SourceKey>(
     if matches!(name, "sum" | "avg") && kind != "number" && !(name == "sum" && kind == "boolean") {
         return Err(format!("{name} requires a numeric metric").into());
     }
-    let nullable = !matches!(name, "count" | "uniq") && receiver.nullable;
+    // A non-nullable metric says nothing about the number of source facts.
+    // An ungrouped, unfiltered Unit source is known to contain its one fact.
+    let nullable = !dimensions.is_empty() || !receiver.source_key.is_unit() || receiver.nullable;
     let temporal = if matches!(name, "sum" | "avg") {
         crate::temporal::operation(sets, name, &receiver.temporal_type, &receiver.dtype, types)?
     } else {
@@ -165,9 +166,7 @@ pub(crate) fn arguments(value: Option<&serde_json::Value>, out: &mut Vec<usize>)
     Err("aggregation dimension must be a metric, pair, or array".into())
 }
 
-/// Family return typing also serves the remaining public type-query adapter.
-/// Validation and grain stay in apply; this never consults a native result.
-pub(crate) fn result_type(
+fn result_type(
     sets: &mut crate::sets::Engine,
     name: &str,
     input: &str,

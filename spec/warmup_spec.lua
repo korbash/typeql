@@ -380,7 +380,7 @@ describe('Warmup caches',function()
     expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
     expect.equal(after.notifications-before.notifications,1)
     expect.equal(tq.type_of(value),tq.Number)
-    expect.equal(tq.type_of(count),tq.Integer)
+    expect.equal(tq.type_of(count),tq.Integer|nil)
     local definitions=require('typeql.runtime.definitions')
     local id=native.request{operation='module_graph',method='resolve',value=records.symbol(fields)}
     local spec=native.request{operation='storage',method='definition_get',id=id}

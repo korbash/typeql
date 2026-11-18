@@ -113,7 +113,7 @@ impl Expr<CellId, Source, Source> {
     pub(crate) fn visit_inputs(&self, visit: &mut impl FnMut(&CellId) -> Result<()>) -> Result<()> {
         match self {
             Expr::Input(id) | Expr::PairElement{input:id,..} => visit(id),
-            Expr::Apply{function,receiver} => {visit(function)?;visit(receiver)},
+            Expr::Apply{function,receiver} | Expr::Lookup{function,receiver,..} => {visit(function)?;visit(receiver)},
             Expr::Node(node) => {
                 // Collect borrowed links first so the closures do not borrow the
                 // caller's visitor simultaneously. No subtree is cloned.

@@ -1,7 +1,6 @@
 //! Builtin operations validate, infer and construct formulas in one native call.
 use serde_json::{json, Value};
 mod basic;
-mod aggregate;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 #[derive(serde::Deserialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
@@ -14,7 +13,6 @@ pub(crate) enum Operation {
     // Only the unported SDK membership/witness adapter uses this typed choice.
     #[serde(skip_deserializing)]
     Choose,
-    Aggregate,
     Window,
     Cube,
     Top,
@@ -33,7 +31,6 @@ impl Operation {
             Self::NullCheck => "null_check",
             Self::Call => "call",
             Self::Choose => "choose",
-            Self::Aggregate => "aggregate",
             Self::Window => "window",
             Self::Cube => "cube",
             Self::Top => "top",
@@ -234,7 +231,6 @@ pub(crate) fn apply(
     crate::set_requests::evaluate(s)?;
     let receiver = Operand::from_id(receiver)?;
     if let Some(basic)=basic::operation(operation,options)? {return basic::apply(basic,&receiver,args,s,public);}
-    if matches!(operation,Operation::Aggregate) {return aggregate::apply(&receiver,args,options,s);}
     let name = operation.name();
     scalar(&receiver, name)?;
     let mut parents = vec![receiver.clone()];
@@ -253,7 +249,6 @@ pub(crate) fn apply(
     match operation {
         Operation::Compare | Operation::Unary | Operation::Boolean | Operation::NullCheck | Operation::Call => unreachable!("basic operations use the typed kernel"),
         Operation::Choose => unreachable!("SDK choice uses the typed kernel"),
-        Operation::Aggregate => unreachable!("aggregates use the typed kernel"),
         Operation::Window => {
             for a in options["partition"].as_array().into_iter().flatten() {
                 let m = argument(a, None, &receiver, s, false)?;
@@ -327,7 +322,6 @@ pub(crate) fn apply(
         let node = match operation {
             Operation::Compare | Operation::Unary | Operation::Boolean | Operation::NullCheck | Operation::Call => unreachable!("basic operations use the typed kernel"),
             Operation::Choose => unreachable!("SDK choice uses the typed kernel"),
-            Operation::Aggregate => unreachable!("aggregates use the typed kernel"),
             Operation::Window => {
                 json!({"tag":"window","name":options["window"],"metric":value,"arguments":if options["window"]=="row_number"{vec![]}else{vec![json!({"tag":"literal","value":offset})]},"partition_by":partition.iter().map(|m|json!(m.expression)).collect::<Vec<_>>(),"order_by":ordering.iter().map(|m|json!(m.expression)).collect::<Vec<_>>()})
             }

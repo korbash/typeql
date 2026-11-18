@@ -46,7 +46,6 @@ impl Graph {
                     dtype: dtype.into(),
                     project: 0,
                     source: None,
-                    declaration: None,
                     dimension: false,
                     method: None,
                     namespace: None,
@@ -70,12 +69,12 @@ impl Graph {
 impl Graph {
     /// Decode the Lua call once at the boundary. Saved case formulas contain
     /// only ordered receiver/condition/value/default Cell inputs.
-    fn case_argument(&self, argument: &Value) -> Result<CellId> {
+    pub(super) fn scalar_argument(&self, argument: &Value) -> Result<CellId> {
         if let Some(reference)=argument.get("reference") {return self.reference_cell(reference);}
         if let Some(dimension)=argument.get("dimension") {return self.type_reference_cell(dimension);}
         let carrier=match argument["kind"].as_str() {
             Some("nil")=>"Null", Some("boolean")=>"Bool", Some("number")=>"Number", Some("string")=>"String",
-            _=>return Err("case expects scalar values or metric expressions".into()),
+            _=>return Err("expected a scalar value or metric expression".into()),
         };
         let semantics=self.semantics()?;
         let dtype=if let Some(explicit)=argument.get("dtype") {self.type_reference_cell(explicit)?}
@@ -99,10 +98,10 @@ impl Graph {
             let pair=branch["entries"].as_object().ok_or("case branches must be {condition, value} tables")?;
             if pair.keys().any(|key|!matches!(key.as_str(),"n:1"|"n:2")) {return Err("case branches must be {condition, value} tables".into());}
             let condition=pair.get("n:1").ok_or("case branch needs a condition")?;
-            inputs.push(Cell(self.case_argument(condition)?));
-            inputs.push(Cell(self.case_argument(pair.get("n:2").unwrap_or(&null))?));
+            inputs.push(Cell(self.scalar_argument(condition)?));
+            inputs.push(Cell(self.scalar_argument(pair.get("n:2").unwrap_or(&null))?));
         }
-        inputs.push(Cell(self.case_argument(entries.get("s:default").unwrap_or(&null))?));
+        inputs.push(Cell(self.scalar_argument(entries.get("s:default").unwrap_or(&null))?));
         Ok(CellFormula {operation:"case".into(),inputs,literals:Value::Null})
     }
 }

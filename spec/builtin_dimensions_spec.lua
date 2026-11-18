@@ -159,12 +159,17 @@ describe('Built-in dimensions and temporal precision',function()
     expect.raises('literal does not belong',function() return event_time:literal('2026-01-01T01:01:00Z',tq.Hour) end)
   end)
 
-  it.skip('retains temporal types through grouping and navigation',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p,Event,declarations=fixture()
+  it('retains temporal types through grouping and navigation',function()
+    local schema=tq.namespace('TemporalGrouping')
+    local dimension=tq.dimension(tq.Integer)
+    schema.Event=dimension
+    local Event=dimension.with_namespace(schema)
+    Event:declare('at',tq.Time)
+    Event:declare('duration',tq.Hours)
     local event_time=Event.at
     local hour=event_time:to_hour()
-    expect.equal(tq.type_of(Event.duration:sum{by=hour}),tq.Hours)
-    expect.equal(tq.type_of(Event.duration:avg{by=hour}),tq.Duration)
+    expect.truthy(S.equal(tq.type_of(Event.duration:sum{by=hour}),tq.Hours|nil))
+    expect.truthy(S.equal(tq.type_of(Event.duration:avg{by=hour}),tq.Duration|nil))
     local Product=tq.Hour*tq.Bool
     expect.truthy(tq.is_subtype(tq.Day*tq.True,Product))
     expect.truthy(S.equal((tq.Hour*tq.Bool)&(tq.Day*tq.Bool),tq.Day*tq.Bool))
@@ -190,22 +195,7 @@ describe('Built-in dimensions and temporal precision',function()
     expect.falsy(tq.compile_sql(tq.result('Hourly shift',{{'value',hour}})):find('AS DATE)',1,true))
   end)
 
-  it.skip('uses DATE buckets when looking up stored calendar days',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local Rate=p:dimension{name='CalendarRate',metrics={day=tq.returns(tq.Day),value=tq.returns(tq.Number)}}
-    local Event=p:dimension{name='TimedEvent',metrics={at=tq.returns(tq.Time)}}
-    Rate:from(Rate:materialized_as{database='test',table='calendar_rates'})
-    Event:from(Event:materialized_as{database='test',table='timed_events'})
-    local mapping=Rate.value:min{by=Rate.day}
-    for _,name in ipairs{'to_day','to_date','to_week','to_month','to_quarter','to_year'} do
-      local bucket=Event.at[name](Event.at)
-      local sql=tq.compile_sql(tq.result('Calendar rate',{{'value',mapping:asof(bucket)}}))
-      expect.contains(sql,'CAST(DATE')
-      expect.contains(sql,'AS DATE)')
-    end
-    local sql=tq.compile_sql(tq.result('Hourly bucket',{{'hour',Event.at:to_hour()}}))
-    expect.falsy(sql:find('AS DATE)',1,true))
-  end)
+  -- Saved calendar asof SQL and exact day/hour rows run in declarations_api.
 
   it.skip('preserves refined columns through queries, enumeration and windows',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local p,Event,declarations=fixture()
@@ -213,14 +203,14 @@ describe('Built-in dimensions and temporal precision',function()
     local count=Event:count{by=hour}
     local report=tq.result('Hourly totals',{hour=count._1,total=count})
     expect.truthy(S.equal(tq.type_of(report.hour),tq.Hour))
-    expect.truthy(S.equal(tq.type_of(report.total),tq.Integer))
+    expect.truthy(S.equal(tq.type_of(report.total),tq.Integer|nil))
     for _,entry in pairs(report:metrics()) do
-      expect.truthy(S.equal(tq.type_of(entry.value),entry.name=='hour' and tq.Hour or tq.Integer))
+      expect.truthy(S.equal(tq.type_of(entry.value),entry.name=='hour' and tq.Hour or (tq.Integer|nil)))
     end
     local previous=report.total:lag{order_by=report.hour}
     expect.truthy(S.equal(tq.type_of(previous),tq.Integer| nil))
     expect.truthy(S.equal(tq.type_of(report.total-previous),tq.Integer| nil))
-    expect.truthy(S.equal(tq.type_of(count:at(hour)),tq.Integer))
+    expect.truthy(S.equal(tq.type_of(count:at(hour)),tq.Integer|nil))
   end)
 
   it.skip('projects component metrics through products and queries ambiguous paths',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()

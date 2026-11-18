@@ -1,7 +1,7 @@
 -- The 5.1 contract is exercised against saved cells and actual SQL rows by
 -- app/tests/declarations_api.rs (h_* and d9_binding_runtime_*) and the C.6 unit.
 -- Old automatic recovery/result/registry assertions are retired by the explicit
--- contract; retained native identity/inverse cases below belong to 5.4/5.2.
+-- contract; the saved scalar inverse case also runs in declarations_api.
 local expect = require("spec.native_support")
 local tq = require("typeql")
 local metric = require("typeql.metric")
@@ -52,17 +52,6 @@ describe("Explicit model reverse bindings", function()
 
 
 
-
-  it.skip("normalizes identity property navigation","step 5: 5.2 retained identity/inverse property navigation requires the owned inverse/relation kernel", function()
-    local project, User = fixture()
-    local Stored = project:derive {
-      name = "Paths",
-      metrics = { id = User.id, email = User.id.email, age = User.age },
-    }:materialized_as { database = "TEST", table = "PATHS" }
-    User:from(Stored)
-
-    expect.contains(project:compile_sql(User), '"TEST"."PATHS"')
-  end)
 
 
 

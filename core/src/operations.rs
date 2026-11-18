@@ -115,7 +115,8 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
     ("typeql.year", true, &["to_number"]),
     ("typeql.aggregate_any", false, &["count", "uniq"]),
     ("typeql.aggregate_number", false, &["sum", "avg"]),
-    ("typeql.aggregate_boolean", false, &["sum"]),
+    ("typeql.aggregate_boolean", false, &["sum", "min", "max"]),
+    ("typeql.invertible", false, &["inverse"]),
     ("typeql.dimension", false, &["cube", "top"]),
     ("typeql.window", false, &["lag", "row_number"]),
     (

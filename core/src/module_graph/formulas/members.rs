@@ -24,7 +24,7 @@ impl Graph {
             return self.member(&record);
         }
         let name = text(&record["name"])?;
-        if name == "inverse" && receiver.declaration.is_some() {
+        if name == "inverse" && self.invertible(&receiver)? {
             return self.method(record, receiver, name, false);
         }
         if record["access"].is_null() && matches!(name, "fields" | "ops") {
@@ -100,7 +100,7 @@ impl Graph {
         record: &Value,
         receiver: &Expression,
     ) -> Result<crate::lookup::Member> {
-        if record["name"] == "inverse" && receiver.declaration.is_some() {
+        if record["name"] == "inverse" && self.invertible(receiver)? {
             return Ok(crate::lookup::Member::Operation { hidden: false });
         }
         let raw = crate::catalog::metric_data(receiver.raw)?;
@@ -210,12 +210,7 @@ impl Graph {
         hidden: bool,
     ) -> Result<()> {
         let available = self.operation_interface(&receiver)?;
-        let inverse = name == "inverse" && receiver.declaration.is_some();
-        if inverse && read(receiver.declaration.unwrap())?["syntax"]["inverse"] != true {
-            return Err("metric is not invertible".into());
-        }
-        if !inverse
-            && !["functions", "common_functions"]
+        if !["functions", "common_functions"]
                 .iter()
                 .flat_map(|key| available[key].as_array().into_iter().flatten())
                 .any(|v| v["kind"] != "operator" && v["name"] == name)
@@ -251,12 +246,18 @@ impl Graph {
         Ok(())
     }
     pub(super) fn operation_interface(&self, receiver: &Expression) -> Result<Value> {
-        let (dtype, shape) = if receiver.raw == 0 {
+        let (dtype, shape, invertible) = if receiver.raw == 0 {
             let completed=crate::context::with(|c|c.store.cell_result_required(&receiver.cell))?;
-            let shape=match completed.value {crate::semantic_plan::values::Value::Metric(plan)=>plan.shape,_=>crate::model::MetricShape::Row};
-            (receiver.dtype.clone(),shape)
-        } else {let raw=crate::catalog::metric_data(receiver.raw)?;(raw.dtype.clone(),raw.shape)};
+            let (shape, invertible)=match completed.value {
+                crate::semantic_plan::values::Value::Metric(plan)=>(plan.shape,plan.unique),
+                _=>(crate::model::MetricShape::Row,false),
+            };
+            (receiver.dtype.clone(),shape,invertible)
+        } else {let raw=crate::catalog::metric_data(receiver.raw)?;(raw.dtype.clone(),raw.shape,raw.unique)};
         let mut storage = storage(&dtype)?;
+        if invertible {
+            storage["capabilities"].as_array_mut().ok_or("missing operation groups")?.push(json!("typeql.invertible"));
+        }
         if shape == crate::catalog::MetricShape::Row {
             let groups = storage["capabilities"]
                 .as_array_mut()
@@ -275,6 +276,14 @@ impl Graph {
             &json!({"method":"interface","groups":storage["capabilities"],"kind":storage["kind"],"shape":shape,
             "dimension_kind":if receiver.dimension{"dimension"}else{"expression"},"temporal_kind":if receiver.dimension{Value::Null}else{temporal["kind"].clone()}}),
         )
+    }
+    fn invertible(&self, receiver: &Expression) -> Result<bool> {
+        use crate::semantic_plan::values::Value as OwnedValue;
+        if receiver.dimension {
+            return Ok(false);
+        }
+        let value = crate::context::with(|c| c.store.cell_result_required(&receiver.cell))?;
+        Ok(matches!(value.value, OwnedValue::Metric(plan) if plan.unique))
     }
     pub(super) fn lookup_record(
         &self,

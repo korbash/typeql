@@ -167,7 +167,6 @@ impl Graph {
                 dtype: dtype.clone(),
                 project,
                 source: Some(facade),
-                declaration: None,
                 dimension: true,
                 method: None,
                 namespace: None,

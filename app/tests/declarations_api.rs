@@ -133,6 +133,7 @@ fn builtin_unit_accepts_receiver_publication() {
 }
 
 include!("support/domain_selection.rs");
+include!("support/aggregate_rows.rs");
 
 fn display(model:&Model,path:&str)->Value {
  model.rpc("typeql/explorer",json!({"args":["--explorer",json!({"method":"display","selector":{"path":model.0.join(path)}}).to_string()]}))
@@ -391,7 +392,6 @@ return Item"#);
 #[test]
 fn h_reverse_sources_example_executes_composite_keys_nulls_filters_and_archive_priority() { reverse_sources_rows(false); }
 #[test]
-#[ignore="step 5: 5.2 full copies decoder preserves nullable String/Bool attributes with count-presence and min; those min methods are not exposed by the owned capability selector"]
 fn h_grouped_copies_preserve_all_original_nullable_reverse_source_rows() { reverse_sources_rows(true); }
 fn reverse_sources_rows(copies:bool) {
  let sdk=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();let helper=fs::read_to_string(sdk.join("spec/reverse_source_model_fixture.lua")).unwrap();

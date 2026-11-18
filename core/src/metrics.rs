@@ -32,37 +32,6 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     let left = &request["left"];
     let right = &request["right"];
     match request["method"].as_str().unwrap_or("") {
-        "relation_key" => {
-            relation_key(
-                request["left_type"]
-                    .as_str()
-                    .ok_or("missing relation dimension")?,
-                request["right_type"]
-                    .as_str()
-                    .ok_or("missing relation key")?,
-                request["same_project"] == true,
-            )?;
-            Ok(json!(true))
-        }
-        "relation" => {
-            if left["shape"] != "scalar" || left["source"]["tag"] != "group" {
-                return Err("computed tq.relation target must be a scalar metric grouped by one semantic key".into());
-            }
-            if request["dimension_count"] != 1 || request["by_metric"] != true {
-                return Err("computed tq.relation requires exactly one grouping metric".into());
-            }
-            if right["shape"] != "scalar"
-                || right["expression_tag"] == "cube"
-                || right["expression_tag"] == "top"
-                || source(&right["source"]) != source(&request["input"])
-                || request["by_key"] != request["group_key"]
-            {
-                return Err(
-                    "computed tq.relation grouping metric does not match target source".into(),
-                );
-            }
-            Ok(json!("metric"))
-        }
         "isin" => {
             if right["kind"] != left["kind"] && right["kind"] != "any" && left["kind"] != "any" {
                 return Err(format!(

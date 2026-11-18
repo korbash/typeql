@@ -475,7 +475,7 @@ fn saved_date_after_filtered_temporal_max_preserves_owned_group_source_and_arith
     let max = insert(&mut cells, f, result);
     let round = call(&max, "to_day", json!([]), &[]);
     let r = evaluate(&mut e, &round, &cells);
-    result_is(&mut e, &r, &types["Day"], false);
+    result_is(&mut e, &r, &types["Day"], true);
     let Value::Metric(p) = &r.value else { panic!() };
     let source = crate::semantic_plan::values::resolve_source(&p.source, &round, |id| {
         Ok((cells[id].0.clone(), cells[id].1.value.clone()))

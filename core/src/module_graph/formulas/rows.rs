@@ -687,7 +687,6 @@ impl Graph {
                 dtype,
                 project: receiver.project,
                 source: Some(facade),
-                declaration: None,
                 dimension: true,
                 method: None,
                 namespace: None,

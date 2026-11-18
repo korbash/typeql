@@ -330,86 +330,12 @@ function M.binary(operator,left,right)
 end
 function M.negate(value) return require('typeql.runtime.declarations').unary(value,'-') end
 
-local relation_marker = {}
-
-
-function M.relation(target, options)
-  if not M.is_metric(target) then
-    error("tq.relation expects a TypeQL metric", 2)
-  end
-  options = options or {}
-  if type(options) ~= "table" then
-    error("tq.relation options must be a table", 2)
-  end
-  local target_state = get_state(target)
-  local dimensions=target_state.source and target_state.source.dimensions or {}
-  local by=options.by or dimensions[1]
-  local by_state=M.is_metric(by) and get_state(by) or nil
-  local kind=require('typeql.native').request{operation='metrics',method='relation',dimension_count=#dimensions,by_metric=by_state~=nil,
-    left={shape=target_state.shape,source=source_descriptor(target_state.source)},
-    right=by_state and {shape=by_state.shape,expression_tag=by_state.expression.tag,source=source_descriptor(by_state.source)},
-    input=target_state.source and source_descriptor(target_state.source.input),
-    by_key=by_state and expression_key(by_state.expression),group_key=dimensions[1] and expression_key(get_state(dimensions[1]).expression)}
-
-  return {
-    _typeql_relation = relation_marker,
-    kind = "metric",
-    target = target,
-    by = by,
-  }
-end
-
-
 local function property_returns(parent_state, returns)
   if sets.scalar_result(parent_state.returns).nullable then
     return sets.union(returns,sets.Null)
   end
   return returns
 end
-
-
-local function metric_relation_value(parent, descriptor, property_name)
-  local parent_state = get_state(parent)
-  local target = descriptor.target
-  local target_state = get_state(target)
-  local by = descriptor.by
-  local by_state = get_state(by)
-  require('typeql.native').request{operation='metrics',method='relation_key',left_type=sets.state(parent_state.type).key,right_type=sets.state(by_state.type).key,
-    same_project=parent_state.project==target_state.project and parent_state.project==by_state.project}
-
-  return new_metric {
-    project = parent_state.project,
-    shape = "scalar",
-    type = target_state.type,
-    returns = property_returns(parent_state, target_state.returns),
-    source = parent_state.source,
-    expression = {
-      tag = "metric_relation",
-      name = property_name or target_state.name or "metric",
-      parent = parent_state.expression,
-      key = by_state.expression,
-      value = target_state.expression,
-      value_source = target_state.source,
-    },
-    formula = {
-      tag = "metric_relation",
-      parent = parent_state.formula or parent_state.expression,
-      name = property_name or target_state.name,
-      key = by_state.expression,
-      value = target_state.expression,
-      value_source = target_state.source,
-    },
-    parents = { parent, by, target },
-    name = property_name or target_state.name,
-    doc = target_state.doc,
-  }
-end
-
-
-
-
-
-local property_value
 
 
 local function semantic_property_value(parent, descriptor)
@@ -445,12 +371,10 @@ local function semantic_property_value(parent, descriptor)
 end
 
 
-property_value = function(value,name,descriptor)
+local function property_value(value,name,descriptor)
   if descriptor==nil then return nil end
   if contract.is_definition(descriptor) then return semantic_property_value(value,descriptor) end
   if type(descriptor)=='function' then return descriptor(value) end
-  if type(descriptor)=='table' and descriptor._typeql_relation==relation_marker then return metric_relation_value(value,descriptor,name) end
-  if M.is_metric(descriptor) then return metric_relation_value(value,M.relation(descriptor),name) end
   error('unsupported property descriptor for '..name,3)
 end
 
