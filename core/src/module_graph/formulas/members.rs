@@ -31,7 +31,8 @@ impl Graph {
             return self.member_namespace(record, receiver, name);
         }
         if record["access"] != "ops" {
-            let formula = self.member_formula(record, &receiver, Value::Null)?;
+            let selection = self.lookup_decision(record, &receiver, None)?;
+            let formula = selection.formula;
             let owned_member = receiver.raw == 0 && (formula.literals["path"].is_array()
                 || formula.literals["lookup"]["condition"].is_object() || {
                 let available = self.operation_interface(&receiver)?;
@@ -44,6 +45,16 @@ impl Graph {
             if formula.literals["projection"] == true || owned_member {
                 let cell = complete_record(record, formula)?;
                 let facade = self.cell_view(&cell, None)?;
+                if selection.names.len()==1 {
+                    let (key,selected)=&selection.names[0];
+                    if let Some(binding)=crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.storage_name()))?.into_iter().find(|binding|binding.cell==*selected) {
+                        let mut body=read(facade)?;
+                        body["syntax"]["name"]=json!(key.name);
+                        body["syntax"]["definition"]=binding.metadata["definition"].clone();
+                        body["syntax"]["documentation"]=json!({"description":binding.metadata["doc"]});
+                        crate::context::with(|c|{c.views.borrow_mut().insert(facade,body);});
+                    }
+                }
                 self.cells.insert(facade, cell);
                 self.values.insert(text(&record["ref"])?.into(), json!(facade));
                 self.projections.insert(facade, text(&record["ref"])?.into());

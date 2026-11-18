@@ -1573,3 +1573,189 @@ debug.getlocal(function, parameter_index) в inspection/interaction/definitions
 getlocal и getupvalue для захвата значений/видимости отсутствуют. Встроенные
 String:contains и target Receiver:case не относятся к удалённым membership/case
 формам; negative checks прежних имён сохранены.
+
+## Порция 4.5: ответы сохранённого редактора
+
+База: main `1c30f0113d4f5ec7aefc4692cb5be16b3a06b113`.
+`semantics.md`, `architecture.md` и AGENTS не менялись.
+
+1. Удалены module-only запрет ответа (`source_has_module`, вместе с неиспользуемым
+   методом), запрет показа derived receiver в native renderer и AST-ветвь
+   удалённого `tq.import`. Прежний scratch dotted reader расширен в один Reader
+   для AST aliases, arithmetic/unary/call/member: он использует существующие
+   saved Evaluator и selector 4.2/4.3, не пишет Cells/Names и не выполняет Lua.
+   Возвращены все девять отложенных проверок 4.5. Domain проходит через Name
+   metadata, receiver projection и SavedAddress до Explorer.
+2. Включены шесть `file_visibility` type/provenance сценариев, две aggregates
+   Name/SDK inspection проверки и worker Explorer metadata-edit проверка.
+   Добавлены outside-model/no-executed-use, nullable/full/partial/disjoint/empty,
+   ambiguity и anonymous AST result проверки; exact domain проверен в protocol,
+   web address и core Explorer. Два независимых логических golden проверяют
+   полное структурное равенство ответов, как прежде.
+3. Официальные metrics: production Rust **60144 → 60429**, test Rust
+   **23541 → 23678**, Lua SDK **6810 → 6810**, ignores/skips **237 → 228**.
+   Прирост 285 production-строк — Rust saved-AST/SDK metadata, расширение общего
+   transient reader и exact-domain адресов, включая удаление старых запретов;
+   не дополнительный Lua/facade путь. Прирост тестов 137 строк — возвращённая
+   приёмка и проверки разделения domain/scope. JSON golden в LOC не входят.
+4. Legacy native facade/transport adapters остаются в 5.4; SQL/Bindings и полная
+   физическая D.9 — в 5.1. Старые position/locator URL не превращаются в guessed
+   Name: актуальный hover даёт `/c/` с точным `(namespace, domain?, name, cell)`.
+   Удаление exact key делает ссылку устаревшей, даже если тот же Cell жив под
+   другим ключом. Метаданные имени обновляются без смены Cell и без reader Lua.
+5. Следующая порция — шаг 3 (хранилище) по очереди плана; перечисленный physical
+   и owned остаток сохраняет владельца 5.1/5.4. Performance-бюджеты измеряются
+   на шаге 7. Таймеры не менялись: литерального 1800ms в текущих app/tools/spec
+   нет; существующие Budget и внешние ограничения сохранены.
+
+### Точные проверки и перенос старых fixtures
+
+Восстановленные tests:
+
+- `saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_context`;
+  `saved_type_alias_views_and_provider_edits_read_current_names_without_lua_on_requests`;
+  `saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports`;
+  `saved_type_aliases_format_exact_nullable_and_shortest_union_covers`;
+  `saved_type_aliases_use_executed_include_and_metric_views` (прежнее имя заканчивалось
+  на `map_views`); `selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata`.
+- `owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover`;
+  `expression_export_comments_are_authoritative_in_sdk_inspection`;
+  `saved_name_documentation_keeps_explorer_links_after_metadata_edits`.
+
+В старых телах были namespace-чтения метрик, `tq.metric`, `tq.import` и `map`.
+Они перенесены на `declare`, receiver publications/reads и явные namespace views.
+`only/hide/rename/prefix/suffix` меняют только метрики: object aliases сохраняют
+свои имена и доступны через namespace. Поэтому старые ожидания переименования
+типа через metric view заменены проверками исходных object names. Удаление
+эквивалентного type alias проверяется удалением его объявления, а не `hide`.
+Сохранены exact type/header/definition assertions, nullable и минимальное union
+cover, отсутствие подмены подтипа широким именем, lexical tie-break, оригинальный
+Name provenance и нулевые Lua/cell счётчики запросов. Прямая publication alias
+имеет целевую formula-оболочку; её не приравнивают к исходному base-property Cell.
+
+SDK hover/completion берёт callable location/parameters из сохранённого Rust AST:
+явные exports, literal require aliases, два известных native file wrappers и
+функции над literal string lists SDK. Это metadata, а не восстановление closure
+или исполнение factory. Private engine builtins не предлагаются как `tq.*`.
+`declare` и `with_namespace` добавлены в canonical descriptors уже существующих
+builder-методов, без расширения scalar-call семантики. Вне модели явно адресованные
+Names и SDK/AST факты читаются; неисполненный `tq.use` не создаёт file Scope,
+выполнение файла и его runtime errors не симулируются.
+
+### Приложение А: покрытие и точный остаток
+
+Историческая таблица `migration-plan.md` не переписана. Для `project` и `schema`
+сопоставлены выражения `955e830` через dedicated revision diff, затем текущие
+функциональные ответы: `p:dimension` → namespace object + `tq.dimension`,
+`p:metric` → `Receiver:declare`, `tq.*` → SDK Names/AST metadata, чтения полей →
+receiver lookup, computed values → сохранённые формулы/AST operands. Старые
+номера строк не использовались как позиции изменённых исходников. SQL table/from
+и прежний отдельный result API не объявляются эквивалентными новым logical
+файлам: их binding/query поведение переносится в 5.1.
+
+| Исходник | Запросов в историческом golden main | Потерянных позиций А: a / b / c | Текущая приёмка / остаток |
+|---|---:|---:|---|
+| `examples/project.lua` | 63 | 18 / 6 / 7 | `project.json`: 497 позиций, 185 разных запросов; 44 hover и 141 completion с ответом, diagnostics пусты. Старые table/from/Items обращения — 5.1, а не новый logical golden. |
+| `examples/dimensions/schema.lua` | 169 (внутри прежнего `dimensions.json`) | 21 / 17 / 20 | отдельный `schema.json`: 494 позиции, 246 запросов; 56 hover и 190 completion с ответом, diagnostics пусты. Старый полный physical schema с Human/Deal и остальными свойствами переносится вместе с main/storage в 5.1; он не приравнен к нынешнему logical User/Bot. |
+| `examples/dimensions/main.lua` | 172 | 48 / 6 / 22 | 5.1: schema.project/Deal, result/reverse и физические источники; сохранить полный сценарий при переносе bindings. |
+| `examples/dimensions/storage.lua` | 97 | 29 / 8 / 6 | 5.1: таблицы и восстановление исходников, зависимые от полного physical schema. |
+| `examples/dimensions/builtins.lua` | 439 | 79 / 30 / 53 | 5.1/5.4: project/table/result и оставшиеся owned set/source kernels. |
+| `examples/reverse_sources.lua` | 177 | 55 / 22 / 20 | 5.1: обязательные explicit from builders и inverse identity, затем SQL/Bindings. |
+
+Четыре physical строки main/storage/builtins/reverse содержат **378** потерянных
+позиций исторического приложения и **885** записей прежних golden; они не удалены
+и не подменены пустыми ответами. Старый `dimensions.json` также сохраняет 169
+исторических schema-запросов; нынешняя logical schema проверяется отдельно.
+Gate снова запускает strict editor equality для обоих logical models; каждый из
+трёх physical selectors проверяет точный source marker и наличие retained
+`tq.result`/`p:table` inputs перед deferral. Изменение этих условий требует нового
+решения, а не молчаливого продолжения skip. Whole-editor numbered deferral удалён;
+обычный `full-position release editor gate` ignore вызывается gate через `--ignored`.
+
+Категория d покрыта outside-model тестом: hover, completion, definition и diagnostics,
+явная qualification и отсутствие видимости от неисполненного use. Категория e:
+актуальные ссылки используют exact SavedAddress, включая domain; worker проверяет
+Name docs/definition после comment edits без Lua. SQL по этим адресам остаётся 5.1.
+Синтаксическое восстановление по-прежнему использует только текущие saved Names;
+AST initializer с ошибкой разбора не используется как адрес.
+
+Локально: cargo check app (включая core/protocol); file_visibility saved-группа
+19 passed / 1 прежний 5.4 ignore; три новых editor сценария passed; две aggregates
+проверки passed; worker Explorer link passed; core saved_explorer 3 passed;
+protocol SavedAddress 2 passed; web exact-domain address passed. Debug helpers
+выбраны через `TYPEQL_TEST_LSP_BINARY`; shared release не менялся. Полный
+release/gate/performance локально не запускался; normal submit запускает gate.
+
+Финальный strict editor запуск: **1 passed**, оба logical golden совпали полностью
+(991 исходная позиция, 431 различный запрос: 100 hover и 331 completion, все с
+ответом; diagnostics пусты). Три retained physical selectors прошли свои точные
+условия deferral. Snapshot tests теперь останавливают только owner своих временных
+workspace; после всех checks процессов задачи нет, external_activity пуст.
+
+### Исправление gate 172
+
+Обычный gate 172 остановился на frontend до Rust: после изменения SavedAddress
+не был обновлён `web/shared/wire.generated.ts`. Официальный
+`node web/server/generate-contract.ts --write` добавляет ровно `domain?: string`.
+Отдельный Node regression выявил сохранённый ручной browser validator на три
+ключа: теперь он принимает и сохраняет optional domain с теми же ограничениями,
+различает same-name/domain URLs и продолжает отклонять лишние/некорректные поля.
+Связанный HTTP saved-explorer fixture падал на удалённом `tq.metric`; он перенесён
+на уже принятые declare/receiver publications с прежними source positions,
+усиленными Name-doc/domain/other-store/stale-domain assertions. Остальная
+Rust/editor логика не менялась. Повторный frontend build, generator check,
+TypeScript noEmit и три относящихся Node/HTTP проверки прошли; metrics прежние:
+60429 / 23678 / 6810 / 228. Полный gate локально не запускался.
+
+### Исправление gate 173
+
+Frontend и protocol gate 173 прошли. Core выявил регрессию моих editor изменений:
+`scope::visible_names` трактовал любой `domain=None` как object и перестал
+применять rename. В низкоуровневом selector fixture Metric CellResult намеренно
+лежит под таким синтетическим ключом; `broad → choice` пропадал и оставались два
+Cell input (receiver, Scope) вместо трёх (receiver, выбранная broad metric, Scope).
+Общий selector traversal возвращён к main. Только `file_entries(types=true)`
+использует inventory исходных Object names с очищенными metric views/includes;
+публикуемые Metric keys не входят в эту type-name проекцию. Новый selector или
+изменение persistent формул/зависимостей для редактора не добавлены.
+
+Исходный count=3, identity, nonselected-body и reverse-index/incremental assertions
+оставлены без изменения. Добавлены явные проверки receiver/selected metric/Scope
+inputs и checked missing `later` Name. Существующий shortest-AA fixture усилен
+одноимённой Metric AA рядом с Object AA; его прежние exact type/completion
+assertions проверяют, что эти ключи остаются независимыми.
+
+Editor golden digest независимо пересчитан по sorted path/NUL/bytes/NUL и совпал
+с gate: `3453c7f433cb2adece765a6312aa74fd2b6ebe92d75c0ea220414913302af249`.
+Обновлена только текущая запись `12` в `spec/semantic-goldens.json`; версии 1–11
+сохранены и `SEMANTICS_VERSION=12` не менялся: inference rules не изменены,
+обновился presentation golden. Целевые semantics/architecture документы не менялись.
+Официальные metrics после исправления: **60440 / 23680 / 6810 / 228**;
++11 production строк — локализация object-name inventory, +2 test — явное покрытие
+сохранённых зависимостей. Суммарно от базы 4.5: +296 production, +139 test, −9 skips.
+
+Проверки исправления 173: исходный lookup regression — 1 passed; golden semantic
+version — 1 passed; весь `semantic_plan::saved::tests` с вложенными selection,
+application, union и aggregate модулями — **49 passed**, без skips; shortest-AA
+Object+Metric fixture — 1 passed; остальные type-alias regressions — 4 passed.
+Cargo check app/core/protocol прошёл. Shared `core/src/scope.rs` в итоговом diff
+против main не изменён. Полный gate/release/performance локально не запускался.
+
+### Исправление gate 174
+
+Оба disk-store варианта `lsp_inputs` остановились на старом общем negative для
+ID 39 и 47. Фактический ID 39 (`missing.saved`) пуст; ID 47 явно адресует
+существующий `inputs` и возвращает ровно объект Item, без метрик. Теперь тест
+проверяет точный completion, hover range `view.lua` 4:18–22, исходные declaration
+и Binding `inputs.Item` на `model.lua#L5`, definition 4:0. Missing namespace,
+ordinary require, unsaved текст и отсутствие видимости от неисполненного use
+остаются отрицательными проверками. Эквивалентный outside-file SDK fixture при
+сломанной основной модели проверяет String, SDK provenance и range 2:13–18;
+циклические imports и их прежний deadline сохранены.
+
+Production не менялся. С matching debug через `TYPEQL_TEST_LSP_BINARY` прошли
+весь `lsp_inputs` — **3 passed**, outside-model Name/SDK/use target — **1 passed**,
+independent SDK/cyclic-import regression — **1 passed**. Официальные metrics:
+**60440 / 23690 / 6810 / 228**; прирост +10 test строк — точные положительные
+ответы вместо устаревшего outside-model negative. Полный gate/release/performance
+локально не запускался, binaries в shared release не копировались.

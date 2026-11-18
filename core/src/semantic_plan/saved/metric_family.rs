@@ -9,7 +9,7 @@ impl Evaluator {
         let key:CellNameKey=serde_json::from_value(formula.literals.clone()).map_err(|e|crate::CoreError::Invalid(e.to_string()))?;
         let mut selected=formula.clone();
         selected.inputs=name(&key)?.into_iter().map(|binding|CellInput::Cell(binding.cell)).collect::<std::collections::BTreeSet<_>>().into_iter().chain([CellInput::Name(key)]).collect();
-        Ok(Selection{formula:selected,names:vec![],response:serde_json::json!({}),declarations:vec![],candidates:vec![]})
+        Ok(Selection{formula:selected,names:vec![],response:serde_json::json!({}),declarations:vec![],candidates:vec![],result_types:Default::default()})
     }
     pub(super) fn metric_family(&mut self,formula:&CellFormula,fetch:&mut impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<Completed> {
         let mut domains=Vec::new();

@@ -35,6 +35,6 @@ impl Evaluator {
         checked.extend(includes);
         let mut result=formula.clone();result.inputs=checked.into_iter().map(CellInput::Name).collect();
         result.literals.as_object_mut().ok_or("scope has no import facts")?.remove("lookup");
-        Ok(Selection{formula:result,names:vec![],response:serde_json::json!({}),declarations:vec![],candidates:vec![]})
+        Ok(Selection{formula:result,names:vec![],response:serde_json::json!({}),declarations:vec![],candidates:vec![],result_types:Default::default()})
     }
 }

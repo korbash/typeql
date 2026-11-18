@@ -293,11 +293,13 @@ fn independent_modules_progress_and_cyclic_imports_finish_with_diagnostics() {
     let independent = "local tq=require('typeql')\nlocal value=tq.String\nlocal result=value\n";
     lsp.saved("demo/model.lua", "error('broken project')");
     lsp.saved("view.lua", independent);
-    // A broken project does not block a query about another file. view.lua is
-    // outside the model, so the answer is empty rather than an error.
+    // A broken project does not block saved SDK facts in a file outside the model.
     lsp.target = Some((lsp.root.join("view.lua"), 2, 16));
     let hover = lsp.hover_ready(3);
-    assert!(hover["result"].is_null(), "{hover}");
+    assert_eq!(hover["result"]["range"], json!({"start":{"line":2,"character":13},"end":{"line":2,"character":18}}));
+    let value=hover["result"]["contents"]["value"].as_str().unwrap();
+    assert!(value.starts_with("**dimension:** `String`"),"{hover}");
+    assert!(value.contains("**Binding:** [`typeql.String`](file://") && value.contains("/lua/typeql/dimensions/builtins.lua#L4)"),"{hover}");
     lsp.target = None;
     fs::write(lsp.root.join("cycle_a.lua"), "return require('cycle_b')").unwrap();
     fs::write(lsp.root.join("cycle_b.lua"), "return require('cycle_a')").unwrap();

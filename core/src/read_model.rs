@@ -215,7 +215,8 @@ fn open_saved(store:&Store, engine:&crate::Engine, packet:Value)->Result<Value,C
     if packet["method"]!="open" || selector.as_object().is_none_or(|fields|fields.keys().any(|key|key!="saved" && key!="generation")) {
         return Err("Эта операция для сохранённого Cell/Name пока недоступна.".into());
     }
-    let candidates=store.cell_candidates(&address.namespace,&address.name)?;
+    let key=crate::storage::CellNameKey{namespace:address.namespace.clone(),name:address.name.clone(),domain:address.domain.clone()};
+    let candidates=store.cell_candidates(&key.namespace,&key.storage_name())?;
     if candidates.len()!=1 || candidates[0].cell.0!=address.cell {
         return Err("Сохранённое имя удалено или изменено. Откройте новую ссылку из редактора.".into());
     }
@@ -264,13 +265,12 @@ fn read_expression(
 ) -> Result<Value, CoreError> {
     let missing = || json!({"descriptor":null,"revision":store.read_revision()});
     let path = request["path"].as_str().ok_or("missing read path")?;
-    if !store.source_has_module(path)? { return Ok(missing()); }
 
     let expression = request["expression"]
         .as_str()
         .ok_or("missing read expression")?;
     let parts: Vec<_> = expression.split('.').collect();
-    if parts
+    if !request["namespace_reference"].is_object() && parts
         .iter()
         .any(|p| p.is_empty() || !p.chars().all(|c| c == '_' || c.is_alphanumeric()))
     {
@@ -279,6 +279,20 @@ fn read_expression(
 
     let types = TypePresentation::current(engine, store, path)?;
     let mut binding = Value::Null;
+    if request["namespace_reference"]["literal"].is_object() {
+        use crate::semantic_plan::{Type,identity::{BaseIdentity,BuiltinKind}};
+        let literal=&request["namespace_reference"]["literal"];
+        let kind=match literal["kind"].as_str() {Some("number")=>BuiltinKind::Number,Some("string")=>BuiltinKind::String,Some("boolean")=>BuiltinKind::Bool,Some("nil")=>BuiltinKind::Null,_=>return Ok(missing())};
+        let dtype=Type::Base(BaseIdentity::Builtin(kind));
+        let form=types.owned(engine,store,&dtype)?;
+        return Ok(json!({"descriptor":{"kind":"fact","name":expression,"type":form},"revision":store.read_revision()}));
+    }
+    if request["namespace_reference"]["operation"].is_string() {
+        return owned_metrics::read_reference(store,engine,&types,&request["namespace_reference"],path,expression);
+    }
+    if let Some(name)=request["namespace_reference"]["lua_global"].as_str() {
+        return Ok(json!({"descriptor":{"kind":"function","name":name,"parameters":[],"variadic":true},"revision":store.read_revision()}));
+    }
     let declaration = &request["declaration"];
     let id = if let (Some(name), Some(line)) = (declaration["name"].as_str(), declaration["range"]["start"]["line"].as_u64()) {
         // Positions identify a published export for editor presentation only;
@@ -291,16 +305,17 @@ fn read_expression(
             if !namespace.starts_with('@') && key.name == name
                 && location["line"].as_u64() == Some(line + 1)
                 && location["path"].as_str().is_some_and(|p| store.canonical_file_path(p) == store.canonical_file_path(path)) {
-                matches.insert((namespace.clone(), key.name.clone(), binding.cell));
+                matches.insert((key.clone(), binding.cell));
             }
           }
         }
         if matches.len() != 1 { return Ok(missing()); }
-        let (namespace, name, cell) = matches.into_iter().next().unwrap();
-        if let Some(candidate) = store.cell_candidates(&namespace,&name)?.into_iter().find(|candidate|candidate.cell==cell) {
-            binding = binding_descriptor(&crate::storage::CellNameKey{domain:None,namespace:namespace.clone(),name:name.clone()}, &candidate.cell, &json!(name), &candidate.metadata, None);
+        let (key, cell) = matches.into_iter().next().unwrap();
+        let (namespace,name)=(&key.namespace,&key.name);
+        if let Some(candidate) = store.cell_candidates(namespace,&key.storage_name())?.into_iter().find(|candidate|candidate.cell==cell) {
+            binding = binding_descriptor(&key, &candidate.cell, &json!(name), &candidate.metadata, None);
         }
-        if let Some(packet)=owned_metric_packet(store,engine,&types,&cell,&name,path,&binding)? {return Ok(packet);}
+        if let Some(packet)=owned_metric_packet(store,engine,&types,&cell,name,path,&binding)? {return Ok(packet);}
         let facade = engine.request(json!({"operation":"module_graph","method":"namespace_member","namespace":namespace,"name":name}))?;
         let Some(id) = facade.as_u64() else { return Ok(missing()); };
         id
@@ -310,14 +325,14 @@ fn read_expression(
         // positions. Repeated file_namespace calls share the same address.
         let mut namespaces=std::collections::BTreeSet::new();
         if reference["file_namespace"]==true {
-            let name=crate::file_namespace_name(&store.canonical_file_path(path), "");
+            let name=crate::file_namespace_name(&store.canonical_file_path(path), reference["suffix"].as_str().unwrap_or(""));
             if !store.cell_candidates(crate::storage::PROJECT_NAMESPACES,&name)?.is_empty() {namespaces.insert(name);}
         } else if reference["name_reference"]==true {
             // A literal import addresses a global Name; it does not construct
             // a namespace or require a provider. namespace_member below reads
             // the current saved candidate and returns empty for a missing Name.
             if let Some(name)=reference["namespace"].as_str() {
-                if !store.cell_candidates(crate::storage::PROJECT_NAMESPACES,name)?.is_empty() {namespaces.insert(name.to_owned());}
+                if reference["sdk"]==true && name=="@sdk" || !store.cell_candidates(crate::storage::PROJECT_NAMESPACES,name)?.is_empty() {namespaces.insert(name.to_owned());}
             }
         }
         if namespaces.len()!=1 {return Ok(missing())}
@@ -325,7 +340,13 @@ fn read_expression(
         let members=reference["members"].as_array().ok_or("missing namespace members")?;
         if members.is_empty() {
             let mut entries=Vec::new();
+            if reference["sdk"]==true {
+                for callable in request["sdk_callables"].as_array().into_iter().flatten() {
+                    entries.push(json!({"name":callable["name"],"kind":"Function","typeLabel":"Lua function"}));
+                }
+            }
             for name in engine.request(json!({"operation":"module_graph","method":"namespace_names","namespace":namespace}))?.as_array().into_iter().flatten().filter_map(Value::as_str) {
+                if reference["sdk"]==true && !request["sdk_exports"].as_array().into_iter().flatten().any(|export|export.as_str()==Some(name)) {continue}
                 let candidates=store.cell_candidates(namespace,name)?;
                 if candidates.len()==1 {let completed=store.cell_result_required(&candidates[0].cell)?;
                     if let crate::semantic_plan::values::StaticType::Metric(dtype)=&completed.r#type {
@@ -335,9 +356,15 @@ fn read_expression(
                 let value=engine.request(json!({"operation":"module_graph","method":"namespace_member","namespace":namespace,"name":name}))?;
                 if let Some(id)=value.as_u64() {let child=describe(store,engine,&types,id,name,path,&mut HashSet::new())?;entries.push(json!({"name":name,"kind":store.read_definition(id)?["kind"],"typeLabel":child["type"]["name"]}));}
             }
-            return Ok(json!({"descriptor":{"kind":"namespace","name":namespace,"members":entries},"revision":store.read_revision()}));
+            return Ok(json!({"descriptor":{"kind":"namespace","name":if reference["sdk"]==true{"typeql"}else{namespace},"members":entries},"revision":store.read_revision()}));
         }
         let Some(name)=members[0].as_str() else {return Ok(missing())};
+        if reference["sdk"]==true && !request["sdk_exports"].as_array().into_iter().flatten().any(|export|export.as_str()==Some(name)) {return Ok(missing())}
+        if reference["sdk"]==true && members.len()==1 {
+            if let Some(callable)=request["sdk_callables"].as_array().into_iter().flatten().find(|callable|callable["name"]==name) {
+                return Ok(json!({"descriptor":callable,"revision":store.read_revision()}));
+            }
+        }
         let candidates=store.cell_candidates(namespace,name)?;
         if members.len()==1 && candidates.len()==1 {
             let candidate=&candidates[0];
@@ -346,7 +373,7 @@ fn read_expression(
         }
         if members.len()>1 {
             if candidates.len()!=1 {return Ok(missing());}
-            return owned_metrics::read_chain(store,engine,&types,&candidates[0].cell,&members[1..],path);
+            return owned_metrics::read_chain(store,engine,&types,&candidates[0].cell,&members[1..],path,&reference["qualification"]);
         }
         if candidates.len()==1 {binding=binding_descriptor(&crate::storage::CellNameKey{domain:None,namespace:namespace.into(),name:name.into()},&candidates[0].cell,&json!(name),&candidates[0].metadata,None);}
         let value=engine.request(json!({"operation":"module_graph","method":"namespace_member","namespace":namespace,"name":name}))?;
@@ -383,25 +410,32 @@ fn read_expression(
     };
     apply_binding(&mut descriptor,&binding);
     if matches!(object["kind"].as_str(),Some("Dimension"|"Expression")) {
-        let selection=engine.request(json!({"operation":"module_graph","method":"editor_candidates","receiver_cell":object["cell"],"receiver":id,"scope":{"path":path}}))?;
+        let qualification=&request["namespace_reference"]["qualification"];
+        let mut scope=json!({"path":path});
+        if qualification.is_object() {
+            scope["namespace"]=if qualification["file_namespace"]==true {json!(crate::file_namespace_name(&store.canonical_file_path(path),qualification["suffix"].as_str().unwrap_or("")))}else{qualification["namespace"].clone()};
+        }
+        let selection=engine.request(json!({"operation":"module_graph","method":"editor_candidates","receiver_cell":object["cell"],"receiver":id,"scope":scope}))?;
         let mut metrics=Vec::new();
         for name in selection["response"]["value"]["names"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let entry=&selection["response"]["value"]["entries"][name];
             let best=entry["best"].as_array().ok_or("missing completion candidates")?;
-            if best.len()!=1 {continue}
+            if best.len()>1 {return Err(format!("ambiguous metric {name}: {}",selection["candidates"]).into());}
+            if best.is_empty() {continue}
             let Some(candidate)=selection["candidates"].as_array().into_iter().flatten().find(|c|c["id"]==best[0]["id"]) else {continue};
             let Some(reference)=candidate["reference"].as_u64() else {continue};
             let child=describe(store,engine,&types,reference,name,path,&mut HashSet::new())?;
-            metrics.push(json!({"name":name,"typeLabel":child["type"]["name"],"definition":candidate["definition"],"description":candidate["doc"],"binding":candidate["binding"],"applicability":if entry["full"]==true{"full"}else{"partial"}}));
+            let result=if candidate["result_type"].is_object() || candidate["result_type"].is_string() {types.owned(engine,store,&serde_json::from_value(candidate["result_type"].clone()).map_err(|e|CoreError::Invalid(e.to_string()))?)?}else{child["type"].clone()};
+            metrics.push(json!({"name":name,"typeLabel":result["name"],"definition":candidate["definition"],"description":candidate["doc"],"binding":candidate["binding"],"applicability":if entry["full"]==true{"full"}else{"partial"}}));
         }
         descriptor["metrics"]=json!(metrics);
     }
     Ok(json!({"id":id,"object":object,"descriptor":descriptor,"revision":store.read_revision()}))
 }
 /// Presentation of the already selected Name, never an alias search by Cell.
-/// The effective spelling comes from the executed saved Scope views, including map.
+/// The effective spelling comes from the executed saved Scope views, without changing object spellings.
 pub(crate) fn binding_descriptor(key:&crate::storage::CellNameKey, cell:&crate::storage::CellId, effective:&Value, metadata:&Value, imported_in:Option<&str>)->Value {
-    json!({"cell":cell.0,"namespace":key.namespace,"exported_name":key.name,"effective_name":effective,
+    json!({"cell":cell.0,"namespace":key.namespace,"domain":key.domain,"exported_name":key.name,"effective_name":effective,
         "imported_in":imported_in,"definition":metadata["definition"],"description":metadata["doc"]})
 }
 fn apply_binding(descriptor:&mut Value,binding:&Value) {
@@ -638,6 +672,36 @@ mod saved_explorer_tests {
     use super::*;
     use crate::{storage::{CellFormula,CellName},semantic_plan::{Type,Expr,identity::{BaseIdentity,BuiltinKind},values::{Completed,StaticType,MetricType,MetricPlan,Source,Value as OwnedValue}}};
     fn number()->Type {Type::Base(BaseIdentity::Builtin(BuiltinKind::Number))}
+    #[test]
+    fn saved_metric_links_distinguish_domains_and_never_fall_back_after_removal() {
+        let store=Store::memory().unwrap();
+        let engine=crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(store.clone())));
+        let cell=engine.with(|| {
+            engine.0.command("begin").unwrap();
+            let cell=store.cell_put(&CellFormula{operation:"saved-metric-link-fixture".into(),inputs:vec![],literals:json!(7)}).unwrap();
+            let expr=Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(7)}));
+            store.cell_complete(&cell,&Completed::new(OwnedValue::Metric(MetricPlan{shape:crate::model::MetricShape::Scalar,source:Source::Nominal{domain:number()},expression:expr.clone(),formula:expr,properties:crate::metric_create::Properties{nullable:false,unused:false,unused_origins:None},unique:false}),StaticType::Metric(MetricType{domain:number(),result:number()})).unwrap()).unwrap();
+            for domain in ["left","right"] {
+                store.cell_bind("sample",&format!("score\0{domain}"),&CellName{source:None,cell:cell.clone(),metadata:json!({"doc":domain})}).unwrap();
+            }
+            engine.0.command("commit").unwrap();cell
+        });
+        let open=|domain:Option<&str>| {
+            let mut saved=json!({"cell":cell.0,"namespace":"sample","name":"score"});
+            if let Some(domain)=domain {saved["domain"]=json!(domain);}
+            json!({"kind":"explorer","args":["--explorer",json!({"method":"open","selector":{"saved":saved}}).to_string()]})
+        };
+        for domain in ["left","right"] {
+            let packet=engine.published().unwrap().query(&open(Some(domain))).unwrap();
+            assert_eq!(packet["result"]["document"]["description"],domain);
+            assert_eq!(packet["result"]["document"]["saved"]["domain"],domain);
+            typeql_protocol::contract::validate("ExplorerOpened",&packet["result"]).unwrap();
+        }
+        assert!(engine.published().unwrap().query(&open(None)).is_err());
+        engine.with(|| {engine.0.command("begin").unwrap();store.cell_unbind("sample","score\0left").unwrap();engine.0.command("commit").unwrap();});
+        assert!(engine.published().unwrap().query(&open(Some("left"))).unwrap_err().to_string().contains("удалено или изменено"));
+        assert_eq!(engine.published().unwrap().query(&open(Some("right"))).unwrap()["result"]["document"]["description"],"right");
+    }
     #[test]
     fn saved_revision_zero_and_one_are_presentation_strings_in_a_read_only_context() {
         let owner=crate::Engine::memory().unwrap();

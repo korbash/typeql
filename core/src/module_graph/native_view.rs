@@ -117,7 +117,7 @@ impl Graph {
     pub(super) fn cell_view(&self, cell: &CellId, name: Option<&crate::storage::CellNameKey>) -> Result<u64> {
         let facade=self.result_view(cell,name)?;
         if let Some(name)=name {
-            if let Some(binding)=crate::context::with(|c|c.store.cell_candidates(&name.namespace,&name.name))?.into_iter().find(|binding|binding.cell==*cell) {
+            if let Some(binding)=crate::context::with(|c|c.store.cell_candidates(&name.namespace,&name.storage_name()))?.into_iter().find(|binding|binding.cell==*cell) {
                 let mut body=crate::context::with(|c|c.store.read_definition(facade))?;
                 if body["kind"]=="Expression" {
                     body["syntax"]["name"]=json!(name.name);body["syntax"]["doc"]=binding.metadata["explicit_doc"].clone();

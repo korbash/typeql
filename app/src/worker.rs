@@ -47,7 +47,7 @@ fn saved_document_module(workspace: &Workspace, uri: &str) -> Option<String> {
 }
 /// Hover, completion and definition read only the published revision
 /// (architecture §7). A position the model cannot answer gets an empty reply.
-fn read_editor(host: &Host, operation: &str, request: &Value, explorer: Option<&Explorer>) -> Result<Value, String> {
+fn read_editor(host: &Host, operation: &str, request: &Value, explorer: Option<&Explorer>, workspace:&Workspace) -> Result<Value, String> {
     let empty = || {
         if operation == "completion" {
             json!({"isIncomplete":false,"items":[]})
@@ -79,7 +79,9 @@ fn read_editor(host: &Host, operation: &str, request: &Value, explorer: Option<&
     let declaration = (request["syntax"]["role"] == "member"
         && request["syntax"]["runtime_expression"].as_str() == Some(expression))
         .then(|| request["syntax"]["identifier"].clone());
-    let packet = host.read_model(json!({"operation":operation,"path":crate::platform::normalized(&crate::platform::uri_path(uri)?),"offset":offset,"expression":expression,"declaration":declaration,"namespace_reference":crate::syntax::saved_namespace_reference(request["source"].as_str().unwrap_or(""),offset as usize,expression)}))?;
+    let reference=crate::syntax::saved_namespace_reference(request["source"].as_str().unwrap_or(""),offset as usize,expression);
+    let (sdk_callables,sdk_exports)=if reference.as_ref().is_some_and(|reference|reference["sdk"]==true) {crate::syntax::sdk_callables(&workspace.library)}else{(vec![],vec![])};
+    let packet = host.read_model(json!({"operation":operation,"path":crate::platform::normalized(&crate::platform::uri_path(uri)?),"offset":offset,"expression":expression,"declaration":declaration,"namespace_reference":reference,"sdk_callables":sdk_callables,"sdk_exports":sdk_exports}))?;
     Ok(crate::native_lsp::render(operation, request, &packet, explorer).unwrap_or_else(empty))
 }
 fn receive_reply(
@@ -759,7 +761,7 @@ impl Worker {
                     return Err(error.clone());
                 }
             }
-            return read_editor(&host, operation, &request, explorer);
+            return read_editor(&host, operation, &request, explorer, workspace);
         }
         if operation == "diagnostic" {
             let path = request["uri"]
@@ -1139,7 +1141,6 @@ return true
     }
 
     #[test]
-    #[ignore = "step 4: 4.5 saved Explorer links must retain exact metric-domain keys after comment edits"]
     fn saved_name_documentation_keeps_explorer_links_after_metadata_edits() {
         saved_name_documentation(true);
     }

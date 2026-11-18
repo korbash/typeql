@@ -1,0 +1,134 @@
+//! Callable navigation is a fact of saved SDK syntax, never a Lua invocation.
+//! Only explicit exports and literal require aliases are followed. Dynamic
+//! exports and calls remain unknown; this does not introduce metric visibility.
+use super::*;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+fn string(source:&str,node:Node<'_>)->Option<String> {
+    if node.kind()!="string" {return None}
+    let value=text(source,node);let quote=value.chars().next()?;
+    let value=value.strip_prefix(quote)?.strip_suffix(quote)?;
+    (!value.contains(['\\','\n','\r'])).then(||value.into())
+}
+fn required(source:&str,node:Node<'_>)->Option<String> {
+    if node.kind()!="function_call" || text(source,node.child_by_field_name("name")?)!="require" {return None}
+    let args=node.child_by_field_name("arguments")?;
+    if args.named_child_count()!=1 {return None}
+    string(source,args.named_child(0)?)
+}
+fn module_path(library:&Path,module:&str)->Option<PathBuf> {
+    if module.split('.').any(|part|part.is_empty() || !part.chars().all(|c|c.is_ascii_alphanumeric() || c=='_')) {return None}
+    let base=library.join("lua").join(module.replace('.',"/"));
+    [base.with_extension("lua"),base.join("init.lua")].into_iter().find(|path|path.is_file())
+}
+fn callable(source:&str,node:Node<'_>,path:&Path,name:&str)->Option<Value> {
+    let params=node.child_by_field_name("parameters")?;
+    let parameters=named_children(params).into_iter().filter(|n|n.kind()=="identifier").map(|n|text(source,n)).collect::<Vec<_>>();
+    let variadic=named_children(params).iter().any(|n|n.kind()=="vararg_expression");
+    let prefix=&source[..node.start_byte()];
+    let mut docs=prefix.lines().rev().skip_while(|line|line.trim().is_empty()).take_while(|line|line.trim_start().starts_with("---")).map(|line|line.trim_start().trim_start_matches('-').trim_start()).collect::<Vec<_>>();
+    docs.reverse();
+    Some(json!({"kind":"function","name":name,"parameters":parameters,"variadic":variadic,
+        "definition":{"path":crate::platform::normalized(path),"line":node.start_position().row+1},
+        "description":if docs.is_empty(){Value::Null}else{json!(docs.join("\n"))}}))
+}
+fn resolve(library:&Path,module:&str,name:&str,depth:usize)->Option<Value> {
+    if depth>16 {return None}
+    let path=module_path(library,module)?;let source=std::fs::read_to_string(&path).ok()?;
+    let tree=parse(&source).ok()?;
+    let mut imports=std::collections::BTreeMap::new();
+    let mut exports=std::collections::BTreeMap::new();
+    for statement in named_children(tree.root_node()) {
+        if statement.kind()=="function_declaration" {
+            if let Some(target)=statement.child_by_field_name("name") {
+                if text(&source,target)==format!("M.{name}") {return callable(&source,statement,&path,name)}
+            }
+        }
+        let assignment=if statement.kind()=="variable_declaration" {named_children(statement).into_iter().find(|n|n.kind()=="assignment_statement")}else if statement.kind()=="assignment_statement" {Some(statement)}else{None};
+        let Some(assignment)=assignment else{continue};
+        let Some((variables,values))=assignment_parts(assignment) else{continue};
+        for (variable,value) in named_children(variables).into_iter().zip(named_children(values)) {
+            let key=text(&source,variable);
+            if let Some(module)=required(&source,value) {imports.insert(key.clone(),module);}
+            if key==format!("M.{name}") {exports.insert(name.to_owned(),value);}
+            if key=="M" && value.kind()=="table_constructor" {
+                for field in named_children(value).into_iter().filter(|n|n.kind()=="field") {
+                    if let (Some(key),Some(value))=(field.child_by_field_name("name"),field.child_by_field_name("value")) {exports.insert(text(&source,key),value);}
+                }
+            }
+        }
+    }
+    let value=*exports.get(name)?;
+    if value.kind()=="function_definition" {return callable(&source,value,&path,name)}
+    if value.kind()=="function_call" {
+        let factory=value.child_by_field_name("name")?;
+        if factory.kind()=="dot_index_expression" && required(&source,factory.child_by_field_name("table")?).as_deref()==Some("typeql.native")
+            && ["file_use","file_context"].contains(&text(&source,factory.child_by_field_name("field")?).as_str()) {
+            let args=value.child_by_field_name("arguments")?;
+            if args.named_child_count()==1 {
+                let mut descriptor=callable(&source,args.named_child(0)?,&path,name)?;
+                // Native file access wrappers inject the path; it is not a
+                // public argument and does not require inspecting a closure.
+                if descriptor["parameters"].as_array()?.first().and_then(Value::as_str)!=Some("path") {return None}
+                descriptor["parameters"].as_array_mut()?.remove(0);
+                return Some(descriptor);
+            }
+        }
+    }
+    if value.kind()!="dot_index_expression" {return None}
+    let receiver=value.child_by_field_name("table")?;let field=text(&source,value.child_by_field_name("field")?);
+    if text(&source,receiver)=="M" {let mut result=resolve(library,module,&field,depth+1)?;result["name"]=json!(name);return Some(result)}
+    let module=required(&source,receiver).or_else(||imports.get(&text(&source,receiver)).cloned())?;
+    let mut result=resolve(library,&module,&field,depth+1)?;result["name"]=json!(name);Some(result)
+}
+pub(super) fn entries(library:&Path)->(Vec<Value>,Vec<String>) {
+    let Some(path)=module_path(library,"typeql") else{return (vec![],vec![])};
+    let Ok(source)=std::fs::read_to_string(&path) else{return (vec![],vec![])};
+    let Ok(tree)=parse(&source) else{return (vec![],vec![])};
+    let mut names=BTreeSet::new();
+    for statement in named_children(tree.root_node()) {
+        if statement.kind()=="function_declaration" {
+            if let Some(name)=statement.child_by_field_name("name").map(|n|text(&source,n)).and_then(|s|s.strip_prefix("M.").map(str::to_owned)) {names.insert(name);}
+        }
+        if statement.kind()=="variable_declaration" {
+            for assignment in named_children(statement).into_iter().filter(|n|n.kind()=="assignment_statement") {
+                if let Some((variables,values))=assignment_parts(assignment) {
+                    for (variable,value) in named_children(variables).into_iter().zip(named_children(values)) {
+                        if text(&source,variable)=="M" && value.kind()=="table_constructor" {
+                            for field in named_children(value) {if let Some(key)=field.child_by_field_name("name") {names.insert(text(&source,key));}}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut result=names.iter().filter_map(|name|resolve(library,"typeql",name,0)).collect::<Vec<_>>();
+    // SDK helpers generated over a literal string list have an exact callable
+    // source too. Recognize only direct keys and the literal lower-name form;
+    // no user control flow, callback or semantic result is evaluated.
+    for statement in named_children(tree.root_node()).into_iter().filter(|n|n.kind()=="for_statement") {
+        let Some(clause)=statement.child_by_field_name("clause").filter(|n|n.kind()=="for_generic_clause") else{continue};
+        let children=named_children(clause);
+        let Some(variable)=children.iter().find(|n|n.kind()=="variable_list").and_then(|n|n.named_child(1)) else{continue};
+        let variable=text(&source,variable);
+        let Some(call)=children.iter().find(|n|n.kind()=="expression_list").and_then(|n|n.named_child(0)).filter(|n|n.kind()=="function_call") else{continue};
+        if call.child_by_field_name("name").is_none_or(|n|text(&source,n)!="ipairs") {continue}
+        let Some(table)=call.child_by_field_name("arguments").and_then(|n|n.named_child(0)).filter(|n|n.kind()=="table_constructor") else{continue};
+        let values=named_children(table).into_iter().map(|field|field.child_by_field_name("value").and_then(|n|string(&source,n))).collect::<Option<Vec<_>>>();
+        let Some(values)=values else{continue};
+        for assignment in statement.child_by_field_name("body").into_iter().flat_map(named_children).filter(|n|n.kind()=="assignment_statement") {
+            let Some((variables,expressions))=assignment_parts(assignment) else{continue};
+            let (Some(target),Some(function))=(variables.named_child(0),expressions.named_child(0)) else{continue};
+            if target.kind()!="bracket_index_expression" || target.child_by_field_name("table").is_none_or(|n|text(&source,n)!="M") {continue}
+            let Some(key)=target.child_by_field_name("field").map(|n|text(&source,n)) else{continue};
+            for value in &values {
+                let name=if key==variable {value.clone()}else if key==format!("{variable}:lower()") {value.to_lowercase()}else{continue};
+                names.insert(name.clone());
+                if function.kind()=="function_definition" {if let Some(descriptor)=callable(&source,function,&path,&name) {result.push(descriptor);}}
+            }
+        }
+    }
+    result.sort_by(|a,b|a["name"].as_str().cmp(&b["name"].as_str()));
+    (result,names.into_iter().collect())
+}

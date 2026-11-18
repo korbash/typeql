@@ -169,6 +169,7 @@ impl Graph {
         for (index,(key,cell)) in decision.candidates.iter().enumerate() {
             let binding=crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.storage_name()))?.into_iter().find(|binding|binding.cell==*cell).ok_or("missing editor candidate")?;
             let mut row=decision.declarations[index].clone();
+            row["result_type"]=json!(decision.result_types.get(row["name"].as_str().unwrap_or("")));
             row["cell"]=json!(cell.0);
             row["reference"]=json!(self.cell_view(cell,Some(key))?);
             row["binding"]=crate::read_model::binding_descriptor(key,cell,&row["name"],&binding.metadata,request["scope"]["path"].as_str());
@@ -178,7 +179,7 @@ impl Graph {
     }
     pub(super) fn file_entries(&self,request:&Value)->Result<Value> {
         let scope=self.existing_scope(request)?.map(|(_,scope)|scope).unwrap_or_default();
-        let (names,_)=self.file_scope_names(&scope)?;let mut entries=Vec::new();
+        let (names,_)=if request["types"]==true {self.object_scope_names(&scope)?}else{self.file_scope_names(&scope)?};let mut entries=Vec::new();
         // A type alias spelling must name one Cell, even when two conflicting
         // objects happen to have equivalent types. Scope diagnostics stay intact.
         let mut visible = BTreeMap::<String, std::collections::BTreeSet<CellId>>::new();

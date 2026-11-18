@@ -3,6 +3,8 @@ use std::collections::BTreeSet;
 use tree_sitter::{Node, Parser, Tree};
 
 const COMPLETION_SENTINEL: &str = "__TYPEQL_COMPLETION_CURSOR__";
+mod sdk;
+pub(crate) fn sdk_callables(library:&std::path::Path)->(Vec<serde_json::Value>,Vec<String>) {sdk::entries(library)}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Position {
@@ -643,6 +645,7 @@ pub(crate) fn saved_namespace_reference(source:&str, offset:usize, expression:&s
         (!value.contains(['\\','\n','\r',quote])).then(||value.to_owned())
     }
     fn unsafe_name(source:&str,node:Node<'_>,name:&str)->bool {
+        if node.kind()=="function_declaration" && node.child_by_field_name("name").is_some_and(|n|text(source,n)==name) {return true}
         if node.kind()=="parameters" && named_children(node).iter().any(|n|text(source,*n)==name) {return true}
         if node.kind()=="assignment_statement" && node.parent().is_none_or(|p|p.kind()!="variable_declaration") {
             if assignment_parts(node).is_some_and(|(vars,_)|named_children(vars).iter().any(|n|text(source,*n)==name)) {return true}
@@ -653,41 +656,78 @@ pub(crate) fn saved_namespace_reference(source:&str, offset:usize, expression:&s
         if depth>32 {return None}
         // Parse as an initializer so the expression grammar is unambiguous.
         let wrapped=format!("local __alias = {expression}");let expr_tree=parse(&wrapped).ok()?;
+        if expr_tree.root_node().has_error() {return None}
         let assignment=named_children(expr_tree.root_node()).into_iter().next()?;
         let assign=named_children(assignment).into_iter().find(|n|n.kind()=="assignment_statement")?;
         let (_,values)=assignment_parts(assign)?;let expr=values.named_child(0)?;
         match expr.kind() {
+            "parenthesized_expression"=>walk(source,tree,&text(&wrapped,expr.named_child(0)?),bindings,depth+1),
+            "number"=>Some(serde_json::json!({"literal":{"kind":"number","value":text(&wrapped,expr).parse::<f64>().ok()?}})),
+            "string"=>Some(serde_json::json!({"literal":{"kind":"string","value":clean_string(&text(&wrapped,expr))?}})),
+            "true"|"false"=>Some(serde_json::json!({"literal":{"kind":"boolean","value":expr.kind()=="true"}})),
+            "nil"=>Some(serde_json::json!({"literal":{"kind":"nil","value":null}})),
+            "unary_expression"=>{
+                let value=expr.child_by_field_name("operand").or_else(||expr.named_child(0))?;
+                if wrapped[expr.start_byte()..value.start_byte()].trim()!="-" {return None}
+                Some(serde_json::json!({"operation":"unary","operator":"-","receiver":walk(source,tree,&text(&wrapped,value),bindings,depth+1)?}))
+            },
+            "binary_expression"=>{
+                let left=expr.child_by_field_name("left")?;let right=expr.child_by_field_name("right")?;
+                let operator=wrapped[left.end_byte()..right.start_byte()].trim();
+                if !["+","-","*","/","%","^","..","==","~=","<",">","<=",">="].contains(&operator) {return None}
+                Some(serde_json::json!({"operation":"binary","operator":match operator {"=="=>"=","~="=>"<>",other=>other},
+                    "operands":[walk(source,tree,&text(&wrapped,left),bindings,depth+1)?,walk(source,tree,&text(&wrapped,right),bindings,depth+1)?]}))
+            },
             "identifier"=>{
                 let name=text(&wrapped,expr);
                 if unsafe_name(source,tree.root_node(),&name) {return None}
-                let (index,binding)=bindings.iter().enumerate().rev().find(|(_,b)|b.name==name)?;
+                let Some((index,binding))=bindings.iter().enumerate().rev().find(|(_,b)|b.name==name) else {
+                    // These Lua 5.4 base functions are SDK language facts. A
+                    // local initializer or assignment always wins; no runtime
+                    // global, local or upvalue is inspected.
+                    return ["assert","error","pcall","xpcall","ipairs","pairs","next","select","tonumber","tostring","type","rawequal","rawget","rawset","rawlen","setmetatable","getmetatable","print","require"].contains(&name.as_str()).then(||serde_json::json!({"lua_global":name}));
+                };
                 walk(source,tree,&binding.expression,&bindings[..index],depth+1)
             },
             "dot_index_expression"=>{
                 let table=expr.child_by_field_name("table")?;let field=expr.child_by_field_name("field")?;
                 let mut reference=walk(source,tree,&text(&wrapped,table),bindings,depth+1)?;
+                if reference["operation"].is_string() {return Some(serde_json::json!({"operation":"member","receiver":reference,"name":text(&wrapped,field)}))}
                 reference["members"].as_array_mut()?.push(serde_json::json!(text(&wrapped,field)));Some(reference)
             },
             "function_call"=>{
                 let call=expr.child_by_field_name("name")?;
+                if call.kind()=="method_index_expression" {
+                    let receiver=call.child_by_field_name("table")?;let method=text(&wrapped,call.child_by_field_name("method")?);
+                    let arguments=named_children(expr.child_by_field_name("arguments")?).into_iter().map(|arg|walk(source,tree,&text(&wrapped,arg),bindings,depth+1)).collect::<Option<Vec<_>>>()?;
+                    return Some(serde_json::json!({"operation":"call","method":method,"receiver":walk(source,tree,&text(&wrapped,receiver),bindings,depth+1)?,"arguments":arguments}));
+                }
+                if text(&wrapped,call)=="require" {
+                    let args=expr.child_by_field_name("arguments")?;
+                    if args.named_child_count()==1 && clean_string(&text(&wrapped,args.named_child(0)?)).as_deref()==Some("typeql") {
+                        return Some(serde_json::json!({"sdk":true,"namespace":"@sdk","members":[],"name_reference":true}));
+                    }
+                }
                 if call.kind()!="dot_index_expression" {return None}
                 let receiver=text(&wrapped,call.child_by_field_name("table")?);
                 let method=text(&wrapped,call.child_by_field_name("field")?);
-                if !matches!(method.as_str(),"namespace"|"ns"|"file_namespace"|"import") {return None}
+                if method=="with_namespace" {
+                    let mut reference=walk(source,tree,&receiver,bindings,depth+1)?;
+                    let args=expr.child_by_field_name("arguments")?;
+                    if args.named_child_count()!=1 {return None}
+                    let namespace=walk(source,tree,&text(&wrapped,args.named_child(0)?),bindings,depth+1)?;
+                    if !namespace["members"].as_array()?.is_empty() {return None}
+                    reference["qualification"]=namespace;return Some(reference)
+                }
+                if !matches!(method.as_str(),"namespace"|"ns"|"file_namespace") {return None}
                 if unsafe_name(source,tree.root_node(),&receiver) {return None}
                 let tq=bindings.iter().rev().find(|b|b.name==receiver)?;
                 let compact=tq.expression.replace(' ',"");
                 if !matches!(compact.as_str(),"require('typeql')"|"require(\"typeql\")") {return None}
                 let args=expr.child_by_field_name("arguments")?;
                 if method=="file_namespace" {
-                    if args.named_child_count()!=0 {return None}
-                    return Some(serde_json::json!({"file_namespace":true,"members":[]}))
-                }
-                if method=="import" {
-                    if args.named_child_count()!=2 {return None}
-                    let namespace=clean_string(&text(&wrapped,args.named_child(0)?))?;
-                    let name=clean_string(&text(&wrapped,args.named_child(1)?))?;
-                    return Some(serde_json::json!({"namespace":namespace,"members":[name],"name_reference":true}))
+                    let suffix=if args.named_child_count()==0 {String::new()}else if args.named_child_count()==1 {clean_string(&text(&wrapped,args.named_child(0)?))?}else{return None};
+                    return Some(serde_json::json!({"file_namespace":true,"suffix":suffix,"members":[]}))
                 }
                 if args.named_child_count()!=1 {return None}
                 let namespace=clean_string(&text(&wrapped,args.named_child(0)?))?;
@@ -792,6 +832,9 @@ pub fn hover(source: &str, position: Position) -> Result<Option<HoverSyntax>, St
                 .child_by_field_name("table")
                 .map(|node| text(source, node));
             expression = Some(text(source, parent));
+            if name=="with_namespace" && parent.parent().is_some_and(|n|n.kind()=="function_call") {
+                role=HoverRole::Method;
+            }
         } else if parent.kind() == "method_index_expression"
             && parent
                 .child_by_field_name("method")

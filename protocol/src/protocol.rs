@@ -8,12 +8,15 @@ pub struct SavedAddress {
     pub cell: String,
     pub namespace: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
 }
 impl SavedAddress {
     pub fn parse(value: &Value) -> Result<Self, String> {
         let address: Self = serde_json::from_value(value.clone()).map_err(|_| "Некорректная ссылка на сохранённое имя".to_owned())?;
         if serde_json::to_vec(&address).map_err(|e|e.to_string())?.len()>6000 || address.cell.len() != 64 || !address.cell.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
             || address.namespace.starts_with('@')
+            || address.domain.as_ref().is_some_and(|domain| domain.is_empty() || domain.len()>4096 || domain.chars().any(char::is_control))
             || [&address.namespace, &address.name].iter().any(|s| s.is_empty() || s.len()>2048 || s.chars().any(char::is_control)) {
             return Err("Некорректная ссылка на сохранённое имя".into());
         }
@@ -163,5 +166,21 @@ mod saved_address_tests {
         let bytes=address.url()[3..].as_bytes().chunks_exact(2).map(|pair|u8::from_str_radix(std::str::from_utf8(pair).unwrap(),16).unwrap()).collect::<Vec<_>>();
         assert_eq!(SavedAddress::parse(&serde_json::from_slice::<Value>(&bytes).unwrap()).unwrap(),address);
         for bad in [json!({"cell":12,"namespace":"a","name":"b"}),json!({"cell":"AB".repeat(32),"namespace":"a","name":"b"}),json!({"cell":"ab".repeat(32),"namespace":"@internal","name":"b"}),json!({"cell":"ab".repeat(32),"namespace":"a","name":""}),json!({"cell":"ab".repeat(32),"namespace":"a","name":"b","path":"other"})] {assert!(SavedAddress::parse(&bad).is_err());}
+    }
+    #[test]
+    fn saved_address_keeps_the_exact_metric_domain_in_the_wire_contract() {
+        let object=json!({"cell":"ab".repeat(32),"namespace":"sample","name":"value"});
+        let base=SavedAddress::parse(&object).unwrap();
+        assert!(base.domain.is_none());
+        assert!(serde_json::to_value(&base).unwrap().get("domain").is_none());
+        for domain in ["first-domain","second-domain"] {
+            let mut metric=object.clone();metric["domain"]=json!(domain);
+            crate::contract::validate("SavedAddress",&metric).unwrap();
+            let address=SavedAddress::parse(&metric).unwrap();
+            assert_ne!(base.url(),address.url());
+            let bytes=address.url()[3..].as_bytes().chunks_exact(2).map(|pair|u8::from_str_radix(std::str::from_utf8(pair).unwrap(),16).unwrap()).collect::<Vec<_>>();
+            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(),metric);
+            assert_eq!(SavedAddress::parse(&metric).unwrap().domain.as_deref(),Some(domain));
+        }
     }
 }

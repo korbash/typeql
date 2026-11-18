@@ -397,26 +397,6 @@ impl Store {
 }
 
 impl Store {
-    /// Editor reads require an existing saved model module, including modules
-    /// which only read Names and publish no exports of their own.
-    pub(crate) fn source_has_module(&self, path: &str) -> Result<bool> {
-        let Some(file) = self.source_record(path)? else { return Ok(false); };
-        let ids = read!(self, tx, {
-            let modules = tx.open_multimap_table(source::MODULE_FILES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let mut ids = Vec::new();
-            for id in modules.get(file.id)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))? {
-                ids.push(id.map_err(|e| crate::CoreError::Storage(e.to_string()))?.value());
-            }
-            Ok(ids)
-        })?;
-        for id in ids {
-            if module_record(self, id)?.is_some() { return Ok(true); }
-        }
-        Ok(false)
-    }
-
     pub(crate) fn module_inventory(&self) -> Result<Value> {
         #[derive(Deserialize)]
         struct ModuleHeader {

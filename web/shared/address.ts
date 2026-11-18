@@ -2,8 +2,9 @@ import type { Locator, SavedAddress, Selector } from './wire.generated.ts';
 export type { Locator, SavedAddress, Selector } from './wire.generated.ts';
 function savedAddress(value:unknown):SavedAddress {
   const v=value as SavedAddress;
-  if(!v || typeof v!=='object' || Object.keys(v).sort().join(',')!=='cell,name,namespace' || typeof v.cell!=='string' || !/^[a-f0-9]{64}$/.test(v.cell) || [v.namespace,v.name].some(s=>typeof s!=='string' || !s || new TextEncoder().encode(s).length>2048 || /[\u0000-\u001f\u007f-\u009f]/.test(s)) || v.namespace.startsWith('@'))throw new Error('Некорректная ссылка на сохранённое имя');
-  const saved={cell:v.cell,namespace:v.namespace,name:v.name};
+  if(!v || typeof v!=='object' || Object.keys(v).some(key=>!['cell','name','namespace','domain'].includes(key)) || typeof v.cell!=='string' || !/^[a-f0-9]{64}$/.test(v.cell) || [v.namespace,v.name].some(s=>typeof s!=='string' || !s || new TextEncoder().encode(s).length>2048 || /[\u0000-\u001f\u007f-\u009f]/.test(s)) || v.namespace.startsWith('@') || v.domain!==undefined && (typeof v.domain!=='string' || !v.domain || new TextEncoder().encode(v.domain).length>4096 || /[\u0000-\u001f\u007f-\u009f]/.test(v.domain)))throw new Error('Некорректная ссылка на сохранённое имя');
+  const saved:SavedAddress={cell:v.cell,namespace:v.namespace,name:v.name};
+  if(v.domain!==undefined)saved.domain=v.domain;
   if(new TextEncoder().encode(JSON.stringify(saved)).length>6000)throw new Error('Некорректная ссылка на сохранённое имя');
   return saved;
 }

@@ -14,7 +14,7 @@ fn binding_label(binding: &Value) -> String {
     let Some(namespace)=binding["namespace"].as_str() else {return "declared".into()};
     let exported=binding["exported_name"].as_str().unwrap_or("");
     let effective=binding["effective_name"].as_str().unwrap_or(exported);
-    let name=format!("{namespace}.{exported}");
+    let name=format!("{}.{exported}",if namespace=="@sdk"{"typeql"}else{namespace});
     if effective==exported {name} else {format!("{name} → {effective}")}
 }
 fn binding_text(binding: &Value) -> String {
@@ -33,11 +33,6 @@ pub(crate) fn render(operation: &str, request: &Value, packet: &Value, explorer:
         )
     {
         return Some(Value::Null);
-    }
-    // A derived view inherits declarations through its lexical scope; its flat
-    // facade catalogue is incomplete, so it gets no answer until step 4.
-    if packet["object"]["kind"] == "Dimension" && packet["object"]["owner"]["view"] == true {
-        return None;
     }
     let doc = &packet["descriptor"];
     let kind = doc["kind"].as_str()?;
@@ -105,7 +100,7 @@ pub(crate) fn render(operation: &str, request: &Value, packet: &Value, explorer:
                 for entry in doc["metrics"].as_array().into_iter().flatten() {
                     let name = entry["name"].as_str()?;
                     if name.starts_with(prefix) {
-                        items.push(json!({"label":name,"kind":5,"detail":format!("{} · {} · {}",entry["typeLabel"].as_str().unwrap_or("?"),entry["applicability"].as_str().unwrap_or("full"),binding_label(&entry["binding"])),"sortText":format!("1_{name}"),"documentation":{"kind":"markdown","value":format!("{}{}{}",entry["description"].as_str().unwrap_or(""),binding_text(&entry["binding"]),if entry["definition"].is_object(){format!("\n\n{}",reference("Declared at",&entry["definition"]))}else{String::new()})}}));
+                        items.push(json!({"label":name,"kind":5,"detail":format!("{} · {} · {}",entry["typeLabel"].as_str().unwrap_or("?"),entry["applicability"].as_str().unwrap_or("full"),binding_label(&entry["binding"])),"sortText":format!("{}_{name}",if entry["applicability"]=="partial"{"2"}else{"1"}),"documentation":{"kind":"markdown","value":format!("{}{}{}",entry["description"].as_str().unwrap_or(""),binding_text(&entry["binding"]),if entry["definition"].is_object(){format!("\n\n{}",reference("Declared at",&entry["definition"]))}else{String::new()})}}));
                     }
                 }
             }
@@ -175,7 +170,7 @@ pub(crate) fn render(operation: &str, request: &Value, packet: &Value, explorer:
     text += &binding_text(&doc["binding"]);
     if let Some(explorer) = explorer {
         let binding = &doc["binding"];
-        if let Ok(address) = typeql_protocol::protocol::SavedAddress::parse(&json!({"cell":binding["cell"],"namespace":binding["namespace"],"name":binding["exported_name"]})) {
+        if let Ok(address) = typeql_protocol::protocol::SavedAddress::parse(&json!({"cell":binding["cell"],"namespace":binding["namespace"],"name":binding["exported_name"],"domain":binding["domain"]})) {
             text += &format!("\n\n[Исследовать объявление в вебе ↗]({}?inspect=1{})", explorer.url.trim_end_matches('/').to_owned()+&address.url(), explorer.access_token.as_ref().map(|token|format!("#typeql-token={token}")).unwrap_or_default());
         }
     }
@@ -209,12 +204,13 @@ pub(crate) fn render(operation: &str, request: &Value, packet: &Value, explorer:
         text += "\n\n**Metrics**";
         for entry in metrics {
             text += &format!(
-                "\n- {}: {} — full{}",
+                "\n- {}: {} — {}{}",
                 reference(entry["name"].as_str().unwrap_or(""), &entry["definition"]),
                 reference(
                     entry["typeLabel"].as_str().unwrap_or("?"),
                     &entry["typeDefinition"]
                 ),
+                entry["applicability"].as_str().unwrap_or("full"),
                 format!(" · {}",binding_label(&entry["binding"]))
             );
         }
@@ -254,7 +250,7 @@ mod saved_link_tests {
             let packet=json!({"descriptor":{"kind":"metric","name":"renamed","type":{"name":"Number"},"binding":binding}});
             let rendered=render("hover",&json!({}),&packet,Some(&explorer)).unwrap();
             let text=rendered["contents"]["value"].as_str().unwrap();
-            let address=typeql_protocol::protocol::SavedAddress{cell:cell.clone(),namespace:"sample".into(),name:name.into()};
+            let address=typeql_protocol::protocol::SavedAddress{cell:cell.clone(),namespace:"sample".into(),name:name.into(),domain:None};
             assert!(text.contains(&format!("{}?inspect=1#typeql-token=token",address.url())),"{text}");
             assert!(text.contains("Исследовать объявление"));
             assert!(!text.contains("SQL"));

@@ -135,11 +135,10 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     counters(&repaired, 2, 12, 181, 11);
 }
 
-#[ignore = "step 4: 4.5 exact Name metadata, definition/completion and method hover rendering"]
 #[test]
 fn owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover() {
-    let provider="local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension(tq.Number)\n--- Main score\ncore.score=tq.metric(core.User,tq.String)\n--- Alias score\ncore.alias=core.score\nreturn true\n";
-    let consumer="local tq=require('typeql')\ntq.use('core',{only={'alias'}})\nlocal input=tq.import('core','User')\nlocal f=assert(io.open('consumer-calls','ab'));f:write('x');f:close()\nlocal value=input.alias\nlocal lowered=input.alias:lower()\nreturn true\n";
+    let provider="local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension(tq.Number);local Row=core.User.with_namespace(core);Row:declare('raw',tq.String)\n--- Main score\nRow.score=Row.raw\n--- Alias score\nRow.alias=Row.raw\nreturn true\n";
+    let consumer="local tq=require('typeql')\ntq.use('core',{only={'alias'}})\nlocal input=tq.namespace('core').User\nlocal f=assert(io.open('consumer-calls','ab'));f:write('x');f:close()\nlocal value=input.alias\nlocal lowered=input.alias:lower()\nreturn true\n";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -181,7 +180,7 @@ fn owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover()
         assert_eq!(fs::read(model.0.join("consumer-calls")).unwrap(), b"x");
         let (_, hover) = hover_type(&model, "demo/consumer.lua", consumer, "input.alias");
         assert!(hover.contains(doc) && !hover.contains(main), "{hover}");
-        let (_, main_hover) = hover_type(&model, "demo/provider.lua", &source, "core.score");
+        let (_, main_hover) = hover_type(&model, "demo/provider.lua", &source, "Row.score");
         assert!(main_hover.contains(main), "{main_hover}");
         let definition = editor_at(
             &model,
@@ -250,11 +249,10 @@ fn counters(report: &Value, modules: u64, cells: u64, writes: u64, deleted: u64)
     }
 }
 
-#[ignore = "step 4: 4.5 SDK inspection must project saved Name docs through receiver metric reads; Name metadata is active"]
 #[test]
 fn expression_export_comments_are_authoritative_in_sdk_inspection() {
-    let provider="local tq=require('typeql')\nlocal ns=tq.namespace('docs')\ntq.use('docs')\nns.Item=tq.dimension(tq.Number)\nlocal Item=ns.Item\n--- This comment is overridden.\nns.amount=tq.metric(Item,tq.Number,{doc='Explicit amount'})\n--- Twice the amount.\nns.double=Item.amount*2\n--- Alias description.\nns.alias=ns.double\nns.bare=ns.double\nreturn true\n";
-    let reader="local tq=require('typeql')\nlocal I=require('typeql.inspection')\nlocal ns=tq.namespace('docs')\nlocal original,alias=ns.double,ns.alias\nassert(I.describe(original).description=='Twice the amount.')\nassert(I.describe(alias).description=='Alias description.')\nassert(I.describe(ns.double).description=='Twice the amount.','double: '..tostring(I.describe(ns.double).description))\nassert(I.describe(ns.alias).description=='Alias description.','alias: '..tostring(I.describe(ns.alias).description))\nassert(I.describe(ns.bare).description==nil,'bare: '..tostring(I.describe(ns.bare).description))\nassert(I.describe(ns.amount).description=='Explicit amount','amount: '..tostring(I.describe(ns.amount).description))\nreturn true\n";
+    let provider="local tq=require('typeql')\nlocal ns=tq.namespace('docs')\ntq.use('docs')\nns.Item=tq.dimension(tq.Number)\nlocal Item=ns.Item\n--- This comment is overridden.\nItem.with_namespace(ns):declare('amount',tq.Number,{doc='Explicit amount'})\n--- Twice the amount.\nItem.with_namespace(ns).double=Item.amount*2\n--- Alias description.\nItem.with_namespace(ns).alias=Item.double\nItem.with_namespace(ns).bare=Item.double\nreturn true\n";
+    let reader="local tq=require('typeql')\nlocal I=require('typeql.inspection')\nlocal ns=tq.namespace('docs');local Item=ns.Item.with_namespace(ns)\nlocal original,alias=Item.double,Item.alias\nassert(I.describe(original).description=='Twice the amount.')\nassert(I.describe(alias).description=='Alias description.')\nassert(I.describe(Item.double).description=='Twice the amount.','double: '..tostring(I.describe(Item.double).description))\nassert(I.describe(Item.alias).description=='Alias description.','alias: '..tostring(I.describe(Item.alias).description))\nassert(I.describe(Item.bare).description==nil,'bare: '..tostring(I.describe(Item.bare).description))\nassert(I.describe(Item.amount).description=='Explicit amount','amount: '..tostring(I.describe(Item.amount).description))\nreturn true\n";
     let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.reader');return true"),("demo/provider.lua",provider),("demo/reader.lua",reader)]);
     let before=model.rebuild();assert_eq!(before["errors"],json!([]),"{}",before["errors"]);
     let changed=provider.replace("Twice the amount.","Changed expression.");

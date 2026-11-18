@@ -862,6 +862,8 @@ mod tests {
         let select=|evaluator:&mut Evaluator,formula:&CellFormula,bindings:&BTreeMap<_,Vec<CellId>>|evaluator.select(formula,|key|Ok(name_rows(key,bindings)),|id|Ok(cells[id].clone())).unwrap();
         let first=select(&mut evaluator,&formula,&bindings);
         assert_eq!(first.inputs.iter().filter(|input|matches!(input,CellInput::Cell(_))).count(),3);
+        for selected in [&narrow_domain,&broad,&scope_cell] {assert!(first.inputs.contains(&CellInput::Cell(selected.clone())),"receiver, selected broad metric and scope must all remain inputs");}
+        assert!(first.inputs.contains(&CellInput::Name(later_key.clone())),"the missing alternative remains a checked Name dependency");
         bindings.insert(later_key.clone(),vec![other1.clone()]);let conflict=select(&mut evaluator,&first,&bindings);
         assert_eq!(first.id().unwrap(),conflict.id().unwrap(),"a disjoint candidate does not change the selected input");
         assert!(matches!(evaluate(&mut evaluator,&conflict,&cells).value,Value::Composition{..}));

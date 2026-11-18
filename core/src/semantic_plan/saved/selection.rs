@@ -18,8 +18,8 @@ impl SelectionCondition {
 }
 /// Transient selector output shared by execution, native presentation and LSP.
 /// The response/descriptor rows are not persisted or used as an origin index.
-pub(crate) struct Selection {pub formula:CellFormula,pub names:Vec<(CellNameKey,CellId)>,pub response:serde_json::Value,pub declarations:Vec<serde_json::Value>,pub candidates:Vec<(CellNameKey,CellId)>}
-impl Selection {fn empty(formula:&CellFormula)->Self {Self{formula:formula.clone(),names:vec![],response:serde_json::json!({"value":{"candidates":[],"full":false,"names":[],"entries":{}}}),declarations:vec![],candidates:vec![]}}}
+pub(crate) struct Selection {pub formula:CellFormula,pub names:Vec<(CellNameKey,CellId)>,pub response:serde_json::Value,pub result_types:std::collections::BTreeMap<String,Type>,pub declarations:Vec<serde_json::Value>,pub candidates:Vec<(CellNameKey,CellId)>}
+impl Selection {fn empty(formula:&CellFormula)->Self {Self{formula:formula.clone(),names:vec![],response:serde_json::json!({"value":{"candidates":[],"full":false,"names":[],"entries":{}}}),declarations:vec![],candidates:vec![],result_types:Default::default()}}}
 #[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
 pub(crate) struct NameBinding {pub name:String,pub cell:CellId,pub source:Option<CellNameKey>}
 impl From<(String,CellId)> for NameBinding {fn from((name,cell):(String,CellId))->Self {Self{name,cell,source:None}}}
@@ -228,6 +228,8 @@ impl Evaluator {
         let response=crate::dimensions::evaluate(&mut self.sets,&serde_json::json!({"method":method,"left":receiver_type,
             "null":self.types.get("Null")?,"name":formula.literals["lookup"]["name"],"declarations":declarations,
             "selected_namespaces":formula.literals["lookup"]["selected_namespaces"]==true}))?;
+        let mut result_types=std::collections::BTreeMap::new();
+        for (name,entry) in response["value"]["entries"].as_object().into_iter().flatten() {if let Some(key)=entry["result"].as_str() {result_types.insert(name.clone(),Type::capture(&self.sets,key)?);}}
         let mut selections=Vec::new();
         if method=="interface" {
             for member in response["value"]["names"].as_array().into_iter().flatten().filter_map(|name|name.as_str()) {
@@ -286,6 +288,6 @@ impl Evaluator {
             let index=candidate["id"].as_u64().ok_or("selection lost its binding")? as usize-1;
             Ok((keys[index].clone(),cells[index].clone()))
         }).collect::<Result<Vec<_>>>()?;
-        Ok(Selection{formula:result,names:bindings,response,declarations,candidates:keys.into_iter().zip(cells).collect()})
+        Ok(Selection{formula:result,names:bindings,response,result_types,declarations,candidates:keys.into_iter().zip(cells).collect()})
     }
 }

@@ -74,7 +74,7 @@ fn lua(sdk: &Path) -> Result<()> {
     }
 }
 // Example models compared by the strict editor snapshot; each is independent.
-const EDITOR_MODELS: [&str; 4] = ["project", "dimensions", "builtins", "reverse"];
+const EDITOR_MODELS: [&str; 5] = ["project", "schema", "dimensions", "builtins", "reverse"];
 // Only an explicit numbered migration deferral on the exact test can suppress
 // its special --ignored invocation. Ordinary expensive-test ignores still run.
 fn numbered_test_deferral(source: &str, test: &str) -> Option<String> {

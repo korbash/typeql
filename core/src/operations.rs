@@ -228,6 +228,8 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
         descriptors.remove("reverse_binding");
         let common: &[&str] = if kind == "dimension" {
             &[
+                "declare",
+                "with_namespace",
                 "keys",
                 "fact",
                 "from",
@@ -238,6 +240,8 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             ]
         } else {
             &[
+                "declare",
+                "with_namespace",
                 "keys",
                 "defined",
                 "membership",
@@ -251,6 +255,8 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
         for name in common {
             descriptors.entry((*name).into()).or_insert_with(||json!({"name":name,"kind":"function","capability":"typeql.dimensions","capabilities":["typeql.dimensions"],"specific":false}));
         }
+        descriptors.get_mut("declare").unwrap()["signature"]=json!({"result":"metric","min_arguments":2,"max_arguments":3});
+        descriptors.get_mut("with_namespace").unwrap()["signature"]=json!({"result":"receiver","min_arguments":1,"max_arguments":1});
         let temporal: &[&str] = match request["temporal_kind"].as_str() {
             Some("instant") => &[
                 "to_second",

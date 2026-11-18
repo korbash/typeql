@@ -45,7 +45,8 @@ fn owned_metric_view(store:&Store, engine:&crate::Engine, types:&TypePresentatio
         let best = entry["best"]
             .as_array()
             .ok_or("missing completion candidates")?;
-        if best.len() != 1 {
+        if best.len()>1 {return Err(format!("ambiguous metric {name}: {}",selection["candidates"]).into());}
+        if best.is_empty() {
             continue;
         }
         let Some(candidate) = selection["candidates"]
@@ -63,7 +64,7 @@ fn owned_metric_view(store:&Store, engine:&crate::Engine, types:&TypePresentatio
         let StaticType::Metric(dtype) = &completed.r#type else {
             continue;
         };
-        let result = types.owned(engine, store, &dtype.result)?;
+        let result = if candidate["result_type"].is_object() || candidate["result_type"].is_string() {types.owned(engine,store,&serde_json::from_value(candidate["result_type"].clone()).map_err(|e|CoreError::Invalid(e.to_string()))?)?}else{types.owned(engine,store,&dtype.result)?};
         metrics.push(json!({"name":name,"typeLabel":result["name"],"definition":candidate["definition"],"description":candidate["doc"],"binding":candidate["binding"],"applicability":if entry["full"]==true{"full"}else{"partial"}}));
     }
     let mut descriptor = json!({"kind":"metric","name":name,"type":result,"domain":domain,"invertible":plan.unique,"metrics":metrics,"functions":interface["functions"],"commonFunctions":interface["common_functions"]});
@@ -73,43 +74,115 @@ fn owned_metric_view(store:&Store, engine:&crate::Engine, types:&TypePresentatio
     ))
 }
 
-/// Evaluate only the existing dotted chain grammar as request-local views.
-/// Formula hashes address this local map; no model cells or Names are published.
-pub(super) fn read_chain(store:&Store,engine:&crate::Engine,types:&TypePresentation,root:&crate::storage::CellId,members:&[Value],path:&str)->Result<Value,CoreError> {
-    use crate::storage::{CellFormula,CellInput,CellNameKey};
-    let mut views=std::collections::BTreeMap::new();
-    let mut evaluator=engine.with(crate::module_graph::cell_evaluator)?;
-    let fetch=|views:&std::collections::BTreeMap<crate::storage::CellId,(CellFormula,crate::semantic_plan::values::Completed)>,cell:&crate::storage::CellId| {
-        if let Some(value)=views.get(cell) {return Ok(value.clone());}
-        Ok((store.cell_formula(cell)?.ok_or("missing chain input formula")?,store.cell_result_required(cell)?))
-    };
-    let scope=CellNameKey{domain:None,namespace:crate::scope::FILE_SCOPES.into(),name:store.canonical_file_path(path)};
-    let mut current=root.clone();let mut binding=Value::Null;
-    for member in members {
-        let name=member.as_str().ok_or("invalid chain member")?;
-        let formula=CellFormula{operation:"member".into(),inputs:vec![CellInput::Cell(current)],literals:json!({"lookup":{"name":name,"method":"resolve","file_scope":scope}})};
-        let decision=evaluator.select_decision(&formula,|key|store.cell_selector_bindings(key),|cell|fetch(&views,cell))?;
-        binding=Value::Null;
+/// The saved evaluator is also the AST reader: request-local formulas use the
+/// same selector and kernels as construction, and never publish Cells or Names.
+struct Reader<'a> {
+    store:&'a Store,
+    evaluator:crate::semantic_plan::saved::Evaluator,
+    views:std::collections::BTreeMap<crate::storage::CellId,(crate::storage::CellFormula,crate::semantic_plan::values::Completed)>,
+    path:&'a str,
+}
+impl Reader<'_> {
+    fn fetch(&self,cell:&crate::storage::CellId)->Result<(crate::storage::CellFormula,crate::semantic_plan::values::Completed),CoreError> {
+        if let Some(value)=self.views.get(cell) {return Ok(value.clone())}
+        Ok((self.store.cell_formula(cell)?.ok_or("missing saved AST input")?,self.store.cell_result_required(cell)?))
+    }
+    fn evaluate(&mut self,formula:crate::storage::CellFormula)->Result<crate::storage::CellId,CoreError> {
+        let store=self.store;let views=&self.views;
+        let completed=self.evaluator.evaluate(&formula,|cell| {
+            if let Some(value)=views.get(cell) {return Ok(value.clone())}
+            Ok((store.cell_formula(cell)?.ok_or("missing saved AST input")?,store.cell_result_required(cell)?))
+        },crate::semantics::binary_type)?;
+        let cell=formula.id()?;self.views.insert(cell.clone(),(formula,completed));Ok(cell)
+    }
+    fn scope(&mut self,qualification:&Value)->Result<Vec<crate::storage::CellInput>,CoreError> {
+        use crate::storage::{CellFormula,CellInput};
+        if !qualification.is_object() {return Ok(vec![])}
+        let namespace=if qualification["file_namespace"]==true {crate::file_namespace_name(&self.store.canonical_file_path(self.path),qualification["suffix"].as_str().unwrap_or(""))}else{qualification["namespace"].as_str().ok_or("missing qualified namespace")?.into()};
+        let context=crate::scope::FileScope{imports:vec![crate::scope::Import{namespace,views:vec![]}]};
+        Ok(vec![CellInput::Cell(self.evaluate(CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(context)})?)])
+    }
+    fn select(&mut self,current:crate::storage::CellId,name:Option<&str>,qualification:&Value)->Result<crate::semantic_plan::saved::Selection,CoreError> {
+        use crate::storage::{CellFormula,CellInput,CellNameKey};
+        let scope=CellNameKey{domain:None,namespace:crate::scope::FILE_SCOPES.into(),name:self.store.canonical_file_path(self.path)};
+        let inputs=std::iter::once(CellInput::Cell(current)).chain(self.scope(qualification)?).collect();
+        let formula=CellFormula{operation:if name.is_some(){"member"}else{"lookup-read"}.into(),inputs,literals:json!({"lookup":{"name":name,"method":if name.is_some(){"resolve"}else{"interface"},"file_scope":scope,"qualified":qualification.is_object()}})};
+        let store=self.store;let views=&self.views;
+        self.evaluator.select_decision(&formula,|key|store.cell_selector_bindings(key),|cell| {
+            if let Some(value)=views.get(cell) {return Ok(value.clone())}
+            Ok((store.cell_formula(cell)?.ok_or("missing saved AST input")?,store.cell_result_required(cell)?))
+        })
+    }
+    fn member(&mut self,current:crate::storage::CellId,name:&str,qualification:&Value)->Result<(crate::storage::CellId,Value),CoreError> {
+        let decision=self.select(current,Some(name),qualification)?;let mut binding=Value::Null;
         if decision.names.len()==1 && decision.formula.literals["projection"]!=true {
             let (key,cell)=&decision.names[0];
-            if let Some(candidate)=store.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().find(|candidate|candidate.cell==*cell) {
-                binding=binding_descriptor(key,cell,&json!(name),&candidate.metadata,Some(path));
+            if let Some(candidate)=self.store.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().find(|candidate|candidate.cell==*cell) {
+                binding=binding_descriptor(key,cell,&json!(name),&candidate.metadata,Some(self.path));
             }
         }
-        let completed=evaluator.evaluate(&decision.formula,|cell|fetch(&views,cell),crate::semantics::binary_type)?;
-        current=decision.formula.id()?;views.insert(current.clone(),(decision.formula,completed));
+        Ok((self.evaluate(decision.formula)?,binding))
     }
-    let formula=CellFormula{operation:"lookup-read".into(),inputs:vec![CellInput::Cell(current.clone())],literals:json!({"lookup":{"method":"interface","file_scope":scope}})};
-    let decision=evaluator.select_decision(&formula,|key|store.cell_selector_bindings(key),|cell|fetch(&views,cell))?;
+    fn reference(&mut self,reference:&Value,depth:usize)->Result<(crate::storage::CellId,Value),CoreError> {
+        use crate::storage::{CellFormula,CellInput,CellId};
+        if depth>32 {return Err("saved AST expression budget exceeded".into())}
+        match reference["operation"].as_str() {
+            Some("unary"|"call")=>{
+                let receiver=self.reference(&reference["receiver"],depth+1)?.0;
+                let mut inputs=vec![CellInput::Cell(receiver)];let mut arguments=Vec::new();
+                for argument in reference["arguments"].as_array().into_iter().flatten() {
+                    if argument["literal"].is_object() {arguments.push(argument["literal"].clone());}
+                    else {let index=inputs.len();inputs.push(CellInput::Cell(self.reference(argument,depth+1)?.0));arguments.push(json!({"input":index}));}
+                }
+                let literals=if reference["operation"]=="unary" {reference["operator"].clone()}else{json!({"method":reference["method"],"arguments":arguments})};
+                Ok((self.evaluate(CellFormula{operation:reference["operation"].as_str().unwrap().into(),inputs,literals})?,Value::Null))
+            },
+            Some("binary")=>{
+                let mut inputs=Vec::new();let mut literals=Vec::new();
+                for operand in reference["operands"].as_array().ok_or("missing binary operands")? {
+                    if operand["literal"].is_object() {literals.push(operand["literal"].clone());}
+                    else {inputs.push(CellInput::Cell(self.reference(operand,depth+1)?.0));literals.push(Value::Null);}
+                }
+                let formula=CellFormula{operation:"binary".into(),inputs,literals:json!({"operator":reference["operator"],"literals":literals})};
+                Ok((self.evaluate(formula)?,Value::Null))
+            },
+            Some("member")=>{
+                let receiver=self.reference(&reference["receiver"],depth+1)?.0;
+                self.member(receiver,reference["name"].as_str().ok_or("missing AST member")?,&Value::Null)
+            },
+            _=>{
+                let members=reference["members"].as_array().ok_or("missing saved members")?;
+                let (mut current,rest)=if let Some(cell)=reference["cell"].as_str() {(CellId(cell.into()),members.as_slice())}else {
+                    let namespace=if reference["file_namespace"]==true {crate::file_namespace_name(&self.store.canonical_file_path(self.path),reference["suffix"].as_str().unwrap_or(""))}else{reference["namespace"].as_str().ok_or("missing saved namespace")?.into()};
+                    let name=members.first().and_then(Value::as_str).ok_or("missing saved object")?;
+                    let candidates=self.store.cell_candidates(&namespace,name)?;
+                    if candidates.len()!=1 {return Err("saved object name is missing or ambiguous".into())}
+                    (candidates[0].cell.clone(),&members[1..])
+                };
+                let mut binding=Value::Null;
+                for name in rest {let result=self.member(current,name.as_str().ok_or("invalid saved member")?,&reference["qualification"])?;current=result.0;binding=result.1;}
+                Ok((current,binding))
+            }
+        }
+    }
+}
+pub(super) fn read_reference(store:&Store,engine:&crate::Engine,types:&TypePresentation,reference:&Value,path:&str,name:&str)->Result<Value,CoreError> {
+    let mut reader=Reader{store,evaluator:engine.with(crate::module_graph::cell_evaluator)?,views:Default::default(),path};
+    let (current,binding)=reader.reference(reference,0)?;
+    let decision=reader.select(current.clone(),None,&reference["qualification"])?;
     let mut candidates=Vec::new();
     for (index,(key,cell)) in decision.candidates.iter().enumerate() {
-        let candidate=store.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().find(|candidate|candidate.cell==*cell).ok_or("missing chain candidate")?;
+        let candidate=store.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().find(|candidate|candidate.cell==*cell).ok_or("missing AST candidate")?;
         let mut row=decision.declarations[index].clone();row["cell"]=json!(cell.0);
+        row["result_type"]=json!(decision.result_types.get(row["name"].as_str().unwrap_or("")));
         row["binding"]=binding_descriptor(key,cell,&row["name"],&candidate.metadata,Some(path));
         row["definition"]=candidate.metadata["definition"].clone();row["doc"]=candidate.metadata["doc"].clone();candidates.push(row);
     }
-    let completed=&views.get(&current).ok_or("missing chain view")?.1;
-    Ok(owned_metric_view(store,engine,types,completed,members.last().and_then(Value::as_str).unwrap_or(""),&binding,&json!({"response":decision.response,"candidates":candidates}))?.ok_or_else(||CoreError::Internal("chain member has no metric view".into()))?)
+    let completed=reader.fetch(&current)?.1;
+    owned_metric_view(store,engine,types,&completed,name,&binding,&json!({"response":decision.response,"candidates":candidates}))?.ok_or_else(||CoreError::Internal("saved AST has no metric view".into()))
+}
+pub(super) fn read_chain(store:&Store,engine:&crate::Engine,types:&TypePresentation,root:&crate::storage::CellId,members:&[Value],path:&str,qualification:&Value)->Result<Value,CoreError> {
+    read_reference(store,engine,types,&json!({"cell":root.0,"members":members,"qualification":qualification}),path,members.last().and_then(Value::as_str).unwrap_or(""))
 }
 
 #[cfg(test)]

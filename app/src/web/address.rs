@@ -158,6 +158,18 @@ pub fn decorate(mut value: Value) -> Value {
 mod tests {
     use super::*;
     #[test]
+    fn exact_metric_domains_survive_browser_addresses() {
+        let urls=["left","right"].map(|domain| {
+            let saved=json!({"cell":"ab".repeat(32),"namespace":"sample","name":"score","domain":domain});
+            let selector=json!({"saved":saved});
+            let url=object(&selector).unwrap();
+            let bytes=url[3..].as_bytes().chunks_exact(2).map(|pair|u8::from_str_radix(std::str::from_utf8(pair).unwrap(),16).unwrap()).collect::<Vec<_>>();
+            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(),saved);
+            url
+        });
+        assert_ne!(urls[0],urls[1]);
+    }
+    #[test]
     fn arguments_and_derived_generation_survive_saved_urls() {
         let selector = json!({"path":"base.Model","arguments":{"fields":["id"]},"reference":"dimension1","generation":"current"});
         let url = object(&selector).unwrap();

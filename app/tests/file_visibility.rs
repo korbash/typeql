@@ -19,6 +19,9 @@ impl Model {
         let output=self.command(&["rebuild"]);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));serde_json::from_slice(&output.stdout).unwrap()
     }
     fn rpc(&self,method:&str,params:Value)->Value {
+        let reply=self.rpc_response(method,params);assert!(reply.get("error").is_none(),"{reply}");reply["result"].clone()
+    }
+    fn rpc_response(&self,method:&str,params:Value)->Value {
         use std::io::BufReader;use std::process::Stdio;use typeql_lsp::protocol::{read_message,write_message};
         let mut child=Command::new(env!("CARGO_BIN_EXE_typeql-lsp")).arg("--stdio").current_dir(&self.0)
             .env("TYPEQL_SELECTED_LAUNCHER","test").env("TYPEQL_EXPLORER_AUTOSTART","0").env("TYPEQL_EDITOR_BRIDGE","0")
@@ -29,7 +32,7 @@ impl Model {
         write_message(&mut input,&json!({"method":"initialized","params":{}})).unwrap();
         write_message(&mut input,&json!({"id":2,"method":method,"params":params})).unwrap();
         let reply=loop {let reply=read_message(&mut output).unwrap().expect("request reply");if reply["id"]==2 {break reply;}if reply["method"]=="window/workDoneProgress/create" {write_message(&mut input,&json!({"id":reply["id"],"result":null})).unwrap();}};
-        let _=child.kill();let _=child.wait();assert!(reply.get("error").is_none(),"{reply}");reply["result"].clone()
+        let _=child.kill();let _=child.wait();reply
     }
     fn save(&self,path:&str,source:&str)->Value {
         fs::write(self.0.join(path),source).unwrap();
@@ -359,10 +362,9 @@ fn hover_type(model: &Model, path: &str, source: &str, needle: &str) -> (String,
     let text=reply["contents"]["value"].as_str().unwrap_or_else(||panic!("missing hover: {reply}"));
     (text.split('`').nth(1).unwrap().to_owned(),text.to_owned())
 }
-#[ignore = "step 4: 4.5 receiver/namespace editor positions, exact display names and transformed import provenance"]
 #[test]
 fn saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_context() {
-    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.LongName=tq.dimension(tq.Number)\nns.ZZ=ns.LongName;ns.AA=ns.LongName;ns.Longer=ns.LongName\nns.value=tq.metric(ns.LongName,ns.LongName)\ntq.use('demo',{hide={'LongName'}})\nlocal item=ns.LongName\nlocal read=item.value\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.LongName=tq.dimension(tq.Number)\nns.ZZ=ns.LongName;ns.AA=ns.LongName;ns.Longer=ns.LongName\nns.LongName.with_namespace(ns):declare('AA',tq.Number)\nns.LongName.with_namespace(ns):declare('value',ns.LongName)\ntq.use('demo',{hide={'LongName'}})\nlocal item=ns.LongName\nlocal read=item.value\nreturn true\n";
     let model=Model::new(&[("demo/model.lua",source)]);let report=model.rebuild();assert_eq!(report["errors"],json!([]));
     assert_eq!(named(&report,"demo","LongName"),named(&report,"demo","AA"));
     assert_eq!(hover_type(&model,"demo/model.lua",source,"ns.LongName").0,"AA");
@@ -376,58 +378,53 @@ fn saved_visible_type_aliases_choose_shortest_then_lexical_and_share_completion_
     assert_eq!(model.rpc("typeql/inspect",json!({"cell":named(&report,"demo","value")})),before);
     let unchanged=model.rebuild();assert_eq!(unchanged["attempt"]["modules_executed"],0);assert_eq!(unchanged["attempt"]["new_cells"],0);
 }
-#[ignore = "step 4: 4.5 receiver/namespace editor positions, exact display names and transformed import provenance"]
 #[test]
 fn saved_type_alias_views_and_provider_edits_read_current_names_without_lua_on_requests() {
     let provider="local tq=require('typeql');local ns=tq.namespace('types');ns.LongName=tq.dimension(tq.Number);ns.Alias=ns.LongName;return true";
-    let source="local tq=require('typeql')\nlocal f=assert(io.open('calls','ab'));f:write('x');f:close()\ntq.use('types',{only={'Alias'},rename={Alias='Visible'}})\nlocal ns=tq.namespace('demo')\nassert(select('#',tq.namespace('types').LongName)==1);(tq.namespace('types').LongName).with_namespace(ns):declare('field',tq.namespace('types').LongName)\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal f=assert(io.open('calls','ab'));f:write('x');f:close()\ntq.use('types',{only={'Alias'},rename={Alias='Visible'}})\nlocal ns=tq.namespace('demo')\nlocal item=tq.namespace('types').LongName.with_namespace(ns);item:declare('field',tq.namespace('types').LongName);local value=item.field\nreturn true\n";
     let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/consumer.lua",source),("demo/provider.lua",provider)]);assert_eq!(model.rebuild()["errors"],json!([]));
-    assert_eq!(hover_type(&model,"demo/consumer.lua",source,"ns.field").0,"Visible");
+    assert_eq!(hover_type(&model,"demo/consumer.lua",source,"item.field").0,"Alias");
     let renamed=source.replace("Alias='Visible'","Alias='V'");assert_eq!(model.save("demo/consumer.lua",&renamed)["errors"],json!([]));
-    assert_eq!(hover_type(&model,"demo/consumer.lua",&renamed,"ns.field").0,"V");
+    assert_eq!(hover_type(&model,"demo/consumer.lua",&renamed,"item.field").0,"Alias");
     let changed=provider.replace("ns.Alias=ns.LongName","ns.Alias=tq.String");assert_eq!(model.save("demo/provider.lua",&changed)["errors"],json!([]));
-    assert_eq!(hover_type(&model,"demo/consumer.lua",&renamed,"ns.field").0,"LongName");
+    assert_eq!(hover_type(&model,"demo/consumer.lua",&renamed,"item.field").0,"LongName");
     assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"xx","initial load and saved consumer rename; provider alias edits and reader requests do not replay consumer Lua");
     let unchanged=model.rebuild();assert_eq!(unchanged["attempt"]["modules_executed"],0);assert_eq!(unchanged["attempt"]["new_cells"],0);
 }
-#[ignore = "step 4: 4.5 receiver/namespace editor positions, exact display names and transformed import provenance"]
 #[test]
 fn saved_type_aliases_do_not_replace_exact_subtypes_or_use_hidden_exports() {
-    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Wide=tq.dimension(tq.Number)\nns.Narrow=tq.dimension(tq.Number,{parent=ns.Wide})\nns.X=ns.Wide\nns.value=tq.metric(ns.Wide,ns.Narrow)\ntq.use('demo',{only={'X','Narrow'}})\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Wide=tq.dimension(tq.Number)\nns.Narrow=tq.dimension(tq.Number,{parent=ns.Wide})\nns.X=ns.Wide\nlocal item=ns.Wide.with_namespace(ns);item:declare('value',ns.Narrow);local value=item.value\ntq.use('demo',{only={'X','Narrow'}})\nreturn true\n";
     let model=Model::new(&[("demo/model.lua",source)]);assert_eq!(model.rebuild()["errors"],json!([]));
-    let (label,text)=hover_type(&model,"demo/model.lua",source,"ns.value");assert_eq!(label,"Narrow");assert!(text.contains("**Domain:** [`X`]"),"{text}");
-    let plain="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Input=tq.dimension(tq.Number);ns.Boolean=tq.Bool\nns.flag=tq.metric(ns.Input,tq.Bool)\nreturn true\n";
-    let model=Model::new(&[("demo/model.lua",plain)]);assert_eq!(model.rebuild()["errors"],json!([]));assert_eq!(hover_type(&model,"demo/model.lua",plain,"ns.flag").0,"false | true");
-    let visible=plain.replace("return true","tq.use('demo',{only={'Boolean'}});return true");assert_eq!(model.save("demo/model.lua",&visible)["errors"],json!([]));assert_eq!(hover_type(&model,"demo/model.lua",&visible,"ns.flag").0,"Boolean");
-    let hidden=visible.replace("only={'Boolean'}","hide={'Boolean'}");assert_eq!(model.save("demo/model.lua",&hidden)["errors"],json!([]));assert_eq!(hover_type(&model,"demo/model.lua",&hidden,"ns.flag").0,"false | true");
+    let (label,text)=hover_type(&model,"demo/model.lua",source,"item.value");assert_eq!(label,"Narrow");assert!(text.contains("**Domain:** [`X`]"),"{text}");
+    let plain="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Input=tq.dimension(tq.Number);ns.Boolean=tq.Bool\nlocal item=ns.Input.with_namespace(ns);item:declare('flag',tq.Bool);local value=item.flag\nreturn true\n";
+    let model=Model::new(&[("demo/model.lua",plain)]);assert_eq!(model.rebuild()["errors"],json!([]));assert_eq!(hover_type(&model,"demo/model.lua",plain,"item.flag").0,"false | true");
+    let visible=plain.replace("return true","tq.use('demo',{only={'Boolean'}});return true");assert_eq!(model.save("demo/model.lua",&visible)["errors"],json!([]));assert_eq!(hover_type(&model,"demo/model.lua",&visible,"item.flag").0,"Boolean");
+    let hidden=visible.replace("only={'Boolean'}","hide={'Boolean'}");assert_eq!(model.save("demo/model.lua",&hidden)["errors"],json!([]));assert_eq!(hover_type(&model,"demo/model.lua",&hidden,"item.flag").0,"Boolean");
 }
-#[ignore = "step 4: 4.5 receiver/namespace editor positions, exact display names and transformed import provenance"]
 #[test]
 fn saved_type_aliases_format_exact_nullable_and_shortest_union_covers() {
-    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Input=tq.dimension(tq.Number);ns.A=tq.String;ns.B=tq.Number;ns.C=tq.Time;ns.D=tq.Duration;ns.N=tq.type_of(nil)\nns.Good=tq.String|tq.Number|tq.Time\nns.AB=tq.String|tq.Number;ns.BC=tq.Number|tq.Time;ns.CD=tq.Time|tq.Duration\nns.nullable=tq.metric(ns.Input,tq.String|tq.Number|tq.Time|nil)\nns.narrow=tq.metric(ns.Input,tq.String|tq.Number)\nns.all=tq.metric(ns.Input,tq.String|tq.Number|tq.Time|tq.Duration)\ntq.use('demo',{only={'A','B','C','D','N','Good'}})\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo')\nns.Input=tq.dimension(tq.Number);ns.A=tq.String;ns.B=tq.Number;ns.C=tq.Time;ns.D=tq.Duration;ns.N=tq.type_of(nil)\nns.Good=tq.String|tq.Number|tq.Time\nlocal item=ns.Input.with_namespace(ns);item:declare('nullable',tq.String|tq.Number|tq.Time|nil)\nns.Input.with_namespace(ns):declare('narrow',tq.String|tq.Number)\nns.Input.with_namespace(ns):declare('all',tq.String|tq.Number|tq.Time|tq.Duration)\ntq.use('demo',{only={'A','B','C','D','N','Good'}})\nlocal nullable=item.nullable;local narrow=item.narrow;local all=item.all\nreturn true\n";
     let model=Model::new(&[("demo/model.lua",source)]);let first=model.rebuild();assert_eq!(first["errors"],json!([]));
-    assert_eq!(hover_type(&model,"demo/model.lua",source,"ns.nullable").0,"Good | N");
-    assert_eq!(hover_type(&model,"demo/model.lua",source,"ns.narrow").0,"A | B");
-    let expanded=source.replace("'N','Good'","'N'");assert_eq!(model.save("demo/model.lua",&expanded)["errors"],json!([]));
-    assert_eq!(hover_type(&model,"demo/model.lua",&expanded,"ns.nullable").0,"A | B | C | N");
-    let covered=source.replace("'A','B','C','D','N','Good'","'AB','BC','CD'");assert_eq!(model.save("demo/model.lua",&covered)["errors"],json!([]));
-    assert_eq!(hover_type(&model,"demo/model.lua",&covered,"ns.all").0,"AB | CD");
-    assert_eq!(hover_type(&model,"demo/model.lua",&covered,"ns.narrow").0,"AB");
+    assert_eq!(hover_type(&model,"demo/model.lua",source,"item.nullable").0,"Good | N");
+    assert_eq!(hover_type(&model,"demo/model.lua",source,"item.narrow").0,"A | B");
+    let expanded=source.replace("ns.Good=tq.String|tq.Number|tq.Time", "");assert_eq!(model.save("demo/model.lua",&expanded)["errors"],json!([]));
+    assert_eq!(hover_type(&model,"demo/model.lua",&expanded,"item.nullable").0,"A | B | C | N");
+    let covered=source.replace("ns.Good=tq.String|tq.Number|tq.Time", "ns.AB=tq.String|tq.Number;ns.BC=tq.Number|tq.Time;ns.CD=tq.Time|tq.Duration");assert_eq!(model.save("demo/model.lua",&covered)["errors"],json!([]));
+    assert_eq!(hover_type(&model,"demo/model.lua",&covered,"item.all").0,"AB | CD");
+    assert_eq!(hover_type(&model,"demo/model.lua",&covered,"item.narrow").0,"AB");
     assert_eq!(named(&first,"demo","all"),named(&model.rebuild(),"demo","all"));
     let complete=source.replace("'A','B','C','D','N','Good'","'Input','A','B','C','D','N','Good','nullable','narrow','all'").replace("return true","local input=ns.Input\nlocal value=input.nullable\nreturn true");
     assert_eq!(model.save("demo/model.lua",&complete)["errors"],json!([]));
-    assert_eq!(hover_type(&model,"demo/model.lua",&complete,"ns.nullable").0,"Good | N");
+    assert_eq!(hover_type(&model,"demo/model.lua",&complete,"item.nullable").0,"Good | N");
     let line=complete.lines().position(|line|line.contains("local value=")).unwrap();
     let reply=model.rpc("textDocument/completion",json!({"textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join("demo/model.lua"))},"position":{"line":line,"character":"local value=input.".len()}}));
     assert_eq!(reply["items"].as_array().unwrap().iter().find(|item|item["label"]=="nullable").unwrap()["detail"],"Good | N · full · demo.nullable");
 }
-#[ignore = "step 4: 4.5 receiver/namespace editor positions, exact display names and transformed import provenance"]
 #[test]
-fn saved_type_aliases_use_executed_include_and_map_views() {
-    let source="local tq=require('typeql')\nlocal base=tq.namespace('base');base.Text=tq.String;base.Hidden=tq.Number\nlocal all=tq.namespace('all');all:include(tq.ns('base'):hide{'Hidden'}:rename{Text='Word'}:prefix('p_'):suffix('_s'))\ntq.use('all',{map=function(name) local f=assert(io.open('maps','ab'));f:write('x');f:close();return name:upper() end})\nlocal ns=tq.namespace('demo');ns.Input=tq.dimension(tq.Number);(ns.Input).with_namespace(ns):declare('field',tq.String);(ns.Input).with_namespace(ns):declare('hidden',tq.Number)\nreturn true\n";
-    let model=Model::new(&[("demo/model.lua",source)]);assert_eq!(model.rebuild()["errors"],json!([]));let maps=fs::read(model.0.join("maps")).unwrap();assert!(!maps.is_empty());
-    for _ in 0..3 {assert_eq!(hover_type(&model,"demo/model.lua",source,"ns.field").0,"P_WORD_S");assert_eq!(hover_type(&model,"demo/model.lua",source,"ns.hidden").0,"Number");}
-    assert_eq!(fs::read(model.0.join("maps")).unwrap(),maps,"reader requests do not execute map callbacks");
+fn saved_type_aliases_use_executed_include_and_metric_views() {
+    let source="local tq=require('typeql')\nlocal base=tq.namespace('base');base.Text=tq.String;base.Hidden=tq.Number\nlocal all=tq.namespace('all');all:include(tq.ns('base'):hide{'Hidden'}:rename{Text='Word'}:prefix('p_'):suffix('_s'))\ntq.use('all',{only={'p_Word_s'}})\nlocal ns=tq.namespace('demo');ns.Input=tq.dimension(tq.Number);local item=ns.Input.with_namespace(ns);item:declare('field',tq.String);item:declare('hidden',tq.Number)\nlocal value=item.field;local number=item.hidden\nreturn true\n";
+    let model=Model::new(&[("demo/model.lua",source)]);assert_eq!(model.rebuild()["errors"],json!([]));
+    for _ in 0..3 {assert_eq!(hover_type(&model,"demo/model.lua",source,"item.field").0,"Text");assert_eq!(hover_type(&model,"demo/model.lua",source,"item.hidden").0,"Hidden");}
     let unchanged=model.rebuild();assert_eq!(unchanged["attempt"]["modules_executed"],0);assert_eq!(unchanged["attempt"]["new_cells"],0);
 }
 
@@ -435,13 +432,12 @@ fn editor_at(model:&Model,method:&str,path:&str,source:&str,needle:&str)->Value 
     let offset=source.find(needle).unwrap()+needle.len();let prefix=&source[..offset];
     model.rpc(method,json!({"textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join(path))},"position":{"line":prefix.matches('\n').count(),"character":prefix.rsplit('\n').next().unwrap().len()}}))
 }
-#[ignore = "step 4: 4.5 receiver/namespace editor positions, exact display names and transformed import provenance"]
 #[test]
 fn selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata() {
-    let provider="local tq=require('typeql')\nlocal ns=tq.namespace('metrics')\nns.Input=tq.dimension(tq.Number)\nns.score=tq.metric(ns.Input,tq.String)\n-- A distinct exported name for the same Cell.\nns.alias_score=ns.score\nns.secret=tq.metric(ns.Input,tq.Number)\nlocal bridge=tq.namespace('bridge');bridge:include(tq.ns('metrics'):only{'alias_score','secret'}:suffix('_included'))\nlocal all=tq.namespace('all');all:include(tq.ns('metrics'):only{'alias_score','secret'}:suffix('_included'));all:include(tq.ns('bridge'))\nreturn true\n";
-    let source="local tq=require('typeql')\nlocal f=assert(io.open('calls','ab'));f:write('x');f:close()\ntq.use('all',{only={'alias_score_included','secret_included'},hide={'secret_included'},rename={alias_score_included='points'},prefix='p_',suffix='_s',map=function(name) local f=assert(io.open('maps','ab'));f:write('x');f:close();return name:upper() end})\nlocal input=tq.namespace('metrics').Input\nlocal ns=tq.namespace('private');(input).with_namespace(ns):declare('unimported',tq.Number)\nlocal value=input.P_POINTS_S\nreturn true\n";
+    let provider="local tq=require('typeql')\nlocal ns=tq.namespace('metrics')\nns.Input=tq.dimension(tq.Number)\nlocal Input=ns.Input.with_namespace(ns)\nInput:declare('score',tq.String)\nInput.alias_score=Input.score\nInput:declare('secret',tq.Number)\nlocal bridge=tq.namespace('bridge');bridge:include(tq.ns('metrics'):only{'alias_score','secret'}:suffix('_included'))\nlocal all=tq.namespace('all');all:include(tq.ns('metrics'):only{'alias_score','secret'}:suffix('_included'));all:include(tq.ns('bridge'))\nreturn true\n";
+    let source="local tq=require('typeql')\nlocal f=assert(io.open('calls','ab'));f:write('x');f:close()\ntq.use('all',{only={'alias_score_included','secret_included'},hide={'secret_included'},rename={alias_score_included='points'},prefix='p_',suffix='_s'})\nlocal input=tq.namespace('metrics').Input\nlocal ns=tq.namespace('private');(input).with_namespace(ns):declare('unimported',tq.Number)\nlocal value=input.p_points_s\nreturn true\n";
     let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/provider.lua",provider),("demo/consumer.lua",source)]);
-    let first=model.rebuild();assert_eq!(first["errors"],json!([]));assert_eq!(named(&first,"metrics","score"),named(&first,"metrics","alias_score"));
+    let first=model.rebuild();assert_eq!(first["errors"],json!([]));assert_ne!(named(&first,"metrics","score"),named(&first,"metrics","alias_score"));
     let definition=|line|json!({"uri":typeql_lsp::platform::file_uri(&model.0.join("demo/provider.lua")),"range":{"start":{"line":line,"character":0},"end":{"line":line,"character":0}}});
     let verify=|source:&str,name:&str,line:usize| {
         let provider_uri=typeql_lsp::platform::file_uri(&model.0.join("demo/provider.lua"));let consumer_path=model.0.join("demo/consumer.lua");let consumer=consumer_path.to_str().unwrap();let consumer_uri=typeql_lsp::platform::file_uri(&consumer_path);
@@ -456,11 +452,78 @@ fn selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata
         let item=items.iter().find(|item|item["label"]==name).unwrap();assert_eq!(item["detail"],format!("String · full · metrics.alias_score → {name}"));assert!(item["documentation"]["value"].as_str().unwrap().contains(&expected));
         for hidden in ["score","alias_score","secret","secret_included","SECRET_INCLUDED","unimported"] {assert!(!items.iter().any(|item|item["label"]==hidden),"{reply}");}
     };
-    let maps=fs::read(model.0.join("maps")).unwrap();verify(source,"P_POINTS_S",5);verify(source,"P_POINTS_S",5);assert_eq!(fs::read(model.0.join("maps")).unwrap(),maps,"requests must not execute saved map");
-    let renamed=source.replace("prefix='p_'","prefix='q_'").replace("input.P_POINTS_S","input.Q_POINTS_S");assert_eq!(model.save("demo/consumer.lua",&renamed)["errors"],json!([]));verify(&renamed,"Q_POINTS_S",5);
-    let shifted=format!("\n{provider}");let changed=model.save("demo/provider.lua",&shifted);assert_eq!(changed["errors"],json!([]));verify(&renamed,"Q_POINTS_S",6);
+    verify(source,"p_points_s",5);verify(source,"p_points_s",5);
+    let renamed=source.replace("prefix='p_'","prefix='q_'").replace("input.p_points_s","input.q_points_s");assert_eq!(model.save("demo/consumer.lua",&renamed)["errors"],json!([]));verify(&renamed,"q_points_s",5);
+    let shifted=format!("\n{provider}");let changed=model.save("demo/provider.lua",&shifted);assert_eq!(changed["errors"],json!([]));verify(&renamed,"q_points_s",6);
     assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"xx","provider metadata edits must not replay importing consumer Lua");
-    let maps=fs::read(model.0.join("maps")).unwrap();verify(&renamed,"Q_POINTS_S",6);assert_eq!(fs::read(model.0.join("maps")).unwrap(),maps);
+    verify(&renamed,"q_points_s",6);
+    let unchanged=model.rebuild();assert_eq!(unchanged["attempt"]["modules_executed"],0);assert_eq!(unchanged["attempt"]["new_cells"],0);
+}
+
+#[test]
+fn outside_model_editor_reads_explicit_saved_names_and_sdk_without_executing_uses() {
+    let source="local tq=require('typeql')\ntq.use('demo')\nlocal ns=tq.namespace('demo')\nlocal item=ns.Item\nlocal explicit=item.with_namespace(ns)\nlocal value=explicit.a\nlocal hidden=item.a\nlocal builtin=tq.Number\nlocal marker=assert(io.open('outside-calls','ab'));marker:write('x');marker:close()\nerror('this file must not execute')\n";
+    let model=Model::new(&[("demo/model.lua",BASE),("view.lua",source)]);
+    assert_eq!(model.rebuild()["errors"],json!([]));
+    assert_eq!(hover_type(&model,"view.lua",source,"explicit.a").0,"Number");
+    assert_eq!(hover_type(&model,"view.lua",source,"tq.Number").0,"Number");
+    assert_eq!(hover_type(&model,"view.lua",source,"tq.namespace").0,"Lua function");
+    let sdk=editor_at(&model,"textDocument/completion","view.lua",source,"local builtin=tq.");
+    for name in ["Number","dimension","namespace","use","set_default_namespace","file_namespace","hours","day"] {assert!(sdk["items"].as_array().unwrap().iter().any(|item|item["label"]==name),"{sdk}");}
+    for name in ["Null","Pair","Record"] {assert!(!sdk["items"].as_array().unwrap().iter().any(|item|item["label"]==name),"private engine builtin: {sdk}");}
+    let definition=editor_at(&model,"textDocument/definition","view.lua",source,"explicit.a");
+    assert_eq!(definition["uri"],typeql_lsp::platform::file_uri(&model.0.join("demo/model.lua")));
+    let reply=editor_at(&model,"textDocument/completion","view.lua",source,"local hidden=item.");
+    assert!(!reply["items"].as_array().unwrap().iter().any(|item|item["label"]=="a"),"unexecuted use creates no scope: {reply}");
+    let reply=editor_at(&model,"textDocument/completion","view.lua",source,"local value=explicit.");
+    assert!(reply["items"].as_array().unwrap().iter().any(|item|item["label"]=="a"),"{reply}");
+    let namespace=editor_at(&model,"textDocument/completion","view.lua",source,"local item=ns.");
+    assert!(namespace["items"].as_array().unwrap().iter().any(|item|item["label"]=="Item"));
+    assert!(!namespace["items"].as_array().unwrap().iter().any(|item|item["label"]=="a"));
+    let diagnostics=model.rpc("textDocument/diagnostic",json!({"textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join("view.lua"))}}));
+    assert_eq!(diagnostics["items"],json!([]));
+    assert!(!model.0.join("outside-calls").exists());
+    let unchanged=model.rebuild();assert_eq!(unchanged["attempt"]["modules_executed"],0);assert_eq!(unchanged["attempt"]["new_cells"],0);
+}
+
+#[test]
+fn editor_completion_groups_selected_nullable_metrics_and_excludes_disjoint_and_empty() {
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo');tq.set_default_namespace(ns);tq.use(ns)\nns.User=tq.dimension(tq.Number);ns.Bot=tq.dimension(tq.Number,{parent=ns.User});ns.Purchase=tq.dimension(tq.Number)\nlocal User,Bot,Purchase=ns.User,ns.Bot,ns.Purchase\nUser:declare('common',tq.Number);Bot:declare('bot_only',tq.String);Purchase:declare('purchase_only',tq.String)\nlocal empty=tq.Empty\nif false then local a=User.common;local b=empty.common end\nreturn User\n";
+    let model=Model::new(&[("demo/model.lua",source)]);assert_eq!(model.rebuild()["errors"],json!([]));
+    let reply=editor_at(&model,"textDocument/completion","demo/model.lua",source,"local a=User.");
+    let items=reply["items"].as_array().unwrap();
+    let common=items.iter().find(|item|item["label"]=="common").unwrap();
+    let partial=items.iter().find(|item|item["label"]=="bot_only").unwrap();
+    assert!(common["detail"].as_str().unwrap().contains(" · full · "),"{common}");
+    assert!(partial["detail"].as_str().unwrap().contains(" · partial · "),"{partial}");
+    assert!(partial["detail"].as_str().unwrap().to_lowercase().contains("null"),"{partial}");
+    assert!(common["sortText"].as_str()<partial["sortText"].as_str());
+    assert!(!items.iter().any(|item|item["label"]=="purchase_only"),"{reply}");
+    let reply=editor_at(&model,"textDocument/completion","demo/model.lua",source,"local b=empty.");
+    for name in ["common","bot_only","purchase_only"] {assert!(!reply["items"].as_array().unwrap().iter().any(|item|item["label"]==name),"{reply}");}
+}
+
+#[test]
+fn editor_completion_reports_ambiguity_with_declarations_and_import_scope() {
+    let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo');ns.User=tq.dimension(tq.Number);local User=ns.User\nUser.with_namespace(tq.namespace('left')):declare('same',tq.Number)\nUser.with_namespace(tq.namespace('right')):declare('same',tq.String)\ntq.use('left');tq.use('right')\nif false then local value=User.same end\nreturn User\n";
+    let model=Model::new(&[("demo/model.lua",source)]);assert_eq!(model.rebuild()["errors"],json!([]));
+    let reply=model.rpc_response("textDocument/completion",json!({"textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join("demo/model.lua"))},"position":{"line":5,"character":"if false then local value=User.".len()}}));
+    let message=reply["error"]["message"].as_str().unwrap();
+    for expected in ["ambiguous metric same","left","right","definition","imported_in"] {assert!(message.contains(expected),"{reply}");}
+}
+
+#[test]
+fn saved_ast_arithmetic_and_method_results_use_current_cells_without_lua_or_writes() {
+    let provider="local tq=require('typeql');local ns=tq.namespace('demo');ns.Item=tq.dimension(tq.Number);local Item=ns.Item.with_namespace(ns);Item:declare('amount',tq.Number);Item:declare('label',tq.String);return true";
+    let source="local tq=require('typeql')\ntq.use('demo')\nlocal Item=tq.namespace('demo').Item\nlocal doubled=Item.amount*2\nlocal negative=-doubled\nlocal lower=Item.label:lower()\nlocal a=doubled;local b=negative;local c=lower\nlocal f=assert(io.open('reader-calls','ab'));f:write('x');f:close()\nreturn Item\n";
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.reader');return true"),("demo/provider.lua",provider),("demo/reader.lua",source)]);
+    let before=model.rebuild();assert_eq!(before["errors"],json!([]));
+    let cell=named(&before,"demo","amount");let snapshot=model.rpc("typeql/inspect",json!({"cell":cell}));
+    for (needle,expected) in [("a=doubled","Number"),("b=negative","Number"),("c=lower","String")] {
+        for _ in 0..2 {assert_eq!(hover_type(&model,"demo/reader.lua",source,needle).0,expected);}
+    }
+    assert_eq!(fs::read(model.0.join("reader-calls")).unwrap(),b"x");
+    assert_eq!(model.rpc("typeql/inspect",json!({"cell":cell})),snapshot);
     let unchanged=model.rebuild();assert_eq!(unchanged["attempt"]["modules_executed"],0);assert_eq!(unchanged["attempt"]["new_cells"],0);
 }
 

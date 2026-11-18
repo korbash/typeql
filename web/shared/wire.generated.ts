@@ -47,4 +47,4 @@ export type Result = { "columns": Array<Column>; "rows": Array<Array<unknown>>; 
 export type Catalog = Array<CatalogItem>;
 export type Databases = Array<Database>;
 export type ApiSession = { "token": string; "defaultDatabaseId": (string | null) };
-export type SavedAddress = { "cell": string; "namespace": string; "name": string };
+export type SavedAddress = { "cell": string; "namespace": string; "name": string; "domain"?: string };

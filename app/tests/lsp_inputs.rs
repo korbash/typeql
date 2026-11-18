@@ -286,9 +286,17 @@ return true
                 assert_eq!(result(id)["range"]["end"]["character"].as_u64().unwrap()-result(id)["range"]["start"]["character"].as_u64().unwrap(),3);
             }
             assert_eq!(result(41),result(9));
-            for id in [39,47] { assert!(result(id)["items"].as_array().unwrap().is_empty()); }
+            assert_eq!(result(39), &json!({"isIncomplete":false,"items":[]}));
+            assert_eq!(result(47), &json!({"isIncomplete":false,"items":[{"label":"Item","kind":7,"detail":"Item","sortText":"1_Item"}]}));
+            assert_eq!(result(45)["range"], json!({"start":{"line":4,"character":18},"end":{"line":4,"character":22}}));
+            let outside_hover=result(45)["contents"]["value"].as_str().unwrap();
+            assert!(outside_hover.starts_with("**dimension:** `Item`"),"{outside_hover}");
+            assert!(outside_hover.contains(&format!("Declared at [`Item`]({model_uri}#L5)")),"{outside_hover}");
+            assert!(outside_hover.contains(&format!("**Binding:** [`inputs.Item`]({model_uri}#L5)")),"{outside_hover}");
+            assert!(!outside_hover.contains("**Metrics**"),"{outside_hover}");
+            assert_eq!(result(46), &json!({"uri":model_uri,"range":{"start":{"line":4,"character":0},"end":{"line":4,"character":0}}}));
             assert!(result(43)["contents"]["value"].as_str().is_some_and(|s|s.contains("upper()") && s.contains("String") && s.contains("typeql.string")),"{}",result(43));
-            for id in [33,34,35,36,38,40,44,45,46] { assert!(result(id).is_null(),"{}",result(id)); }
+            for id in [33,34,35,36,38,40,44] { assert!(result(id).is_null(),"{}",result(id)); }
             let items=&replies.iter().find(|r|r["id"]==4).unwrap()["result"]["items"];
             assert!(items.as_array().unwrap().iter().any(|i|i["label"]=="renamed"),"{items}");
             for id in [6,7,11] {

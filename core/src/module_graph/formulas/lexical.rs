@@ -44,13 +44,24 @@ impl Graph {
         Ok(rows)
     }
     pub(in crate::module_graph) fn file_scope_names(&self,scope:&crate::scope::FileScope)->Result<(std::collections::BTreeSet<(crate::storage::CellNameKey,String)>,std::collections::BTreeSet<crate::storage::CellNameKey>)> {
-        crate::scope::visible_names(scope,None,|namespace| {
+        self.scope_inventory(scope,false)
+    }
+    pub(in crate::module_graph) fn object_scope_names(&self,scope:&crate::scope::FileScope)->Result<(std::collections::BTreeSet<(crate::storage::CellNameKey,String)>,std::collections::BTreeSet<crate::storage::CellNameKey>)> {
+        self.scope_inventory(scope,true)
+    }
+    // Object/type presentation uses original export names. It does not alter
+    // metric selection or infer a value family from an optional key domain.
+    fn scope_inventory(&self,scope:&crate::scope::FileScope,objects:bool)->Result<(std::collections::BTreeSet<(crate::storage::CellNameKey,String)>,std::collections::BTreeSet<crate::storage::CellNameKey>)> {
+        let mut scope=scope.clone();
+        if objects {for import in &mut scope.imports {import.views.clear();}}
+        crate::scope::visible_names(&scope,None,|namespace| {
             let mut members=Vec::new();let mut includes=Vec::new();
             let key=crate::storage::CellNameKey{domain:None,namespace:namespace.into(),name:"*".into()};
             for crate::semantic_plan::saved::NameBinding{name,cell,..} in crate::context::with(|c|c.store.cell_selector_bindings(&key))? {
                 if name.starts_with("@include/") {if let crate::semantic_plan::values::Value::Scope(scope)=crate::context::with(|c|c.store.cell_result_required(&cell))?.value {includes.extend(scope.imports);}}
-                else if name!="*" && !name.starts_with('@') {members.push(name);}
+                else if name!="*" && !name.starts_with('@') && (!objects || !name.contains('\0')) {members.push(name);}
             }
+            if objects {for import in &mut includes {import.views.clear();}}
             Ok((members,includes))
         })
     }

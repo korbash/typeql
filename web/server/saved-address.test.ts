@@ -13,3 +13,15 @@ test('saved Cell and exact Name roundtrip independently of source position',()=>
  assert.throws(()=>selectorFromUrl('/c/ff'));
  assert.throws(()=>selectorFromUrl('/e/7b7d'),/временно недоступны/);
 });
+test('same-name metric links preserve distinct declaration domains',()=>{
+ const base={cell:'ab'.repeat(32),namespace:'sample',name:'score'};
+ const addresses=['left','right'].map(domain=>{
+  const saved={...base,domain};
+  const url=objectAddress({saved});
+  assert.deepEqual(selectorFromUrl(url).saved,saved);
+  return url;
+ });
+ assert.notEqual(addresses[0],addresses[1]);
+ assert.notEqual(addresses[0],objectAddress({saved:base}));
+ for(const domain of ['', 'a\0b', 'x'.repeat(4097)])assert.throws(()=>objectAddress({saved:{...base,domain}}));
+});
