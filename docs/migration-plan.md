@@ -136,6 +136,61 @@ editor gate возвращён. Исторические physical позиции
 **Готово, когда:** схема совпадает с §8.1, число записей на правку одного объявления
 указано в отчёте.
 
+**3a. Бинарные ключи и строки графа.** Схема 42: `cells.formulas`,
+`cells.results`, `cells.users` и `cells.refcount` используют fixed 32-byte ключи;
+`cells.names` удалена, `names` и `names.users` адресуются UTF-8 байтами
+`namespace \0 name [\0 exact-domain]`. Namespace и семейство метрик читаются
+диапазонами; JSON-ключей и Option-обёртки кандидата больше нет. Formula, Candidate
+и User хранятся позиционно, их ссылки на Cell — binary; внешние JSON/Lua ссылки и
+канонический хеш формулы сохраняют прежнее написание. Result имеет позиционную
+обёртку. Вложенные `semantic_plan::values::{Value,StaticType,MetricPlan,Source}`,
+`scope::{FileScope,Import,View}` и `formula::{Expression,Metadata}` пока используют
+named MessagePack: Expression содержит tagged/flattened поля, Properties —
+пропускаемые optional-поля. Простое включение array-кодирования для них ломает
+декодирование; единый типизированный формат этих DTO остаётся в 5.4.
+
+Обычная фикстура `storage::cells::storage_tests::one_declaration_edit_has_ten_staged_records_and_two_membership_writes`:
+два независимых литерала `fixture.x=1`, `fixture.y=10`; замена только x на 2,
+retarget его единственного кандидата, GC старой ячейки, один commit. Измерено
+10 staged record mutations: formulas 2, results 2, users 2, refcount 2, names 1,
+meta 1; ещё 2 redb insert/remove в `multimaps.members:cells.users`, итого 12.
+Это число записей/удалений строк, не страниц redb и не замер задержки. Исходник
+фикстуры фиксирует весь состав; Lua/парсинг и пользовательские файлы здесь не
+участвуют. Исторические 2k/20k fixtures и пороги сохранены для шага 7.
+
+Новые проверки: бинарный reopen/alias source/владелец; точные диапазоны a/aa,
+x/xy, domains d/dd, пустой prefix и Unicode; старшая/младшая схема и иной engine
+с несовместимыми типами старых таблиц — полный reset, затем rebuild/reopen;
+rollback pending/Names/users/GC и успешный retry; число записей обычной правки.
+Existing users/GC/rollback/module ownership suites
+и read-only saved-return/Explorer остаются обязательными проверками. NUL в
+namespace уже запрещён `spec/namespaces_spec.lua`; пользовательские имена уже
+проходят identifier validation. Storage не сужает этот контракт.
+
+**Остаток после 3a; 3b начинается от merged main.** Схема ещё не совпадает
+полностью с §8.1. Полный текущий реестр — `core/src/storage/tables.rs`:
+
+| Таблицы/данные | Живые чтения и записи; следующая замена |
+|---|---|
+| `meta`, `files.pending`, Cells, `names`, `names.users`, `cells.calls` | Целевые данные; `cells.calls` ещё переименовать в `calls`; вложенные result DTO — 5.4. Одна staged транзакция, dedup users/refcount, NameKey exports и reset mismatch уже существовали до 3a. |
+| `files`, `files.by_path` | `Store::file/source_record/input_files`, `SavedFiles`; заменить u64/id-index на path-keyed files в 3b. |
+| `modules.by_name`, Module в `objects` | `modules::{evaluate,module_inventory,module_closure}`, `module_export_names/set_module_export_names`; выделить целевую modules без object-directory в 3b. |
+| Scope через Names; `objects` Scope/Binding/Function | `storage::evaluate(scope/bind/function)`, `names`, `facade::directory`; читать file Scope/Modules/Names в 3b. Код и callable metadata — входы исполнения, не копия результатов Cells. |
+| `declarations.positions/carriers`, `sources.objects/regions/by_object/by_file/symbols`, `modules.by_file` | `source::{record_owned_region,record_name_region,source_record}`, `source_export_names/module_closure`, `codec::{stored,restored}`; Name owners и место обращения свести к `regions`/`regions.by_file`, сохранить диагностику и навигацию в 3b. Native carriers физического kernel уходят в 5.1. |
+| `objects.by_name` | `facade::directory/directory_insert`, `definitions_put` (catalog), `storage::names` и scope bind/removal; производные directory/catalog reads из Names/Scope/Modules — 3b. |
+| `objects.by_selector` | `find_selected_id/selected_id`, `declarations_get`, `registry_forget`, module/code metadata; derived declaration Group directories — 3b, исполнительные module/call keys перенести в целевые таблицы, а не удалить входы. |
+| `objects.by_role_key` | `lookup/keys/bind/reserve/intern_handle`; смешивает native входы и presentation identity. Разделять по роли: Group/catalog copies — 3b; physical plans/metrics/sources и Arena expressions — 5.1; Lua facade identity — 5.4; Set/facts — 5.6. |
+| `objects.by_formula`, `objects.formula_key` | `find_formula/formula_identity/bind_formula`, `Arena::intern/flush`, `sources::Store::intern`, `codec::snapshot_source`; native expression/source interning ещё нужен physical kernel (5.1), остаток identity — 5.4. Это не только индекс текущих Cells. |
+| `objects.type_key` | `codec::type_name`, `Store::hydrate`, запись `bind(Role::Set)`; фактический вход `sets::Engine`, удаление с ним — 5.6. |
+| `objects`, `ObjectMap` | `arena`, `catalog`, `sources`, `sets` через `load/save/flush`; `ObjectMap::decoded` дублирует сохранённые записи (убрать 3b). `pending/dirty/ephemeral` — изменяемые промежуточные native входы; нельзя удалить вместе с decoded до 5.1/5.6. Project catalogues уже читаются из Names; `CoreContext::views` — временные transport projections, не таблица redb. |
+| `multimaps.indexed`, `multimaps.members:*` | `ReadSnapshot::new`, `membership_index`, `memory_multi`, `MultiTable::contains`; запись/удаление `WriteTransaction::open_multimap_table/delete_multimap_table`, `IndexedMulti` insert/remove/remove_all, `publish_staged/apply_multi`. Дублируют каждый multimap, включая users. У redb 4.4 нет value-search API для read-only multimap; простое удаление индекса включает линейный fallback contains. В 3b заменить staging membership-проверку целиком и удалить обе служебные таблицы; второй индекс графа не сохранять. |
+
+Схема §8.1 считается выполненной только после удаления всех этих остатков,
+включая явно переданные 5.1/5.4/5.6 native inputs. Новых ignores/skips в 3a нет;
+отложенные step-5 проверки эта порция не включает.
+Сравнение существующего результата в `cell_complete` ещё декодирует значение
+для canonical comparison; заменить сравнением компактных байтов в 3b (§8.2).
+
 ### Шаг 5. Граница Lua — Rust и привязки
 
 Цель: архитектура §3.10, §4, §6.5; [reverse-sources.md](reverse-sources.md).

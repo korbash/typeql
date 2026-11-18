@@ -51,6 +51,7 @@ fn main() {
     for path in [
         "src/storage.rs",
         "src/storage/cells.rs",
+        "src/storage/cells/codec.rs",
         "src/storage/calls.rs",
         "src/storage/calls/outputs.rs",
         "src/semantic_plan.rs",

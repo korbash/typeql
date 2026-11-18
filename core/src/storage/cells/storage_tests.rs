@@ -1,0 +1,296 @@
+use super::*;
+use serde_json::json;
+
+fn literal(db: &Store, value: u64) -> CellId {
+    let formula = Formula {
+        operation: "storage-fixture".into(),
+        inputs: vec![],
+        literals: json!(value),
+    };
+    let cell = db.cell_put(&formula).unwrap();
+    db.cell_complete(&cell, &super::test_result(json!(value)))
+        .unwrap();
+    cell
+}
+fn candidate(cell: &CellId) -> Name {
+    Name {
+        cell: cell.clone(),
+        source: None,
+        metadata: json!({"declared_by":"fixture"}),
+    }
+}
+fn path() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "typeql-binary-{}-{}.redb",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ))
+}
+
+#[test]
+fn binary_graph_reopens_with_exact_alias_owners_and_compact_rows() {
+    let path = path();
+    let cell;
+    let key = NameKey {
+        namespace: "имя/😀".into(),
+        name: "x".into(),
+        domain: Some("exact-domain".into()),
+    };
+    {
+        let db = Store::open(&path).unwrap();
+        cell = literal(&db, 1);
+        db.cell_bind(&key.namespace, &key.storage_name(), &candidate(&cell))
+            .unwrap();
+        let mut alias = candidate(&cell);
+        alias.source = Some(key.clone());
+        alias.metadata["declared_by"] = json!("alias-owner");
+        db.cell_bind("aliases", "x", &alias).unwrap();
+        db.commit().unwrap();
+        let database = db.database.borrow();
+        let tx = database.as_ref().unwrap().begin_read().unwrap();
+        let formulas = tx.open_table(CELLS).unwrap();
+        let bytes = formulas.get(&cell.bytes().unwrap()).unwrap().unwrap();
+        assert_eq!(
+            bytes.value()[0],
+            0x93,
+            "formula envelope has three positional fields"
+        );
+        assert!(formulas.get(&cell.bytes().unwrap()).unwrap().is_some());
+        assert!(matches!(
+            tx.open_table(TableDefinition::<&str, &[u8]>::new("cells.names")),
+            Err(redb::TableError::TableDoesNotExist(_))
+        ));
+        let names = tx.open_table(CELL_NAMES).unwrap();
+        let row = names.get(key.storage_key().as_slice()).unwrap().unwrap();
+        assert_eq!(
+            &row.value()[..3],
+            &[0x93, 0xc4, 32],
+            "candidate starts with a binary CellId"
+        );
+    }
+    {
+        let db = Store::open(&path).unwrap();
+        let alias = db.cell_name("aliases", "x").unwrap().unwrap();
+        assert_eq!(alias.source, Some(key.clone()));
+        assert_eq!(alias.cell, cell);
+        assert_eq!(db.cell_refcount(&cell).unwrap(), 2);
+        assert_eq!(db.cell_users(&cell).unwrap().len(), 2);
+        assert_eq!(
+            db.name_users(&key).unwrap(),
+            vec![User::Name {
+                key: NameKey::stored("aliases", "x"),
+                declared_by: "alias-owner".into()
+            }]
+        );
+        assert_eq!(
+            test_value(&db.cell_result_required(&cell).unwrap().value),
+            json!(1)
+        );
+        assert_eq!(db.stats()["write_transactions"], 0);
+        db.abort().unwrap();
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn namespace_and_metric_ranges_separate_prefixes_domains_and_unicode() {
+    let db = Store::memory().unwrap();
+    assert!(db.cell_formula(&CellId("a".into())).unwrap().is_none());
+    assert!(db.cell_result(&CellId("a".into())).unwrap().is_none());
+    let cell = literal(&db, 1);
+    let names = [
+        ("", "empty-scope"),
+        ("a", "x"),
+        ("a", "xy"),
+        ("aa", "x"),
+        ("a", "x\0d"),
+        ("a", "x\0dd"),
+        ("a", "xy\0d"),
+        ("a", "\u{10ffff}"),
+        ("a\u{10ffff}", "x"),
+        ("😀", "имя"),
+    ];
+    for (namespace, name) in names {
+        db.cell_bind(namespace, name, &candidate(&cell)).unwrap();
+    }
+    db.commit().unwrap();
+    db.begin().unwrap();
+    assert_eq!(db.cell_names().unwrap().len(), names.len());
+    assert_eq!(db.cell_members("").unwrap().len(), 1);
+    assert_eq!(db.cell_members("a").unwrap().len(), 6);
+    assert_eq!(db.cell_members("aa").unwrap().len(), 1);
+    assert_eq!(db.cell_members("😀").unwrap()[0].0, "имя");
+    let family = NameKey {
+        namespace: "a".into(),
+        name: "x".into(),
+        domain: Some("*".into()),
+    };
+    assert_eq!(
+        db.cell_selector_bindings(&family)
+            .unwrap()
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["x\0d", "x\0dd"]
+    );
+    assert!(db.cell_name("a", "x\0missing").unwrap().is_none());
+    assert!(db.cell_name("a", "x\0d").unwrap().is_some());
+    db.cell_names_begin();
+    db.cell_unbind("a", "x\0d").unwrap();
+    db.cell_bind("a", "x\0😀", &candidate(&cell)).unwrap();
+    assert_eq!(
+        db.cell_selector_bindings(&family)
+            .unwrap()
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["x\0dd", "x\0😀"]
+    );
+    db.abort().unwrap();
+    db.begin().unwrap();
+    assert!(db.cell_name("a", "x\0d").unwrap().is_some());
+    assert!(db.cell_name("a", "x\0😀").unwrap().is_none());
+}
+
+#[test]
+fn schema_or_engine_mismatch_drops_old_key_types_without_decoding_rows() {
+    for mismatch in ["older", "newer", "engine"] {
+        let path = path();
+        {
+            let db = Store::open(&path).unwrap();
+            db.abort().unwrap();
+            let database = db.database.borrow();
+            let tx = database.as_ref().unwrap().begin_write().unwrap();
+            {
+                use redb::ReadableTable;
+                let mut meta = tx.open_table(META).unwrap();
+                let mut project: Project =
+                    decode(meta.get("project").unwrap().unwrap().value()).unwrap();
+                match mismatch {
+                    "older" => project.schema_version = SCHEMA_VERSION - 1,
+                    "newer" => project.schema_version = SCHEMA_VERSION + 1,
+                    _ => project.engine_hash = "other-engine".into(),
+                }
+                meta.insert("project", encode(&project).unwrap().as_slice())
+                    .unwrap();
+            }
+            tx.delete_table(CELLS).unwrap();
+            tx.open_table(TableDefinition::<&str, &[u8]>::new("cells.formulas"))
+                .unwrap()
+                .insert("hex-key", b"unreadable-row".as_slice())
+                .unwrap();
+            tx.open_table(TableDefinition::<&str, &[u8]>::new("cells.names"))
+                .unwrap()
+                .insert("json-key", b"unreadable-row".as_slice())
+                .unwrap();
+            tx.commit().unwrap();
+        }
+        let db = Store::open(&path).unwrap();
+        assert!(db.cell_names().unwrap().is_empty());
+        let cell = literal(&db, 1);
+        db.cell_bind("rebuilt", "x", &candidate(&cell)).unwrap();
+        db.commit().unwrap();
+        drop(db);
+        let db = Store::open(&path).unwrap();
+        assert!(db.cell_name("rebuilt", "x").unwrap().is_some());
+        db.abort().unwrap();
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn one_declaration_edit_has_ten_staged_records_and_two_membership_writes() {
+    let db = Store::memory().unwrap();
+    let old = literal(&db, 1);
+    let untouched = literal(&db, 10);
+    db.cell_bind("fixture", "x", &candidate(&old)).unwrap();
+    db.cell_bind("fixture", "y", &candidate(&untouched))
+        .unwrap();
+    db.commit().unwrap();
+    db.start_command().unwrap();
+    let new = literal(&db, 2);
+    db.cell_retarget_candidate(&NameKey::stored("fixture", "x"), "fixture", &old, &new)
+        .unwrap();
+    db.cell_collect_garbage().unwrap();
+    db.commit().unwrap();
+    let stats = db.stats();
+    assert_eq!(stats["writes"], 10, "{stats}");
+    assert_eq!(
+        stats["write_tables"],
+        json!({"cells.formulas":2,"cells.results":2,"cells.users":2,"cells.refcount":2,"names":1,"meta":1})
+    );
+    // apply_multi also inserts/removes one multimaps.members:cells.users record
+    // per edge; the two operations are additional to these staged records.
+    {
+        let database = db.database.borrow();
+        let tx = database.as_ref().unwrap().begin_read().unwrap();
+        let members = tx
+            .open_table(TableDefinition::<(&[u8], &[u8]), u8>::new(
+                "multimaps.members:cells.users",
+            ))
+            .unwrap();
+        let user = codec::user(&User::Name {
+            key: NameKey::stored("fixture", "x"),
+            declared_by: "fixture".into(),
+        })
+        .unwrap();
+        assert!(members
+            .get((old.bytes().unwrap().as_slice(), user.as_slice()))
+            .unwrap()
+            .is_none());
+        assert!(members
+            .get((new.bytes().unwrap().as_slice(), user.as_slice()))
+            .unwrap()
+            .is_some());
+    }
+    db.begin().unwrap();
+    assert!(db.cell_formula(&old).unwrap().is_none());
+    assert_eq!(
+        db.cell_name("fixture", "y").unwrap().unwrap().cell,
+        untouched
+    );
+    assert_eq!(db.cell_refcount(&new).unwrap(), 1);
+}
+
+#[test]
+fn failed_binary_graph_rebuild_keeps_pending_and_published_names_until_retry() {
+    let db = Store::memory().unwrap();
+    let old = literal(&db, 1);
+    db.cell_bind("fixture", "x", &candidate(&old)).unwrap();
+    db.commit().unwrap();
+    let path = path().with_extension("lua");
+    std::fs::write(&path, "return 2\n").unwrap();
+    let files = db.saved_files().unwrap();
+    files.record(&path, None).unwrap();
+    let pending = files.pending().unwrap();
+    assert_eq!(pending.len(), 1);
+    let key = NameKey::stored("fixture", "x");
+    db.begin().unwrap();
+    let new = literal(&db, 2);
+    db.cell_retarget_candidate(&key, "fixture", &old, &new)
+        .unwrap();
+    db.complete_saved(&pending).unwrap();
+    db.cell_collect_garbage().unwrap();
+    db.abort().unwrap();
+    assert_eq!(files.pending().unwrap(), pending);
+    assert_eq!(files.revision().unwrap(), 0);
+    db.begin().unwrap();
+    assert_eq!(db.cell_name("fixture", "x").unwrap().unwrap().cell, old);
+    assert_eq!(db.cell_refcount(&old).unwrap(), 1);
+    assert!(db.cell_formula(&new).unwrap().is_none());
+    let new = literal(&db, 2);
+    db.cell_retarget_candidate(&key, "fixture", &old, &new)
+        .unwrap();
+    db.complete_saved(&pending).unwrap();
+    db.cell_collect_garbage().unwrap();
+    db.commit().unwrap();
+    assert!(files.pending().unwrap().is_empty());
+    assert_eq!(files.revision().unwrap(), 1);
+    db.begin().unwrap();
+    assert_eq!(db.cell_name("fixture", "x").unwrap().unwrap().cell, new);
+    std::fs::remove_file(path).unwrap();
+}

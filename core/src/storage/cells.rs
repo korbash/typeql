@@ -3,21 +3,36 @@
 use super::*;
 use serde_json::Value;
 mod names;
+mod codec;
 mod project;
 pub(super) mod users;
 mod wave;
+#[cfg(test)]
+mod storage_tests;
 pub(super) use names::Draft as NameDraft;
 pub(crate) use project::{
     PROJECT_DECLARATIONS, PROJECT_MATERIALIZATIONS, PROJECT_MODELS, PROJECT_NAMESPACES,
 };
 pub(crate) use wave::Wave;
 
-pub(super) const CELLS: TableDefinition<&str, &[u8]> = TableDefinition::new("cells.formulas");
-pub(super) const RESULTS: TableDefinition<&str, &[u8]> = TableDefinition::new("cells.results");
-pub(super) const CELL_NAMES: TableDefinition<&str, &[u8]> = TableDefinition::new("cells.names");
+pub(super) const CELLS: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("cells.formulas");
+pub(super) const RESULTS: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("cells.results");
+pub(super) const CELL_NAMES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("names");
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(crate) struct CellId(pub String);
+impl CellId {
+    /// Hex is a transport spelling only; all persisted graph keys are SHA-256 bytes.
+    fn bytes(&self) -> Result<[u8; 32]> {
+        let mut bytes = [0; 32];
+        if self.0.len() != 64 { return Err("invalid cell ID".into()); }
+        for (byte, pair) in bytes.iter_mut().zip(self.0.as_bytes().chunks_exact(2)) {
+            let text = std::str::from_utf8(pair).map_err(|_| crate::CoreError::Invalid("invalid cell ID".into()))?;
+            *byte = u8::from_str_radix(text, 16).map_err(|_| crate::CoreError::Invalid("invalid cell ID".into()))?;
+        }
+        Ok(bytes)
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct NameKey {
     #[serde(default, skip_serializing_if="Option::is_none")]
@@ -31,6 +46,9 @@ impl NameKey {
         Self{namespace:namespace.into(),name:name.into(),domain}
     }
     pub(crate) fn storage_name(&self)->String {match &self.domain {Some(domain)=>format!("{}\0{domain}",self.name),None=>self.name.clone()}}
+    fn storage_key(&self) -> Vec<u8> {
+        format!("{}\0{}", self.namespace, self.storage_name()).into_bytes()
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum Input {
@@ -80,11 +98,11 @@ impl Store {
                 }
             }
         }
-        let data = encode(formula)?;
+        let data = codec::formula(formula)?;
         self.write(|tx| {
             tx.open_table(CELLS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .insert(id.0.as_str(), data.as_slice())
+                .insert(&id.bytes()?, data.as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             self.row_writes.set(self.row_writes.get() + 1);
             self.row_write_bytes
@@ -98,26 +116,30 @@ impl Store {
         Ok(id)
     }
     pub(crate) fn cell_formula(&self, id: &CellId) -> Result<Option<Formula>> {
+        // Transport probes may carry a non-cell key (for example a namespace).
+        // Such a key has no row; only writes require a valid SHA-256 identity.
+        let Ok(key) = id.bytes() else { return Ok(None) };
         read!(self, tx, {
             let table = tx
                 .open_table(CELLS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             table
-                .get(id.0.as_str())
+                .get(&key)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|data| decode(data.value()))
+                .map(|data| codec::read_formula(data.value()))
                 .transpose()
         })
     }
     pub(crate) fn cell_result(&self, id: &CellId) -> Result<Option<CellResult>> {
+        let Ok(key) = id.bytes() else { return Ok(None) };
         read!(self, tx, {
             let table = tx
                 .open_table(RESULTS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             table
-                .get(id.0.as_str())
+                .get(&key)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|data| decode(data.value()))
+                .map(|data| codec::read_result(data.value()))
                 .transpose()
         })
     }
@@ -143,11 +165,11 @@ impl Store {
             }
             return Ok(());
         }
-        let data = encode(result)?;
+        let data = codec::result(result)?;
         self.write(|tx| {
             tx.open_table(RESULTS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .insert(id.0.as_str(), data.as_slice())
+                .insert(&id.bytes()?, data.as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             self.row_writes.set(self.row_writes.get() + 1);
             self.row_write_bytes

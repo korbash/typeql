@@ -127,7 +127,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 41; // Source regions follow logical Name owners as well as native object positions.
+const SCHEMA_VERSION: u32 = 42; // Binary graph keys and compact positional Cell/Name/User rows.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 12; // Direct alias candidates retain their selected source Name; old stores rebuild.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");

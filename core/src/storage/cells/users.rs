@@ -2,11 +2,11 @@
 use super::*;
 use serde_json::json;
 use std::collections::BTreeMap;
-pub(in crate::storage) const CELL_USERS: MultimapTableDefinition<&str, &[u8]> =
+pub(in crate::storage) const CELL_USERS: MultimapTableDefinition<&[u8; 32], &[u8]> =
     MultimapTableDefinition::new("cells.users");
-pub(in crate::storage) const NAME_USERS: MultimapTableDefinition<(&str, &str), &[u8]> =
+pub(in crate::storage) const NAME_USERS: MultimapTableDefinition<&[u8], &[u8]> =
     MultimapTableDefinition::new("names.users");
-pub(in crate::storage) const REFCOUNT: TableDefinition<&str, u64> =
+pub(in crate::storage) const REFCOUNT: TableDefinition<&[u8; 32], u64> =
     TableDefinition::new("cells.refcount");
 
 /// Direct observations exist only to detach the previous ModuleUser edges.
@@ -236,7 +236,7 @@ impl Store {
             Ok(tx
                 .open_table(REFCOUNT)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .get(id.0.as_str())
+                .get(&id.bytes()?)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .map_or(0, |r| r.value()))
         })
@@ -251,7 +251,7 @@ impl Store {
         self.write(|tx| {
             tx.open_table(REFCOUNT)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .insert(id.0.as_str(), count)
+                .insert(&id.bytes()?, count)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             self.row_writes.set(self.row_writes.get() + 1);
             self.changed.set(true);
@@ -266,10 +266,10 @@ impl Store {
         read!(self, tx, {
             tx.open_multimap_table(CELL_USERS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .get(id.0.as_str())
+                .get(&id.bytes()?)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .map(|r| {
-                    decode(
+                    codec::read_user(
                         r.map_err(|e| crate::CoreError::Storage(e.to_string()))?
                             .value(),
                     )
@@ -281,10 +281,10 @@ impl Store {
         read!(self, tx, {
             tx.open_multimap_table(NAME_USERS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .get((key.namespace.as_str(), key.storage_name().as_str()))
+                .get(key.storage_key().as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .map(|r| {
-                    decode(
+                    codec::read_user(
                         r.map_err(|e| crate::CoreError::Storage(e.to_string()))?
                             .value(),
                     )
@@ -302,17 +302,17 @@ impl Store {
         self.cell_remove_user(&Input::Cell(id.clone()), &User::Module(module.into()))
     }
     pub(super) fn cell_add_user(&self, input: &Input, user: &User) -> Result<()> {
-        let data = encode(user)?;
+        let data = codec::user(user)?;
         let existed = self.write(|tx| {
             let existed = match input {
                 Input::Cell(id) => tx
                     .open_multimap_table(CELL_USERS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .insert(id.0.as_str(), data.as_slice()),
+                    .insert(&id.bytes()?, data.as_slice()),
                 Input::Name(key) => tx
                     .open_multimap_table(NAME_USERS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .insert((key.namespace.as_str(), key.storage_name().as_str()), data.as_slice()),
+                    .insert(key.storage_key().as_slice(), data.as_slice()),
             }
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             if !existed {
@@ -331,17 +331,17 @@ impl Store {
         Ok(())
     }
     pub(super) fn cell_remove_user(&self, input: &Input, user: &User) -> Result<()> {
-        let data = encode(user)?;
+        let data = codec::user(user)?;
         let removed = self.write(|tx| {
             let removed = match input {
                 Input::Cell(id) => tx
                     .open_multimap_table(CELL_USERS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .remove(id.0.as_str(), data.as_slice()),
+                    .remove(&id.bytes()?, data.as_slice()),
                 Input::Name(key) => tx
                     .open_multimap_table(NAME_USERS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .remove((key.namespace.as_str(), key.storage_name().as_str()), data.as_slice()),
+                    .remove(key.storage_key().as_slice(), data.as_slice()),
             }
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             if removed {
@@ -385,15 +385,15 @@ impl Store {
             self.write(|tx| {
                 tx.open_table(CELLS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .remove(id.0.as_str())
+                    .remove(&id.bytes()?)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 tx.open_table(RESULTS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .remove(id.0.as_str())
+                    .remove(&id.bytes()?)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 tx.open_table(REFCOUNT)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .remove(id.0.as_str())
+                    .remove(&id.bytes()?)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 self.row_writes.set(self.row_writes.get() + 3);
                 self.changed.set(true);

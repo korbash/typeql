@@ -543,27 +543,26 @@ impl Store {
                 },
             )?;
         }
-        let key = serde_json::to_string(&(scope, name))
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        let key = NameKey::stored(scope, name).storage_key();
         let mut stored=values.first().cloned();
         if let Some(value)=stored.as_mut() {self.position_definition(&mut value.metadata,true)?;}
-        let data = encode(&stored)?;
+        let data = stored.as_ref().map(codec::candidate).transpose()?;
         self.write(|tx| {
             let mut table = tx
                 .open_table(CELL_NAMES)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             if values.is_empty() {
                 table
-                    .remove(key.as_str())
+                    .remove(key.as_slice())
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             } else {
                 table
-                    .insert(key.as_str(), data.as_slice())
+                    .insert(key.as_slice(), data.as_ref().ok_or("missing name candidate")?.as_slice())
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             }
             self.row_writes.set(self.row_writes.get() + 1);
             self.row_write_bytes
-                .set(self.row_write_bytes.get() + data.len() as u64);
+                .set(self.row_write_bytes.get() + data.as_ref().map_or(0, Vec::len) as u64);
             self.changed.set(true);
             Ok(())
         })
@@ -687,8 +686,7 @@ impl Store {
         self.cell_bind_error(&key,Name{source:None,cell:cell.clone(),metadata})
     }
     fn cell_error_names(&self) -> Result<Vec<(String, String, Name)>> {
-        let (lower, upper) = (ERRORS.to_owned(), format!("{ERRORS}\u{10ffff}"));
-        self.cell_name_range(&format!("[\"{lower}"), &format!("[\"{upper}"))
+        self.cell_name_prefix(ERRORS.as_bytes())
     }
     pub(crate) fn cell_unbind(&self, scope: &str, name: &str) -> Result<()> {
         self.cell_replace_candidates(scope, name, Vec::new())
@@ -717,31 +715,32 @@ impl Store {
         Ok(rows.into_iter().collect::<BTreeSet<_>>().into_iter().collect())
     }
     fn cell_metric_family(&self,namespace:&str,name:&str)->Result<Vec<(String,Name)>> {
-        let encoded=serde_json::to_string(&format!("{name}\0")).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
-        let prefix=format!("[{},{}",serde_json::to_string(namespace).map_err(|e|crate::CoreError::Storage(e.to_string()))?,encoded.trim_end_matches('"'));
-        Ok(self.cell_name_range(&prefix,&format!("{prefix}\u{10ffff}"))?.into_iter().map(|(_,name,value)|(name,value)).collect())
+        let prefix = format!("{namespace}\0{name}\0").into_bytes();
+        Ok(self.cell_name_prefix(&prefix)?.into_iter().map(|(_,name,value)|(name,value)).collect())
     }
     pub(crate) fn cell_members(&self, scope: &str) -> Result<Vec<(String, Name)>> {
-        let prefix = format!(
-            "[{},",
-            serde_json::to_string(scope).map_err(|e| crate::CoreError::Storage(e.to_string()))?
-        );
+        let prefix = format!("{scope}\0").into_bytes();
         Ok(self
-            .cell_name_range(&prefix, &format!("{prefix}\u{10ffff}"))?
+            .cell_name_prefix(&prefix)?
             .into_iter()
             .map(|(_, name, value)| (name, value))
             .collect())
     }
-    fn cell_name_range(&self, lower: &str, upper: &str) -> Result<Vec<(String, String, Name)>> {
+    fn cell_name_prefix(&self, prefix: &[u8]) -> Result<Vec<(String, String, Name)>> {
+        // Name components are UTF-8, so 0xff is above every possible suffix.
+        let mut upper = prefix.to_vec();
+        upper.push(0xff);
+        self.cell_name_range(prefix, &upper)
+    }
+    fn cell_name_range(&self, lower: &[u8], upper: &[u8]) -> Result<Vec<(String, String, Name)>> {
         let mut names = BTreeMap::<_, Option<Name>>::new();
         for (scope, name, value) in self.cell_saved_range(lower, upper)? {
             names.insert((scope, name),Some(value));
         }
         if let Some(draft) = self.name_draft.borrow().as_ref() {
             for (key, values) in &draft.names {
-                let encoded = serde_json::to_string(key)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                if lower <= encoded.as_str() && encoded.as_str() < upper {
+                let encoded = NameKey::stored(&key.0, &key.1).storage_key();
+                if lower <= encoded.as_slice() && encoded.as_slice() < upper {
                     names.insert(key.clone(), values.clone());
                 }
             }
@@ -755,7 +754,7 @@ impl Store {
             })
             .collect())
     }
-    fn cell_saved_range(&self, lower: &str, upper: &str) -> Result<Vec<(String, String, Name)>> {
+    fn cell_saved_range(&self, lower: &[u8], upper: &[u8]) -> Result<Vec<(String, String, Name)>> {
         read!(self, tx, {
             let table = tx
                 .open_table(CELL_NAMES)
@@ -766,21 +765,17 @@ impl Store {
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
             {
                 let (key, data) = item.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                let (scope, name): (String, String) = serde_json::from_str(key.value())
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                let mut values: Option<Name> = decode(data.value())?;
-                if let Some(value)=values.as_mut() {self.position_definition(&mut value.metadata,false)?;}
-                rows.extend(
-                    values
-                        .into_iter()
-                        .map(|value| (scope.clone(), name.clone(), value)),
-                );
+                let key = std::str::from_utf8(key.value()).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                let (scope, name) = key.split_once('\0').ok_or("invalid name key")?;
+                let mut value = codec::read_candidate(data.value())?;
+                self.position_definition(&mut value.metadata,false)?;
+                rows.push((scope.into(), name.into(), value));
             }
             Ok(rows)
         })
     }
     pub(crate) fn cell_names(&self) -> Result<Vec<(String, String, Name)>> {
-        self.cell_name_range("", "\u{10ffff}")
+        self.cell_name_prefix(&[])
     }
     pub(crate) fn cell_candidates(&self, scope: &str, name: &str) -> Result<Vec<Name>> {
         if scope != "@sdk" {
@@ -806,16 +801,14 @@ impl Store {
         scope: &str,
         name: &str,
     ) -> Result<Vec<Name>> {
-        let key = serde_json::to_string(&(scope, name))
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+        let key = NameKey::stored(scope, name).storage_key();
         let mut values: Option<Name>=read!(self, tx, {
             tx.open_table(CELL_NAMES)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .get(key.as_str())
+                .get(key.as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|data| decode(data.value()))
+                .map(|data| codec::read_candidate(data.value()))
                 .transpose()
-                .map(|value| value.unwrap_or_default())
         })?;
         if let Some(value)=values.as_mut() {self.position_definition(&mut value.metadata,false)?;}
         Ok(values.into_iter().collect())

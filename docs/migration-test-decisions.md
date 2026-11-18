@@ -1759,3 +1759,48 @@ independent SDK/cyclic-import regression — **1 passed**. Официальны�
 **60440 / 23690 / 6810 / 228**; прирост +10 test строк — точные положительные
 ответы вместо устаревшего outside-model negative. Полный gate/release/performance
 локально не запускался, binaries в shared release не копировались.
+
+## Порция 3a: бинарное хранилище графа
+
+1. Удалены hex-ключи Cell-таблиц, JSON-ключи `cells.names` и сохранённая
+   Option-обёртка кандидата. Добавлена схема 42: fixed 32-byte Cell keys,
+   `names`/`names.users` с namespace-NUL-name-exact-domain byte ranges,
+   позиционные Formula/Candidate/User и binary Cell references; result envelope
+   позиционный, nested legacy DTO ещё named. Транспортные hex-ссылки, canonical
+   formula identity, точный NameKey alias source и семантика чтений сохранены.
+2. Добавлены пять storage-проверок: бинарный reopen/alias owners, точные
+   ranges/Unicode, старшая и младшая схема/engine mismatch с настоящими старыми
+   redb типами, rollback pending и успешный retry, обычная правка одного Name.
+   Targeted `--lib storage::`: **71 passed / 3 прежних ignored**;
+   `--lib read_model::`: **4 passed**; `--lib module_graph::`: **18 passed /
+   6 прежних ignored**; `cargo check` core и app прошли. App saved-link hover
+   unit — **1 passed**. На matching debug прошли три точных integration target:
+   `saved_rebuild::first_request_after_save_rebuilds_and_waits`,
+   `file_visibility::direct_namespace_aliases_follow_saved_rebinding_without_consumer_lua`,
+   `file_visibility::failed_module_before_late_use_keeps_its_cause_after_owner_reopen`.
+   Измерено **10 staged records +
+   2 существующих membership mutations = 12** за правку: точная фикстура и
+   разбивка по таблицам приведены в migration-plan, шаг 3a. Это не тайминг.
+3. Официальные `typeql-dev metrics` до → после: production Rust **60440 →
+   60597**, test Rust **23690 → 23988**, Lua SDK **6810 → 6810**, ignores/skips
+   **228 → 228**. +157 production — отдельный binary/tuple codec и диапазоны;
+   +298 test — проверки формата и атомарности. Сокращение за счёт удаления
+   membership-дубля, ObjectMap decoded copies и derived directory/group paths
+   относится к 3b, включая прежние тесты удаляемых механизмов; фактические native
+   kernel inputs и их тесты удаляются в 5.1/5.4/5.6.
+4. Полный инвентарь оставшихся таблиц, read/write callers и их владельцы
+   зафиксированы в migration-plan, шаг 3. `multimaps.members:*` ещё дублирует
+   каждый multimap; без замены staging contains его удаление включает линейное
+   сканирование. `ObjectMap::decoded` и derived catalogues остаются 3b;
+   native mutable inputs отделены от этих копий. Полного совпадения §8.1 пока
+   нет. Nested result DTO и сравнение через декодирование названы отдельно.
+5. Следующая порция — 3b только от merged 3a. Никакие golden, thresholds,
+   historical 2k/20k fixtures, skips или исходные architecture/semantics/AGENTS
+   не менялись. Локально запускались targeted unit suites; исторические scaling
+   fixtures исключены параметрами запуска. Full gate/release/editor/performance
+   оставлены серверной очереди и соответствующим порциям. Первый расширенный
+   `cargo test core storage::` затронул лишний integration artifact semantics и
+   завершился linker `undefined hidden symbol` в incremental libtypeql_core /
+   std::io. Это локальная проблема incremental integration artifact; затем
+   перечисленные `--lib` и targeted app проверки прошли. Этот запуск не считается
+   успешным прогоном integration semantics; полный набор проверит обычный gate.
