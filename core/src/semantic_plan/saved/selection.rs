@@ -1,7 +1,8 @@
 //! Name changes select a new immutable formula before its value is evaluated.
 //! Old CellResults never consult the current names table during source walks.
 use super::*;
-use crate::storage::CellNameKey;
+use crate::{semantic_plan::domains::Domain, storage::CellNameKey};
+use std::collections::BTreeSet;
 /// A rejected selection is part of the exact operation recipe, not an error
 /// wrapper or a proof graph. Canonical semantic keys distinguish Missing from
 /// Cyclic without a closing Cell edge or mutation of an earlier CellResult.
@@ -24,6 +25,24 @@ impl Selection {fn empty(formula:&CellFormula)->Self {Self{formula:formula.clone
 pub(crate) struct NameBinding {pub name:String,pub cell:CellId,pub source:Option<CellNameKey>}
 impl From<(String,CellId)> for NameBinding {fn from((name,cell):(String,CellId))->Self {Self{name,cell,source:None}}}
 impl Evaluator {
+    pub(super) fn visible_metrics(
+        scope: &crate::scope::FileScope,
+        wanted: Option<&str>,
+        name: &mut impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<(BTreeSet<(CellNameKey, String)>, BTreeSet<CellNameKey>)> {
+        crate::scope::visible_names(scope, wanted, |namespace| {
+            let mut members = Vec::new();
+            let mut includes = Vec::new();
+            for NameBinding { name: member, cell, .. } in name(&CellNameKey { domain: None, namespace: namespace.into(), name: "*".into() })? {
+                if member.starts_with("@include/") {
+                    if let Value::Scope(scope) = fetch(&cell)?.1.value { includes.extend(scope.imports); }
+                } else if member != "*" && !member.starts_with('@') { members.push(member); }
+            }
+            Ok((members, includes))
+        })
+    }
+
     pub(crate) fn select<N:Into<NameBinding>>(
         &mut self,
         formula: &CellFormula,
@@ -51,7 +70,8 @@ impl Evaluator {
         let mut base=formula.clone();
         if base.literals["declaration"]["domain"].is_string() {
             if let Some(CellInput::Cell(domain))=base.inputs.first() {
-                if let StaticType::Set(dtype)=fetch(domain)?.1.r#type {base.literals["declaration"]["domain"]=serde_json::json!(dtype.hash()?);}
+                let (formula,value)=fetch(domain)?;
+                if let Some(domain)=Domain::dimension(&formula,&value,&mut fetch)? {base.literals["declaration"]["domain"]=serde_json::json!(domain.key()?);}
             }
         }
         if let Some(literals) = base.literals.as_object_mut() {
@@ -99,16 +119,22 @@ impl Evaluator {
     // Publication of an identity application is an alias of that function.
     // Keep its own Cell dependency for reselection; only candidate dedup uses
     // the original object's immutable identity.
-    fn metric_identity(cell:&CellId,fetch:&mut impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<CellId> {
+    fn metric_identity(&mut self,cell:&CellId,fetch:&mut impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<CellId> {
         let mut current=cell.clone();let mut seen=std::collections::BTreeSet::new();
         while seen.insert(current.clone()) {
-            let (formula,_)=fetch(&current)?;
+            let (formula,value)=fetch(&current)?;
             if formula.operation!="formula" {break;}
             let cells=formula.inputs.iter().filter_map(|input|if let CellInput::Cell(cell)=input{Some(cell)}else{None}).collect::<Vec<_>>();
             let [domain,body,..]=cells.as_slice() else{break};
             let (body,_)=fetch(body)?;
             if body.operation!="member" || body.inputs.first()!=Some(&CellInput::Cell((*domain).clone())) || body.literals["path"]!=serde_json::json!([]) {break;}
             let Some(CellInput::Cell(selected))=body.inputs.get(1) else{break};
+            let (selected_formula,selected_value)=fetch(selected)?;
+            let (Some(alias_domain),Some(selected_domain))=(
+                Domain::metric(&formula,&value,fetch)?,
+                Domain::metric(&selected_formula,&selected_value,fetch)?,
+            ) else {break};
+            if !alias_domain.equivalent(&mut self.sets,&selected_domain)? {break;}
             current=selected.clone();
         }
         Ok(current)
@@ -138,7 +164,7 @@ impl Evaluator {
                 _ => None,
             })
             .ok_or("member has no receiver")?;
-        let (_,value) = fetch(receiver)?;
+        let (receiver_formula,value) = fetch(receiver)?;
         if matches!(value.value, Value::Error(_)) {
             return Ok(Selection::empty(formula));
         }
@@ -148,6 +174,12 @@ impl Evaluator {
             _ => return Err("member has no receiver type".into()),
         };
         let receiver_type = dtype.restore(&mut self.sets)?;
+        let nonnull = crate::set_ops::nonnull(&mut self.sets, &receiver_type, self.types.get("Null")?)?;
+        let nonnull = Type::capture(&self.sets, &nonnull)?;
+        let exact_receiver = match Domain::dimension(&receiver_formula, &value, &mut fetch)? {
+            Some(domain) => domain.nonnull(nonnull),
+            None => Domain::typed(nonnull),
+        };
         // A named component is structural even when an imported metric has
         // that spelling. Positional sides retain ordinary metric precedence.
         use crate::temporal::Builtins;
@@ -175,15 +207,7 @@ impl Evaluator {
             for input in &formula.inputs {if let CellInput::Cell(cell)=input {if let Some(context)=Self::scope_context(&fetch(cell)?.0)? {scope=context;scope_cell=Some(cell.clone());break;}}}
         }
         let wanted=formula.literals["lookup"]["name"].as_str();
-        let (visible,mut checked)=crate::scope::visible_names(&scope,wanted,|namespace| {
-            let mut members=Vec::new();let mut includes=Vec::new();
-            for NameBinding{name:member,cell,..} in name(&CellNameKey{domain:None,namespace:namespace.into(),name:"*".into()})? {
-                if member.starts_with("@include/") {
-                    if let Value::Scope(scope)=fetch(&cell)?.1.value {includes.extend(scope.imports);}
-                } else if member!="*" && !member.starts_with('@') {members.push(member);}
-            }
-            Ok((members,includes))
-        })?;
+        let (visible,mut checked)=Self::visible_metrics(&scope,wanted,&mut name,&mut fetch)?;
         if formula.literals["lookup"]["qualified"]!=true {checked.insert(scope_key);}
         let mut expanded=BTreeMap::new();
         for (key,visible) in visible {
@@ -195,12 +219,13 @@ impl Evaluator {
         let mut declarations = Vec::new();
         let mut untyped_errors=Vec::new();
         let mut cells = Vec::new();
+        let mut exact_domains = Vec::new();
         let mut keys = Vec::new();
         for fact in expanded.values() {
             let key: CellNameKey = serde_json::from_value(fact["key"].clone())
                 .map_err(|e| crate::CoreError::Internal(e.to_string()))?;
             for NameBinding{cell,..} in name(&key)? {
-                let (_,value) = fetch(&cell)?;
+                let (candidate_formula,value) = fetch(&cell)?;
                 // Even a rejected declaration has its original domain and
                 // declared result inputs. Selection must keep that candidate
                 // so consumers inherit its first cause through the unique binding.
@@ -210,11 +235,12 @@ impl Evaluator {
                 // type. Preserve the original Error without inventing a result type.
                 let result = match &dtype.result {Type::Absent=>String::new(),dtype=>dtype.restore(&mut self.sets)?};
                 let id = cells.len() + 1;
-                let semantic_id=Self::metric_identity(&cell,&mut fetch)?;
+                let semantic_id=self.metric_identity(&cell,&mut fetch)?;
                 declarations.push(serde_json::json!({"id":id,"domain":domain,"result":result,"name":fact["name"].as_str().unwrap_or(&key.name),
                 "namespace":fact["namespace"],"canonical":semantic_id==cell,"semantic_id":semantic_id.0,"eligible":true}));
                 cells.push(cell);
                 keys.push(key.clone());
+                exact_domains.push(Domain::metric(&candidate_formula, &value, &mut fetch)?.unwrap_or(Domain::typed(dtype.domain)));
             }
         }
         // An errored binding with no computable domain still carries the original cause; inventing a domain or
@@ -225,9 +251,9 @@ impl Evaluator {
             decision.names=untyped_errors;return Ok(decision);
         }
         let method=if formula.operation=="lookup-read" {formula.literals["lookup"]["method"].as_str().ok_or("lookup read has no method")?} else {"resolve"};
-        let response=crate::dimensions::evaluate(&mut self.sets,&serde_json::json!({"method":method,"left":receiver_type,
+        let response=crate::dimensions::resolve_exact(&mut self.sets,&serde_json::json!({"method":method,"left":receiver_type,
             "null":self.types.get("Null")?,"name":formula.literals["lookup"]["name"],"declarations":declarations,
-            "selected_namespaces":formula.literals["lookup"]["selected_namespaces"]==true}))?;
+            "selected_namespaces":formula.literals["lookup"]["selected_namespaces"]==true}), &exact_receiver, &exact_domains)?;
         let mut result_types=std::collections::BTreeMap::new();
         for (name,entry) in response["value"]["entries"].as_object().into_iter().flatten() {if let Some(key)=entry["result"].as_str() {result_types.insert(name.clone(),Type::capture(&self.sets,key)?);}}
         let mut selections=Vec::new();

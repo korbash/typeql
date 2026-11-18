@@ -133,7 +133,7 @@ pub(super) fn cell_type_hash(cell: &CellId) -> Result<String> {
 /// remains Name metadata and never changes an exported alias's identity.
 pub(super) fn metric_declaration_key(record:&Value,domain:&CellId)->Result<crate::semantic_plan::identity::MetricDeclKey> {
     if record["kind"]!="field" && !(record["kind"]=="formula" && record["declaration"]==true) {return Err(CoreError::Internal("nominal key requested for a non-declaration".into()))}
-    Ok(crate::semantic_plan::identity::MetricDeclKey {namespace:text(&record["namespace"])?.into(),name:text(&record["name"])?.into(),domain:crate::context::with(|c|match c.store.cell_result_required(domain)?.r#type {crate::semantic_plan::values::StaticType::Set(dtype)=>Ok(CellId(dtype.hash()?)),_=>Err(CoreError::Invalid("metric domain must be a dimension".into()))})?})
+    Ok(crate::semantic_plan::identity::MetricDeclKey {namespace:text(&record["namespace"])?.into(),name:text(&record["name"])?.into(),domain:crate::context::with(|c|c.store.cell_dimension_domain(domain))?.ok_or("metric domain must be a dimension")?.key()?})
 }
 #[cfg(test)]
 pub(super) fn shape_type_hash(formula: &CellFormula) -> Result<String> {

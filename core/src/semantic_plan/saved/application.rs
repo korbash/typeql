@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     formula::Metadata,
-    semantic_plan::{application as kernel, membership::Population},
+    semantic_plan::{application as kernel, domains::Domain, membership::Population},
 };
 impl Evaluator {
     pub(super) fn application_call(
@@ -85,20 +85,13 @@ impl Evaluator {
             })?;
         // Aggregation remains total on its key domain, including empty groups.
         let mut dynamic = resolved.dynamic_population(false);
-        if dynamic {
-            if let Value::Set {
-                source: Some(source),
-                ..
-            } = &receiver.value
-            {
-                let (formula, _) = fetch(receiver_id)?;
-                let receiver_source =
-                    super::super::values::resolve_source(source, &formula, |id| {
-                        let (formula, value) = fetch(id)?;
-                        value.validate_inputs(&formula)?;
-                        Ok((formula, value.value))
-                    })?;
-                dynamic = !resolved.covers(&receiver_source)?;
+        if dynamic && matches!(&receiver.value, Value::Set { .. }) {
+            let (receiver_formula, _) = fetch(receiver_id)?;
+            if let (Some(domain), Some(receiver)) = (
+                Domain::metric(&selected_formula, selected, fetch)?,
+                Domain::dimension(&receiver_formula, receiver, fetch)?,
+            ) {
+                dynamic = !domain.covers(&mut self.sets, &receiver)?;
             }
         }
         let population = Population {

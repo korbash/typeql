@@ -199,11 +199,11 @@ impl Graph {
     pub(super) fn formula_declaration(&mut self,record:&Value)->Result<()> {
         let domain=self.construction_input(&record["domain"])?;
         let key=metric_declaration_key(record,&domain)?;
-        crate::context::with(|c|c.store.cell_check_metric_declaration(&key,&record["ref"]))?;
+        crate::context::with(|c|c.store.cell_check_metric_declaration(&key,&domain))?;
         let formula=self.construction_formula(record)?;
         let cell=complete_record(record,formula)?;
         crate::context::with(|c|c.store.cell_bind(&key.namespace,&key.storage_name(),&CellName{source:None,cell:cell.clone(),metadata:json!({"kind":"metric-declaration","declaration_ref":record["ref"],"definition":record["location"],"doc":c.store.name_documentation(&record["location"],&record["doc"])?})}))?;
-        self.validate_metric_family(record,&key)?;
+        self.validate_metric_family(record,&key.namespace,&key.name)?;
         let facade=self.cell_view(&cell,Some(&key.name_key()))?;
         self.cells.insert(facade,cell);self.values.insert(text(&record["ref"])?.into(),json!(facade));self.projections.insert(facade,text(&record["ref"])?.into());Ok(())
     }

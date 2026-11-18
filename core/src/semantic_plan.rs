@@ -3,6 +3,7 @@
 use crate::formula::{Expression, FormulaSource, Metadata, Operator};
 pub(crate) mod identity;
 pub(crate) mod saved;
+pub(crate) mod domains;
 pub(crate) mod basic;
 pub(crate) mod dates;
 pub(crate) mod membership;

@@ -60,8 +60,35 @@ impl Store {
         if reference.is_string() && candidate.metadata["declaration_ref"]==*reference {return Ok(Some(candidate));}
         Err(format!("duplicate export {namespace}.{name}").into())
     }
-    pub(crate) fn cell_check_metric_declaration(&self,key:&crate::semantic_plan::identity::MetricDeclKey,_reference:&Value)->Result<()> {
-        self.cell_check_export(&key.namespace,&key.storage_name(),None,&Value::Null).map(|_|())
+    pub(crate) fn cell_check_metric_declaration(&self,key:&crate::semantic_plan::identity::MetricDeclKey,domain:&CellId)->Result<()> {
+        self.cell_check_export(&key.namespace,&key.storage_name(),None,&Value::Null)?;
+        if self.cell_equal_metric_candidate(key,domain)?.is_some() {
+            return Err(format!("duplicate metric domain {}.{}",key.namespace,key.name).into());
+        }
+        Ok(())
+    }
+    pub(crate) fn cell_equal_metric_candidate(&self,key:&crate::semantic_plan::identity::MetricDeclKey,domain:&CellId)->Result<Option<Name>> {
+        use crate::semantic_plan::domains::Domain;
+        let Some(domain)=self.cell_dimension_domain(domain)? else {return Ok(None)};
+        let mut sets=crate::sets::Engine::default();
+        let mut fetch=|id:&CellId|Ok((self.cell_formula(id)?.ok_or("missing declaration domain formula")?,self.cell_result_required(id)?));
+        for (name,candidate) in self.cell_metric_family(&key.namespace,&key.name)? {
+            let existing=NameKey::stored(&key.namespace,&name);
+            if self.saved_name_context().is_some_and(|(module,_)|owner(&candidate)==module && self.cell_declaration_retiring(&module,&existing)) {
+                continue;
+            }
+            if existing==key.name_key() {return Ok(Some(candidate));}
+            let (formula,value)=fetch(&candidate.cell)?;
+            if let Some(previous)=Domain::metric(&formula,&value,&mut fetch)? {
+                if domain.equivalent(&mut sets,&previous)? {return Ok(Some(candidate));}
+            }
+        }
+        Ok(None)
+    }
+    pub(crate) fn cell_dimension_domain(&self,cell:&CellId)->Result<Option<crate::semantic_plan::domains::Domain>> {
+        let mut fetch=|id:&CellId|Ok((self.cell_formula(id)?.ok_or("missing declaration domain formula")?,self.cell_result_required(id)?));
+        let (formula,value)=fetch(cell)?;
+        crate::semantic_plan::domains::Domain::dimension(&formula,&value,&mut fetch)
     }
     pub(crate) fn cell_check_dimension_declaration(&self,namespace:&str,name:&str,reference:&Value)->Result<()> {
         self.cell_check_export(namespace,name,None,reference).map(|_|())
@@ -454,8 +481,34 @@ impl Store {
     /// cells.users key, and key/declared_by are the user value. No new entity.
     pub(in crate::storage) fn cell_current_metric_key(&self,key:&NameKey,cell:&CellId)->Result<NameKey> {
         if key.domain.is_none() || key.domain.as_deref()==Some("*") {return Ok(key.clone());}
-        let shape=crate::semantic_plan::saved::Evaluator::metric_shape(cell,|id|Ok((self.cell_formula(id)?.ok_or("missing candidate formula")?,self.cell_result_required(id)?)))?;
-        Ok(match shape {Some(shape)=>NameKey{domain:Some(shape.domain.hash()?),..key.clone()},None=>key.clone()})
+        let mut fetch=|id:&CellId|Ok((self.cell_formula(id)?.ok_or("missing candidate formula")?,self.cell_result_required(id)?));
+        let (formula,value)=fetch(cell)?;
+        let domain=crate::semantic_plan::domains::Domain::metric(&formula,&value,&mut fetch)?;
+        Ok(match domain {Some(domain)=>NameKey{domain:Some(domain.key()?),..key.clone()},None=>key.clone()})
+    }
+    /// A candidate that collided during a prior wave can move when its
+    /// destination is vacated, even if its own formula did not change.
+    pub(crate) fn cell_repair_metric_keys(&self, changed: &BTreeSet<NameKey>) -> Result<BTreeSet<NameKey>> {
+        let mut pending = changed.iter().filter(|key| key.domain.as_deref().is_some_and(|domain| domain != "*")).cloned().collect::<BTreeSet<_>>();
+        let mut repaired = BTreeSet::new();
+        while let Some(vacancy) = pending.pop_first() {
+            if !self.cell_candidates(&vacancy.namespace, &vacancy.storage_name())?.is_empty() {
+                continue;
+            }
+            for (name, candidate) in self.cell_metric_family(&vacancy.namespace, &vacancy.name)? {
+                let key = NameKey::stored(&vacancy.namespace, &name);
+                let module = owner(&candidate);
+                if self.cell_declaration_retiring(module, &key) || self.cell_current_metric_key(&key, &candidate.cell)? != vacancy {
+                    continue;
+                }
+                if self.cell_retarget_candidate(&key, module, &candidate.cell, &candidate.cell)? {
+                    repaired.extend([key.clone(), vacancy.clone()]);
+                    pending.insert(key);
+                    break;
+                }
+            }
+        }
+        Ok(repaired)
     }
     pub(crate) fn cell_retarget_candidate(
         &self,
@@ -651,10 +704,16 @@ impl Store {
         if !cycle_metrics.is_empty() && diagnostic.is_object() {
             let mut places=Vec::new();
             for key in &cycle_metrics {
-                for candidate in self.cell_members(&key.namespace)?.into_iter().filter(|(name,_)|NameKey::stored(&key.namespace,name).name==key.name).map(|(_,candidate)|candidate) {
-                    let shape=crate::semantic_plan::saved::Evaluator::metric_shape(&candidate.cell,|id|Ok((self.cell_formula(id)?.ok_or("missing diagnostic candidate")?,self.cell_result_required(id)?)))?;
+                for (name,candidate) in self.cell_members(&key.namespace)? {
+                    let binding=NameKey::stored(&key.namespace,&name);
+                    if binding.name!=key.name {continue;}
+                    let domain=match binding.domain {
+                        Some(domain)=>Some(domain),
+                        None=>crate::semantic_plan::saved::Evaluator::metric_shape(&candidate.cell,|id|Ok((self.cell_formula(id)?.ok_or("missing diagnostic candidate")?,self.cell_result_required(id)?)))?
+                            .map(|shape|shape.domain.hash()).transpose()?,
+                    };
                     let rejected=self.cell_formula(&candidate.cell)?.and_then(|formula|formula.literals["lookup"].get("condition").cloned()).map(serde_json::from_value::<crate::semantic_plan::saved::SelectionCondition>).transpose().map_err(|e|crate::CoreError::Internal(e.to_string()))?.is_some_and(|condition|condition.metrics().contains(key));
-                    if !rejected && !shape.is_some_and(|shape|shape.domain.hash().is_ok_and(|domain|domain==key.domain)) {continue;}
+                    if !rejected && domain.as_ref()!=Some(&key.domain) {continue;}
                     if candidate.metadata["definition"].is_object() {let mut place=candidate.metadata["definition"].clone();place["name"]=json!(format!("{}.{}",key.namespace,key.name));places.push(place);}
                 }
                 if key.namespace==scope && key.name==name {diagnostic["metric"]=json!(format!("{scope}.{name}"));}
@@ -663,9 +722,24 @@ impl Store {
         }
         if formula.operation=="metric-family" {
             let key:NameKey=serde_json::from_value(formula.literals.clone()).map_err(|e|crate::CoreError::Invalid(e.to_string()))?;
-            for binding in self.cell_selector_bindings(&key)? {for candidate in self.cell_candidates(&key.namespace,&binding.name)? {
-                if candidate.metadata["definition"].is_object() {let mut place=candidate.metadata["definition"].clone();place["name"]=json!(format!("{}.{}",key.namespace,key.name));conflicts.push(place);}
-            }}
+            let origins = if let Some(groups) = formula.literals["groups"].as_object() {
+                let mut origins = Vec::new();
+                for (name, members) in groups {
+                    let family = format!("{}.{}", key.namespace, name);
+                    if cause == format!("duplicate metric domain {family}") || cause.starts_with(&format!("incompatible metric domains {family}:")) {
+                        origins = serde_json::from_value(members.clone()).map_err(|error| crate::CoreError::Internal(error.to_string()))?;
+                        break;
+                    }
+                }
+                origins
+            } else {
+                self.cell_selector_bindings(&key)?.iter().map(|binding|NameKey::stored(&key.namespace,&binding.name)).collect()
+            };
+            for origin in origins {
+                if let Some(candidate)=self.cell_name(&origin.namespace,&origin.storage_name())? {
+                    if candidate.metadata["definition"].is_object() {let mut place=candidate.metadata["definition"].clone();place["name"]=json!(format!("{}.{}",origin.namespace,origin.name));conflicts.push(place);}
+                }
+            }
         }
         if !conflicts.is_empty() {
             for input in &formula.inputs {if let Input::Name(key)=input {

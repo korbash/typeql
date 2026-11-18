@@ -47,6 +47,7 @@ impl Store {
                 changed.insert(key.clone());
             }
         }
+        changed.extend(self.cell_repair_metric_keys(&changed)?);
         changed.extend(changed.clone().into_iter().filter(|key|key.domain.is_some()).map(|key|NameKey{domain:Some("*".into()),..key}));
         changed.extend(changed.clone().into_iter().filter(|key|key.name!="*").map(|key|NameKey{domain:None,namespace:key.namespace,name:"*".into()}));
         Ok(changed)

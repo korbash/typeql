@@ -370,7 +370,11 @@ impl Graph {
         let evaluator=std::cell::RefCell::new(cell_evaluator()?);
         crate::context::with(|c| {
             c.store.cell_sync_draft_roots()?;
-            let changed=c.store.take_cell_name_changes()?;
+            let mut changed=c.store.take_cell_name_changes()?;
+            if !c.store.cell_repair_metric_keys(&changed)?.is_empty() {
+                c.store.cell_sync_draft_roots()?;
+                changed.extend(c.store.take_cell_name_changes()?);
+            }
             let mut wave=c.store.cell_substitute(BTreeMap::new(),&changed,|formula,changed| {
                 evaluator.borrow_mut().select_changed(formula,changed,|key|c.store.cell_selector_bindings(key),|id|Ok((c.store.cell_formula(id)?.ok_or("missing selection formula")?,c.store.cell_result_required(id)?)))
             },|formula| {
@@ -429,17 +433,20 @@ impl Graph {
                 error
             );
         }
-        let formula=if record["kind"]=="module" || record["kind"]=="export" || record["kind"]=="sdk" && matches!(record["name"].as_str(),Some("binding_source"|"binding_catalog"|"binding_read"|"binding_from")) || error.to_string().starts_with("duplicate export ") {
+        let duplicate=error.to_string().starts_with("duplicate export ") || error.to_string().starts_with("duplicate metric domain ");
+        let formula=if record["kind"]=="module" || record["kind"]=="export" || record["kind"]=="sdk" && matches!(record["name"].as_str(),Some("binding_source"|"binding_catalog"|"binding_read"|"binding_from")) || duplicate {
             CellFormula{operation:"error".into(),inputs:vec![],literals:json!(module_failure_message(&error.to_string()))}
         } else {self.construction_formula(record)?};
         let mut diagnostic=record.clone();
-        if error.to_string().starts_with("duplicate export ") {
+        if duplicate {
             let namespace=record["namespace"].as_str().unwrap_or("");
             let namespace=self.projects.get("").and_then(|p|p.namespaces.get(namespace)).map(|ns|ns.name.as_str()).unwrap_or(namespace);
-            let storage_name=if matches!(record["kind"].as_str(),Some("field"|"formula")) {
-                let domain=self.construction_input(&record["domain"])?;metric_declaration_key(record,&domain)?.storage_name()
-            }else{record["name"].as_str().unwrap_or("").into()};
-            if let Some(previous)=crate::context::with(|c|c.store.cell_name(namespace,&storage_name))? {
+            let previous=if matches!(record["kind"].as_str(),Some("field"|"formula")) {
+                let domain=self.construction_input(&record["domain"])?;
+                let key=metric_declaration_key(record,&domain)?;
+                crate::context::with(|c|c.store.cell_equal_metric_candidate(&key,&domain))?
+            }else{crate::context::with(|c|c.store.cell_name(namespace,record["name"].as_str().unwrap_or("")))?};
+            if let Some(previous)=previous {
                 diagnostic["related"]=json!([previous.metadata["definition"],record["location"]]);
             } else if let Some(binding)=self.namespace_code_binding(namespace,record["name"].as_str().unwrap_or(""))? {
                 let path=crate::context::with(|c|c.store.native_source_path(binding["file_id"].as_u64()))?;
@@ -449,7 +456,7 @@ impl Graph {
         let cell=complete_record(&diagnostic,formula)?;
         // A rejected public declaration is still the candidate of its original
         // operation. Its Name and checked inputs keep recovery live without Lua.
-        if record["kind"]=="formula" && !error.to_string().starts_with("duplicate export ") {
+        if record["kind"]=="formula" && !duplicate {
             let domain_cell=self.construction_input(&record["domain"])?;
             // A failed source read has no valid declaration domain. Its Error
             // already owns the primary cause; do not project its facade again

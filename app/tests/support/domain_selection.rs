@@ -142,3 +142,198 @@ fn d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build() {
  let collision=model.save("demo/provider.lua",&collision_source);assert!(collision["errors"].to_string().contains("duplicate metric domain out.value"),"{}",collision["errors"]);
  let fixed=model.save("demo/provider.lua",&provider);assert_eq!(fixed["errors"],json!([]),"{}",fixed["errors"]);assert_eq!(metric(&fixed,"out","value"),metric(&first,"out","value"));assert_eq!(metric(&fixed,"results","dependent"),metric(&first,"results","dependent"));assert_eq!(metric_cells(&fixed,"out","value").len(),1);assert_eq!(fs::read(model.0.join("reads")).unwrap(),b"x");assert_eq!(fs::read(model.0.join("executions")).unwrap(),b"xy");
 }
+
+const EXACT_DOMAINS: &str = r#"
+local tq = require('typeql')
+local core = tq.namespace('people')
+core.User = tq.dimension(tq.Number)
+core.Other = tq.dimension(tq.Number)
+core.Third = tq.dimension(tq.Number)
+local User = core.User
+User.with_namespace(core):declare('email', tq.String | nil)
+User.with_namespace(core):declare('phone', tq.String | nil)
+tq.use(core)
+local Email = tq.one_of{User.email, User.email}
+local Phone = tq.one_of{User.phone, User.phone}
+local slots = tq.namespace('slots')
+"#;
+
+#[test]
+fn d5_exact_filters_with_the_same_type_keep_separate_registrations() {
+    let source = format!("{EXACT_DOMAINS}Email.with_namespace(slots):declare('value', tq.Number)\nPhone.with_namespace(slots):declare('value', tq.Number)\nreturn true");
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    let report = model.rebuild();
+    let cells = metric_cells(&report, "slots", "value");
+    assert_eq!(cells.len(), 2, "{report}");
+    let inspect = |cell: &str| model.rpc("typeql/inspect", json!({"cell":cell}));
+    let left = inspect(&cells[0]);
+    let right = inspect(&cells[1]);
+    assert_eq!(left["result"]["type"]["Metric"]["domain"], right["result"]["type"]["Metric"]["domain"]);
+    assert_ne!(left["formula"]["literals"]["declaration"]["domain"], right["formula"]["literals"]["declaration"]["domain"]);
+    let errors = report["errors"].as_array().unwrap();
+    assert!(errors.iter().any(|error| error["message"].as_str().is_some_and(|message| message.contains("compatibility is not proved")) && error["related"].as_array().is_some_and(|places| places.len() >= 2)), "{errors:?}");
+    assert!(errors.iter().all(|error| !error["message"].as_str().unwrap().contains("duplicate")), "{errors:?}");
+}
+
+#[test]
+fn d5_exact_filters_prove_equal_disjoint_nested_and_crossing_domains() {
+    for (left, right, error, count) in [
+        // Absorption proves equality of two different exact source recipes.
+        ("User", "tq.one_of{User, Email}", "duplicate metric domain", 1),
+        ("Email", "User:filter(User.email:is())", "", 2),
+        ("Email", "tq.one_of{Email, core.Other}", "", 2),
+        ("tq.one_of{Email, User, core.Other}", "tq.one_of{Phone, User, core.Third}", "overlap without nesting", 2),
+    ] {
+        let source = format!("{EXACT_DOMAINS}local Left = {left}\nlocal Right = {right}\nLeft.with_namespace(slots).value = 1\nRight.with_namespace(slots).value = 2\nreturn true");
+        let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
+        assert_eq!(metric_cells(&report, "slots", "value").len(), count, "{left}, {right}: {}", report["errors"]);
+        if error.is_empty() {
+            assert_eq!(report["errors"], json!([]), "{left}, {right}: {}", report["errors"]);
+        } else {
+            assert!(report["errors"].to_string().contains(error), "{left}, {right}: {}", report["errors"]);
+        }
+    }
+}
+
+#[test]
+fn d6_exact_domain_rekey_revalidates_family_and_keeps_the_consumers_saved() {
+    let provider = format!("{EXACT_DOMAINS}core.Subject = core.Other\nEmail.with_namespace(slots).value = 1\nreturn true");
+    let consumer = r#"
+local tq = require('typeql')
+local core = tq.namespace('people')
+local f = assert(io.open('executions', 'ab')); f:write('x'); f:close()
+core.Subject.with_namespace(tq.namespace('slots')).value = 2
+return true
+"#;
+    let reader = r#"
+local tq = require('typeql')
+local core = tq.namespace('people')
+tq.use('slots')
+local f = assert(io.open('reads', 'ab')); f:write('x'); f:close()
+core.Subject.with_namespace(tq.namespace('out')).chosen = core.Subject.value
+return true
+"#;
+    let entry = "require('demo.provider'); require('demo.consumer'); require('demo.reader'); return true";
+    let model = Model::new(&[("demo/model.lua", entry), ("demo/provider.lua", &provider), ("demo/consumer.lua", consumer), ("demo/reader.lua", reader)]);
+    let first = model.rebuild();
+    assert_eq!(first["errors"], json!([]), "{}", first["errors"]);
+    let changed_source = provider.replace("core.Subject = core.Other", "core.Subject = Phone");
+    let changed = model.save("demo/provider.lua", &changed_source);
+    assert!(changed["errors"].to_string().contains("compatibility is not proved"), "{}", changed["errors"]);
+    assert_eq!(metric_cells(&changed, "slots", "value").len(), 2);
+
+    let repaired_source = provider.replace("core.Subject = core.Other", "core.Subject = User:filter(User.email:is())");
+    let repaired = model.save("demo/provider.lua", &repaired_source);
+    assert_eq!(repaired["errors"], json!([]), "{}", repaired["errors"]);
+    assert!(model.command(&["owner", "stop"]).status.success());
+    let reopened = model.rebuild();
+    let clean = Model::new(&[("demo/model.lua", entry), ("demo/provider.lua", &repaired_source), ("demo/consumer.lua", consumer), ("demo/reader.lua", reader)]).rebuild();
+    assert_eq!(clean["errors"], json!([]), "{}", clean["errors"]);
+    for report in [&repaired, &reopened] {
+        assert_eq!(report["errors"],json!([]), "{}", report["errors"]);
+        assert_eq!(metric_cells(report, "slots", "value"), metric_cells(&clean, "slots", "value"));
+        assert_eq!(metric(report, "out", "chosen"), metric(&clean, "out", "chosen"));
+    }
+    assert_ne!(metric(&first, "out", "chosen"), metric(&repaired, "out", "chosen"));
+    assert_eq!(fs::read(model.0.join("executions")).unwrap(), b"x");
+    assert_eq!(fs::read(model.0.join("reads")).unwrap(), b"x");
+
+    let position = reader.lines().position(|line| line.contains("core.Subject.value")).unwrap();
+    let column = reader.lines().nth(position).unwrap().rfind("value").unwrap() + 2;
+    let params = json!({"textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join("demo/reader.lua"))},"position":{"line":position,"character":column}});
+    let definition = model.rpc("textDocument/definition", params.clone());
+    assert_eq!(definition["uri"], typeql_lsp::platform::file_uri(&model.0.join("demo/consumer.lua")), "{definition}");
+    let hover = model.rpc("textDocument/hover", params.clone());
+    assert!(hover["contents"]["value"].as_str().is_some_and(|text| text.contains("consumer.lua")), "{hover}");
+    let completion = model.rpc("textDocument/completion", params);
+    assert!(completion["items"].as_array().is_some_and(|items| items.iter().any(|item| item["label"]=="value")), "{completion}");
+
+    let selected = selected_read(&model, &reopened, "chosen");
+    let cell = selected["formula"]["inputs"][1]["Cell"].as_str().unwrap();
+    let chosen = model.rpc("typeql/inspect", json!({"cell":cell}));
+    assert!(chosen["users"].as_array().unwrap().iter().any(|user| user["Name"]["declared_by"]=="demo.consumer"));
+    assert_eq!(chosen["refcount"].as_u64(), chosen["users"].as_array().map(|users|users.len() as u64));
+
+    let collision_source = provider.replace("core.Subject = core.Other", "core.Subject = Email");
+    let collision = model.save("demo/provider.lua", &collision_source);
+    assert!(collision["errors"].to_string().contains("duplicate metric domain slots.value"), "{}", collision["errors"]);
+    let freed_source = collision_source.replace("Email.with_namespace(slots).value = 1\n", "");
+    let freed = model.save("demo/provider.lua", &freed_source);
+    assert_eq!(freed["errors"], json!([]), "{}", freed["errors"]);
+    let key = |report: &Value| report["names"].as_array().unwrap().iter()
+        .find(|row| row[0]=="slots" && row[1].as_str().unwrap().starts_with("value\0")).unwrap()[1].clone();
+    let fresh = Model::new(&[("demo/model.lua", entry), ("demo/provider.lua", &freed_source), ("demo/consumer.lua", consumer), ("demo/reader.lua", reader)]).rebuild();
+    assert_eq!(fresh["errors"], json!([]), "{}", fresh["errors"]);
+    assert_eq!(key(&freed), key(&fresh));
+    assert_eq!(metric_cells(&freed, "slots", "value"), metric_cells(&fresh, "slots", "value"));
+    assert_eq!(metric(&freed, "out", "chosen"), metric(&fresh, "out", "chosen"));
+    assert_eq!(fs::read(model.0.join("executions")).unwrap(), b"x");
+    assert_eq!(fs::read(model.0.join("reads")).unwrap(), b"x");
+}
+
+#[test]
+fn d7_exact_filter_coverage_wins_before_specificity_and_ignores_unused_imports() {
+    let source = format!("{EXACT_DOMAINS}local fallback = tq.namespace('wide')\nUser.with_namespace(fallback).value = 'wide'\nEmail.with_namespace(slots).value = 2\ntq.use(fallback)\ntq.use(slots)\nlocal out = tq.namespace('out')\nUser.with_namespace(out).wide = User.value\nEmail.with_namespace(out).narrow = Email.value\nreturn true");
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    let first = model.rebuild();
+    assert_eq!(first["errors"], json!([]), "{}", first["errors"]);
+    let winner = |report, name| selected_read(&model, report, name)["formula"]["inputs"][1]["Cell"].clone();
+    let wide = winner(&first, "wide");
+    let narrow = winner(&first, "narrow");
+    assert_ne!(wide, narrow);
+    let returns = |cell| model.rpc("typeql/inspect", json!({"cell":cell}))["result"]["type"]["Metric"]["result"].clone();
+    assert_eq!(returns(wide), json!({"Base":{"Builtin":"String"}}));
+    assert_eq!(returns(narrow), read_metric(&model, &first, "out", "narrow")["result"]["type"]["Metric"]["result"]);
+    let keys = |report: &Value| report["names"].as_array().unwrap().iter()
+        .filter(|row| row[0] == "slots" && row[1].as_str().is_some_and(|name| name.starts_with("value\0")))
+        .map(|row| row[1].clone()).collect::<Vec<_>>();
+    let moved = model.save("demo/model.lua", &source.replace("tq.use(core)", "\n\ntq.use(core)\ntq.use('unused')"));
+    assert_eq!(moved["errors"], json!([]), "{}", moved["errors"]);
+    assert_eq!(keys(&moved), keys(&first));
+}
+
+#[test]
+fn d5_reexported_exact_families_are_validated_without_readers() {
+    let provider = format!("{EXACT_DOMAINS}core.Email = Email\nlocal first = tq.namespace('first')\nlocal second = tq.namespace('second')\nEmail.with_namespace(first).value = 1\ncore.Other.with_namespace(second).value = 2\nreturn true");
+    let bridge = r#"
+local tq = require('typeql')
+local core = tq.namespace('people')
+local first, second = tq.namespace('first'), tq.namespace('second')
+local f = assert(io.open('bridge-calls', 'ab')); f:write('x'); f:close()
+local receiving = tq.namespace('receiving')
+core.Other.with_namespace(receiving).value = 3
+receiving:include(first)
+local mirror = tq.namespace('mirror')
+mirror:include(first)
+mirror:include(first:only{'value'})
+mirror:include(second)
+return true
+"#;
+    let entry = "require('demo.provider'); require('demo.bridge'); return true";
+    let model = Model::new(&[("demo/model.lua", entry), ("demo/provider.lua", &provider), ("demo/bridge.lua", bridge)]);
+    let first = model.rebuild();
+    assert_eq!(first["errors"], json!([]), "{}", first["errors"]);
+    assert!(model.command(&["owner", "stop"]).status.success());
+
+    let changed = model.save("demo/provider.lua", &provider.replace("core.Other.with_namespace(second)", "Phone.with_namespace(second)"));
+    let diagnostic = |report: &Value, message: &str, related: &[&str]| {
+        let error = report["errors"].as_array().unwrap().iter()
+            .find(|error| error["message"].as_str().is_some_and(|actual| actual.contains(message)))
+            .unwrap_or_else(|| panic!("{message}: {}", report["errors"]));
+        assert!(error["path"].as_str().unwrap().ends_with("demo/bridge.lua"), "{error}");
+        let places = error["related"].as_array().unwrap();
+        for name in related {
+            assert!(places.iter().any(|place| place["name"]==*name), "missing {name}: {error}");
+        }
+    };
+    diagnostic(&changed, "incompatible metric domains mirror.value: compatibility is not proved", &["first.value", "second.value"]);
+    assert_eq!(fs::read(model.0.join("bridge-calls")).unwrap(), b"x");
+    let repaired = model.save("demo/provider.lua", &provider);
+    assert_eq!(repaired["errors"], json!([]), "{}", repaired["errors"]);
+    assert_eq!(fs::read(model.0.join("bridge-calls")).unwrap(), b"x");
+
+    let direct = model.save("demo/bridge.lua", &bridge.replace("core.Other.with_namespace(receiving)", "core.Email.with_namespace(receiving)"));
+    diagnostic(&direct, "duplicate metric domain receiving.value", &["first.value", "receiving.value"]);
+    let repaired = model.save("demo/bridge.lua", bridge);
+    assert_eq!(repaired["errors"], json!([]), "{}", repaired["errors"]);
+}

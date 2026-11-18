@@ -4,26 +4,28 @@ use super::selection::{MetricKey,SelectionCondition};
 use crate::storage::CellNameKey;
 use std::collections::{BTreeSet,BTreeMap,VecDeque};
 #[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
-enum Node {Cell(CellId),Metric{key:MetricKey,cell:CellId}}
+enum Node {Cell(CellId),Metric{key:MetricKey,binding:CellNameKey,cell:CellId}}
 #[derive(Default)]
 struct Search {next:usize,marks:BTreeMap<Node,(usize,usize)>,active:BTreeSet<Node>,stack:Vec<Node>,components:Vec<BTreeSet<Node>>}
 impl Evaluator {
     fn cycle_metric(key:&CellNameKey,cell:&CellId,fetch:&mut impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<Option<Node>> {
         let (formula,value)=fetch(cell)?;
-        let domain=if let Some(dtype)=Self::metric_shape(cell,&mut *fetch)? {Some(dtype.domain.hash()?)}
+        let domain=if let Some(domain)=key.domain.as_ref().filter(|domain|*domain!="*") {Some(domain.clone())}
+            else if let Some(dtype)=Self::metric_shape(cell,&mut *fetch)? {Some(dtype.domain.hash()?)}
             else if let StaticType::Set(dtype)=value.r#type {Some(dtype.hash()?)}
             else if let Some(condition)=formula.literals["lookup"].get("condition") {
                 let condition:SelectionCondition=serde_json::from_value(condition.clone()).map_err(|e|crate::CoreError::Internal(e.to_string()))?;
                 condition.metrics().into_iter().find(|metric|metric.namespace==key.namespace && metric.name==key.name).map(|metric|metric.domain)
             }else{None};
-        Ok(domain.map(|domain|Node::Metric{key:MetricKey{namespace:key.namespace.clone(),name:key.name.clone(),domain},cell:cell.clone()}))
+        Ok(domain.map(|domain|Node::Metric{key:MetricKey{namespace:key.namespace.clone(),name:key.name.clone(),domain},binding:key.clone(),cell:cell.clone()}))
     }
     fn cycle_neighbors(&mut self,node:&Node,name:&mut impl FnMut(&CellNameKey)->Result<Vec<NameBinding>>,fetch:&mut impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<Vec<Node>> {
         let mut out=BTreeSet::new();
         match node {
-            Node::Metric{key,cell}=>{
-                let binding=CellNameKey{domain:None,namespace:key.namespace.clone(),name:key.name.clone()};
-                let sources=name(&binding)?.into_iter().filter(|binding|binding.cell==*cell).filter_map(|binding|binding.source).collect::<BTreeSet<_>>();
+            Node::Metric{binding,cell,..}=>{
+                // The diagnostic shape is independent of the original address:
+                // a non-metric Name can still participate in an alias cycle.
+                let sources=name(binding)?.into_iter().filter(|binding|binding.cell==*cell).filter_map(|binding|binding.source).collect::<BTreeSet<_>>();
                 if sources.is_empty() {out.insert(Node::Cell(cell.clone()));}
                 else {for source in sources {for binding in name(&source)? {if let Some(node)=Self::cycle_metric(&source,&binding.cell,fetch)? {out.insert(node);}}}}
             },

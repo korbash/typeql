@@ -1,26 +1,143 @@
-//! Registration is an ordinary immutable cell subscribed to one Name family.
+//! Registration is an immutable cell subscribed to a Name family or a view.
 use super::*;
-use crate::storage::CellNameKey;
+use crate::{
+    scope::{FileScope, Import},
+    semantic_plan::domains::{Compatibility, Domain},
+    storage::CellNameKey,
+};
+
 impl Evaluator {
-    pub(super) fn select_metric_family(&mut self,formula:&CellFormula,
-        mut name:impl FnMut(&CellNameKey)->Result<Vec<NameBinding>>,
-        _fetch:impl FnMut(&CellId)->Result<(CellFormula,Completed)>,
-    )->Result<Selection> {
-        let key:CellNameKey=serde_json::from_value(formula.literals.clone()).map_err(|e|crate::CoreError::Invalid(e.to_string()))?;
-        let mut selected=formula.clone();
-        selected.inputs=name(&key)?.into_iter().map(|binding|CellInput::Cell(binding.cell)).collect::<std::collections::BTreeSet<_>>().into_iter().chain([CellInput::Name(key)]).collect();
-        Ok(Selection{formula:selected,names:vec![],response:serde_json::json!({}),declarations:vec![],candidates:vec![],result_types:Default::default()})
+    pub(super) fn select_metric_family(
+        &mut self,
+        formula: &CellFormula,
+        mut name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
+        mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<Selection> {
+        let key: CellNameKey = serde_json::from_value(formula.literals.clone())
+            .map_err(|error| crate::CoreError::Invalid(error.to_string()))?;
+        let mut selected = formula.clone();
+        if key.name == "*" {
+            let scope = FileScope {
+                imports: vec![Import {
+                    namespace: key.namespace.clone(),
+                    views: vec![],
+                }],
+            };
+            let (visible, checked) = Self::visible_metrics(&scope, None, &mut name, &mut fetch)?;
+            let mut by_name = BTreeMap::<String, Vec<(CellNameKey, CellId)>>::new();
+            for (origin, visible_name) in visible {
+                if origin.domain.is_none() {
+                    continue;
+                }
+                for binding in name(&origin)? {
+                    by_name
+                        .entry(visible_name.clone())
+                        .or_default()
+                        .push((origin.clone(), binding.cell));
+                }
+            }
+            let mut groups = BTreeMap::new();
+            let mut cells = Vec::new();
+            for (visible, bindings) in by_name {
+                if bindings.len() < 2
+                    || !bindings
+                        .iter()
+                        .any(|(origin, _)| origin.namespace != key.namespace)
+                {
+                    continue;
+                }
+                let (origins, inputs): (Vec<_>, Vec<_>) = bindings.into_iter().unzip();
+                groups.insert(visible, origins);
+                cells.extend(inputs.into_iter().map(CellInput::Cell));
+            }
+            selected.literals["groups"] = serde_json::json!(groups);
+            selected.inputs = cells
+                .into_iter()
+                .chain(checked.into_iter().map(CellInput::Name))
+                .collect();
+        } else {
+            let mut cells = name(&key)?
+                .into_iter()
+                .map(|binding| CellInput::Cell(binding.cell))
+                .collect::<Vec<_>>();
+            // Two declaration keys can point to the same structural formula
+            // after an edit. Both participate in the family check.
+            cells.sort();
+            selected.inputs = cells.into_iter().chain([CellInput::Name(key)]).collect();
+        }
+        Ok(Selection {
+            formula: selected,
+            names: vec![],
+            response: serde_json::json!({}),
+            declarations: vec![],
+            candidates: vec![],
+            result_types: Default::default(),
+        })
     }
-    pub(super) fn metric_family(&mut self,formula:&CellFormula,fetch:&mut impl FnMut(&CellId)->Result<(CellFormula,Completed)>)->Result<Completed> {
-        let mut domains=Vec::new();
-        for input in &formula.inputs {if let CellInput::Cell(cell)=input {
-            if let Some(shape)=Self::metric_shape(cell,&mut *fetch)? {domains.push(shape.domain.restore(&mut self.sets)?);}
-        }}
-        for (index,a) in domains.iter().enumerate() {for b in &domains[index+1..] {
-            let ab=self.sets.subtype(a,b)?;let ba=self.sets.subtype(b,a)?;
-            if ab && ba {return Err(format!("duplicate metric domain {}.{}",formula.literals["namespace"].as_str().unwrap_or(""),formula.literals["name"].as_str().unwrap_or("")).into());}
-            if !ab && !ba && !self.sets.disjoint(a,b)? {return Err(format!("incompatible metric domains {}.{}: disjointness or strict nesting is not proved",formula.literals["namespace"].as_str().unwrap_or(""),formula.literals["name"].as_str().unwrap_or("")).into());}
-        }}
-        Completed::new(Value::Scope(crate::scope::FileScope::default()),StaticType::Scope)
+
+    pub(super) fn metric_family(
+        &mut self,
+        formula: &CellFormula,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<Completed> {
+        let namespace = formula.literals["namespace"]
+            .as_str()
+            .ok_or("family has no namespace")?;
+        let mut cells = formula.inputs.iter().filter_map(|input| {
+            if let CellInput::Cell(cell) = input {
+                Some(cell)
+            } else {
+                None
+            }
+        });
+        if let Some(groups) = formula.literals["groups"].as_object() {
+            for (name, origins) in groups {
+                let count = origins
+                    .as_array()
+                    .ok_or("family group has no origins")?
+                    .len();
+                self.check_metric_domains(namespace, name, cells.by_ref().take(count), fetch)?;
+            }
+        } else {
+            let name = formula.literals["name"]
+                .as_str()
+                .ok_or("family has no name")?;
+            self.check_metric_domains(namespace, name, cells, fetch)?;
+        }
+        Completed::new(Value::Scope(FileScope::default()), StaticType::Scope)
+    }
+
+    fn check_metric_domains<'a>(
+        &mut self,
+        namespace: &str,
+        name: &str,
+        cells: impl Iterator<Item = &'a CellId>,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<()> {
+        let mut domains = Vec::new();
+        for cell in cells {
+            let (formula, value) = fetch(cell)?;
+            if let Some(domain) = Domain::metric(&formula, &value, fetch)? {
+                domains.push(domain);
+            }
+        }
+        for (index, a) in domains.iter().enumerate() {
+            for b in &domains[index + 1..] {
+                let reason = match a.compatibility(&mut self.sets, b)? {
+                    Compatibility::Compatible => continue,
+                    Compatibility::Equal => {
+                        return Err(format!("duplicate metric domain {namespace}.{name}").into())
+                    }
+                    Compatibility::Overlap => "overlap without nesting",
+                    Compatibility::Unknown => {
+                        "compatibility is not proved (disjointness or strict nesting is not proved)"
+                    }
+                };
+                return Err(
+                    format!("incompatible metric domains {namespace}.{name}: {reason}").into(),
+                );
+            }
+        }
+        Ok(())
     }
 }

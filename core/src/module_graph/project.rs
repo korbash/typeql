@@ -2,12 +2,12 @@
 use super::*;
 
 impl Graph {
-    pub(in crate::module_graph) fn validate_metric_family(&self,record:&Value,key:&crate::semantic_plan::identity::MetricDeclKey)->Result<()> {
-        let family=crate::storage::CellNameKey{domain:Some("*".into()),namespace:key.namespace.clone(),name:key.name.clone()};
+    pub(in crate::module_graph) fn validate_metric_family(&self,record:&Value,namespace:&str,name:&str)->Result<()> {
+        let family=crate::storage::CellNameKey{domain:Some("*".into()),namespace:namespace.into(),name:name.into()};
         let recipe=CellFormula{operation:"metric-family".into(),inputs:vec![],literals:json!(family)};
         let formula=cell_evaluator()?.select(&recipe,|key|crate::context::with(|c|c.store.cell_selector_bindings(key)),|id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing family candidate")?,c.store.cell_result_required(id)?))))?;
         let cell=complete_record(record,formula)?;
-        crate::context::with(|c|c.store.cell_bind(&format!("@metric-validation/{}",c.store.saved_name_context().map(|(module,_)|module).unwrap_or_default()),&format!("{}.{}",key.namespace,key.name),&CellName{source:None,cell,metadata:json!({"definition":record["location"],"name":key.name})}))
+        crate::context::with(|c|c.store.cell_bind(&format!("@metric-validation/{}",c.store.saved_name_context().map(|(module,_)|module).unwrap_or_default()),&format!("{namespace}.{name}"),&CellName{source:None,cell,metadata:json!({"definition":record["location"],"name":name})}))
     }
 
     pub(super) fn file_scope(&mut self, record:&Value)->Result<()> {
@@ -162,7 +162,7 @@ impl Graph {
         let cell=complete(CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(crate::scope::FileScope{imports:vec![import]})})?;
         let namespace=text(&record["namespace"])?;
         crate::context::with(|c|c.store.cell_bind(namespace,&format!("@include/{}",cell.0),&CellName{source:None,cell:cell.clone(),metadata:json!({"definition":record["location"]})}))?;
-        Ok(())
+        self.validate_metric_family(record,namespace,"*")
     }
     /// Read the ordinary selector without publishing an inspection cell or Scope.
     pub(super) fn editor_candidates(&self, request:&Value)->Result<Value> {

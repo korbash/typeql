@@ -1,6 +1,7 @@
 //! Coverage and domain specificity shared by all metric consumers.
 use crate::set_ops::{nonnull, product};
 use crate::sets::{Component, Engine, Node};
+use crate::semantic_plan::domains::{Domain, DomainView};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -125,7 +126,8 @@ struct Candidate {
     aliases: Vec<usize>,
 }
 fn selected_candidates(
-    engine: &mut Engine, declarations: &[Declaration], parts: &[Access], wanted: Option<&str>,
+    engine: &mut Engine, declarations: &[Declaration], receiver: &DomainView<'_>, wanted: Option<&str>,
+    domains: &HashMap<usize, DomainView<'_>>,
 ) -> Result<(Vec<Candidate>, bool), crate::CoreError> {
     // Alias identity is structural; independent equal-domain declarations compete.
     let mut unique: Vec<&Declaration> = Vec::new();
@@ -141,25 +143,32 @@ fn selected_candidates(
     }
     let mut applicable=Vec::new();
     for declaration in unique {
-        for part in parts {
-            if engine.disjoint(&part.dtype,&declaration.domain)? {continue;}
-            let full=part.complete && engine.subtype(&part.dtype,&declaration.domain)?;
-            applicable.push((declaration,part,full));
+        let domain = &domains[&declaration.id];
+        if !domain.disjoint(engine, receiver)? {
+            applicable.push((declaration, domain.covers(engine, receiver)?));
         }
     }
-    let full=applicable.iter().any(|(_,_,full)|*full);
-    if full {applicable.retain(|(_,_,full)|*full);}
+    let full=applicable.iter().any(|(_,full)|*full);
+    if full {applicable.retain(|(_,full)|*full);}
+    let candidate = |d: &Declaration| Candidate { id: d.id, path: Vec::new(),
+        result_local: d.result_local, aliases: aliases.get(&d.id).cloned().unwrap_or_default() };
     let mut best=Vec::new();
-    for (declaration,part,_) in &applicable {
+    for (declaration,_) in &applicable {
         let mut most_specific=true;
-        for (other,_,_) in &applicable {most_specific &= engine.subtype(&declaration.domain,&other.domain)?;}
-        if most_specific {best.push(Candidate{id:declaration.id,path:part.projection.clone(),result_local:declaration.result_local,aliases:aliases.get(&declaration.id).cloned().unwrap_or_default()});}
+        for (other,_) in &applicable {
+            most_specific &= domains[&other.id].covers(engine, &domains[&declaration.id])?;
+        }
+        if most_specific {best.push(candidate(declaration));}
     }
     // No common minimum is an ambiguity, never an empty/missing name.
-    if best.is_empty() {best=applicable.iter().map(|(d,p,_)|Candidate{id:d.id,path:p.projection.clone(),result_local:d.result_local,aliases:aliases.get(&d.id).cloned().unwrap_or_default()}).collect();}
+    if best.is_empty() {best=applicable.iter().map(|(d,_)|candidate(d)).collect();}
     Ok((best,full))
 }
-fn resolve(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
+pub(crate) fn resolve_exact(engine: &mut Engine, request: &Value, receiver: &Domain, domains: &[Domain]) -> Result<Value, crate::CoreError> {
+    let value = resolve(engine, request, Some((receiver, domains)))?;
+    Ok(json!({"nodes":exported(engine,&value,&request["known"])?,"value":value}))
+}
+fn resolve(engine: &mut Engine, request: &Value, exact: Option<(&Domain, &[Domain])>) -> Result<Value, crate::CoreError> {
     let mut declarations: Vec<Declaration> =
         serde_json::from_value(request["declarations"].clone())
             .map_err(|e| crate::CoreError::Invalid(format!("invalid declaration catalog: {e}")))?;
@@ -168,11 +177,19 @@ fn resolve(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreErr
             declaration.eligible &= crate::metrics::visible(visibility);
         }
     }
-    let parts = vec![Access{dtype:nonnull(engine,request["left"].as_str().unwrap_or("0"),request["null"].as_str().unwrap_or(""))?,projection:vec![],complete:true}];
+    let (receiver, domains) = if let Some(exact) = exact {
+        let (receiver, domains) = exact;
+        (receiver.in_engine(engine)?, domains.iter().map(|domain| domain.in_engine(engine)).collect::<Result<Vec<_>, _>>()?)
+    } else {
+        let key = nonnull(engine,request["left"].as_str().unwrap_or("0"),request["null"].as_str().unwrap_or(""))?;
+        let domains = declarations.iter().map(|declaration| DomainView::from_set(declaration.domain.clone())).collect();
+        (DomainView::from_set(key), domains)
+    };
+    let domains = declarations.iter().map(|d| d.id).zip(domains).collect::<HashMap<_, _>>();
     let by_id: HashMap<_, _> = declarations.iter().map(|d| (d.id, d)).collect();
     if request["method"] != "catalog" && request["method"] != "interface" {
         let (values, full) =
-            selected_candidates(engine, &declarations, &parts, request["name"].as_str())?;
+            selected_candidates(engine, &declarations, &receiver, request["name"].as_str(), &domains)?;
         let best = values;
         return Ok(json!({"candidates":best,"full":full}));
     }
@@ -184,7 +201,7 @@ fn resolve(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreErr
     }
     let mut entries = BTreeMap::new();
     for name in names {
-        let (values, full) = selected_candidates(engine, &declarations, &parts, Some(&name))?;
+        let (values, full) = selected_candidates(engine, &declarations, &receiver, Some(&name), &domains)?;
         let best = values.clone();
         let mut entry = json!({"candidates":values,"best":best,"full":full});
         if request["method"] == "interface" && best.len() == 1 && !by_id[&best[0].id].result.is_empty() {
@@ -428,7 +445,7 @@ pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, cr
             }
             json!({"relation":result,"access":access})
         }
-        "candidates" | "resolve" | "catalog" | "interface" => resolve(engine, request)?,
+        "candidates" | "resolve" | "catalog" | "interface" => resolve(engine, request, None)?,
         "group_branches" => group_branches(engine, request)?,
         "configure_storage" | "storage" | "scalar_result"
         | "refine_metrics" | "merge_metric" | "finite_values" | "literal" | "fact_equal" | "operation_type" | "binary_type" | "named_path"
