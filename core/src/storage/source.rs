@@ -7,31 +7,6 @@ fn effective_documentation(explicit: &Value, tokens: &Tokens, line: usize) -> Va
     if explicit.is_string() { explicit.clone() }
     else { tokens.documentation.get(&line).cloned().map(Value::String).unwrap_or(Value::Null) }
 }
-fn intersects(region: &Region, range: &std::ops::Range<usize>) -> bool {
-    if range.is_empty() {
-        region.start < range.start && range.start < region.end
-    } else {
-        region.start < range.end && range.start < region.end
-    }
-}
-fn syntax_ranges(file: &FileRecord) -> Vec<std::ops::Range<usize>> {
-    if file.syntax.is_empty() {
-        return Vec::new();
-    }
-    if file.localized {
-        return file
-            .syntax
-            .iter()
-            .filter_map(|e| e.operator.clone())
-            .collect();
-    }
-    file.last_good
-        .as_deref()
-        .zip(file.source.as_deref())
-        .and_then(|(before, after)| typeql_protocol::lua::token_edits_recover(before, after))
-        .map(|edits| edits.into_iter().map(|e| e.before).collect())
-        .unwrap_or_else(|| vec![0..usize::MAX])
-}
 pub(super) struct Analysis {
     file: FileRecord,
     statements: Vec<typeql_protocol::lua::Statement>,
@@ -107,16 +82,6 @@ impl Store {
         &self,
         file: &mut FileRecord,
     ) -> Result<typeql_protocol::lua::ModulePolicy> {
-        if !file.syntax.is_empty() {
-            return Ok(file
-                .last_good
-                .as_deref()
-                .map(typeql_protocol::lua::module_policy)
-                .unwrap_or_else(|| typeql_protocol::lua::ModulePolicy {
-                    conservative: vec!["source unavailable".into()],
-                    ..Default::default()
-                }));
-        }
         if file
             .constructor
             .as_ref()
@@ -462,9 +427,7 @@ impl Store {
                 region.location_byte = region.location_byte.map(|byte| a.map_byte(&b, byte));
             }
         }
-        let recovery = next.map(|text| typeql_protocol::lua::recover(file.last_good.as_deref().or(file.source.as_deref()), text));
-        let next = recovery.as_ref().and_then(|r| r.runtime_source.as_deref()).or(next);
-        let edits = file.last_good.as_deref().or(file.source.as_deref()).zip(next)
+        let edits = file.source.as_deref().zip(next)
             .and_then(|(before, after)| typeql_protocol::lua::token_edits_recover(before, after));
         let map = |byte: usize, end: bool, empty: bool| {
             let mut delta = 0isize;
@@ -617,74 +580,7 @@ impl Store {
         let Some(file) = self.source_record(path)? else {
             return Ok(serde_json::json!({}));
         };
-        Ok(
-            serde_json::json!({"source":file.source,"last_good_source":file.last_good,"runtime_source": if file.syntax.is_empty() || file.localized { file.last_good.as_ref().or(file.source.as_ref()) } else { None }, "errors":file.syntax,"localized":file.localized}),
-        )
-    }
-
-}
-impl Store {
-    pub(super) fn syntax_failed(&self, id: u64) -> Result<bool> {
-        let owner_key=region_key(&RegionOwner::Object(id))?;
-        read!(self, tx, {
-            let regions = tx.open_table(REGIONS).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
-            let Some(row) = regions.get(owner_key.as_slice()).map_err(|e|crate::CoreError::Storage(e.to_string()))? else { return Ok(false) };
-            let region: Region = decode(row.value())?;
-            let files = tx
-                .open_table(FILES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let Some(row) = files
-                .get(region.file.as_str())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            else {
-                return Ok(false);
-            };
-            let file: FileRecord = decode(row.value())?;
-            Ok(syntax_ranges(&file)
-                .iter()
-                .any(|range| intersects(&region, range)))
-        })
-    }
-}
-
-#[cfg(test)]
-mod syntax_signal_tests {
-    use super::*;
-    #[test]
-    fn a_broken_operator_is_localized_without_rewriting_other_payloads() {
-        let path =
-            std::env::temp_dir().join(format!("typeql-syntax-signal-{}.lua", std::process::id()));
-        let before = "core.a=foo.value\ncore.b=1\n";
-        std::fs::write(&path, before).unwrap();
-        let db = Store::memory().unwrap();
-        db.file(&path.to_string_lossy()).unwrap();
-        let mut ids = Vec::new();
-        for (line, name) in [(1, "a"), (2, "b")] {
-            let id = db.allocate().unwrap();
-            db.save(Role::Declaration,&id,&serde_json::json!({"project":900,"name":name,"definition":{"path":path,"line":line},"domain":"1","result":"1"})).unwrap();
-            ids.push(id);
-        }
-        let descendant = db.allocate().unwrap();
-        db.save(Role::Metric, &descendant, &"last good".to_owned())
-            .unwrap();
-        let before_descendant = db.record_bytes(Role::Metric, &descendant).unwrap();
-        db.commit().unwrap();
-        db.start_command().unwrap();
-        std::fs::write(&path, "core.a=foo.\ncore.b=1\n").unwrap();
-        let mut file = db.source_record(&path.to_string_lossy()).unwrap().unwrap();
-        let source = std::fs::read_to_string(&path).unwrap();
-        let recovery = typeql_protocol::lua::recover(file.source.as_deref(), &source);
-        file.syntax = recovery.errors;
-        file.localized = recovery.localized;
-        file.source = Some(source);
-        db.write(|tx| {
-            tx.open_table(FILES).unwrap().insert(file.path.as_str(), encode(&file)?.as_slice()).unwrap();
-            Ok(())
-        }).unwrap();
-        assert!(db.syntax_failed(ids[0]).unwrap());
-        assert!(!db.syntax_failed(ids[1]).unwrap());
-        assert_eq!(db.record_bytes(Role::Metric, &descendant).unwrap(), before_descendant);
-        std::fs::remove_file(path).unwrap();
+        Ok(serde_json::json!({"source":file.source,"errors":file.syntax}))
     }
 }
 

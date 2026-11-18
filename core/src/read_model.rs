@@ -22,28 +22,7 @@ impl PublishedModel {
     pub fn query(&self, request: &Value) -> Result<Value, CoreError> {
         let store = Store::reader(self)?;
         if request["kind"] == "diagnostics" {
-            let mut errors = store
-                .cell_errors(None)?
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            let mut syntax_paths = HashSet::new();
-            for path in store.saved_files()?.paths()? {
-                let state = store.evaluate(&json!({"method":"syntax_state","path":path}))?;
-                for error in state["errors"].as_array().into_iter().flatten() {
-                    syntax_paths.insert(path.clone());
-                    let mut error = error.clone();
-                    error["path"] = json!(path);
-                    errors.push(error);
-                }
-            }
-            errors.retain(|error| {
-                error["code"] != "syntax_loader"
-                    || !error["path"]
-                        .as_str()
-                        .is_some_and(|path| syntax_paths.contains(path))
-            });
-            return Ok(json!(errors));
+            return store.cell_errors(request["path"].as_str());
         }
         if request["kind"] == "saved_source" {
             let path = request["path"]
@@ -76,7 +55,9 @@ impl PublishedModel {
                 } else {
                     &metadata["definition"]
                 };
-                let candidate = json!({"cell":binding.cell.0,"location":{"path":location["path"],"line":location["line"]},
+                let mut place = json!({"path":location["path"],"line":location["line"]});
+                if let Some(range) = location.get("range") { place["range"] = range.clone(); }
+                let candidate = json!({"cell":binding.cell.0,"location":place,
                     "declared_by":metadata["declared_by"],"message":if namespace.starts_with("@error/"){json!(store.cell_error_message(&binding)?)}else{Value::Null}});
                 names.entry(name).or_insert_with(||json!([])).as_array_mut().ok_or("invalid candidate list")?.push(candidate);
             }
@@ -195,6 +176,9 @@ impl PublishedModel {
         // to this explicit reader Engine for the whole query, including saved
         // definition reads. Nothing is borrowed from a builder's context.
         // An object replaced since publication has no answer, not an error.
+        if let Some(path) = request["path"].as_str() {
+            if store.module_unavailable(path)? { return Ok(missing()); }
+        }
         match engine.with(|| read_expression(&store, &engine, request)) {
             Err(CoreError::Invalid(message))
                 if message.starts_with("stale ")

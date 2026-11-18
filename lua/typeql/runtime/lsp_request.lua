@@ -31,7 +31,7 @@ function M.evaluate(message)
       local operation=message.operation
       local result
       if operation=='module_work' then result=N.request{operation='storage',method='module_work',modules=request.modules,roots=request.roots,exclude=request.exclude,finalize=request.finalize}
-      elseif operation=='module_error' then result=N.request{operation='module_graph',method='module_failure',name=request.name,path=request.path,message=request.message,code=request.code,blocked=request.blocked}
+      elseif operation=='module_error' then result=N.request{operation='module_graph',method='module_failure',name=request.name,path=request.path,message=request.message,code=request.code,dependency=request.dependency}
       elseif operation=='module' then
         local run=function() return session.module(request.name,request.force==true) end
         N.model_factory(run,false)

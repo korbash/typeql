@@ -734,7 +734,8 @@ pub struct ModuleWork {
 pub struct ModuleInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) output: Option<ModuleOutput>,
-    pub(crate) last_good: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) policy: Option<typeql_protocol::lua::ModulePolicy>,
 }

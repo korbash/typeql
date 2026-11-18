@@ -26,25 +26,6 @@ pub const INPUTS_CHANGED: &str = "TypeQL inputs changed during request";
 #[path = "worker/editor_snapshot_tests.rs"]
 mod editor_snapshot_tests;
 
-fn saved_document_module(workspace: &Workspace, uri: &str) -> Option<String> {
-    let path = crate::platform::uri_path(uri).ok()?;
-    if !path.is_file() {
-        return None;
-    }
-    let relative = path
-        .strip_prefix(&workspace.root)
-        .ok()?
-        .to_string_lossy()
-        .replace('\\', "/");
-    let relative = relative.strip_prefix("lua/").unwrap_or(&relative);
-    let relative = relative.strip_suffix(".lua")?;
-    Some(
-        relative
-            .strip_suffix("/init")
-            .unwrap_or(relative)
-            .replace('/', "."),
-    )
-}
 /// Hover, completion and definition read only the published revision
 /// (architecture §7). A position the model cannot answer gets an empty reply.
 fn read_editor(host: &Host, operation: &str, request: &Value, explorer: Option<&Explorer>, workspace:&Workspace) -> Result<Value, String> {
@@ -620,10 +601,9 @@ impl Worker {
             }
             let module = rows.remove(selected);
             let name = module.name;
-            let blocked = module.inputs.iter().find_map(|name| failed.get(name).cloned());
-            let before_start=blocked.is_some();
-            let error = if let Some(error) = blocked {
-                Some(format!("Module dependency failed: {error}"))
+            let blocked = module.inputs.iter().find_map(|name| failed.get(name).map(|error| (name, error)));
+            let error = if let Some((_, error)) = blocked {
+                Some(error.clone())
             } else {
                 match self.raw(
                     workspace,
@@ -655,7 +635,7 @@ impl Worker {
                     workspace,
                     host,
                     "module_error",
-                    json!({"name":name,"path":module.path,"message":error,"blocked":before_start,"code":if error.contains("Syntax error cannot be localized") {"syntax_loader"} else {"module_failure"}}),
+                    json!({"name":name,"path":module.path,"message":error,"dependency":blocked.map(|(name, _)| name),"code":"module_failure"}),
                     explorer,
                     builder,
                 )?;
@@ -675,32 +655,32 @@ impl Worker {
             } else {
                 did_work=true;
                 completed.insert(name);
-                // Revalidate remaining work after every committed input.
-                // An unknown consumer must not freeze stale parent choices.
-                let excluded = completed
-                    .iter()
-                    .chain(self.module_failures.keys())
-                    .collect::<Vec<_>>();
-                let work = self.raw(
-                    workspace,
-                    host,
-                    "module_work",
-                    json!({"roots":modules,"exclude":excluded}),
-                    explorer,
-                    builder,
-                )?;
-                if work["ok"] != true {
-                    return Err(if work["code"] == "input-conflict" {
-                        INPUTS_CHANGED.to_owned()
-                    } else {
-                        work["error"]
-                            .as_str()
-                            .unwrap_or("Cannot revalidate module work")
-                            .to_owned()
-                    });
-                }
-                rows = serde_json::from_value(work["result"].clone()).map_err(|error| format!("Invalid module work: {error}"))?;
             }
+            // A failed module also changes its executable inputs. Check the
+            // current queue before any consumer can reuse its cached output.
+            let excluded = completed
+                .iter()
+                .chain(self.module_failures.keys())
+                .collect::<Vec<_>>();
+            let work = self.raw(
+                workspace,
+                host,
+                "module_work",
+                json!({"roots":modules,"exclude":excluded}),
+                explorer,
+                builder,
+            )?;
+            if work["ok"] != true {
+                return Err(if work["code"] == "input-conflict" {
+                    INPUTS_CHANGED.to_owned()
+                } else {
+                    work["error"]
+                        .as_str()
+                        .unwrap_or("Cannot revalidate module work")
+                        .to_owned()
+                });
+            }
+            rows = serde_json::from_value(work["result"].clone()).map_err(|error| format!("Invalid module work: {error}"))?;
         }
         self.report(total, total);
         Ok(did_work)
@@ -736,14 +716,6 @@ impl Worker {
             .ok_or("Only the workspace executor can run saved operations")?
             .clone();
         if matches!(operation, "hover" | "completion" | "definition") {
-            if let Some(module) = request["uri"]
-                .as_str()
-                .and_then(|uri| saved_document_module(workspace, uri))
-            {
-                if let Some(error) = self.module_failures.get(&module) {
-                    return Err(error.clone());
-                }
-            }
             return read_editor(&host, operation, &request, explorer, workspace);
         }
         if operation == "diagnostic" {
@@ -759,7 +731,15 @@ impl Worker {
             } else {
                 packet["syntax"].clone()
             };
-            let items:Vec<_>=errors.as_array().into_iter().flatten().filter(|error|error["path"].is_null() || error["path"].as_str()==Some(path.as_str())).map(|error|{let line=error["line"].as_u64().unwrap_or(1).saturating_sub(1);json!({"range":{"start":{"line":line,"character":0},"end":{"line":line,"character":1}},"severity":1,"source":"TypeQL","message":error["message"]})}).collect();
+            let items: Vec<_> = errors.as_array().into_iter().flatten()
+                .filter(|error| error["path"].is_null() || error["path"].as_str() == Some(path.as_str()))
+                .map(|error| {
+                    let line = error["line"].as_u64().unwrap_or(1).saturating_sub(1);
+                    let range = error.get("range").cloned().unwrap_or_else(|| json!({
+                        "start":{"line":line,"character":0},"end":{"line":line,"character":1}
+                    }));
+                    json!({"range":range,"severity":1,"source":"TypeQL","message":error["message"]})
+                }).collect();
             packet["items"] = json!(items);
             return Ok(packet);
         }

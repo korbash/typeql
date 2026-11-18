@@ -110,7 +110,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 46; // Typed execution records are keyed only by module name.
+const SCHEMA_VERSION: u32 = 47; // Saved syntax diagnostics are revision-local.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 17; // Range membership is total on nullable dates and times.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -231,11 +231,7 @@ struct FileRecord {
     #[serde(default)]
     locations_source: Option<String>,
     #[serde(default)]
-    last_good: Option<String>,
-    #[serde(default)]
     syntax: Vec<typeql_protocol::lua::SyntaxError>,
-    #[serde(default)]
-    localized: bool,
     revision: u64,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -1096,7 +1092,7 @@ impl Store {
                 "object {id} codec/identity mismatch"
             )));
         }
-        if record.deleted || self.syntax_failed(id)? { return Ok(None); }
+        if record.deleted { return Ok(None); }
         V::restored(record.body, self, role, id, &encode(key)?)
             .map(Some)
             .map_err(|error| match error {
@@ -1544,9 +1540,7 @@ impl Store {
                         constructor: None,
                         source: None,
                         locations_source: None,
-                        last_good: None,
                         syntax: vec![],
-                        localized: true,
                         revision: 0,
                     })
                 })
@@ -1844,17 +1838,9 @@ impl Store {
             file.disk_hash = hash;
             file.active_hash = active_hash;
             file.semantic_hash = semantic_hash;
-            if let Some(text) = source.as_deref() {
-                let recovery = typeql_protocol::lua::recover(
-                    file.last_good.as_deref().or(file.source.as_deref()),
-                    text,
-                );
-                file.last_good = recovery.runtime_source.or(file.last_good);
-                file.syntax = recovery.errors;
-                if !file.syntax.is_empty() {
-                    file.locations_source = file.last_good.clone();
-                }
-                file.localized = recovery.localized;
+            if source != file.source || policy_changed && !file.syntax.is_empty() {
+                file.syntax = if semantic_tokens.is_some() { Vec::new() }
+                    else { source.as_deref().map(typeql_protocol::lua::syntax_errors).unwrap_or_default() };
             }
             if source != file.source || policy_changed {
                 file.constructor = None;
@@ -2090,20 +2076,8 @@ impl Store {
             || self.project.borrow().as_ref().unwrap().model_revision,
             |file| file.revision,
         );
-        let (runtime_source, syntax, localized) = source
-            .as_deref()
-            .map(|source| {
-                let recovered = typeql_protocol::lua::recover(
-                    old.as_ref().and_then(|file| file.last_good.as_deref()),
-                    source,
-                );
-                (
-                    recovered.runtime_source,
-                    recovered.errors,
-                    recovered.localized,
-                )
-            })
-            .unwrap_or((None, Vec::new(), true));
+        let syntax = source.as_deref().filter(|_| semantic_hash.as_deref().is_some_and(|hash| hash.starts_with("invalid:")))
+            .map(typeql_protocol::lua::syntax_errors).unwrap_or_default();
         let file = FileRecord {
             path: path.clone(),
             disk_hash,
@@ -2114,9 +2088,7 @@ impl Store {
                 .as_ref()
                 .and_then(|file| file.locations_source.clone())
                 .or_else(|| source.clone()),
-            last_good: runtime_source.or_else(|| old.as_ref().and_then(|f| f.last_good.clone())),
             syntax,
-            localized,
             source,
             revision,
         };
@@ -2168,6 +2140,10 @@ impl Store {
                         eprintln!("typeql-storage: volatile input {event}");
                     }
                 }
+                Ok(json!(true))
+            }
+            "module_require" => {
+                self.observe_required_module(request["name"].as_str().ok_or("missing required module")?, false)?;
                 Ok(json!(true))
             }
             "runtime_source" => {

@@ -160,9 +160,9 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `another_declaration_in_the_changed_file_is_current_after_saved_rebuild`, `a_broken_constructor_keeps_other_constructors_and_their_consumers_current` |
-| переписать/включить: step 2: legacy input-check cutoff executes extra alias/project modules; restore only changed-module execution through Cell/Name users | `broken_constructor_rebuild_executes_only_the_changed_module` |
-| переписать/включить: step 2: last-good syntax restoration loops through legacy factory input readiness; restore retention without factory fallback after old graph deletion | `an_unclosed_comment_preserves_the_last_module_without_execution` |
+| сохранить проверку корректной правки, переписать восстановление на консервативную публикацию ошибки всего модуля (5.5) | `another_declaration_in_the_changed_file_is_current_after_saved_rebuild`, `a_broken_constructor_invalidates_the_whole_module_without_replay` |
+| удалить отсрочку. Проверки нулевого выполнения и исходной причины у алиаса и вызывающего модуля перенесены в активную проверку повреждённого конструктора | `broken_constructor_rebuild_executes_only_the_changed_module` |
+| включить с целевым контрактом. Незакрытый комментарий аннулирует прежний результат модуля без выполнения | `an_unclosed_comment_replaces_the_previous_module_result_with_an_error` |
 
 ### `app/src/web/address.rs`
 
@@ -366,7 +366,7 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `saved_broken_constructor_keeps_other_models_available_to_a_cold_lua_vm` |
+| перенести на проверку LSP и CLI для F.3–4, включая перезапуск владельца | `saved_syntax_reaches_graph_users_and_editor_queries_with_the_current_span` |
 
 ### `app/tests/support/aggregates.rs`
 
@@ -2637,3 +2637,37 @@ acceptance, 2 CLI, 8 engine host, 71 Lua spec и 16 исполняемых SQL
 core с шестью прежними отсрочками. Повторно прошли два активных CLI теста,
 проверка транспорта Lua и команды `doctor`, `check`, `sql --json`,
 `schema-check` и `test` на отдельной модели с типизированным источником.
+
+## 5.5. Синтаксические ошибки сохранённых файлов
+
+- Удалено выполнение прежних операторов и возврат кешированного результата
+  повреждённого модуля. Ошибка tree-sitter публикуется в `@error/<module>`
+  в той же ревизии, что и недоступность Names, с текущим диапазоном UTF-16.
+  Исполняемые зависимости передают исходную причину, а формулы получают её
+  через обычные `names.users` и `cells.users`.
+- Для F.3–4 применяется консервативная недоступность всего повреждённого
+  модуля. Старый тест выборочного восстановления ожидал Bool из соседнего
+  конструктора, но прежний механизм выполнял тело повреждённого конструктора
+  из предыдущей ревизии. Новый тест проверяет отсутствие такого выполнения,
+  недоступность изменённого конструктора в повреждённом файле и его актуальный
+  Bool после исправления. Отдельный LSP-сценарий проверяет независимый модуль,
+  прямой и транзитивный графовый результат, обычный и динамический `require`,
+  hover, completion, Explorer, SQL, сдвиг комментариями, перенос и повторную
+  вставку ошибки, перезапуск владельца и исправление.
+- Один старый ignore шага 2 включён с целевым контрактом для незакрытого
+  комментария. Второй удалён после переноса проверки отсутствия выполнения
+  в активный сценарий. Явных ignore/skip с меткой 5.5 было 0 и осталось 0.
+  Тесты подстановки старого текста в протоколе и хранилище заменены
+  проверками текущего диапазона и полной недоступности.
+
+| `typeql-dev metrics` | 5.4 | 5.5 |
+|---|---:|---:|
+| Production Rust LOC | 59 315 | 59 058 |
+| Test Rust LOC | 25 085 | 25 019 |
+| Lua SDK LOC | 5 996 | 5 993 |
+| Статические ignore/skip | 135 | 133 |
+
+Gate 194 обнаружил регрессию hover при обычной ошибке Lua до позднего
+`tq.use`. Ответ снова передаёт исходную ошибку исполнения из опубликованного
+`@error/<module>`. Диагностика отдельного объявления оставляет доступными
+корректные hover, как проверяет исходный сценарий.

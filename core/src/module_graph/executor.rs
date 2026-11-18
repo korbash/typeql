@@ -9,6 +9,10 @@ fn module_failure_message(message: &str) -> String {
         .unwrap_or(message);
     let mut cause = message.to_owned();
     loop {
+        if let Some(message) = cause.strip_prefix("runtime error: ") {
+            cause = message.to_owned();
+            continue;
+        }
         let Some((source, rest)) = cause.split_once(".lua:") else {
             break;
         };
@@ -50,10 +54,17 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
             }
             "cell_wave" => {let wave=graph.saved_cell_wave()?;Ok(json!({"changed":wave.replacements.len()}))}
             "module_failure" => {
+                let path = text(&request["path"])?;
+                let message = request["message"].as_str().unwrap_or("Module failed");
+                if let Some(name) = request["name"].as_str() {
+                    if c.store.record_syntax_failure(name, path, request["dependency"].as_str(), Some(&module_failure_message(message)))? {
+                        graph.saved_cell_wave()?;
+                        return Ok(json!(true));
+                    }
+                }
                 graph.reject_module(None, crate::lua_boundary::DeclarationLocation {
-                    path: text(&request["path"])?.into(), line: 1,
-                }, request["code"].as_str(), request["name"].as_str(),
-                    request["message"].as_str().unwrap_or("Module failed"))?;
+                    path: path.into(), line: 1,
+                }, Some(request["code"].as_str().unwrap_or("module_failure")), request["name"].as_str(), message)?;
                 Ok(json!(true))
             }
             "diagnostics" => {
@@ -155,6 +166,7 @@ mod error_tests {
         for message in [
             "/first/model.lua:4: root cause\nstack traceback:\n\t/first/model.lua:4",
             "/moved/model.lua:90: root cause\nstack traceback:\n\t/moved/model.lua:90",
+            "runtime error: runtime error: root cause\nstack traceback:",
         ] {
             assert_eq!(module_failure_message(message), "root cause");
         }

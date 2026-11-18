@@ -17,6 +17,8 @@ pub(super) struct ModuleRecord {
     pub conservative: Vec<String>,
     pub exports: Vec<CellNameKey>,
     pub deleted: bool,
+    #[serde(default)]
+    pub(super) syntax_origin: Option<String>,
     pub(super) inputs: CodeInputs,
 }
 
@@ -207,6 +209,10 @@ pub(super) fn code_version(db: &Store, path: &str, seen: &mut HashSet<String>) -
     ))
 }
 
+fn syntax_cause(module: &str, message: &str) -> String {
+    format!("{message} in module {module}")
+}
+
 impl Store {
     pub(super) fn record_code_input(&self, input: CodeInput, hash: Option<String>) {
         if let Some((owner, _)) = self.saved_name_context() {
@@ -288,6 +294,32 @@ impl Store {
         Ok(ordered)
     }
 
+    pub(crate) fn module_unavailable(&self, path: &str) -> Result<bool> {
+        let scope = format!("@error/{}", self.module_namespace(path));
+        for (_, candidate) in self.cell_members(&scope)? {
+            let diagnostic = &candidate.metadata["diagnostic"];
+            if diagnostic["path"] != path { continue; }
+            match diagnostic["code"].as_str() {
+                Some("lua_syntax" | "lua_syntax_dependency") => return Ok(true),
+                Some("module_failure") => return Err(self.cell_error_message(&candidate)?.into()),
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
+    pub(super) fn observe_required_module(&self, module: &str, failed: bool) -> Result<()> {
+        if !self.saved_rebuild.get() { return Ok(()); }
+        let Some((caller, false)) = self.saved_name_context() else { return Ok(()) };
+        if caller == module { return Ok(()); }
+        // Static requires already contribute to the caller's code version.
+        // A dynamic require and an observed failure are executable inputs.
+        if failed || self.module_definition(&caller)?.is_some_and(|row| !row.requires.iter().any(|name| name == module)) {
+            self.record_code_input(CodeInput::CallableModule(module.into()), self.callable_version(module)?);
+        }
+        Ok(())
+    }
+
     pub(crate) fn module_get(&self, name: &str, path: &str) -> Result<ModuleInfo> {
         self.file(path)?;
         if !self.read_only {
@@ -297,11 +329,12 @@ impl Store {
         }
         let mut file = self.source_record(path)?.ok_or("missing module source")?;
         let cached = self.module_definition(name)?;
-        if !file.syntax.is_empty() && !file.localized {
-            if let Some(row) = cached {
-                return Ok(ModuleInfo { output: row.output.filter(|output| !matches!(output, ModuleOutput::Symbolic { .. })), last_good: true, ..Default::default() });
+        if let Some(error) = file.syntax.first() {
+            if self.saved_rebuild.get() {
+                self.record_syntax_failure(name, path, None, None)?;
+                self.observe_required_module(name, true)?;
             }
-            return Err(format!("Syntax error cannot be localized in {path}").into());
+            return Ok(ModuleInfo { error: Some(syntax_cause(name, &error.message)), ..Default::default() });
         }
         let mut policy = self.code_policy(&mut file)?;
         policy.conservative = policy.module_conservative.take().unwrap_or(policy.conservative);
@@ -309,7 +342,9 @@ impl Store {
         if let Some(row) = cached.filter(|row| row.path == path && row.code == code) {
             if row.inputs == row.inputs.current(self)? {
                 row.inputs.observe(self)?;
-                return Ok(ModuleInfo { output: row.output, policy: Some(policy), last_good: false });
+                let error = row.syntax_origin.as_deref().map(|origin| self.syntax_failure_cause(origin)).transpose()?.flatten();
+                self.observe_required_module(name, error.is_some())?;
+                return Ok(ModuleInfo { output: row.output, policy: Some(policy), error });
             }
         }
         if !self.read_only {
@@ -322,9 +357,81 @@ impl Store {
                 ..Default::default()
             })?;
         }
+        self.observe_required_module(name, false)?;
         Ok(ModuleInfo { policy: Some(policy), ..Default::default() })
     }
 
+
+    fn syntax_failure_cause(&self, origin: &str) -> Result<Option<String>> {
+        let Some(module) = self.module_definition(origin)? else { return Ok(None) };
+        let Some(file) = self.source_record(&module.path)? else { return Ok(None) };
+        Ok(file.syntax.first().map(|error| syntax_cause(origin, &error.message)))
+    }
+
+    /// Replace a failed module's executable result and names in the saved writer.
+    /// Existing Name users reselect the resulting error through the ordinary wave.
+    pub(crate) fn record_syntax_failure(
+        &self, name: &str, path: &str, dependency: Option<&str>, message: Option<&str>,
+    ) -> Result<bool> {
+        let Some(mut file) = self.source_record(path)? else { return Ok(false) };
+        let mut row = self.module_definition(name)?.unwrap_or_default();
+        let policy = self.code_policy(&mut file)?;
+        let scope = format!("@error/{name}");
+        let observed = self.module_inputs.borrow().get(name).cloned();
+        let (origin, cause, diagnostics) = if let Some(first) = file.syntax.first() {
+            let diagnostics = file.syntax.iter().map(|error| {
+                (syntax_cause(name, &error.message), json!({
+                    "path":path,"line":error.line,"range":error.range,"code":"lua_syntax"
+                }))
+            }).collect::<Vec<_>>();
+            (name.to_owned(), syntax_cause(name, &first.message), diagnostics)
+        } else {
+            let imports = dependency.into_iter().chain(policy.imports.iter().map(String::as_str))
+                .chain(observed.iter().flat_map(|inputs| inputs.callables.keys().map(String::as_str)))
+                .chain(row.inputs.callables.keys().map(String::as_str));
+            let mut blocked = None;
+            for dependency in imports {
+                let Some(origin) = self.module_definition(dependency)?.and_then(|row| row.syntax_origin) else { continue };
+                if let Some(cause) = self.syntax_failure_cause(&origin)? {
+                    if message != Some(cause.as_str()) { continue; }
+                    blocked = Some((origin, cause));
+                    break;
+                }
+            }
+            let Some((origin, cause)) = blocked else { return Ok(false) };
+            let diagnostic = json!({"path":path,"line":1,"code":"lua_syntax_dependency"});
+            (origin, cause.clone(), vec![(cause, diagnostic)])
+        };
+        for (key, _) in self.cell_members(&scope)? {
+            self.cell_unbind(&scope, &key)?;
+        }
+        for (message, diagnostic) in diagnostics {
+            let cell = self.syntax_error_cell(&message)?;
+            self.cell_publish_error(&cell, &json!({"declared_by":name,"diagnostic":diagnostic}), "", "syntax")?;
+        }
+        let root = self.syntax_error_cell(&cause)?;
+        self.cell_invalidate_syntax_names(name, path, &root)?;
+        row.name = name.into();
+        row.path = path.into();
+        row.code = code_version(self, path, &mut HashSet::new())?;
+        row.output = None;
+        row.callables.clear();
+        row.requires = policy.imports;
+        if let Some(inputs) = observed { row.inputs.callables.extend(inputs.callables); }
+        row.inputs = row.inputs.current(self)?;
+        row.syntax_origin = Some(origin);
+        self.save_module(&row)?;
+        Ok(true)
+    }
+
+    fn syntax_error_cell(&self, cause: &str) -> Result<CellId> {
+        use crate::semantic_plan::values::{Completed, StaticType, Value as CellValue};
+        let cell = self.cell_put(&CellFormula {
+            operation: "error".into(), inputs: vec![], literals: json!(cause),
+        })?;
+        self.cell_complete(&cell, &Completed::new(CellValue::Error(cause.into()), StaticType::Error)?)?;
+        Ok(cell)
+    }
 
     pub(crate) fn save_module_return(
         &self,
@@ -401,8 +508,11 @@ impl Store {
             if self.canonical_file_path(&module.path) != path { continue; }
             let Some(file) = self.source_record(&module.path)? else { return Ok(None) };
             if file.disk_hash.is_none() { return Ok(None); }
-            if !file.syntax.is_empty() {
-                return Err("saved file has syntax errors; returned dimension is unavailable".into());
+            if let Some(error) = file.syntax.first() {
+                return Err(syntax_cause(&module.name, &error.message).into());
+            }
+            if let Some(origin) = self.module_definition(&module.name)?.and_then(|module| module.syntax_origin) {
+                if let Some(cause) = self.syntax_failure_cause(&origin)? { return Err(cause.into()); }
             }
             if let Some(ModuleRecord { output: Some(ModuleOutput::Symbolic { input, shape: LogicalShape::Dimension, view }), .. }) = self.module_definition(&module.name)? {
                 return Ok(Some((input, view)));

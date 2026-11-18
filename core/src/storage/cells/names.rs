@@ -180,6 +180,27 @@ impl Store {
         }
         Ok(())
     }
+    pub(crate) fn cell_invalidate_syntax_names(&self, module: &str, path: &str, root: &CellId) -> Result<()> {
+        let mut keys = self.cell_module_export_keys(module)?;
+        keys.extend(self.source_export_names(path)?);
+        for key in keys {
+            if key.namespace.starts_with(ERRORS) { continue; }
+            let mut candidates = self.cell_candidates(&key.namespace, &key.storage_name())?;
+            if key.namespace.starts_with(crate::storage::calls::CACHE_PREFIX) || key.namespace == crate::storage::bindings::BINDING_NAMES {
+                candidates.retain(|candidate| owner(candidate) != module);
+            } else {
+                for candidate in &mut candidates {
+                    if owner(candidate) != module && candidate.metadata["definition"]["path"].as_str() != Some(path) { continue; }
+                    candidate.cell = root.clone();
+                    candidate.source = None;
+                    candidate.metadata.as_object_mut().ok_or("missing candidate metadata")?.remove("facade");
+                }
+            }
+            self.cell_replace_candidates(&key.namespace, &key.storage_name(), candidates)?;
+        }
+        Ok(())
+    }
+
     fn cell_module_export_keys(&self, module: &str) -> Result<BTreeSet<NameKey>> {
         let mut keys = self
             .module_export_names(module)?

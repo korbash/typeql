@@ -39,6 +39,7 @@ function M.new(failures,retry_modules,read_only)
     if retries[name] then force=true;retries[name]=nil end
     if force then self.modules[name]=nil end
     if self.modules[name]~=nil then
+      if self.builder then native.request{operation='storage',method='module_require',name=name} end
       return self.modules[name]
     end
     if self.loading[name] then error('cyclic module dependency '..name,0) end
@@ -57,10 +58,11 @@ function M.new(failures,retry_modules,read_only)
     if not path then return require(name) end
     self.dependencies[path]=true
     native.observe(path)
-    if failures and failures[name] then error(failures[name],0) end
     local info=native.request{operation='storage',method='module_get',name=name,path=path}
+    if info.error then error(info.error,0) end
+    if failures and failures[name] then error(failures[name],0) end
     local definitions=require('typeql.runtime.definitions')
-    if (info.last_good or not force) and info.output then
+    if not force and info.output then
       local value=definitions.module_result(info.output)
       self.modules[name]=value
       return value
@@ -73,11 +75,6 @@ function M.new(failures,retry_modules,read_only)
       local source=syntax.source
       if type(source)~='string' then local input=assert(source_open(path,'rb'));source=input:read('*a');input:close() end
       native.observe(path,source)
-      if syntax.errors and #syntax.errors>0 then
-        source=info.last_good and syntax.last_good_source or syntax.runtime_source
-        assert(type(source)=='string','Syntax error cannot be localized in '..path)
-        native.request{operation='storage',method='runtime_source',path=path,source=source}
-      end
       local environment=self.environment()
       require('typeql.dimensions.scope').set_source(path,source)
       local chunk=assert(load(source,'@'..path,'t',environment))

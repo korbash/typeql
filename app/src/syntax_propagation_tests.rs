@@ -122,78 +122,43 @@ fn current(value: &Value, expected: &str) {
         "{value}"
     );
 }
-fn broken_constructor_rebuild() -> (Fixture, Worker, Value) {
+#[test]
+fn a_broken_constructor_invalidates_the_whole_module_without_replay() {
     let fixture = Fixture::new();
     let mut worker = Worker::default();
     current(&fixture.hover(&mut worker, "Right"), "String");
-    let text = MODELS
-        .replace(
-            "local lfield=Left.with_namespace(l);lfield:declare('raw',tq.String);lfield.field=lfield.raw",
-            "local lfield=Left.with_namespace(l);lfield.field=foo.",
-        )
-        .replace(
-            "local rfield=Right.with_namespace(r);rfield:declare('raw',tq.String);rfield.field=rfield.raw",
-            "local rfield=Right.with_namespace(r);rfield:declare('raw',tq.Bool);rfield.field=rfield.raw",
-        );
-    fixture.save(&text);
-    worker
-        .evaluate(&fixture.0, "model", json!({}), None)
-        .unwrap();
+    let broken = MODELS
+        .replace("lfield.field=lfield.raw", "lfield.field=foo.")
+        .replace("rfield:declare('raw',tq.String)", "rfield:declare('raw',tq.Bool)");
+    fixture.save(&broken);
+    assert!(fixture.hover(&mut worker, "Right").is_null());
     let counts = fixture.counts();
-    (fixture, worker, counts)
-}
-
-#[test]
-fn a_broken_constructor_keeps_other_constructors_and_their_consumers_current() {
-    let (fixture, mut worker, counts) = broken_constructor_rebuild();
-    // The adjacent test tracks the exact set of executed modules.
-    assert!(counts["modules"].as_array().unwrap().contains(&json!("sample.models")), "{counts}");
+    assert_eq!(counts["status"], "success", "{counts}");
     assert_eq!(counts["factory_calls"], 0, "{counts}");
-    assert!(counts["new_cells"].as_u64().unwrap_or(0) > 0, "{counts}");
-    // Architecture §6.5 preserves declarations outside the broken constructor.
-    let hover = fixture.hover(&mut worker, "Right");
-    current(&hover, "**metric:** [`false | true`]");
-    current(&hover, "**Domain:** [`Right`]");
-    let diagnostics = typeql_lsp::requests::evaluate_diagnostic(
-        &mut worker,
-        &fixture.0,
-        &json!({"textDocument":{"uri":file_uri(&fixture.0.join("lua/sample/models.lua"))}}),
-    )
-    .unwrap();
-    assert!(!diagnostics.as_array().unwrap().is_empty(), "{diagnostics}");
-}
-#[test]
-#[ignore = "step 2: legacy input-check cutoff executes extra alias/project modules; restore only changed-module execution through Cell/Name users"]
-fn broken_constructor_rebuild_executes_only_the_changed_module() {
-    let (_fixture, _worker, counts) = broken_constructor_rebuild();
-    assert_eq!(counts["modules"], json!(["sample.models"]), "{counts}");
+    assert_eq!(counts["modules"], json!([]), "{counts}");
+
+    let host = worker.read_handle().unwrap();
+    for name in ["sample.models", "sample.alias", "sample.project"] {
+        let errors = host.read_model(json!({"kind":"inspect","namespace":format!("@error/{name}")})).unwrap();
+        assert!(errors.to_string().contains("in module sample.models"), "{name}: {errors}");
+    }
+    fixture.save(&broken.replace("lfield.field=foo.", "lfield.field=lfield.raw"));
+    current(&fixture.hover(&mut worker, "Right"), "**metric:** [`false | true`]");
 }
 
 #[test]
-#[ignore = "step 2: last-good syntax restoration loops through legacy factory input readiness; restore retention without factory fallback after old graph deletion"]
-fn an_unclosed_comment_preserves_the_last_module_without_execution() {
+fn an_unclosed_comment_replaces_the_previous_module_result_with_an_error() {
     let fixture = Fixture::new();
     let mut worker = Worker::default();
     current(&fixture.hover(&mut worker, "Right"), "String");
     fixture.save(&format!("{MODELS}--[[ unfinished"));
-    worker
-        .evaluate(&fixture.0, "model", json!({}), None)
-        .unwrap();
+    assert!(fixture.hover(&mut worker, "Right").is_null());
     let counts = fixture.counts();
-    assert!(
-        !counts["modules"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("sample.models")),
-        "the broken module must retain its last completed declarations without execution: {counts}"
-    );
-    assert_eq!(counts["new_cells"].as_u64().unwrap_or(0), 0, "{counts}");
-    current(&fixture.hover(&mut worker, "Right"), "String");
+    assert_eq!(counts["modules"], json!([]), "{counts}");
     let diagnostics = typeql_lsp::requests::evaluate_diagnostic(
         &mut worker,
         &fixture.0,
         &json!({"textDocument":{"uri":file_uri(&fixture.0.join("lua/sample/models.lua"))}}),
-    )
-    .unwrap();
+    ).unwrap();
     assert!(!diagnostics.as_array().unwrap().is_empty(), "{diagnostics}");
 }
