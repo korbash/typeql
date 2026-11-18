@@ -11,6 +11,15 @@ impl Store {
                 .map(|r| r.value().to_vec()))
         })?;
         let Some(mut bytes) = bytes else {
+            if let Some(bytes)=self.module_bytes_by_id(id)? {
+                let mut row:Record<facade::Definition>=decode(&bytes)?;
+                if !row.deleted {if let facade::Definition::Module{name,..}=&row.body {
+                    row.deleted=true;let bytes=encode(&row)?;
+                    self.write(|tx| {tx.open_table(modules::MODULES).map_err(|e|crate::CoreError::Storage(e.to_string()))?
+                        .insert(name.as_str(),bytes.as_slice()).map_err(|e|crate::CoreError::Storage(e.to_string()))?;Ok(())})?;
+                    self.changed.set(true);
+                }}
+            }
             return Ok(());
         };
         let Some((deleted, first, last)) = record_field::<bool>(&bytes, "deleted")? else {
@@ -43,44 +52,15 @@ impl Store {
         Ok(())
     }
     pub(super) fn remove_absent_definitions(&self, files: &[FileRecord]) -> Result<()> {
-        let missing = files
-            .iter()
-            .filter(|file| file.active_hash.is_none() && file.path.ends_with(".lua"))
-            .map(|file| file.id)
-            .collect::<Vec<_>>();
-        if missing.is_empty() {
-            return Ok(());
-        }
-        let removed = read!(self, tx, {
-            let objects = tx
-                .open_multimap_table(source::FILE_OBJECTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let modules = tx
-                .open_multimap_table(source::MODULE_FILES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let mut ids = HashSet::new();
-            for file in missing {
-                for id in objects
-                    .get(file)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                {
-                    ids.insert(
-                        id.map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                            .value(),
-                    );
-                }
-                for id in modules
-                    .get(file)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                {
-                    ids.insert(
-                        id.map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                            .value(),
-                    );
-                }
+        let mut removed = HashSet::new();
+        for file in files.iter().filter(|file| file.active_hash.is_none() && file.path.ends_with(".lua")) {
+            for (owner, _) in self.regions_for_file(&file.path)? {
+                if let source::RegionOwner::Object(id) = decode(&owner)? { removed.insert(id); }
             }
-            Ok(ids)
-        })?;
+            for module in self.module_inventory()?["modules"].as_array().into_iter().flatten() {
+                if module["path"] == file.path { if let Some(id)=module["id"].as_u64() {removed.insert(id);} }
+            }
+        }
         for id in removed {
             self.delete_object(id)?;
         }

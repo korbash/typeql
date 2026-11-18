@@ -173,8 +173,8 @@ impl Store {
         let Some((module, factory)) = self.saved_model_context() else {return Ok(())};
         // Every model ModuleUser has the direct fact needed for later detach.
         if let Input::Cell(id) = &input { self.cell_result_required(id)?; }
-        self.cell_add_user(&input, &User::Module(module.clone()))?;
         let existing=self.module_barrier_reads(&module)?;
+        if !existing.iter().any(|read| read.input == input) { self.cell_add_user(&input, &User::Module(module.clone()))?; }
         if let Some(draft)=self.name_draft.borrow_mut().as_mut() {
             draft.barrier_reads.entry(module).or_insert_with(|| existing.into_iter().collect()).insert(ModuleRead { input, factory });
         }
@@ -203,7 +203,7 @@ impl Store {
         // Reads of other external inputs remain available for error recovery.
         let previous=self.module_barrier_reads(module)?;
         let (removed,reads):(Vec<_>,Vec<_>)=previous.into_iter().partition(|read|inputs.contains(&read.input));
-        for input in inputs {self.cell_remove_user(input,&User::Module(module.into()))?;}
+        for input in removed.iter().map(|read| &read.input).collect::<BTreeSet<_>>() {self.cell_remove_user(input,&User::Module(module.into()))?;}
         if let Some(draft)=self.name_draft.borrow_mut().as_mut() {draft.barrier_reads.insert(module.into(),reads.into_iter().collect());}
         Ok(removed)
     }
@@ -224,7 +224,7 @@ impl Store {
         let mut current=self.module_barrier_reads(module)?.into_iter().collect::<BTreeSet<_>>();
         for mut read in reads {
             if let Input::Cell(cell)=&mut read.input {if let Some(new)=replacements.get(cell) {*cell=new.clone();}}
-            self.cell_add_user(&read.input,&User::Module(module.into()))?;
+            if !current.iter().any(|previous| previous.input == read.input) { self.cell_add_user(&read.input,&User::Module(module.into()))?; }
             current.insert(read);
         }
         if let Some(draft)=self.name_draft.borrow_mut().as_mut() {draft.barrier_reads.insert(module.into(),current);}
@@ -292,69 +292,43 @@ impl Store {
                 .collect()
         })
     }
+    #[cfg(test)]
     pub(crate) fn cell_add_module_user(&self, id: &CellId, module: &str) -> Result<()> {
         if self.cell_formula(id)?.is_none() {
             return Err("module barrier read without a cell".into());
         }
+        if self.cell_users(id)?.contains(&User::Module(module.into())) { return Ok(()) }
         self.cell_add_user(&Input::Cell(id.clone()), &User::Module(module.into()))
     }
+    #[cfg(test)]
     pub(crate) fn cell_remove_module_user(&self, id: &CellId, module: &str) -> Result<()> {
+        if !self.cell_users(id)?.contains(&User::Module(module.into())) { return Ok(()) }
         self.cell_remove_user(&Input::Cell(id.clone()), &User::Module(module.into()))
     }
+    /// Only an owner transition creates or removes a unique live edge.
     pub(super) fn cell_add_user(&self, input: &Input, user: &User) -> Result<()> {
-        let data = codec::user(user)?;
-        let existed = self.write(|tx| {
-            let existed = match input {
-                Input::Cell(id) => tx
-                    .open_multimap_table(CELL_USERS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .insert(&id.bytes()?, data.as_slice()),
-                Input::Name(key) => tx
-                    .open_multimap_table(NAME_USERS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .insert(key.storage_key().as_slice(), data.as_slice()),
-            }
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            if !existed {
-                self.row_writes.set(self.row_writes.get() + 1);
-                self.row_write_bytes
-                    .set(self.row_write_bytes.get() + data.len() as u64);
-                self.changed.set(true);
-            }
-            Ok(existed)
-        })?;
-        if !existed {
-            if let Input::Cell(id) = input {
-                self.cell_change_refcount(id, true)?;
-            }
-        }
-        Ok(())
+        self.cell_transition_user(input, user, true)
     }
     pub(super) fn cell_remove_user(&self, input: &Input, user: &User) -> Result<()> {
+        self.cell_transition_user(input, user, false)
+    }
+    fn cell_transition_user(&self, input: &Input, user: &User, adding: bool) -> Result<()> {
         let data = codec::user(user)?;
-        let removed = self.write(|tx| {
-            let removed = match input {
-                Input::Cell(id) => tx
-                    .open_multimap_table(CELL_USERS)
+        self.write(|tx| {
+            match input {
+                Input::Cell(id) => tx.open_multimap_table(CELL_USERS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .remove(&id.bytes()?, data.as_slice()),
-                Input::Name(key) => tx
-                    .open_multimap_table(NAME_USERS)
+                    .transition(&id.bytes()?, data.as_slice(), adding),
+                Input::Name(key) => tx.open_multimap_table(NAME_USERS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .remove(key.storage_key().as_slice(), data.as_slice()),
-            }
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            if removed {
-                self.row_writes.set(self.row_writes.get() + 1);
-                self.changed.set(true);
-            }
-            Ok(removed)
+                    .transition(key.storage_key().as_slice(), data.as_slice(), adding),
+            }.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            self.row_writes.set(self.row_writes.get() + 1);
+            self.row_write_bytes.set(self.row_write_bytes.get() + data.len() as u64);
+            self.changed.set(true);
+            Ok(())
         })?;
-        if removed {
-            if let Input::Cell(id) = input {
-                self.cell_change_refcount(id, false)?;
-            }
-        }
+        if let Input::Cell(id) = input { self.cell_change_refcount(id, adding)?; }
         Ok(())
     }
     pub(super) fn cell_register_inputs(&self, id: &CellId, formula: &Formula) -> Result<()> {
@@ -631,6 +605,37 @@ mod tests {
         assert_eq!(db.cell_refcount(&value).unwrap(),1);
         assert_eq!(db.name_users(&name).unwrap(),vec![User::Module("reader".into())]);
         assert_eq!(db.module_barrier_reads("reader").unwrap().len(),3);
+    }
+    #[test]
+    fn owner_transitions_deduplicate_phase_reads_retargets_and_rollback() {
+        let db=Store::memory().unwrap();module(&db,"reader",vec![]);
+        let first=cell(&db,1,vec![]);let next=cell(&db,2,vec![]);
+        for (name,id) in [("first",&first),("next",&next)] {bind(&db,name,id);}
+        db.saved_names_begin("reader").unwrap();
+        for factory in [false,true] {
+            db.saved_name_scope("reader",factory,true).unwrap();
+            for id in [&first,&first,&next,&next] {db.cell_observe_module_read(Input::Cell(id.clone())).unwrap();}
+        }
+        db.cell_names_finish().unwrap();db.saved_names_end();db.commit().unwrap();db.begin().unwrap();
+        for id in [&first,&next] {assert_eq!(db.cell_refcount(id).unwrap(),db.cell_users(id).unwrap().len() as u64);assert_eq!(db.cell_refcount(id).unwrap(),2);}
+        db.saved_names_begin("reader").unwrap();
+        // Retain one phase while retiring another, then coalesce both inputs
+        // onto an already observed replacement. One ModuleUser remains.
+        db.saved_name_scope("reader",false,true).unwrap();
+        db.cell_observe_module_read(Input::Cell(next.clone())).unwrap();
+        db.cell_retarget_module_reads(&BTreeMap::from([(first.clone(),next.clone())])).unwrap();
+        db.cell_names_finish().unwrap();db.saved_names_end();db.commit().unwrap();db.begin().unwrap();
+        assert_eq!(db.cell_refcount(&first).unwrap(),1);
+        assert_eq!(db.cell_refcount(&next).unwrap(),2);
+        for id in [&first,&next] {assert_eq!(db.cell_refcount(id).unwrap(),db.cell_users(id).unwrap().len() as u64);}
+        db.saved_names_begin("reader").unwrap();
+        let inputs=BTreeSet::from([Input::Cell(first.clone()),Input::Cell(next.clone())]);
+        db.cell_forget_module_reads("reader",&inputs).unwrap();
+        db.cell_forget_module_reads("reader",&inputs).unwrap();
+        assert_eq!(db.cell_refcount(&next).unwrap(),1);
+        db.abort().unwrap();db.begin().unwrap();
+        assert_eq!(db.cell_refcount(&next).unwrap(),2);
+        assert_eq!(db.cell_users(&next).unwrap().iter().filter(|user|matches!(user,User::Module(_))).count(),1);
     }
     #[test]
     fn a_module_barrier_keeps_its_input_until_that_execution_is_replaced() {

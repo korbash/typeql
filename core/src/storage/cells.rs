@@ -17,6 +17,7 @@ pub(crate) use wave::Wave;
 
 pub(super) const CELLS: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("cells.formulas");
 pub(super) const RESULTS: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("cells.results");
+pub(super) const FILE_SCOPES: TableDefinition<&str, &[u8]> = TableDefinition::new("scopes");
 pub(super) const CELL_NAMES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("names");
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -155,17 +156,22 @@ impl Store {
             .cell_formula(id)?
             .ok_or("result without a formula cell")?;
         result.validate_inputs(&formula)?;
-        if let Some(previous) = self.cell_result(id)? {
-            if canonical_key(&previous)? != canonical_key(result)? {
+        let data = codec::result(result)?;
+        let previous = read!(self, tx, {
+            Ok(tx.open_table(RESULTS)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .get(&id.bytes()?)
+                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .map(|previous| previous.value() == data.as_slice()))
+        })?;
+        if let Some(unchanged) = previous {
+            if !unchanged {
                 return Err(crate::CoreError::Internal(format!(
-                    "attempt to change immutable cell {} ({})",
-                    id.0,
-                    self.cell_formula(id)?.unwrap().operation
+                    "attempt to change immutable cell {} ({})", id.0, formula.operation
                 )));
             }
             return Ok(());
         }
-        let data = codec::result(result)?;
         self.write(|tx| {
             tx.open_table(RESULTS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?

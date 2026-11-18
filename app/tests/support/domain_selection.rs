@@ -53,6 +53,25 @@ fn d5_null_does_not_fall_back_and_namespaces_have_no_priority() {
  }
 }
 #[test]
+fn d5_import_diagnostic_sites_move_and_reopen_without_changing_scope_identity() {
+ let source=format!("{DOMAINS}\nlocal left=tq.namespace('left')\nlocal right=tq.namespace('right')\nA.with_namespace(left).value=1\nA.with_namespace(right).value=2\ntq.use(left)\ntq.use(right)\nlocal out=tq.namespace('out')\nA.with_namespace(out).answer=A.value\nreturn true\n");
+ let model=Model::new(&[("demo/model.lua",&source)]);
+ let check=|report:&Value,shift:u64| {
+  assert!(report["errors"].to_string().contains("ambiguous metric value"),"{report}");
+  let places=report["errors"].as_array().unwrap().iter().flat_map(|error|error["related"].as_array().into_iter().flatten()).collect::<Vec<_>>();
+  for (name,marker) in [("left.value","A.with_namespace(left).value"),("right.value","A.with_namespace(right).value"),("tq.use(left)","tq.use(left)"),("tq.use(right)","tq.use(right)")] {
+   let line=source.lines().position(|line|line.starts_with(marker)).unwrap() as u64+1+shift;
+   assert!(places.iter().any(|place|place["name"]==name && place["line"]==line),"missing current site {name}:{line}: {}",report["errors"]);
+  }
+ };
+ let scope=|report:&Value|report["names"].as_array().unwrap().iter().find(|row|row[0]=="@project/file-scopes").unwrap()[2]["cell"].clone();
+ let first=model.rebuild();check(&first,0);
+ let moved=model.save("demo/model.lua",&format!("\n\n{source}"));check(&moved,2);
+ assert_eq!(scope(&first),scope(&moved));assert_eq!(moved["attempt"]["new_cells"],0);
+ assert!(model.command(&["owner","stop"]).status.success());
+ let reopened=model.rebuild();check(&reopened,2);assert_eq!(scope(&first),scope(&reopened));
+}
+#[test]
 fn d6_new_domain_candidate_reselects_and_disappearance_repairs_without_consumer_lua() {
  let base=format!("{DOMAINS}local extra=tq.namespace('extra');A.with_namespace(extra).value=1;return true");
  let empty="local tq=require('typeql');return true";

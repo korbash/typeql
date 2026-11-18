@@ -507,7 +507,9 @@ impl Store {
             for value in values {self.record_name_region(&key,value)?;}
         }
         for value in values {
-            if let Some(source)=&value.source {self.cell_add_user(&Input::Name(source.clone()),&User::Name{key:key.clone(),declared_by:owner(value).into()})?;}
+            if let Some(source)=&value.source {
+                if !previous.iter().any(|old|old.source.as_ref()==Some(source) && owner(old)==owner(value)) {self.cell_add_user(&Input::Name(source.clone()),&User::Name{key:key.clone(),declared_by:owner(value).into()})?;}
+            }
         }
         for old in &previous {
             if let Some(source)=&old.source {
@@ -548,17 +550,14 @@ impl Store {
         if let Some(value)=stored.as_mut() {self.position_definition(&mut value.metadata,true)?;}
         let data = stored.as_ref().map(codec::candidate).transpose()?;
         self.write(|tx| {
-            let mut table = tx
-                .open_table(CELL_NAMES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            if values.is_empty() {
-                table
-                    .remove(key.as_slice())
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            if scope==crate::scope::FILE_SCOPES {
+                let mut table=tx.open_table(FILE_SCOPES).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
+                if let Some(data)=&data {table.insert(name,data.as_slice()).map_err(|e|crate::CoreError::Storage(e.to_string()))?;}
+                else {table.remove(name).map_err(|e|crate::CoreError::Storage(e.to_string()))?;}
             } else {
-                table
-                    .insert(key.as_slice(), data.as_ref().ok_or("missing name candidate")?.as_slice())
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                let mut table=tx.open_table(CELL_NAMES).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
+                if let Some(data)=&data {table.insert(key.as_slice(),data.as_slice()).map_err(|e|crate::CoreError::Storage(e.to_string()))?;}
+                else {table.remove(key.as_slice()).map_err(|e|crate::CoreError::Storage(e.to_string()))?;}
             }
             self.row_writes.set(self.row_writes.get() + 1);
             self.row_write_bytes
@@ -671,7 +670,7 @@ impl Store {
             for input in &formula.inputs {if let Input::Name(key)=input {
                 if key.namespace==crate::scope::FILE_SCOPES {
                     for scope in self.cell_candidates(&key.namespace,&key.storage_name())? {
-                        for import in scope.metadata["imports"].as_array().into_iter().flatten() {if import["definition"].is_object() {let mut place=import["definition"].clone();place["name"]=json!(format!("tq.use({})",import["namespace"].as_str().unwrap_or("")));conflicts.push(place);}}
+                        for import in scope.metadata["import_locations"].as_array().into_iter().flatten() {if import["definition"].is_object() {let mut place=import["definition"].clone();place["name"]=json!(format!("tq.use({})",import["namespace"].as_str().unwrap_or("")));conflicts.push(place);}}
                     }
                 }else if key.name.starts_with("@include/") {
                     for include in self.cell_candidates(&key.namespace,&key.storage_name())? {if include.metadata["definition"].is_object() {conflicts.push(include.metadata["definition"].clone());}}
@@ -771,6 +770,22 @@ impl Store {
                 self.position_definition(&mut value.metadata,false)?;
                 rows.push((scope.into(), name.into(), value));
             }
+            // Scopes use the same mutable subscription identity but have one
+            // canonical path-keyed row, never a duplicate in Names.
+            let scope_prefix=format!("{}\0",crate::scope::FILE_SCOPES).into_bytes();
+            let mut scope_upper=scope_prefix.clone();scope_upper.push(0xff);
+            if lower<scope_upper.as_slice() && scope_prefix.as_slice()<upper {
+                for row in tx.open_table(FILE_SCOPES).map_err(|e|crate::CoreError::Storage(e.to_string()))?
+                    .iter().map_err(|e|crate::CoreError::Storage(e.to_string()))? {
+                    let (path,data)=row.map_err(|e|crate::CoreError::Storage(e.to_string()))?;
+                    let key=NameKey::stored(crate::scope::FILE_SCOPES,path.value()).storage_key();
+                    if lower<=key.as_slice() && key.as_slice()<upper {
+                        let mut value=codec::read_candidate(data.value())?;
+                        self.position_definition(&mut value.metadata,false)?;
+                        rows.push((crate::scope::FILE_SCOPES.into(),path.value().into(),value));
+                    }
+                }
+            }
             Ok(rows)
         })
     }
@@ -803,12 +818,15 @@ impl Store {
     ) -> Result<Vec<Name>> {
         let key = NameKey::stored(scope, name).storage_key();
         let mut values: Option<Name>=read!(self, tx, {
-            tx.open_table(CELL_NAMES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .get(key.as_slice())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|data| codec::read_candidate(data.value()))
-                .transpose()
+            if scope==crate::scope::FILE_SCOPES {
+                tx.open_table(FILE_SCOPES).map_err(|e|crate::CoreError::Storage(e.to_string()))?
+                    .get(name).map_err(|e|crate::CoreError::Storage(e.to_string()))?
+                    .map(|data|codec::read_candidate(data.value())).transpose()
+            } else {
+                tx.open_table(CELL_NAMES).map_err(|e|crate::CoreError::Storage(e.to_string()))?
+                    .get(key.as_slice()).map_err(|e|crate::CoreError::Storage(e.to_string()))?
+                    .map(|data|codec::read_candidate(data.value())).transpose()
+            }
         })?;
         if let Some(value)=values.as_mut() {self.position_definition(&mut value.metadata,false)?;}
         Ok(values.into_iter().collect())

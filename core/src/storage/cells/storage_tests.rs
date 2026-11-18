@@ -203,7 +203,7 @@ fn schema_or_engine_mismatch_drops_old_key_types_without_decoding_rows() {
 }
 
 #[test]
-fn one_declaration_edit_has_ten_staged_records_and_two_membership_writes() {
+fn one_declaration_edit_has_ten_record_mutations_without_membership_copies() {
     let db = Store::memory().unwrap();
     let old = literal(&db, 1);
     let untouched = literal(&db, 10);
@@ -223,29 +223,11 @@ fn one_declaration_edit_has_ten_staged_records_and_two_membership_writes() {
         stats["write_tables"],
         json!({"cells.formulas":2,"cells.results":2,"cells.users":2,"cells.refcount":2,"names":1,"meta":1})
     );
-    // apply_multi also inserts/removes one multimaps.members:cells.users record
-    // per edge; the two operations are additional to these staged records.
     {
         let database = db.database.borrow();
         let tx = database.as_ref().unwrap().begin_read().unwrap();
-        let members = tx
-            .open_table(TableDefinition::<(&[u8], &[u8]), u8>::new(
-                "multimaps.members:cells.users",
-            ))
-            .unwrap();
-        let user = codec::user(&User::Name {
-            key: NameKey::stored("fixture", "x"),
-            declared_by: "fixture".into(),
-        })
-        .unwrap();
-        assert!(members
-            .get((old.bytes().unwrap().as_slice(), user.as_slice()))
-            .unwrap()
-            .is_none());
-        assert!(members
-            .get((new.bytes().unwrap().as_slice(), user.as_slice()))
-            .unwrap()
-            .is_some());
+        use redb::{ReadableDatabase, TableHandle};
+        assert!(tx.list_tables().unwrap().all(|table| !table.name().starts_with("multimaps.")));
     }
     db.begin().unwrap();
     assert!(db.cell_formula(&old).unwrap().is_none());
@@ -292,5 +274,36 @@ fn failed_binary_graph_rebuild_keeps_pending_and_published_names_until_retry() {
     assert_eq!(files.revision().unwrap(), 1);
     db.begin().unwrap();
     assert_eq!(db.cell_name("fixture", "x").unwrap().unwrap().cell, new);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn file_scope_is_one_canonical_row_and_keeps_name_subscriptions_on_reopen() {
+    let path=path();let file="/canonical-scope.lua";let scope_name=NameKey::stored(crate::scope::FILE_SCOPES,file);
+    let scope;
+    {
+        let db=Store::open(&path).unwrap();
+        let value=crate::scope::FileScope::default();
+        scope=db.cell_put(&Formula{operation:"scope".into(),inputs:vec![],literals:json!(value)}).unwrap();
+        db.cell_complete(&scope,&crate::semantic_plan::values::Completed::new(crate::semantic_plan::values::Value::Scope(value),crate::semantic_plan::values::StaticType::Scope).unwrap()).unwrap();
+        db.cell_bind(crate::scope::FILE_SCOPES,file,&candidate(&scope)).unwrap();
+        let reader=db.cell_put(&Formula{operation:"test".into(),inputs:vec![Input::Name(scope_name.clone())],literals:json!(0)}).unwrap();
+        db.cell_complete(&reader,&super::test_result(json!(0))).unwrap();db.cell_bind("fixture","reader",&candidate(&reader)).unwrap();
+        db.commit().unwrap();
+        let database=db.database.borrow();let tx=database.as_ref().unwrap().begin_read().unwrap();
+        use redb::ReadableDatabase;
+        assert!(tx.open_table(FILE_SCOPES).unwrap().get(file).unwrap().is_some());
+        assert!(tx.open_table(CELL_NAMES).unwrap().get(scope_name.storage_key().as_slice()).unwrap().is_none());
+    }
+    {
+        let db=Store::open(&path).unwrap();
+        assert_eq!(db.cell_name(crate::scope::FILE_SCOPES,file).unwrap().unwrap().cell,scope);
+        assert_eq!(db.cell_members(crate::scope::FILE_SCOPES).unwrap().len(),1);
+        assert_eq!(db.name_users(&scope_name).unwrap().len(),1);
+        assert_eq!(db.cell_refcount(&scope).unwrap(),1);
+        db.cell_unbind(crate::scope::FILE_SCOPES,file).unwrap();db.cell_collect_garbage().unwrap();
+        assert!(db.cell_formula(&scope).unwrap().is_none());db.abort().unwrap();db.begin().unwrap();
+        assert_eq!(db.cell_name(crate::scope::FILE_SCOPES,file).unwrap().unwrap().cell,scope);
+    }
     std::fs::remove_file(path).unwrap();
 }

@@ -7,7 +7,7 @@ mod code;
 mod outputs;
 pub(super) use outputs::CACHE_PREFIX;
 
-pub(super) const CALLS: TableDefinition<&str, &[u8]> = TableDefinition::new("cells.calls");
+pub(super) const CALLS: TableDefinition<&str, &[u8]> = TableDefinition::new("calls");
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Saved {

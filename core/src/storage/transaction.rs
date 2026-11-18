@@ -2,7 +2,7 @@
 //! Staging holds changed records until the workspace rebuild commits.
 use super::staging::{Layer, Multi, Normal};
 use redb::{
-    Key, MultimapTableHandle, ReadableMultimapTable, ReadableTable, ReadableTableMetadata,
+    Key, MultimapTableHandle, ReadableMultimapTable, ReadableTable,
     TableHandle, Value,
 };
 use std::{
@@ -14,8 +14,6 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
-pub(super) const INDEXED: redb::TableDefinition<&str, u8> =
-    redb::TableDefinition::new("multimaps.indexed");
 /// Table handles belong to an immutable transaction. Reusing them avoids a
 /// catalogue lookup and codec validation for every individual graph edge.
 pub(super) struct ReadSnapshot {
@@ -52,8 +50,6 @@ impl ReadSnapshot {
                     Err(redb::TableError::TableDoesNotExist(_)) => (),
                     Err(error) => return Err(error),
                 }
-                let name = membership_name($definition.name());
-                normal!(redb::TableDefinition::<(&[u8], &[u8]), u8>::new(&name));
             };
         }
         tables!(normal, multi);
@@ -86,45 +82,6 @@ impl ReadSnapshot {
         self.transaction
             .open_multimap_table(definition)
             .map(Arc::new)
-    }
-}
-fn membership_name(name: &str) -> String {
-    format!("multimaps.members:{name}")
-}
-fn membership_index(
-    base: &ReadSnapshot,
-    name: &str,
-) -> Result<Option<Arc<redb::ReadOnlyTable<(&'static [u8], &'static [u8]), u8>>>, redb::TableError>
-{
-    let markers = match base.open_table(INDEXED) {
-        Ok(t) => t,
-        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    if markers
-        .get(name)
-        .map_err(redb::TableError::Storage)?
-        .is_none()
-    {
-        return Ok(None);
-    }
-    Ok(Some(base.open_table(redb::TableDefinition::new(
-        &membership_name(name),
-    ))?))
-}
-pub(super) struct IndexedMulti<'a, K: Key + 'static, V: Key + 'static> {
-    table: redb::MultimapTable<'a, K, V>,
-    members: redb::Table<'a, (&'static [u8], &'static [u8]), u8>,
-}
-impl<'a, K: Key + 'static, V: Key + 'static> std::ops::Deref for IndexedMulti<'a, K, V> {
-    type Target = redb::MultimapTable<'a, K, V>;
-    fn deref(&self) -> &Self::Target {
-        &self.table
-    }
-}
-impl<K: Key + 'static, V: Key + 'static> std::ops::DerefMut for IndexedMulti<'_, K, V> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.table
     }
 }
 // Build stamps and MessagePack map ordering do not distinguish an object
@@ -391,30 +348,7 @@ impl WriteTransaction {
         definition: redb::MultimapTableDefinition<K, V>,
     ) -> Result<MultiTable<'_, K, V>, redb::TableError> {
         match self {
-            Self::Disk(tx) => {
-                let inner = tx.open_multimap_table(definition)?;
-                let mut members = tx.open_table(redb::TableDefinition::new(&membership_name(
-                    definition.name(),
-                )))?;
-                let mut markers = tx.open_table(INDEXED)?;
-                if inner.len().map_err(redb::TableError::Storage)? == 0
-                    && markers
-                        .get(definition.name())
-                        .map_err(redb::TableError::Storage)?
-                        .is_none()
-                {
-                    members
-                        .retain(|_, _| false)
-                        .map_err(redb::TableError::Storage)?;
-                    markers
-                        .insert(definition.name(), 1)
-                        .map_err(redb::TableError::Storage)?;
-                }
-                Ok(MultiTable::Write(IndexedMulti {
-                    table: inner,
-                    members,
-                }))
-            }
+            Self::Disk(tx) => Ok(MultiTable::Write(tx.open_multimap_table(definition)?)),
             Self::Memory { base, state, .. } => {
                 memory_multi(base, Memory::Write(state.clone()), definition, true)
             }
@@ -439,15 +373,7 @@ impl WriteTransaction {
         definition: impl MultimapTableHandle,
     ) -> Result<bool, redb::TableError> {
         match self {
-            Self::Disk(tx) => {
-                tx.delete_table(redb::TableDefinition::<(&[u8], &[u8]), u8>::new(
-                    &membership_name(definition.name()),
-                ))?;
-                tx.open_table(INDEXED)?
-                    .remove(definition.name())
-                    .map_err(redb::TableError::Storage)?;
-                tx.delete_multimap_table(definition)
-            }
+            Self::Disk(tx) => tx.delete_multimap_table(definition),
             Self::Memory { state, .. } => {
                 let mut state = state.borrow_mut();
                 state.writes = state.writes.wrapping_add(1);
@@ -527,7 +453,6 @@ fn memory_multi<'a, K: Key + 'static, V: Key + 'static>(
     write: bool,
 ) -> Result<MultiTable<'a, K, V>, redb::TableError> {
     let name = definition.name().to_owned();
-    let index = membership_index(base, &name)?;
     let mut delta = state.multi(&name);
     if delta.dropped && !write {
         return Err(redb::TableError::TableDoesNotExist(name));
@@ -559,7 +484,6 @@ fn memory_multi<'a, K: Key + 'static, V: Key + 'static>(
         base,
         state,
         name,
-        index,
     })
 }
 pub(super) enum Table<'a, K: Key + 'static, V: Value + 'static> {
@@ -747,35 +671,6 @@ impl<K: Key + 'static, V: Value + 'static> Table<'_, K, V> {
         }
     }
 }
-impl Table<'_, u64, &'static [u8]> {
-    /// Inspect saved metadata in place without copying the payload.
-    pub(super) fn inspect<T>(
-        &self,
-        id: u64,
-        inspect: impl FnOnce(&[u8]) -> Result<T, E>,
-    ) -> Result<Option<T>, E> {
-        match self {
-            Self::Read(table) => table.get(id)?.map(|row| inspect(row.value())).transpose(),
-            Self::Write(table) => table.get(id)?.map(|row| inspect(row.value())).transpose(),
-            Self::Memory { base, state, name } => {
-                let delta = state.normal(name);
-                let key = <u64 as Value>::as_bytes(&id);
-                if let Some(row) = delta.rows.get(key.as_ref()) {
-                    return row.as_ref().map(|bytes| inspect(bytes)).transpose();
-                }
-                if delta.cleared {
-                    return Ok(None);
-                }
-                base.as_ref()
-                    .map(|t| t.get(id))
-                    .transpose()?
-                    .flatten()
-                    .map(|row| inspect(row.value()))
-                    .transpose()
-            }
-        }
-    }
-}
 
 struct Merge<'a, K: Key + 'static, V: Value + 'static> {
     base: std::iter::Peekable<Rows<'a, K, V>>,
@@ -807,12 +702,11 @@ impl<K: Key + 'static, V: Value + 'static> Iterator for Merge<'_, K, V> {
 }
 pub(super) enum MultiTable<'a, K: Key + 'static, V: Key + 'static> {
     Read(redb::ReadOnlyMultimapTable<K, V>),
-    Write(IndexedMulti<'a, K, V>),
+    Write(redb::MultimapTable<'a, K, V>),
     Memory {
         base: Option<Arc<redb::ReadOnlyMultimapTable<K, V>>>,
         state: Memory,
         name: String,
-        index: Option<Arc<redb::ReadOnlyTable<(&'static [u8], &'static [u8]), u8>>>,
     },
 }
 fn owned_values<'a, V: Key + 'static>(
@@ -866,167 +760,38 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
             }
         }
     }
-    fn contains<'k, 'v>(&self, key: &K::SelfType<'k>, value: &V::SelfType<'v>) -> Result<bool, E> {
-        if let Self::Memory {
-            base,
-            state,
-            name,
-            index,
-        } = self
-        {
-            let delta = state.multi(name);
-            let keybytes = K::as_bytes(key);
-            let bytes = V::as_bytes(value);
-            if let Some(edits) = delta.rows.get(keybytes.as_ref()) {
-                if edits.add.contains(bytes.as_ref()) {
-                    return Ok(true);
-                }
-                if edits.cleared || edits.remove.contains(bytes.as_ref()) {
-                    return Ok(false);
-                }
-            }
-            if delta.cleared {
-                return Ok(false);
-            }
-            if let Some(index) = index {
-                return Ok(index.get((keybytes.as_ref(), bytes.as_ref()))?.is_some());
-            }
-            let Some(base) = base else {
-                return Ok(false);
-            };
-            let mut values = base.get(key)?;
-            // Private IDs sort above saved IDs. Avoid copying or scanning a
-            // high-fanout base dependency list for every new private edge.
-            if let Some(last) = values.next_back() {
-                match V::compare(V::as_bytes(&last?.value()).as_ref(), bytes.as_ref()) {
-                    Ordering::Less => return Ok(false),
-                    Ordering::Equal => return Ok(true),
-                    _ => {}
-                }
-            } else {
-                return Ok(false);
-            }
-            for current in values {
-                match V::compare(V::as_bytes(&current?.value()).as_ref(), bytes.as_ref()) {
-                    Ordering::Less => {}
-                    Ordering::Equal => return Ok(true),
-                    Ordering::Greater => return Ok(false),
-                }
-            }
-            Ok(false)
-        } else {
-            let bytes = V::as_bytes(value);
-            Ok(self
-                .get(key)?
-                .any(|v| v.is_ok_and(|v| v.data.as_slice() == bytes.as_ref())))
-        }
-    }
+    /// Unconditional native-table updates preserve the last staged intent. The
+    /// caller does not need membership; only graph owners use known transitions.
     pub(super) fn insert<'k, 'v>(
-        &mut self,
-        key: impl Borrow<K::SelfType<'k>>,
-        value: impl Borrow<V::SelfType<'v>>,
-    ) -> Result<bool, E> {
-        let key = key.borrow();
-        let value = value.borrow();
-        match self {
-            Self::Write(t) => {
-                let existed = t.insert(key, value)?;
-                if !existed {
-                    t.members
-                        .insert((K::as_bytes(key).as_ref(), V::as_bytes(value).as_ref()), 1)?;
-                }
-                Ok(existed)
-            }
-            Self::Memory { .. } => {
-                let bytes = V::as_bytes(value).as_ref().to_vec();
-                let exists = self.contains(key, value)?;
-                if exists {
-                    return Ok(true);
-                }
-                let Self::Memory {
-                    base, state, name, ..
-                } = self
-                else {
-                    unreachable!()
-                };
-                state.multi_write(name, |d| -> Result<(), E> {
-                    let keybytes = K::as_bytes(key);
-                    let edits = d.rows.entry(keybytes.as_ref().to_vec()).or_default();
-                    // A removed common member becomes a passthrough again.
-                    if edits.remove.remove(&bytes).is_none() || edits.cleared || d.cleared {
-                        edits.add.insert(bytes);
-                    }
-                    // Replacing a dependency list often reconstructs exactly
-                    // its common contents. Keep no copy of that index row.
-                    let restored = if edits.cleared && !d.cleared && edits.remove.is_empty() {
-                        if let Some(base) = base {
-                            let mut values = base.get(key)?;
-                            if values.len() == edits.add.len() as u64 {
-                                let mut same = true;
-                                for value in &mut values {
-                                    if !edits.add.contains(V::as_bytes(&value?.value()).as_ref()) {
-                                        same = false;
-                                        break;
-                                    }
-                                }
-                                same
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    };
-                    if restored || edits.add.is_empty() && edits.remove.is_empty() && !edits.cleared
-                    {
-                        d.rows.remove(keybytes.as_ref());
-                    }
-                    Ok(())
-                })??;
-                Ok(exists)
-            }
-            _ => Err(E::Corrupted("read-only multimap".into())),
-        }
-    }
+        &mut self, key: impl Borrow<K::SelfType<'k>>, value: impl Borrow<V::SelfType<'v>>,
+    ) -> Result<(), E> { self.change(key.borrow(), value.borrow(), true, false) }
     pub(super) fn remove<'k, 'v>(
-        &mut self,
-        key: impl Borrow<K::SelfType<'k>>,
-        value: impl Borrow<V::SelfType<'v>>,
-    ) -> Result<bool, E> {
-        let key = key.borrow();
-        let value = value.borrow();
+        &mut self, key: impl Borrow<K::SelfType<'k>>, value: impl Borrow<V::SelfType<'v>>,
+    ) -> Result<(), E> { self.change(key.borrow(), value.borrow(), false, false) }
+    /// A formula, exact Name or execution observation already proves the prior
+    /// membership. No search of a dependency's high-fanout reverse list is needed.
+    pub(super) fn transition<'k, 'v>(
+        &mut self, key: impl Borrow<K::SelfType<'k>>, value: impl Borrow<V::SelfType<'v>>, adding: bool,
+    ) -> Result<(), E> { self.change(key.borrow(), value.borrow(), adding, true) }
+    fn change<'k, 'v>(&mut self, key: &K::SelfType<'k>, value: &V::SelfType<'v>, adding: bool, known: bool) -> Result<(), E> {
         match self {
-            Self::Write(t) => {
-                let removed = t.remove(key, value)?;
-                if removed {
-                    t.members
-                        .remove((K::as_bytes(key).as_ref(), V::as_bytes(value).as_ref()))?;
-                }
-                Ok(removed)
+            Self::Write(table) => {
+                if adding { table.insert(key, value)?; } else { table.remove(key, value)?; }
+                Ok(())
             }
-            Self::Memory { .. } => {
-                let bytes = V::as_bytes(value).as_ref().to_vec();
-                let exists = self.contains(key, value)?;
-                let Self::Memory { state, name, .. } = self else {
-                    unreachable!()
-                };
-                if !exists {
-                    return Ok(false);
+            Self::Memory { state, name, .. } => state.multi_write(name, |delta| {
+                let key = K::as_bytes(key);
+                let value = V::as_bytes(value).as_ref().to_vec();
+                let edits = delta.rows.entry(key.as_ref().to_vec()).or_default();
+                if adding {
+                    let cancelled = edits.remove.remove(&value).is_some();
+                    if !known || !cancelled || edits.cleared || delta.cleared { edits.add.insert(value); }
+                } else {
+                    let cancelled = edits.add.remove(&value).is_some();
+                    if (!known || !cancelled) && !edits.cleared && !delta.cleared { edits.remove.insert(value); }
                 }
-                state.multi_write(name, |d| {
-                    let keybytes = K::as_bytes(key);
-                    let edits = d.rows.entry(keybytes.as_ref().to_vec()).or_default();
-                    if edits.add.remove(&bytes).is_none() && !edits.cleared && !d.cleared {
-                        edits.remove.insert(bytes);
-                    }
-                    if edits.add.is_empty() && edits.remove.is_empty() && !edits.cleared {
-                        d.rows.remove(keybytes.as_ref());
-                    }
-                })?;
-                Ok(exists)
-            }
+                if edits.add.is_empty() && edits.remove.is_empty() && !edits.cleared { delta.rows.remove(key.as_ref()); }
+            }),
             _ => Err(E::Corrupted("read-only multimap".into())),
         }
     }
@@ -1036,18 +801,7 @@ impl<K: Key + 'static, V: Key + 'static> MultiTable<'_, K, V> {
     ) -> Result<Values<V>, E> {
         let key = key.borrow();
         match self {
-            Self::Write(t) => {
-                let values = owned_values(t.remove_all(key)?)?;
-                if values.len() != 0 {
-                    for value in values.as_slice() {
-                        if let Ok(value) = value {
-                            t.members
-                                .remove((K::as_bytes(key).as_ref(), value.data.as_slice()))?;
-                        }
-                    }
-                }
-                Ok(values)
-            }
+            Self::Write(t) => owned_values(t.remove_all(key)?),
             Self::Memory { .. } => {
                 let values = self.get(key)?;
                 let Self::Memory {
@@ -1188,9 +942,9 @@ mod tests {
             .unwrap();
         first.commit().unwrap();
         let next = WriteTransaction::staged(database.clone()).unwrap();
-        next.open_table(super::super::FILE_PATHS)
+        next.open_table(super::super::FILES)
             .unwrap()
-            .insert("one.lua", 2)
+            .insert("one.lua", b"two".as_slice())
             .unwrap();
         assert_eq!(
             next.open_table(super::super::OBJECTS)
@@ -1227,9 +981,9 @@ mod tests {
             );
             let saved = disk(database.begin_write().unwrap());
             {
-                let mut edges = saved.open_multimap_table(super::super::source::FILE_OBJECTS).unwrap();
-                for value in 0..size {
-                    edges.insert(7, value).unwrap();
+                let mut edges = saved.open_multimap_table(super::super::cells::users::NAME_USERS).unwrap();
+                for value in 0u64..size {
+                    edges.insert(b"fixture!".as_slice(), value.to_be_bytes().as_slice()).unwrap();
                 }
             }
             saved.commit().unwrap();
@@ -1256,11 +1010,11 @@ mod tests {
                         .unwrap();
                     let target = if index == 0 { 1_999 } else { 19_999 };
                     {
-                        let mut edges = tx.open_multimap_table(super::super::source::FILE_OBJECTS).unwrap();
+                        let mut edges = tx.open_multimap_table(super::super::cells::users::NAME_USERS).unwrap();
                         if value % 2 == 0 {
-                            edges.remove(7, target).unwrap();
+                            edges.remove(b"fixture!".as_slice(), (target as u64).to_be_bytes().as_slice()).unwrap();
                         } else {
-                            edges.insert(7, target).unwrap();
+                            edges.insert(b"fixture!".as_slice(), (target as u64).to_be_bytes().as_slice()).unwrap();
                         }
                     }
                     let started = std::time::Instant::now();
@@ -1288,7 +1042,7 @@ mod tests {
     #[test]
     fn one_record_units_keep_snapshots_and_incremental_accounting_at_both_scales() {
         use redb::ReadableDatabase;
-        let definition = super::super::FILE_PATHS;
+        let definition = super::super::FILES;
         for size in [2_000, 20_000] {
             let database = Arc::new(
                 redb::Database::builder()
@@ -1296,11 +1050,11 @@ mod tests {
                     .unwrap(),
             );
             let first = WriteTransaction::staged(database.clone()).unwrap();
-            for id in 0..size {
+            for id in 0u64..size {
                 first
                     .open_table(definition)
                     .unwrap()
-                    .insert(format!("f{id}").as_str(), id)
+                    .insert(format!("f{id}").as_str(), id.to_be_bytes().as_slice())
                     .unwrap();
             }
             first.commit().unwrap();
@@ -1308,7 +1062,7 @@ mod tests {
             let next = WriteTransaction::staged(database.clone()).unwrap();
             next.open_table(definition)
                 .unwrap()
-                .insert("f7", 99)
+                .insert("f7", 99u64.to_be_bytes().as_slice())
                 .unwrap();
             assert_eq!(next.staged_counts().0, 1);
             assert!(next.private_bytes() < 128);
@@ -1321,7 +1075,7 @@ mod tests {
                     .unwrap()
                     .unwrap()
                     .value(),
-                7
+                7u64.to_be_bytes().as_slice()
             );
             let current = ReadTransaction::Disk(database.begin_read().unwrap());
             assert_eq!(
@@ -1332,7 +1086,7 @@ mod tests {
                     .unwrap()
                     .unwrap()
                     .value(),
-                99
+                99u64.to_be_bytes().as_slice()
             );
             let rollback = WriteTransaction::staged(database.clone()).unwrap();
             rollback
@@ -1349,7 +1103,7 @@ mod tests {
                     .unwrap()
                     .unwrap()
                     .value(),
-                99
+                99u64.to_be_bytes().as_slice()
             );
         }
     }
@@ -1444,14 +1198,14 @@ mod tests {
         saved.commit().unwrap();
         let transaction = WriteTransaction::staged(database.clone()).unwrap();
         let mut table = transaction.open_multimap_table(TABLE).unwrap();
-        assert!(table.insert(7, 256).unwrap());
-        assert!(table.remove(7, 128).unwrap());
-        assert!(!table.remove(7, 128).unwrap());
-        assert!(!table.insert(7, 128).unwrap());
+        table.insert(7, 256).unwrap();
+        table.remove(7, 128).unwrap();
+        table.remove(7, 128).unwrap();
+        table.insert(7, 128).unwrap();
         for value in (1 << 52)..(1 << 52) + 10_000 {
-            assert!(!table.insert(7, value).unwrap());
+            table.insert(7, value).unwrap();
         }
-        assert!(table.insert(7, (1 << 52) + 23).unwrap());
+        table.insert(7, (1 << 52) + 23).unwrap();
         let values = table
             .get(7)
             .unwrap()
@@ -1461,7 +1215,7 @@ mod tests {
         assert_eq!(values.len(), 10_004);
         assert!(values.windows(2).all(|w| w[0] < w[1]));
         assert_eq!(table.remove_all(7).unwrap().len(), 10_004);
-        assert!(!table.insert(7, 256).unwrap());
+        table.insert(7, 256).unwrap();
         assert_eq!(
             table
                 .get(7)

@@ -124,7 +124,6 @@ impl Capture<'_> {
                 }
                 Output::Container { path, entries }
             }
-            Definition::Presentation { target, .. } => return self.value(target, path),
             Definition::Function { .. } => {
                 return Err(CoreError::Invalid(
                     "constructor memo output: callable value has no symbolic output codec".into(),

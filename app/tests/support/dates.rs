@@ -40,10 +40,10 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     // A value/type edit replaces value plus day/month/diff/zone/latest (six);
     // a unit/error edit replaces epoch plus epoch_day (two). Exact writes include
     // their Cell/Name ownership edges and current presentation metadata.
-    counters(&first,3,88,1295,0);
-    counters(&body,2,21,334,21);
+    counters(&first,3,88,1182,0);
+    counters(&body,2,21,333,21);
     counters(&unit,2,7,120,7);
     counters(&failed,2,7,126,7);
     counters(&repaired,2,7,126,7);
-    counters(&typed,2,24,423,23);
+    counters(&typed,2,24,414,23);
 }

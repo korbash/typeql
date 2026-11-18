@@ -152,15 +152,10 @@ fn module(db: &Store, name: &str, versions: &mut BTreeMap<String, String>) -> Re
     if standard(name) {
         return Ok(());
     }
-    let id = db
-        .find_selected_id(Role::Definition, &format!("module:{name}"))?
-        .ok_or_else(|| unavailable(format!("module code unavailable: {name}")))?;
-    if modules::cell_exports(db, id, &mut HashSet::new())? {
-        return Ok(());
-    }
-    let Definition::Module { path, .. } = definition(db, id)? else {
-        return Err(unavailable("invalid module code"));
+    let Some(Definition::Module{path,display_dimension,value,..})=db.module_definition(name)? else {
+        return Err(unavailable(format!("module code unavailable: {name}")));
     };
+    if display_dimension.is_some() || value.map(|value|modules::cell_exports(db,value,&mut HashSet::new())).transpose()?.unwrap_or(false) {return Ok(());}
     source(db, &path, versions)
 }
 fn source(db: &Store, path: &str, versions: &mut BTreeMap<String, String>) -> Result<()> {

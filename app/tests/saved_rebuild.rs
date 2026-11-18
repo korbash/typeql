@@ -343,7 +343,7 @@ fn moving_saved_declaration_only_rewrites_name_locations() {
         "cells.users",
         "cells.refcount",
         "cells.inferred_types",
-        "cells.calls",
+        "calls",
         "objects.by_formula",
         "objects.formula_key",
         "objects.type_key",

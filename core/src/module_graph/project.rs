@@ -12,6 +12,10 @@ impl Graph {
 
     pub(super) fn file_scope(&mut self, record:&Value)->Result<()> {
         let mut scope:crate::scope::FileScope=serde_json::from_value(record["scope"].clone()).map_err(|error|CoreError::Invalid(error.to_string()))?;
+        // Only source provenance belongs to candidate metadata. Views and their
+        // semantic identity remain exclusively in the immutable Scope cell.
+        let import_locations=record["scope"]["imports"].as_array().into_iter().flatten()
+            .map(|import|json!({"namespace":import["namespace"],"definition":import["definition"]})).collect::<Vec<_>>();
         scope.canonicalize();
         let formula=cell_evaluator()?.select(&CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(scope)},
             |key|crate::context::with(|c|c.store.cell_selector_bindings(key)),
@@ -24,7 +28,7 @@ impl Graph {
             for old in c.store.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().filter(|old|old.metadata["declared_by"].as_str().unwrap_or("")==owner) {
                 c.store.cell_retarget_candidate(&key,&owner,&old.cell,&cell)?;
             }
-            c.store.cell_bind(&key.namespace,&key.storage_name(),&CellName{source:None,cell,metadata:json!({"definition":{"path":record["path"],"line":1},"imports":record["scope"]["imports"]})})
+            c.store.cell_bind(&key.namespace,&key.storage_name(),&CellName{source:None,cell,metadata:json!({"definition":{"path":record["path"],"line":1},"import_locations":import_locations})})
         })?;
         Ok(())
     }

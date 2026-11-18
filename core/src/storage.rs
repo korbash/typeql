@@ -1,4 +1,4 @@
-//! Transactional object tables. Decoded records belong to one command only.
+//! Canonical graph tables and transactional native execution inputs.
 use redb::{Database, MultimapTableDefinition, ReadableDatabase, TableDefinition};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -127,14 +127,13 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 42; // Binary graph keys and compact positional Cell/Name/User rows.
+const SCHEMA_VERSION: u32 = 43; // Canonical files/regions and owner-driven user transitions.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 12; // Direct alias candidates retain their selected source Name; old stores rebuild.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const OBJECTS: TableDefinition<u64, &[u8]> = TableDefinition::new("objects");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
-const FILES: TableDefinition<u64, &[u8]> = TableDefinition::new("files");
-const FILE_PATHS: TableDefinition<&str, u64> = TableDefinition::new("files.by_path");
+const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
 const LOOKUP: TableDefinition<(u8, &[u8]), u64> = TableDefinition::new("objects.by_role_key");
 const FORMULAS: TableDefinition<(&[u8], &[u8]), u64> = TableDefinition::new("objects.by_formula");
 const FORMULA_KEYS: TableDefinition<u64, &[u8]> = TableDefinition::new("objects.formula_key");
@@ -449,7 +448,7 @@ pub(crate) struct Store {
     row_write_bytes: std::cell::Cell<u64>,
     scratch_next: std::cell::Cell<u64>,
     object_id_floor: std::cell::Cell<u64>,
-    command_inputs: RefCell<HashSet<u64>>,
+    command_inputs: RefCell<HashSet<String>>,
     command_environment: RefCell<HashSet<String>>,
     command_bytes: RefCell<std::collections::BTreeMap<String, Option<String>>>,
     loaded_sources: RefCell<std::collections::HashMap<String, String>>,
@@ -1119,6 +1118,11 @@ impl Store {
         key: &K,
     ) -> Result<Option<(u64, Vec<u8>)>> {
         let Some(id) = self.lookup(role, key)? else {
+            if role == Role::Definition {
+                if let Some(id)=serde_json::to_value(key).map_err(|e|crate::CoreError::Storage(e.to_string()))?.as_u64() {
+                    return Ok(self.module_bytes_by_id(id)?.map(|bytes|(id,bytes)));
+                }
+            }
             return Ok(None);
         };
         let bytes = read!(self, tx, {
@@ -1175,10 +1179,15 @@ impl Store {
         if rows.is_empty() { return Ok(()); }
         self.ensure_project()?;
         let built_revision = self.project.borrow().as_ref().unwrap().model_revision;
-        for (key, _) in rows { self.reserve(role, key)?; }
+        for (key, value) in rows {
+            if role!=Role::Definition || serde_json::to_value(value).map_err(|e|crate::CoreError::Storage(e.to_string()))?["kind"]!="Module" {self.reserve(role, key)?;}
+        }
         let mut prepared = Vec::new();
         for (key, value) in rows {
-            let id = self.reserve(role, key)?;
+            let module_name=if role==Role::Definition {serde_json::to_value(value).map_err(|e|crate::CoreError::Storage(e.to_string()))?
+                .as_object().filter(|body|body.get("kind").is_some_and(|kind|kind=="Module"))
+                .and_then(|body|body.get("name")).and_then(|name|name.as_str()).map(str::to_owned)}else{None};
+            let id=if module_name.is_some() {serde_json::to_value(key).map_err(|e|crate::CoreError::Storage(e.to_string()))?.as_u64().ok_or("missing module handle")?}else{self.reserve(role,key)?};
             let body = value.stored(self, role, &encode(key)?)?;
             if matches!(role, Role::Definition | Role::Declaration | Role::Binding | Role::Function) {
                 let mut location = if role == Role::Declaration { serde_json::to_value(value) } else { serde_json::to_value(&body) }
@@ -1187,7 +1196,7 @@ impl Store {
                 self.record_region(id, role, &location)?;
             }
             let data = encode(&Record { id, kind:role.kind(), role, deleted:false, built_revision, body })?;
-            let previous = self.record_bytes(role, key)?;
+            let previous = if let Some(name)=&module_name {self.module_bytes(name)?.map(|bytes|(id,bytes))}else{self.record_bytes(role,key)?};
             let unchanged = match previous {
                 Some((_, old)) => {
                     let old: Record<serde_json::Value> = decode(&old)?;
@@ -1196,13 +1205,19 @@ impl Store {
                 }
                 None => false,
             };
-            if !unchanged { prepared.push((id,data)); }
+            if !unchanged { prepared.push((id,data,module_name)); }
         }
         if prepared.is_empty() { return Ok(()); }
         self.project.borrow_mut().as_mut().unwrap().semantic_revision += 1;
         self.write(|tx| {
             let mut table=tx.open_table(OBJECTS).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
-            for (id,data) in prepared {
+            let mut modules=tx.open_table(modules::MODULES).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
+            for (id,data,module) in prepared {
+                if let Some(name)=module {
+                    modules.insert(name.as_str(),data.as_slice()).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
+                    self.row_writes.set(self.row_writes.get()+1);self.row_write_bytes.set(self.row_write_bytes.get()+data.len() as u64);
+                    continue;
+                }
                 if let Some(old)=table.get(id).map_err(|e|crate::CoreError::Storage(e.to_string()))? {
                     if record_field::<Role>(old.value(),"role")?.map(|r|r.0)!=Some(role) { return Err(format!("object ID {id} already belongs to another kind").into()); }
                 }
@@ -1557,15 +1572,7 @@ impl Store {
                     errors.push(format!("object {} contains a runtime handle", id.value()));
                 }
             }
-            let file_ids: HashSet<u64> = files
-                .iter()
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|entry| {
-                    entry
-                        .map(|(id, _)| id.value())
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))
-                })
-                .collect::<Result<_>>()?;
+            let file_count = files.iter().map_err(|e| crate::CoreError::Storage(e.to_string()))?.count();
             let formulas = tx
                 .open_table(FORMULAS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
@@ -1582,7 +1589,7 @@ impl Store {
                 }
             }
             Ok(
-                json!({"valid":errors.is_empty(),"errors":errors,"objects":ids.len(),"files":file_ids.len()}),
+                json!({"valid":errors.is_empty(),"errors":errors,"objects":ids.len(),"files":file_count}),
             )
         })
     }
@@ -1596,13 +1603,13 @@ impl Store {
                 .iter()
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .map(|entry| {
-                    let (id, value) =
+                    let (_, value) =
                         entry.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     let input: FileRecord = decode(value.value())?;
                     // Inventory readers need hashes and paths only. Load the
                     // source row separately when its active bytes changed.
                     Ok(FileRecord {
-                        id: id.value(),
+                        id: input.id,
                         path: input.path,
                         disk_hash: input.disk_hash,
                         active_hash: input.active_hash,
@@ -1705,13 +1712,13 @@ impl Store {
     fn validate_inputs(&self) -> Result<()> {
         self.ensure_project()?;
         let mut file_changed = false;
-        for &id in self.command_inputs.borrow().iter() {
+        for path in self.command_inputs.borrow().iter() {
             let input: Option<FileRecord> = read!(self, tx, {
                 let table = tx
                     .open_table(FILES)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 table
-                    .get(id)
+                    .get(path.as_str())
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .map(|row| decode(row.value()))
                     .transpose()
@@ -1953,7 +1960,7 @@ impl Store {
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     for file in &file_updates {
                         table
-                            .insert(file.id, encode(file)?.as_slice())
+                            .insert(file.path.as_str(), encode(file)?.as_slice())
                             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     }
                     Ok(())
@@ -1998,7 +2005,7 @@ impl Store {
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     for file in &file_updates {
                         table
-                            .insert(file.id, encode(file)?.as_slice())
+                            .insert(file.path.as_str(), encode(file)?.as_slice())
                             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     }
                     Ok(())
@@ -2010,7 +2017,7 @@ impl Store {
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     for file in &file_updates {
                         table
-                            .insert(file.id, encode(file)?.as_slice())
+                            .insert(file.path.as_str(), encode(file)?.as_slice())
                             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                     }
                     Ok(())
@@ -2097,7 +2104,7 @@ impl Store {
         // execution and immutable Cell/Name substitution on its next request.
         Ok(())
     }
-    fn observe_file(&self, id: u64) { self.command_inputs.borrow_mut().insert(id); }
+    fn observe_file(&self, path: &str) { self.command_inputs.borrow_mut().insert(path.into()); }
     fn file(&self, path: &str) -> Result<u64> {
         let path = std::path::absolute(path)
             .unwrap_or_else(|_| Path::new(path).to_owned())
@@ -2112,37 +2119,17 @@ impl Store {
                 .and_then(|snapshot| snapshot.files.get(Path::new(&path)))
                 .is_some_and(|file| file.unchanged(Path::new(&path)));
             if let Some(id) = cached.filter(|_| unchanged) {
-                self.observe_file(id);
+                self.observe_file(&path);
                 return Ok(id);
             }
         }
-        let existing = read!(self, tx, {
-            Ok(tx
-                .open_table(FILE_PATHS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .get(path.as_str())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|v| v.value()))
-        })?;
-        let id = match existing {
-            Some(id) => id,
-            None => self.allocate()?,
-        };
-        self.observe_file(id);
-        let old: Option<FileRecord> = read!(self, tx, {
-            let table = tx
-                .open_table(FILES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let value = table
-                .get(id)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|v| decode(v.value()))
-                .transpose();
-            value
-        })?;
+        let old = self.source_record(&path)?;
+        let existing = old.as_ref().map(|file| file.id);
+        let id = match existing { Some(id) => id, None => self.allocate()? };
+        self.observe_file(&path);
         if self.saved_rebuild.get() {
             if let Some(id) = existing {
-                self.observe_file(id);
+                self.observe_file(&path);
                 self.file_cache.borrow_mut().insert(path, id);
                 return Ok(id);
             }
@@ -2244,11 +2231,7 @@ impl Store {
         self.write(|tx| {
             tx.open_table(FILES)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .insert(id, encode(&file)?.as_slice())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_table(FILE_PATHS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .insert(path.as_str(), id)
+                .insert(path.as_str(), encode(&file)?.as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             Ok(())
         })?;
@@ -2256,6 +2239,7 @@ impl Store {
         Ok(id)
     }
     pub(crate) fn find_selected_id(&self, role: Role, selector: &str) -> Result<Option<u64>> {
+        if role==Role::Definition {if let Some(name)=selector.strip_prefix("module:") {return self.module_id(name,false)}}
         read!(self, tx, {
             let table = tx
                 .open_table(SELECTORS)
@@ -2268,6 +2252,7 @@ impl Store {
         })
     }
     pub(crate) fn selected_id(&self, role: Role, selector: &str) -> Result<u64> {
+        if role==Role::Definition {if let Some(name)=selector.strip_prefix("module:") {return self.module_id(name,true)?.ok_or_else(||"missing module handle".into())}}
         if let Some(id) = read!(self, tx, {
             Ok(tx
                 .open_table(SELECTORS)
@@ -2704,8 +2689,6 @@ pub(crate) struct ObjectMap<K: Eq + Hash, V> {
     store: Rc<Store>,
     role: Role,
     pending: std::collections::HashMap<K, V>,
-    decoded: RefCell<std::collections::HashMap<K, V>>,
-    decoded_epoch: std::cell::Cell<u64>,
     dirty: HashSet<K>,
     ephemeral: HashSet<K>,
     transient_ids: std::collections::HashMap<K, u64>,
@@ -2751,8 +2734,6 @@ where
             store,
             role,
             pending: Default::default(),
-            decoded: Default::default(),
-            decoded_epoch: Default::default(),
             dirty: HashSet::new(),
             ephemeral: HashSet::new(),
             transient_ids: Default::default(),
@@ -2766,22 +2747,7 @@ where
         if let Some(value) = self.pending.get(key) {
             return Ok(Some(value.clone()));
         }
-        if self.decoded_epoch.get() != self.store.cache_epoch.get() {
-            self.decoded.borrow_mut().clear();
-            self.decoded_epoch.set(self.store.cache_epoch.get());
-        }
-        if let Some(value) = self.decoded.borrow().get(key) {
-            return Ok(Some(value.clone()));
-        }
-        let value: Option<V> = self.store.load(self.role, key)?;
-        if let Some(value) = &value {
-            let mut decoded = self.decoded.borrow_mut();
-            if decoded.len() >= 2048 {
-                decoded.clear();
-            }
-            decoded.insert(key.to_owned(), value.clone());
-        }
-        Ok(value)
+        self.store.load(self.role, key)
     }
     pub(crate) fn contains_key<Q>(&self, key: &Q) -> Result<bool>
     where
@@ -2905,19 +2871,6 @@ where
             .collect::<Result<Vec<_>>>()?;
         let borrowed: Vec<_> = rows.iter().map(|(key, value)| (*key, value)).collect();
         self.store.save_batch(self.role, &borrowed)?;
-        let mut decoded = self.decoded.borrow_mut();
-        if self.decoded_epoch.get() != self.store.cache_epoch.get() {
-            decoded.clear();
-            self.decoded_epoch.set(self.store.cache_epoch.get());
-        }
-        if decoded.len() + rows.len() > 2048 {
-            decoded.clear();
-        }
-        for (key, value) in rows {
-            if decoded.len() < 2048 {
-                decoded.insert(key.clone(), value);
-            }
-        }
         self.dirty.clear();
         // Read-only views remain usable throughout this command, including
         // later synchronous reads after a declaration flush. They are never
@@ -2928,7 +2881,6 @@ where
     }
     pub(crate) fn clear_decoded(&mut self) {
         self.pending.clear();
-        self.decoded.borrow_mut().clear();
         self.dirty.clear();
         self.ephemeral.clear();
         self.transient_ids.clear();
@@ -3465,7 +3417,7 @@ mod tests {
                 .write(|tx| {
                     tx.open_table(FILES)
                         .unwrap()
-                        .insert(file.id, encode(&file)?.as_slice())
+                        .insert(file.path.as_str(), encode(&file)?.as_slice())
                         .unwrap();
                     Ok(())
                 })
@@ -3781,7 +3733,7 @@ impl SavedFiles {
             .begin_read()
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         let table = tx
-            .open_table(FILE_PATHS)
+            .open_table(FILES)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         let found = table
             .get(path.to_string_lossy().as_ref())
@@ -3820,24 +3772,10 @@ impl SavedFiles {
             Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
         };
         let old = (|| -> Result<Option<String>> {
-            let paths = tx
-                .open_table(FILE_PATHS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let Some(id) = paths
-                .get(path.as_ref())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            else {
-                return Ok(None);
-            };
-            let files = tx
-                .open_table(FILES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let result = files
-                .get(id.value())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|v| decode::<FileRecord>(v.value()).map(|f| f.disk_hash))
-                .transpose()
-                .map(Option::flatten);
+            let files = tx.open_table(FILES).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let result = files.get(path.as_ref()).map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .map(|value| decode::<FileRecord>(value.value()).map(|file| file.disk_hash))
+                .transpose().map(Option::flatten);
             result
         })()?;
         {
@@ -3863,9 +3801,6 @@ impl SavedFiles {
             .begin_write()
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         {
-            let paths = tx
-                .open_table(FILE_PATHS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             let files = tx
                 .open_table(FILES)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
@@ -3884,20 +3819,10 @@ impl SavedFiles {
                 })
                 .collect::<Result<Vec<_>>>()?;
             for (path, hash) in rows {
-                let id = paths
-                    .get(path.as_str())
+                let committed = files.get(path.as_str())
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .map(|id| id.value());
-                let committed = if let Some(id) = id {
-                    files
-                        .get(id)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        .map(|file| decode::<FileRecord>(file.value()).map(|f| f.disk_hash))
-                        .transpose()?
-                        .flatten()
-                } else {
-                    None
-                };
+                    .map(|file| decode::<FileRecord>(file.value()).map(|file| file.disk_hash))
+                    .transpose()?.flatten();
                 if hash == committed {
                     pending
                         .remove(path.as_str())
@@ -3935,7 +3860,7 @@ impl SavedFiles {
             .begin_read()
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         let table = tx
-            .open_table(FILE_PATHS)
+            .open_table(FILES)
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         table
             .iter()

@@ -72,7 +72,7 @@ fact inputs. Связанные отложенные тесты удаляютс
 | 2. Граф без старого пересчёта | готов | отложенное передано в шаг 5 (§3, шаг 5) |
 | Синтаксис `nil`, `:is`, `Receiver:case` | готов | — |
 | 4. Namespaces и видимость | готов логический контракт | перечисленный physical/owned остаток — шаг 5 |
-| 3. Хранилище | не начат | всё |
+| 3. Хранилище | 3a/3b: производные копии удалены | полный §8.1 после native inputs в 5.1/5.4/5.6 |
 | 5. Граница Lua — Rust и привязки | не начат | 5.1–5.6 |
 | 6. Идентичность и типы | 5 из 8 | `sets::Engine`, служебные `Composition`/`Namespace`, §4.2.C.5 |
 | 7. Производительность | не начат | всё |
@@ -136,60 +136,83 @@ editor gate возвращён. Исторические physical позиции
 **Готово, когда:** схема совпадает с §8.1, число записей на правку одного объявления
 указано в отчёте.
 
-**3a. Бинарные ключи и строки графа.** Схема 42: `cells.formulas`,
-`cells.results`, `cells.users` и `cells.refcount` используют fixed 32-byte ключи;
-`cells.names` удалена, `names` и `names.users` адресуются UTF-8 байтами
-`namespace \0 name [\0 exact-domain]`. Namespace и семейство метрик читаются
-диапазонами; JSON-ключей и Option-обёртки кандидата больше нет. Formula, Candidate
-и User хранятся позиционно, их ссылки на Cell — binary; внешние JSON/Lua ссылки и
-канонический хеш формулы сохраняют прежнее написание. Result имеет позиционную
-обёртку. Вложенные `semantic_plan::values::{Value,StaticType,MetricPlan,Source}`,
-`scope::{FileScope,Import,View}` и `formula::{Expression,Metadata}` пока используют
-named MessagePack: Expression содержит tagged/flattened поля, Properties —
-пропускаемые optional-поля. Простое включение array-кодирования для них ломает
-декодирование; единый типизированный формат этих DTO остаётся в 5.4.
+**Текущая схема 43 после 3a/3b.** `cells.formulas`, `cells.results`,
+`cells.users` и `cells.refcount` используют fixed 32-byte ключи; `names` и
+`names.users` — UTF-8 `namespace \0 name [\0 exact-domain]`. Formula, Candidate
+и User хранятся позиционно с binary Cell references. Formula identity и внешние
+hex-ссылки сохранены. `files` адресуется путём без `files.by_path`; `regions` —
+компактным ключом владельца (native object или точный Name + declared_by),
+`regions.by_file` — путём. Отдельных source-region IDs, `sources.by_object`,
+`sources.objects` и `modules.by_file` нет.
 
-Обычная фикстура `storage::cells::storage_tests::one_declaration_edit_has_ten_staged_records_and_two_membership_writes`:
-два независимых литерала `fixture.x=1`, `fixture.y=10`; замена только x на 2,
-retarget его единственного кандидата, GC старой ячейки, один commit. Измерено
-10 staged record mutations: formulas 2, results 2, users 2, refcount 2, names 1,
-meta 1; ещё 2 redb insert/remove в `multimaps.members:cells.users`, итого 12.
-Это число записей/удалений строк, не страниц redb и не замер задержки. Исходник
-фикстуры фиксирует весь состав; Lua/парсинг и пользовательские файлы здесь не
-участвуют. Исторические 2k/20k fixtures и пороги сохранены для шага 7.
+`modules` содержит единственный execution Record под именем модуля, включая
+native код/возвращённый дескриптор, экспорт NameKey и прямые ModuleRead.
+`Module` в `objects`, `modules.by_name` и module:* в `objects.by_selector`
+удалены. Обычные module get/work/version dependencies, exports, observations и
+closure читают имя напрямую. Только id-only native DTO restoration/module_version
+ещё разрешает numeric handle чтением modules; новый обратный индекс не добавлен.
+Этот carrier убирается в 5.4. `scopes` хранит одну scope candidate по пути файла;
+в `names` её копии нет. Прежний внутренний NameKey остаётся идентичностью
+подписки через `names.users`, а чтение/замена/retire маршрутизируются в Scopes.
+Metadata кандидата сохраняет владельца/диагностику и import_locations — только
+namespace reference + source location выполненных tq.use. Семантические imports/views
+читаются из CellResult; provenance не участвует в Formula/CellId/type hash.
+`cells.calls` переименована в `calls`.
 
-Новые проверки: бинарный reopen/alias source/владелец; точные диапазоны a/aa,
-x/xy, domains d/dd, пустой prefix и Unicode; старшая/младшая схема и иной engine
-с несовместимыми типами старых таблиц — полный reset, затем rebuild/reopen;
-rollback pending/Names/users/GC и успешный retry; число записей обычной правки.
-Existing users/GC/rollback/module ownership suites
-и read-only saved-return/Explorer остаются обязательными проверками. NUL в
-namespace уже запрещён `spec/namespaces_spec.lua`; пользовательские имена уже
-проходят identifier validation. Storage не сужает этот контракт.
+Удалены `ObjectMap::decoded/decoded_epoch`, производные declaration Group и
+catalog directories, Presentation payload и их SELECTORS/multimap writes.
+Каталоги/видимые члены/адреса — чтения Names и актуальных native owner inputs;
+восстановление объявлений — чтение Regions/Names. Native owner.catalog — реальный
+вход physical kernel, а Group для результата обычного Lua-кода — данные этого
+результата; их не удаляли вместе с производными каталогами. Project и
+Name-backed Namespace при сохранении не копируют текущие logical каталоги и
+места определений; эти поля собираются на чтении.
 
-**Остаток после 3a; 3b начинается от merged main.** Схема ещё не совпадает
-полностью с §8.1. Полный текущий реестр — `core/src/storage/tables.rs`:
+`multimaps.indexed` и все `multimaps.members:*` удалены полностью. Уникальное
+ребро users создаётся/снимается из уже известного перехода владельца: новый/GC
+Formula с уникальными inputs, previous→next точного Candidate или source alias,
+уникальный Input прямых ModuleRead независимо от execution phase. Этот же факт
+меняет refcount. В staging остаются только разности; противоположные известные
+переходы схлопываются. Native multimaps, callers которых не используют membership
+bool, хранят последнее намерение для пары. Нет contains per edge, линейного
+поиска обратного списка при добавлении или второго membership индекса. Одна
+publish transaction и прежние pending/save/readers/rollback сохранены.
 
-| Таблицы/данные | Живые чтения и записи; следующая замена |
+Обычная фикстура
+`storage::cells::storage_tests::one_declaration_edit_has_ten_record_mutations_without_membership_copies`:
+два независимых литерала fixture.x=1, fixture.y=10; замена только x на 2,
+retarget его единственного кандидата, GC старой ячейки, один commit. До 3b:
+10 staged + 2 helper mutations = 12. После: **10 mutations всего** —
+formulas 2, results 2, users 2, refcount 2, names 1, meta 1. Проверяется отсутствие
+всех multimaps.* tables. Это число записей/удалений строк, не страниц redb и не
+тайминг. Lua/парсинг здесь не участвуют. Historical 2k/20k fixture и latency
+threshold сохранены; их sparse accounting unit проверяет touched rows/private
+bytes/reader snapshots, а не release latency или output budgets.
+
+Существующий CellResult сравнивается с canonical codec bytes без декодирования
+старого значения. Несовместимые schema/engine при открытии сбрасывают все таблицы,
+в том числе уже удалённые/неизвестные, до чтения старых typed rows. Fallback к
+старому формату нет. Вложенные result DTO, FileRecord policy и native execution
+Record ещё named MessagePack: tagged/flattened Expression и skip-optional
+Properties/ModulePolicy требуют явного typed DTO codec в 5.4. RegionOwner NameKey
+использует явную тройку namespace/name/domain, включая None, без skip-поля.
+
+**Оставшиеся native данные и владельцы удаления.** Полный registry —
+`core/src/storage/tables.rs`. Схема §8.1 **ещё не выполнена полностью**: нет
+bindings и остаются десять native таблиц ниже. Новых skips нет; возвращён
+presentation_reads_select_only_matching_bindings_and_track_renamed_members.
+
+| Таблицы/данные | Реальный caller/назначение; порция удаления |
 |---|---|
-| `meta`, `files.pending`, Cells, `names`, `names.users`, `cells.calls` | Целевые данные; `cells.calls` ещё переименовать в `calls`; вложенные result DTO — 5.4. Одна staged транзакция, dedup users/refcount, NameKey exports и reset mismatch уже существовали до 3a. |
-| `files`, `files.by_path` | `Store::file/source_record/input_files`, `SavedFiles`; заменить u64/id-index на path-keyed files в 3b. |
-| `modules.by_name`, Module в `objects` | `modules::{evaluate,module_inventory,module_closure}`, `module_export_names/set_module_export_names`; выделить целевую modules без object-directory в 3b. |
-| Scope через Names; `objects` Scope/Binding/Function | `storage::evaluate(scope/bind/function)`, `names`, `facade::directory`; читать file Scope/Modules/Names в 3b. Код и callable metadata — входы исполнения, не копия результатов Cells. |
-| `declarations.positions/carriers`, `sources.objects/regions/by_object/by_file/symbols`, `modules.by_file` | `source::{record_owned_region,record_name_region,source_record}`, `source_export_names/module_closure`, `codec::{stored,restored}`; Name owners и место обращения свести к `regions`/`regions.by_file`, сохранить диагностику и навигацию в 3b. Native carriers физического kernel уходят в 5.1. |
-| `objects.by_name` | `facade::directory/directory_insert`, `definitions_put` (catalog), `storage::names` и scope bind/removal; производные directory/catalog reads из Names/Scope/Modules — 3b. |
-| `objects.by_selector` | `find_selected_id/selected_id`, `declarations_get`, `registry_forget`, module/code metadata; derived declaration Group directories — 3b, исполнительные module/call keys перенести в целевые таблицы, а не удалить входы. |
-| `objects.by_role_key` | `lookup/keys/bind/reserve/intern_handle`; смешивает native входы и presentation identity. Разделять по роли: Group/catalog copies — 3b; physical plans/metrics/sources и Arena expressions — 5.1; Lua facade identity — 5.4; Set/facts — 5.6. |
-| `objects.by_formula`, `objects.formula_key` | `find_formula/formula_identity/bind_formula`, `Arena::intern/flush`, `sources::Store::intern`, `codec::snapshot_source`; native expression/source interning ещё нужен physical kernel (5.1), остаток identity — 5.4. Это не только индекс текущих Cells. |
-| `objects.type_key` | `codec::type_name`, `Store::hydrate`, запись `bind(Role::Set)`; фактический вход `sets::Engine`, удаление с ним — 5.6. |
-| `objects`, `ObjectMap` | `arena`, `catalog`, `sources`, `sets` через `load/save/flush`; `ObjectMap::decoded` дублирует сохранённые записи (убрать 3b). `pending/dirty/ephemeral` — изменяемые промежуточные native входы; нельзя удалить вместе с decoded до 5.1/5.6. Project catalogues уже читаются из Names; `CoreContext::views` — временные transport projections, не таблица redb. |
-| `multimaps.indexed`, `multimaps.members:*` | `ReadSnapshot::new`, `membership_index`, `memory_multi`, `MultiTable::contains`; запись/удаление `WriteTransaction::open_multimap_table/delete_multimap_table`, `IndexedMulti` insert/remove/remove_all, `publish_staged/apply_multi`. Дублируют каждый multimap, включая users. У redb 4.4 нет value-search API для read-only multimap; простое удаление индекса включает линейный fallback contains. В 3b заменить staging membership-проверку целиком и удалить обе служебные таблицы; второй индекс графа не сохранять. |
-
-Схема §8.1 считается выполненной только после удаления всех этих остатков,
-включая явно переданные 5.1/5.4/5.6 native inputs. Новых ignores/skips в 3a нет;
-отложенные step-5 проверки эта порция не включает.
-Сравнение существующего результата в `cell_complete` ещё декодирует значение
-для canonical comparison; заменить сравнением компактных байтов в 3b (§8.2).
+| `objects`, `ObjectMap::pending/dirty/ephemeral/transient_ids` | Arena, Catalog, Sources, sets через load/save/flush; изменяемые native inputs/scratch, без decoded copies. Physical — 5.1, Lua facade/code identity — 5.4, Set/facts — 5.6. CoreContext.views — transient DTO. |
+| `objects.by_name`; `objects` Scope/Binding/Function | storage::evaluate(scope/bind/name), Store::names, removal::delete_object; module_graph::project::{project,namespace,flush,namespace_code_binding} и export bind для callable, catalog::register_declarations native branch, executor::reject related code location. Это code namespace/project scope, не FileScope. Перенести настоящий code descriptor в execution metadata modules и удалить Lua identity в **5.4**, без нового Cell Value. |
+| `objects.by_selector` | selected_id/find_selected_id для registry_get/put/forget, native function/application IDs, environment и file-as-data code inputs. Declaration directories и module:* здесь удалены. Остаток code/facade identity — 5.4; физические execution inputs — 5.1. |
+| `objects.by_role_key` | lookup/keys/bind/reserve/intern_handle для native inputs и code identity. Physical plans/metrics/sources/Arena — 5.1; actual Lua output Group/Namespace and facades — 5.4; Set/facts — 5.6. |
+| `objects.by_formula`, `objects.formula_key` | Arena::intern/flush, sources::Store::intern, codec::snapshot_source; реальный interning native expression/source — 5.1, остаток facade identity — 5.4. |
+| `objects.type_key` | codec::type_name, Store::hydrate, bind(Role::Set) — фактический вход sets::Engine; удалить с ним в 5.6. |
+| `declarations.positions`, `declarations.carriers` | codec::stored/restored, application carrier physical kernel; logical Name owner/location уже в Candidate/Regions. Удаление — 5.1. |
+| `sources.symbols` | source::source_symbol/module_graph::cell_facades::source_symbol — стабильное native SQL имя; удалить с physical binding kernel в 5.1. |
+| `FileRecord.id`, numeric module ID, named native/result DTO codecs | Native source-path diagnostics/code handles; path-keyed Files и Modules — единственные durable records. Удалить id-only API и named DTO вместе с Lua identity в 5.4. |
 
 ### Шаг 5. Граница Lua — Rust и привязки
 

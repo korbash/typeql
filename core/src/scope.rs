@@ -1,5 +1,5 @@
 //! One file scope contains executed namespace views. Source positions and Lua
-//! locals are never resolution inputs; Names retain the current scope cell.
+//! locals are never resolution inputs; Scopes retain the current scope cell.
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

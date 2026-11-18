@@ -744,7 +744,7 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| разобрать/переписать, шаг 4; механизм удалить, поведение сохранить | `presentation_reads_select_only_matching_bindings_and_track_renamed_members` |
+| включён в 3b: представление читает актуальные inputs/Names без directory writes | `presentation_reads_select_only_matching_bindings_and_track_renamed_members` |
 
 ### `core/src/storage/modules.rs`
 
@@ -1495,7 +1495,7 @@ I.describe receiver-facade пока не переносит этот doc: его
 | `app/tests/target_acceptance.rs` | `c3_removing_the_entry_factory_retires_its_old_declarations_and_call_roots` | step 5: 5.4 retained legacy entry-factory and memo-output Cell/Name projection requires owned constructor migration |
 | `app/tests/target_acceptance.rs` | `c2_distinct_public_names_from_different_call_arguments_remain_independent` | step 5: 5.4 target Namespace argument replay loses SDK definition 4503599627370496 on caller/code edits |
 | `app/tests/target_acceptance.rs` | `c2_created_declarations_recreate_the_canonical_cell_when_code_reverts` | step 5: 5.4 target Namespace argument replay loses SDK definition 4503599627370496 on caller/code edits |
-| `core/src/storage/facade.rs` | `presentation_reads_select_only_matching_bindings_and_track_renamed_members` | step 5: 5.4 retained copied Group/Namespace catalogue and selected-facade cache; target Name selection has separate active coverage |
+| `core/src/storage/facade.rs` | `presentation_reads_select_only_matching_bindings_and_track_renamed_members` | возвращён в 3b; derived Group/catalog/Presentation directories удалены, read-only поведение проверяется напрямую |
 | `spec/reverse_sources_spec.lua` | `keeps assigned identity metadata in a scalar interface outside its lexical scope` | step 5: assigned identity fixture requires physical reverse restoration and an explicit decoder |
 | `spec/rust_core_spec.lua` | `stores function aliases as bindings to one callable definition` | step 5: callable semantic_id has no immutable cell; retain alias binding assertions for owned callable projection |
 | `spec/warmup_spec.lua` | `constructs public declarations and namespace exports without synchronous exchanges` | step 5: target declarations currently perform 400 synchronous exchanges for 100 rows; remove facade observations in 5.4 |
@@ -1804,3 +1804,124 @@ independent SDK/cyclic-import regression — **1 passed**. Официальны�
    std::io. Это локальная проблема incremental integration artifact; затем
    перечисленные `--lib` и targeted app проверки прошли. Этот запуск не считается
    успешным прогоном integration semantics; полный набор проверит обычный gate.
+
+
+## Порция 3b: канонические таблицы без производных копий
+
+1. Удалены ObjectMap decoded copies, все multimaps.indexed/members:* таблицы,
+   files.by_path, modules.by_name и Module в objects, module:* SELECTORS,
+   modules.by_file, sources.objects/by_object; source regions теперь адресуются
+   владельцем и файлом. Удалены declaration Group/catalog directory writes и
+   Presentation payload; logical Project/Name-backed Namespace поля не копируются
+   при записи. Добавлена схема 43: path Files/Scopes, name Modules, owner Regions,
+   calls. CellResult сравнивается canonical bytes без decode прежнего результата.
+2. Возвращён presentation_reads_select_only_matching_bindings_and_track_renamed_members:
+   старая проверка двух derived-index reads заменена проверкой отсутствия writes;
+   поведение matching bindings/aliases/renames сохранено. Добавлены проверки
+   единственной scope row с reopen/rollback и Name subscriptions, canonical Module
+   без objects/SELECTORS copy с tombstone/rollback и сохранённым owner export,
+   а также повторных ModuleRead в двух фазах, coalescing retarget, повторного
+   forget и rollback: committed refcount равен числу уникальных живых users.
+   Final targeted --lib: storage **76 passed / 3 прежних ignored**, read_model
+   **4 passed**, module_graph **18 passed / 6 прежних ignored**. Cargo check core
+   и app прошли; matching debug после последней source-правки пересобран.
+   Matching-debug integration: saved_rebuild::first_request_after_save_rebuilds_and_waits
+   — **1 passed**; file_visibility direct alias/rebind, same-file declaration
+   deletion/error/cycle repair и failed-module/reopen late-use — **3 passed**;
+   workspace_owner::semantic_errors_commit_but_executor_failures_roll_back_until_retry
+   — **1 passed** (error/timeout/exit). Дополнительно выбранный старый saved_rebuild
+   physical rollback fixture остался прежним ignored до 5.1; он не засчитан в passes.
+   Обычная та же фикстура правки одного объявления: **12 → 10** durable record
+   mutations (formulas2/results2/users2/refcount2/names1/meta1), без helper writes.
+   Набор таблиц и отсутствие multimaps.* проверяются тестом. Sparse accounting
+   unit на исторических 2k/20k проверяет touched rows/private bytes/reader snapshot;
+   release latency и output budgets не измерялись, timing fixture/threshold прежние.
+   После удаления FILE_PATHS/FILE_OBJECTS их fixtures используют Files/names.users
+   с теми же размерами payload/key (integer payload 8 bytes, multimap key 8 bytes),
+   масштабами, количеством итераций и порогом; сценарии не урезаны.
+3. Официальные typeql-dev metrics до → после: production Rust **60597 → 59883**,
+   test Rust **23988 → 24084**, Lua SDK **6810 → 6810**, ignores/skips **228 → 227**.
+   Production −714; test +96 — проверки атомарности и canonical ownership вместо
+   удалённого membership индекса. Native fixture/glue tests ещё принадлежат 5.1/5.4;
+   их сокращение идёт с заменой native inputs, не через удаление нужной coverage.
+4. Реестр оставшихся десяти native таблиц, их точные callers и владельцы удаления
+   обновлены в migration-plan, шаг 3. Native namespace/project Scope, Binding и
+   Function реально хранят callable exports (module_graph/project.rs, native
+   catalog branch и related diagnostics), поэтому уходят в 5.4 вместе с Lua code
+   identity и переводом code descriptor в modules metadata. Это не FileScope;
+   новый semantic Cell Value для кода не вводился. Native owner.catalog и SQL
+   symbol/carriers — 5.1; Set/facts — 5.6; named nested DTO и id-only API — 5.4.
+   Основные module callers читают имя напрямую; id-only DTO restoration читает
+   canonical Modules без обратного индекса. Полное совпадение §8.1 ещё не заявлено.
+5. Следующая порция — 5.1: явные bindings, SQL при запросе и удаление physical
+   kernel inputs. Architecture/semantics/AGENTS, golden и performance thresholds
+   не менялись. Full gate/release/editor/performance локально не запускались;
+   matching debug предназначен только для выбранных integration tests, сервисы
+   и редактор не перезапускались. Интеграция 3b — обычная серверная очередь без force.
+
+
+### Исправление отказов gate 177 в той же порции 3b
+
+Gate 177 подтвердил 226 core tests, затем дважды воспроизвёл два app-отказа.
+Первый — потеря tq.use provenance: при удалении полной копии semantic imports
+в Scope metadata были удалены и source locations. Теперь единственная candidate
+в Scopes хранит import_locations (namespace reference + definition), без views,
+only/hide/rename/prefix/suffix. Диагностика использует эту provenance; typed
+FileScope, формула, CellId и type hash не содержат source positions. Исходные
+assertions d5_null_does_not_fall_back_and_namespaces_have_no_priority сохранены.
+Добавлен d5_import_diagnostic_sites_move_and_reopen_without_changing_scope_identity:
+он проверяет declaration/use labels с точными строками, перенос trivia на две
+строки, неизменность scope cell, отсутствие новых cells и cold owner reopen.
+
+Второй отказ — устаревшие exact writes в temporal fixture. Baseline измерен
+существующим тестом на точном main 9fb8619e7abac980112c30ddb10732a843a3f158
+в исходном пустом leased change, после чего dedicated edit вернул сохранённый 3b.
+Baseline test прошёл без изменений. Все шесть фаз полностью исполнены и в gate
+177; ниже их exact totals и named table differences. Счётчики module/cell/GC,
+factory/constructor/barrier, планы, hover, ошибки, repair и запрет consumer Lua
+не ослаблялись. Поменялись только три проверенные writes-константы.
+
+| Фаза | writes 3a → 3b | Разница записей по таблицам |
+|---|---|---|
+| initial | 1295 → 1182 | files.by_path −42; modules.by_file −3; sources.by_object −25; sources.objects −9; objects.by_role_key 260→232 (25 region handles + 3 Module bindings); objects.by_selector 4→1; objects 196→193. modules.by_name 3→modules 3; names 70→67 + scopes 3; sources.regions/by_file 25→regions/regions.by_file 25 — перенос без net delta. Всего −113. |
+| body | 334 → 333 | objects 32→29, modules 0→2: два Module records перенесены, ещё одна objects mutation отсутствует после удаления копий; net −1. Все остальные named tables совпадают. |
+| unit | 120 → 120 | objects 9→7 + modules 2; sources.regions 1→regions 1. Net 0. |
+| invalid unit | 126 → 126 | objects 9→7 + modules 2; sources.regions 1→regions 1. Net 0. |
+| repair | 126 → 126 | objects 9→7 + modules 2; sources.regions 1→regions 1. Net 0. |
+| type | 423 → 414 | objects 41→39 + modules 2; objects.by_role_key 47→44 (3 region handles); sources.by_object −3; sources.objects −3. sources.by_file 3→regions.by_file 3 и sources.regions 10→regions 10 — перенос без net delta. Всего −9. |
+
+Ниже полный состав write_tables после удаления копий (gate 177; повторная
+проверка repaired source сверяет те же exact totals и каждый named table).
+Это исходный attempt.writes/staged counter, не число всех redb calls: старые
+helper-membership operations до 3b в него не входили. Это также не latency,
+объём страниц или performance budget.
+
+```json
+{"phase":"initial","writes":[1295,1182],"write_tables":{"cells.formulas":88,"cells.refcount":88,"cells.results":88,"cells.users":174,"files":42,"meta":2,"modules":3,"names":67,"names.users":57,"objects":193,"objects.by_formula":5,"objects.by_role_key":232,"objects.by_selector":1,"objects.formula_key":5,"objects.type_key":83,"regions":25,"regions.by_file":25,"scopes":3,"sources.symbols":1}}
+{"phase":"body","writes":[334,333],"write_tables":{"cells.formulas":42,"cells.refcount":42,"cells.results":42,"cells.users":86,"files":1,"meta":2,"modules":2,"names":19,"names.users":22,"objects":29,"objects.by_formula":3,"objects.by_role_key":32,"objects.formula_key":3,"objects.type_key":8}}
+{"phase":"unit","writes":[120,120],"write_tables":{"cells.formulas":14,"cells.refcount":14,"cells.results":14,"cells.users":30,"files":1,"meta":2,"modules":2,"names":11,"names.users":14,"objects":7,"objects.by_formula":2,"objects.by_role_key":6,"objects.formula_key":2,"regions":1}}
+{"phase":"invalid unit","writes":[126,126],"write_tables":{"cells.formulas":14,"cells.refcount":14,"cells.results":14,"cells.users":33,"files":1,"meta":2,"modules":2,"names":14,"names.users":14,"objects":7,"objects.by_formula":2,"objects.by_role_key":6,"objects.formula_key":2,"regions":1}}
+{"phase":"repair","writes":[126,126],"write_tables":{"cells.formulas":14,"cells.refcount":14,"cells.results":14,"cells.users":33,"files":1,"meta":2,"modules":2,"names":14,"names.users":14,"objects":7,"objects.by_formula":2,"objects.by_role_key":6,"objects.formula_key":2,"regions":1}}
+{"phase":"type","writes":[423,414],"write_tables":{"cells.formulas":47,"cells.refcount":50,"cells.results":47,"cells.users":102,"files":1,"meta":2,"modules":2,"names":20,"names.users":34,"objects":39,"objects.by_formula":2,"objects.by_role_key":44,"objects.formula_key":2,"objects.type_key":9,"regions":10,"regions.by_file":3}}
+```
+
+Аудит exact writes по app/tests и spec: единственный активный nonzero fixture —
+эти dates phases; aggregates counterpart остаётся прежним ignored 5.4 из-за
+Name dependencies у type-alias/product receivers и не редактировался. Активные
+exact-zero assertions в saved_rebuild и structural-product reader сохранены;
+production suites не содержат другого nonzero exact writes expectation.
+Исторические 2k/20k fixtures, их iterations, deadlines и thresholds не менялись.
+Полный gate/release/editor/performance локально не запускался.
+
+Repaired source: targeted nextest с неизменённой .config/nextest-app.toml и
+matching debug — **6/6 passed без retry**: исходный d5, import-site metadata
+move/reopen, temporal, direct namespace alias rebind, selected binding provenance
+и ambiguity completion. Все шесть temporal write_tables повторно совпали с
+приведёнными maps; каждый исходный logical counter и behavior assertion прошёл.
+Cargo check core/app прошли. Official metrics после исправления: **59883 /
+24084 / 6810 / 227** (к первой отправке 3b: +4 production / +19 test / 0 / 0).
+
+Дополнительные exact-zero regression под тем же nextest app config — **2/2
+passed**: production saved_rebuild::request_without_save_reports_zero_rebuild_work
+и structural-product reader. Исторический 2k correctness не понадобился и не
+запускался; никаких performance выводов из этих запусков не делалось.

@@ -2,7 +2,7 @@
 use super::facade::Definition;
 use super::*;
 use serde_json::{json, Value};
-pub(super) const MODULES: TableDefinition<&str, u64> = TableDefinition::new("modules.by_name");
+pub(super) const MODULES: TableDefinition<&str, &[u8]> = TableDefinition::new("modules");
 /// Executable observations live in the existing module metadata. Cell exports
 /// are symbolic references; importing them does not observe their current value.
 #[derive(Deserialize)]
@@ -15,11 +15,11 @@ struct ModuleRecord {
     #[serde(default)]
     display_view: Option<crate::scope::Import>,
 }
-fn module_record(db: &Store, id: u64) -> Result<Option<ModuleRecord>> {
-    db.record_bytes(Role::Definition, &id)?
-        .map(|(_, bytes)| decode::<Record<ModuleRecord>>(&bytes))
+fn module_record(db: &Store, name: &str) -> Result<Option<ModuleRecord>> {
+    db.module_bytes(name)?
+        .map(|bytes| decode::<Record<ModuleRecord>>(&bytes))
         .transpose()
-        .map(|row| row.filter(|row| !row.deleted).map(|row| row.body))
+        .map(|row| row.filter(|row| !row.deleted && !row.body.path.is_empty()).map(|row| row.body))
 }
 pub(super) fn cell_exports(db: &Store, id: u64, seen: &mut HashSet<u64>) -> Result<bool> {
     if !seen.insert(id) {
@@ -60,16 +60,11 @@ pub(super) fn code_version(db: &Store, path: &str, seen: &mut HashSet<String>) -
     };
     let mut imports = std::collections::BTreeMap::new();
     for name in db.code_policy(&mut file)?.imports {
-        let Some(id) = db.find_selected_id(Role::Definition, &format!("module:{name}"))? else {
-            imports.insert(name, None);
-            continue;
+        let Some(Definition::Module{path,display_dimension,value,..})=db.module_definition(&name)? else {
+            imports.insert(name,None);continue;
         };
-        if cell_exports(db, id, &mut HashSet::new())? {
-            continue;
-        }
-        if let Some(module) = module_record(db, id)? {
-            imports.insert(name, Some(code_version(db, &module.path, seen)?));
-        }
+        if display_dimension.is_some() || value.map(|value|cell_exports(db,value,&mut HashSet::new())).transpose()?.unwrap_or(false) {continue;}
+        imports.insert(name,Some(code_version(db,&path,seen)?));
     }
     Ok(format!(
         "{:x}",
@@ -91,9 +86,9 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 .iter()
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .map(|entry| {
-                    entry
-                        .map(|(name, id)| (name.value().to_owned(), id.value()))
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))
+                    { let (name, bytes)=entry.map_err(|e|crate::CoreError::Storage(e.to_string()))?;
+                      let record:Record<ModuleRecord>=decode(bytes.value())?;
+                      Ok((name.value().to_owned(),record.id)) }
                 })
                 .collect::<Result<Vec<_>>>()?;
             Ok(entries)
@@ -135,7 +130,7 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
         let mut pending = std::collections::BTreeMap::new();
         for (name, id) in candidates {
             let planned = requested.and_then(|rows| rows.iter().find(|row| row["name"] == name));
-            let row = module_record(db, id)?;
+            let row = module_record(db, &name)?;
             let path = planned
                 .and_then(|row| row["path"].as_str())
                 .or_else(|| row.as_ref().map(|row| row.path.as_str()));
@@ -221,7 +216,7 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             .module_conservative
             .take()
             .unwrap_or(policy.conservative);
-        let cached = module_record(db, id)?;
+        let cached = module_record(db, &name)?;
         let current = code_version(db, path, &mut HashSet::new())?;
         if !db.read_only && cached.as_ref().is_none_or(|row|row.path!=path || row.code!=current) {
             // Record the current attempt before Lua can fail. Otherwise repair
@@ -235,7 +230,6 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 exports:db.cell_module_exports(name)?, barrier_reads:db.module_barrier_reads(name)?,
                 requires:policy.imports.clone(), conservative:policy.conservative.clone(),
             })?;
-            index_module(db,name,file.id,id)?;
         }
         // Ordinary imports can progress independently of a failed saved
         // factory. Registry construction owns the saved-builder guard.
@@ -304,23 +298,7 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             conservative,
         },
     )?;
-    index_module(db,name,source.id,id)?;
     Ok(json!(id))
-}
-
-fn index_module(db:&Store,name:&str,file_id:u64,id:u64)->Result<()> {
-    db.write(|tx| {
-        tx.open_table(MODULES)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            .insert(name, id)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        tx.open_multimap_table(source::MODULE_FILES)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            .insert(file_id, id)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        Ok(())
-    })?;
-    Ok(())
 }
 
 impl Store {
@@ -334,8 +312,7 @@ impl Store {
             // syntax error in the current saved file. Refuse the whole return.
             if !file.syntax.is_empty() {return Err("saved file has syntax errors; returned dimension is unavailable".into());}
             let name=row["name"].as_str().ok_or("missing module name")?;
-            let Some(id)=self.find_selected_id(Role::Definition,&format!("module:{name}"))? else {continue};
-            if let Some(Definition::Module{display_dimension:Some(value),display_view,..})=self.load(Role::Definition,&id)? {return Ok(Some((value,display_view)));}
+            if let Some(Definition::Module{display_dimension:Some(value),display_view,..})=self.module_definition(name)? {return Ok(Some((value,display_view)));}
         }
         Ok(None)
     }
@@ -352,89 +329,77 @@ impl Store {
     }
     pub(super) fn module_barrier_reads(&self, name: &str) -> Result<Vec<cells::users::ModuleRead>> {
         if let Some(reads)=self.name_draft.borrow().as_ref().and_then(|draft|draft.barrier_reads.get(name)) { return Ok(reads.iter().cloned().collect()); }
-        let Some(id)=self.find_selected_id(Role::Definition,&format!("module:{name}"))? else { return Ok(vec![]) };
-        let Some((_,bytes))=self.record_bytes(Role::Definition,&id)? else { return Ok(vec![]) };
-        Ok(match decode::<Record<Definition>>(&bytes)?.body {Definition::Module{barrier_reads,..}=>barrier_reads,_=>vec![]})
+        Ok(match self.module_bytes(name)?.map(|bytes|decode::<Record<Definition>>(&bytes)).transpose()?.map(|row|row.body) {Some(Definition::Module{barrier_reads,..})=>barrier_reads,_=>vec![]})
     }
-    pub(super) fn module_save_barrier_reads(&self, name: &str, reads: Vec<cells::users::ModuleRead>) -> Result<()> {
-        let Some(id)=self.find_selected_id(Role::Definition,&format!("module:{name}"))? else { return Ok(()) };
-        let Some((_,bytes))=self.record_bytes(Role::Definition,&id)? else { return Ok(()) };
-        let mut row=decode::<Record<Definition>>(&bytes)?;
-        if let Definition::Module{barrier_reads,..}=&mut row.body { if *barrier_reads!=reads { *barrier_reads=reads;self.save(Role::Definition,&id,&row.body)?; } }
+    pub(super) fn module_save_barrier_reads(&self, name:&str, reads:Vec<cells::users::ModuleRead>)->Result<()> {
+        let Some(bytes)=self.module_bytes(name)? else {return Ok(())};
+        let mut row:Record<Definition>=decode(&bytes)?;
+        if let Definition::Module{barrier_reads,..}=&mut row.body {if *barrier_reads!=reads {*barrier_reads=reads;self.save(Role::Definition,&row.id,&row.body)?;}}
         Ok(())
     }
-    pub(super) fn module_export_names(&self, name: &str) -> Result<Vec<CellNameKey>> {
-        let Some(id) = self.find_selected_id(Role::Definition, &format!("module:{name}"))? else {
-            return Ok(Vec::new());
-        };
-        let Some((_, bytes)) = self.record_bytes(Role::Definition, &id)? else {
-            return Ok(Vec::new());
-        };
-        Ok(match decode::<Record<Definition>>(&bytes)?.body {
-            Definition::Module { exports, .. } => exports,
-            _ => Vec::new(),
+    pub(super) fn module_export_names(&self,name:&str)->Result<Vec<CellNameKey>> {
+        Ok(match self.module_bytes(name)?.map(|bytes|decode::<Record<Definition>>(&bytes)).transpose()?.map(|row|row.body) {Some(Definition::Module{exports,..})=>exports,_=>vec![]})
+    }
+    pub(super) fn module_save_exports(&self,name:&str,exports:Vec<CellNameKey>)->Result<()> {
+        let Some(bytes)=self.module_bytes(name)? else {return Ok(())};
+        let mut row:Record<Definition>=decode(&bytes)?;
+        if let Definition::Module{exports:previous,..}=&mut row.body {if *previous!=exports {*previous=exports;self.save(Role::Definition,&row.id,&row.body)?;}}
+        Ok(())
+    }
+    pub(super) fn module_bytes(&self,name:&str)->Result<Option<Vec<u8>>> {
+        read!(self,tx,{
+            Ok(tx.open_table(MODULES).map_err(|e|crate::CoreError::Storage(e.to_string()))?
+                .get(name).map_err(|e|crate::CoreError::Storage(e.to_string()))?.map(|row|row.value().to_vec()))
         })
     }
-    pub(super) fn module_save_exports(&self, name: &str, exports: Vec<CellNameKey>) -> Result<()> {
-        let Some(id) = self.find_selected_id(Role::Definition, &format!("module:{name}"))? else {
-            return Ok(());
-        };
-        let Some((_, bytes)) = self.record_bytes(Role::Definition, &id)? else {
-            return Ok(());
-        };
-        let mut row = decode::<Record<Definition>>(&bytes)?;
-        if let Definition::Module {
-            exports: previous, ..
-        } = &mut row.body
-        {
-            if *previous != exports {
-                *previous = exports;
-                self.save(Role::Definition, &id, &row.body)?;
-            }
-        }
-        Ok(())
+    pub(super) fn module_definition(&self,name:&str)->Result<Option<Definition>> {
+        Ok(self.module_bytes(name)?.map(|bytes|decode::<Record<Definition>>(&bytes)).transpose()?
+            .filter(|row|!row.deleted).map(|row|row.body))
     }
 }
 
 impl Store {
     pub(crate) fn module_inventory(&self) -> Result<Value> {
-        #[derive(Deserialize)]
-        struct ModuleHeader {
-            path: String,
-            #[serde(default)]
-            requires: Vec<String>,
-            #[serde(default)]
-            conservative: Vec<String>,
-        }
         read!(self, tx, {
-            let names = match tx.open_table(MODULES) {
-                Ok(t) => t,
-                Err(redb::TableError::TableDoesNotExist(_)) => return Ok(json!({"modules":[]})),
-                Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
-            };
-            let objects = tx
-                .open_table(OBJECTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let mut rows = Vec::new();
-            for row in names
-                .iter()
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            {
-                let (name, id) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                let header = objects
-                    .inspect(id.value(), |bytes| {
-                        decode::<Record<ModuleHeader>>(bytes)
-                            .map_err(|e| redb::StorageError::Corrupted(e.to_string()))
-                    })
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                if let Some(header) = header.filter(|header| !header.deleted) {
-                    let body = header.body;
-                    rows.push(json!({"name":name.value(),"path":body.path,"requires":body.requires,"conservative":body.conservative}));
-                }
+            let modules=tx.open_table(MODULES).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
+            let mut rows=Vec::new();
+            for row in modules.iter().map_err(|e|crate::CoreError::Storage(e.to_string()))? {
+                let (name,bytes)=row.map_err(|e|crate::CoreError::Storage(e.to_string()))?;
+                let record:Record<Definition>=decode(bytes.value())?;
+                if record.deleted {continue;}
+                if let Definition::Module{path,requires,conservative,..}=record.body {
+                    if !path.is_empty() { rows.push(json!({"id":record.id,"name":name.value(),"path":path,"requires":requires,"conservative":conservative})); }
+                } else {return Err("invalid module record".into());}
             }
             Ok(json!({"modules":rows}))
         })
     }
+    /// Native Lua descriptors still carry numeric handles until step 5.4.
+    /// Resolve those against canonical execution records, without an id index.
+    pub(super) fn module_bytes_by_id(&self, id:u64) -> Result<Option<Vec<u8>>> {
+        read!(self, tx, {
+            for row in tx.open_table(MODULES).map_err(|e|crate::CoreError::Storage(e.to_string()))?
+                .iter().map_err(|e|crate::CoreError::Storage(e.to_string()))? {
+                let (_,bytes)=row.map_err(|e|crate::CoreError::Storage(e.to_string()))?;
+                if record_field::<u64>(bytes.value(),"id")?.is_some_and(|field|field.0==id) {return Ok(Some(bytes.value().to_vec()));}
+            }
+            Ok(None)
+        })
+    }
+    pub(super) fn module_id(&self,name:&str,create:bool)->Result<Option<u64>> {
+        let existing=read!(self,tx,{
+            Ok(tx.open_table(MODULES).map_err(|e|crate::CoreError::Storage(e.to_string()))?
+                .get(name).map_err(|e|crate::CoreError::Storage(e.to_string()))?
+                .map(|row|record_field::<u64>(row.value(),"id")).transpose()?.flatten().map(|field|field.0))
+        })?;
+        if existing.is_some() || !create {return Ok(existing)}
+        let id=self.allocate()?;
+        let body=Definition::Module{name:name.into(),path:String::new(),code:String::new(),value:None,
+            display_dimension:None,display_view:None,exports:vec![],barrier_reads:vec![],requires:vec![],conservative:vec![]};
+        self.save(Role::Definition,&id,&body)?;
+        Ok(Some(id))
+    }
+
 
 
 
@@ -444,18 +409,7 @@ impl Store {
     /// Public declaration sources are indexed by their mutable Name owner,
     /// independently of the module which invoked a constructor or any SDK facade.
     pub(crate) fn source_export_names(&self, path: &str) -> Result<Vec<CellNameKey>> {
-        let owners=read!(self,tx,{
-            let mut owners=Vec::new();
-            if let Some(file)=tx.open_table(FILE_PATHS).map_err(|e|crate::CoreError::Storage(e.to_string()))?.get(path).map_err(|e|crate::CoreError::Storage(e.to_string()))? {
-                let regions=tx.open_table(source::REGIONS).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
-                for row in tx.open_multimap_table(source::REGION_FILES).map_err(|e|crate::CoreError::Storage(e.to_string()))?.get(file.value()).map_err(|e|crate::CoreError::Storage(e.to_string()))? {
-                    if let Some(region)=regions.get(row.map_err(|e|crate::CoreError::Storage(e.to_string()))?.value()).map_err(|e|crate::CoreError::Storage(e.to_string()))? {
-                        owners.push(decode::<source::Region>(region.value())?.owner);
-                    }
-                }
-            }
-            Ok(owners)
-        })?;
+        let owners=self.regions_for_file(path)?.into_iter().map(|(owner,_)|decode::<source::RegionOwner>(&owner)).collect::<Result<Vec<_>>>()?;
         let mut names=std::collections::BTreeSet::new();
         for owner in owners {
             let source::RegionOwner::Name{key,declared_by}=owner else {continue};
@@ -465,59 +419,18 @@ impl Store {
         Ok(names.into_iter().collect())
     }
     pub(crate) fn module_closure(&self, request: &Value) -> Result<Value> {
-        let roots = read!(self, tx, {
-            let mut roots = Vec::new();
-            if let Some(name) = request["module"].as_str() {
-                if let Some(row) = tx
-                    .open_table(MODULES)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .get(name)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                {
-                    roots.push(row.value());
-                }
-            } else if let Some(path) = request["path"].as_str() {
-                if let Some(id) = tx
-                    .open_table(FILE_PATHS)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .get(path)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                {
-                    for row in tx
-                        .open_multimap_table(source::MODULE_FILES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        .get(id.value())
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    {
-                        roots.push(
-                            row.map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                                .value(),
-                        );
-                    }
-                }
-            }
-            Ok(roots)
-        })?;
-        let conservative = roots.is_empty();
-        let mut todo = roots;
-        let mut seen = HashSet::new();
-        let mut files = Vec::new();
-        while let Some(id) = todo.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            if let Some((_, bytes)) = self.record_bytes(Role::Definition, &id)? {
-                let row: Record<Definition> = decode(&bytes)?;
-                if let Definition::Module { path, requires, .. } = row.body {
-                    if let Some(file) = self.source_record(&path)? {
-                        files.push(json!({"path":file.path,"hash":file.semantic_hash}));
-                    }
-                    for name in requires {
-                        if let Some(id) = self.find_selected_id(Role::Definition, &format!("module:{name}"))? {
-                            todo.push(id);
-                        }
-                    }
-                }
+        let roots = if let Some(name)=request["module"].as_str() {
+            self.module_id(name,false)?.map(|_|name.to_owned()).into_iter().collect::<Vec<_>>()
+        } else if let Some(path)=request["path"].as_str() {
+            self.module_inventory()?["modules"].as_array().into_iter().flatten()
+                .filter(|module|module["path"]==path).filter_map(|module|module["name"].as_str().map(str::to_owned)).collect()
+        } else {vec![]};
+        let conservative=roots.is_empty();let mut todo=roots;let mut seen=HashSet::new();let mut files=Vec::new();
+        while let Some(name)=todo.pop() {
+            if !seen.insert(name.clone()) {continue;}
+            if let Some(Definition::Module{path,requires,..})=self.module_definition(&name)? {
+                if let Some(file)=self.source_record(&path)? {files.push(json!({"path":file.path,"hash":file.semantic_hash}));}
+                todo.extend(requires);
             }
         }
         Ok(json!({"files":files,"conservative":conservative}))
@@ -619,6 +532,26 @@ mod code_observation_tests {
         let before = fixture.version();
         fixture.edit();
         assert_ne!(before, fixture.version());
+    }
+    #[test]
+    fn canonical_modules_keep_identity_ownership_and_deletion_without_directory_copies() -> Result<()> {
+        let db=Store::memory().unwrap();let id=db.module_id("fixture",true).unwrap().unwrap();
+        let export=CellNameKey::stored("fixture","side_effect");
+        db.save(Role::Definition,&id,&Definition::Module{name:"fixture".into(),path:"/fixture.lua".into(),code:"v1".into(),
+            exports:vec![export.clone()],barrier_reads:vec![],display_dimension:None,display_view:None,requires:vec![],value:None,conservative:vec![]}).unwrap();
+        db.commit().unwrap();db.begin().unwrap();
+        assert_eq!(db.module_id("fixture",false).unwrap(),Some(id));
+        read!(db,tx,{
+            assert!(tx.open_table(OBJECTS).unwrap().get(id).unwrap().is_none());
+            assert!(tx.open_table(SELECTORS).unwrap().get((Role::Definition as u8,"module:fixture")).unwrap().is_none());
+            assert!(tx.open_table(MODULES).unwrap().get("fixture").unwrap().is_some());Ok(())
+        }).unwrap();
+        db.delete_object(id).unwrap();
+        assert!(db.module_definition("fixture").unwrap().is_none());
+        assert!(db.module_inventory().unwrap()["modules"].as_array().unwrap().is_empty());
+        assert_eq!(db.module_export_names("fixture").unwrap(),vec![export]);
+        db.abort().unwrap();db.begin().unwrap();assert!(db.module_definition("fixture").unwrap().is_some());
+        Ok(())
     }
     #[test]
     fn absent_export_descriptor_is_not_a_cell_export() {

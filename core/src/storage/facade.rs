@@ -236,11 +236,6 @@ pub(super) enum Definition {
         value: Option<u64>,
         conservative: Vec<String>,
     },
-    Presentation {
-        target: u64,
-        path: String,
-        name: String,
-    },
     NamespaceEntry {
         target: u64,
         namespace: String,
@@ -379,70 +374,70 @@ impl Definition {
 
 impl Codec for Definition {
     type Body = Self;
-    fn stored(&self, _: &Store, _: Role, _: &[u8]) -> Result<Self> {
-        Ok(self.clone())
+    fn stored(&self, db: &Store, _: Role, _: &[u8]) -> Result<Self> {
+        let mut value=self.clone();
+        match &mut value {
+            Self::Project{namespaces,namespace_order,declarations,models,materializations,reverse,..}=>{
+                namespaces.clear();namespace_order.clear();declarations.clear();models.clear();materializations.clear();reverse.clear();
+            }
+            Self::Namespace{name,members,definitions,..}=>{
+                for (name,_) in db.cell_members(name)? {members.remove(&format!("s:{name}"));definitions.remove(&name);}
+            }
+            _=>{}
+        }
+        Ok(value)
     }
     fn restored(body: Self, _: &Store, _: Role, _: u64, _: &[u8]) -> Result<Self> {
         Ok(body)
     }
 
 }
-fn directory(db: &Store, scope: u64, name: &str) -> Result<Vec<u64>> {
-    read!(db, tx, {
-        tx.open_multimap_table(NAMES)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            .get((scope, name))
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            .map(|id| {
-                id.map(|id| id.value())
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))
-            })
-            .collect()
-    })
-}
-fn directory_insert(db: &Store, scope: u64, name: &str, id: u64) -> Result<()> {
-    db.write(|tx| {
-        tx.open_multimap_table(NAMES)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            .insert((scope, name), id)
-            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        Ok(())
-    })
-}
-fn member_presentations(
-    db: &Store,
-    scope: u64,
-    name: Option<&str>,
-    target: Option<u64>,
-) -> Result<Vec<(u64, String, String)>> {
-    let mut entries = Vec::new();
-    let key = name
-        .map(|name| format!("\0catalog:{name}"))
-        .unwrap_or_else(|| "\0catalog".into());
-    let owners = target.map_or("\0catalog", |_| "\0members");
-    for id in directory(db, scope, owners)? {
-        let Some(Definition::Presentation {
-            target: owner,
-            path,
-            ..
-        }) = db.load(Role::Definition, &id)?
-        else {
-            continue;
-        };
-        for id in directory(db, owner, &key)? {
-            if target.is_some_and(|target| target != id) {
-                continue;
-            }
-            if let Some(Definition::Expression { syntax, .. }) = db.load(Role::Definition, &id)? {
-                if syntax.declaration {
-                    if let Some(name) = syntax.name {
-                        entries.push((id, name.clone(), format!("{path}.{name}")));
-                    }
-                }
-            }
+/// Native physical declarations keep their explicit owner catalogue until 5.1.
+/// This is the input metadata itself, never a second persisted catalogue index.
+fn native_catalog(db:&Store,scope:u64,name:Option<&str>)->Result<Vec<u64>> {
+    let Some(Definition::Dimension{owner:Some(owner),..})=db.load(Role::Definition,&scope)? else {return Ok(vec![])};
+    let mut result=Vec::new();
+    for id in owner.catalog {
+        if let Some(name)=name {
+            if !matches!(db.load(Role::Definition,&id)?,Some(Definition::Expression{syntax,..}) if syntax.name.as_deref()==Some(name)) {continue;}
         }
+        result.push(id);
     }
-    Ok(entries)
+    Ok(result)
+}
+/// Current Names supply logical members; retained containers hold ordinary Lua
+/// code/data only. Walking them is a read, with no Presentation objects/index.
+fn members(db:&Store,id:u64)->Result<Option<BTreeMap<String,u64>>> {
+    Ok(match db.load(Role::Definition,&id)? {
+        Some(Definition::Namespace{name,members:mut values,..})=>{
+            for (name,binding) in db.cell_members(&name)? {
+                if let Some(id)=binding.metadata["facade"].as_u64() {values.insert(format!("s:{name}"),id);}
+            }
+            Some(values)
+        }
+        Some(Definition::Group{members})=>Some(members),
+        Some(Definition::Project{..})=>Some(db.cell_members(PROJECT_NAMESPACES)?.into_iter()
+            .filter_map(|(name,binding)|binding.metadata["facade"].as_u64().map(|id|(format!("s:{name}"),id))).collect()),
+        _=>None,
+    })
+}
+fn label(key:&str)->&str {key.strip_prefix("s:").or_else(||key.strip_prefix("n:")).unwrap_or(key)}
+fn addresses(db:&Store,root:u64,target:u64)->Result<Vec<String>> {
+    fn visit(db:&Store,id:u64,target:u64,path:String,active:&mut HashSet<u64>,out:&mut Vec<String>)->Result<()> {
+        if id==target && !path.is_empty() {out.push(path.clone());}
+        if !active.insert(id) {return Ok(())}
+        if let Some(members)=members(db,id)? {
+            for (name,id) in members {let name=label(&name);let path=if path.is_empty(){name.into()}else{format!("{path}.{name}")};visit(db,id,target,path,active,out)?;}
+        }
+        for member in native_catalog(db,id,None)? {
+            if member==target {if let Some(Definition::Expression{syntax,..})=db.load(Role::Definition,&member)? {
+                if let Some(name)=syntax.name {out.push(if path.is_empty(){name}else{format!("{path}.{name}")});}
+            }}
+        }
+        active.remove(&id);Ok(())
+    }
+    let mut paths=Vec::new();visit(db,root,target,String::new(),&mut HashSet::new(),&mut paths)?;
+    paths.sort();paths.dedup();Ok(paths)
 }
 fn registry_functions(db: &Store, root: u64) -> Result<std::collections::BTreeSet<u64>> {
     let mut todo = vec![root];
@@ -474,124 +469,48 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
             request["id"].as_u64().ok_or("missing definition id")?,
         )?)
         .map_err(|e| crate::CoreError::Storage(e.to_string())),
-        "definition_addresses" => {
-            let root = request["root"].as_u64().ok_or("missing registry")?;
-            let target = request["target"].as_u64().ok_or("missing address target")?;
-            let ids = directory(db, root, &format!("\0object:{target}"))?;
-            let mut paths = Vec::new();
-            for id in ids {
-                if let Some(Definition::Presentation { path, .. }) =
-                    db.load(Role::Definition, &id)?
-                {
-                    paths.push(path);
-                }
-            }
-            if let Some(Definition::Expression { syntax, .. }) =
-                db.load(Role::Definition, &target)?
-            {
-                if syntax.declaration {
-                    paths.extend(
-                        member_presentations(db, root, syntax.name.as_deref(), Some(target))?
-                            .into_iter()
-                            .map(|(_, _, path)| path),
-                    );
-                }
-            }
-            paths.dedup();
-            Ok(json!(paths))
-        }
-        "definition_catalog" => {
-            let scope = request["scope"].as_u64().ok_or("missing catalog scope")?;
-            let key = request["name"]
-                .as_str()
-                .map(|name| format!("\0catalog:{name}"))
-                .unwrap_or_else(|| "\0catalog".into());
-            Ok(json!(directory(db, scope, &key)?))
-        }
+        "definition_addresses" => Ok(json!(addresses(db,
+            request["root"].as_u64().ok_or("missing registry")?,
+            request["target"].as_u64().ok_or("missing address target")?)?)),
         "definition_visible" => {
-            let scope = request["scope"].as_u64().ok_or("missing visible scope")?;
-            let name = request["name"].as_str();
-            if directory(db, scope, "\0directory")?.is_empty() {
-                return Ok(Value::Null);
-            }
-            let mut ids = Vec::new();
-            if let Some(types) = request["types"].as_array() {
-                for key in types {
-                    ids.extend(directory(
-                        db,
-                        scope,
-                        &format!("\0type:{}", key.as_str().ok_or("invalid visible type")?),
-                    )?);
-                }
-            } else {
-                let name = name
-                    .map(|name| format!("\0decl:{name}"))
-                    .unwrap_or_else(|| "\0decl".into());
-                ids = directory(db, scope, &name)?;
-            }
-            let mut entries = Vec::new();
-            let mut seen = std::collections::HashSet::new();
-            for id in ids {
-                if let Some(Definition::Presentation { target, name, path }) =
-                    db.load(Role::Definition, &id)?
-                {
-                    entries.push((target, name, path));
-                }
-            }
-            if !request["types"].is_array() {
-                entries.extend(member_presentations(db, scope, name, None)?);
-            }
-            let mut visible = Vec::new();
-            for (target, name, path) in entries {
-                if seen.insert((target, name.clone())) {
-                    visible.push(json!({"id":target,"name":name,"path":path}));
-                }
-            }
-            Ok(json!(visible))
-        }
-        "declarations_get" => {
-            let path = request["path"].as_str().ok_or("missing declaration file")?;
-            let path = std::path::Path::new(path)
-                .canonicalize()
-                .unwrap_or_else(|_| path.into())
-                .to_string_lossy()
-                .into_owned();
-            let prefix = format!("declarations:{}:{path}:", path.len());
-            let directories = if let Some(name) = request["name"].as_str() {
-                db.find_selected_id(Role::Definition, &format!("{prefix}{name}"))?
-                    .into_iter()
-                    .collect::<Vec<_>>()
-            } else {
-                read!(db, tx, {
-                    let table = tx
-                        .open_table(SELECTORS)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    let mut ids = Vec::new();
-                    for row in table
-                        .range((Role::Definition as u8, prefix.as_str())..)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    {
-                        let (key, value) =
-                            row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                        let (role, key) = key.value();
-                        if role != Role::Definition as u8 || !key.starts_with(&prefix) {
-                            break;
-                        }
-                        ids.push(value.value());
+            let scope=request["scope"].as_u64().ok_or("missing visible scope")?;
+            let Some(members)=members(db,scope)? else {return Ok(Value::Null)};
+            let mut visible=BTreeMap::new();
+            for (name,id) in members {
+                let name=label(&name);
+                let selected=if let Some(types)=request["types"].as_array() {
+                    matches!(db.load(Role::Definition,&id)?,Some(Definition::Dimension{key,..}) if types.iter().any(|value|value.as_str()==Some(key.as_str())))
+                } else {request["name"].as_str().is_none_or(|wanted|wanted==name)};
+                if selected {visible.insert((id,name.to_owned()),json!({"id":id,"name":name,"path":name}));}
+                if !request["types"].is_array() {
+                    for member in native_catalog(db,id,request["name"].as_str())? {
+                        if let Some(Definition::Expression{syntax,..})=db.load(Role::Definition,&member)? {if let Some(field)=syntax.name {
+                            visible.entry((member,field.clone())).or_insert_with(||json!({"id":member,"name":field,"path":format!("{name}.{field}")}));
+                        }}
                     }
-                    Ok(ids)
-                })?
-            };
-            let mut current = Vec::new();
-            for directory in directories {
-                let members = match db.load(Role::Definition, &directory)? {
-                    Some(Definition::Group { members }) => members,
-                    None => continue,
-                    _ => return Err("invalid declaration directory".into()),
-                };
-                for id in members.values() {
-                    if db.load::<_, Definition>(Role::Definition, id)?.is_some() {
-                        current.push(*id);
+                }
+            }
+            Ok(json!(visible.into_values().collect::<Vec<_>>()))
+        },
+        "definition_catalog" => Ok(json!(native_catalog(db,
+            request["scope"].as_u64().ok_or("missing catalog scope")?,request["name"].as_str())?)),
+        "declarations_get" => {
+            let path=db.canonical_file_path(request["path"].as_str().ok_or("missing declaration file")?);
+            let mut current=BTreeSet::new();
+            for (owner,_) in db.regions_for_file(&path)? {
+                match decode::<source::RegionOwner>(&owner)? {
+                    source::RegionOwner::Name{key,declared_by} => {
+                        if request["name"].as_str().is_some_and(|name|name!=key.name) {continue;}
+                        for candidate in db.cell_candidates(&key.namespace,&key.storage_name())? {
+                            if candidate.metadata["declared_by"].as_str().unwrap_or("")==declared_by {
+                                if let Some(id)=candidate.metadata["facade"].as_u64() {current.insert(id);}
+                            }
+                        }
+                    }
+                    source::RegionOwner::Object(id) => {
+                        if let Some(Definition::Expression{syntax,cell:None,..})=db.load(Role::Definition,&id)? {
+                            if syntax.declaration && request["name"].as_str().is_none_or(|name|syntax.name.as_deref()==Some(name)) {current.insert(id);}
+                        }
                     }
                 }
             }
@@ -682,96 +601,6 @@ pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_
                 .map(|(id, definition)| (*id, definition))
                 .collect::<Vec<_>>();
             db.save_batch(Role::Definition, &rows)?;
-            for (id, definition) in definitions {
-                if let Definition::Dimension {
-                    owner: Some(owner), ..
-                } = &definition
-                {
-                    db.write(|tx| {
-                        let mut names = tx
-                            .open_multimap_table(NAMES)
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                        let keys = names
-                            .range((id, "\0catalog")..(id, "\0cataloh"))
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                            .map(|row| {
-                                row.map(|(key, _)| key.value().1.to_owned())
-                                    .map_err(|e| crate::CoreError::Storage(e.to_string()))
-                            })
-                            .collect::<Result<Vec<_>>>()?;
-                        for key in keys {
-                            names
-                                .remove_all((id, key.as_str()))
-                                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                        }
-                        Ok(())
-                    })?;
-                    for &decl in &owner.catalog {
-                        directory_insert(db, id, "\0catalog", decl)?;
-                        if let Some(Definition::Expression { syntax, .. }) =
-                            db.load(Role::Definition, &decl)?
-                        {
-                            if let Some(name) = syntax.name {
-                                directory_insert(db, id, &format!("\0catalog:{name}"), decl)?;
-                            }
-                        }
-                    }
-                }
-                if let Definition::Expression { syntax, .. } = &definition {
-                    if syntax.declaration {
-                        if let (Some(location), Some(name)) = (&syntax.definition, &syntax.name) {
-                            let path = std::path::Path::new(&location.path)
-                                .canonicalize()
-                                .unwrap_or_else(|_| (&location.path).into())
-                                .to_string_lossy()
-                                .into_owned();
-                            let selector = format!("declarations:{}:{path}:{name}", path.len());
-                            let directory = db.selected_id(Role::Definition, &selector)?;
-                            // The directory is an index: a stale member must not
-                            // hide its other entries while one declaration changes.
-                            let previous = db
-                                .record_bytes(Role::Definition, &directory)?
-                                .map(|(_, bytes)| decode::<Record<Definition>>(&bytes))
-                                .transpose()?;
-                            let mut members =
-                                match previous.filter(|row| !row.deleted).map(|row| row.body) {
-                                    Some(Definition::Group { members }) => members,
-                                    None => BTreeMap::new(),
-                                    _ => return Err("invalid declaration directory".into()),
-                                };
-                            // A declaration keeps its native identity when its
-                            // inferred result changes. Replace the preceding facade
-                            // version instead of restoring it alongside the new one.
-                            if !members.values().any(|member| *member == id) {
-                                let mut current = BTreeMap::new();
-                                for (key, previous) in members {
-                                    let old = db
-                                        .record_bytes(Role::Definition, &previous)?
-                                        .map(|(_, bytes)| decode::<Record<Definition>>(&bytes))
-                                        .transpose()?;
-                                    if let Some(Record {
-                                        body: Definition::Expression { syntax: old, .. },
-                                        deleted: false,
-                                        ..
-                                    }) = old
-                                    {
-                                        if syntax.native_id.is_some()
-                                            && old.native_id == syntax.native_id
-                                            && old.definition == syntax.definition
-                                        {
-                                            continue;
-                                        }
-                                        current.insert(key, previous);
-                                    }
-                                }
-                                members = current;
-                            }
-                            members.insert(id.to_string(), id);
-                            db.save(Role::Definition, &directory, &Definition::Group { members })?;
-                        }
-                    }
-                }
-            }
             Ok(if single {
                 request["id"].clone()
             } else {
@@ -852,7 +681,6 @@ mod tests {
 
 
     #[test]
-    #[ignore = "step 5: 5.4 retained copied Group/Namespace catalogue and selected-facade cache; target Name selection has separate active coverage"]
     fn presentation_reads_select_only_matching_bindings_and_track_renamed_members() {
         let db = Store::memory().unwrap();
         let root = db.allocate().unwrap();
@@ -881,11 +709,12 @@ mod tests {
         );
         put(root, json!({"kind":"Group","members":{"s:base":group}}));
         query(json!({"method":"registry_put","selector":"fixture","id":root}));
-        let before = db.reads.get();
+        let before = db.stats();
         let rows = query(json!({"method":"definition_visible","scope":group,"types":["0"]}));
         assert_eq!(rows[0]["id"], target);
         assert_eq!(rows.as_array().unwrap().len(), 1);
-        assert!(db.reads.get() - before <= 2);
+        assert_eq!(db.stats()["writes"],before["writes"]);
+        assert_eq!(db.stats()["object_writes"],before["object_writes"]);
         let addresses =
             |id| query(json!({"method":"definition_addresses","root":root,"target":id}));
         assert_eq!(addresses(target), json!(["base.Chosen"]));
