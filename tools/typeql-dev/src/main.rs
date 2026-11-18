@@ -98,27 +98,8 @@ fn walk(directory: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     }
     Ok(())
 }
-// Temporary step-5 deferrals: these exact example initial builds already failed
-// the editor gate (gate81). Keep every other command and phase running normally.
-fn example_migration_deferral(args: &[&str]) -> Option<&'static str> {
-    if matches!(args,["examples/dimensions/main.lua" | "examples/reverse_sources.lua" | "examples/dimensions/builtins.lua","--check"]) {return None;}
-    let module = match args {
-        ["examples/project.lua", "--check"] => "examples.project",
-        ["examples/dimensions/main.lua", "--check"] => "examples.dimensions.main",
-        ["examples/dimensions/builtins.lua", "--check"] => "examples.dimensions.builtins",
-        ["examples/reverse_sources.lua", "--check"] => "examples.reverse_sources",
-        ["spec/construction_barriers.lua", module] => *module,
-        _ => return None,
-    };
-    match module {
-        "examples.dimensions.main" | "examples.reverse_sources" => Some("step 5: 5.4 construction_barriers still observes native arena/schema and metric/source/plan DTO publication; standalone check, saved binding SQL and strict editor are active"),
-        "examples.dimensions.builtins" => Some("step 5: 5.4 construction_barriers still covers native source/type DTO publication; all nine saved builtins SQL rowsets are active"),
-        _ => None,
-    }
-}
 fn sql_fixture_migration_deferral(command: &str, fixture: &str) -> Option<&'static str> {
     match (command, fixture) {
-        ("sql_check", "spec/dimension_sql_fixtures.lua") => Some("step 5: 5.4 direct Lua namespace-alias DTO fixture generation loses computed set source and asks for an unbound String implementation; all seven main and nine builtins SQL rowsets execute through saved selectors in declarations_api"),
         ("typeql-check", "spec.sql_suite") => Some("step 5: direct fixture construction fails in import_sql_fixtures import with an unresolved native project reference; restore owned import/physical fixture construction"),
         _ => None,
     }
@@ -130,26 +111,21 @@ fn sql_and_lua(sdk: &Path) -> Result<()> {
         &["examples/dimensions/main.lua", "--check"],
         &["examples/dimensions/builtins.lua", "--check"],
         &["spec/construction_barriers.lua", "examples.project"],
+        &["spec/construction_barriers.lua", "examples.dimensions.schema"],
         &["spec/construction_barriers.lua", "examples.dimensions.main"],
         &[
             "spec/construction_barriers.lua",
             "examples.dimensions.builtins",
         ],
         &["spec/construction_barriers.lua", "examples.reverse_sources"],
+        &["spec/construction_barriers.lua", "spec.cube_support"],
     ] {
-        if let Some(reason) = example_migration_deferral(args) {
-            eprintln!("Lua example command SKIP: {args:?}: {reason}");
-            continue;
-        }
         run(Command::new(sdk.join(server("release")))
             .current_dir(sdk)
             .arg("--run")
             .args(args)
             .env("TYPEQL_STORE_FILE", ":memory:"))?;
     }
-    if let Some(reason) = sql_fixture_migration_deferral("sql_check", "spec/dimension_sql_fixtures.lua") {
-        eprintln!("SQL fixture command SKIP: sql_check spec/dimension_sql_fixtures.lua: {reason}");
-    } else {
     run(Command::new("cargo")
         .current_dir(sdk)
         .args([
@@ -163,7 +139,6 @@ fn sql_and_lua(sdk: &Path) -> Result<()> {
         .arg(sdk)
         .arg("spec/dimension_sql_fixtures.lua")
         .env("TYPEQL_STORE_FILE", ":memory:"))?;
-    }
     if let Some(reason) = sql_fixture_migration_deferral("typeql-check", "spec.sql_suite") {
         eprintln!("SQL fixture command SKIP: typeql-check spec.sql_suite: {reason}");
         return Ok(());
@@ -285,39 +260,13 @@ fn crate_package_file(path: &Path) -> bool {
         .is_none_or(|ext| ext != "so" && ext != "dll" && ext != "rockspec")
 }
 
-#[cfg(test)]
-mod example_deferral_tests {
-    use super::example_migration_deferral as deferral;
-    #[test]
-    fn only_observed_examples_in_check_or_barrier_phases_are_deferred() {
-        for (path, module) in [
-            ("examples/dimensions/main.lua", "examples.dimensions.main"),
-            ("examples/dimensions/builtins.lua", "examples.dimensions.builtins"),
-            ("examples/reverse_sources.lua", "examples.reverse_sources"),
-        ] {
-            assert!(deferral(&[path,"--check"]).is_none());
-            assert!(deferral(&["spec/construction_barriers.lua", module]).is_some());
-            assert!(deferral(&[path]).is_none(), "other invocation phases still run");
-        }
-    }
-    #[test]
-    fn unlisted_examples_suites_and_phases_are_not_deferred() {
-        for args in [
-            vec!["spec/run.lua"],
-            vec!["examples/unlisted.lua", "--check"],
-            vec!["spec/construction_barriers.lua", "examples.unlisted"],
-            vec!["spec/other_barriers.lua", "examples.project"],
-            vec!["examples/project.lua", "--another-phase"],
-        ] { assert!(deferral(&args).is_none(), "{args:?}"); }
-    }
-}
 
 #[cfg(test)]
 mod sql_fixture_deferral_tests {
     use super::sql_fixture_migration_deferral as deferral;
     #[test]
-    fn only_the_two_observed_fixture_setup_failures_are_deferred() {
-        assert!(deferral("sql_check", "spec/dimension_sql_fixtures.lua").unwrap().starts_with("step 5:"));
+    fn only_the_legacy_sql_suite_is_deferred() {
+        assert!(deferral("sql_check", "spec/dimension_sql_fixtures.lua").is_none());
         assert!(deferral("typeql-check", "spec.sql_suite").unwrap().contains("import_sql_fixtures"));
     }
     #[test]

@@ -231,17 +231,20 @@ Keep model credentials in consumer `.env.local`, never in the SDK or its package
 ```sh
 typeql sql
 typeql sql --json
-typeql inspect base.Item --filter active=true
-typeql inspect base.Item --json
-typeql preview base.Item --inspect
+typeql inspect project.lua
+typeql inspect core.Item --json
+typeql preview core.Item --inspect
 typeql schema
 typeql schema-check --expected expected.lua --catalog observed.json
-typeql benchmark base.Item
 typeql test
 typeql-check spec.sql_suite
 typeql --run examples/dimensions/main.lua
 typeql --web
 ```
+
+Inspection addresses a saved file's returned dimension or a namespace-qualified
+Name. Use a returned filtered dimension to inspect a subset. The legacy
+`--filter` flag and Explorer benchmark were removed.
 
 `--run` resolves the script and its relative file operations from the calling
 directory; model modules and runtime data still use the resolved project root.

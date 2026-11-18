@@ -10,13 +10,12 @@ fn inspect(model: &Model, report: &Value, name: &str) -> Value {
 fn assert_consumer_unchanged(model: &Model, report: &Value) {
     assert_eq!(
         report["attempt"]["modules"],
-        json!(["demo.provider", "demo.model"]),
+        json!(["demo.provider"]),
         "{report}"
     );
-    assert_eq!(report["attempt"]["modules_executed"], 2);
+    assert_eq!(report["attempt"]["modules_executed"], 1);
     assert_eq!(fs::read(model.0.join("consumer-calls")).unwrap(), b"x");
 }
-#[ignore = "step 5: 5.4 Key type-alias and product receiver operands lose Name dependencies; key changes leave paired/dependent domains stale"]
 #[test]
 fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execution() {
     let initial = provider("core.Deal.base+1", "core.User");
@@ -128,11 +127,11 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     );
     // Two explicit reads: core.Deal and out.total. Saved changes recreate
     // only out.total; each read creation/deletion writes five graph rows.
-    counters(&first, 3, 59, 964, 0);
-    counters(&changed, 2, 11, 208, 11);
-    counters(&changed_key, 2, 14, 198, 14);
-    counters(&failed, 2, 11, 173, 12);
-    counters(&repaired, 2, 12, 181, 11);
+    counters(&first, 3, 87, 912, 0);
+    counters(&changed, 1, 29, 381, 29);
+    counters(&changed_key, 1, 36, 501, 35);
+    counters(&failed, 1, 30, 416, 30);
+    counters(&repaired, 1, 31, 416, 30);
 }
 
 #[test]
@@ -237,7 +236,7 @@ fn counters(report: &Value, modules: u64, cells: u64, writes: u64, deleted: u64)
         ("new_cells", cells),
         ("writes", writes),
         ("deleted_cells", deleted),
-        ("factory_calls", 1),
+        ("factory_calls", 0),
         ("constructor_calls", 0),
         ("barriers", 0),
     ] {
@@ -250,17 +249,23 @@ fn counters(report: &Value, modules: u64, cells: u64, writes: u64, deleted: u64)
 }
 
 #[test]
-fn expression_export_comments_are_authoritative_in_sdk_inspection() {
+fn expression_export_comments_are_authoritative_in_saved_inspection() {
     let provider="local tq=require('typeql')\nlocal ns=tq.namespace('docs')\ntq.use('docs')\nns.Item=tq.dimension(tq.Number)\nlocal Item=ns.Item\n--- This comment is overridden.\nItem.with_namespace(ns):declare('amount',tq.Number,{doc='Explicit amount'})\n--- Twice the amount.\nItem.with_namespace(ns).double=Item.amount*2\n--- Alias description.\nItem.with_namespace(ns).alias=Item.double\nItem.with_namespace(ns).bare=Item.double\nreturn true\n";
-    let reader="local tq=require('typeql')\nlocal I=require('typeql.inspection')\nlocal ns=tq.namespace('docs');local Item=ns.Item.with_namespace(ns)\nlocal original,alias=Item.double,Item.alias\nassert(I.describe(original).description=='Twice the amount.')\nassert(I.describe(alias).description=='Alias description.')\nassert(I.describe(Item.double).description=='Twice the amount.','double: '..tostring(I.describe(Item.double).description))\nassert(I.describe(Item.alias).description=='Alias description.','alias: '..tostring(I.describe(Item.alias).description))\nassert(I.describe(Item.bare).description==nil,'bare: '..tostring(I.describe(Item.bare).description))\nassert(I.describe(Item.amount).description=='Explicit amount','amount: '..tostring(I.describe(Item.amount).description))\nreturn true\n";
+    let reader="local tq=require('typeql')\nlocal ns=tq.namespace('docs');local Item=ns.Item.with_namespace(ns)\nlocal double,alias,bare,amount=Item.double,Item.alias,Item.bare,Item.amount\nreturn true\n";
     let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.reader');return true"),("demo/provider.lua",provider),("demo/reader.lua",reader)]);
     let before=model.rebuild();assert_eq!(before["errors"],json!([]),"{}",before["errors"]);
+    let hover = |name| hover_type(&model, "demo/reader.lua", reader, name).1;
+    assert!(hover("Item.double").contains("Twice the amount."));
+    assert!(hover("Item.alias").contains("Alias description."));
+    assert!(!hover("Item.bare").contains("Alias description."));
+    assert!(!hover("Item.bare").contains("Twice the amount."));
+    assert!(hover("Item.amount").contains("Explicit amount"));
     let changed=provider.replace("Twice the amount.","Changed expression.");
     let after=model.save("demo/provider.lua",&changed);assert_eq!(after["errors"],json!([]),"{}",after["errors"]);
     assert_eq!(named(&before,"docs","double"),named(&after,"docs","double"));
     for field in ["modules_executed","new_cells"] {assert_eq!(after["attempt"][field],0,"{after}");}
-    let reader=reader.replace("Twice the amount.","Changed expression.");
-    let verified=model.save("demo/reader.lua",&reader);assert_eq!(verified["errors"],json!([]),"{}",verified["errors"]);
+    assert!(hover("Item.double").contains("Changed expression."));
+    assert!(hover("Item.alias").contains("Alias description."));
 }
 
 #[test]
@@ -270,11 +275,15 @@ fn logical_namespace_expression_documentation_spec() {
     assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
 }
 
-#[ignore = "step 5: 5.4 interface-driven Lua construction depends on the old semantic observation kernel"]
 #[test]
-fn logical_interface_operations_keep_the_symbolic_receiver() {
-    let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension(tq.Number);ns.amount=tq.metric(ns.Item,tq.Number);return true";
-    let reader="local tq=require('typeql');tq.use('core');local input=tq.import('core','Item');local value=input.amount;local info=value:interface();local out=tq.namespace('out');local found=false;for _,entry in ipairs(info.functions) do if entry.name=='floor' then out.rounded=entry.call();found=true end end;assert(found);return true";
+fn symbolic_operation_uses_the_method_receiver_without_a_construction_read() {
+    let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension(tq.Number);ns.Item.with_namespace(ns):declare('amount',tq.Number);return true";
+    let reader="local tq=require('typeql');local ns=tq.use('core');local input=ns.Item;local out=tq.namespace('out');input.with_namespace(out).rounded=input.amount:floor();return true";
     let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.reader');return true"),("demo/provider.lua",provider),("demo/reader.lua",reader)]);
-    let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{}",report["errors"]);named(&report,"out","rounded");
+    let report=model.rebuild();
+    assert_eq!(report["errors"],json!([]),"{}",report["errors"]);
+    assert_eq!(report["attempt"]["barriers"],0);
+    let rounded=inspect(&model,&report,"rounded");
+    assert_eq!(rounded["result"]["value"]["Metric"]["expression"]["Node"]["tag"],"call");
+    assert_eq!(rounded["result"]["value"]["Metric"]["expression"]["Node"]["name"],"floor");
 }

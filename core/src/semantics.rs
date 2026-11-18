@@ -7,6 +7,43 @@ fn eq(e: &mut Engine, a: &str, b: &str) -> Result<bool, crate::CoreError> {
 fn clean(e: &mut Engine, t: &str, null: &str) -> Result<String, crate::CoreError> {
     crate::set_ops::nonnull(e, t, null)
 }
+pub(crate) struct FiniteValues {
+    pub(crate) dtype: String,
+    pub(crate) values: Vec<Value>,
+}
+
+pub(crate) fn finite_values(
+    engine: &mut Engine,
+    dtype: &str,
+    intersection: Option<(Option<&str>, Option<&str>)>,
+    fallback: &str,
+) -> Result<Option<FiniteValues>, crate::CoreError> {
+    let mut values = std::collections::BTreeMap::new();
+    let mut kind = None;
+    let found = if let Some((left, right)) = intersection {
+        if collect_literals(engine, left.ok_or("missing finite operand")?, &mut values, &mut kind)? {
+            true
+        } else {
+            values.clear();
+            kind = None;
+            collect_literals(engine, right.ok_or("missing finite operand")?, &mut values, &mut kind)?
+        }
+    } else {
+        collect_literals(engine, dtype, &mut values, &mut kind)?
+    };
+    if !found {
+        return Ok(None);
+    }
+    let mut rows = Vec::new();
+    for (key, value) in values {
+        if engine.subtype(&key, dtype)? {
+            rows.push(value);
+        }
+    }
+    rows.sort_by_key(|value| value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string()));
+    Ok(Some(FiniteValues { dtype: kind.unwrap_or_else(|| fallback.to_owned()), values: rows }))
+}
+
 pub(crate) struct BinaryType<'a> {
     pub operator: Option<crate::formula::Operator>,
     pub left: &'a str,
@@ -238,50 +275,13 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
             if r["set_operation"] == "product" {
                 return Ok(json!({"action":"cross"}));
             }
-            let mut values = std::collections::BTreeMap::new();
-            let mut kind = None;
-            let mut valid = if r["set_operation"] == "intersection" {
-                collect_literals(
-                    e,
-                    r["candidate_left"]
-                        .as_str()
-                        .ok_or("missing finite operand")?,
-                    &mut values,
-                    &mut kind,
-                )?
-            } else {
-                collect_literals(e, t, &mut values, &mut kind)?
-            };
-            if !valid && r["set_operation"] == "intersection" {
-                values.clear();
-                kind = None;
-                valid = collect_literals(
-                    e,
-                    r["candidate_right"]
-                        .as_str()
-                        .ok_or("missing finite operand")?,
-                    &mut values,
-                    &mut kind,
-                )?;
-            }
-            if !valid {
-                return Ok(Value::Null);
-            }
-            let kind = kind
-                .or_else(|| r["element_type"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| r["string"].as_str().unwrap_or("").into());
-            let mut rows = Vec::new();
-            for (key, value) in values {
-                if e.subtype(&key, t)? {
-                    rows.push(value);
-                }
-            }
-            rows.sort_by_key(|v| {
-                v.as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| v.to_string())
-            });
-            Ok(json!({"action":"values","type":kind,"values":rows}))
+            let intersection = (r["set_operation"] == "intersection")
+                .then(|| (r["candidate_left"].as_str(), r["candidate_right"].as_str()));
+            let fallback = r["element_type"].as_str().or_else(|| r["string"].as_str()).unwrap_or("");
+            Ok(match finite_values(e, t, intersection, fallback)? {
+                Some(finite) => json!({"action":"values","type":finite.dtype,"values":finite.values}),
+                None => Value::Null,
+            })
         }
 
         "literal" => {
@@ -393,10 +393,7 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
         }
         "public_union" => {
             let other = r["right"].as_str().ok_or("missing union operand")?;
-            if !(e.node(t)?.base_union && e.node(other)?.base_union) && t != null && other != null {
-                return Err("| accepts base dimensions, products and their unions; use intersection for derived dimensions".into());
-            }
-            let key = e.combine("union", t, other)?;
+            let key = crate::set_ops::public_union(e, t, other, null)?;
             Ok(
                 json!({"type":key,"reference":if key==t{"left"}else if key==other{"right"}else{"new"}}),
             )

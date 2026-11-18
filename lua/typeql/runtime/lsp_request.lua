@@ -30,20 +30,14 @@ function M.evaluate(message)
       local request=message.request;request._session=session
       local operation=message.operation
       local result
-      if operation=='module_work' then result=N.request{operation='storage',method='module_work',modules=request.modules,roots=request.roots,exclude=request.exclude,project=request.project,finalize=request.finalize}
+      if operation=='module_work' then result=N.request{operation='storage',method='module_work',modules=request.modules,roots=request.roots,exclude=request.exclude,finalize=request.finalize}
       elseif operation=='module_error' then result=N.request{operation='module_graph',method='module_failure',name=request.name,path=request.path,message=request.message,code=request.code,blocked=request.blocked}
       elseif operation=='module' then
         local run=function() return session.module(request.name,request.force==true) end
         N.model_factory(run,false)
         result=true
-      elseif operation=='model' then session.project(message.fresh_factory);result=true
-      elseif operation=='explorer' then result=require('typeql.explorer').run(session.project(),request.args or {})
+      elseif operation=='model' then session.project();result=true
       else error('unknown saved operation: '..tostring(operation)) end
-      -- A request can add declarations to the restored project. Publish that
-      -- graph first so scopes reference its current registry IDs; publishing
-      -- it afterward would immediately invalidate the scopes just captured.
-      require('typeql.runtime.definitions').flush()
-      S.flush(session)
       inputs=N.request{operation='storage',method='input_versions'}
       cacheable=true
       return result
@@ -54,7 +48,7 @@ function M.evaluate(message)
     return execute()
   end,debug.traceback)
   local stats=ok and N.request{operation='storage',method='stats'}
-  local response=ok and {ok=true,result=result,inputs=inputs,cacheable=cacheable,model_built=require('typeql.runtime.definitions').built==true,constructors_executed=require('typeql.runtime.definitions').executed_constructors or 0,constructor_memo_hits=require('typeql.runtime.definitions').constructor_memo_hits or 0,factory_fallback=require('typeql.runtime.definitions').factory_fallback,
+  local response=ok and {ok=true,result=result,inputs=inputs,cacheable=cacheable,constructors_executed=require('typeql.runtime.definitions').executed_constructors or 0,constructor_memo_hits=require('typeql.runtime.definitions').constructor_memo_hits or 0,
     storage=stats}
     or {ok=false,error=tostring(result),code=not ok and require('typeql.native').error_code(result) or nil}
   response.dependencies=require('typeql.json').array()

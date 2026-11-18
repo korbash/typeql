@@ -3,13 +3,14 @@ assert(_VERSION == 'Lua 5.4', 'TypeQL requires Lua 5.4')
 local json = require('typeql.json')
 local paths = require('typeql.paths')
 local native=require('typeql._host')
-assert(native.abi==4, 'incompatible TypeQL SDK ABI; rebuild the SDK')
+assert(native.abi==5, 'incompatible TypeQL SDK ABI; rebuild the SDK')
 local M={library=paths.normalize(assert(package.searchpath('typeql.native',package.path)))}
 local function failure(message,code)
   if not code then return message end
   return setmetatable({message=message,code=code},{__tostring=function(self) return tostring(self.message) end})
 end
-M.environment_digest=function(value) return native.environment_digest(value) or json.null end
+M.execute_code=native.execute_code
+M.source_open=native.source_open
 M.node_reference=native.node_reference;M.reference_generation=native.reference_generation
 function M.model_factory(factory,publication)
   if publication==false then return native.model_factory(factory) end
@@ -30,6 +31,7 @@ M.file_use=native.file_use
 M.file_context=native.file_context
 M.file_access=native.file_access
 M.construction_scope=native.construction_scope
+M.require_inspection=native.require_inspection
 M.transmissions=native.transmissions;M.same_store=native.same_store
 M.transport_totals=native.transport_totals
 function M.emit(request)
@@ -41,7 +43,6 @@ function M.observe(path,loaded_source)
   path=paths.normalize(path)
   M.request{operation='storage',method='file',path=path,loaded_source=loaded_source}
 end
-function M.observe_bytes(path) M.request{operation='storage',method='file_bytes',path=paths.normalize(path)} end
 function M.scope_index(binary,path,bindings,source) return native.scope_index(path,bindings==true,source) end
 function M.run_process(binary,args,input) return native.run_process(binary,args,input or '') end
 function M.scalar(value)
@@ -60,8 +61,9 @@ function M.request(request)
   end
   return response
 end
-function M.identity(kind,parts,distinct)
-  return M.request{operation='storage',method='identity',kind=kind,parts=parts,distinct=distinct}
+-- Native set-node keys remain owned by the set engine pending its removal.
+function M.type_node(kind,parts)
+  return M.request{operation="storage",method="type_node",kind=kind,parts=parts}
 end
 function M.command(fn,...)
   local args=table.pack(...)
@@ -77,8 +79,6 @@ function M.command(fn,...)
     if not values[1] then error(values[2],0) end
     local declarations=package.loaded['typeql.runtime.declarations']
     if declarations then declarations.flush() end
-    local definitions=package.loaded['typeql.runtime.definitions']
-    if definitions then definitions.flush() end
     return table.unpack(values,2,values.n)
   end
   local result

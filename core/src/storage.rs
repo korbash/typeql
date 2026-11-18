@@ -15,13 +15,11 @@ mod tables;
 mod calls;
 pub(crate) mod bindings;
 mod cells;
-pub(crate) use cells::{
-    CellId, Formula as CellFormula, Input as CellInput,
-    Name as CellName, NameKey as CellNameKey, Wave as CellWave,
-};
+pub use cells::{CellId, Input as CellInput, NameKey as CellNameKey};
+pub(crate) use cells::{Formula as CellFormula, Name as CellName, Wave as CellWave};
 pub(crate) use cells::User as CellUser;
 pub(crate) use cells::{
-    PROJECT_DECLARATIONS, PROJECT_MODELS, PROJECT_NAMESPACES,
+    PROJECT_DECLARATIONS, PROJECT_NAMESPACES,
 };
 mod codec;
 mod facade;
@@ -55,29 +53,18 @@ macro_rules! read {
 pub(super) use read;
 
 impl Store {
-    /// Graph internals need only the project's transport/code header. Public
-    /// logical roots are projected separately from current Names; decorating a
-    /// header while Graph is borrowed would reenter that same projection.
-    pub(crate) fn read_graph_definition(&self, id: u64) -> Result<serde_json::Value> {
-        if let Some((_,bytes))=self.record_bytes(Role::Definition,&id)? {
-            let row:Record<facade::Definition>=decode(&bytes)?;
-            if !row.deleted {
-                if let facade::Definition::Project{native_id,name,dialect,..}=row.body {
-                    let mut spaces=self.cell_members(PROJECT_NAMESPACES)?;
-                    spaces.sort_by_key(|(_,binding)|binding.metadata["order"].as_u64().unwrap_or(0));
-                    let order=spaces.iter().map(|(name,_)|name.clone()).collect::<Vec<_>>();
-                    let code=spaces.into_iter().filter_map(|(name,binding)|binding.metadata["facade"].as_u64().map(|id|(format!("s:{name}"),id))).collect::<std::collections::BTreeMap<_,_>>();
-                    return Ok(serde_json::json!({"kind":"Project","native_id":native_id,"name":name,"dialect":dialect,"namespaces":code,"namespace_order":order}));
-                }
-            }
+    /// Read the native query handle without constructing a project view.
+    pub(crate) fn project_native_id(&self, id: u64) -> Result<u64> {
+        match self.load(Role::Definition, &id)? {
+            Some(facade::Definition::Project { native_id, .. }) => Ok(native_id),
+            _ => Err("expected a project handle".into()),
         }
-        self.read_definition(id)
+    }
+    pub(crate) fn write_definition(&self, id: u64, body: serde_json::Value) -> Result<()> {
+        facade::write_definition(self, id, body)
     }
     pub(crate) fn read_definition(&self, id: u64) -> Result<serde_json::Value> {
-        facade::evaluate(
-            self,
-            &serde_json::json!({"method":"definition_get","id":id}),
-        )
+        facade::read(self, id)
     }
     pub(crate) fn saved_source(&self, path: &str) -> Result<serde_json::Value> {
         let file = self
@@ -92,12 +79,7 @@ impl Store {
         )
     }
     pub(crate) fn query_input_counts(&self, path: &str) -> Result<serde_json::Value> {
-        let modules = self.module_inventory()?["modules"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|row| row["path"] == path)
-            .count();
+        let modules = self.module_inventory()?.into_iter().filter(|module| module.path == path).count();
         Ok(serde_json::json!({"modules":modules,"scopes":usize::from(self.cell_name(crate::scope::FILE_SCOPES, &self.canonical_file_path(path))?.is_some())}))
     }
 
@@ -128,9 +110,9 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 44; // Canonical files/regions and owner-driven user transitions.
+const SCHEMA_VERSION: u32 = 46; // Typed execution records are keyed only by module name.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 16; // Cube populations have structural row identities.
+pub(crate) const SEMANTICS_VERSION: u32 = 17; // Range membership is total on nullable dates and times.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const OBJECTS: TableDefinition<u64, &[u8]> = TableDefinition::new("objects");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
@@ -138,9 +120,6 @@ const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
 const LOOKUP: TableDefinition<(u8, &[u8]), u64> = TableDefinition::new("objects.by_role_key");
 const FORMULAS: TableDefinition<(&[u8], &[u8]), u64> = TableDefinition::new("objects.by_formula");
 const FORMULA_KEYS: TableDefinition<u64, &[u8]> = TableDefinition::new("objects.formula_key");
-const NAMES: MultimapTableDefinition<(u64, &str), u64> =
-    MultimapTableDefinition::new("objects.by_name");
-const SELECTORS: TableDefinition<(u8, &str), u64> = TableDefinition::new("objects.by_selector");
 const TYPE_KEYS: TableDefinition<u64, &str> = TableDefinition::new("objects.type_key");
 
 /// Closed roles select a typed record codec within the common object table.
@@ -158,8 +137,6 @@ pub(crate) enum Role {
     SubtypeFact = 9,
     DisjointFact = 10,
     Scope = 11,
-    Binding = 12,
-    Function = 13,
     DimensionSource = 15,
     Definition = 17,
     SourceKey = 32,
@@ -176,8 +153,6 @@ impl Role {
                 | Self::Source
                 | Self::Dimension
                 | Self::Scope
-                | Self::Binding
-                | Self::Function
                 | Self::Definition
         )
     }
@@ -190,8 +165,7 @@ impl Role {
             Self::Set | Self::Dimension => ObjectKind::Dimension,
             Self::EmptyFact | Self::SubtypeFact | Self::DisjointFact => ObjectKind::Fact,
             Self::Scope => ObjectKind::Scope,
-            Self::Binding | Self::DimensionSource | Self::Definition => ObjectKind::Binding,
-            Self::Function => ObjectKind::Function,
+            Self::DimensionSource | Self::Definition => ObjectKind::Binding,
         }
     }
 }
@@ -203,7 +177,6 @@ enum ObjectKind {
     Source,
     Plan,
     Scope,
-    Function,
     Fact,
     Binding,
 }
@@ -245,7 +218,6 @@ struct Project {
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct FileRecord {
-    id: u64,
     path: String,
     disk_hash: Option<String>,
     active_hash: Option<String>,
@@ -270,33 +242,8 @@ struct FileRecord {
 struct Scope {
     selector: String,
     parent_id: Option<u64>,
-    owner_file_id: Option<u64>,
+    owner_path: Option<String>,
     imports: Vec<u64>,
-}
-#[derive(Clone, Serialize, Deserialize)]
-struct Binding {
-    scope_id: u64,
-    name: String,
-    target_id: u64,
-    file_id: Option<u64>,
-    start_byte: Option<u64>,
-    end_byte: Option<u64>,
-    line: Option<u64>,
-    doc: Option<String>,
-}
-#[derive(Clone, Serialize, Deserialize)]
-struct Function {
-    file_id: Option<u64>,
-    selector: String,
-    scope_id: u64,
-    parameters: Vec<String>,
-    returns_id: Option<u64>,
-    #[serde(default)]
-    vararg: bool,
-    #[serde(default)]
-    start_line: Option<u64>,
-    #[serde(default)]
-    end_line: Option<u64>,
 }
 fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
     rmp_serde::to_vec_named(value)
@@ -417,7 +364,6 @@ pub(crate) struct Store {
     // Transaction-local candidates, never an additional persisted reverse index.
     cell_garbage: RefCell<BTreeSet<CellId>>,
     saved_name_owner: RefCell<Option<(String, bool)>>,
-    composition_projections: RefCell<std::collections::BTreeSet<u64>>,
     call_frames: RefCell<Vec<calls::Frame>>,
     pub(crate) explicit_inputs: RefCell<Option<crate::EngineInputs>>,
     pub(crate) database_opens: std::cell::Cell<u64>,
@@ -438,7 +384,6 @@ pub(crate) struct Store {
     commit_ns: std::cell::Cell<u64>,
     input_conflict: std::cell::Cell<bool>,
     conflict_reason: RefCell<Option<String>>,
-    bound_scopes: RefCell<HashSet<u64>>,
     changed: std::cell::Cell<bool>,
     row_writes: std::cell::Cell<u64>,
     cell_creations: std::cell::Cell<u64>,
@@ -451,9 +396,10 @@ pub(crate) struct Store {
     object_id_floor: std::cell::Cell<u64>,
     command_inputs: RefCell<HashSet<String>>,
     command_environment: RefCell<HashSet<String>>,
+    module_inputs: RefCell<std::collections::BTreeMap<String, modules::CodeInputs>>,
     command_bytes: RefCell<std::collections::BTreeMap<String, Option<String>>>,
     loaded_sources: RefCell<std::collections::HashMap<String, String>>,
-    file_cache: RefCell<std::collections::HashMap<String, u64>>,
+    file_cache: RefCell<HashSet<String>>,
     source_analysis: RefCell<std::collections::HashMap<String, std::sync::Arc<source::Analysis>>>,
     position_cache:
         RefCell<std::collections::HashMap<String, Option<std::sync::Arc<source::PositionMap>>>>,
@@ -478,16 +424,15 @@ impl Store {
     pub(crate) fn reset_request(&self) {
         self.name_draft.borrow_mut().take();
         self.cell_garbage.borrow_mut().clear();
-        self.composition_projections.borrow_mut().clear();
         self.call_frames.borrow_mut().clear();
         self.command_inputs.borrow_mut().clear();
         self.command_environment.borrow_mut().clear();
+        self.module_inputs.borrow_mut().clear();
         self.command_bytes.borrow_mut().clear();
         self.loaded_sources.borrow_mut().clear();
         self.file_cache.borrow_mut().clear();
         self.position_cache.borrow_mut().clear();
         self.source_analysis.borrow_mut().clear();
-        self.bound_scopes.borrow_mut().clear();
         self.reads.set(0);
         self.decoded_bytes.set(0);
         self.row_writes.set(0);
@@ -572,7 +517,6 @@ impl Store {
             name_draft: Default::default(),
             cell_garbage: Default::default(),
             saved_name_owner: Default::default(),
-            composition_projections: Default::default(),
             call_frames: Default::default(),
             explicit_inputs: RefCell::new(None),
             database_opens: std::cell::Cell::new(1),
@@ -593,7 +537,6 @@ impl Store {
             commit_ns: Default::default(),
             input_conflict: Default::default(),
             conflict_reason: Default::default(),
-            bound_scopes: Default::default(),
             changed: Default::default(),
             row_writes: Default::default(),
             cell_creations: Default::default(),
@@ -606,6 +549,7 @@ impl Store {
             object_id_floor: Default::default(),
             command_inputs: Default::default(),
             command_environment: Default::default(),
+            module_inputs: Default::default(),
             command_bytes: Default::default(),
             loaded_sources: Default::default(),
             file_cache: Default::default(),
@@ -934,7 +878,6 @@ impl Store {
         self.saved_name_owner.borrow_mut().take();
         self.name_draft.borrow_mut().take();
         self.cell_garbage.borrow_mut().clear();
-        self.composition_projections.borrow_mut().clear();
         self.call_frames.borrow_mut().clear();
         self.input_conflict.set(false);
         self.conflict_reason.borrow_mut().take();
@@ -1119,11 +1062,6 @@ impl Store {
         key: &K,
     ) -> Result<Option<(u64, Vec<u8>)>> {
         let Some(id) = self.lookup(role, key)? else {
-            if role == Role::Definition {
-                if let Some(id)=serde_json::to_value(key).map_err(|e|crate::CoreError::Storage(e.to_string()))?.as_u64() {
-                    return Ok(self.module_bytes_by_id(id)?.map(|bytes|(id,bytes)));
-                }
-            }
             return Ok(None);
         };
         let bytes = read!(self, tx, {
@@ -1180,24 +1118,19 @@ impl Store {
         if rows.is_empty() { return Ok(()); }
         self.ensure_project()?;
         let built_revision = self.project.borrow().as_ref().unwrap().model_revision;
-        for (key, value) in rows {
-            if role!=Role::Definition || serde_json::to_value(value).map_err(|e|crate::CoreError::Storage(e.to_string()))?["kind"]!="Module" {self.reserve(role, key)?;}
-        }
+        for (key, _) in rows { self.reserve(role, key)?; }
         let mut prepared = Vec::new();
         for (key, value) in rows {
-            let module_name=if role==Role::Definition {serde_json::to_value(value).map_err(|e|crate::CoreError::Storage(e.to_string()))?
-                .as_object().filter(|body|body.get("kind").is_some_and(|kind|kind=="Module"))
-                .and_then(|body|body.get("name")).and_then(|name|name.as_str()).map(str::to_owned)}else{None};
-            let id=if module_name.is_some() {serde_json::to_value(key).map_err(|e|crate::CoreError::Storage(e.to_string()))?.as_u64().ok_or("missing module handle")?}else{self.reserve(role,key)?};
+            let id = self.reserve(role, key)?;
             let body = value.stored(self, role, &encode(key)?)?;
-            if matches!(role, Role::Definition | Role::Declaration | Role::Binding | Role::Function) {
+            if matches!(role, Role::Definition | Role::Declaration) {
                 let mut location = if role == Role::Declaration { serde_json::to_value(value) } else { serde_json::to_value(&body) }
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
                 if role == Role::Declaration { self.position_definition(&mut location, true)?; }
                 self.record_region(id, role, &location)?;
             }
             let data = encode(&Record { id, kind:role.kind(), role, deleted:false, built_revision, body })?;
-            let previous = if let Some(name)=&module_name {self.module_bytes(name)?.map(|bytes|(id,bytes))}else{self.record_bytes(role,key)?};
+            let previous = self.record_bytes(role, key)?;
             let unchanged = match previous {
                 Some((_, old)) => {
                     let old: Record<serde_json::Value> = decode(&old)?;
@@ -1206,19 +1139,13 @@ impl Store {
                 }
                 None => false,
             };
-            if !unchanged { prepared.push((id,data,module_name)); }
+            if !unchanged { prepared.push((id,data)); }
         }
         if prepared.is_empty() { return Ok(()); }
         self.project.borrow_mut().as_mut().unwrap().semantic_revision += 1;
         self.write(|tx| {
             let mut table=tx.open_table(OBJECTS).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
-            let mut modules=tx.open_table(modules::MODULES).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
-            for (id,data,module) in prepared {
-                if let Some(name)=module {
-                    modules.insert(name.as_str(),data.as_slice()).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
-                    self.row_writes.set(self.row_writes.get()+1);self.row_write_bytes.set(self.row_write_bytes.get()+data.len() as u64);
-                    continue;
-                }
+            for (id,data) in prepared {
                 if let Some(old)=table.get(id).map_err(|e|crate::CoreError::Storage(e.to_string()))? {
                     if record_field::<Role>(old.value(),"role")?.map(|r|r.0)!=Some(role) { return Err(format!("object ID {id} already belongs to another kind").into()); }
                 }
@@ -1610,7 +1537,6 @@ impl Store {
                     // Inventory readers need hashes and paths only. Load the
                     // source row separately when its active bytes changed.
                     Ok(FileRecord {
-                        id: input.id,
                         path: input.path,
                         disk_hash: input.disk_hash,
                         active_hash: input.active_hash,
@@ -2057,41 +1983,13 @@ impl Store {
             }
         }
         for (name, hash) in environment_updates {
-            let id = self.selected_id(Role::Definition, &format!("environment:{name}"))?;
-            self.save(
-                Role::Definition,
-                &id,
-                &facade::Definition::Environment {
-                    name: name.clone(),
-                    hash: hash.clone(),
-                },
-            )?;
+            self.changed.set(true);
             self.project
                 .borrow_mut()
                 .as_mut()
                 .unwrap()
                 .environment
                 .insert(name, hash);
-        }
-        // A Lua file read as data is byte-sensitive even when its comments do
-        // not affect execution as a module. These are separate input leaves.
-        for file in &current {
-            if let Some(id) = self.find_selected_id(
-                Role::Definition,
-                &format!("bytes:{}:{}", file.path.len(), file.path),
-            )? {
-                let same = matches!(self.load::<_,facade::Definition>(Role::Definition,&id)?,Some(facade::Definition::FileBytes{hash,..}) if hash==file.disk_hash);
-                if !same {
-                    self.save(
-                        Role::Definition,
-                        &id,
-                        &facade::Definition::FileBytes {
-                            path: file.path.clone(),
-                            hash: file.disk_hash.clone(),
-                        },
-                    )?;
-                }
-            }
         }
         self.remove_absent_definitions(&current)?;
         // Descriptor changes affect module resolution even when Lua text did
@@ -2106,34 +2004,29 @@ impl Store {
         Ok(())
     }
     fn observe_file(&self, path: &str) { self.command_inputs.borrow_mut().insert(path.into()); }
-    fn file(&self, path: &str) -> Result<u64> {
+    fn file(&self, path: &str) -> Result<()> {
         let path = std::path::absolute(path)
             .unwrap_or_else(|_| Path::new(path).to_owned())
             .to_string_lossy()
             .into_owned();
         {
-            let cached = self.file_cache.borrow().get(&path).copied();
+            let cached = self.file_cache.borrow().contains(&path);
             let unchanged = self
                 .input_snapshot
                 .borrow()
                 .as_ref()
                 .and_then(|snapshot| snapshot.files.get(Path::new(&path)))
                 .is_some_and(|file| file.unchanged(Path::new(&path)));
-            if let Some(id) = cached.filter(|_| unchanged) {
+            if cached && unchanged {
                 self.observe_file(&path);
-                return Ok(id);
+                return Ok(());
             }
         }
         let old = self.source_record(&path)?;
-        let existing = old.as_ref().map(|file| file.id);
-        let id = match existing { Some(id) => id, None => self.allocate()? };
         self.observe_file(&path);
-        if self.saved_rebuild.get() {
-            if let Some(id) = existing {
-                self.observe_file(&path);
-                self.file_cache.borrow_mut().insert(path, id);
-                return Ok(id);
-            }
+        if self.saved_rebuild.get() && old.is_some() {
+            self.file_cache.borrow_mut().insert(path);
+            return Ok(());
         }
         let cached = self
             .input_snapshot
@@ -2156,8 +2049,8 @@ impl Store {
             .is_some_and(|file| file.disk_hash == disk_hash && file.active_hash == active_hash)
         {
             self.ensure_project()?;
-            self.file_cache.borrow_mut().insert(path, id);
-            return Ok(id);
+            self.file_cache.borrow_mut().insert(path);
+            return Ok(());
         }
         let source = if Path::new(&path).extension().is_some_and(|e| e == "lua") {
             (|| {
@@ -2212,7 +2105,6 @@ impl Store {
             })
             .unwrap_or((None, Vec::new(), true));
         let file = FileRecord {
-            id,
             path: path.clone(),
             disk_hash,
             active_hash,
@@ -2236,67 +2128,34 @@ impl Store {
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             Ok(())
         })?;
-        self.file_cache.borrow_mut().insert(path, id);
-        Ok(id)
+        self.file_cache.borrow_mut().insert(path);
+        Ok(())
     }
-    pub(crate) fn find_selected_id(&self, role: Role, selector: &str) -> Result<Option<u64>> {
-        if role==Role::Definition {if let Some(name)=selector.strip_prefix("module:") {return self.module_id(name,false)}}
-        read!(self, tx, {
-            let table = tx
-                .open_table(SELECTORS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let id = table
-                .get((role as u8, selector))
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|v| v.value());
-            Ok(id)
-        })
-    }
-    pub(crate) fn selected_id(&self, role: Role, selector: &str) -> Result<u64> {
-        if role==Role::Definition {if let Some(name)=selector.strip_prefix("module:") {return self.module_id(name,true)?.ok_or_else(||"missing module handle".into())}}
-        if let Some(id) = read!(self, tx, {
-            Ok(tx
-                .open_table(SELECTORS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .get((role as u8, selector))
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|v| v.value()))
-        })? {
-            return Ok(id);
-        }
-        let id = self.allocate()?;
-        self.write(|tx| {
-            tx.open_table(SELECTORS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .insert((role as u8, selector), id)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            Ok(())
-        })?;
+    pub(crate) fn save_scope(
+        &self,
+        id: Option<u64>,
+        parent_id: Option<u64>,
+        selector: &str,
+        path: Option<&str>,
+        imports: Vec<u64>,
+    ) -> Result<u64> {
+        let id = match id {
+            Some(id) => id,
+            None => self.intern_handle("scope", &(parent_id, selector))?,
+        };
+        let old: Option<Scope> = self.load(Role::Scope, &id)?;
+        let owner_path = if let Some(path) = path {
+            self.file(path)?;
+            Some(self.canonical_file_path(path))
+        } else {
+            old.and_then(|scope| scope.owner_path)
+        };
+        self.save(Role::Scope, &id, &Scope { selector: selector.into(), parent_id, owner_path, imports })?;
         Ok(id)
     }
     pub(crate) fn evaluate(&self, request: &serde_json::Value) -> Result<serde_json::Value> {
-        use serde_json::{json, Value};
-        let number = |name: &str| {
-            request[name]
-                .as_u64()
-                .ok_or_else(|| crate::CoreError::Storage(format!("missing storage {name}")))
-        };
+        use serde_json::json;
         match request["method"].as_str().unwrap_or("") {
-            "constructor_get" | "constructor_put" | "constructor_cancel" => {
-                calls::evaluate(self, request)
-            }
-            "module_get" | "module_put" | "module_work" => modules::evaluate(self, request),
-            "module_version" => {
-                let id = number("id")?;
-                let code = self.record_bytes(Role::Definition, &id)?
-                    .map(|(_, bytes)| decode::<Record<facade::Definition>>(&bytes))
-                    .transpose()?.filter(|row| !row.deleted)
-                    .and_then(|row| match row.body {
-                        facade::Definition::Module { code, .. } => Some(code),
-                        _ => None,
-                    });
-                Ok(json!(code))
-            }
             "observe_effect" => {
                 let event = request["event"].as_str().ok_or("missing IO observation")?;
                 let volatile = match event {
@@ -2372,72 +2231,11 @@ impl Store {
                     }
                 }
                 self.command_environment.borrow_mut().insert(name.into());
-                let id = self.selected_id(Role::Definition, &format!("environment:{name}"))?;
-                if self
-                    .load::<_, facade::Definition>(Role::Definition, &id)?
-                    .is_none()
-                {
-                    self.save(
-                        Role::Definition,
-                        &id,
-                        &facade::Definition::Environment {
-                            name: name.into(),
-                            hash,
-                        },
-                    )?;
-                }
+                self.record_code_input(modules::CodeInput::Environment(name.into()), hash);
                 Ok(json!(true))
             }
 
-            "definition_addresses"
-            | "definition_catalog"
-            | "definition_visible"
-            | "declarations_get"
-            | "definition_put"
-            | "definitions_put"
-            | "definition_get"
-            | "definition_location"
-            | "registry_put"
-            | "registry_get"
-            | "registry_functions"
-            | "registry_forget"
-            | "application_get"
-            | "application_put" => facade::evaluate(self, request),
-            "identity" => {
-                let mut parts = request["parts"].clone();
-                if matches!(
-                    request["kind"].as_str(),
-                    Some("nominal-dimension" | "refinement")
-                ) {
-                    if let Some(module) = parts["module"].as_str() {
-                        parts["module"] = json!(self.module_namespace(module));
-                    }
-                }
-                if matches!(
-                    request["kind"].as_str(),
-                    Some("nominal-dimension" | "refinement")
-                ) {
-                    if request["distinct"] != false {
-                        return Err("call-order identities are no longer supported".into());
-                    }
-                    return crate::context::with(|c| {
-                        crate::semantic_plan::identity::construct(
-                            &mut c.sets.borrow_mut(),
-                            request["kind"].as_str().unwrap(),
-                            &parts,
-                        )
-                        .map(serde_json::Value::String)
-                    });
-                }
-                self.position_definition(&mut parts, true)?;
-                if request["distinct"] != false {
-                    return Err("call-order identities are no longer supported".into());
-                }
-                Ok(json!(self.intern_handle(
-                    request["kind"].as_str().ok_or("missing identity kind")?,
-                    &parts,
-                )?))
-            }
+            "definition_catalog" | "definition_put" | "definitions_put" | "definition_get" => facade::evaluate(self, request),
             "audit" => self.audit(),
             "model_generation" => Ok(json!(self.model_generation()?)),
             "stats" => Ok(self.stats()),
@@ -2446,36 +2244,21 @@ impl Store {
                 serde_json::to_value(self.project.borrow().as_ref().unwrap())
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))
             }
-            "file_bytes" => {
-                let path = request["path"].as_str().ok_or("missing byte input path")?;
+            "file_bytes" | "lua_code_file" => {
+                let path = request["path"].as_str().ok_or("missing Lua code input path")?;
                 self.file(path)?;
-                let file = self
-                    .source_record(path)?
-                    .ok_or("missing observed byte input")?;
-                self.command_bytes
-                    .borrow_mut()
-                    .entry(file.path.clone())
-                    .or_insert(file.disk_hash.clone());
-                let id = self.selected_id(
-                    Role::Definition,
-                    &format!("bytes:{}:{}", file.path.len(), file.path),
-                )?;
-                let same = matches!(self.load::<_,facade::Definition>(Role::Definition,&id)?,Some(facade::Definition::FileBytes{hash,..}) if hash==file.disk_hash);
-                if !same {
-                    self.save(
-                        Role::Definition,
-                        &id,
-                        &facade::Definition::FileBytes {
-                            path: file.path,
-                            hash: file.disk_hash,
-                        },
-                    )?;
+                let file = self.source_record(path)?.ok_or("missing observed code input")?;
+                if request["method"] == "file_bytes" {
+                    self.command_bytes.borrow_mut().entry(file.path.clone()).or_insert_with(|| file.disk_hash.clone());
+                    self.record_code_input(modules::CodeInput::Bytes(file.path), file.disk_hash);
+                } else {
+                    self.record_code_input(modules::CodeInput::Source(file.path), file.active_hash);
                 }
-                Ok(json!(id))
+                Ok(json!(true))
             }
             "file" => {
                 let path = request["path"].as_str().ok_or("missing source path")?;
-                let id = self.file(path)?;
+                self.file(path)?;
                 if let Some(source) = request["loaded_source"].as_str() {
                     let file = self.source_record(path)?.ok_or("missing module source")?;
                     if self
@@ -2484,7 +2267,7 @@ impl Store {
                         .get(&file.path)
                         .is_some_and(|previous| previous == source)
                     {
-                        return Ok(json!(id));
+                        return Ok(json!(true));
                     }
                     let hash = if file.path.ends_with(".lua") {
                         if file.source.as_deref() == Some(source) {
@@ -2507,172 +2290,17 @@ impl Store {
                         .insert(file.path, source.into());
                     self.position_cache.borrow_mut().clear();
                 }
-                Ok(json!(id))
+                Ok(json!(true))
             }
-            "scope" => {
-                let id = match request["id"].as_u64() {
-                    Some(id) => id,
-                    None => self.intern_handle(
-                        "scope",
-                        &(request["parent_id"].clone(), request["selector"].clone()),
-                    )?,
-                };
-                let old: Option<Scope> = self.load(Role::Scope, &id)?;
-                let owner_file_id = request["path"]
-                    .as_str()
-                    .map(|path| self.file(path))
-                    .transpose()?
-                    .or_else(|| old.as_ref().and_then(|scope| scope.owner_file_id));
-                if self.bound_scopes.borrow_mut().insert(id) {
-                    self.write(|tx| {
-                        let mut names = tx
-                            .open_multimap_table(NAMES)
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                        let keys: Vec<_> = names
-                            .range((id, "")..(id + 1, ""))
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                            .map(|entry| {
-                                entry
-                                    .map(|(key, _)| (key.value().0, key.value().1.to_owned()))
-                                    .map_err(|e| crate::CoreError::Storage(e.to_string()))
-                            })
-                            .collect::<Result<_>>()?;
-                        let mut objects = tx
-                            .open_table(OBJECTS)
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                        for (scope, name) in keys {
-                            let ids: Vec<_> = names
-                                .remove_all((scope, name.as_str()))
-                                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                                .map(|id| {
-                                    id.map(|v| v.value())
-                                        .map_err(|e| crate::CoreError::Storage(e.to_string()))
-                                })
-                                .collect::<Result<_>>()?;
-                            if !ids.is_empty() {
-                                self.changed.set(true);
-                            }
-                            for id in ids {
-                                let bytes = objects
-                                    .get(id)
-                                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                                    .map(|v| v.value().to_vec());
-                                if let Some(bytes) = bytes {
-                                    let mut record: Record<Value> = decode(&bytes)?;
-
-                                    record.deleted = true;
-                                    objects
-                                        .insert(id, encode(&record)?.as_slice())
-                                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                                }
-                            }
-                        }
-                        Ok(())
-                    })?;
-                }
-                let scope = Scope {
-                    selector: request["selector"].as_str().unwrap_or("project").into(),
-                    parent_id: request["parent_id"].as_u64(),
-                    owner_file_id,
-                    imports: serde_json::from_value(
-                        request.get("imports").cloned().unwrap_or_else(|| json!([])),
-                    )
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
-                };
-                self.save(Role::Scope, &id, &scope)?;
-                Ok(json!(id))
-            }
-            "bind" => {
-                let scope_id = number("scope_id")?;
-                let name = request["name"].as_str().ok_or("missing binding name")?;
-                let file_id = request["path"]
-                    .as_str()
-                    .map(|path| self.file(path))
-                    .transpose()?;
-                let target_id = if request["function"] == true && request["target_id"].is_null() {
-                    let selector = format!("{scope_id}:{name}");
-                    let id = self.selected_id(Role::Function, &selector)?;
-                    let function = Function {
-                        file_id: request["function_path"]
-                            .as_str()
-                            .map(|path| self.file(path))
-                            .transpose()?
-                            .or(file_id),
-                        selector: request["selector"].as_str().unwrap_or(name).into(),
-                        scope_id,
-                        parameters: serde_json::from_value(
-                            request
-                                .get("parameters")
-                                .cloned()
-                                .unwrap_or_else(|| json!([])),
-                        )
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?,
-                        returns_id: None,
-                        vararg: request["vararg"].as_bool().unwrap_or(false),
-                        start_line: request["start_line"].as_u64(),
-                        end_line: request["end_line"].as_u64(),
-                    };
-                    self.save(Role::Function, &id, &function)?;
-                    id
-                } else {
-                    number("target_id")?
-                };
-                let id = self.intern_handle("binding", &(scope_id, name, target_id, file_id))?;
-                let binding = Binding {
-                    scope_id,
-                    name: name.into(),
-                    target_id,
-                    file_id,
-                    start_byte: request["start_byte"].as_u64(),
-                    end_byte: request["end_byte"].as_u64(),
-                    line: request["line"].as_u64(),
-                    doc: request["doc"].as_str().map(str::to_owned),
-                };
-                self.save(Role::Binding, &id, &binding)?;
-                self.write(|tx| {
-                    tx.open_multimap_table(NAMES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        .insert((scope_id, name), id)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    Ok(())
-                })?;
-                Ok(json!(id))
-            }
-            "name" => {
-                let rows = self.names(
-                    number("scope_id")?,
-                    request["name"].as_str().ok_or("missing binding name")?,
-                )?;
-                Ok(Value::Array(
-                    rows.into_iter()
-                        .map(|(id, b)| json!({"id":id,"binding":b}))
-                        .collect(),
-                ))
-            }
+            "scope" => self.save_scope(
+                request["id"].as_u64(),
+                request["parent_id"].as_u64(),
+                request["selector"].as_str().unwrap_or("project"),
+                request["path"].as_str(),
+                serde_json::from_value(request.get("imports").cloned().unwrap_or_else(|| json!([]))).map_err(|error| crate::CoreError::Invalid(error.to_string()))?,
+            ).map(|id| json!(id)),
             _ => Err("unknown object storage operation".into()),
         }
-    }
-    fn names(&self, scope: u64, name: &str) -> Result<Vec<(u64, Binding)>> {
-        let ids: Vec<u64> = read!(self, tx, {
-            tx.open_multimap_table(NAMES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .get((scope, name))
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|id| {
-                    id.map(|id| id.value())
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))
-                })
-                .collect()
-        })?;
-        ids.into_iter()
-            .map(|id| {
-                Ok((
-                    id,
-                    self.load(Role::Binding, &id)?
-                        .ok_or("missing name binding")?,
-                ))
-            })
-            .collect()
     }
 }
 
@@ -3036,7 +2664,7 @@ mod tests {
         {
             let store = Store::open(&path).unwrap();
             store.prepare(root.to_str().unwrap(), "engine").unwrap();
-            let file = store.file(link.to_str().unwrap()).unwrap();
+            store.file(link.to_str().unwrap()).unwrap();
             id = store.allocate().unwrap();
             store
                 .save(Role::Metric, &id, &"dependent".to_owned())
@@ -3052,87 +2680,6 @@ mod tests {
                 .load::<_, String>(Role::Metric, &id)
                 .unwrap()
                 .is_none());
-            store.commit().unwrap();
-        }
-        std::fs::remove_dir_all(root).unwrap();
-    }
-    #[test]
-    #[ignore = "step 2: native record dependency recomputation removed; port this saved import scenario to Cell/Name users"]
-    fn changed_lua_inputs_invalidate_only_their_dependents_and_preserve_the_registry() {
-        let root = std::env::temp_dir().join(format!(
-            "typeql-incremental-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-        ));
-        std::fs::create_dir_all(root.join("lua")).unwrap();
-        let model = root.join("lua/model.lua");
-        let view = root.join("lua/view.lua");
-        std::fs::write(&model, "return 1").unwrap();
-        std::fs::write(&view, "return 1").unwrap();
-        let path = root.join("model.redb");
-        let (registry, affected, unrelated);
-        {
-            let store = Store::open(&path).unwrap();
-            store
-                .prepare(root.to_str().unwrap(), crate::ENGINE_HASH)
-                .unwrap();
-            let model_file = store.file(model.to_str().unwrap()).unwrap();
-            let view_file = store.file(view.to_str().unwrap()).unwrap();
-            registry = store.allocate().unwrap();
-            store.evaluate(&json!({"method":"definition_put","id":registry,"definition":{"kind":"Literal","value":1}})).unwrap();
-            store.evaluate(&json!({"method":"registry_put","selector":"fixture","id":registry,"inputs":[model_file]})).unwrap();
-            affected = store.allocate().unwrap();
-            unrelated = store.allocate().unwrap();
-            store
-                .save(Role::Metric, &affected, &"view".to_owned())
-                .unwrap();
-            store
-                .save(Role::Metric, &unrelated, &"unrelated".to_owned())
-                .unwrap();
-            store.commit().unwrap();
-        }
-        std::fs::write(&view, "return 2").unwrap();
-        {
-            let store = Store::open(&path).unwrap();
-            store
-                .prepare(root.to_str().unwrap(), crate::ENGINE_HASH)
-                .unwrap();
-            assert_eq!(
-                store
-                    .evaluate(&json!({"method":"registry_get","selector":"fixture"}))
-                    .unwrap(),
-                registry
-            );
-            assert!(store
-                .load::<_, String>(Role::Metric, &affected)
-                .unwrap()
-                .is_none());
-            assert_eq!(
-                store
-                    .load::<_, String>(Role::Metric, &unrelated)
-                    .unwrap()
-                    .as_deref(),
-                Some("unrelated")
-            );
-            store.commit().unwrap();
-        }
-        std::fs::write(&model, "return 2").unwrap();
-        {
-            let store = Store::open(&path).unwrap();
-            store
-                .prepare(root.to_str().unwrap(), crate::ENGINE_HASH)
-                .unwrap();
-            assert!(store
-                .evaluate(&json!({"method":"registry_get","selector":"fixture"}))
-                .unwrap()
-                .is_null());
-            assert_eq!(
-                store
-                    .load::<_, String>(Role::Metric, &unrelated)
-                    .unwrap()
-                    .as_deref(),
-                Some("unrelated")
-            );
             store.commit().unwrap();
         }
         std::fs::remove_dir_all(root).unwrap();
@@ -3355,17 +2902,14 @@ mod tests {
         };
         let module_policy = |store: &Store| {
             store
-                .evaluate(&json!({"method":"module_get","name":"policy-test","path":input}))
-                .unwrap()["policy"]["conservative"]
-                .as_array()
-                .unwrap()
-                .clone()
+                .module_get("policy-test", input.to_str().unwrap())
+                .unwrap().policy.unwrap().conservative
         };
         let id;
         {
             let store = Store::open(&database).unwrap();
             store.prepare("test-root", crate::ENGINE_HASH).unwrap();
-            let input_id = store.file(input.to_str().unwrap()).unwrap();
+            store.file(input.to_str().unwrap()).unwrap();
             assert!(store
                 .source_record(input.to_str().unwrap())
                 .unwrap()
@@ -3487,88 +3031,98 @@ mod tests {
         assert_eq!(restored.key, "not(atom)");
         assert_eq!(restored.parent, "atom");
     }
-    #[test]
-    fn aliases_and_ambiguous_names_share_the_object_table_and_roll_back_together() {
-        let store = Store::memory().unwrap();
-        let scope = store
-            .evaluate(&json!({"method":"scope","selector":"test"}))
-            .unwrap();
-        let first = store.allocate().unwrap();
-        let second = store.allocate().unwrap();
-        for (name, target) in [("total", first), ("amount", first), ("total", second)] {
-            store
-                .evaluate(&json!({"method":"bind","scope_id":scope,"name":name,"target_id":target}))
-                .unwrap();
-        }
-        store.commit().unwrap();
-        store.begin().unwrap();
-        assert_eq!(
-            store
-                .evaluate(&json!({"method":"name","scope_id":scope,"name":"total"}))
-                .unwrap()
-                .as_array()
-                .unwrap()
-                .len(),
-            2
-        );
-        assert_eq!(
-            store
-                .evaluate(&json!({"method":"name","scope_id":scope,"name":"amount"}))
-                .unwrap()[0]["binding"]["target_id"],
-            first
-        );
-        store
-            .evaluate(
-                &json!({"method":"bind","scope_id":scope,"name":"discarded","target_id":second}),
-            )
-            .unwrap();
-        store.abort().unwrap();
-        store.begin().unwrap();
-        assert!(store
-            .evaluate(&json!({"method":"name","scope_id":scope,"name":"discarded"}))
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .is_empty());
+    fn put_test_type(engine: &crate::Engine, kind: crate::semantic_plan::identity::BuiltinKind) -> CellName {
+        use crate::semantic_plan::{Type, identity::BaseIdentity};
+        let cell = engine.with(|| {
+            let key = crate::context::with_sets(|sets| Type::Base(BaseIdentity::Builtin(kind)).restore(sets))?;
+            engine.0.module_graph.borrow().type_cell(&key)
+        }).unwrap();
+        CellName { source: None, cell, metadata: json!({}) }
     }
+
+    fn set_test_imports(engine: &crate::Engine, path: &str, namespaces: &[&str]) {
+        use crate::lua_boundary::{DeclarationBatch, ExecutedScope, ImportFact, NameFact, NameUpdate};
+        let imports = namespaces.iter().map(|namespace| ImportFact {
+            definition: None,
+            view: crate::scope::Import { namespace: (*namespace).into(), views: vec![] },
+        }).collect();
+        engine.name_facts(DeclarationBatch {
+            records: vec![NameUpdate {
+                store: None,
+                seed_sdk: false,
+                fact: NameFact::FileScope { path: path.into(), scope: ExecutedScope { imports } },
+            }],
+            builtin_context: None,
+        }, false).unwrap();
+    }
+
     #[test]
-    fn changed_namespace_imports_preserve_explicit_local_bindings() {
-        let store = Store::memory().unwrap();
-        let target = store.allocate().unwrap();
-        store
-            .save(
-                Role::Definition,
-                &target,
-                &facade::Definition::Literal {
-                    value: json!("local"),
-                },
-            )
-            .unwrap();
-        let scope = store
-            .evaluate(&json!({"method":"scope", "selector":"local"}))
-            .unwrap();
-        let imported = store
-            .evaluate(&json!({"method":"scope", "selector":"imported"}))
-            .unwrap();
-        store
-            .evaluate(&json!({"method":"bind", "scope_id":scope, "name":"Row", "target_id":target}))
-            .unwrap();
-        let names = || {
-            store
-                .evaluate(&json!({"method":"name", "scope_id":scope, "name":"Row"}))
-                .unwrap()
+    fn aliases_and_ambiguous_imports_use_saved_names_and_survive_rollback() {
+        use crate::semantic_plan::identity::BuiltinKind;
+        let mut engine = crate::Engine::memory().unwrap();
+        engine.command("begin").unwrap();
+        let first = put_test_type(&engine, BuiltinKind::Number);
+        let second = put_test_type(&engine, BuiltinKind::String);
+        let store = engine.0.store.clone();
+        store.cell_bind("first", "total", &first).unwrap();
+        store.cell_bind("first", "amount", &first).unwrap();
+        let duplicate = store.cell_bind("first", "total", &second).unwrap_err();
+        assert!(duplicate.to_string().contains("duplicate export first.total"), "{duplicate}");
+        store.cell_bind("second", "total", &second).unwrap();
+        let file = "/virtual/imports.lua";
+        set_test_imports(&engine, file, &["first", "second"]);
+        engine.command("commit").unwrap();
+
+        let lookup = |engine: &crate::Engine, name: &str, types: bool| {
+            engine.request(json!({"operation":"module_graph","method":"file_entries",
+                "scope":{"path":file},"name":name,"types":types})).unwrap()
         };
-        let before = names();
-        store
-            .evaluate(
-                &json!({"method":"scope", "id":scope, "selector":"local", "imports":[imported]}),
-            )
-            .unwrap();
-        assert_eq!(names(), before);
-        store.commit().unwrap();
+        engine.command("begin").unwrap();
+        assert_eq!(lookup(&engine, "total", false).as_array().unwrap().len(), 2);
+        assert_eq!(lookup(&engine, "total", true), json!([]));
+        assert_eq!(lookup(&engine, "amount", true).as_array().unwrap().len(), 1);
+        assert_eq!(store.cell_name("first", "total").unwrap().unwrap().cell, first.cell);
+        assert_eq!(store.cell_name("first", "amount").unwrap().unwrap().cell, first.cell);
+        store.cell_bind("first", "discarded", &second).unwrap();
+        store.cell_unbind("second", "total").unwrap();
+        assert_eq!(lookup(&engine, "total", true).as_array().unwrap().len(), 1);
+        engine.command("abort").unwrap();
+
+        engine.command("begin").unwrap();
+        assert!(store.cell_candidates("first", "discarded").unwrap().is_empty());
+        assert_eq!(lookup(&engine, "total", false).as_array().unwrap().len(), 2);
+        assert_eq!(lookup(&engine, "total", true), json!([]));
+        assert_eq!(store.cell_name("first", "amount").unwrap().unwrap().cell, first.cell);
+        engine.command("commit").unwrap();
     }
 
+    #[test]
+    fn changed_file_imports_preserve_explicit_local_bindings() {
+        use crate::semantic_plan::{identity::BuiltinKind, values::Value as CellValue};
+        let mut engine = crate::Engine::memory().unwrap();
+        engine.command("begin").unwrap();
+        let local = put_test_type(&engine, BuiltinKind::String);
+        let imported = put_test_type(&engine, BuiltinKind::Number);
+        let store = engine.0.store.clone();
+        store.cell_bind("local", "Row", &local).unwrap();
+        store.cell_bind("imported", "Row", &imported).unwrap();
+        let file = "/virtual/local.lua";
+        let scope_name = store.canonical_file_path(file);
+        set_test_imports(&engine, file, &[]);
+        let before = store.cell_name(crate::scope::FILE_SCOPES, &scope_name).unwrap().unwrap().cell;
+        assert_eq!(engine.namespace_names("local", vec![]).unwrap(), ["Row"]);
 
+        set_test_imports(&engine, file, &["imported"]);
+        let after = store.cell_name(crate::scope::FILE_SCOPES, &scope_name).unwrap().unwrap().cell;
+        assert_ne!(after, before);
+        let CellValue::Scope(scope) = store.cell_result_required(&after).unwrap().value else {
+            panic!("expected saved file scope");
+        };
+        assert_eq!(scope.imports, [crate::scope::Import { namespace: "imported".into(), views: vec![] }]);
+        assert_eq!(engine.namespace_names("local", vec![]).unwrap(), ["Row"]);
+        assert_eq!(store.cell_name("local", "Row").unwrap().unwrap().cell, local.cell);
+        engine.command("commit").unwrap();
+    }
 
     #[test]
     fn command_commit_reloads_typed_nodes_without_retaining_decoded_records() {

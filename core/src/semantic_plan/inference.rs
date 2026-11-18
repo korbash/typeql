@@ -18,7 +18,6 @@ pub(crate) struct Field {
 #[derive(Clone, Default)]
 pub(crate) struct Plan {
     pub tag: String,
-    pub variants: Vec<BTreeMap<String, String>>,
     pub branches: Vec<usize>,
     pub input: Option<usize>,
     pub schema: Vec<Field>,
@@ -47,19 +46,6 @@ fn worlds(plan: usize, provider: &impl Provider, world: World, depth: usize) -> 
     let Some(p) = provider.plan(plan)? else {
         return Ok(vec![world]);
     };
-    if !p.variants.is_empty() {
-        return Ok(p
-            .variants
-            .iter()
-            .map(|variant| {
-                let mut w = world.clone();
-                for (name, dtype) in variant {
-                    w.fields.insert((plan, name.clone()), dtype.clone());
-                }
-                w
-            })
-            .collect());
-    }
     if p.tag == "union" {
         let mut result = Vec::new();
         for (i, branch) in p.branches.iter().enumerate() {
@@ -699,46 +685,6 @@ mod tests {
         };
         let actual = result(&mut e, 1, &inputs, None, &types).unwrap();
         equivalent(&mut e, &actual, "null");
-    }
-    #[test]
-    fn declared_source_worlds_preserve_correlated_missing_fields() {
-        let (mut e, types) = setup();
-        let optional = e.combine("union", "number", "null").unwrap();
-        let mut inputs = Inputs::default();
-        for (id, name) in [(0, "left"), (1, "right")] {
-            inputs.nodes.insert(
-                id,
-                E::Field {
-                    meta: Metadata::default(),
-                    plan: 7,
-                    name: name.into(),
-                },
-            );
-            inputs.types.insert(id, optional.clone());
-        }
-        inputs.nodes.insert(2, coalesce(vec![0, 1]));
-        inputs.plans.insert(
-            7,
-            Plan {
-                variants: vec![
-                    BTreeMap::from([
-                        ("left".into(), "number".into()),
-                        ("right".into(), "null".into()),
-                    ]),
-                    BTreeMap::from([
-                        ("left".into(), "null".into()),
-                        ("right".into(), "number".into()),
-                    ]),
-                ],
-                ..Default::default()
-            },
-        );
-        let actual = result(&mut e, 2, &inputs, Some(7), &types).unwrap();
-        equivalent(&mut e, &actual, "number");
-        // The same field contracts without the declared correlation retain Null.
-        inputs.plans.clear();
-        let actual = result(&mut e, 2, &inputs, None, &types).unwrap();
-        equivalent(&mut e, &actual, &optional);
     }
     #[test]
     fn existing_case_guard_assumptions_and_unknown_default_feed_coalesce() {

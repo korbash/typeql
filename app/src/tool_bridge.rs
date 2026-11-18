@@ -65,7 +65,5 @@ impl Bridge {
     pub fn invoke(&mut self, m: &str, f: &str, args: Vec<Value>) -> Result<Value> {
         self.request(json!({"op":"invoke","module":m,"name":f,"args":args}))
     }
-    pub fn invoke_data(&mut self, m: &str, f: &str, args: Vec<Value>) -> Result<Value> {
-        self.request(json!({"op":"invoke","module":m,"name":f,"args":args,"data":true}))
-    }
+
 }

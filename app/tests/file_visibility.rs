@@ -162,47 +162,7 @@ fn name_cycle_long_and_fanout_components_diagnose_every_metric() {
 }
 
 const FOREIGN:&str="local tq=require('typeql');local core=tq.namespace('core');core.Input=tq.dimension(tq.Number);(core.Input).with_namespace(core):declare('a',tq.Number);return true";
-fn module_cycle(report:&Value,modules:&[&str]) {
-    assert!(report["errors"].to_string().contains("cyclic module barrier dependency"),"{}",report["errors"]);
-    for module in modules {assert!(report["names"].as_array().unwrap().iter().any(|row|row[0]==format!("@error/{module}")),"no module diagnostic {module}: {}",report["errors"]);}
-}
-#[ignore = "step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel"]
-#[test]
-fn module_barrier_own_unnamed_binary_fails_atomically_and_code_edit_recovers() {
-    let bad="local tq=require('typeql');require('demo.provider');local Input=tq.namespace('core').Input;local ns=tq.namespace('own');local a=tq.metric(Input,tq.Number);ns.a=a;local value=a+1;local kind=tq.type_of(value);return true";
-    let model=Model::new(&[("demo/model.lua",bad),("demo/provider.lua",FOREIGN)]);let report=model.rebuild();module_cycle(&report,&["demo.model"]);
-    assert!(!report["names"].as_array().unwrap().iter().any(|row|row[0]=="own"&&row[1]=="a"),"own output survived: {}",report["names"]);
-    let clean=bad.replace("local kind=tq.type_of(value);","");let recovered=model.save("demo/model.lua",&clean);assert_eq!(recovered["errors"],json!([]),"attempt={} names={}",recovered["attempt"],recovered["names"].as_array().unwrap().iter().filter(|row| row[0]=="own").cloned().collect::<Vec<_>>().len());assert!(recovered["names"].as_array().unwrap().iter().any(|row|row[0]=="own"&&row[1]=="a"));
-}
-#[ignore = "step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel"]
-#[test]
-fn module_barrier_foreign_reexport_requires_a_free_key() {
-    let source="local tq=require('typeql');require('demo.provider');local a=tq.import('core','a');local ns=tq.namespace('core');ns.a=a;local kind=tq.type_of(a+1);return true";
-    let report=Model::new(&[("demo/model.lua",source),("demo/provider.lua",FOREIGN)]).rebuild();
-    let errors=report["errors"].as_array().unwrap();assert_eq!(errors.len(),1,"{errors:?}");assert_eq!(errors[0]["message"],"duplicate export core.a");
-    let places=errors[0]["related"].as_array().unwrap();assert_eq!(places.len(),2,"{places:?}");
-    for path in ["demo/provider.lua","demo/model.lua"] {assert!(places.iter().any(|place|place["path"].as_str().is_some_and(|p|p.ends_with(path))&&place["line"]==1),"{places:?}");}
-
-    let source="local tq=require('typeql');require('demo.provider');local a=tq.import('core','a');local own=tq.namespace('own');own.alias=a;tq.use('core');tq.use('own');local Input=tq.namespace('core').Input;local kind=tq.type_of(Input.a+1);return true";
-    let report=Model::new(&[("demo/model.lua",source),("demo/provider.lua",FOREIGN)]).rebuild();assert_eq!(report["errors"],json!([]));assert_eq!(report["attempt"]["modules_executed"],2,"{}",report["attempt"]);assert_eq!(named(&report,"core","a"),named(&report,"own","alias"));
-}
-const TWO_DOMAINS:&str="local tq=require('typeql');local core=tq.namespace('core');core.D1=tq.dimension(tq.Number);core.D2=tq.dimension(tq.Number);(core.D1).with_namespace(core):declare('base1',tq.Number);(core.D2).with_namespace(core):declare('base2',tq.Number);return true";
-fn structural_writer(domain:&str,read_domain:Option<&str>,name:&str,base:&str)->String {
-    let read=read_domain.map(|domain|format!("local read={domain}:interface();")).unwrap_or_default();
-    format!("local tq=require('typeql');local D1=tq.namespace('core').D1;local D2=tq.namespace('core').D2;tq.use('core');tq.use('out');{read}local ns=tq.namespace('out');ns.{name}={domain}.{base}*0+1;return true")
-}
-#[ignore = "step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel"]
-#[test]
-fn module_barrier_mixed_structural_outputs_cycle_and_break_edge_recover_without_replay() {
-    let left=structural_writer("D1",None,"a","base1");let right=structural_writer("D2",Some("D1"),"b","base2");
-    let model=Model::new(&[("demo/model.lua","require('demo.common');require('demo.left');require('demo.right');return true"),("demo/common.lua",TWO_DOMAINS),("demo/left.lua",&left),("demo/right.lua",&right)]);
-    assert_eq!(model.rebuild()["errors"],json!([]));
-    let closing=structural_writer("D1",Some("D2"),"a","base1");let report=model.save("demo/left.lua",&closing);module_cycle(&report,&["demo.left","demo.right"]);
-    assert!(!report["names"].as_array().unwrap().iter().any(|row|row[0]=="out"&&matches!(row[1].as_str(),Some("a"|"b"))),"outputs survived {}",report["names"]);
-    assert!(report["attempt"]["modules_executed"].as_u64().unwrap()<=1,"self replay: {}",report["attempt"]);
-    let recovered=model.save("demo/left.lua",&left);assert_eq!(recovered["errors"],json!([]));assert!(recovered["names"].as_array().unwrap().iter().any(|row|row[0]=="out"&&row[1]=="a"));assert!(recovered["names"].as_array().unwrap().iter().any(|row|row[0]=="out"&&row[1]=="b"));
-}
-#[test]
+ #[test]
 fn name_cycle_cross_module_break_edge_repairs_dependents_and_collects_rejections() {
     let common="local tq=require('typeql');local core=tq.namespace('core');core.Input=tq.dimension(tq.Number);return true";
     let left="local tq=require('typeql');local Input=tq.namespace('core').Input;local ns=tq.namespace('cycle');tq.use('cycle');Input.with_namespace(ns).a=Input.b+1;return true";
@@ -213,72 +173,7 @@ fn name_cycle_cross_module_break_edge_repairs_dependents_and_collects_rejections
     let old=named(&first,"cycle","a");let fixed=right.replace("Input.with_namespace(ns).b=Input.a+1", "Input.with_namespace(ns):declare('b',tq.Number)");let report=model.save("demo/right.lua",&fixed);assert_eq!(report["errors"],json!([]));assert_ne!(old,named(&report,"cycle","a"));
     assert!(model.rpc("typeql/inspect",json!({"cell":old})).is_null(),"rejected cell still rooted after ordinary repair");
 }
-#[ignore = "step 5: physical fixture requires explicit target bindings after declaration API removal"]
-#[test]
-fn module_barrier_single_closing_read_diagnoses_the_whole_fanout_component() {
-    let common=(1..=4).fold(String::from("local tq=require('typeql');local core=tq.namespace('core');"),|s,i|format!("{s}core.D{i}=tq.dimension(tq.Number);core.base{i}=tq.metric(core.D{i},tq.Number);"));
-    let writer=|i,reads:&[u32],name:&str| {
-        let mut s=String::from("local tq=require('typeql');local out=tq.namespace('out');tq.use('out');tq.use('core');");
-        for n in 1..=4 {s.push_str(&format!("local D{n}=tq.import('core','D{n}');"));}
-        for n in reads {s.push_str(&format!("local read{n}=D{n}:interface();"));}
-        format!("{s}out.{name}=D{i}.base{i}*0+1;return true")
-    };
-    let initial=writer(1,&[],"a");let left=writer(2,&[1],"b1");let right=writer(3,&[1],"b2");let join=writer(4,&[2,3],"c");
-    let model=Model::new(&[("demo/model.lua","require('demo.common');require('demo.writer');require('demo.left');require('demo.right');require('demo.join');return true"),("demo/common.lua",&common),("demo/writer.lua",&initial),("demo/left.lua",&left),("demo/right.lua",&right),("demo/join.lua",&join)]);
-    assert_eq!(model.rebuild()["errors"],json!([]));
-    let report=model.save("demo/writer.lua",&writer(1,&[4],"a"));module_cycle(&report,&["demo.writer","demo.left","demo.right","demo.join"]);
-    assert_eq!(report["attempt"]["modules"],json!(["demo.writer"]),"one closing edge diagnoses the already observed component without Lua replay");
-    assert!(!report["names"].as_array().unwrap().iter().any(|row|row[0]=="out"&&matches!(row[1].as_str(),Some("a"|"b1"|"b2"|"c"))));
-    // Retrying a failed closing writer must retain every participant's error
-    // and recovery subscriptions, even as its significant body changes.
-    for value in [2,3] {
-        let closing=writer(1,&[4],"a").replace("*0+1",&format!("*0+{value}"));
-        let repeated=model.save("demo/writer.lua",&closing);
-        module_cycle(&repeated,&["demo.writer","demo.left","demo.right","demo.join"]);
-        assert!(!repeated["names"].as_array().unwrap().iter().any(|row|row[0]=="out"&&matches!(row[1].as_str(),Some("a"|"b1"|"b2"|"c"))),"republication leaked partial outputs: {}",repeated["attempt"]);
-        let unchanged=model.rebuild();module_cycle(&unchanged,&["demo.writer","demo.left","demo.right","demo.join"]);
-        assert_eq!(unchanged["attempt"]["modules_executed"],0,"failed modules replayed without external input: {}",unchanged["attempt"]);
-    }
-    let partial=model.save("demo/left.lua",&writer(2,&[],"b1"));module_cycle(&partial,&["demo.writer","demo.right","demo.join"]);
-    let recovered=model.save("demo/writer.lua",&initial);assert_eq!(recovered["errors"],json!([]));for name in ["a","b1","b2","c"] {named(&recovered,"out",name);}
-}
-#[ignore = "step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel"]
-#[test]
-fn module_barrier_consumed_retiring_own_metric_is_not_erased_by_cleanup() {
-    let first="local tq=require('typeql');local D1=tq.namespace('core').D1;local ns=tq.namespace('out');(D1).with_namespace(ns):declare('a',tq.Number);return true";
-    let later="local tq=require('typeql');local D1=tq.namespace('core').D1;local D2=tq.namespace('core').D2;tq.use('out');tq.use('core');local found=false;for _,e in ipairs(D1:interface().metrics) do if e.name=='a' then found=true end end;local ns=tq.namespace('out');ns.branch=D2.base2*0+(found and 1 or 2);return true";
-    let model=Model::new(&[("demo/model.lua","require('demo.common');require('demo.reader');return true"),("demo/common.lua",TWO_DOMAINS),("demo/reader.lua",first)]);assert_eq!(model.rebuild()["errors"],json!([]));
-    let report=model.save("demo/reader.lua",later);module_cycle(&report,&["demo.reader"]);assert_eq!(report["attempt"]["modules"],json!(["demo.reader"]));assert!(!report["names"].as_array().unwrap().iter().any(|row|row[0]=="out"&&matches!(row[1].as_str(),Some("a"|"branch"))));
-}
-#[ignore = "step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel"]
-#[test]
-fn module_barrier_same_read_external_candidate_change_recovers_and_late_writer_reexecutes() {
-    for own in [false,true] {
-        let declaration=if own {"if not external then ns.own=tq.metric(D1,tq.Number) end;"}else{"ns.seen=D2.base2*0+(external and 2 or 1);"};
-        let reader=format!("local tq=require('typeql');local D1=tq.namespace('core').D1;local D2=tq.namespace('core').D2;tq.use('core');tq.use('out');local external=false;for _,e in ipairs(D1:interface().metrics) do if e.name=='external' then external=true end end;local f=assert(io.open('branches','ab'));f:write(external and '2' or '1');f:close();local ns=tq.namespace('out');{declaration}return true");
-        let writer="local tq=require('typeql');local ns=tq.namespace('out');(tq.namespace('core').D1).with_namespace(ns):declare('external',tq.Number);return true";
-        let initial=if own {"return true"}else{writer};let model=Model::new(&[("demo/model.lua","require('demo.common');require('demo.reader');require('demo.writer');return true"),("demo/common.lua",TWO_DOMAINS),("demo/reader.lua",&reader),("demo/writer.lua",initial)]);
-        let first=model.rebuild();if own {module_cycle(&first,&["demo.reader"]);let report=model.save("demo/writer.lua",writer);assert_eq!(report["errors"],json!([]),"same failed read must retain its external repair subscriptions");}else {assert_eq!(first["errors"],json!([]));named(&first,"out","seen");}
-        assert_eq!(fs::read(model.0.join("branches")).unwrap(),b"12","only an external writer causes the reader's second Lua execution");
-    }
-}
-#[ignore = "step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel"]
-#[test]
-fn owner_only_raw_binary_barrier_remains_supported() {
-    let model=Model::new(&[]);let output=model.raw("local tq=require('typeql');local ns=tq.namespace('raw');ns.Input=tq.dimension(tq.Number);local a=tq.metric(ns.Input,tq.Number);ns.a=a;local value=a+1;assert(tq.type_of(value)==tq.Number)");assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
-}
-#[ignore = "step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel"]
-#[test]
-fn late_file_use_after_actual_barrier_cannot_replay_a_stale_lua_branch() {
-    // The late import adds a distinct visible name: this tests changed barrier
-    // observations, independently of the unique-name collision diagnostic.
-    let provider=format!("{FOREIGN};local other=tq.namespace('other');(core.Input).with_namespace(other):declare('external',tq.Number);local alias=tq.namespace('alias');alias.a=core.a").replace(";return true;",";");
-    let prefix="local tq=require('typeql');require('demo.provider');local Input=tq.namespace('core').Input;tq.use('core');local view=Input:interface();local count=#view.metrics;";
-    let clean=format!("{prefix}tq.use('core');return true");let model=Model::new(&[("demo/model.lua",&clean),("demo/provider.lua",&provider)]);assert_eq!(model.rebuild()["errors"],json!([]));
-    let equivalent=format!("{prefix}tq.use('alias');return true");let same=model.save("demo/model.lua",&equivalent);assert_eq!(same["errors"],json!([]));assert_eq!(same["attempt"]["modules"],json!(["demo.model"]));
-    let changed=format!("{prefix}tq.use('other');return true");let report=model.save("demo/model.lua",&changed);module_cycle(&report,&["demo.model"]);assert_eq!(report["attempt"]["modules"],json!(["demo.model"]),"file-wide imports cannot trigger self replay after an already consumed barrier");
-}
-// These preserve the former project/factory fixtures' goals through the file
+ // These preserve the former project/factory fixtures' goals through the file
 // namespace contract. The implicit declaring module is a canonical memo argument
 // (§3.1/§4.3); two callers execute twice while structural formulas still CSE.
 fn call_roots(report:&Value)->Vec<Value> {report["names"].as_array().unwrap().iter().filter(|row|row[0].as_str().is_some_and(|ns|ns.starts_with("@project/calls/"))&&row[2]["metadata"]["kind"]=="call-output").cloned().collect()}
@@ -308,19 +203,34 @@ fn namespace_memo_retained_second_caller_does_not_retain_the_first_nominal() {
     let second=model.save("demo/left.lua",&caller("left","IntegerItem"));assert_eq!(second["errors"],json!([]));let integer=named(&second,"left","a");assert_ne!(integer,left);assert!(model.rpc("typeql/inspect",json!({"cell":left})).is_null());let retained=model.rpc("typeql/inspect",json!({"cell":right}));assert!(retained["users"].as_array().unwrap().iter().any(|user|user["Name"]["declared_by"]=="demo.right"&&user["Name"]["key"]["namespace"].as_str().is_some_and(|ns|ns.starts_with("@project/calls/"))));
     let last=model.save("demo/left.lua",&caller("left","NumberItem"));assert_eq!(last["errors"],json!([]));assert_eq!(named(&last,"left","a"),left);assert_eq!(named(&last,"right","a"),right);assert!(model.rpc("typeql/inspect",json!({"cell":integer})).is_null());assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"xxxx","left.Number + right.Number + left.Integer + recreated left.Number, one execution for each actual key lifetime");
 }
-#[ignore = "step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel"]
 #[test]
-fn namespace_barrier_null_metadata_and_nil_return_slots_keep_the_nonnull_type() {
-    let factory="local tq=require('typeql');tq.use('core');return function(Input) for _,e in ipairs(Input:interface().metrics) do if e.name=='a' then return e.metric,nil,{metric=e.metric,flag=false},nil end end;error('missing a') end";
-    let caller="local tq=require('typeql');local Input=tq.namespace('core').Input;local values=table.pack(require('demo.factory')(Input));assert(values.n==4 and values[2]==nil and values[4]==nil and values[3].flag==false and values[1]==values[3].metric);assert(tq.type_of(values[1])==tq.Number);return true";
-    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.caller');return true"),("demo/provider.lua",FOREIGN),("demo/factory.lua",factory),("demo/caller.lua",caller)]);assert_eq!(model.rebuild()["errors"],json!([]));
+fn exported_lua_function_preserves_nil_slots_false_and_symbolic_metric() {
+    let factory="local tq=require('typeql');tq.use('core');return function(Input) local a=Input.a;return a,nil,{metric=a,flag=false},nil end";
+    let caller="local tq=require('typeql');local Input=tq.namespace('core').Input;local values=table.pack(require('demo.factory')(Input));assert(values.n==4 and values[2]==nil and values[4]==nil and values[3].flag==false and values[1]==values[3].metric);Input.with_namespace(tq.namespace('out')).value=values[3].metric;return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.caller');return true"),("demo/provider.lua",FOREIGN),("demo/factory.lua",factory),("demo/caller.lua",caller)]);
+    let first=model.rebuild();
+    assert_eq!(first["errors"],json!([]),"{}",first["errors"]);
+    let cell=named(&first,"out","value");
+    let inspected=model.rpc("typeql/inspect",json!({"cell":cell}));
+    assert_eq!(inspected["result"]["type"]["Metric"]["result"],json!({"Base":{"Builtin":"Number"}}));
+    assert!(model.command(&["owner","stop"]).status.success());
+    let second=model.save("demo/caller.lua",&format!("local marker=1;{caller}"));
+    assert_eq!(second["errors"],json!([]),"{}",second["errors"]);
+    assert_eq!(named(&second,"out","value"),cell);
 }
-#[ignore = "step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel"]
 #[test]
-fn namespace_mid_module_foreign_barrier_keeps_early_published_and_not_yet_republished_outputs() {
-    let provider="local tq=require('typeql');local Input=tq.namespace('core').Input;local ns=tq.namespace('provider');ns.Item=tq.dimension(tq.Number);local Item=ns.Item;(Item).with_namespace(ns):declare('a',tq.Number);tq.use('core');local foreign=Input:interface();(Item).with_namespace(ns):declare('b',tq.Number);return true";
-    let consumer="local tq=require('typeql');tq.use('provider');local Item=tq.namespace('provider').Item;local f=assert(io.open('calls','ab'));f:write('x');f:close();tq.namespace('out').total=Item.b+1;return true";
-    let model=Model::new(&[("demo/model.lua","require('demo.input');require('demo.provider');require('demo.consumer');return true"),("demo/input.lua",FOREIGN),("demo/provider.lua",provider),("demo/consumer.lua",consumer)]);let first=model.rebuild();assert_eq!(first["errors"],json!([]));let total=named(&first,"out","total");let second=model.save("demo/provider.lua",&provider.replace("(Item).with_namespace(ns):declare('a',tq.Number)","(Item).with_namespace(ns):declare('a',tq.Integer)"));assert_eq!(second["errors"],json!([]));assert_eq!(named(&second,"out","total"),total);assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x","foreign barrier must not expose the temporary absence of b");
+fn module_replacement_keeps_outputs_redeclared_after_a_foreign_reference() {
+    let provider="local tq=require('typeql');local Input=tq.namespace('core').Input;local ns=tq.namespace('provider');ns.Item=tq.dimension(tq.Number);local Item=ns.Item.with_namespace(ns);Item:declare('a',tq.Number);tq.use('core');local foreign=Input.a;Item:declare('b',tq.Number);return true";
+    let consumer="local tq=require('typeql');tq.use('provider');local Item=tq.namespace('provider').Item;local f=assert(io.open('calls','ab'));f:write('x');f:close();Item.with_namespace(tq.namespace('out')).total=Item.b+1;return true";
+    let model=Model::new(&[("demo/model.lua","require('demo.input');require('demo.provider');require('demo.consumer');return true"),("demo/input.lua",FOREIGN),("demo/provider.lua",provider),("demo/consumer.lua",consumer)]);
+    let first=model.rebuild();
+    assert_eq!(first["errors"],json!([]),"{}",first["errors"]);
+    let total=named(&first,"out","total");
+    let second=model.save("demo/provider.lua",&provider.replace("Item:declare('a',tq.Number)","Item:declare('a',tq.Integer)"));
+    assert_eq!(second["errors"],json!([]),"{}",second["errors"]);
+    assert_eq!(second["attempt"]["modules"],json!(["demo.provider"]));
+    assert_eq!(named(&second,"out","total"),total);
+    assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x");
 }
 #[test]
 fn namespace_memo_presentation_tracks_current_source_without_changing_identity() {
@@ -329,31 +239,14 @@ fn namespace_memo_presentation_tracks_current_source_without_changing_identity()
     let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.caller');return true"),("demo/provider.lua",FOREIGN),("demo/declare.lua",declare),("demo/caller.lua",caller)]);let first=model.rebuild();assert_eq!(first["errors"],json!([]));let original=named(&first,"memo","a");let moved=format!("-- moved\n\n--- presentation comment\n{declare}");assert_eq!(model.save("demo/declare.lua",&moved)["errors"],json!([]));let stopped=model.command(&["owner","stop"]);assert!(stopped.status.success());let report=model.save("demo/caller.lua",&format!("local marker=1;{caller}"));assert_eq!(report["errors"],json!([]));assert_eq!(named(&report,"memo","a"),original);let public=report["names"].as_array().unwrap().iter().find(|row|row[0]=="memo"&&row[1].as_str().is_some_and(|key|key.split('\0').next()==Some("a"))).unwrap();assert_eq!(public[2]["metadata"]["definition"]["line"],7);assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x");
     let updated=moved.replace("old documentation","current documentation");assert_eq!(model.save("demo/declare.lua",&updated)["errors"],json!([]));let report=model.save("demo/caller.lua",&format!("local marker=2;{caller}"));assert_eq!(report["errors"],json!([]));assert_eq!(named(&report,"memo","a"),original);let public=report["names"].as_array().unwrap().iter().find(|row|row[0]=="memo"&&row[1].as_str().is_some_and(|key|key.split('\0').next()==Some("a"))).unwrap();assert_eq!(public[2]["metadata"]["doc"],"current documentation");assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"xx");
 }
-#[ignore = "step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel"]
-#[test]
-fn namespace_memo_replayed_helper_declaration_still_causes_its_actual_owners_barrier_cycle() {
-    let helper="local tq=require('typeql');return function(Input) local f=assert(io.open('calls','ab'));f:write('x');f:close();local a=tq.metric(Input,tq.Number);tq.namespace('own').a=a;return a end";
-    let clean="local tq=require('typeql');local Input=tq.namespace('core').Input;local a=require('demo.helper')(Input);return true";
-    let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.reader');return true"),("demo/provider.lua",FOREIGN),("demo/helper.lua",helper),("demo/reader.lua",clean)]);assert_eq!(model.rebuild()["errors"],json!([]));let report=model.save("demo/reader.lua",&clean.replace("return true","local kind=tq.type_of(a+1);return true"));module_cycle(&report,&["demo.reader"]);assert!(!report["names"].as_array().unwrap().iter().any(|row|row[0]=="own"&&row[1]=="a"));assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x","the barrier must recognize the real declaration after a memo hit");
-}
-#[test]
+ #[test]
 fn namespace_saved_provider_substitution_repairs_original_errors_without_consumer_lua() {
     let provider=FOREIGN.replace("(core.Input).with_namespace(core):declare('a',tq.Number)","(core.Input).with_namespace(core):declare('a',tq.String)");
     let consumer="local tq=require('typeql');tq.use('core');local Input=tq.namespace('core').Input;local f=assert(io.open('calls','ab'));f:write('x');f:close();local ns=tq.namespace('out');Input.with_namespace(ns).a=Input.a+1;tq.use('out',{only={'a'},rename={a='repair_a'}});Input.with_namespace(ns).dependent=Input.repair_a+1;return true";
     let model=Model::new(&[("demo/model.lua","require('demo.provider');require('demo.consumer');return true"),("demo/provider.lua",&provider),("demo/consumer.lua",consumer)]);let first=model.rebuild();assert!(!first["errors"].as_array().unwrap().is_empty());let original=named(&first,"out","a");let bad=published_body(&model,model.rpc("typeql/inspect",json!({"cell":original})));assert_eq!(bad["formula"]["operation"],"binary");let dependent=model.rpc("typeql/inspect",json!({"cell":named(&first,"out","dependent")}));assert_eq!(dependent["result"]["value"]["Error"],bad["result"]["value"]["Error"]);
     let report=model.save("demo/provider.lua",FOREIGN);assert_eq!(report["errors"],json!([]));assert_ne!(named(&report,"out","a"),original);assert!(model.rpc("typeql/inspect",json!({"cell":original})).is_null());assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x","ordinary Name substitution repairs downstream original operations without Lua");
 }
-#[ignore = "step 5: 5.4 retained semantic-barrier observations/replay bookkeeping are removed with the Lua facade kernel"]
-#[test]
-fn namespace_disjoint_own_publication_keeps_the_same_observed_read_without_lua_replay() {
-    let reader="local tq=require('typeql');tq.use('core');tq.use('out');local D1=tq.namespace('core').D1;local D2=tq.namespace('core').D2;local read=D1:interface();local f=assert(io.open('calls','ab'));f:write('x');f:close();tq.namespace('out').seen=D2.base2*0+1;return true";
-    let model=Model::new(&[("demo/model.lua","require('demo.common');require('demo.reader');return true"),("demo/common.lua",TWO_DOMAINS),("demo/reader.lua",reader)]);let report=model.rebuild();assert_eq!(report["errors"],json!([]));assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x","adding an own disjoint Name changes only the checked inventory, not the observed result");
-}
-
-
-
-
-// Read exact type text through the production renderer. Backticks delimit the
+ // Read exact type text through the production renderer. Backticks delimit the
 // same label whether it has a declaration navigation link or not.
 fn hover_type(model: &Model, path: &str, source: &str, needle: &str) -> (String, String) {
     let offset=source.find(needle).unwrap()+needle.len()-1;
@@ -700,6 +593,6 @@ fn namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change
     let selected=published_body(&model,model.rpc("typeql/inspect",json!({"cell":named(&switched,"out","two")})));assert!(selected["formula"]["inputs"].as_array().unwrap().iter().any(|i|i["Cell"]==named(&switched,"second","two")),"{selected}");
     let grown=model.save("demo/provider.lua",&provider.replace("return true","core.Row.with_namespace(second).three=core.Row.with_namespace(second).two+3;return true"));assert!(!grown["errors"].to_string().contains("no metric three"),"{grown}");assert_ne!(named(&switched,"out","three"),named(&grown,"out","three"));
     let changed=model.save("demo/provider.lua",&provider.replace("(core.Row).with_namespace(second):declare('two',tq.Number)","(core.Row).with_namespace(second):declare('two',tq.String)").replace("return true","core.Row.with_namespace(second).three=core.Row.with_namespace(second).two;return true"));let alias=published_body(&model,model.rpc("typeql/inspect",json!({"cell":named(&changed,"second","three")})));assert!(alias["formula"]["inputs"].as_array().unwrap().iter().any(|i|i["Cell"]==named(&changed,"second","two")),"{alias}");assert_ne!(named(&grown,"out","two"),named(&changed,"out","two"));
-    for (report,module) in [(&expanded,"demo.provider"),(&switched,"demo.bridge"),(&grown,"demo.provider"),(&changed,"demo.provider")] {assert_eq!(report["attempt"]["modules_executed"],2,"{}",report["attempt"]);assert_eq!(report["attempt"]["modules"],json!([module,"demo.model"]));assert_eq!(named(report,"core","Row"),named(&first,"core","Row"));}
+    for (report,module) in [(&expanded,"demo.provider"),(&switched,"demo.bridge"),(&grown,"demo.provider"),(&changed,"demo.provider")] {assert_eq!(report["attempt"]["modules_executed"],1,"{}",report["attempt"]);assert_eq!(report["attempt"]["modules"],json!([module]));assert_eq!(named(report,"core","Row"),named(&first,"core","Row"));}
     assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x");
 }

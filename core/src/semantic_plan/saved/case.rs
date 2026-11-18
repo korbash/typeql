@@ -189,6 +189,7 @@ impl Evaluator {
                                 candidate: expression(p.candidate)?,
                                 source: p.source,
                                 dynamic: p.dynamic,
+                                parameter: p.parameter,
                             })
                         })
                         .collect::<Result<Vec<_>>>()?;

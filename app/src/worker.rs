@@ -366,7 +366,6 @@ pub struct Worker {
     runtime: Option<Arc<ModelBuilder>>,
     builder_host: Option<Host>,
     module_failures: std::collections::BTreeMap<String, String>,
-    factory_required: bool,
     executed_modules: std::collections::BTreeSet<String>,
 }
 impl Drop for Worker {
@@ -382,7 +381,6 @@ impl Worker {
     fn wave_begin(&mut self, workspace: &Workspace) {
         self.wave.clear();
         self.executed_modules.clear();
-        self.factory_required = false;
         self.retry_failed_modules();
         self.last_progress = None;
         crate::journal::event(&workspace.root, "wave.begin", json!({}));
@@ -591,7 +589,7 @@ impl Worker {
             workspace,
             host,
             "module_work",
-            json!({"roots":modules,"project":workspace.entrypoint,"finalize":finalize}),
+            json!({"roots":modules,"finalize":finalize}),
             explorer,
             builder,
         )?;
@@ -601,9 +599,10 @@ impl Worker {
                 .unwrap_or("Cannot enumerate module work")
                 .into());
         }
-        let mut rows = work["result"].as_array().cloned().unwrap_or_default();
+        let mut rows: Vec<typeql_core::lua_boundary::ModuleWork> = serde_json::from_value(work["result"].clone())
+            .map_err(|error| format!("Invalid module work: {error}"))?;
         let mut total = rows.len();
-        let mut failed = std::collections::BTreeMap::<u64, String>::new();
+        let mut failed = std::collections::BTreeMap::<String, String>::new();
         let mut completed = std::collections::BTreeSet::new();
         while !rows.is_empty() {
             let done = completed.len() + failed.len();
@@ -612,26 +611,17 @@ impl Worker {
             let mut selected = 0;
             let mut seen = std::collections::BTreeSet::new();
             while seen.insert(selected) {
-                let dependency = rows[selected]["inputs"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find_map(|id| rows.iter().position(|row| row["id"] == *id));
+                let dependency = rows[selected].inputs.iter()
+                    .find_map(|name| rows.iter().position(|row| row.name == *name));
                 match dependency {
                     Some(index) => selected = index,
                     None => break,
                 }
             }
             let module = rows.remove(selected);
-            let name = module["name"].as_str().unwrap_or("").to_owned();
-            let blocked = module["inputs"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_u64)
-                .find_map(|id| failed.get(&id).cloned());
+            let name = module.name;
+            let blocked = module.inputs.iter().find_map(|name| failed.get(name).cloned());
             let before_start=blocked.is_some();
-            let mut built_factory = false;
             let error = if let Some(error) = blocked {
                 Some(format!("Module dependency failed: {error}"))
             } else {
@@ -639,11 +629,11 @@ impl Worker {
                     workspace,
                     host,
                     "module",
-                    json!({"name":name,"path":module["path"],"model":module["affects_project"]!=false,"force":module["force"]==true}),
+                    json!({"name":name,"path":module.path,"model":true}),
                     explorer,
                     builder,
                 ) {
-                    Ok(result) if result["ok"] == true => {built_factory=result["model_built"]==true;None},
+                    Ok(result) if result["ok"] == true => None,
                     Ok(result) if result["code"] == "resource-limit" => {return Err(result["error"].as_str().unwrap_or("Lua executor resource limit").into());}
                     Ok(result) if result["code"] == "input-conflict" => {
                         return Err(INPUTS_CHANGED.into())
@@ -665,7 +655,7 @@ impl Worker {
                     workspace,
                     host,
                     "module_error",
-                    json!({"name":name,"path":module["path"],"message":error,"blocked":before_start,"code":if error.contains("Syntax error cannot be localized") {"syntax_loader"} else {"module_failure"}}),
+                    json!({"name":name,"path":module.path,"message":error,"blocked":before_start,"code":if error.contains("Syntax error cannot be localized") {"syntax_loader"} else {"module_failure"}}),
                     explorer,
                     builder,
                 )?;
@@ -675,9 +665,7 @@ impl Worker {
                         .unwrap_or("Cannot record module failure")
                         .into());
                 }
-                if let Some(id) = module["id"].as_u64() {
-                    failed.insert(id, error.clone());
-                }
+                failed.insert(name.clone(), error.clone());
                 self.module_failures.insert(name.clone(), error.clone());
                 crate::journal::event(
                     &workspace.root,
@@ -685,11 +673,6 @@ impl Worker {
                     json!({"name":name,"reason":error}),
                 );
             } else {
-                if built_factory {
-                    self.factory_required = false;
-                } else {
-                    self.factory_required |= module["affects_project"] != false;
-                }
                 did_work=true;
                 completed.insert(name);
                 // Revalidate remaining work after every committed input.
@@ -702,7 +685,7 @@ impl Worker {
                     workspace,
                     host,
                     "module_work",
-                    json!({"roots":modules,"exclude":excluded,"project":workspace.entrypoint}),
+                    json!({"roots":modules,"exclude":excluded}),
                     explorer,
                     builder,
                 )?;
@@ -716,7 +699,7 @@ impl Worker {
                             .to_owned()
                     });
                 }
-                rows = work["result"].as_array().cloned().unwrap_or_default();
+                rows = serde_json::from_value(work["result"].clone()).map_err(|error| format!("Invalid module work: {error}"))?;
             }
         }
         self.report(total, total);
@@ -780,19 +763,15 @@ impl Worker {
             packet["items"] = json!(items);
             return Ok(packet);
         }
+        if operation == "inspect_model" {
+            return host.read_model(json!({"kind":"inspect_model","selector":request["selector"]}));
+        }
         if operation == "explorer" {
             let packet = host.read_model(json!({"kind":"explorer","args":request["args"]}))?;
-            if let Some(result) = packet.get("result") {
-                typeql_protocol::contract::explorer_response(&request, result)?;
-                return Ok(result.clone());
-            }
-            // Saved addresses are exclusively answered by the pinned Rust reader.
-            if request["args"][1].as_str().and_then(|s|serde_json::from_str::<Value>(s).ok()).is_some_and(|p|p["selector"].get("saved").is_some() || p["selector"].get("locator").is_some()) {
-                return Err("Эта операция для сохранённого Cell/Name пока недоступна.".into());
-            }
+            let result = packet.get("result").ok_or("Explorer requires a saved Name, Cell or returned dimension")?;
+            typeql_protocol::contract::explorer_response(&request, result)?;
+            return Ok(result.clone());
         }
-        // Explorer documents and CLI handles still evaluate Lua objects until
-        // SQL is built from plans and bindings (migration step 5).
         if let Some(explorer) = explorer {
             request["_explorer"] = serde_json::to_value(explorer).map_err(|e| e.to_string())?;
         }
@@ -818,11 +797,7 @@ impl Worker {
                 .unwrap_or("Lua request failed")
                 .into());
         }
-        let result = response.get("result").cloned().unwrap_or(Value::Null);
-        if operation == "explorer" {
-            typeql_protocol::contract::explorer_response(&request, &result)?;
-        }
-        Ok(result)
+        Ok(response.get("result").cloned().unwrap_or(Value::Null))
     }
     #[allow(clippy::too_many_arguments)]
     fn raw(
@@ -891,7 +866,7 @@ impl Worker {
             };
             write_message(
                 &mut process.input,
-                &json!({"engine":engine.engine,"reset_binding":engine.reset,"operation":operation,"request":request,"fresh_factory":self.factory_required,"report_model_inputs":true,"module_failures":self.module_failures,"retry_modules":self.retry_modules,"builder":builder}),
+                &json!({"engine":engine.engine,"reset_binding":engine.reset,"operation":operation,"request":request,"report_model_inputs":true,"module_failures":self.module_failures,"retry_modules":self.retry_modules,"builder":builder}),
             )?;
             let deadline = self.deadline;
             receive_reply(&process.output, self.cancellation.as_ref(), deadline)
@@ -946,16 +921,6 @@ impl Worker {
             .flatten()
             .filter(|row| row["executed"] == true)
             .count() as u64;
-        if value["factory_fallback"].is_object() {
-            crate::journal::event(
-                &workspace.root,
-                "factory.fallback",
-                value["factory_fallback"].clone(),
-            );
-        }
-        if value["model_built"] == true {
-            *self.wave.entry("factories_executed".into()).or_default() += 1;
-        }
         if value["ok"] == true {
             for key in ["constructors_executed", "constructor_memo_hits"] {
                 *self.wave.entry(key.into()).or_default() += value[key].as_u64().unwrap_or(0);
@@ -988,7 +953,7 @@ fn trace(operation: &str, response: &Value, elapsed: Duration) {
         .collect();
     eprintln!(
         "typeql-engine: {}",
-        json!({"methods":t["methods"],"storage":response["storage"],"operation":operation,"error":response["error"],"model_built":response["model_built"],"calls":t["calls"],"construction_barriers":t["construction_barriers"],"construction_methods":t["construction_methods"],"sent_bytes":t["sent_bytes"],"received_bytes":t["received_bytes"],"host_ns":host,"transport_ns":exchange.saturating_sub(host),"lua_ns":wall.saturating_sub(exchange),"wall_ns":wall,"top_count":top_count,"top_time":top_time,"modules":response["module_events"]})
+        json!({"methods":t["methods"],"storage":response["storage"],"operation":operation,"error":response["error"],"calls":t["calls"],"construction_barriers":t["construction_barriers"],"construction_methods":t["construction_methods"],"sent_bytes":t["sent_bytes"],"received_bytes":t["received_bytes"],"host_ns":host,"transport_ns":exchange.saturating_sub(host),"lua_ns":wall.saturating_sub(exchange),"wall_ns":wall,"top_count":top_count,"top_time":top_time,"modules":response["module_events"]})
     );
 }
 
@@ -1515,53 +1480,7 @@ return true
         }
     }
 
-    #[test]
-    #[ignore = "step 5: saved native Explorer snapshot is empty while legacy Lua publication still has the catalogue; restore owned inspection"]
-    fn explorer_snapshot_matches_the_lua_publication_and_the_catalog_golden() {
-        let fixture = Fixture::new();
-        let mut legacy = Worker::default();
-        fixture.hover(&mut legacy, SOURCE, json!([]));
-        let mut golden = serde_json::Map::new();
-        let graph = legacy
-            .evaluate(&fixture.root, "explorer", json!({"args":["--graph"]}), None)
-            .unwrap();
-        let host = legacy.read_handle().unwrap();
-        let packet = host
-            .read_model(json!({"kind":"explorer","args":["--graph"]}))
-            .unwrap();
-        assert_eq!(
-            packet["result"], graph,
-            "Explorer snapshot differs from Lua publication"
-        );
-        let mut catalog = legacy
-            .evaluate(
-                &fixture.root,
-                "explorer",
-                json!({"args":["--catalog"]}),
-                None,
-            )
-            .unwrap();
-        catalog
-            .as_array_mut()
-            .unwrap()
-            .sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-        golden.insert("explorer.catalog".into(), catalog);
-        let serialized = serde_json::to_string_pretty(&Value::Object(golden))
-            .unwrap()
-            .replace(&crate::platform::file_uri(&fixture.root), "file:///$SDK")
-            .replace(&crate::platform::normalized(&fixture.root), "$SDK");
-        if let Ok(path) = std::env::var("TYPEQL_GOLDEN_ACTUAL_JSON") {
-            fs::write(path, format!("{serialized}\n")).unwrap();
-        }
-        let expected = fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../spec/golden/lsp.json"),
-        )
-        .unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&serialized).unwrap(),
-            serde_json::from_str::<Value>(&expected).unwrap()
-        );
-    }
+
     #[test]
     fn ready_declarations_and_dependency_edits_invalidate_presentations() {
         let fixture = Fixture::new();

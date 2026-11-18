@@ -208,28 +208,6 @@ fn references(value: &Value, targets: &mut BTreeSet<u16>) {
         _ => {}
     }
 }
-fn symbol_stores(root: &Rc<CoreContext>, value: &Value, targets: &mut BTreeSet<u16>) {
-    match value {
-        Value::String(name) => {
-            if let Some(store) = root.project_stores.symbol(name) {
-                targets.insert(store);
-            }
-        }
-        Value::Array(values) => {
-            for value in values {
-                symbol_stores(root, value, targets);
-            }
-        }
-        Value::Object(values) => {
-            for (key, value) in values {
-                if key != "scope" {
-                    symbol_stores(root, value, targets);
-                }
-            }
-        }
-        _ => {}
-    }
-}
 fn control(request: &Value) -> bool {
     request["operation"] == "storage"
         && request["method"].as_str().is_some_and(|method| {
@@ -249,6 +227,214 @@ fn control(request: &Value) -> bool {
                 || matches!(method, "environment" | "observe_effect")
         })
 }
+use crate::lua_boundary::DimensionInput;
+
+fn dimension_stores(stores: &Stores, reference: &DimensionInput, targets: &mut BTreeSet<u16>) {
+    match reference {
+        DimensionInput::Address(token) => targets.extend(stores.symbol(token)),
+        DimensionInput::Handle(id) => targets.extend(address(*id)),
+        DimensionInput::Set(syntax) => {
+            dimension_stores(stores, &syntax.left, targets);
+            if let Some(right) = &syntax.right { dimension_stores(stores, right, targets); }
+            for field in &syntax.fields { dimension_stores(stores, &field.dimension, targets); }
+        }
+        _ => {}
+    }
+}
+
+fn physical_stores(stores: &Stores, input: &crate::lua_boundary::PhysicalInput, targets: &mut BTreeSet<u16>) {
+    use crate::lua_boundary::PhysicalInput;
+    match input {
+        PhysicalInput::Address(key) => targets.extend(stores.symbol(key)),
+        PhysicalInput::Key { .. } => (),
+    }
+}
+
+pub(crate) fn name_facts(root: &Rc<CoreContext>, batch: crate::lua_boundary::DeclarationBatch) -> Result<()> {
+    let mut seeded = BTreeSet::new();
+    for update in batch.records {
+        name_fact(root, update, batch.builtin_context.as_ref(), &mut seeded)?;
+    }
+    Ok(())
+}
+
+fn name_fact(
+    root: &Rc<CoreContext>, update: crate::lua_boundary::NameUpdate,
+    seed: Option<&crate::lua_boundary::SdkSeed>, seeded: &mut BTreeSet<u16>,
+) -> Result<()> {
+    let address = match &update.fact {
+        crate::lua_boundary::NameFact::Project(project) => {
+            if project.model { 0 } else { root.project_stores.memory(root)? }
+        }
+        _ => match update.store {
+            Some(store) => root.project_stores.symbol(&store).ok_or("unknown declaration store")?,
+            None => root.project_stores.active(),
+        },
+    };
+    let context = root.project_stores.context(root, address)?;
+    root.project_stores.active.set(address);
+    let mut targets = BTreeSet::from([address]);
+    let reference = match &update.fact {
+        crate::lua_boundary::NameFact::Project(project) => Some(&project.reference),
+        crate::lua_boundary::NameFact::Dimension(declaration) => {
+            dimension_stores(&root.project_stores, &declaration.representation, &mut targets);
+            for input in declaration.parent.iter().chain(&declaration.view) {
+                dimension_stores(&root.project_stores, input, &mut targets);
+            }
+            if let Some(store) = &declaration.representation_project {
+                targets.extend(root.project_stores.symbol(store));
+            }
+            Some(&declaration.reference)
+        }
+        crate::lua_boundary::NameFact::Export(declaration) => {
+            targets.extend(root.project_stores.symbol(&declaration.namespace));
+            if let Some(value) = &declaration.value { dimension_stores(&root.project_stores, value, &mut targets); }
+            Some(&declaration.reference)
+        }
+        crate::lua_boundary::NameFact::Namespace(declaration) => Some(&declaration.reference),
+        crate::lua_boundary::NameFact::Binary(binary) => {
+            use crate::lua_boundary::ArithmeticOperand;
+            for operand in [&binary.left, &binary.right] {
+                match operand {
+                    ArithmeticOperand::Reference { reference } => dimension_stores(&root.project_stores, reference, &mut targets),
+                    ArithmeticOperand::Dimension { dimension } => dimension_stores(&root.project_stores, dimension, &mut targets),
+                    ArithmeticOperand::Scalar(_) => (),
+                }
+            }
+            Some(&binary.site.reference)
+        }
+        crate::lua_boundary::NameFact::Unary(unary) => {
+            dimension_stores(&root.project_stores, &unary.value, &mut targets);
+            Some(&unary.site.reference)
+        }
+        crate::lua_boundary::NameFact::MetricView(view) => Some(&view.reference),
+        crate::lua_boundary::NameFact::SetSource(declaration) => {
+            dimension_stores(&root.project_stores, &declaration.dtype, &mut targets);
+            for input in declaration.left.iter().chain(&declaration.right)
+                .flat_map(|operand| operand.reference.iter().chain(&operand.dimension))
+                .chain(&declaration.scalar_type).chain(&declaration.element_type)
+            {
+                dimension_stores(&root.project_stores, input, &mut targets);
+            }
+            Some(&declaration.site.reference)
+        }
+        crate::lua_boundary::NameFact::Member(member) => {
+            dimension_stores(&root.project_stores, &member.receiver, &mut targets);
+            if let Some(source) = &member.scope.source {
+                physical_stores(&root.project_stores, source, &mut targets);
+            }
+            Some(&member.site.reference)
+        }
+        crate::lua_boundary::NameFact::Call(call) => {
+            dimension_stores(&root.project_stores, &call.callee, &mut targets);
+            for argument in &call.arguments {
+                argument.inputs(&mut |input| dimension_stores(&root.project_stores, input, &mut targets));
+            }
+            if let Some(returns) = call.options.as_ref().and_then(|options| options.returns.as_ref()) {
+                dimension_stores(&root.project_stores, returns, &mut targets);
+            }
+            Some(&call.site.reference)
+        }
+        crate::lua_boundary::NameFact::Sdk(sdk) => {
+            use crate::lua_boundary::SdkOperator::*;
+            let mut visit = |input: &DimensionInput| dimension_stores(&root.project_stores, input, &mut targets);
+            match &sdk.operation {
+                Literal { value } | Duration { value } => {
+                    if let Some(dtype) = &value.dtype { visit(dtype); }
+                }
+                OneOf { alternatives } => alternatives.iter().for_each(visit),
+                DimensionSum { alternatives, columns } => {
+                    alternatives.iter().chain(columns.iter().map(|column| &column.returns)).for_each(visit);
+                }
+                Enumeration { .. } => (),
+                Pair { values, .. } | Tuple { values, .. } => {
+                    for component in values { component.value.inputs(&mut visit); }
+                }
+                CubePopulation { by } => by.inputs(&mut visit),
+                CubeAxis { value, .. } | CubeLevel { value } | Defined { value } | Fact { value } | Witness { value } => visit(value),
+                Membership { value, target } => {
+                    visit(value);
+                    visit(&target.dimension);
+                    if let Some(reference) = &target.reference { visit(reference); }
+                }
+                BindingSource { domain, .. } | BindingCatalog { domain, .. } => {
+                    visit(domain);
+                    if let Some(source) = &sdk.scope.source { physical_stores(&root.project_stores, source, &mut targets); }
+                }
+                BindingRead { source } => physical_stores(&root.project_stores, source, &mut targets),
+                BindingFrom { target, target_scope, decoded, decoded_scope, sources, .. } => {
+                    visit(target);
+                    visit(decoded);
+                    for source in target_scope.source.iter().chain(&decoded_scope.source).chain(sources.iter().map(|source| &source.value)) {
+                        physical_stores(&root.project_stores, source, &mut targets);
+                    }
+                }
+            }
+            Some(&sdk.site.reference)
+        }
+        crate::lua_boundary::NameFact::Field(field) => {
+            dimension_stores(&root.project_stores, &field.declaration.domain, &mut targets);
+            dimension_stores(&root.project_stores, &field.returns, &mut targets);
+            if let Some(store) = &field.returns_project { targets.extend(root.project_stores.symbol(store)); }
+            Some(&field.declaration.reference)
+        }
+        crate::lua_boundary::NameFact::Formula(formula) => {
+            dimension_stores(&root.project_stores, &formula.declaration.domain, &mut targets);
+            dimension_stores(&root.project_stores, &formula.formula.reference, &mut targets);
+            if let Some(value) = &formula.returns { dimension_stores(&root.project_stores, value, &mut targets); }
+            Some(&formula.declaration.reference)
+        }
+        _ => None,
+    };
+    if let Some(reference) = reference {
+        root.project_stores.symbols.borrow_mut().insert(reference.clone(), address);
+    }
+    context::enter(context.clone(), || {
+        let mut graph = context.module_graph.borrow_mut();
+        if let Some(seed) = seed.filter(|_| update.seed_sdk && seeded.insert(address)) { graph.seed_sdk(seed)?; }
+        graph.name_fact(update.fact, targets.len() > 1)
+    })
+}
+
+pub(crate) fn query_target(root: &Rc<CoreContext>, value: Option<&DimensionInput>) -> Result<u16> {
+    let mut targets = BTreeSet::new();
+    if let Some(value) = value { dimension_stores(&root.project_stores, value, &mut targets); }
+    if targets.len() > 1 { return Err("value belongs to another store".into()); }
+    Ok(targets.pop_first().unwrap_or_else(|| root.project_stores.active()))
+}
+
+pub(crate) fn with_graph<T>(
+    root: &Rc<CoreContext>, target: u16, query: impl FnOnce(&crate::module_graph::Graph) -> Result<T>,
+) -> Result<T> {
+    let context = root.project_stores.context(root, target)?;
+    context::enter(context.clone(), || {
+        let graph = context.module_graph.borrow();
+        query(&graph)
+    })
+}
+
+pub(crate) fn namespace_exports(
+    root: &Rc<CoreContext>, request: crate::lua_boundary::NamespaceExports,
+) -> Result<Vec<crate::lua_boundary::PublishedExport>> {
+    let target = query_target(root, request.value.as_ref())?;
+    with_graph(root, target, |graph| graph.namespace_exports(request))
+}
+
+pub(crate) fn compile_dimension(root: &Rc<CoreContext>, request: crate::lua_boundary::CompileDimension) -> Result<Value> {
+    use crate::lua_boundary::PhysicalInput;
+
+    let mut targets = BTreeSet::new();
+    dimension_stores(&root.project_stores, &request.value, &mut targets);
+    match &request.scope.source {
+        Some(PhysicalInput::Address(token)) => targets.extend(root.project_stores.symbol(token)),
+        _ => {}
+    }
+    if targets.len() > 1 { return Err("value belongs to another store".into()); }
+    let target = targets.pop_first().unwrap_or_else(|| root.project_stores.active());
+    let context = root.project_stores.context(root, target)?;
+    context::enter(context, || crate::module_graph::compile_dimension(request))
+}
+
 pub(crate) fn dispatch(request: Value) -> Result<Value> {
     if request["operation"] == "module_graph"
         && matches!(
@@ -259,12 +445,6 @@ pub(crate) fn dispatch(request: Value) -> Result<Value> {
         return crate::module_graph::execute(&request);
     }
     let root = context::current();
-    // Module code is shared by independent projects. Loading an exported Lua
-    // function after a temporary query must not publish it into that query's
-    // disposable store. Declaration records still route by their project.
-    if request["operation"] == "storage" && request["method"] == "module_get" {
-        root.project_stores.active.set(0);
-    }
     if request["operation"] == "module_graph"
         && request["method"] == "diagnostics"
         && request["all"] == true
@@ -337,69 +517,12 @@ pub(crate) fn dispatch(request: Value) -> Result<Value> {
             return Ok(json!(true));
         }
     }
-    if request["operation"] == "module_graph" && request["method"] == "append" {
-        let mut seeded = BTreeSet::new();
-        for record in request["records"]
-            .as_array()
-            .ok_or("missing module records")?
-        {
-            let address = if record["kind"] == "project" {
-                if record["model"] == true {
-                    0
-                } else {
-                    root.project_stores.memory(&root)?
-                }
-            } else if let Some(project) = record["project"].as_str() {
-                root.project_stores
-                    .symbol(project)
-                    .ok_or("unknown declaration store")?
-            } else if let Some(id) = record["id"].as_u64() {
-                address(id).unwrap_or(0)
-            } else {
-                root.project_stores.active.get()
-            };
-            if let Some(symbol) = record["ref"].as_str() {
-                root.project_stores
-                    .symbols
-                    .borrow_mut()
-                    .insert(symbol.into(), address);
-            }
-            let target = root.project_stores.context(&root, address)?;
-            root.project_stores.active.set(address);
-            let mut targets = BTreeSet::from([address]);
-            symbol_stores(&root, record, &mut targets);
-            references(record, &mut targets);
-            let error = (targets.len() > 1)
-                .then(|| CoreError::Invalid("value belongs to another project".into()));
-            let builtin_context = if record["builtin_context"] == true && seeded.insert(address) {
-                &request["builtin_context"]
-            } else {
-                &Value::Null
-            };
-            context::enter(target, || {
-                crate::module_graph::append(record, error, builtin_context)
-            })?;
-        }
-        return Ok(json!(true));
-    }
     if request["operation"] == "module_graph" && request["method"] == "resolve" {
-        if let Some(binding)=request["value"].get("$typeql_name") {
+        if request["value"].get("$typeql_name").is_some() {
             let target=root.project_stores.context(&root,root.project_stores.active.get())?;
-            return context::enter(target,|| {
-                let value=crate::module_graph::resolve(&request["value"])?;
-                if request["_construction_barrier"]==true {crate::module_graph::observe_type_name(binding)?;}
-                Ok(value)
-            });
+            return context::enter(target, || crate::module_graph::resolve(&request["value"]));
         }
-        let value=resolve(&root,&request["value"])?;
-        if request["_construction_barrier"]==true {
-            if let Some(symbol)=request["value"].as_str().filter(|symbol|symbol.starts_with("@typeql:")) {
-                let address=root.project_stores.symbol(symbol).ok_or("unknown materialized project reference")?;
-                let target=root.project_stores.context(&root,address)?;
-                context::enter(target,||crate::module_graph::observe_materialized(&value))?;
-            }
-        }
-        return Ok(value);
+        return resolve(&root,&request["value"]);
     }
     let request = resolve(&root, &request)?;
     let mut targets = BTreeSet::new();

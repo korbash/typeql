@@ -115,18 +115,19 @@ impl PublishedModel {
             return Ok(json!(cells));
         }
         if request["kind"] == "module_closure" {
-            return store.module_closure(request);
+            return store.module_closure(request["module"].as_str(),request["path"].as_str());
         }
         if request["kind"] == "module_inventory" {
-            return store.module_inventory();
-        }
-        if request["kind"] == "module_version" {
-            return store.evaluate(&json!({"method":"module_version","id":request["id"]}));
+            return Ok(json!({"modules":store.module_inventory()?}));
         }
         let missing = || json!({"descriptor":null,"revision":store.read_revision()});
         let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
             store.clone(),
         )));
+        if request["kind"] == "inspect_model" {
+            let selector = serde_json::from_value(request["selector"].clone()).map_err(|error|CoreError::Invalid(error.to_string()))?;
+            return engine.with(|| inspect_model(&store, &engine, selector));
+        }
         if request["kind"] == "explorer" {
             let packet = match request["args"][0].as_str() {
                 Some("--graph") => json!({"operation":"explorer","method":"graph"}),
@@ -205,6 +206,45 @@ impl PublishedModel {
         }
     }
 }
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum InspectModel {
+    File { path: String },
+    Name { namespace: String, name: String },
+}
+fn inspect_model(store: &Store, engine: &crate::Engine, selector: InspectModel) -> Result<Value, CoreError> {
+    use crate::lua_boundary::DisplayScope;
+    use crate::semantic_plan::values::{StaticType, Value as OwnedValue};
+    use crate::storage::CellNameKey;
+    let mut scope = DisplayScope::default();
+    let cell = match selector {
+        InspectModel::File { path } => crate::dimension_display::returned_dimension(store, &path, &mut scope)?,
+        InspectModel::Name { namespace, name } => {
+            let mut bindings = store.cell_members(&namespace)?.into_iter().filter_map(|(stored, binding)| {
+                let key = CellNameKey::stored(&namespace, &stored);
+                (key.name == name).then_some((key, binding))
+            });
+            let (key, binding) = bindings.next().ok_or("unknown saved name")?;
+            if bindings.next().is_some() { return Err("saved name has multiple declaration domains".into()); }
+            let completed = store.cell_result_required(&binding.cell)?;
+            if let OwnedValue::Error(cause) = completed.value { return Err(cause.into()); }
+            let path = binding.metadata["definition"]["path"].as_str().unwrap_or("");
+            if matches!(completed.r#type, StaticType::Metric(_)) {
+                let types = TypePresentation::current(engine, store, path)?;
+                let descriptor = binding_descriptor(&key, &binding.cell, &json!(name), &binding.metadata, Some(path));
+                let packet = owned_metric_packet(store, engine, &types, &binding.cell, &name, path, &descriptor)?
+                    .ok_or("saved name is not an inspectable metric")?;
+                return Ok(packet["descriptor"].clone());
+            }
+            scope.path = Some(path.into());
+            scope.namespace = Some(namespace);
+            binding.cell
+        }
+    };
+    let view = crate::dimension_display::project(store, engine, &cell, &scope)?;
+    serde_json::to_value(view).map_err(|error| CoreError::Internal(error.to_string()))
+}
+
 /// A projection of the current saved Name/Cell. No SDK object restoration,
 /// physical bindings, expression evaluation or persistent inspection cells.
 fn open_saved(store:&Store, engine:&crate::Engine, packet:Value)->Result<Value,CoreError> {
@@ -248,24 +288,24 @@ fn open_saved(store:&Store, engine:&crate::Engine, packet:Value)->Result<Value,C
         doc.link.extra.insert("nullable".into(),json!(plan.properties.nullable));
         doc.link.extra.insert("invertible".into(),json!(plan.unique));
     } else if matches!(completed.r#type, StaticType::Set(crate::semantic_plan::Type::Cube(_))) {
-        let scope = json!({"path":candidate.metadata["definition"]["path"]});
+        let scope = crate::lua_boundary::DisplayScope {path:candidate.metadata["definition"]["path"].as_str().map(str::to_owned),..Default::default()};
         let display = crate::dimension_display::project(store, engine, &candidate.cell, &scope)?;
-        doc.metrics = display["columns"].as_array().ok_or("cube display has no projected metrics")?.iter().map(|column| {
-            let name = column["name"].as_str().ok_or("cube metric has no visible name")?.to_owned();
-            let target = column["type"]["name"].as_str().ok_or("cube metric has no visible type")?.to_owned();
-            let binding = &column["binding"];
+        doc.metrics = display.columns.iter().map(|column| {
+            let name = column.name.clone();
+            let target = column.r#type["name"].as_str().ok_or("cube metric has no visible type")?.to_owned();
+            let binding = &column.binding;
             Ok(Document {
                 link: Link {
                     name,
-                    semantic_id: column["cell"].as_str().map(str::to_owned),
+                    semantic_id: Some(column.cell.0.clone()),
                     kind: Some("metric".into()),
                     definition: serde_json::from_value(binding["definition"].clone()).ok(),
                     namespace: binding["namespace"].as_str().map(str::to_owned),
                     description: binding["description"].as_str().map(str::to_owned),
                     extra: BTreeMap::from([
                         ("version".into(), json!(1)),
-                        ("nullable".into(), column["nullable"].clone()),
-                        ("applicability".into(), column["applicability"].clone()),
+                        ("nullable".into(), json!(column.nullable)),
+                        ("applicability".into(), json!(column.applicability)),
                         ("functions".into(), json!([])),
                         ("commonFunctions".into(), json!([])),
                     ]),
@@ -274,7 +314,7 @@ fn open_saved(store:&Store, engine:&crate::Engine, packet:Value)->Result<Value,C
                 type_label: target.clone(),
                 types: vec![Link {
                     name: target, kind: Some("dimension".into()),
-                    definition: serde_json::from_value(column["type"]["definition"].clone()).ok(),
+                    definition: serde_json::from_value(column.r#type["definition"].clone()).ok(),
                     ..Link::default()
                 }],
                 source: Some(doc.link.clone()),
@@ -370,8 +410,7 @@ fn read_expression(
             binding = binding_descriptor(&key, &candidate.cell, &json!(name), &candidate.metadata, None);
         }
         if let Some(packet)=owned_metric_packet(store,engine,&types,&cell,name,path,&binding)? {return Ok(packet);}
-        let facade = engine.request(json!({"operation":"module_graph","method":"namespace_member","namespace":namespace,"name":name}))?;
-        let Some(id) = facade.as_u64() else { return Ok(missing()); };
+        let Some(id) = engine.namespace_member_view(namespace, name)? else { return Ok(missing()) };
         id
     } else {
         let reference=&request["namespace_reference"];
@@ -399,7 +438,8 @@ fn read_expression(
                     entries.push(json!({"name":callable["name"],"kind":"Function","typeLabel":"Lua function"}));
                 }
             }
-            for name in engine.request(json!({"operation":"module_graph","method":"namespace_names","namespace":namespace}))?.as_array().into_iter().flatten().filter_map(Value::as_str) {
+            for name in engine.namespace_names(namespace, Vec::new())? {
+                let name = name.as_str();
                 if reference["sdk"]==true && !request["sdk_exports"].as_array().into_iter().flatten().any(|export|export.as_str()==Some(name)) {continue}
                 let candidates=store.cell_candidates(namespace,name)?;
                 if candidates.len()==1 {let completed=store.cell_result_required(&candidates[0].cell)?;
@@ -407,8 +447,7 @@ fn read_expression(
                         let dtype=types.owned(engine,store,&dtype.result)?;entries.push(json!({"name":name,"kind":"Expression","typeLabel":dtype["name"]}));continue;
                     }
                 }
-                let value=engine.request(json!({"operation":"module_graph","method":"namespace_member","namespace":namespace,"name":name}))?;
-                if let Some(id)=value.as_u64() {let child=describe(store,engine,&types,id,name,path,&mut HashSet::new())?;entries.push(json!({"name":name,"kind":store.read_definition(id)?["kind"],"typeLabel":child["type"]["name"]}));}
+                if let Some(id)=engine.namespace_member_view(namespace, name)? {let child=describe(store,engine,&types,id,name,path,&mut HashSet::new())?;entries.push(json!({"name":name,"kind":store.read_definition(id)?["kind"],"typeLabel":child["type"]["name"]}));}
             }
             return Ok(json!({"descriptor":{"kind":"namespace","name":if reference["sdk"]==true{"typeql"}else{namespace},"members":entries},"revision":store.read_revision()}));
         }
@@ -430,8 +469,7 @@ fn read_expression(
             return owned_metrics::read_chain(store,engine,&types,&candidates[0].cell,&members[1..],path,&reference["qualification"]);
         }
         if candidates.len()==1 {binding=binding_descriptor(&crate::storage::CellNameKey{domain:None,namespace:namespace.into(),name:name.into()},&candidates[0].cell,&json!(name),&candidates[0].metadata,None);}
-        let value=engine.request(json!({"operation":"module_graph","method":"namespace_member","namespace":namespace,"name":name}))?;
-        let Some(current)=value.as_u64() else {return Ok(missing())};
+        let Some(current)=engine.namespace_member_view(namespace, name)? else { return Ok(missing()) };
         current
     };
     let object = store.read_definition(id)?;

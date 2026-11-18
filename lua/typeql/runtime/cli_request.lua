@@ -44,7 +44,7 @@ local function execute(r)
  elseif r.op=='module' then return pack(active.module(r.name))
  elseif r.op=='invoke' then
   local result=require('typeql.runtime.definitions').call(active.module(r.module)[r.name],table.unpack(args,1,#(r.args or {})))
-  return r.data and J.decode(J.encode(result)) or pack(result)
+  return pack(result)
  elseif r.op=='file' then return pack(assert(loadfile(r.path,'t',r.data_only and {} or active.environment()))())
  elseif r.op=='get' then return pack(v[r.key])
  elseif r.op=='call' then return pack(require('typeql.runtime.definitions').call(v,table.unpack(args,1,#(r.args or {}))))
@@ -53,15 +53,6 @@ local function execute(r)
  elseif r.op=='json' then return J.decode(J.encode(v))
  elseif r.op=='length' then return #v
  elseif r.op=='type' then return type(v)
- elseif r.op=='interface' then
-  local p=require('typeql.presentation');local interface=v:interface();local result={type=p.type_name(v,{values={model=registry}})}
-  for _,key in ipairs{'metrics','functions','common_functions'} do
-   result[key]=J.array();for _,entry in ipairs(interface[key]) do
-    result[key][#result[key]+1]={name=entry.name,kind=entry.kind,description=entry.description,error=entry.error,
-      type=entry.metric and not entry.error and p.type_name(entry.metric,{values={model=registry}}),capability=entry.capability and p.capability_name(entry.capability)}
-   end
-  end
-  return result
  elseif r.op=='fields' then
   local metric=require('typeql.metric');local sets=require('typeql.dimensions.set')
   local fields=J.array();for _,entry in ipairs(v:storage_fields():entries()) do
@@ -69,8 +60,6 @@ local function execute(r)
    fields[#fields+1]={name=entry.name,column=entry.name:upper(),type=sets.name(s.type),kind=sets.request('storage',s.type).kind,returns=sets.name(s.returns),nullable=s._engine_nullable==true,unique=s.unique==true,ignored=s.unused==true,doc=entry.description}
   end
   return fields
- elseif r.op=='diagnostics' then
-  return {core=require('typeql.native').request{operation='diagnostics',enabled=true},lua_kb=collectgarbage('count'),lua_cpu_seconds=os.clock(),caches=require('typeql.dimensions.set').cache_stats()}
  elseif r.op=='spec_load' then
   active.module(r.module);local names=J.array();for i,t in ipairs(tests) do names[i]=t.name end;return names
  elseif r.op=='spec_run' then
@@ -79,12 +68,7 @@ local function execute(r)
  error('unknown bridge operation: '..tostring(r.op))
 end
 return function(request)
- local ok,result=xpcall(function() return require("typeql.native").command(function(r)
-   local result=execute(r)
-   require('typeql.runtime.definitions').flush()
-   if session then require("typeql.lsp.session").flush(session) end
-   return result
- end,request) end,debug.traceback)
+ local ok,result=xpcall(function() return require("typeql.native").command(execute,request) end,debug.traceback)
  return ok and {result=result} or {error=tostring(result),code=require("typeql.native").error_code(result)}
 end
 

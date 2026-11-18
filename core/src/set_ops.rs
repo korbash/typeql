@@ -1,5 +1,17 @@
 //! Pure set operations shared by inference and declaration adapters.
 use crate::sets::{Engine, Node};
+
+pub(crate) fn public_union(
+    engine: &mut Engine,
+    a: &str,
+    b: &str,
+    null: &str,
+) -> Result<String, crate::CoreError> {
+    if a != null && b != null && !(engine.node(a)?.base_union && engine.node(b)?.base_union) {
+        return Err("| accepts base dimensions, products and their unions; use intersection for derived dimensions".into());
+    }
+    engine.combine("union", a, b)
+}
 pub(crate) fn nonnull(
     engine: &mut Engine,
     t: &str,

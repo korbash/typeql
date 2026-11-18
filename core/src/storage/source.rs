@@ -357,27 +357,10 @@ impl Store {
         })
     }
     fn record_owned_region(&self,owner:RegionOwner,role:Role,body:&Value)->Result<()> {
-        if matches!(role, Role::Binding | Role::Function) {
-            if let Some((file, line)) = body["file_id"]
-                .as_u64()
-                .zip(body["line"].as_u64().or(body["start_line"].as_u64()))
-            {
-                let path = self.native_source_path(Some(file))?;
-                if let Some(path) = path {
-                    return self.record_owned_region(
-                        owner,
-                        Role::Declaration,
-                        &serde_json::json!({"definition":{"path":path,"line":line}}),
-                    );
-                }
-            }
-            return Ok(());
-        }
         let location = match role {
             Role::Definition => match body["kind"].as_str() {
                 Some("Dimension") => Some(&body["definition"]),
                 Some("Expression") => Some(&body["syntax"]["definition"]),
-                Some("Function") => Some(body),
                 _ => None,
             },
             Role::Declaration => Some(&body["definition"]),
@@ -515,37 +498,11 @@ impl Store {
 }
 
 impl Store {
-    pub(crate) fn native_source_path(&self, file: Option<u64>) -> Result<Option<String>> {
-        let Some(file) = file else {
-            return Ok(None);
-        };
-        if let Some(path)=self.file_cache.borrow().iter().find_map(|(path,id)|(*id==file).then(||path.clone())) {return Ok(Some(path))}
-        Ok(self.input_files()?.into_iter().find(|input| input.id == file).map(|input| input.path))
-    }
-    pub(super) fn position_native_binding(&self, row: &mut Binding, original: bool) -> Result<()> {
-        let Some(path) = self.native_source_path(row.file_id)? else {
-            return Ok(());
-        };
-        let mut value = serde_json::json!({"path":path,"line":row.line,"start_byte":row.start_byte,"end_byte":row.end_byte});
-        self.position_definition(&mut value, original)?;
-        row.line = value["line"].as_u64();
-        row.start_byte = value["start_byte"].as_u64();
-        row.end_byte = value["end_byte"].as_u64();
-        Ok(())
-    }
-    pub(super) fn position_native_function(
-        &self,
-        row: &mut Function,
-        original: bool,
-    ) -> Result<()> {
-        let Some(path) = self.native_source_path(row.file_id)? else {
-            return Ok(());
-        };
-        let mut value =
-            serde_json::json!({"path":path,"start_line":row.start_line,"end_line":row.end_line});
-        self.position_definition(&mut value, original)?;
-        row.start_line = value["start_line"].as_u64();
-        row.end_line = value["end_line"].as_u64();
+    pub(super) fn position_callable(&self, code: &mut crate::lua_boundary::CallableCode, original: bool) -> Result<()> {
+        if let Some(map) = self.sources(&code.path)? {
+            code.line = map.line(code.line, original);
+            code.last = map.line(code.last, original);
+        }
         Ok(())
     }
 }
@@ -554,43 +511,26 @@ impl Store {
 mod propagation_tests {
     use super::*;
     #[test]
-    fn trivia_updates_native_binding_bytes_and_function_line_ranges_without_model_writes() {
-        let path = std::env::temp_dir().join(format!(
-            "typeql-native-positions-{}.lua",
-            std::process::id()
-        ));
-        let before = "local function f()\n return 1\nend\nlocal x=f()\n";
+    fn trivia_updates_callable_positions_without_a_model_write() {
+        use crate::lua_boundary::{CallableCode, CallableKey};
+        let path = std::env::temp_dir().join(format!("typeql-callable-positions-{}.lua", std::process::id()));
+        let before = "local function f()\n return 1\nend\nreturn f\n";
         std::fs::write(&path, before).unwrap();
         let db = Store::memory().unwrap();
-        db.file(&path.to_string_lossy()).unwrap();
-        let end = before.find("\nlocal x").unwrap() as u64;
-        let id=db.evaluate(&serde_json::json!({"method":"bind","scope_id":999,"name":"f","path":path,"function":true,"start_line":1,"end_line":3,"line":1,"start_byte":0,"end_byte":end})).unwrap().as_u64().unwrap();
-        let binding: Binding = db.load(Role::Binding, &id).unwrap().unwrap();
-        let function_id = binding.target_id;
-        let binding_bytes = db.record_bytes(Role::Binding, &id).unwrap();
-        let function_bytes = db.record_bytes(Role::Function, &function_id).unwrap();
+        let path_str = path.to_string_lossy();
+        let key = CallableKey { module: "fixture".into(), selector: "namespace:[\"fixture\",\"f\"]".into() };
+        db.module_get(&key.module, &path_str).unwrap();
+        db.define_namespace_callable(&key, Some(CallableCode {
+            path: path_str.to_string(), line: 1, last: 3, parameters: Vec::new(),
+            vararg: false, fallbacks: Default::default(), documentation: None, opaque: false,
+        })).unwrap();
         db.commit().unwrap();
         db.start_command().unwrap();
         db.reset_request();
-        let prefix = "-- heading\n";
-        std::fs::write(&path, format!("{prefix}{before}")).unwrap();
-        db.file(&path.to_string_lossy()).unwrap();
-        let binding: Binding = db.load(Role::Binding, &id).unwrap().unwrap();
-        let function: Function = db.load(Role::Function, &function_id).unwrap().unwrap();
-        assert_eq!(
-            (binding.line, binding.start_byte, binding.end_byte),
-            (
-                Some(2),
-                Some(prefix.len() as u64),
-                Some(end + prefix.len() as u64)
-            )
-        );
-        assert_eq!((function.start_line, function.end_line), (Some(2), Some(4)));
-        assert_eq!(db.record_bytes(Role::Binding, &id).unwrap(), binding_bytes);
-        assert_eq!(
-            db.record_bytes(Role::Function, &function_id).unwrap(),
-            function_bytes
-        );
+        std::fs::write(&path, format!("-- heading\n{before}")).unwrap();
+        db.file(&path_str).unwrap();
+        let code = db.module_callable(&key).unwrap().unwrap();
+        assert_eq!((code.line, code.last), (2, 4));
         assert_eq!(db.stats()["object_writes"], 0);
         std::fs::remove_file(path).unwrap();
     }
@@ -601,7 +541,7 @@ mod propagation_tests {
         let before="local Model=p:dimension {name='Model',metrics={\n a=tq.returns(tq.String),\n b=tq.returns(tq.String),\n}}\n";
         std::fs::write(&path, before).unwrap();
         let db = Store::memory().unwrap();
-        let file = db.file(&path.to_string_lossy()).unwrap();
+        db.file(&path.to_string_lossy()).unwrap();
         let mut ids = Vec::new();
         for name in ["a", "b"] {
             let id = db.allocate().unwrap();

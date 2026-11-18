@@ -67,26 +67,16 @@ mod tests {
                 },
             )
             .unwrap();
-        let module = store
-            .selected_id(Role::Definition, "module:storage")
-            .unwrap();
         store
-            .save(
-                Role::Definition,
-                &module,
-                &crate::storage::facade::Definition::Module {
+            .save_module(&crate::storage::modules::ModuleRecord {
                     name: "storage".into(),
                     path: "/storage.lua".into(),
                     code: "test".into(),
-                    barrier_reads: vec![],
                     requires: vec![],
-                    value: None,
                     conservative: vec![],
                     exports: vec![],
-                    display_dimension: None,
-                    display_view: None,
-                },
-            )
+                    ..Default::default()
+                })
             .unwrap();
         let mut previous: Option<(String, CellId)> = None;
         for version in 0..3 {
@@ -256,19 +246,6 @@ pub(crate) enum PhysicalLiteral {
     Null, Bool(bool), Integer(i64), Unsigned(u64), Number(f64), String(String),
 }
 impl PhysicalLiteral {
-    pub(crate) fn from_json(value: &serde_json::Value) -> Result<Self> {
-        Ok(match value {
-            serde_json::Value::Null => Self::Null,
-            serde_json::Value::Bool(value) => Self::Bool(*value),
-            serde_json::Value::String(value) => Self::String(value.clone()),
-            serde_json::Value::Number(value) => {
-                if let Some(value) = value.as_i64() { Self::Integer(value) }
-                else if let Some(value) = value.as_u64() { Self::Unsigned(value) }
-                else { Self::Number(value.as_f64().filter(|n|n.is_finite()).ok_or("catalog literals must be finite")?) }
-            }
-            _ => return Err("catalog values must be scalar literals".into()),
-        })
-    }
     pub(crate) fn json(&self) -> serde_json::Value {
         match self {
             Self::Null => serde_json::Value::Null,

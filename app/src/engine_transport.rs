@@ -109,18 +109,18 @@ impl Transport {
         self.inventory_epoch += 1;
         self.project_store = u16::MAX;
     }
-    pub fn request(&mut self, mut call: Value, construction: bool) -> Result<Value, CoreError> {
-        // Semantic reads are barriers. Metadata/control traffic remains visible
-        // in the exchange and per-method counters.
+    pub fn request(&mut self, call: Value, construction: bool) -> Result<Value, CoreError> {
+        // Keep rejected semantic reads visible in the migration counters.
+        // A construction request never waits for an inferred result.
         if construction && construction_query(&call) {
             self.totals.construction_barriers += 1;
-            call["_construction_barrier"] = serde_json::json!(true);
             let method = format!(
                 "{}:{}",
                 call["operation"].as_str().unwrap_or(""),
                 call["method"].as_str().unwrap_or("")
             );
             *self.totals.construction_methods.entry(method).or_default() += 1;
+            return Err(CoreError::Invalid("semantic results are available only when inspecting a built model".into()));
         }
         self.exchange(call)
     }
@@ -292,7 +292,7 @@ fn construction_query(call: &Value) -> bool {
         "catalog" => call["method"] != "restore",
         "module_graph" => matches!(
             call["method"].as_str(),
-            Some("resolve" | "interface" | "resolve_member" | "check" | "diagnostics")
+            Some("resolve" | "interface" | "resolve_member" | "check" | "diagnostics" | "reference_view" | "type_facade" | "cell_identity" | "namespace_exports" | "namespace_catalog" | "editor_candidates" | "file_entries")
         ),
         _ => true,
     }

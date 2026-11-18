@@ -13,7 +13,7 @@ impl Graph {
             &json!({"scalar":{"method":"scalar_result","left":dtype,"null":semantics["null"]},
             "expression":formula,"formula":formula}),
             crate::metric_create::Draft {
-                project_id: Some(integer(&read(project)?["native_id"])?),
+                project_id: Some(project_native_id(project)?),
                 explicit_returns: true,
                 source: json!({"tag":"unit"}),
                 ..Default::default()
@@ -45,16 +45,20 @@ impl Graph {
         name: &str,
     ) -> Result<u64> {
         let reference = format!("@typeql:inspection:{}:{name}", receiver.facade);
-        self.member(
-            &json!({"kind":"member","ref":reference,"receiver":receiver.facade,
-            "name":name,"scope":request["scope"],"location":request["location"]}),
-        )?;
-        integer(&self.values[&reference])
+        use crate::lua_boundary::{DimensionInput, ExpressionSite, MemberConstruction};
+        let location = request.get("location").filter(|location| !location.is_null())
+            .map(|location| serde_json::from_value(location.clone()).map_err(|error| CoreError::Invalid(error.to_string())))
+            .transpose()?;
+        self.member_at(&mut MemberConstruction {
+            site: ExpressionSite { reference: reference.clone(), location, raw_result: false },
+            receiver: DimensionInput::Handle(receiver.facade), name: name.into(),
+            scope: Self::display_scope(request)?, access: None,
+        })?;
+        self.values[&reference].as_u64().ok_or_else(|| "expected an inspection reference".into())
     }
 
     pub(in crate::module_graph) fn resolve_member(&mut self, request: &Value) -> Result<Value> {
         let receiver = self.expression(&request["receiver"])?;
-        if request["_construction_barrier"]==true {self.observe_lookup(request, &receiver, false)?;}
         let (response, candidates) = self.lookup_record(request, &receiver, "resolve")?;
         let selected = response["value"]["candidates"]
             .as_array()
@@ -77,7 +81,6 @@ impl Graph {
 
     pub(in crate::module_graph) fn member_interface(&mut self, request: &Value) -> Result<Value> {
         let receiver = self.interface_receiver(request)?;
-        if request["_construction_barrier"]==true {self.observe_lookup(request, &receiver, true)?;}
         let raw = (receiver.raw != 0).then(||crate::catalog::metric_data(receiver.raw)).transpose()?;
         let (catalogue, candidates) = self.lookup_record(request, &receiver, "interface")?;
         let catalogue = &catalogue["value"];

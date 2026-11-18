@@ -20,8 +20,6 @@ macro_rules! tables {
         $normal!(crate::storage::LOOKUP, Other, reset);
         $normal!(crate::storage::FORMULAS, Other, reset);
         $normal!(crate::storage::FORMULA_KEYS, Other, reset);
-        $multi!(crate::storage::NAMES, Other, reset);
-        $normal!(crate::storage::SELECTORS, Other, reset);
         $normal!(crate::storage::TYPE_KEYS, Other, reset);
         $normal!(crate::storage::modules::MODULES, Other, reset);
     };

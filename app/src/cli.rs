@@ -3,120 +3,49 @@ use crate::{
     workspace::Workspace,
 };
 use serde_json::{json, Map, Value};
-use std::{fs, path::Path, time::Instant};
-fn path_parts(path: &str) -> Result<Vec<&str>> {
-    let parts: Vec<_> = path.split('.').collect();
-    if parts.iter().any(|p| {
-        p.is_empty()
-            || !p
-                .chars()
-                .enumerate()
-                .all(|(i, c)| c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit()))
-    }) {
-        return Err(format!("invalid model path: {path}"));
-    }
-    Ok(parts)
-}
-fn resolve(b: &mut Bridge, registry: &Value, path: &str, entrypoint: &str) -> Result<Value> {
-    let mut parts = path_parts(path)?;
-    if parts.len() > 1 && parts[0] == entrypoint.split('.').next().unwrap_or("") {
-        parts.remove(0);
-    }
-    let mut v = b.get(registry, parts[0])?;
-    if v.is_null() {
-        for group in ["dimensions", "metrics", "base", "tables"] {
-            let g = b.get(registry, group)?;
-            if !g.is_null() {
-                v = b.get(&g, parts[0])?;
-                if !v.is_null() {
-                    break;
-                }
-            }
-        }
-    }
-    for p in &parts[1..] {
-        if v.is_null() {
-            break;
-        }
-        v = b.get(&v, *p)?;
-    }
-    if v.is_null() {
-        Err(format!("unknown model: {path}"))
-    } else {
-        Ok(v)
-    }
-}
+use std::{fs, path::Path};
 fn next<'a>(args: &'a [String], i: &mut usize) -> Result<&'a str> {
     *i += 1;
     args.get(*i)
         .map(String::as_str)
         .ok_or_else(|| "missing option value".into())
 }
-fn inspect(b: &mut Bridge, r: &Value, w: &Workspace, args: &[String]) -> Result<Value> {
-    let name = args.first().ok_or("inspect requires MODEL")?;
-    let mut model = resolve(b, r, name, &w.entrypoint)?;
-    let mut filters = vec![];
-    let mut as_json = false;
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--json" => as_json = true,
-            "--filter" => {
-                let f = next(args, &mut i)?;
-                let (key, raw) = f
-                    .split_once('=')
-                    .filter(|(_, v)| !v.is_empty())
-                    .ok_or("expected FIELD=VALUE")?;
-                let mut field = model.clone();
-                for part in path_parts(key)? {
-                    field = b.get(&field, part)?;
-                }
-                let value = serde_json::from_str::<Value>(raw)
-                    .ok()
-                    .filter(|v| v.is_boolean() || v.is_number())
-                    .unwrap_or(json!(raw));
-                let predicate = b.method(&field, "eq", vec![value])?;
-                model = b.method(&model, "filter", vec![predicate])?;
-                filters.push(f.to_owned())
-            }
-            v => return Err(format!("unknown inspect option: {v}")),
-        }
-        i += 1;
+fn inspect_saved(w: Workspace, name: &str, as_json: bool) -> Result<Value> {
+    let selector = if name.ends_with(".lua") {
+        json!({"path":crate::platform::normalized(&w.root.join(name))})
+    } else {
+        let (namespace, name) = name.rsplit_once('.').filter(|(ns, name)| !ns.is_empty() && !name.is_empty())
+            .ok_or("inspect requires a saved Lua file or a namespace-qualified name")?;
+        json!({"namespace":namespace,"name":name})
+    };
+    let model = crate::model_builder::ModelBuilder::shared(w)?;
+    let view = model.execute_saved("inspect_model", json!({"selector":selector}), None, || false)?;
+    if as_json { return Ok(view); }
+    let (label, entries) = if view["kind"] == "dimension" {
+        (view["dimension"]["type"]["name"].as_str(), view["columns"].as_array())
+    } else {
+        (view["type"]["name"].as_str(), view["metrics"].as_array())
+    };
+    let mut output = format!("{}\nType: {}\n", name, label.unwrap_or("?"));
+    for entry in entries.into_iter().flatten() {
+        let kind = entry["type"]["name"].as_str().or_else(|| entry["typeLabel"].as_str()).unwrap_or("?");
+        let name = entry["name"].as_str().unwrap_or("?");
+        output.push_str(&format!("  {name} : {kind}\n"));
     }
-    let info = b.request(json!({"op":"interface","object":model}))?;
-    if as_json {
-        return Ok(info);
-    }
-    let mut s = format!("Model: {name}\n");
-    for f in filters {
-        s += &format!("Filter: {f}\n")
-    }
-    s += &format!("Type:  {}\n", info["type"].as_str().unwrap_or("?"));
-    for (key, title) in [
-        ("metrics", "Metrics"),
-        ("functions", "Functions"),
-        ("common_functions", "Common functions"),
-    ] {
-        let entries = info[key].as_array().ok_or("invalid interface")?;
-        s += &format!("\n{title} ({})\n", entries.len());
-        for e in entries {
-            let name = e["name"].as_str().unwrap_or("?");
-            if key == "metrics" {
-                s += &format!(
-                    "  {name} : {}\n",
-                    e["error"].as_str().or(e["type"].as_str()).unwrap_or("?")
-                )
-            } else {
-                s += &format!(
-                    "  {name}{}  [{}]\n",
-                    if e["kind"] == "operator" { "" } else { "()" },
-                    e["capability"].as_str().unwrap_or("?")
-                )
-            }
-        }
-    }
-    Ok(json!(s))
+    Ok(Value::String(output))
 }
+
+fn inspect(w: Workspace, args: &[String]) -> Result<Value> {
+    match args {
+        [name] => inspect_saved(w, name, false),
+        [name, option] if option == "--json" => inspect_saved(w, name, true),
+        _ if args.iter().any(|option| option == "--filter") => {
+            Err("The --filter option was removed. Inspect a filtered dimension returned by a saved Lua file.".into())
+        }
+        _ => Err("usage: typeql inspect FILE.lua|NAMESPACE.NAME [--json]".into()),
+    }
+}
+
 fn export_group(b: &mut Bridge, g: &Value) -> Result<Value> {
     let project = b.get(g, "project")?;
     let tables = b.get(g, "tables")?;
@@ -257,80 +186,6 @@ fn specs(w: &Workspace, args: &[String]) -> Result<Value> {
     }
     Ok(json!({"tests":total,"failures":failed}))
 }
-fn measured(b: &mut Bridge, r: &Value, arguments: Value) -> Result<(Value, Value)> {
-    let before = b.request(json!({"op":"diagnostics"}))?;
-    let start = Instant::now();
-    let data = b.invoke_data("typeql.explorer", "run", vec![r.clone(), arguments])?;
-    let wall = start.elapsed().as_secs_f64() * 1000.;
-    let after = b.request(json!({"op":"diagnostics"}))?;
-    Ok((
-        data.clone(),
-        json!({"wall_ms":wall,"result_bytes":data.to_string().len(),"before":before,"after":after}),
-    ))
-}
-fn benchmark(b: &mut Bridge, r: &Value, args: &[String], load_ms: f64) -> Result<Value> {
-    let path = args
-        .first()
-        .ok_or("benchmark requires MODEL [SNAPSHOT_FILE]")?;
-    if args.len() > 2 {
-        return Err("benchmark requires MODEL [SNAPSHOT_FILE]".into());
-    }
-    let mut phases = Map::new();
-    phases.insert(
-        "model".into(),
-        json!({"wall_ms":load_ms,"after":b.request(json!({"op":"diagnostics"}))?}),
-    );
-    let (graph, phase) = measured(b, r, json!(["--graph"]))?;
-    phases.insert("graph".into(), phase);
-    let mut description = Value::Null;
-    for i in 0..3 {
-        let (v, p) = measured(b, r, json!([path, "--inspect"]))?;
-        description = v;
-        phases.insert(format!("description_{i}"), p);
-    }
-    let (resource, p) = measured(
-        b,
-        r,
-        json!(["--explorer", json!({"method":"resource"}).to_string()]),
-    )?;
-    phases.insert("resource".into(), p);
-    let order: Vec<_> = resource["namespaces"]
-        .as_array()
-        .ok_or("resource namespaces")?
-        .iter()
-        .map(|n| n["name"].clone())
-        .collect();
-    let options = json!({"kind":"graph","depth":1,"direction":"out","query":"","order":order});
-    let (opened, p) = measured(
-        b,
-        r,
-        json!([
-            "--explorer",
-            json!({"method":"open","selector":{"path":path},"options":options}).to_string()
-        ]),
-    )?;
-    phases.insert("open".into(), p);
-    for i in 0..5 {
-        let request = json!({"method":"open","selector":{"path":path},"options":options});
-        let (_, p) = measured(b, r, json!(["--explorer", request.to_string()]))?;
-        phases.insert(format!("view_{i}"), p);
-    }
-    for kind in ["graph", "types"] {
-        let request = json!({"method":"open","selector":{"path":path},"options":{"kind":kind,"focus":opened["root"],"depth":1,"direction":"out","order":order}});
-        let (_, p) = measured(b, r, json!(["--explorer", request.to_string()]))?;
-        phases.insert(format!("expanded_{kind}"), p);
-    }
-    if let Some(file) = args.get(1) {
-        fs::write(
-            file,
-            json!({"graph":graph,"description":description}).to_string(),
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    Ok(
-        json!({"path":path,"phases":phases,"timing":"wall includes bridge transport; native CPU, Lua CPU/memory, operation and cache counters are explicit runtime diagnostics"}),
-    )
-}
 pub fn run(command: &str, args: &[String]) -> Result<i32> {
     let w = Workspace::discover()?;
     if command == "lock" {
@@ -365,11 +220,20 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         if as_json {println!("{compiled}")} else {println!("{}",compiled["sql"].as_str().ok_or("SQL compiler returned no SQL")?)}
         return Ok(0);
     }
-    if command == "preview" && args.first().is_some_and(|arg|arg=="--explorer" || arg=="--compile")
-        && (args.first().is_some_and(|arg|arg=="--compile") || args.get(1).and_then(|arg|serde_json::from_str::<Value>(arg).ok()).is_some_and(|packet|packet["method"]=="display")) {
-        let model=crate::model_builder::ModelBuilder::shared(w)?;
-        println!("{}",model.execute_saved("explorer",json!({"args":args}),None,||false)?);
+    if command == "preview" {
+        let result = match args {
+            [name, mode] if mode == "--inspect" => inspect_saved(w, name, true)?,
+            [mode, _] if mode == "--explorer" || mode == "--compile" => {
+                let model = crate::model_builder::ModelBuilder::shared(w)?;
+                model.execute_saved("explorer", json!({"args":args}), None, || false)?
+            }
+            _ => return Err("usage: typeql preview FILE.lua|NAMESPACE.NAME --inspect".into()),
+        };
+        println!("{result}");
         return Ok(0);
+    }
+    if command == "benchmark" {
+        return Err("The legacy Explorer benchmark has been removed.".into());
     }
     if command == "doctor" {
         let read_json = |path| {
@@ -383,7 +247,9 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         );
         return Ok(0);
     }
-    let result = if command == "test" {
+    let result = if command == "inspect" {
+        inspect(w, args)?
+    } else if command == "test" {
         specs(&w, args)?
     } else if command == "fixtures" {
         fixtures(&w, args.first().ok_or("fixtures requires MODULE")?)?
@@ -422,17 +288,9 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
             b.invoke("typeql.conformance", "assert_matches", data)?;
             json!("physical schema conforms to the TypeQL storage contract")
         } else {
-            if command == "benchmark" {
-                b.request(json!({"op":"diagnostics"}))?;
-            }
-            let start = Instant::now();
             let r = b.request(json!({"op":"load"}))?;
-            let ms = start.elapsed().as_secs_f64() * 1000.;
             match command {
-                "inspect" => inspect(&mut b, &r, &w, args)?,
                 "schema" => schema(&mut b, &r)?,
-                "preview" => b.invoke_data("typeql.explorer", "run", vec![r, json!(args)])?,
-                "benchmark" => benchmark(&mut b, &r, args, ms)?,
                 _ => return Err(format!("unknown command: {command}")),
             }
         }

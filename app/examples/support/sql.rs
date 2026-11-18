@@ -284,6 +284,11 @@ impl VisitorMut for Translate {
             } => {
                 **left = expr(&format!("(1.0 * {left})"));
             }
+            Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("CONTAINS") => {
+                let a = args(f);
+                assert_eq!(a.len(), 2);
+                *e = expr(&format!("(INSTR({}, {}) > 0)", a[0], a[1]));
+            }
             Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("COUNT_IF") => {
                 let a = args(f);
                 assert_eq!(a.len(), 1);

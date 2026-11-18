@@ -22,10 +22,7 @@ pub(super) fn handle(kind: &str, value: &impl serde::Serialize) -> Result<u64> {
 }
 pub(super) fn source_symbol(cell:&CellId,_proposed:&str)->Result<String> {Ok(format!("cell_{}",cell.0))}
 pub(super) fn definition(id: u64, value: Value) -> Result<()> {
-    crate::context::with(|c| {
-        c.store.evaluate(&json!({"method":"definition_put","id":id,"definition":value}))
-    })?;
-    Ok(())
+    crate::context::with(|c| c.store.write_definition(id, value))
 }
 pub(super) fn scalar(key: &str, null: &str) -> Value {
     json!({"method":"scalar_result","left":key,"null":(null)})
@@ -87,11 +84,13 @@ pub(super) fn complete(formula: CellFormula) -> Result<CellId> {
 /// reference does not compute a cell and cannot create a diagnostic from an
 /// obsolete facade. Structural helper cells inherit the enclosing constructor's
 /// source metadata when their Error reaches that result.
-pub(super) fn complete_record(record:&Value,formula:CellFormula)->Result<CellId> {
+pub(super) fn complete_at(
+    formula: CellFormula, location: &Value, related: &Value, owner: Option<&str>, name: &str,
+) -> Result<CellId> {
     let scope=if formula.operation=="formula" {formula.inputs.first().and_then(|input|if let crate::storage::CellInput::Cell(cell)=input {Some(cell.0.clone())}else{None}).unwrap_or_default()}else{String::new()};
     let selection=matches!(formula.operation.as_str(),"member"|"lookup-read").then(||formula.clone());
     let cell=complete(formula)?;
-    let mut metadata=json!({"diagnostic":record["location"],"related":record["related"]});
+    let mut metadata=json!({"diagnostic":location,"related":related});
     if let Some(formula)=selection {
         if matches!(crate::context::with(|c|c.store.cell_result_required(&cell))?.value,crate::semantic_plan::values::Value::Error(ref cause) if cause.starts_with("ambiguous metric")) {
             let mut evaluator=cell_evaluator()?;
@@ -107,8 +106,8 @@ pub(super) fn complete_record(record:&Value,formula:CellFormula)->Result<CellId>
             metadata["related"]=json!(related);
         }
     }
-    if let Some(module)=record["declared_by"].as_str() {metadata["declared_by"]=json!(module);}
-    crate::context::with(|c|c.store.cell_publish_error(&cell,&metadata,&scope,record["name"].as_str().unwrap_or("")))?;
+    if let Some(module)=owner {metadata["declared_by"]=json!(module);}
+    crate::context::with(|c|c.store.cell_publish_error(&cell,&metadata,&scope,name))?;
     Ok(cell)
 }
 pub(crate) fn cell_evaluator()->Result<crate::semantic_plan::saved::Evaluator> {
@@ -128,12 +127,6 @@ pub(crate) fn cell_evaluator()->Result<crate::semantic_plan::saved::Evaluator> {
 #[cfg(test)]
 pub(super) fn cell_type_hash(cell: &CellId) -> Result<String> {
     Ok(crate::context::with(|c| c.store.cell_result_required(cell))?.type_hash)
-}
-/// Nominal identity is the namespace binding and domain. Execution ownership
-/// remains Name metadata and never changes an exported alias's identity.
-pub(super) fn metric_declaration_key(record:&Value,domain:&CellId)->Result<crate::semantic_plan::identity::MetricDeclKey> {
-    if record["kind"]!="field" && !(record["kind"]=="formula" && record["declaration"]==true) {return Err(CoreError::Internal("nominal key requested for a non-declaration".into()))}
-    Ok(crate::semantic_plan::identity::MetricDeclKey {namespace:text(&record["namespace"])?.into(),name:text(&record["name"])?.into(),domain:crate::context::with(|c|c.store.cell_dimension_domain(domain))?.ok_or("metric domain must be a dimension")?.key()?})
 }
 #[cfg(test)]
 pub(super) fn shape_type_hash(formula: &CellFormula) -> Result<String> {
@@ -452,7 +445,3 @@ pub(super) fn type_facade(
     Ok(id)
 }
 
-pub(super) fn decode_plans(value: Value) -> Result<Vec<crate::catalog::Plan>> {
-    serde_json::from_value(value)
-        .map_err(|e| CoreError::Invalid(format!("invalid plan declaration: {e}")))
-}

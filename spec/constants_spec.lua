@@ -12,7 +12,7 @@ local function rows()
   return p,R
 end
 describe('Lua constants',function()
-  it.skip('constructs owned tuple and pair values with exact falsy literals',"step 5: owned Product public type DTO materialization missing SDK definition in the full Lua suite; restore exact falsy literal and positional metadata assertions",function()
+  it('constructs owned tuple and pair values with exact falsy literals',function()
     local tuple=tq.tuple{amount=0,flag=false,note=''}
     expect.equal(tq.type_of(tuple),tq.product{amount=S.literal(0,tq.Number),flag=tq.False,note=S.literal('',tq.String)})
     expect.falsy(tq.source_of(tuple))
@@ -23,7 +23,7 @@ describe('Lua constants',function()
     expect.equal(tq.type_of(borrowed(0,false)),S.literal(0,tq.Number)*tq.False)
   end)
 
-  it.skip('keeps exact source-free tuple values including false and empty strings',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
+  it('keeps exact source-free tuple values including false and empty strings',function()
     local v=tq.tuple{amount=0,currency='usd',flag=false,note=''}
     exact(v.amount,0);exact(v.currency,'usd');exact(v.flag,false);exact(v.note,'')
     expect.falsy(tq.source_of(v))
@@ -32,7 +32,9 @@ describe('Lua constants',function()
     expect.equal(tq.type_of(0),S.literal(0,tq.Number))
     expect.equal(tq.type_of(false),tq.False)
     expect.equal(tq.type_of(''),S.literal('',tq.String))
-    local ns=tq.namespace('ConstantCase');ns.anchor=nil;local zero=ns.anchor:is():choose(0,0)
+    local unit=tq.Unit.with_namespace(tq.file_namespace('constant_case'))
+    unit.anchor=nil
+    local zero=unit.anchor:is():choose(0,0)
     expect.truthy(S.subtype(tq.type_of(zero:case{{false,1},default=0}),tq.Number))
   end)
   it.skip('accepts mixed tuples in either field order and binds constant declarations',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()

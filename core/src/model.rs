@@ -39,7 +39,7 @@ impl Source {
         }
     }
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Column<T = String> {
     pub name: String,
     #[serde(default)]
@@ -66,7 +66,7 @@ pub struct Physical {
     pub nullable: Option<bool>,
     pub grain: Option<Value>,
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Plan<T = String, S = Source> {
     pub id: Id,
     pub tag: String,
@@ -90,8 +90,6 @@ pub struct Plan<T = String, S = Source> {
     #[serde(default)]
     pub rows: Vec<BTreeMap<String, Value>>,
     pub result_source: Option<S>,
-    #[serde(default)]
-    pub variants: Vec<BTreeMap<String, String>>,
     #[serde(default)]
     pub projections: BTreeMap<String, BTreeMap<String, String>>,
 }

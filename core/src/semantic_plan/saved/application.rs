@@ -241,6 +241,7 @@ impl Evaluator {
             })),
             source,
             dynamic,
+            parameter: false,
         };
         let output = kernel::apply(
             &mut self.sets,

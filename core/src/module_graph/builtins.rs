@@ -33,22 +33,24 @@ impl Graph {
         }
         Ok(())
     }
-    pub(super) fn register_builtins(&self, record: &Value) -> Result<()> {
-        let Some(entries) = record["builtins"].as_array() else {
-            return Ok(());
-        };
+    pub(crate) fn seed_sdk(&self, seed: &crate::lua_boundary::SdkSeed) -> Result<()> {
+        crate::context::with_sets(|sets| {
+            for node in &seed.sets { sets.insert(node.clone())?; }
+            Ok(())
+        })?;
+        self.register_builtins(seed.builtins.clone())
+    }
+    pub(super) fn register_builtins(&self, entries: Vec<crate::lua_boundary::BuiltinDeclaration>) -> Result<()> {
         self.load_builtins()?;
         let mut cached = self.builtins.borrow_mut();
         let metadata = cached.as_mut().unwrap();
         let mut changed = false;
-        for entry in entries {
-            let Some(name) = entry["name"].as_str().filter(|name| !name.is_empty()) else {
-                continue;
-            };
-            if metadata.entries.get(name) == Some(entry) {
-                continue;
-            }
-            let cell = type_cell(text(&entry["key"])?, &self.named_types)?;
+        for declaration in entries {
+            let name = declaration.name.as_str();
+            if name.is_empty() { continue; }
+            let entry = json!(declaration);
+            if metadata.entries.get(name) == Some(&entry) { continue; }
+            let cell = type_cell(&declaration.key, &self.named_types)?;
             crate::context::with(|c| {
                 c.store.cell_bind(
                     "@sdk",

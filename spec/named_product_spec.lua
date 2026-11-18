@@ -7,7 +7,7 @@ tq.use(projection_ns)
 tq.use("LogicalProductMethods")
 
 describe('Named Cartesian products',function()
-  it.skip('projects logical dimension products without physical bindings',"step 5: physical fixture requires explicit target bindings",function()
+  it('projects logical dimension products without physical bindings',function()
     local ns=tq.namespace('LogicalDimensionProducts')
     ns.A=tq.dimension(tq.Number)
     ns.B=tq.dimension(tq.String)
@@ -23,7 +23,7 @@ describe('Named Cartesian products',function()
     expect.truthy(S.equal(tq.type_of(record.buyer),ns.A))
     expect.truthy(S.equal(tq.type_of(record.details.flag:not_()),tq.Bool))
     expect.truthy(S.equal(tq.type_of((tq.Number*tq.String).left:floor()),tq.Integer))
-    expect.raises('explicit SQL bindings',function() return tq.compile_sql(record.buyer) end)
+    expect.raises('no explicitly selected physical implementation',function() return tq.compile_sql(record.buyer) end)
     expect.truthy(S.equal(tq.type_of(record.seller),ns.A))
     expect.truthy(S.equal(tq.type_of(record.details.flag),tq.Bool))
     local static=tq.product{flag=tq.Bool,missing=tq.type_of(nil)}
@@ -59,10 +59,11 @@ describe('Named Cartesian products',function()
     expect.equal(S.state(tq.Hour).definition,hour_definition)
     local N=require('typeql.native')
     local definitions=require('typeql.runtime.definitions')
+    local declarations=require('typeql.runtime.declarations')
     local left=S.alias(tq.String,'LeftCode',{path='left-code.lua',line=3})
     local right=S.alias(tq.String,'RightCode',{path='right-code.lua',line=9})
     local product=tq.product{left=left,right=right}
-    local id=definitions.publish(product)
+    local id=declarations.type_facade(product)
     local saved=N.request{operation='storage',method='definition_get',id=id}
     local first=N.request{operation='storage',method='definition_get',id=saved.shape.fields[1].dtype}
     local second=N.request{operation='storage',method='definition_get',id=saved.shape.fields[2].dtype}
@@ -74,7 +75,7 @@ describe('Named Cartesian products',function()
     expect.equal(again,id)
     local rebuilt=N.request{operation='storage',method='definition_get',id=again}
     for i=1,2 do expect.equal(rebuilt.shape.fields[i].dtype,saved.shape.fields[i].dtype) end
-    local nested=definitions.publish(tq.product{codes=product,stamp=tq.Hour})
+    local nested=declarations.type_facade(tq.product{codes=product,stamp=tq.Hour})
     definitions.begin_request()
     local restored=S.state(definitions.get(nested)).fields
     local codes=S.state(restored[1].type).fields

@@ -81,14 +81,6 @@ describe('Dimension and independent metric core', function()
     assert.truthy(tq.is_subtype(combined,Deals))
     local report=tq.result('Different facts',{{'total',Deals.amount:sum()}})
     assert.falsy(tq.is_subtype(report,Deals))
-    local graph=require('typeql.relationship_graph').build{project=p,base={Deals=Deals},dimensions={Selected=selected,Expensive=expensive}}
-    local ids={}
-    for _,node in ipairs(graph.nodes) do if node.path then ids[node.path]=node.id end end
-    local edges={}
-    for _,edge in ipairs(graph.typeEdges) do edges[edge.source..'>'..edge.target]=true end
-    assert.truthy(edges[ids['dimensions.Expensive']..'>'..ids['dimensions.Selected']])
-    assert.truthy(edges[ids['dimensions.Selected']..'>'..ids['base.Deals']])
-    assert.falsy(edges[ids['dimensions.Expensive']..'>'..ids['base.Deals']])
     local A,B=sets.base('SubsetA'),sets.base('SubsetB')
     local union=sets.refine('FilteredUnion',A|B)
     assert.truthy(sets.subtype(union,A|B))
@@ -111,15 +103,7 @@ describe('Dimension and independent metric core', function()
     assert.equal(sets.name(tq.type_of(expensive)),'ExpensiveDeals')
     local combined=tq.one_of({cheap,expensive},{name='SelectedDeals'})
     assert.truthy(tq.compile_sql(combined))
-    local graph=require('typeql.relationship_graph').build{project=p,dimensions={Deals=Deals,SelectedDeals=combined}}
-    local ids,counts={},{}
-    for _,node in ipairs(graph.nodes) do ids[node.name]=node.id;counts[node.name]=(counts[node.name] or 0)+1 end
-    for _,name in ipairs{'Deals','CheapDeals','ExpensiveDeals','SelectedDeals'} do assert.equal(counts[name],1,name) end
-    local edges={}
-    for _,edge in ipairs(graph.typeEdges) do edges[edge.source..'>'..edge.target]=true end
-    assert.truthy(edges[ids.CheapDeals..'>'..ids.SelectedDeals])
-    assert.truthy(edges[ids.ExpensiveDeals..'>'..ids.SelectedDeals])
-    assert.truthy(edges[ids.SelectedDeals..'>'..ids.Deals])
+
   end)
   it.skip('declares overlapping nominal subtypes with compatible identities',"step 6: legacy nominal parent/as_type validation does not produce the expected cannot-prove rejection; restore semantic type validation",function()
     local p=tq.project()

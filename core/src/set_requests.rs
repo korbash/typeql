@@ -1,28 +1,5 @@
 //! Set request decoding belongs above the pure set algorithms.
 use serde_json::{json, Value};
-/// Decode type syntax at the same boundary as expression syntax. Metadata and
-/// native keys are results; the Lua adapter supplies only operations and inputs.
-pub(crate) fn type_expression(value: &Value) -> Result<Value, crate::CoreError> {
-    crate::context::with_sets(|engine| {
-        for node in value["nodes"].as_array().into_iter().flatten() {
-            engine.insert(
-                serde_json::from_value(node.clone())
-                    .map_err(|e| crate::CoreError::Invalid(format!("invalid set node: {e}")))?,
-            )?;
-        }
-        Ok(())
-    })?;
-    let mut request = value.clone();
-    request["method"] = value["$typeql_set"].clone();
-    request.as_object_mut().unwrap().remove("$typeql_set");
-    let result = evaluate(&request)?;
-    let result = &result["value"];
-    Ok(if result.is_string() {
-        result.clone()
-    } else {
-        result["type"].clone()
-    })
-}
 pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     let mut resolved = request.clone();
     crate::catalog::resolve(&mut resolved)?;

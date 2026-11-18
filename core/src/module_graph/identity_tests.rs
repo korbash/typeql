@@ -1,4 +1,10 @@
 use super::*;
+pub(super) fn append_fixture(engine: &crate::Engine, packet: Value) -> Result<Value> {
+    let batch = serde_json::from_value(packet).map_err(|error| CoreError::Invalid(error.to_string()))?;
+    engine.name_facts(batch, false)?;
+    Ok(json!(true))
+}
+
 pub(super) fn proven_fixture(mut value:Value) -> Value {
     use crate::semantic_plan::identity::{BaseIdentity,BuiltinKind};
     let keys=[("string",BuiltinKind::String),("number",BuiltinKind::Number),("null",BuiltinKind::Null),("record",BuiltinKind::Record),("time",BuiltinKind::Time),("duration",BuiltinKind::Duration),("calendar",BuiltinKind::CalendarDuration)].into_iter().map(|(key,kind)|(key,BaseIdentity::Builtin(kind).key().unwrap())).collect::<BTreeMap<_,_>>();
@@ -31,7 +37,7 @@ fn conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbac
     use crate::semantic_plan::{identity::{BaseIdentity,BuiltinKind},values::{StaticType,Value as OwnedValue}};
     let boolean=BaseIdentity::Builtin(BuiltinKind::Bool).key().unwrap();
     let mut engine=crate::Engine::memory().unwrap();engine.command("begin").unwrap();
-    engine.request(proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+    append_fixture(&engine,proven_fixture(json!({"operation":"module_graph","method":"append","records":[
         {"kind":"project","ref":"@typeql:p","model":true,"sets":[
             {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
             {"key":"number","tag":"atom","name":"Number","primitive":"number"},
@@ -47,8 +53,9 @@ fn conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbac
         {"kind":"field","ref":"@typeql:missing","project":"@typeql:p","domain":"@typeql:row","name":"missing","returns":"null","null":"null","lowered":true}
     ]}))).unwrap();
     engine.with(||crate::context::with(|c|->Result<()> {
-        let mut graph=c.module_graph.borrow_mut();graph.flush()?;
-        graph.formula(&json!({"kind":"sdk","name":"literal","ref":"@typeql:nil-export","project":"@typeql:p","value":{"kind":"nil","value":null}}))?;
+        let mut graph=c.module_graph.borrow_mut();
+        graph.sdk(serde_json::from_value(json!({"name":"literal","ref":"@typeql:nil-export","value":{"kind":"nil","value":null}}))
+            .map_err(|error| CoreError::Invalid(error.to_string()))?, false)?;
         let exported=graph.reference_cell(&json!("@typeql:nil-export"))?;
         let formula=c.store.cell_formula(&exported)?.unwrap();assert_eq!(formula.operation,"formula");
         let crate::storage::CellInput::Cell(body)=&formula.inputs[1] else{panic!("literal body")};
@@ -65,7 +72,7 @@ fn conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbac
             assert_eq!(field["name"],name,"ordinary fields retain the immutable logical column without a row catalogue");
             let cell=complete(CellFormula {operation:"member".into(),inputs:vec![crate::storage::CellInput::Cell(domain.clone()),crate::storage::CellInput::Cell(selected)],literals:Value::Null})?;
             let facade=graph.cell_view(&cell,None)?;
-            graph.cells.insert(facade,cell);graph.values.insert(format!("@typeql:input-{name}"),json!(facade));
+            graph.cells.insert(facade,cell);graph.values.insert(format!("@typeql:input-{name}"),AddressValue::Handle(facade));
         }
         Ok(())
     })).unwrap();
@@ -73,12 +80,11 @@ fn conditional_construction_dtos_keep_owned_member_contracts_and_literal_fallbac
         let mut graph=c.module_graph.borrow_mut();
         let call=|graph:&mut Graph,input:&Value,name:&str,arguments:Value,result:&str|->Result<()> {
             let receiver=graph.expression(input)?;
-            let facade=handle("conditional-regression-method",&(&receiver.cell,name))?;
-            let mut dto=formulas::read(receiver.facade)?;
-            dto["syntax"]["method_name"]=json!(name);dto["syntax"]["method_receiver"]=json!(receiver.facade);
-            definition(facade,dto)?;
-            graph.cells.insert(facade,receiver.cell);
-            graph.formula(&json!({"kind":"call","ref":result,"callee":facade,"arguments":arguments}))
+            let facade = crate::context::with(|c| c.view_id());
+            graph.cells.insert(facade, receiver.cell.clone());
+            graph.expressions.insert(facade, formulas::Expression { method: Some(name.into()), ..receiver });
+            graph.call(serde_json::from_value(json!({"ref":result,"callee":facade,"arguments":arguments}))
+                .map_err(|error| CoreError::Invalid(error.to_string()))?, false)
         };
         for (name,kind,literal) in [("amount","number",json!(0)),("flag","boolean",json!(false)),("text","string",json!("")),("missing","number",json!(0))] {
             call(&mut graph,&json!(format!("@typeql:input-{name}")),"coalesce",json!([{"kind":kind,"value":literal}]),&format!("@typeql:result-{name}"))?;
@@ -134,8 +140,7 @@ fn declarations(engine: &mut crate::Engine, line: u32, reversed: bool) -> Vec<Va
             "declared_by":format!("models.{module}"),"location":{"path":format!("models/{module}.lua"),"line":line+1}}),
         );
     }
-    engine
-        .request(proven_fixture(json!({"operation":"module_graph","method":"append","records":records})))
+    append_fixture(engine, proven_fixture(json!({"operation":"module_graph","method":"append","records":records})))
         .unwrap();
     ["a", "a:field", "b", "b:field"].into_iter().map(|reference| {
         let id = engine.request(json!({"operation":"module_graph","method":"resolve","value":format!("@typeql:{reference}")})).unwrap();
@@ -175,7 +180,8 @@ fn independent_runs_and_positions_preserve_cell_identity() {
     }
     for (namespace,index) in [("models.a",0),("models.b",2)] {
         let reference=json!({"$typeql_name":{"namespace":namespace,"name":"Status"}});
-        assert_eq!(engine.request(json!({"operation":"module_graph","method":"cell_identity","value":reference})).unwrap(),before[index]["cell"]);
+        let actual = engine.cell_identity(serde_json::from_value(reference.clone()).unwrap()).unwrap();
+        assert_eq!(actual.0, before[index]["cell"]);
         engine.with(||crate::context::with(|c| {
             let graph=c.module_graph.borrow();let input=graph.reference_cell(&reference).unwrap();
             assert_ne!(input.0,before[index]["cell"].as_str().unwrap());
@@ -256,11 +262,11 @@ fn shared_error_cells_preserve_each_references_original_cause() {
     engine.with(|| crate::context::with(|c| {
         let mut graph = c.module_graph.borrow_mut();
         for (reference, cause, line) in [("@typeql:first", "missing-first", 1), ("@typeql:second", "missing-second", 2)] {
-            graph.reject(&json!({"kind":"module","ref":reference,"location":{"path":"errors.lua","line":line}}), CoreError::Invalid(cause.into()))?;
+            graph.reject_module(Some(reference), crate::lua_boundary::DeclarationLocation { path:"errors.lua".into(), line }, None, None, cause)?;
         }
         Ok::<_, CoreError>(())
     })).unwrap();
-    engine.request(json!({"operation":"module_graph","method":"append","records":[
+    append_fixture(&engine,json!({"operation":"module_graph","method":"append","records":[
         {"kind":"member","ref":"@typeql:first-member","receiver":"@typeql:first","name":"value","location":{"path":"errors.lua","line":3}},
         {"kind":"member","ref":"@typeql:second-member","receiver":"@typeql:second","name":"value","location":{"path":"errors.lua","line":4}},
         {"kind":"member","ref":"@typeql:first-dependent","receiver":"@typeql:first-member","name":"next","location":{"path":"errors.lua","line":5}},
@@ -291,11 +297,7 @@ fn error_results_distinguish_causes_and_ignore_declaration_locations() {
                     ("@typeql:b", "second cause", 2),
                     ("@typeql:moved", "first cause", 40),
                 ] {
-                    graph.reject(
-                        &json!({"kind":"module","name":"value","ref":reference,
-                    "location":{"path":"errors.lua","line":line}}),
-                        message.into(),
-                    )?;
+                    graph.reject_module(Some(reference), crate::lua_boundary::DeclarationLocation { path:"errors.lua".into(), line }, None, None, message)?;
                 }
                 let a = graph.values["@typeql:a"].as_u64().unwrap();
                 let b = graph.values["@typeql:b"].as_u64().unwrap();
@@ -322,7 +324,7 @@ fn error_results_distinguish_causes_and_ignore_declaration_locations() {
 fn changed_binary_formulas_keep_the_descendants_type_hash() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
-    engine.request(proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+    append_fixture(&engine,proven_fixture(json!({"operation":"module_graph","method":"append","records":[
         {"kind":"project","ref":"@typeql:p","model":true,"sets":[
             {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
             {"key":"number","tag":"atom","name":"Number","primitive":"number"},
@@ -340,7 +342,7 @@ fn changed_binary_formulas_keep_the_descendants_type_hash() {
         {"kind":"binary","ref":"@typeql:old","left":{"reference":"@typeql:field"},"right":{"kind":"number","value":2},"operator":"*"},
         {"kind":"binary","ref":"@typeql:old-child","left":{"reference":"@typeql:old"},"right":{"reference":"@typeql:field"},"operator":"+"}
     ] }))).unwrap();
-    engine.request(proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+    append_fixture(&engine,proven_fixture(json!({"operation":"module_graph","method":"append","records":[
         {"kind":"binary","ref":"@typeql:new","left":{"reference":"@typeql:field"},"right":{"kind":"number","value":3},"operator":"*"},
         {"kind":"binary","ref":"@typeql:new-child","left":{"reference":"@typeql:new"},"right":{"reference":"@typeql:field"},"operator":"+"}
     ] }))).unwrap();
@@ -368,7 +370,7 @@ fn namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue() {
     engine.saved_names_begin("entry").unwrap();engine.saved_name_scope("one",false,true).unwrap();
     declarations(&mut engine,1,false);
     engine.saved_name_scope("two",false,true).unwrap();
-    engine.request(proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+    append_fixture(&engine,proven_fixture(json!({"operation":"module_graph","method":"append","records":[
         {"kind":"field","ref":"@typeql:extra","project":"@typeql:p","domain":"@typeql:a","namespace":"models.a","name":"extra","returns":"number","null":"null","location":{"path":"models/extra.lua","line":1}}
     ]}))).unwrap();
     engine.with(||crate::context::with(|c| {
@@ -389,13 +391,3 @@ fn namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue() {
     })).unwrap();
 }
 
-#[test]
-fn a_memory_engine_with_its_own_saved_module_frame_diagnoses_a_real_barrier_cycle() {
-    let mut engine=crate::Engine::memory().unwrap();engine.command("begin").unwrap();
-    engine.saved_names_begin("model").unwrap();engine.saved_name_scope("model",false,false).unwrap();
-    declarations(&mut engine,1,false);
-    let error=engine.request(json!({"operation":"module_graph","method":"resolve","value":"@typeql:a:field","_construction_barrier":true})).unwrap_err();
-    assert!(error.to_string().contains("cyclic module barrier dependency model"));
-    let errors=engine.request(json!({"operation":"module_graph","method":"diagnostics"})).unwrap();
-    assert!(errors.to_string().contains("cyclic module barrier dependency model"));
-}

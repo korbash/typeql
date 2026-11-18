@@ -8,7 +8,7 @@ fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     published_body(model,model.rpc("typeql/inspect",json!({"cell":named(report,"out",name)})))
 }
 fn saved(model: &Model, report: &Value) {
-    assert_eq!(report["attempt"]["modules"],json!(["demo.provider","demo.model"]),"{report}");
+    assert_eq!(report["attempt"]["modules"],json!(["demo.provider"]),"{report}");
     assert_eq!(report["attempt"]["barriers"],0,"{report}");
     assert_eq!(fs::read(model.0.join("projection-calls")).unwrap(),b"x");
 }

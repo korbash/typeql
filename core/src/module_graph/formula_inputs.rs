@@ -27,21 +27,6 @@ impl Inputs<'_> {
             return Ok(cell.clone());
         }
         let mut node = crate::arena::typed(id)?;
-        if let crate::formula::Expression::Field { plan, name, .. } = &node {
-            if let Some(cell) = self
-                .graph
-                .projects
-                .values()
-                .flat_map(|p| p.dimensions.values())
-                .filter(|dimension| dimension.plan == *plan as u64)
-                .flat_map(|dimension| dimension.fields.values())
-                .find(|field| field.internal == *name)
-                .map(|field| field.cell.clone())
-            {
-                self.saved.insert(key, cell.clone());
-                return Ok(cell);
-            }
-        }
         if !self.active.insert(key) {
             return Err("recursive definition".into());
         }
@@ -150,7 +135,7 @@ impl Inputs<'_> {
         Ok(value)
     }
     fn plan(&mut self, id: u64) -> Result<CellId> {
-        for project in self.graph.projects.values() {
+        for project in self.graph.project.iter() {
             for dimension in project.dimensions.values() {
                 if dimension.plan == id {
                     return Ok(dimension.cell.clone());

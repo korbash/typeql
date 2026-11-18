@@ -280,17 +280,13 @@ fn edited_twenty_module_model() -> (Lsp, Value, Value) {
 }
 
 #[test]
-#[ignore = "step 2: legacy cutoff also executes demo.model after demo.m0; restore exact one-module scheduling through users"]
-fn one_of_twenty_saved_modules_preserves_legacy_execution_cutoff() {
-    let (_lsp, _before, report) = edited_twenty_module_model();
-    assert_eq!(report["attempt"]["modules"], json!(["demo.m0"]), "{report}");
-    assert_eq!(report["attempt"]["modules_executed"], 1);
-}
-
-#[test]
 fn one_of_twenty_saved_modules_executes_and_rebuilds_only_users() {
     let (_lsp, before, report) = edited_twenty_module_model();
-    assert!(report["attempt"]["new_cells"].as_u64().unwrap() > 0);
+    assert_eq!(report["attempt"]["modules"], json!(["demo.m0"]), "{report}");
+    assert_eq!(report["attempt"]["modules_executed"], 1);
+    assert_eq!(report["attempt"]["new_cells"], 3, "{}", report["attempt"]);
+    assert_eq!(report["attempt"]["deleted_cells"], 2, "{}", report["attempt"]);
+    assert_eq!(report["attempt"]["barriers"], 0, "{}", report["attempt"]);
     for i in 1..20 {
         let name = format!("demo.m{i}");
         assert_eq!(report["cells"][&name], before["cells"][&name], "{name}");

@@ -1,31 +1,21 @@
-//! Canonical constructor arguments and code dependencies. No read-proof groups.
+//! Canonical exported Lua-call arguments and executable dependencies.
 use super::*;
+use crate::lua_boundary::{ArgumentHandle, ArgumentKey, CallArgument, CallableKey, DimensionInput, LuaScalar, NamespaceView};
 use crate::storage::facade::Definition;
-use serde_json::{json, Value};
 
-#[derive(Deserialize)]
-#[serde(tag = "kind", content = "value")]
-enum Argument {
-    Literal(Value),
-    Object(Value),
-    List(Vec<Argument>),
-    Map(BTreeMap<String, Argument>),
-}
-
-fn reference(value: &Value) -> Result<Value> {
-    crate::module_graph::resolve(value)
-}
-fn type_argument(key: &str) -> Result<Value> {
-    crate::context::with(|c| {
-        let cell = c.module_graph.borrow().type_cell(key)?;
-        Ok(json!({"type":cell}))
-    })
+#[derive(Serialize)]
+enum CanonicalArgument {
+    Literal(Option<LuaScalar>),
+    Symbol(CellInput, Option<NamespaceView>),
+    Namespace(NamespaceView),
+    List(Vec<CanonicalArgument>),
+    Map(BTreeMap<String, CanonicalArgument>),
 }
 
-fn unavailable(reason: impl std::fmt::Display) -> CoreError {
-    CoreError::Invalid(format!("constructor memo: {reason}"))
+pub(super) fn unavailable(reason: impl std::fmt::Display) -> CoreError {
+    CoreError::Invalid(format!("exported Lua memo: {reason}"))
 }
-fn definition(db: &Store, id: u64) -> Result<Definition> {
+pub(super) fn definition(db: &Store, id: u64) -> Result<Definition> {
     if let Some(value) = crate::context::with(|c| {
         std::ptr::eq(c.store.as_ref(), db)
             .then(|| c.views.borrow().get(&id).cloned())
@@ -40,9 +30,7 @@ fn definition(db: &Store, id: u64) -> Result<Definition> {
         .map(|row| row.body)
         .ok_or_else(|| unavailable(format!("missing code or argument {id}")))
 }
-fn callable(db: &Store, id: u64) -> Result<Definition> {
-    definition(db, id).map_err(|error| unavailable(format!("function {id}: {error}")))
-}
+#[cfg(test)]
 fn object(db: &Store, id: u64) -> Result<Value> {
     if crate::project_stores::temporary(id) {
         return Err(unavailable("temporary project argument"));
@@ -50,7 +38,7 @@ fn object(db: &Store, id: u64) -> Result<Value> {
     let definition = definition(db, id)?;
     if matches!(
         &definition,
-        Definition::Expression { .. } | Definition::NamespaceEntry { .. }
+        Definition::Expression { .. }
     ) {
         if let Some(CellInput::Name(name)) = definition.memo_reference(db)? {
             return Ok(json!({"name":name}));
@@ -71,74 +59,40 @@ fn object(db: &Store, id: u64) -> Result<Value> {
         } => Ok(json!({"cell":cell})),
         Definition::Dimension {
             key, owner: None, ..
-        } => type_argument(&key),
+        } => Ok(json!({"cell":crate::context::with(|c| c.module_graph.borrow().type_cell(&key))?})),
         Definition::Literal { value } => Ok(json!({"literal":value})),
         _ => Err(unavailable(
             "argument or capture contains mutable Lua state",
         )),
     }
 }
-fn argument(db: &Store, arg: &Argument) -> Result<Value> {
-    Ok(match arg {
-        Argument::Literal(value) => json!({"literal":value}),
-        Argument::Object(value) => {
-            if let Some(name)=value.get("$typeql_name") {
-                let name:CellNameKey=serde_json::from_value(name.clone()).map_err(|e|CoreError::Invalid(e.to_string()))?;
-                let selected=db.cell_name(&name.namespace,&name.storage_name())?.ok_or_else(||unavailable(format!("no namespace export {}.{}",name.namespace,name.name)))?;
-                return Ok(json!({"name":name,"cell":selected.cell}));
-            }
-            let value = reference(value)?;
-            match (value.as_u64(), value.as_str()) {
-                (Some(id), _) => object(db, id)?,
-                (_, Some(key)) => type_argument(key)?,
-                _ => return Err(unavailable("unsupported symbolic argument")),
-            }
+fn argument(
+    mut path: Vec<ArgumentKey>,
+    value: CallArgument,
+    resolve: &mut impl FnMut(DimensionInput) -> Result<CellInput>,
+    handles: &mut Vec<ArgumentHandle>,
+) -> Result<CanonicalArgument> {
+    Ok(match value {
+        CallArgument::Literal(value) => CanonicalArgument::Literal(value),
+        CallArgument::Object { input, view } => {
+            let input = resolve(input)?;
+            handles.push(ArgumentHandle { path, input: input.clone(), view: view.clone() });
+            CanonicalArgument::Symbol(input, view)
         }
-        Argument::List(values) => {
-            json!({"list":values.iter().map(|v| argument(db,v)).collect::<Result<Vec<_>>>()?})
-        }
-        Argument::Map(values) => {
-            json!({"map":values.iter().map(|(k,v)| Ok((k,argument(db,v)?))).collect::<Result<BTreeMap<_,_>>>()?})
-        }
+        CallArgument::List(values) => CanonicalArgument::List(values.into_iter().enumerate().map(|(i, value)| {
+            path.push(ArgumentKey::Index(i + 1));
+            let value = argument(path.clone(), value, resolve, handles);
+            path.pop();
+            value
+        }).collect::<Result<Vec<_>>>()?),
+        CallArgument::Namespace(view) => CanonicalArgument::Namespace(view),
+        CallArgument::Map(values) => CanonicalArgument::Map(values.into_iter().map(|(key, value)| {
+            path.push(ArgumentKey::Field(key.clone()));
+            let value = argument(path.clone(), value, resolve, handles);
+            path.pop();
+            Ok((key, value?))
+        }).collect::<Result<BTreeMap<_, _>>>()?),
     })
-}
-pub(super) fn argument_handles(db: &Store, request: &Value) -> Result<Value> {
-    fn visit(db: &Store, arg: &Argument, path: Vec<Value>, out: &mut Vec<Value>) -> Result<()> {
-        match arg {
-            Argument::Object(value) => {
-                if let Some(id) = reference(value)?.as_u64() {
-                    let refresh = matches!(
-                        definition(db, id)?,
-                        Definition::Dimension { owner: Some(_), .. }
-                    );
-                    out.push(json!({"path":path,"id":id,"refresh":refresh}));
-                }
-            }
-            Argument::List(values) => {
-                for (i, value) in values.iter().enumerate() {
-                    let mut next = path.clone();
-                    next.push(json!(i + 1));
-                    visit(db, value, next, out)?;
-                }
-            }
-            Argument::Map(values) => {
-                for (name, value) in values {
-                    let mut next = path.clone();
-                    next.push(json!(name));
-                    visit(db, value, next, out)?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-    let arguments: Vec<Argument> = serde_json::from_value(request["arguments"].clone())
-        .map_err(|_| unavailable("invalid arguments"))?;
-    let mut handles = Vec::new();
-    for (i, arg) in arguments.iter().enumerate() {
-        visit(db, arg, vec![json!(i + 1)], &mut handles)?;
-    }
-    Ok(json!(handles))
 }
 fn standard(name: &str) -> bool {
     name == "typeql"
@@ -152,11 +106,15 @@ fn module(db: &Store, name: &str, versions: &mut BTreeMap<String, String>) -> Re
     if standard(name) {
         return Ok(());
     }
-    let Some(Definition::Module{path,display_dimension,value,..})=db.module_definition(name)? else {
-        return Err(unavailable(format!("module code unavailable: {name}")));
-    };
-    if display_dimension.is_some() || value.map(|value|modules::cell_exports(db,value,&mut HashSet::new())).transpose()?.unwrap_or(false) {return Ok(());}
-    source(db, &path, versions)
+    let module = db.module_definition(name)?.ok_or_else(|| unavailable(format!("module code unavailable: {name}")))?;
+    if let Some(bindings) = module.binding_addresses() {
+        if !bindings.is_empty() {
+            let hash = format!("{:x}", Sha256::digest(canonical_key(&bindings)?));
+            versions.insert(format!("module:{name}"), hash);
+        }
+        return Ok(());
+    }
+    source(db, &module.path, versions)
 }
 fn source(db: &Store, path: &str, versions: &mut BTreeMap<String, String>) -> Result<()> {
     if versions.contains_key(path) {
@@ -174,35 +132,27 @@ fn source(db: &Store, path: &str, versions: &mut BTreeMap<String, String>) -> Re
         file.semantic_hash
             .ok_or_else(|| unavailable("semantic source hash unavailable"))?,
     );
-    for child in policy.imports {
+    for child in policy.value_imports {
         module(db, &child, versions)?;
     }
     Ok(())
 }
-pub(super) fn signature(db: &Store, request: &Value) -> Result<String> {
-    let id = request["function_id"]
-        .as_u64()
-        .ok_or_else(|| unavailable("missing function"))?;
-    let Definition::Function {
-        path,
-        selector,
-        opaque,
-        ..
-    } = callable(db, id)?
-    else {
-        return Err(unavailable("not an exported function"));
-    };
-    if opaque {
+pub(super) fn signature(
+    db: &Store,
+    key: &CallableKey,
+    arguments: Vec<CallArgument>,
+    mut resolve: impl FnMut(DimensionInput) -> Result<CellInput>,
+) -> Result<(String, Vec<ArgumentHandle>)> {
+    let code = db.module_callable(key)?.ok_or_else(|| unavailable("exported function is unavailable"))?;
+    if code.opaque {
         return Err(unavailable("opaque closure state"));
     }
     let mut versions = BTreeMap::new();
-    source(db, &path, &mut versions)?;
-    let arguments: Vec<Argument> = serde_json::from_value(request["arguments"].clone())
-        .map_err(|_| unavailable("closure or unsupported argument"))?;
-    let arguments = arguments
-        .iter()
-        .map(|value| argument(db, value))
-        .collect::<Result<Vec<_>>>()?;
+    source(db, &code.path, &mut versions)?;
+    let mut handles = Vec::new();
+    let arguments = arguments.into_iter().enumerate().map(|(i, value)| {
+        argument(vec![ArgumentKey::Index(i + 1)], value, &mut resolve, &mut handles)
+    }).collect::<Result<Vec<_>>>()?;
     let sdk = db
         .project
         .borrow()
@@ -215,17 +165,18 @@ pub(super) fn signature(db: &Store, request: &Value) -> Result<String> {
         // Its identity, not its code version, separates nominal construction.
         db.saved_name_context().map(|v|v.0),
         sdk,
-        path,
-        selector,
+        key,
+        code.path,
         versions,
         arguments,
     ))?;
-    Ok(format!("{:x}",Sha256::digest(bytes)))
+    Ok((format!("{:x}", Sha256::digest(bytes)), handles))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
     #[test]
     fn named_argument_keeps_its_exact_name_across_rebind_without_merging_aliases() {
         let db = Store::memory().unwrap();
@@ -270,41 +221,35 @@ mod tests {
         let db = Store::memory().unwrap();
         db.prepare(root.to_str().unwrap(), "engine").unwrap();
         db.file(path.to_str().unwrap()).unwrap();
-        let id = db.allocate().unwrap();
-        let function = |opaque| {
-            serde_json::from_value::<Definition>(json!({"kind":"Function","path":path,"selector":"returned","native_id":null,"line":1,"last":1,"parameters":[],"vararg":false,"documentation":null,"opaque":opaque})).unwrap()
-        };
-        db.save(Role::Definition, &id, &function(false)).unwrap();
-        let request = json!({"function_id":id,"arguments":[]});
-        let before = signature(&db, &request).unwrap();
+        let key = CallableKey { module:"consumer".into(),selector:"returned".into() };
+        let save_code = |opaque| db.save_module(&modules::ModuleRecord {
+            name:key.module.clone(),path:path.to_string_lossy().into(),
+            callables:BTreeMap::from([(key.selector.clone(), test_code(&path, opaque))]),..Default::default()
+        }).unwrap();
+        save_code(false);
+        let signature = || signature(&db, &key, vec![], |_| unreachable!()).map(|(key, _)| key);
+        let before = signature().unwrap();
         std::fs::write(root.join("witness"), "xxx").unwrap();
-        assert_eq!(before, signature(&db, &request).unwrap());
+        assert_eq!(before, signature().unwrap());
         assert!(
             db.source_record(root.join("witness").to_str().unwrap())
                 .unwrap()
                 .is_none(),
             "write-only outputs are not source inputs"
         );
-        let group = db.allocate().unwrap();
-        db.save(
-            Role::Definition,
-            &group,
-            &Definition::Group {
-                members: BTreeMap::new(),
-            },
-        )
-        .unwrap();
-        // Validate the same object-argument semantic body without a wire
-        // reference adapter or an unrelated active engine context.
-        assert!(object(&db, group)
-            .unwrap_err()
-            .to_string()
-            .contains("mutable Lua state"));
-        db.save(Role::Definition, &id, &function(true)).unwrap();
-        assert!(signature(&db, &request)
+        save_code(true);
+        assert!(signature()
             .unwrap_err()
             .to_string()
             .contains("opaque closure state"));
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+pub(super) fn test_code(path: &std::path::Path, opaque: bool) -> crate::lua_boundary::CallableCode {
+    crate::lua_boundary::CallableCode {
+        path:path.to_string_lossy().into(),line:1,last:1,parameters:vec![],vararg:false,
+        documentation:None,fallbacks:Default::default(),opaque,
     }
 }

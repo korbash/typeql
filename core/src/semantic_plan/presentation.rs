@@ -695,7 +695,7 @@ where
                 physical: None, expression: Some(identity), formula: Some(identity), unused: false, value_type: None,
                 type_key: None, description: None }],
             fact_domain: None, table: None, input: None, left, right, branches: vec![], conditions: vec![],
-            rows: vec![], result_source, variants: vec![], projections: BTreeMap::new(),
+            rows: vec![], result_source, projections: BTreeMap::new(),
         };
         if self.native.is_some() {return Err("product SQL requires explicit logical bindings".into());}
         let id = self.plans.len() + 1; plan.id = id; self.plans.push(plan); Ok(id)

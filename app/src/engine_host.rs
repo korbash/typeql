@@ -994,12 +994,11 @@ impl State {
             == Some(&json!(true));
         if measured && barrier {
             self.rebuild_barriers += 1;
-            self.engines[&engine].engine.note_construction_barrier();
         }
         let trace = std::env::var_os("TYPEQL_STORAGE_TRACE").is_some();
         let result = self.execute(session, packet);
         if measured
-            && key == "storage:constructor_get"
+            && key == "storage:exported_call_start"
             && result.as_ref().is_ok_and(|value| value["hit"] == true)
         {
             self.rebuild_memo_hits += 1;
@@ -1110,7 +1109,7 @@ impl State {
             return Ok(json!(true));
         }
         let boundary = call["operation"] == "storage";
-        if boundary && matches!(call["method"].as_str(), Some("file" | "file_bytes")) {
+        if boundary && matches!(call["method"].as_str(), Some("file" | "file_bytes" | "lua_code_file")) {
             if let Some(path) = call["path"].as_str() {
                 use sha2::{Digest, Sha256};
                 let bytes = call["method"] == "file_bytes";
@@ -1264,20 +1263,83 @@ impl State {
         if engine.owner.is_none() && call["operation"] == "storage" && call["method"] == "stats" {
             return engine.engine.request(call);
         }
-        if engine.owner.is_none()
-            && call["operation"] == "storage"
-            && call["method"] == "module_version"
-        {
-            return engine
-                .engine
-                .published()?
-                .query(&json!({"kind":"module_version","id":call["id"]}));
-        }
         if engine.owner.is_none() {
             if !self.rebuilding {
                 engine.engine.command("begin")?;
             }
             engine.owner = Some(session);
+        }
+        if boundary && method == "type_node" {
+            let request = serde_json::from_value(call).map_err(|error| CoreError::Invalid(error.to_string()))?;
+            return engine.engine.type_node(request).map(Value::String);
+        }
+        if boundary && method == "module_get" {
+            let name = call["name"].as_str().ok_or("missing module name")?;
+            let path = call["path"].as_str().ok_or("missing module path")?;
+            return engine.engine.module_get(name, path).map(|info| json!(info));
+        }
+        if boundary && method == "module_save" {
+            let result = serde_json::from_value(call).map_err(|error| CoreError::Invalid(error.to_string()))?;
+            return engine.engine.save_module_return(result).map(|output| json!(output));
+        }
+        if boundary && method == "module_callable" {
+            let key = serde_json::from_value(call["key"].clone()).map_err(|error| CoreError::Invalid(error.to_string()))?;
+            return engine.engine.module_callable(&key).map(|code| json!(code));
+        }
+        if boundary && method == "module_work" {
+            let request = serde_json::from_value(call).map_err(|error| CoreError::Invalid(error.to_string()))?;
+            return engine.engine.module_work(request).map(|work| json!(work));
+        }
+        if boundary && method == "exported_call_start" {
+            let request = serde_json::from_value(call).map_err(|error| CoreError::Invalid(error.to_string()))?;
+            return engine.engine.start_exported_call(request).map(|result| json!(result));
+        }
+        if boundary && method == "exported_call_cancel" {
+            let key = call["key"].as_str().ok_or("missing exported call key")?;
+            return engine.engine.cancel_exported_call(key).map(|()| json!(true));
+        }
+        if boundary && method == "exported_call_finish" {
+            let request = serde_json::from_value(call).map_err(|error| CoreError::Invalid(error.to_string()))?;
+            return engine.engine.finish_exported_call(request).map(|()| json!(true));
+        }
+        if call["operation"] == "compile" && method == "dimension" {
+            let request = serde_json::from_value(call).map_err(|error| CoreError::Invalid(error.to_string()))?;
+            return engine.engine.compile_dimension(request);
+        }
+        if call["operation"] == "module_graph" && method == "reference_view" {
+            let input = serde_json::from_value(call["input"].clone()).map_err(|error| CoreError::Invalid(error.to_string()))?;
+            return engine.engine.reference_view(input).map(|view| json!(view));
+        }
+        if call["operation"] == "module_graph" && method == "cell_identity" {
+            let input = serde_json::from_value(call["value"].clone()).map_err(|error| CoreError::Invalid(error.to_string()))?;
+            return engine.engine.cell_identity(input).map(|cell| json!(cell));
+        }
+        if call["operation"] == "module_graph" && method == "namespace_exports" {
+            let request = serde_json::from_value(call).map_err(|error| CoreError::Invalid(error.to_string()))?;
+            return engine.engine.namespace_exports(request).map(|exports| json!(exports));
+        }
+        if call["operation"] == "module_graph" && method == "namespace_names" {
+            let namespace = call["namespace"].as_str().ok_or("missing namespace")?;
+            let views = call.get("views").cloned().map(serde_json::from_value).transpose()
+                .map_err(|error| CoreError::Invalid(error.to_string()))?.unwrap_or_default();
+            return engine.engine.namespace_names(namespace, views).map(|names| json!(names));
+        }
+        if call["operation"] == "module_graph" && method == "namespace_object" {
+            let namespace = call["namespace"].as_str().ok_or("missing namespace")?;
+            let name = call["name"].as_str().ok_or("missing object name")?;
+            return engine.engine.namespace_object(namespace, name).map(|shape| json!(shape));
+        }
+        if call["operation"] == "module_graph" && method == "append" {
+            let batch = match serde_json::from_value(call) {
+                Ok(batch) => batch,
+                Err(error) => {
+                    let error = CoreError::Invalid(error.to_string());
+                    if packet.notification { engine.engine.notification_failed(error.clone()); }
+                    return Err(error);
+                }
+            };
+            engine.engine.name_facts(batch, packet.notification)?;
+            return Ok(json!(true));
         }
         if packet.notification {
             engine.engine.notification(call)
@@ -1611,11 +1673,11 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn identity_maps_have_the_same_canonical_order_in_both_transports() {
+    fn typed_set_declarations_accept_both_object_key_orders() {
         let (root, host) = fixture();
         let mut client = Client::new(&host);
-        let first:Value=serde_json::from_str(r#"{"operation":"storage","method":"identity","kind":"fixture","parts":{"a":1,"z":{"b":2,"y":3}},"distinct":false}"#).unwrap();
-        let second:Value=serde_json::from_str(r#"{"operation":"storage","method":"identity","kind":"fixture","parts":{"z":{"y":3,"b":2},"a":1},"distinct":false}"#).unwrap();
+        let first:Value=serde_json::from_str(r#"{"operation":"storage","method":"type_node","kind":"nominal-dimension","parts":{"name":"String","builtin":"String"}}"#).unwrap();
+        let second:Value=serde_json::from_str(r#"{"operation":"storage","method":"type_node","kind":"nominal-dimension","parts":{"builtin":"String","name":"String"}}"#).unwrap();
         client.command("begin");
         let left = client.call(first);
         let right = client.call(second);
@@ -1643,8 +1705,8 @@ mod tests {
             std::fs::write(&script,r#"local N=require('typeql.native')
 local id=N.request{operation='allocate'}
 N.request{operation='storage',method='definition_put',id=id,definition={kind='Literal',value=7}}
-N.request{operation='storage',method='registry_put',selector='fault-fixture',id=id}
-assert(N.request{operation='storage',method='registry_get',selector='fault-fixture'}==id)
+assert(N.request{operation='storage',method='definition_get',id=id}.value==7)
+local sequence=assert(io.open('fault-value-id','w'));sequence:write(id);sequence:close()
 local invalid=SYNCHRONOUS and {operation='storage',method='definition_put',id=id,definition={kind='InvalidFaultFixture'}} or {operation='module_graph',method='invalid-fault-fixture'}
 assert(pcall(SYNCHRONOUS and N.request or N.emit,invalid)==not SYNCHRONOUS,'only synchronous writes fail at the call')
 assert(pcall(N.request,{operation='allocate'})==not SYNCHRONOUS)
@@ -1672,7 +1734,8 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
             let mut client = Client::new(&host);
             client.command("begin");
             assert!(client.call(json!({"operation":"allocate"})).ok);
-            assert_eq!(client.call(json!({"operation":"storage","method":"registry_get","selector":"fault-fixture"})).value, Value::Null);
+            let id: u64 = std::fs::read_to_string(root.join("fault-value-id")).unwrap().parse().unwrap();
+            assert!(!client.call(json!({"operation":"storage","method":"definition_get","id":id})).ok);
             client.command("commit");
             drop(client);
             drop(host);

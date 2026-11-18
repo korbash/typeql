@@ -1,4 +1,5 @@
 use super::*;
+use super::identity_tests::append_fixture;
 #[test]
 fn lua_catalog_registration_is_retired() {
     let mut engine = crate::Engine::memory().unwrap();
@@ -26,11 +27,11 @@ fn rejected_records_without_project_keep_the_cause_and_clear_after_repair() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
     engine.saved_names_begin("model").unwrap();
-    engine.with(|| crate::context::with(|c| c.module_graph.borrow_mut().reject(
-        &json!({"kind":"module","ref":"@typeql:bad","location":{"path":"/model.lua","line":1}}),
-        CoreError::Invalid("module root cause".into()),
+    engine.with(|| crate::context::with(|c| c.module_graph.borrow_mut().reject_module(
+        Some("@typeql:bad"), crate::lua_boundary::DeclarationLocation { path:"/model.lua".into(), line:1 },
+        None, None, "module root cause",
     ))).unwrap();
-    engine.request(json!({"operation":"module_graph","method":"append","records":[
+    append_fixture(&engine,json!({"operation":"module_graph","method":"append","records":[
             {"kind":"member","ref":"@typeql:dependent","receiver":"@typeql:bad","name":"x","location":{"path":"/model.lua","line":2}}
         ]})).unwrap();
     for reference in ["@typeql:bad", "@typeql:dependent"] {
@@ -72,7 +73,7 @@ fn rejected_records_without_project_keep_the_cause_and_clear_after_repair() {
 fn cold_type_metadata_copy_uses_the_saved_declaration_cell() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
-    engine.request(super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+    append_fixture(&engine,super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
             {"kind":"project","ref":"@typeql:p","model":true,"sets":[
                 {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
                 {"key":"number","tag":"atom","name":"Number"},
@@ -119,7 +120,7 @@ fn cold_type_metadata_copy_uses_the_saved_declaration_cell() {
     );
 }
 #[test]
-fn anonymous_type_projection_is_identical_at_construction_and_read_barriers() {
+fn anonymous_type_projection_is_stable_across_native_flush() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
     engine.with(|| {
@@ -146,7 +147,7 @@ fn anonymous_type_projection_is_identical_at_construction_and_read_barriers() {
 fn changing_realization_does_not_invalidate_a_logical_member() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
-    engine.request(super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+    append_fixture(&engine,super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
             {"kind":"project","ref":"@typeql:p","model":true,"sets":[
                 {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
                 {"key":"number","tag":"atom","name":"Number"},
@@ -168,14 +169,13 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
             sets.combine("union",&row,&null)
         })
     })).unwrap();
-    engine.request(super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+    append_fixture(&engine,super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
         {"kind":"field","ref":"@typeql:compound","domain":both,"name":"compound","project":"@typeql:p","returns":"number","null":"null"}
     ]}))).unwrap();
     let compound_key=crate::storage::CellNameKey{namespace:"fixture".into(),name:"compound".into(),
         domain:Some(engine.with(||crate::context::with_sets(|sets|crate::semantic_plan::Type::capture(sets,&both)?.hash())).unwrap())};
     let snapshot=|engine:&crate::Engine|engine.with(||crate::context::with(|c|->Result<Value> {
         let binding=c.store.cell_name(&compound_key.namespace,&compound_key.storage_name())?.unwrap();
-        assert!(c.module_graph.borrow().projects.values().flat_map(|p|p.dimensions.values()).all(|d|d.fields.is_empty()),"ordinary fields do not enter a dimension catalogue");
         Ok(json!({"cell":binding.cell,"result":c.store.cell_result_required(&binding.cell)?}))
     })).unwrap();
     let original=snapshot(&engine);
@@ -209,12 +209,13 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
     assert_eq!(snapshot(&engine),original);
     engine.with(|| crate::context::with(|c| -> Result<()> {
         use crate::storage::bindings::{Contract, Storage};
-        c.module_graph.borrow_mut().binding_source(&json!({
-            "ref":"@typeql:stored",
-            "domain":"@typeql:d",
-            "scope":{},
-            "storage":{"database":"main","table":"stored"}
-        }))?;
+        use crate::lua_boundary::{DimensionInput, DisplayScope, ExpressionSite, TableBinding};
+        c.module_graph.borrow_mut().binding_source(
+            &ExpressionSite { reference: "@typeql:stored".into(), location: None, raw_result: false },
+            DimensionInput::Address("@typeql:d".into()),
+            TableBinding { database: "main".into(), table: "stored".into() },
+            &DisplayScope::default(),
+        )?;
         let mut bindings = c.store.physical_bindings()?;
         assert_eq!(bindings.len(), 1);
         let (key, mut binding) = bindings.pop().unwrap();
@@ -285,7 +286,7 @@ fn native_type_aliases_preserve_each_name_origin_and_store() {
 fn bare_type_publication_does_not_adopt_an_unrelated_owned_view() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
-    engine.request(super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
+    append_fixture(&engine,super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
         {"kind":"project","ref":"@typeql:p","model":true,"sets":[
             {"key":"0","tag":"empty"},{"key":"1","tag":"any"},
             {"key":"number","tag":"atom","name":"Number","primitive":"number"},
@@ -314,54 +315,42 @@ fn bare_type_publication_does_not_adopt_an_unrelated_owned_view() {
 }
 
 #[test]
-#[ignore = "step 5: retire cold storage identity reconstruction from unregistered native type keys"]
-fn cold_nominal_identities_share_source_path_spellings_but_not_declarations() {
+fn cold_nominal_and_refined_types_keep_canonical_declaration_names() {
+    use crate::lua_boundary::{TypeNodeDeclaration, TypeNodeRequest};
     let mut engine = crate::Engine::memory().unwrap();
     engine.command("begin").unwrap();
     let relative = "./lua/typeql/dimensions/builtins.lua";
-    let absolute = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .join("lua/typeql/dimensions/builtins.lua")
-        .to_string_lossy()
-        .into_owned();
-    let identity = |engine: &crate::Engine,
-                    kind: &str,
-                    module: &str,
-                    name: &str,
-                    project: Option<u64>| {
-        engine.request(super::identity_tests::proven_fixture(json!({"operation":"storage","method":"identity","kind":kind,"distinct":false,
-            "parts":{"module":module,"name":name,"primitive":"string","parent":"number","project":project}}))).unwrap()
+    let absolute = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
+        .join("lua/typeql/dimensions/builtins.lua");
+    let number = engine.type_node(TypeNodeRequest {declaration: TypeNodeDeclaration::NominalDimension {
+        name:"Number".into(), module:None, primitive:None,
+        builtin:Some(crate::semantic_plan::identity::BuiltinKind::Number),
+    }}).unwrap();
+    let declaration = |refine, path: &str, name: &str| TypeNodeRequest {
+        declaration: if refine {
+            TypeNodeDeclaration::Refinement {
+                name:name.into(),module:Some(path.into()),parent:number.clone(),
+                predicate:None,temporal:None,unit:None,step:None,
+            }
+        } else {
+            TypeNodeDeclaration::NominalDimension {
+                name:name.into(),module:Some(path.into()),primitive:Some("string".into()),builtin:None,
+            }
+        },
     };
-    let originals = ["nominal-dimension", "refinement"]
-        .map(|kind| identity(&engine, kind, relative, "Shared", None));
-    engine.command("commit").unwrap();
-    let mut reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
-        engine.0.store.clone(),
-    )));
-    reader.command("begin").unwrap();
-    for (kind, original) in ["nominal-dimension", "refinement"]
-        .into_iter()
-        .zip(originals)
-    {
-        assert_eq!(identity(&reader, kind, &absolute, "Shared", None), original);
-        assert_eq!(identity(&reader, kind, relative, "Shared", None), original);
-        assert_ne!(
-            identity(&reader, kind, "./lua/another.lua", "Shared", None),
-            original
-        );
-        assert_ne!(identity(&reader, kind, relative, "Another", None), original);
-        assert_ne!(
-            identity(&reader, kind, relative, "Shared", Some(99)),
-            original
-        );
+    for refine in [false,true] {
+        let a = engine.type_node(declaration(refine,relative,"Shared")).unwrap();
+        assert_eq!(a,engine.type_node(declaration(refine,&absolute.to_string_lossy(),"Shared")).unwrap());
+        assert_ne!(a,engine.type_node(declaration(refine,"./lua/another.lua","Shared")).unwrap());
+        assert_ne!(a,engine.type_node(declaration(refine,relative,"Another")).unwrap());
     }
+    engine.command("commit").unwrap();
 }
 
 #[test]
 fn cold_product_construction_publishes_owned_cells_and_survives_view_reset() {
     let mut engine=crate::Engine::memory().unwrap();engine.command("begin").unwrap();
-    engine.request(json!({"operation":"module_graph","method":"append","records":[
+    append_fixture(&engine,json!({"operation":"module_graph","method":"append","records":[
         {"kind":"sdk","name":"tuple","ref":"@typeql:tuple","named":true,"values":[
             {"name":"note","value":{"kind":"string","value":""}},
             {"name":"flag","value":{"kind":"boolean","value":false}},

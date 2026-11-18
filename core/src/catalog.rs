@@ -61,6 +61,10 @@ impl Catalog {
         self.sources.flush()?;
         self.dimension_sources.flush()
     }
+    pub(crate) fn bind_dimension_source(&mut self, project: u64, dtype: &str, source: DimensionSource) -> Result<(), crate::CoreError> {
+        self.dimension_sources.insert((project, dtype.into()), source)?;
+        Ok(())
+    }
     pub(crate) fn clear_decoded(&mut self) {
         self.plans.clear_decoded();
         self.declarations.clear_decoded();
@@ -122,16 +126,9 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                     expression: input["expression"].as_u64().map(|id| id as usize),
                     source_id,
                 };
-                catalog.dimension_sources.insert(
-                    (
-                        request["project"]
-                            .as_u64()
-                            .ok_or("missing source project")?,
-                        request["type"]
-                            .as_str()
-                            .ok_or("missing source dimension")?
-                            .into(),
-                    ),
+                catalog.bind_dimension_source(
+                    request["project"].as_u64().ok_or("missing source project")?,
+                    request["type"].as_str().ok_or("missing source dimension")?,
                     source,
                 )?;
                 Ok(json!(true))
@@ -166,14 +163,7 @@ pub(crate) fn register_plans(plans: Vec<Plan>) -> Result<(), crate::CoreError> {
                     })?;
                 }
             }
-            let already_bound = !catalog.active_plans.insert(plan.id as u64);
-            if already_bound && plan.variants.is_empty() {
-                plan.variants = catalog
-                    .plans
-                    .get(&(plan.id as u64))?
-                    .map(|p| p.variants.clone())
-                    .unwrap_or_default();
-            }
+            catalog.active_plans.insert(plan.id as u64);
             catalog.plans.insert(plan.id as u64, plan)?;
         }
         Ok(())

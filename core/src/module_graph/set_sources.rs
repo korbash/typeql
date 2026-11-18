@@ -1,33 +1,31 @@
 //! Sources of set expressions are constructed by the record executor.
-use super::formulas::read;
+use super::formulas::{project_native_id, read};
 use super::*;
+use crate::lua_boundary::SetSourceDeclaration;
 impl Graph {
     pub(super) fn set_row(
         &self,
         project: u64,
         plan: u64,
         dtype: &str,
-        schema: &[Value],
+        schema: &[crate::catalog::Column],
     ) -> Result<u64> {
         let null = self.semantics()?["null"].clone();
-        let native = integer(&read(project)?["native_id"])?;
+        let native = project_native_id(project)?;
         let source_plan = crate::context::with(|c| c.catalog.borrow().plans.get(&plan))?
             .ok_or("missing set source plan")?;
         let source = json!({"tag":"plan","id":plan,"dependency_tag":source_plan.tag});
         let mut fields = BTreeMap::new();
         let mut ordered = Vec::new();
         for column in schema {
-            let name = text(&column["name"])?;
-            let dtype = text(&column["type_key"])?;
+            let name = column.name.as_str();
+            let dtype = column.type_key.as_deref().ok_or("missing set source type")?;
             let expression = json!({"tag":"field","plan":plan,"name":name});
-            let formula = column
-                .get("formula")
-                .filter(|value| !value.is_null())
-                .unwrap_or(&expression);
+            let formula = column.formula.map_or_else(|| expression.clone(), |formula| json!(formula));
             let value = crate::metric_create::evaluate(
                 &json!({"scalar":{"method":"scalar_result","left":dtype,"null":(null)},"expression":expression,"formula":formula,
-                "metric":{"project_id":native,"shape":"scalar","source":source,"name":name,"doc":column["description"],"explicit_returns":true,"unique":column["unique"]==true,
-                    "nullable":column["nullable"],"unused":column["unused"]==true,"unused_origins":column["unused_origins"],"annotations":{"physical":column["physical"]}}}),
+                "metric":{"project_id":native,"shape":"scalar","source":source,"name":name,"doc":column.description,"explicit_returns":true,"unique":column.unique,
+                    "nullable":column.nullable,"unused":column.unused,"annotations":{"physical":column.physical}}}),
             )?;
             let id = integer(&value["id"])?;
             fields.insert(name, id);
@@ -40,29 +38,31 @@ impl Graph {
         )?;
         integer(&result["id"])
     }
-    pub(super) fn set_source(&mut self, record: &Value) -> Result<()> {
-        self.flush()?;
-        if record["operation"] == "product" {return Err("product dimensions use their owned set cell".into());}
+    pub(super) fn set_source(&mut self, declaration: SetSourceDeclaration) -> Result<()> {
+        let SetSourceDeclaration { site, dtype, name, operation, identity, left, right, scalar_type, element_type, sets } = declaration;
+        let mut source = operation.as_deref().unwrap_or("union");
+        if source == "product" { return Err("product dimensions use their owned set cell".into()); }
+        crate::context::with_sets(|engine| {
+            for node in sets.nodes { engine.insert(node)?; }
+            Ok(())
+        })?;
+        let mut names = sets.names;
+        for annotation in sets.expression_names {
+            names.insert(self.project_type(annotation.value)?, annotation.metadata);
+        }
         let project = self
-            .projects
-            .get("")
+            .project
+            .as_ref()
             .ok_or("missing set source project")?
             .facade;
-        let dtype = text(&self.resolve(&record["dtype"])?)?.to_owned();
-        let target_type = type_cell(&dtype, &self.named_types)?;
+        let target_type = self.declaration_operand(dtype.clone(), true)?;
+        let dtype = self.project_type(dtype)?;
         let mut inputs = vec![target_type.clone()];
-        let mut source = record["operation"].as_str().unwrap_or("union");
-        let left = record["left"]["reference"]
-            .is_null()
-            .then_some(None)
-            .unwrap_or_else(|| Some(record["left"]["reference"].clone()))
-            .map(|v| self.expression(&v))
+        let left = left.and_then(|operand| operand.reference)
+            .map(|operand| self.expression_for(operand))
             .transpose()?;
-        let right = record["right"]["reference"]
-            .is_null()
-            .then_some(None)
-            .unwrap_or_else(|| Some(record["right"]["reference"].clone()))
-            .map(|v| self.expression(&v))
+        let right = right.and_then(|operand| operand.reference)
+            .map(|operand| self.expression_for(operand))
             .transpose()?;
         if let Some(left) = &left {
             inputs.push(left.cell.clone());
@@ -71,12 +71,13 @@ impl Graph {
             inputs.push(right.cell.clone());
         }
         let semantics = self.semantics()?;
-        let identity = record["identity"].as_str().unwrap_or("value");
-        let finite = {
-            crate::set_requests::evaluate(&json!({"method":"finite_values","left":dtype,"null":semantics["null"],"string":semantics["builtins"]["String"],
-            "set_operation":source,"element_type":self.resolve(&record["element_type"])?,"candidate_left":left.as_ref().map(|v|&v.dtype),"candidate_right":right.as_ref().map(|v|&v.dtype)}))?["value"].clone()
-        };
-        if finite.is_null() {
+        let identity = identity.as_deref().unwrap_or("value");
+        let element_type = element_type.map(|input| self.project_type(input)).transpose()?;
+        let fallback = element_type.as_deref().unwrap_or_else(|| semantics["builtins"]["String"].as_str().unwrap_or(""));
+        let intersection = (source == "intersection")
+            .then(|| (left.as_ref().map(|value| value.dtype.as_str()), right.as_ref().map(|value| value.dtype.as_str())));
+        let finite = crate::context::with_sets(|engine| crate::semantics::finite_values(engine, &dtype, intersection, fallback))?;
+        if finite.is_none() {
             source = "virtual";
         }
         let formula = CellFormula {
@@ -85,42 +86,35 @@ impl Graph {
                 .into_iter()
                 .map(crate::storage::CellInput::Cell)
                 .collect(),
-            literals: json!({"identity":identity,"values":finite["values"]}),
+            literals: json!({"identity":identity,"values":finite.as_ref().map(|finite| &finite.values)}),
         };
-        let cell = complete_record(record,formula)?;
+        let cell = complete_at(formula, &json!(site.location), &Value::Null, None, name.as_deref().unwrap_or(""))?;
         let plan = handle("set-source-plan", &cell)?;
         let raw = {
-            let scalar = record
-                .get("scalar_type")
-                .map(|v| self.resolve(v))
+            let scalar = scalar_type
+                .map(|input| self.project_type(input))
                 .transpose()?
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .unwrap_or_else(|| finite["type"].as_str().unwrap_or(&dtype).to_owned());
-            let schema = vec![
-                json!({"name":identity,"kind":storage(&scalar)?["kind"],"type_key":scalar,"nullable":false,"unique":true}),
-            ];
-            let rows = finite["values"]
-                .as_array()
+                .unwrap_or_else(|| finite.as_ref().map(|finite| finite.dtype.clone()).unwrap_or_else(|| dtype.clone()));
+            let schema = vec![crate::catalog::Column {
+                name: identity.into(), type_key: Some(scalar), unique: true, ..Default::default()
+            }];
+            let rows = finite.as_ref()
+                .map(|finite| &finite.values)
                 .into_iter()
                 .flatten()
-                .map(|value| json!({(identity):value}))
+                .map(|value| BTreeMap::from([(identity.to_owned(), value.clone())]))
                 .collect::<Vec<_>>();
             let fact_domain = if source == "virtual" {
                 None
             } else {
-                Some(crate::context::with_sets(|e| {
-                    e.carrier(text(&finite["type"])?)
-                })?)
+                finite.as_ref().map(|finite| crate::context::with_sets(|e| e.carrier(&finite.dtype))).transpose()?
             };
-            let name = match record["name"].as_str() {
+            let name = match name.as_deref() {
                 Some(name) => name.to_owned(),
                 None => crate::context::with_sets(|e| {
-                    let names = record["sets"]["names"]
-                        .as_object()
-                        .into_iter()
-                        .flatten()
-                        .filter(|(_, metadata)| metadata["named"] == true)
-                        .map(|(key, metadata)| (key.clone(), metadata["name"].clone()))
+                    let names = names.iter()
+                        .filter(|(_, metadata)| metadata.named)
+                        .map(|(key, metadata)| (key.clone(), json!(metadata.name)))
                         .collect::<serde_json::Map<_, _>>();
                     crate::type_presentation::source_name(
                         e,
@@ -130,10 +124,11 @@ impl Graph {
                     )
                 })?,
             };
-            crate::catalog::register_plans(decode_plans(
-                json!([{"id":plan,"tag":if source=="virtual"{"model"}else{"values"},
-                "name":name,"identity":identity,"fact_domain":fact_domain,"schema":schema,"rows":rows}]),
-            )?)?;
+            crate::catalog::register_plans(vec![crate::catalog::Plan {
+                id: plan as usize, tag: if source == "virtual" { "model" } else { "values" }.into(),
+                name, identity: Some(identity.into()), fact_domain, schema: schema.clone(), rows,
+                ..Default::default()
+            }])?;
             self.set_row(
                 project,
                 plan,
@@ -150,8 +145,8 @@ impl Graph {
             &dtype,
             &self.type_facades,
             &self.named_types,
-            record["name"].as_str(),
-            &record["sets"]["names"],
+            name.as_deref(),
+            &json!(names),
         )?;
         let mut body = read(ty)?;
         body["cell"] = json!(cell.0);
@@ -173,11 +168,11 @@ impl Graph {
                 projection: None,
             },
         );
-        let reference = text(&record["ref"])?;
-        self.values.insert(reference.into(), json!(facade));
+        let reference = site.reference.as_str();
+        self.values.insert(reference.into(), AddressValue::Handle(facade));
         self.values
-            .insert(format!("{reference}:type"), json!(dtype));
-        self.values.insert(format!("{reference}:row"), json!(raw));
+            .insert(format!("{reference}:type"), AddressValue::Type(dtype));
+        self.values.insert(format!("{reference}:row"), AddressValue::Handle(raw));
         self.projections.insert(facade, reference.into());
         Ok(())
     }

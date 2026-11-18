@@ -6,25 +6,6 @@ local expect=require('spec.native_support')
 tq.use('WarmErrorScope')
 tq.use('WarmFailedFileScope')
 describe('Warmup caches',function()
-  it('counts each model semantic barrier and restores query mode after a failure',function()
-    local native=require('typeql.native')
-    local before=native.transport_totals().construction_barriers
-    native.model_factory(function()
-      for _=1,3 do expect.truthy(tq.is_subtype(tq.Integer,tq.Number)) end
-    end)
-    expect.equal(native.transport_totals().construction_barriers-before,3)
-    local counted=native.transport_totals().construction_barriers
-    expect.truthy(tq.is_subtype(tq.Integer,tq.Number))
-    expect.equal(native.transport_totals().construction_barriers,counted)
-    local ok=pcall(native.construction_scope,function()
-      expect.truthy(tq.is_subtype(tq.Integer,tq.Number))
-      error('construction scope test')
-    end)
-    expect.falsy(ok)
-    expect.equal(native.transport_totals().construction_barriers,counted+1)
-    expect.truthy(tq.is_subtype(tq.Integer,tq.Number))
-    expect.equal(native.transport_totals().construction_barriers,counted+1)
-  end)
   it.skip('sends builtin metadata once per unowned formula packet',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local native=require('typeql.native')
     local records=require('typeql.runtime.declarations')
@@ -346,10 +327,10 @@ describe('Warmup caches',function()
       assert(type(fn)=='function','runtime stack locals must not be read')
       return getlocal(fn,index)
     end
-    local ok,id=pcall(definitions.publish,{callback=callback},'capture-free-callback')
+    local ok,export=pcall(definitions.declare_namespace_function,'CaptureFree','callback',callback)
     debug.getupvalue=getupvalue;debug.getlocal=getlocal
-    expect.truthy(ok,tostring(id))
-    local saved=definitions.function_info(callback)
+    expect.truthy(ok,tostring(export))
+    local saved=export.code
     expect.equal(saved.parameters[1],'amount')
     expect.equal(saved.upvalues,nil);expect.equal(saved.captures,nil);expect.equal(saved.literals,nil)
     expect.equal(callback(3),20)
@@ -529,121 +510,6 @@ describe('Warmup caches',function()
     expect.equal(tq.type_of(saved.amount),tq.Number)
     expect.equal(tq.type_of(saved.later),tq.Number)
   end)
-  it.skip('reuses whole exported constructors through public declarations',"step 5: legacy constructor memo restoration returns no usable dimension/metric DTO",function()
-    local native=require('typeql.native')
-    local definitions=require('typeql.runtime.definitions')
-    local function build()
-      local session=require('typeql.lsp.session').new()
-      local constructor=session.module('spec.fixtures.memo_constructor')
-      return native.model_factory(function()
-        local project=tq.project()
-        return {project=project,A=constructor(project,'MemoRowA'),B=constructor(project,'MemoRowB')}
-      end)
-    end
-    local ok,failure=xpcall(function()
-      local before=definitions.executed_constructors or 0
-      local hits=definitions.constructor_memo_hits or 0
-      local first=build()
-      local executed=definitions.executed_constructors or 0
-      expect.equal(executed-before,2)
-      local second=build()
-      expect.equal(definitions.executed_constructors,executed)
-      expect.equal(definitions.constructor_memo_hits-hits,2)
-      expect.equal(D.state(second.A).project,second.project)
-      second.project:metric(second.A,'later',tq.Number)
-      expect.equal(tq.type_of(second.A.amount),tq.Number)
-      expect.equal(tq.type_of(second.A.later),tq.Number)
-      expect.equal(tq.type_of(first.B.amount),tq.Number)
-    end,debug.traceback)
-    definitions.set_environment(_G,require)
-    if not ok then error(failure,0) end
-  end)
-  it.skip('restores constructor namespaces, symbolic arguments and nil return slots',"step 5: legacy publication or memo restoration supplies no expected facade/binding",function()
-    local native=require('typeql.native')
-    local definitions=require('typeql.runtime.definitions')
-    local function build(include_second)
-      local session=require('typeql.lsp.session').new()
-      local constructor=session.module('spec.fixtures.memo_namespace')
-      return native.model_factory(function()
-        local project=tq.project()
-        local A,empty,name=constructor(project,'NamespaceMemoA',tq.String)
-        expect.equal(empty,nil);expect.equal(name,'NamespaceMemoA')
-        if include_second then constructor(project,'NamespaceMemoB',tq.String) end
-        return project,A
-      end)
-    end
-    local ok,failure=xpcall(function()
-      local project=build(true)
-      expect.truthy(project:namespace('memo').NamespaceMemoB)
-      local executed=definitions.executed_constructors
-      local hits=definitions.constructor_memo_hits or 0
-      local second,A=build(true)
-      expect.equal(definitions.executed_constructors,executed)
-      expect.equal(definitions.constructor_memo_hits-hits,2)
-      expect.equal(second:namespace('memo').NamespaceMemoA,A)
-      expect.equal(tq.type_of(second:namespace('memo').NamespaceMemoB.amount),tq.Number)
-      local third=build(false)
-      expect.equal(third:namespace('memo').NamespaceMemoB,nil)
-      expect.equal(tq.type_of(third:namespace('memo').NamespaceMemoA.amount),tq.Number)
-    end,debug.traceback)
-    definitions.set_environment(_G,require)
-    if not ok then error(failure,0) end
-  end)
-  it.skip('executes constructors with closures and semantic barriers on each build',"step 5: legacy constructor closure/type facade fixture does not observe its expected native value; target barrier acceptance remains active",function()
-    local native=require('typeql.native')
-    local definitions=require('typeql.runtime.definitions')
-    local callbacks=0
-    local function build()
-      local constructor=require('typeql.lsp.session').new().module('spec.fixtures.memo_barriers')
-      return native.model_factory(function()
-        local project=tq.project()
-        constructor.declare(project,'ClosureMemo',function() callbacks=callbacks+1 end)
-        return constructor.query(project,'BarrierMemo')
-      end)
-    end
-    local ok,failure=xpcall(function()
-      local before=definitions.executed_constructors or 0
-      local hits=definitions.constructor_memo_hits or 0
-      build();build()
-      expect.equal(callbacks,2)
-      expect.equal(definitions.executed_constructors-before,4)
-      expect.equal(definitions.constructor_memo_hits or 0,hits)
-    end,debug.traceback)
-    definitions.set_environment(_G,require)
-    if not ok then error(failure,0) end
-  end)
-  it.skip('removes members when a cached constructor augmentation is removed',"step 5: legacy constructor memo restoration returns no usable dimension/metric DTO",function()
-    local native=require('typeql.native')
-    local definitions=require('typeql.runtime.definitions')
-    local function build(extend)
-      local session=require('typeql.lsp.session').new()
-      local constructor=session.module('spec.fixtures.memo_constructor')
-      local augment=session.module('spec.fixtures.memo_augment')
-      return native.model_factory(function()
-        local project=tq.project()
-        local Row=constructor(project,'AugmentedMemo')
-        expect.equal(D.state(Row).declared_fields.later,nil)
-        if extend then expect.truthy(rawequal(augment(project,Row),Row)) end
-        return Row
-      end)
-    end
-    local ok,failure=xpcall(function()
-      build(true)
-      local executed=definitions.executed_constructors
-      local second=build(true)
-      expect.equal(definitions.executed_constructors,executed)
-      expect.equal(tq.type_of(second.later),tq.Number)
-      local third=build(false)
-      expect.equal(definitions.executed_constructors,executed)
-      local id=native.request{operation='module_graph',method='resolve',value=require('typeql.runtime.declarations').symbol(third)}
-      local saved=native.request{operation='storage',method='definition_get',id=id}
-      expect.equal(saved.owner.declared_fields.later,nil)
-      expect.equal(saved.owner.declared_fields.amount,true)
-      expect.equal(tq.type_of(third.amount),tq.Number)
-    end,debug.traceback)
-    definitions.set_environment(_G,require)
-    if not ok then error(failure,0) end
-  end)
   it('executes repeated constructor calls without hiding duplicate exports',function()
     local ns=tq.namespace('RepeatedConstructor')
     local function constructor(name)
@@ -655,32 +521,6 @@ describe('Warmup caches',function()
     constructor('Other')
     expect.falsy(S.equal(ns.Item,ns.Other))
   end)
-  it.skip('keeps same-name models when a preceding constructor is reused',"step 5: native namespace memo restoration lacks an executable descriptor",function()
-    local native=require('typeql.native')
-    local definitions=require('typeql.runtime.definitions')
-    local function build(representation)
-      local session=require('typeql.lsp.session').new()
-      local first=session.module('spec.fixtures.memo_same_name_a')
-      local second=session.module('spec.fixtures.memo_same_name_b')
-      return native.model_factory(function()
-        local project=tq.project()
-        first(project,tq.String);second(project,representation)
-        return project
-      end)
-    end
-    local ok,failure=xpcall(function()
-      build(tq.Number)
-      local executed=definitions.executed_constructors
-      local project=build(tq.String)
-      expect.equal(definitions.executed_constructors-executed,1)
-      local models=require('typeql.runtime.declarations').project_data(project).models
-      local count=0;for _ in pairs(models) do count=count+1 end
-      expect.equal(count,2)
-    end,debug.traceback)
-    definitions.set_environment(_G,require)
-    if not ok then error(failure,0) end
-  end)
-
   it('describes a built-in interface without constructing a temporary project',function()
     local native=require('typeql.native')
     local before=native.request{operation='diagnostics'}.storage.cells_created
@@ -716,10 +556,9 @@ describe('Warmup caches',function()
     expect.truthy(key.group_key)
     expect.truthy(S.equal(tq.type_of(key.metric),tq.Number))
   end)
-  it.skip('constructs public declarations and namespace exports without synchronous exchanges','step 5: target declarations currently perform 400 synchronous exchanges for 100 rows; remove facade observations in 5.4',function()
+  it('constructs public declarations and namespace exports without synchronous exchanges',function()
     local native=require('typeql.native')
     local records=require('typeql.runtime.declarations')
-    local contracts={amount=tq.returns(tq.Number),label=tq.returns(tq.String)}
     records.flush()
     local before=native.transport_totals()
     local ns=tq.namespace('TransportDeclarations')
@@ -740,21 +579,18 @@ describe('Warmup caches',function()
     end
     print('declaration transport: '..require('typeql.json').encode(methods))
   end)
-  it.skip('constructs parent dimensions and variants without synchronous exchanges',"step 5: legacy native setup queues unsupported variants until command completion; replace it with target owned plan/constraint construction",function()
+  it('constructs exact parent dimensions without synchronous exchanges',function()
     local native=require('typeql.native')
     local records=require('typeql.runtime.declarations')
-    local contract=tq.returns(tq.Bool)
     records.flush()
     local before=native.transport_totals()
-    local p=tq.project()
-    local Parent=p:dimension{name='SymbolParent',identity=tq.String}
-    local Child=p:dimension{name='SymbolChild',parent=Parent,identity=tq.String,
-      metrics={enabled=contract},variants={{enabled=true},{enabled=false}}}
+    local ns=tq.namespace('WarmParent')
+    ns.Parent=tq.dimension(tq.String)
+    ns.Child=tq.dimension(tq.String,{parent=ns.Parent})
+    ns.Child.with_namespace(ns):declare('enabled',tq.Bool)
     records.flush()
     expect.equal(native.transport_totals().synchronous_exchanges-before.synchronous_exchanges,0)
-    expect.equal(#native.request{operation='module_graph',method='diagnostics',path=D.scope.entry(Child).definition.path},0)
-    expect.truthy(tq.is_subtype(Child,Parent))
-    expect.truthy(Child:select{'enabled'})
+    expect.truthy(tq.is_subtype(ns.Child,ns.Parent))
   end)
   it.skip('keeps a semantic error on its node and evaluates independent declarations',"step 5: legacy operation validation does not produce the expected checked rejection; restore this constructor validation through owned results",function()
     local native=require('typeql.native')
@@ -783,36 +619,25 @@ describe('Warmup caches',function()
     expect.truthy(diagnostics[1].line~=diagnostics[2].line)
     expect.equal(tq.type_of(Row.amount),tq.Number)
   end)
-  it.skip('describes a function when unrelated lexical bindings are unavailable','step 5: Lua callable code-descriptor inspection DTO not yet ported; callable has no immutable Cell; no local capture',function()
+  it('describes a function when unrelated lexical bindings are unavailable',function()
     local scope={values=setmetatable({}, {__pairs=function() error('unavailable lexical binding') end})}
     local doc=require('typeql.inspection').describe(tq.is_subtype,{name='is_subtype',scope=scope,detail='hover'})
     expect.equal(doc.kind,'function')
     expect.equal(doc.parameters[1].name,'candidate')
     expect.equal(doc.parameters[2].name,'expected')
-  end)
-  it.skip('builds graph labels in one batch and rebuilds them after registry and model edits',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project();local A,B=p:dimension('WarmA'),p:dimension('WarmB')
-    local registry={project=p,base={A=A,B=B},dimensions={Both=(A|B):named('Both')}}
-    local graph=require('typeql.relationship_graph')
-    local native=require('typeql.native');local original=native.request
-    local batches=0
-    native.request=function(r)
-      if r.operation=='sets' and r.method=='display_form' then batches=batches+1 end
-      return original(r)
-    end
-    local ok,value=pcall(graph.build,registry)
-    native.request=original
-    if not ok then error(value) end
-    expect.equal(batches,1)
-    local version=graph.ensure(registry)
-    expect.equal(graph.ensure(registry),version)
-    registry.dimensions.Renamed=registry.dimensions.Both;registry.dimensions.Both=nil
-    expect.falsy(graph.ensure(registry)==version)
-    local seen={};for _,node in ipairs(graph.build(registry).nodes) do seen[node.path]=true end
-    expect.truthy(seen['dimensions.Renamed']);expect.falsy(seen['dimensions.Both'])
-    local fresh=graph.ensure(registry)
-    p:export{new={A=A}}
-    expect.falsy(graph.ensure(registry)==fresh)
+    expect.equal(#doc.exports,0)
+
+    local namespace=tq.namespace('CallableInspection')
+    local function add(left,right) return left+right end
+    namespace.add=add
+    namespace.also_add=add
+    local callable=require('typeql.inspection').describe(namespace.also_add,{name='also_add',scope=scope,detail='hover'})
+    expect.equal(callable.parameters[1].name,'left')
+    expect.equal(callable.parameters[2].name,'right')
+    expect.equal(#callable.exports,2)
+    local names={};for _,export in ipairs(callable.exports) do names[export.name]=export.namespace end
+    expect.equal(names.add,'CallableInspection')
+    expect.equal(names.also_add,'CallableInspection')
   end)
   it('preserves scalar names, components and declaration identities in the display batch',function()
     local ns=tq.namespace('WarmDisplay')
@@ -970,25 +795,5 @@ describe('Warmup caches',function()
     end
   end)
 
-  it.skip('keeps the published graph after temporary queries and invalidates public catalogue edits',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project();local Row=p:dimension{name='WarmStableRow',metrics={amount=tq.returns(tq.Number)}}
-    p:export{core={Row=Row}}
-    local registry={project=p,base={Row=Row}}
-    local graph=require('typeql.relationship_graph');local version=graph.ensure(registry)
-    local native=require('typeql.native');local original=native.request;local prepares=0
-    native.request=function(request)
-      if request.operation=='explorer' and request.method=='prepare' then prepares=prepares+1 end
-      return original(request)
-    end
-    local ok,err=pcall(function()
-      for _=1,3 do local temporary=Row:assign{doubled=Row.amount*2};expect.equal(graph.ensure(registry),version) end
-      expect.equal(prepares,0)
-      local catalog={table.unpack(D.state(Row).catalog)}
-      catalog[#catalog+1]=p:metric(Row,'published',tq.Number,function(r)return r.amount*3 end)
-      D.catalog(Row,catalog)
-      expect.falsy(graph.ensure(registry)==version);expect.equal(prepares,1)
-    end)
-    native.request=original;if not ok then error(err) end
-  end)
 
 end)

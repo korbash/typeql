@@ -424,23 +424,3 @@ return {
     }
 }
 
-#[ignore = "step 5: explicit-script binary barrier bookkeeping is removed with semantic observations in 5.4"]
-#[test]
-fn explicit_script_binary_barriers_keep_owner_only_namespaces_outside_the_model_user_graph() {
-    let fixture=Fixture::new();
-    let output=fixture.run(r#"
-local tq=require('typeql');local N=require('typeql.native');local S=require('typeql.dimensions.set')
-local first,second=tq.namespace('first'),tq.namespace('second')
-for _,ns in ipairs{first,second} do
- ns.Input=tq.dimension(tq.Number);local Input=ns.Input
- local a=tq.metric(Input,tq.Number);ns.a=a
- local value=a+1
- local before=N.transport_totals().construction_barriers
- N.construction_scope(function() assert(S.equal(tq.type_of(value),tq.Number)) end)
- assert(N.transport_totals().construction_barriers>before,'the native binary type barrier really executed')
-end
-io.write('raw-binary-barriers-ready\n')
-"#);
-    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.stdout,b"raw-binary-barriers-ready\n");
-}

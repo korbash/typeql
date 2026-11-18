@@ -164,7 +164,7 @@ impl Compiler {
                 id, tag: "values".into(), name: "Unit".into(), schema: vec![], identity: None,
                 fact_domain: None, table: None, input: None, left: None, right: None, branches: vec![],
                 conditions: vec![], rows: vec![BTreeMap::new()], result_source: None,
-                variants: vec![], projections: BTreeMap::new(),
+                projections: BTreeMap::new(),
             });
             id
         });
@@ -672,7 +672,7 @@ impl Compiler {
                     return Err("range parameter must be a parameter expression".into());
                 };
                 let value = self.render(*value, r)?;
-                format!("(({value} >= :{}_from) AND ({value} < :{}_to))", name, name)
+                format!("COALESCE((({value} >= :{name}_from) AND ({value} < :{name}_to)), FALSE)")
             }
             Expression::Property { .. } => self.property(id, &e, r)?,
             Expression::Relation { .. } => self.relation(&e, r)?,

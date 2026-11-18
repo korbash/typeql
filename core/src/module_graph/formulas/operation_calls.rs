@@ -1,13 +1,13 @@
 //! Builtin operation arguments, grouping and type results.
 use super::*;
+use crate::lua_boundary::{CallConstruction, LuaArgument, ScalarSyntax};
 impl Graph {
     pub(super) fn operation_call(
         &mut self,
-        record: &Value,
+        syntax: &CallConstruction,
         mut callee: Expression,
-        arguments: Vec<Value>,
-        inputs: Vec<CellId>,
-        formula_arguments: Value,
+        arguments: &[&LuaArgument],
+        recipe: &CellFormula,
     ) -> Result<()> {
         let method = callee.method.clone().ok_or("missing method name")?;
         let name = method.as_str();
@@ -15,8 +15,8 @@ impl Graph {
         let mut args = Vec::new();
         let parent = crate::catalog::metric_data(callee.raw)?;
         if crate::context::with(|c| c.catalog.borrow().sources.key(parent.source_id))? == "unit" {
-            for reference in arguments.iter().filter_map(|a| a.get("reference")) {
-                let peer = self.expression(reference)?;
+            for reference in arguments.iter().filter_map(|argument| argument.reference()) {
+                let peer = self.expression_for(reference.clone())?;
                 let raw = crate::catalog::metric_data(peer.raw)?;
                 if crate::context::with(|c| c.catalog.borrow().sources.key(raw.source_id))?
                     != "unit"
@@ -30,17 +30,14 @@ impl Graph {
                 }
             }
         }
-        for arg in &arguments {
-            if arg["handle"].is_u64() {
-                args.push(arg.clone());
-            } else if let Some(reference) = arg.get("reference") {
-                let value = self.expression(reference)?;
-                args.push(json!({"handle":value.raw}));
-            } else if arg.get("dtype").is_some() {
-                args.push(json!({"handle":self.literal(arg,&callee)?.0}));
+        for argument in arguments {
+            args.push(if let Some(reference) = argument.reference() {
+                json!({"handle":self.expression_for(reference.clone())?.raw})
+            } else if let Some(value) = argument.scalar() {
+                if value.dtype.is_some() { json!({"handle":self.literal(value, &callee)?.0}) } else { json!(value) }
             } else {
-                args.push(json!({"kind":arg["kind"],"value":arg["value"]}));
-            }
+                json!({"kind":null,"value":null})
+            });
         }
         let mut semantics = self.semantics()?;
         semantics["left"] = json!(callee.dtype);
@@ -54,79 +51,53 @@ impl Graph {
             basic.operation.transport()
         } else {match name {
             "top" => {
-                let entries = &arguments.first().ok_or("top expects options")?["entries"];
+                let entries = arguments.first().and_then(|argument| argument.entries()).ok_or("top expects options")?;
                 args.clear();
                 for name in ["s:by", "s:other"] {
-                    let argument = entries
-                        .get(name)
-                        .cloned()
-                        .unwrap_or(json!({"kind":"nil","value":null}));
-                    args.push(if let Some(reference) = argument.get("reference") {
-                        json!({"handle":self.expression(reference)?.raw})
+                    let entry = entries.get(name);
+                    args.push(if let Some(reference) = entry.and_then(LuaArgument::reference) {
+                        json!({"handle":self.expression_for(reference.clone())?.raw})
                     } else {
-                        argument
+                        json!(entry.and_then(LuaArgument::scalar).cloned().unwrap_or_else(ScalarSyntax::null))
                     });
                 }
-                (
-                    "top",
-                    json!({"limit":entries["s:limit"]["value"].as_u64().unwrap_or(10)}),
-                )
+                let limit = entries.get("s:limit").and_then(LuaArgument::scalar).and_then(|value| value.datum().as_u64()).unwrap_or(10);
+                ("top", json!({"limit":limit}))
             }
             "row_number" | "lag" => {
-                let entries = &arguments.first().unwrap_or(&Value::Null)["entries"];
-                let flatten = |value: &Value| -> Result<Vec<Value>> {
-                    let values = if value.get("reference").is_some() {
-                        vec![value.clone()]
-                    } else {
-                        value["entries"]
-                            .as_object()
-                            .into_iter()
-                            .flat_map(|e| e.values())
-                            .cloned()
-                            .collect()
-                    };
-                    values
-                        .iter()
-                        .map(|v| Ok(json!({"handle":self.expression(&v["reference"])?.raw})))
-                        .collect()
+                let entries = arguments.first().and_then(|argument| argument.entries());
+                let get = |key| entries.and_then(|entries| entries.get(key));
+                let flatten = |value: Option<&LuaArgument>| -> Result<Vec<Value>> {
+                    let mut values = Vec::new();
+                    if let Some(value) = value {
+                        if value.reference().is_some() { values.push(value); }
+                        else if let Some(entries) = value.entries() { values.extend(entries.values()); }
+                    }
+                    values.into_iter().map(|value| {
+                        let reference = value.reference().ok_or("ordering requires a metric")?;
+                        Ok(json!({"handle":self.expression_for(reference.clone())?.raw}))
+                    }).collect()
                 };
-                let partition = flatten(&entries["s:partition_by"])?;
-                let ordering = flatten(&entries["s:order_by"])?;
+                let partition = flatten(get("s:partition_by"))?;
+                let ordering = flatten(get("s:order_by"))?;
                 args.clear();
-                (
-                    "window",
-                    json!({"window":name,"partition":partition,"ordering":ordering,"offset":entries["s:offset"]["value"]}),
-                )
+                let offset = get("s:offset").and_then(LuaArgument::scalar).map(ScalarSyntax::datum);
+                ("window", json!({"window":name,"partition":partition,"ordering":ordering,"offset":offset}))
             }
             _ => return Err(format!("unimplemented method {name}").into()),
         }};
-        let public_args = arguments
-            .iter()
-            .filter_map(|v| {
-                if let Some(reference) = v.get("reference") {
-                    self.expression(reference)
-                        .ok()
-                        .map(|e| crate::metric_operation::PublicArgument::Typed { dtype: e.dtype })
-                } else if let Some(dtype) = v.get("dtype") {
-                    self.resolve(dtype).ok().and_then(|key| {
-                        key.as_str()
-                            .map(|key| crate::metric_operation::PublicArgument::Typed {
-                                dtype: key.into(),
-                            })
-                    })
-                } else if matches!(
-                    v["kind"].as_str(),
-                    Some("nil" | "boolean" | "number" | "string")
-                ) {
-                    Some(crate::metric_operation::PublicArgument::Literal {
-                        kind: v["kind"].as_str().unwrap().into(),
-                        value: v["value"].clone(),
-                    })
+        let public_args = arguments.iter().filter_map(|argument| {
+            use crate::metric_operation::PublicArgument;
+            if let Some(reference) = argument.reference() {
+                self.expression_for(reference.clone()).ok().map(|value| PublicArgument::Typed { dtype: value.dtype })
+            } else if let Some(value) = argument.scalar() {
+                if let Some(dtype) = &value.dtype {
+                    self.project_type(dtype.clone()).ok().map(|dtype| PublicArgument::Typed { dtype })
                 } else {
-                    None
+                    Some(PublicArgument::Literal { kind: value.kind.name().into(), value: value.datum() })
                 }
-            })
-            .collect::<Vec<_>>();
+            } else { None }
+        }).collect::<Vec<_>>();
         let response = crate::metric_operation::apply(
             crate::metric_operation::Operation::parse(operation)?,
             callee.raw,
@@ -140,7 +111,7 @@ impl Graph {
                 precision: (name == "round").then(|| {
                     arguments
                         .first()
-                        .map(|a| a["value"].clone())
+                        .and_then(|argument| argument.scalar()).map(ScalarSyntax::datum)
                         .unwrap_or(json!(0))
                 }),
                 literal_type: None,
@@ -151,15 +122,6 @@ impl Graph {
         let dtype = response["public"]["value"]["returns"]
             .as_str()
             .unwrap_or(&callee.dtype);
-        return self.expression_result(
-            record,
-            &callee,
-            raw,
-            dtype,
-            "call",
-            inputs,
-            json!({"method":name,"arguments":formula_arguments}),
-            None,
-        );
+        self.expression_result_at(&syntax.site, "", &callee, raw, dtype, "call", recipe.clone(), None)
     }
 }

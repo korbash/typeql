@@ -6,12 +6,12 @@ fn provider(offset:u64,unit:&str,value_type:&str)->String {
 const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Input=tq.namespace('core').Input\nlocal f=assert(io.open('date-consumer-calls','ab'));f:write('x');f:close()\nlocal ns=tq.namespace('out');local out=Input.with_namespace(ns);local total=tq.Unit.with_namespace(ns)\nout.day=Input.value:to_day()\nout.month=Input.value:to_month()\nout.diff=Input.value:diff(Input.start,{unit='month'})\nout.epoch_day=Input.epoch:to_day()\nout.parsed=Input.text:to_date{format='YYYY-MM-DD'}\nout.zone=Input.value:to_timezone('Europe/Moscow')\nout.seconds=Input.duration:in_seconds()\ntotal.latest=Input.value:max():to_day()\nreturn true\n";
 fn inspect(model:&Model,report:&Value,name:&str)->Value {model.rpc("typeql/inspect",json!({"cell":named(report,"out",name)}))}
 fn provider_only(model:&Model,report:&Value) {
-    assert_eq!(report["attempt"]["modules"],json!(["demo.provider","demo.model"]),"{report}");
-    assert_eq!(report["attempt"]["modules_executed"],2);
+    assert_eq!(report["attempt"]["modules"],json!(["demo.provider"]),"{report}");
+    assert_eq!(report["attempt"]["modules_executed"],1);
     assert_eq!(fs::read(model.0.join("date-consumer-calls")).unwrap(),b"x");
 }
 fn counters(report:&Value,modules:u64,cells:u64,writes:u64,deleted:u64) {
-    for (field,expected) in [("modules_executed",modules),("new_cells",cells),("writes",writes),("deleted_cells",deleted),("factory_calls",1),("constructor_calls",0),("barriers",0)] {
+    for (field,expected) in [("modules_executed",modules),("new_cells",cells),("writes",writes),("deleted_cells",deleted),("factory_calls",0),("constructor_calls",0),("barriers",0)] {
         assert_eq!(report["attempt"][field],expected,"{field}: {}",report["attempt"]);
     }
 }
@@ -39,18 +39,18 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     let latest=inspect(&model,&typed,"latest");assert_eq!(latest["result"]["type"]["Metric"]["domain"],json!({"Base":{"Builtin":"Unit"}}));
     assert_eq!(latest["result"]["type_hash"],old_latest["result"]["type_hash"]);
     // Receiver publications and immutable registration checks are ordinary cells.
-    // A cold to_day lookup on max() creates the nullable Time carrier before
-    // dropping that temporary Cell. Only the legacy type facade adds writes.
-    for (table, expected) in [("cells.formulas", 88), ("cells.refcount", 88), ("cells.results", 88), ("objects", 223), ("objects.by_role_key", 262), ("objects.type_key", 93)] {
+    // A bound method uses its receiver's Cell directly. The public reference
+    // retains its checked Name during reassignment.
+    for (table, expected) in [("cells.formulas", 88), ("cells.refcount", 88), ("cells.results", 88), ("objects", 162), ("objects.by_role_key", 171), ("objects.type_key", 83)] {
         assert_eq!(first["attempt"]["write_tables"][table], expected, "{table}: {}", first["attempt"]);
     }
     // A value/type edit replaces value plus day/month/diff/zone/latest (six);
     // a unit/error edit replaces epoch plus epoch_day (two). Exact writes include
     // their Cell/Name ownership edges and current presentation metadata.
-    counters(&first,3,89,1252,0);
-    counters(&body,2,21,333,21);
-    counters(&unit,2,7,120,7);
-    counters(&failed,2,7,126,7);
-    counters(&repaired,2,7,126,7);
-    counters(&typed,2,24,414,23);
+    counters(&first,3,88,1067,0);
+    counters(&body,1,21,257,21);
+    counters(&unit,1,7,102,7);
+    counters(&failed,1,7,108,7);
+    counters(&repaired,1,7,108,7);
+    counters(&typed,1,24,314,23);
 }

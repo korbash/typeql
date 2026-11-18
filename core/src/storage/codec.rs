@@ -255,7 +255,6 @@ impl<T, S> catalog::Plan<T, S> {
             conditions: self.conditions,
             rows: self.rows,
             result_source: self.result_source.map(&mut source).transpose()?,
-            variants: self.variants,
             projections: self.projections,
         })
     }
@@ -405,35 +404,6 @@ macro_rules! plain {
 plain!(String);
 plain!(Scope);
 plain!(catalog::DimensionSource);
-// Local bindings keep their explicit target when namespace imports change.
-// Lookup computations depend on the scope; the binding itself depends only on
-// its target and source. Rebuilding a scope explicitly removes its old names.
-impl Codec for Binding {
-    type Body = Self;
-    fn stored(&self, s: &Store, _: Role, _: &[u8]) -> Result<Self> {
-        let mut row = self.clone();
-        s.position_native_binding(&mut row, true)?;
-        Ok(row)
-    }
-    fn restored(mut row: Self, s: &Store, _: Role, _: u64, _: &[u8]) -> Result<Self> {
-        s.position_native_binding(&mut row, false)?;
-        Ok(row)
-    }
-
-}
-impl Codec for Function {
-    type Body = Self;
-    fn stored(&self, s: &Store, _: Role, _: &[u8]) -> Result<Self> {
-        let mut row = self.clone();
-        s.position_native_function(&mut row, true)?;
-        Ok(row)
-    }
-    fn restored(mut row: Self, s: &Store, _: Role, _: u64, _: &[u8]) -> Result<Self> {
-        s.position_native_function(&mut row, false)?;
-        Ok(row)
-    }
-
-}
 impl Codec for sources::Record {
     type Body = Self;
     fn stored(&self, _: &Store, _: Role, _: &[u8]) -> Result<Self> {

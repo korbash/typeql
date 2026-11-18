@@ -141,7 +141,6 @@ where
             branches: vec![],
             conditions: vec![],
             result_source: None,
-            variants: vec![],
             projections: BTreeMap::new(),
         });
         self.nominal_plans.insert(cache, id);
@@ -233,7 +232,6 @@ where
             branches: vec![],
             conditions: vec![],
             result_source: Some(source),
-            variants: vec![],
             projections: BTreeMap::new(),
         });
         for (cell, column) in projections {

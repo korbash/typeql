@@ -6,7 +6,6 @@ local declarations=require('typeql.runtime.declarations')
 local spaces=setmetatable({}, {__mode='k'})
 local views=setmetatable({}, {__mode='k'})
 local projects=setmetatable({}, {__mode='k'})
-local function_ids=setmetatable({}, {__mode='k'})
 local file_imports={}
 local methods={}
 local function D() return require('typeql.dimensions.core') end
@@ -17,37 +16,32 @@ function M.begin_file(path)
   path=require('typeql.paths').absolute(path);file_imports[path]=J.array();declarations.file_scope(path,file_imports[path],true)
 end
 function M.project(value)
-  value=value or project();projects[value]=projects[value] or {project=value,spaces={},order={},members=setmetatable({}, {__mode='k'}),revision=0}
+  value=value or project();projects[value]=projects[value] or {project=value,spaces={}}
   return projects[value]
 end
 function M.state(value) return spaces[value] or views[value] end
 function M.is(value) return M.state(value)~=nil end
-function M.function_id(value) return function_ids[value] end
-function M.restore_function(value,id) function_ids[value]=id end
-function M.restore_member() end
-function M.revision(value) return M.project(value).revision end
-function M.model_revision(value) return M.revision(value) end
-function M.model_changed(value) if value then M.project(value).revision=M.project(value).revision+1 end end
 local function request(method,ns,name)
-  return require('typeql.native').request{operation='module_graph',method=method,project=declarations.reference(ns.project),namespace=ns.name,name=name}
+  return require('typeql.native').request{operation='module_graph',method=method,namespace=ns.name,name=name}
 end
 function M.restore(state)
   state.values=state.values or {};state.definitions=state.definitions or {};state.imports=state.imports or {}
+  local declared={}
   local value=setmetatable({}, {
     __index=function(self,key)
       if methods[key] then return methods[key] end
       local ns=spaces[self]
-      local result=request('namespace_member',ns,key)
-      if result==J.null then return nil end
-      local callable=ns.values[key]
-      if type(callable)=='function' and require('typeql.native').request{operation='module_graph',method='resolve',value=declarations.symbol(callable)}==result then return callable end
-      return require('typeql.runtime.definitions').get_reference(result)
+      if declared[key] then return declarations.returned_dimension{ Name={namespace=ns.name,name=key} } end
+      local result=request('namespace_object',ns,key)
+      if result.kind=='Dimension' then return declarations.returned_dimension{ Name=result.value } end
+      if result.kind=='Callable' then return require('typeql.runtime.definitions').namespace_function(result.value,ns.values[key]) end
     end,
     __newindex=function(self,name,value)
       local ns=spaces[self];local where=D().scope.location()
       local valid=declarations.export(self,name,value,where)
-      if valid and type(value)=='function' and ns.values[name]==nil then ns.values[name]=value end
-      local ps=M.project(ns.project);ps.revision=ps.revision+1
+      if valid and type(value)=='function' then
+        if ns.values[name]==nil then ns.values[name]=value end
+      elseif valid and ns.values[name]==nil then declared[name]=true end
     end,
     __pairs=function(self)
       local ns=spaces[self];local members={}
@@ -56,16 +50,25 @@ function M.restore(state)
       for name,value in pairs(ns.values) do if type(value)=='function' then members[name]=self[name] end end
       return pairs(members)
     end,__metatable=false})
-  spaces[value]=state;local ps=M.project(state.project);ps.spaces[state.name]=value;ps.order[#ps.order+1]=state.name
+  spaces[value]=state;M.project(state.project).spaces[state.name]=value
   return value
 end
-function M.namespace(name)
+local function namespace(name,borrowed)
   assert(type(name)=='string' and name~='' and not name:find('\0',1,true),'namespace name must be a non-empty string')
-  local p=project();local ps=M.project(p);if ps.spaces[name] then return ps.spaces[name] end
-  local value=M.restore{name=name,project=p}
-  spaces[value].id=declarations.namespace(value,p,name,D().scope.location())
+  local p=project();local value=M.project(p).spaces[name]
+  if value then
+    local state=spaces[value]
+    if state and state.borrowed and not borrowed then
+      state.borrowed=nil
+      declarations.namespace(value,p,name,D().scope.location())
+    end
+    return value
+  end
+  value=M.restore{name=name,project=p,borrowed=borrowed}
+  declarations.namespace(value,p,name,D().scope.location(),borrowed)
   return value
 end
+function M.namespace(name) return namespace(name,false) end
 function M.get(_,name) return M.namespace(name) end
 M.file_namespace=require('typeql.native').file_context(function(path,name)
   assert(name==nil or type(name)=='string','file namespace name must be a string')
@@ -91,7 +94,7 @@ local function names(values) local out=J.array();for i,name in ipairs(values) do
 for _,key in ipairs{'only','hide'} do methods[key]=function(self,value) return view(self,{[key]=names(value)}) end end
 for _,key in ipairs{'rename','prefix','suffix'} do methods[key]=function(self,value) return view(self,{[key]=value}) end end
 function M.restore_view(state)
-  local value=M.namespace(state.namespace)
+  local value=namespace(state.namespace,true)
   for _,options in ipairs(state.views or {}) do value=view(value,options) end
   return value
 end
@@ -124,9 +127,14 @@ function methods:include(value)
   declarations.namespace_include(self,normalize(value),D().scope.location())
   return self
 end
-function M.entries(namespace) return request('namespace_entries',spaces[namespace]) end
 function M.metadata(_,value)
-  return require('typeql.native').request{operation='module_graph',method='namespace_exports',value=declarations.reference(value)}
+  local native=require('typeql.native')
+  if type(value)=='function' then
+    local key=require('typeql.runtime.definitions').callable_key(value)
+    if not key then return J.array() end
+    return native.request{operation='module_graph',method='namespace_exports',callable=key}
+  end
+  return native.request{operation='module_graph',method='namespace_exports',value=declarations.reference(value)}
 end
 function M.catalog(value)
   return require('typeql.native').request{operation='module_graph',method='namespace_catalog',project=declarations.reference(value or project())}

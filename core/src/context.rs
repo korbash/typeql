@@ -48,7 +48,6 @@ impl CoreContext {
         id
     }
     pub(crate) fn flush(&self) -> Result<(), crate::CoreError> {
-        self.module_graph.borrow_mut().flush()?;
         self.project_stores.flush()?;
         let trace = std::env::var_os("TYPEQL_STORAGE_TRACE").is_some();
         let mut started = std::time::Instant::now();

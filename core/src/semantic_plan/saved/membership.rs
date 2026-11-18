@@ -6,6 +6,44 @@ use crate::{
     temporal::Builtins,
 };
 impl Evaluator {
+    pub(super) fn range_contains(
+        &mut self,
+        window: &Input,
+        arguments: &[serde_json::Value],
+        inputs: &[Input],
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    ) -> Result<Completed> {
+        let [candidate] = arguments else { return Err("window:contains expects one value".into()) };
+        let window_type = metric(window)?.1.result.restore(&mut self.sets)?;
+        let candidate = if let Some(index) = candidate["input"].as_u64() {
+            self.check_operand(inputs.get(index as usize).ok_or("missing window candidate")?, fetch)?
+        } else {
+            self.basic_literal(candidate, Some(&window_type), inputs)?.value
+        };
+        crate::metrics::require_scalar(candidate.shape, "window:contains")?;
+        let candidate_type = crate::set_ops::nonnull(&mut self.sets, &candidate.dtype, self.types.get("Null")?)?;
+        let window_type = crate::set_ops::nonnull(&mut self.sets, &window_type, self.types.get("Null")?)?;
+        if !self.sets.subtype(&candidate_type, &window_type)? {
+            return Err("window:contains expects a value of the parameter's temporal type".into());
+        }
+        let parameter = Expr::Input(Argument::Cell(window.cell.clone()));
+        let expression = Expr::Node(Box::new(Expression::RangeContains {
+            meta: Metadata::default(),
+            parameter,
+            value: Expr::Input(candidate.expression),
+        }));
+        self.complete_check(
+            super::super::BinaryValue {
+                formula: expression.clone(),
+                expression,
+                source: candidate.source,
+                returns: self.types.get("Bool")?.into(),
+                nullable: false,
+            },
+            inputs,
+        )
+    }
+
     pub(super) fn check_inputs(
         &mut self,
         formula: &CellFormula,
@@ -175,12 +213,24 @@ impl Evaluator {
                     candidate: Expr::Input(Argument::Cell(target.cell.clone())),
                     source: Source::Input(target.cell.clone()),
                     dynamic,
+                    parameter: false,
                 });
                 (key, population)
             }
             (Value::Metric(plan), StaticType::Metric(dtype)) => {
                 crate::metrics::require_scalar(plan.shape, "is target")?;
                 let result = dtype.result.restore(&mut self.sets)?;
+                if super::super::values::is_parameter(&target.cell, fetch)? {
+                    let kind = crate::semantics::storage_kind(&mut self.sets, &result)?;
+                    return Ok((result.clone(), Some(kernel::Population {
+                        target: result,
+                        kind,
+                        candidate: Expr::Input(Argument::Cell(target.cell.clone())),
+                        source: Source::Unit,
+                        dynamic: true,
+                        parameter: true,
+                    })));
+                }
                 if self.sets.subtype(&result, self.types.get("Null")?)? {
                     return Ok(("0".into(), None));
                 }
@@ -210,6 +260,7 @@ impl Evaluator {
                             predicate,
                         },
                         dynamic: true,
+                        parameter: false,
                     }),
                 )
             }

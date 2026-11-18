@@ -8,7 +8,6 @@ mod members;
 mod products;
 mod rows;
 mod sdk;
-mod support;
 
 #[derive(Clone)]
 pub(super) struct Expression {
@@ -24,7 +23,10 @@ pub(super) struct Expression {
     pub(super) projection: Option<BTreeMap<String, u64>>,
 }
 pub(super) fn read(id: u64) -> Result<Value> {
-    crate::context::with(|c| c.store.read_graph_definition(id))
+    crate::context::with(|c| c.store.read_definition(id))
+}
+pub(super) fn project_native_id(id: u64) -> Result<u64> {
+    crate::context::with(|c| c.store.project_native_id(id))
 }
 fn key(id: u64) -> Result<String> {
     Ok(text(&read(id)?["key"])?.into())

@@ -11,7 +11,7 @@ mod wave;
 mod storage_tests;
 pub(super) use names::Draft as NameDraft;
 pub(crate) use project::{
-    PROJECT_DECLARATIONS, PROJECT_MODELS, PROJECT_NAMESPACES,
+    PROJECT_DECLARATIONS, PROJECT_NAMESPACES,
 };
 pub(crate) use wave::Wave;
 
@@ -21,7 +21,7 @@ pub(super) const FILE_SCOPES: TableDefinition<&str, &[u8]> = TableDefinition::ne
 pub(super) const CELL_NAMES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("names");
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub(crate) struct CellId(pub String);
+pub struct CellId(pub String);
 impl CellId {
     /// Hex is a transport spelling only; all persisted graph keys are SHA-256 bytes.
     fn bytes(&self) -> Result<[u8; 32]> {
@@ -35,7 +35,7 @@ impl CellId {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub(crate) struct NameKey {
+pub struct NameKey {
     #[serde(default, skip_serializing_if="Option::is_none")]
     pub domain: Option<String>,
     pub namespace: String,
@@ -52,14 +52,13 @@ impl NameKey {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub(crate) enum Input {
+pub enum Input {
     Cell(CellId),
     Name(NameKey),
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum User {
     Cell(CellId),
-    Module(String),
     Name { key: NameKey, declared_by: String },
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -247,19 +246,11 @@ mod tests {
         ] {
             db.cell_bind(scope, name, &binding).unwrap();
         }
-        let module = db.selected_id(Role::Definition, "module:model").unwrap();
-        db.save(
-            Role::Definition,
-            &module,
-            &crate::storage::facade::Definition::Module {
-                display_dimension: None,
-                display_view: None,
+        db.save_module(&crate::storage::modules::ModuleRecord {
                 name: "model".into(),
                 path: "/model.lua".into(),
                 code: "test".into(),
-                barrier_reads: vec![],
                 requires: vec![],
-                value: None,
                 conservative: vec![],
                 exports: vec![
                     NameKey {domain:None,
@@ -271,8 +262,8 @@ mod tests {
                         name: "retained".into(),
                     },
                 ],
-            },
-        )
+                ..Default::default()
+            })
         .unwrap();
         let creations = db.cell_creations.get();
         db.saved_names_begin("entry").unwrap();

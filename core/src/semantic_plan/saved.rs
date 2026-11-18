@@ -89,7 +89,6 @@ impl Evaluator {
             "implementation-read" | "implementation-column" => self.implementation(formula, &mut fetch),
             "error" => Completed::new(Value::Error(formula.literals.as_str().ok_or("error has no cause")?.into()), StaticType::Error),
             "one-of" => self.union(formula, &mut fetch),
-            "variants" => self.variants(formula, &mut fetch),
             "case" => self.case(formula, &mut fetch),
             "binary" => self.binary(formula, &mut fetch, &mut infer),
             "tuple" | "pair" => self.product(formula,&mut fetch),
@@ -103,7 +102,7 @@ impl Evaluator {
             "call" if matches!(formula.literals["method"].as_str(), Some("asof" | "inverse")) => self.lookup_call(formula, &mut fetch),
             "unary" | "call" => self.basic(formula,&mut fetch),
             "metric-family" => self.metric_family(formula,&mut fetch),
-            "scope" | "lookup-read" | "set" | "dimension" | "source-field" | "identity-field" | "identity-representation" | "literal" | "formula" | "namespace" | "composition" | "member" => self.declaration(formula, &mut fetch),
+            "scope" | "lookup-read" | "set" | "set-expression" | "dimension" | "source-field" | "identity-field" | "identity-representation" | "literal" | "formula" | "namespace" | "code-export" | "composition" | "member" => self.declaration(formula, &mut fetch),
             operation => {
                 return Err(crate::CoreError::Internal(format!(
                     "cell operation {operation} has no saved evaluator"
@@ -773,49 +772,6 @@ mod tests {
     }
 
     #[test]
-    fn barrier_cycles_follow_selected_names_and_transitive_cells_without_cse_false_ownership() {
-        use crate::storage::{Store,CellName,CellNameKey};
-        let (types,dtype)=setup();let mut cells=Cells::new();
-        let domain=domain(&mut cells,&dtype);
-        let shared=constant(&mut cells,&domain,&dtype,&types["Integer"],2);
-        let foreign=CellNameKey{domain:None,namespace:"foreign".into(),name:"a".into()};
-        let own=CellNameKey{domain:None,namespace:"own".into(),name:"b".into()};
-        let (formula,scope_key,scope_cell)=file_selection(&mut cells,&domain,Some("a"),None,vec![imported("foreign"),imported("own")]);
-        let db=Store::memory().unwrap();
-        for id in [&domain,&shared,&scope_cell] {
-            db.cell_put(&cells[id].0).unwrap();db.cell_complete(id,&cells[id].1).unwrap();
-        }
-        db.cell_bind(&scope_key.namespace,&scope_key.storage_name(),&CellName{source:None,cell:scope_cell,metadata:json!({})}).unwrap();
-        for (key,module) in [(&foreign,"provider"),(&own,"reader")] {
-            db.cell_bind(&key.namespace,&key.storage_name(),&CellName{source:None,cell:shared.clone(),metadata:json!({"declared_by":module,"definition":{"path":format!("{module}.lua"),"line":1}})}).unwrap();
-        }
-        let mut evaluator=Evaluator::new(&types).unwrap();
-        let select=|evaluator:&mut Evaluator,formula:&CellFormula|evaluator.select_with_names(formula,
-            |key|db.cell_selector_bindings(key),
-            |id|Ok((db.cell_formula(id)?.unwrap(),db.cell_result_required(id)?)));
-        let (read,bindings)=select(&mut evaluator,&formula).unwrap();
-        assert_eq!(bindings,vec![(foreign.clone(),shared.clone())]);
-        let result=evaluator.evaluate(&read,|id|Ok(cells[id].clone()),crate::semantics::binary_type).unwrap();
-        let read_cell=db.cell_put(&read).unwrap();db.cell_complete(&read_cell,&result).unwrap();
-        let check=|evaluator:&mut Evaluator,input:&CellInput|db.cell_barrier_cycle(input,"reader",|formula|Ok(select(evaluator,formula)?.1));
-        assert!(check(&mut evaluator,&CellInput::Cell(read_cell.clone())).unwrap().is_none(),"foreign a and unrelated own b share CSE but only a was selected");
-        db.cell_bind(&foreign.namespace,&foreign.name,&CellName{source:None,cell:shared.clone(),metadata:json!({"declared_by":"reader"})}).unwrap();
-        assert!(check(&mut evaluator,&CellInput::Cell(read_cell.clone())).unwrap().is_none(),"an own alias does not redeclare a structural foreign value");
-        let nominal=CellFormula{operation:"formula".into(),inputs:vec![CellInput::Cell(domain.clone()),CellInput::Cell(shared.clone())],
-            literals:json!({"declaration":{"namespace":"own","name":"actual","domain":domain},"unique":false})};
-        let nominal_cell=db.cell_put(&nominal).unwrap();
-        let result=evaluator.evaluate(&nominal,|id|Ok((db.cell_formula(id)?.unwrap(),db.cell_result_required(id)?)),crate::semantics::binary_type).unwrap();
-        db.cell_complete(&nominal_cell,&result).unwrap();
-        db.cell_bind("own","actual",&CellName{source:None,cell:nominal_cell.clone(),metadata:json!({"kind":"metric-declaration","declared_by":"reader"})}).unwrap();
-        let alias=add(&nominal_cell,&shared);
-        let result=evaluator.evaluate(&alias,|id|Ok((db.cell_formula(id)?.unwrap(),db.cell_result_required(id)?)),crate::semantics::binary_type).unwrap();
-        let alias_cell=db.cell_put(&alias).unwrap();db.cell_complete(&alias_cell,&result).unwrap();
-        db.cell_bind("foreign","alias",&CellName{source:None,cell:alias_cell.clone(),metadata:json!({"declared_by":"provider"})}).unwrap();
-        assert!(check(&mut evaluator,&CellInput::Cell(alias_cell)).unwrap().is_some(),"a foreign alias cannot hide a transitive own nominal declaration");
-
-    }
-
-    #[test]
     fn direct_input_saved_chain_compiles_like_the_flat_owned_plan_without_native_state() {
         let (types,dtype)=setup();let mut evaluator=Evaluator::new(&types).unwrap();let mut cells=Cells::new();
         let domain=domain(&mut cells,&dtype);
@@ -893,17 +849,21 @@ mod tests {
         for id in cells.keys(){save(&db,&cells,id);}
         db.cell_bind(&scope_key.namespace,&scope_key.storage_name(),&crate::storage::CellName{source:None,cell:scope_cell,metadata:json!({})}).unwrap();
         db.cell_bind(&broad_key.namespace,&broad_key.storage_name(),&crate::storage::CellName{source:None,cell:broad,metadata:json!({})}).unwrap();
-        let read=db.cell_put(&first).unwrap();let value=evaluate(&mut evaluator,&first,&cells);db.cell_complete(&read,&value).unwrap();db.cell_add_module_user(&read,"reader").unwrap();
+        let read=db.cell_put(&first).unwrap();
+        let value=evaluate(&mut evaluator,&first,&cells);
+        db.cell_complete(&read,&value).unwrap();
+        db.cell_bind("fixture", "lookup", &crate::storage::CellName { source: None, cell: read, metadata: json!({}) }).unwrap();
         let wave=|evaluator:&mut Evaluator|db.cell_substitute(BTreeMap::new(),&std::collections::BTreeSet::from([later_key.clone()]),|formula,_|Ok(formula.clone()),|formula| {
             let formula=evaluator.select(formula,|key|db.cell_selector_bindings(key),|id|Ok((db.cell_formula(id)?.ok_or("missing selection formula")?,db.cell_result_required(id)?)))?;
             let value=evaluator.evaluate(&formula,|id|Ok((db.cell_formula(id)?.unwrap(),db.cell_result_required(id)?)),crate::semantics::binary_type)?;Ok((formula,value))
         }).unwrap();
         db.cell_bind(&later_key.namespace,&later_key.storage_name(),&crate::storage::CellName{source:None,cell:other1.clone(),metadata:json!({})}).unwrap();
-        let changed=wave(&mut evaluator);assert!(changed.modules.is_empty());
+        let changed=wave(&mut evaluator);
         assert!(changed.replacements.is_empty(),"an unchanged selection does not create a replacement");
 
         assert!(db.name_users(&later_key).unwrap().contains(&crate::storage::CellUser::Cell(conflict.id().unwrap())));
-        db.cell_retarget_candidate(&later_key,"",&other1,&other2).unwrap();assert!(wave(&mut evaluator).modules.is_empty());
+        db.cell_retarget_candidate(&later_key,"",&other1,&other2).unwrap();
+        assert!(wave(&mut evaluator).replacements.is_empty());
         db.cell_unbind(&later_key.namespace,&later_key.storage_name()).unwrap();let repaired=wave(&mut evaluator);
         assert!(repaired.replacements.is_empty(),"removing an inapplicable candidate leaves the original selection alive");
 

@@ -1,6 +1,7 @@
 //! Memo outputs belong to a whole exported call, never to constructor steps.
 use super::*;
 use crate::CoreError;
+use crate::lua_boundary::{CallMemo, CallStart, DimensionInput};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 mod code;
@@ -11,22 +12,17 @@ pub(super) const CALLS: TableDefinition<&str, &[u8]> = TableDefinition::new("cal
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Saved {
+    inputs: modules::CodeInputs,
     outputs: Vec<outputs::Output>,
     names: Vec<(CellNameKey, CellNameKey)>,
 }
 pub(super) struct Frame {
     key: String,
     caller: String,
+    pub(super) inputs: modules::CodeInputs,
     names: BTreeMap<(CellNameKey, CellId), CellName>,
-    observed_barrier: bool,
 }
 impl Store {
-    pub(crate) fn call_observed_barrier(&self) {
-        // Every enclosing exported call ran user Lua that observed the result.
-        // No enclosing call may replay that branch from memo on the next run.
-        // The mark dies with the frame (including cancellation/transaction abort).
-        for frame in self.call_frames.borrow_mut().iter_mut() { frame.observed_barrier=true; }
-    }
     pub(super) fn capture_name(&self, scope: &str, name: &str, value: &CellName) {
         if scope.starts_with(CACHE_PREFIX) || name=="*" { return; }
         let owner = value.metadata["declared_by"].as_str().unwrap_or("");
@@ -49,8 +45,8 @@ impl Store {
         self.call_frames.borrow_mut().push(Frame {
             key: key.into(),
             caller,
+            inputs: Default::default(),
             names: BTreeMap::new(),
-            observed_barrier: false,
         });
     }
     fn call_cancel(&self, key: &str) -> Result<Frame> {
@@ -97,27 +93,23 @@ impl Store {
     }
 }
 
-pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
-    let method = request["method"].as_str().unwrap_or("");
-    if method == "constructor_cancel" {
-        db.call_cancel(
-            request["key"]
-                .as_str()
-                .ok_or("missing constructor memo key")?,
-        )?;
-        return Ok(json!(true));
-    }
-    if method == "constructor_get" {
-        if let Some(reason) = request["reason"].as_str() {
-            eprintln!("constructor memo: {reason}");
-            return Ok(json!({"bypass":true,"reason":reason}));
+impl Store {
+    pub(crate) fn start_exported_call(
+        &self,
+        request: CallStart,
+        resolve: impl FnMut(DimensionInput) -> Result<CellInput>,
+    ) -> Result<CallMemo> {
+        let db = self;
+        let bypass = |reason: String| {
+            eprintln!("exported Lua memo: {reason}");
+            CallMemo::Bypass { bypass: true, reason }
+        };
+        if let Some(reason) = request.reason {
+            return Ok(bypass(reason));
         }
-        let key = match code::signature(db, request) {
-            Ok(key) => key,
-            Err(CoreError::Invalid(reason)) if reason.starts_with("constructor memo:") => {
-                eprintln!("{reason}");
-                return Ok(json!({"bypass":true,"reason":reason}));
-            }
+        let (key, handles) = match code::signature(db, &request.code, request.arguments, resolve) {
+            Ok(signature) => signature,
+            Err(CoreError::Invalid(reason)) => return Ok(bypass(reason)),
             Err(error) => return Err(error),
         };
         if db.call_frames.borrow().iter().any(|frame| frame.key == key) {
@@ -140,7 +132,7 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 .as_ref()
                 .map(|(name, _)| name.clone())
                 .unwrap_or_default();
-            let mut available = true;
+            let mut available = saved.inputs == saved.inputs.current(db)?;
             let mut bindings = Vec::new();
             for (public,cache) in &saved.names {
                 match db.call_name_candidate(cache,&caller,true)? {
@@ -153,7 +145,7 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                         let current=if current.is_empty(){db.cell_previous_candidates(&public.namespace,&public.storage_name())?}else{current};
                         if let Some(current)=current.iter().find(|value|value.metadata["declared_by"]==caller).or_else(||current.first()) {
                             for key in ["definition","doc","bindings","facade","order"] {
-                                if matches!(key,"facade"|"order") && public.namespace!=PROJECT_NAMESPACES {continue;}
+                                if matches!(key,"facade"|"order") {continue;}
                                 if let Some(value)=current.metadata.get(key){public_value.metadata[key]=value.clone();cache_value.metadata[key]=value.clone();}
                             }
                         }
@@ -172,17 +164,13 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
                 }
             }
             if available {
+                saved.inputs.observe(db)?;
+                saved.inputs.record_in_caller(db);
                 for (name, value) in bindings {
                     db.cell_bind(&name.namespace,&name.storage_name(), &value)?;
                 }
-                let namespaces = db
-                    .cell_members(PROJECT_NAMESPACES)?
-                    .into_iter()
-                    .filter_map(|(_, value)| value.metadata["facade"].as_u64())
-                    .collect::<Vec<_>>();
-                return Ok(
-                    json!({"key":key,"hit":true,"outputs":outputs::project(db,&saved.outputs)?,"namespaces":namespaces,"handles":code::argument_handles(db,request)?}),
-                );
+                let outputs = outputs::project(db, &saved.outputs, &handles)?;
+                return Ok(CallMemo::Hit { key, hit: true, outputs });
             }
             // Collected internal cache roots evict the memo. There is no
             // readiness/proof check and no saved Cell/native result to replay.
@@ -195,68 +183,51 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
             })?;
         }
         db.call_begin(&key);
-        return Ok(json!({"key":key,"hit":false}));
+        Ok(CallMemo::Miss { key, hit: false })
     }
-    if method != "constructor_put" {
-        return Err("unknown constructor memo request".into());
-    }
-    let key = request["key"]
-        .as_str()
-        .ok_or("missing constructor memo key")?;
-    let frame = db.call_cancel(key)?;
-    // Re-execution must actually cross the barrier and re-read its Lua value.
-    if frame.observed_barrier { return Ok(json!({"stored":false})); }
-    let results: Vec<u64> = serde_json::from_value(request["results"].clone())
-        .map_err(|e| CoreError::Invalid(format!("invalid constructor output references: {e}")))?;
-    let outputs = outputs::capture(db, key, &frame.caller, &results)?;
-    let mut names=Vec::new();
-    for ((public,initial),mut value) in frame.names {
-        // A produced declaration is rooted independently of its mutable public
-        // binding. Borrowed Name outputs do not enter this map.
-        let name=format!("declaration/{:x}",Sha256::digest(canonical_key(&(&public,initial))?));
-        let cache=CellNameKey {domain:None,namespace:format!("{CACHE_PREFIX}{key}"),name};
-        if let Some(metadata)=value.metadata.as_object_mut() {
-            // Namespace code descriptors are existing mutable transport metadata.
-            // Stripping their facade would overwrite the public Name with an
-            // unusable descriptor on replay. It is never a logical cache key.
-            for key in ["facade","declaration","returns","type"] {if public.namespace!=PROJECT_NAMESPACES || key!="facade" {metadata.remove(key);}}
-            // Preserve real declaration flags; the cache namespace/key already
-            // identifies this call root and aliases must not invent nominality.
-        }
-        db.cell_bind(&cache.namespace,&cache.name,&value)?;
-        names.push((public,cache));
-    }
-    let saved = Saved { outputs, names };
-    let bytes = encode(&saved)?;
-    db.write(|tx| {
-        tx.open_table(CALLS)
-            .map_err(|e| CoreError::Storage(e.to_string()))?
-            .insert(key, bytes.as_slice())
-            .map_err(|e| CoreError::Storage(e.to_string()))?;
-        db.row_writes.set(db.row_writes.get() + 1);
-        db.row_write_bytes
-            .set(db.row_write_bytes.get() + bytes.len() as u64);
-        db.changed.set(true);
-        Ok(())
-    })?;
-    Ok(json!({"stored":true}))
-}
 
-#[cfg(test)]
-mod barrier_tests {
-    use super::*;
-    #[test]
-    fn rollback_discards_observed_frames_before_the_next_call() {
-        let db=Store::memory().unwrap();db.call_begin("failed");db.call_observed_barrier();db.abort().unwrap();
-        assert!(db.call_frames.borrow().is_empty());db.begin().unwrap();db.call_begin("retry");
-        assert!(!db.call_cancel("retry").unwrap().observed_barrier);
+    pub(crate) fn cancel_exported_call(&self, key: &str) -> Result<()> {
+        self.call_cancel(key).map(|_| ())
     }
-    #[test]
-    fn an_actual_inner_barrier_prevents_memo_for_every_active_outer_call() {
-        let db=Store::memory().unwrap();
-        db.call_begin("outer");db.call_begin("inner");
-        db.call_observed_barrier();
-        assert!(db.call_cancel("inner").unwrap().observed_barrier);
-        assert!(db.call_cancel("outer").unwrap().observed_barrier);
+    pub(crate) fn memo_definition_reference(&self, id: u64) -> Result<Option<CellInput>> {
+        code::definition(self, id)?.memo_reference(self)
+    }
+
+    pub(crate) fn finish_exported_call(
+        &self,
+        request: crate::lua_boundary::CallFinish,
+        resolve: impl FnMut(crate::lua_boundary::DimensionInput) -> Result<CellInput>,
+    ) -> Result<()> {
+        let key = request.key;
+        let frame = self.call_cancel(&key)?;
+        let outputs = outputs::capture(self, &key, &frame.caller, request.results, resolve)?;
+        let mut names=Vec::new();
+        for ((public,initial),mut value) in frame.names {
+            // A produced declaration is rooted independently of its mutable public
+            // binding. Borrowed Name outputs do not enter this map.
+            let name=format!("declaration/{:x}",Sha256::digest(canonical_key(&(&public,initial))?));
+            let cache=CellNameKey {domain:None,namespace:format!("{CACHE_PREFIX}{key}"),name};
+            if let Some(metadata)=value.metadata.as_object_mut() {
+                for key in ["facade", "declaration", "returns", "type"] { metadata.remove(key); }
+                // Preserve real declaration flags; the cache namespace/key already
+                // identifies this call root and aliases must not invent nominality.
+            }
+            self.cell_bind(&cache.namespace,&cache.name,&value)?;
+            names.push((public,cache));
+        }
+        let saved = Saved { inputs: frame.inputs, outputs, names };
+        let bytes = encode(&saved)?;
+        self.write(|tx| {
+            tx.open_table(CALLS)
+                .map_err(|e| CoreError::Storage(e.to_string()))?
+                .insert(key.as_str(), bytes.as_slice())
+                .map_err(|e| CoreError::Storage(e.to_string()))?;
+            self.row_writes.set(self.row_writes.get() + 1);
+            self.row_write_bytes
+                .set(self.row_write_bytes.get() + bytes.len() as u64);
+            self.changed.set(true);
+            Ok(())
+        })?;
+        Ok(())
     }
 }

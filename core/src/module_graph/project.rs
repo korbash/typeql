@@ -2,176 +2,146 @@
 use super::*;
 
 impl Graph {
-    pub(in crate::module_graph) fn validate_metric_family(&self,record:&Value,namespace:&str,name:&str)->Result<()> {
+    pub(super) fn validate_family_at(&self, location: &Value, related: &Value, owner: Option<&str>, diagnostic_name: &str, namespace: &str, name: &str) -> Result<()> {
         let family=crate::storage::CellNameKey{domain:Some("*".into()),namespace:namespace.into(),name:name.into()};
         let recipe=CellFormula{operation:"metric-family".into(),inputs:vec![],literals:json!(family)};
         let formula=cell_evaluator()?.select(&recipe,|key|crate::context::with(|c|c.store.cell_selector_bindings(key)),|id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing family candidate")?,c.store.cell_result_required(id)?))))?;
-        let cell=complete_record(record,formula)?;
-        crate::context::with(|c|c.store.cell_bind(&format!("@metric-validation/{}",c.store.saved_name_context().map(|(module,_)|module).unwrap_or_default()),&format!("{namespace}.{name}"),&CellName{source:None,cell,metadata:json!({"definition":record["location"],"name":name})}))
+        let cell=complete_at(formula,location,related,owner,diagnostic_name)?;
+        crate::context::with(|c|c.store.cell_bind(&format!("@metric-validation/{}",c.store.saved_name_context().map(|(module,_)|module).unwrap_or_default()),&format!("{namespace}.{name}"),&CellName{source:None,cell,metadata:json!({"definition":location,"name":name})}))
     }
 
-    pub(super) fn file_scope(&mut self, record:&Value)->Result<()> {
-        let mut scope:crate::scope::FileScope=serde_json::from_value(record["scope"].clone()).map_err(|error|CoreError::Invalid(error.to_string()))?;
-        // Only source provenance belongs to candidate metadata. Views and their
-        // semantic identity remain exclusively in the immutable Scope cell.
-        let import_locations=record["scope"]["imports"].as_array().into_iter().flatten()
-            .map(|import|json!({"namespace":import["namespace"],"definition":import["definition"]})).collect::<Vec<_>>();
-        scope.canonicalize();
-        let formula=cell_evaluator()?.select(&CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(scope)},
-            |key|crate::context::with(|c|c.store.cell_selector_bindings(key)),
-            |id|crate::context::with(|c|Ok((c.store.cell_formula(id)?.ok_or("missing scope input")?,c.store.cell_result_required(id)?))))?;
-        let mut declaration=record.clone();declaration["location"]=json!({"path":record["path"],"line":1});
-        let cell=complete_record(&declaration,formula)?;
-        crate::context::with(|c| {
-            let key=crate::storage::CellNameKey{domain:None,namespace:crate::scope::FILE_SCOPES.into(),name:c.store.canonical_file_path(text(&record["path"])?)};
-            let owner=c.store.saved_name_context().map(|(module,_)|module).unwrap_or_default();
-            for old in c.store.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().filter(|old|old.metadata["declared_by"].as_str().unwrap_or("")==owner) {
-                c.store.cell_retarget_candidate(&key,&owner,&old.cell,&cell)?;
+    pub(crate) fn name_fact(&mut self, fact: crate::lua_boundary::NameFact, foreign: bool) -> Result<()> {
+        use crate::lua_boundary::NameFact;
+        match fact {
+            NameFact::Project(declaration) => self.project(declaration),
+            NameFact::Dimension(declaration) => self.dimension(declaration, foreign),
+            NameFact::Binary(binary) => self.binary(binary, foreign),
+            NameFact::Unary(unary) => self.unary(unary, foreign),
+            NameFact::MetricView(view) => self.metric_view(view),
+            NameFact::SetSource(declaration) => {
+                let site = declaration.site.clone();
+                let result = if foreign { Err("value belongs to another project".into()) } else { self.set_source(declaration) };
+                match result {
+                    Err(CoreError::Invalid(cause)) => self.constructor_error(&site, "set_source", cause),
+                    result => result,
+                }
             }
-            c.store.cell_bind(&key.namespace,&key.storage_name(),&CellName{source:None,cell,metadata:json!({"definition":{"path":record["path"],"line":1},"import_locations":import_locations})})
-        })?;
-        Ok(())
+            NameFact::Member(member) => self.member(member, foreign),
+            NameFact::Call(call) => self.call(call, foreign),
+            NameFact::Sdk(construction) => self.sdk(construction, foreign),
+            NameFact::Export(declaration) => self.export(declaration, foreign),
+            NameFact::Namespace(declaration) => self.namespace(declaration),
+            NameFact::Field(field) => self.publish_field(field, foreign),
+            NameFact::Formula(formula) => self.publish_formula(formula, foreign),
+            NameFact::FileScope { path, scope } => self.file_scope(path, scope),
+            NameFact::DefaultNamespace { path, namespace, location } => {
+                let path = crate::context::with(|c| c.store.canonical_file_path(&path));
+                crate::context::with(|c| {
+                    let scope = "@project/default-namespaces";
+                    let cell = match c.store.cell_check_export(scope, &path, None, &Value::Null) {
+                        Ok(_) => complete(CellFormula { operation: "namespace".into(), inputs: vec![], literals: json!(namespace) })?,
+                        Err(CoreError::Invalid(cause)) => {
+                            complete_at(CellFormula { operation: "error".into(), inputs: vec![], literals: json!(cause) },
+                                &json!(location), &Value::Null, None, "")?;
+                            return Ok(());
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    c.store.cell_bind(scope, &path, &CellName {
+                        source: None, cell, metadata: json!({"namespace":namespace,"definition":location}),
+                    })
+                })
+            }
+            NameFact::NamespaceInclude { namespace, view, location } => {
+                let scope = crate::scope::FileScope { imports: vec![view] };
+                let cell = complete(CellFormula { operation: "scope".into(), inputs: vec![], literals: json!(scope) })?;
+                let location = json!(location);
+                crate::context::with(|c| c.store.cell_bind(&namespace, &format!("@include/{}", cell.0), &CellName {
+                    source: None, cell, metadata: json!({"definition":location}),
+                }))?;
+                self.validate_family_at(&location, &Value::Null, None, "", &namespace, "*")
+            }
+        }
     }
-    pub(super) fn project(&mut self, record: &Value) -> Result<()> {
-        self.declaration_bindings.clear();
-        let token = text(&record["ref"])?;
+    fn file_scope(&self, path: String, scope: crate::lua_boundary::ExecutedScope) -> Result<()> {
+        let import_locations = scope.imports.iter().map(|import| {
+            json!({"namespace":import.view.namespace,"definition":import.definition})
+        }).collect::<Vec<_>>();
+        let mut scope = crate::scope::FileScope { imports: scope.imports.into_iter().map(|import| import.view).collect() };
+        scope.canonicalize();
+        let formula = cell_evaluator()?.select(
+            &CellFormula { operation: "scope".into(), inputs: vec![], literals: json!(scope) },
+            |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
+            |id| crate::context::with(|c| Ok((c.store.cell_formula(id)?.ok_or("missing scope input")?, c.store.cell_result_required(id)?))),
+        )?;
+        let location = json!({"path":path,"line":1});
+        let cell = complete_at(formula, &location, &Value::Null, None, "")?;
+        crate::context::with(|c| {
+            let key = crate::storage::CellNameKey {
+                domain: None, namespace: crate::scope::FILE_SCOPES.into(), name: c.store.canonical_file_path(&path),
+            };
+            let owner = c.store.saved_name_context().map(|(module, _)| module).unwrap_or_default();
+            for old in c.store.cell_candidates(&key.namespace, &key.storage_name())?.into_iter()
+                .filter(|old| old.metadata["declared_by"].as_str().unwrap_or("") == owner)
+            {
+                c.store.cell_retarget_candidate(&key, &owner, &old.cell, &cell)?;
+            }
+            c.store.cell_bind(&key.namespace, &key.storage_name(), &CellName {
+                source: None, cell, metadata: json!({"definition":location,"import_locations":import_locations}),
+            })
+        })
+    }
+    fn project(&mut self, declaration: crate::lua_boundary::ProjectDeclaration) -> Result<()> {
+        let token = declaration.reference;
+        crate::context::with_sets(|sets| {
+            for node in declaration.sets { sets.insert(node)?; }
+            Ok(())
+        })?;
+        let name = declaration.name.unwrap_or_else(|| "typeql".into());
+        let dialect = declaration.dialect.unwrap_or_else(|| "snowflake".into());
         let native = handle("store-project", &())?;
         crate::context::with(|c| {
-            c.store
-                .evaluate(&json!({"method":"scope","id":native,"selector":"project:model"}))
+            c.store.save_scope(Some(native), None, "project:model", None, Vec::new())
         })?;
         let facade = handle("store-project-facade", &())?;
         let project = Project {
             display_sequence: 0,
             native,
             facade,
-            name: record["name"].as_str().unwrap_or("typeql").into(),
-            dialect: record["dialect"].as_str().unwrap_or("snowflake").into(),
             dimensions: BTreeMap::new(),
-            namespaces: BTreeMap::new(),
-            namespace_order: Vec::new(),
-            namespace_facades: BTreeMap::new(),
         };
         definition(
             facade,
-            json!({"kind":"Project","native_id":native,"name":project.name,"dialect":project.dialect,
-            "namespaces":{},"namespace_order":[],"declarations":{},"models":{}}))?;
-        self.register_builtins(record)?;
-        self.values.insert(format!("{token}:native"), json!(native));
-        self.values.insert(token.into(), json!(facade));
-        self.projections.insert(facade, token.into());
-        self.projects.insert(String::new(), project);
+            json!({"kind":"Project","native_id":native,"name":name,"dialect":dialect}))?;
+        self.register_builtins(declaration.builtins)?;
+        self.values.insert(format!("{token}:native"), AddressValue::Handle(native));
+        self.values.insert(token.clone(), AddressValue::Handle(facade));
+        self.projections.insert(facade, token);
+        self.project = Some(project);
         Ok(())
     }
-    pub(super) fn project_metadata(&mut self, record: &Value) -> Result<()> {
-        let value = self.resolve(&record["value"])?;
-        let project = text(&record["project"])?;
-        if !self.projects.contains_key(project) {
-            return Err("unknown metadata project".into());
-        }
-        let scope = match record["slot"].as_str() {
-            Some("models") => crate::storage::PROJECT_MODELS,
-            _ => return Err("unknown project reference slot".into()),
-        };
-        let expression = self.expression(&value)?;
-        crate::context::with(|c| {
-            c.store.cell_bind(
-                scope,
-                text(&record["name"])?,
-                &CellName {source:None,
-                    cell: expression.cell,
-                    metadata: json!({"facade":value,"explicit":true}),
-                },
-            )
-        })?;
-        Ok(())
-    }
-    pub(super) fn namespace(&mut self, record: &Value) -> Result<()> {
-        let p = self
-            .projects
-            .get_mut(text(&record["project"])?)
-            .ok_or("unknown namespace project")?;
-        let token = text(&record["ref"])?;
-        let name = text(&record["name"])?;
-        let native = integer(&crate::context::with(|c| {
-            c.store.evaluate(&json!({"method":"scope","parent_id":p.native,"selector":format!("namespace:{name}"),"path":record["location"]["path"]}))
-        })?)?;
-        let facade = handle("namespace-facade", &name)?;
-        self.values.insert(token.into(), json!(facade));
-        self.projections.insert(facade, token.into());
-        self.values.insert(format!("{token}:native"), json!(native));
-        p.namespaces.insert(
-            token.into(),
-            Namespace {
-                native,
-                facade,
-                name: name.into(),
-                members: BTreeMap::new(),
-                definitions: BTreeMap::new(),
-                imports: Vec::new(),
-                presentation: json!({}),
+    fn namespace(&mut self, declaration: crate::lua_boundary::NamespaceDeclaration) -> Result<()> {
+        let name = declaration.name;
+        self.values.insert(declaration.reference, AddressValue::Namespace(name.clone()));
+        if declaration.borrowed { return Ok(()); }
+        let location = json!(declaration.location);
+        let cell = complete_at(CellFormula { operation: "namespace".into(), inputs: vec![], literals: json!(name) },
+            &location, &Value::Null, None, &name)?;
+        crate::context::with(|c| c.store.cell_bind(
+            crate::storage::PROJECT_NAMESPACES, &name, &CellName {
+                source: None, cell, metadata: json!({"definition":location}),
             },
-        );
-        p.namespace_facades.insert(format!("s:{name}"), facade);
-        p.namespace_order.push(name.into());
-        let cell = complete_record(record,
-            CellFormula {
-                operation: "namespace".into(),
-                inputs: vec![],
-                literals: json!(name),
-            })?;
-        crate::context::with(|c| {
-            c.store.cell_bind(
-                crate::storage::PROJECT_NAMESPACES,
-                name,
-                &CellName {source:None,
-                    cell,
-                    metadata: json!({"facade":facade,"order":p.namespace_order.len(),"definition":record["location"]}),
-                },
-            )
-        })?;
-        self.pending_namespaces
-            .insert((text(&record["project"])?.into(), token.into()));
+        ))?;
         Ok(())
-    }
-    pub(super) fn namespace_metadata(&mut self, record: &Value) -> Result<()> {
-        let project = text(&record["project"])?;
-        let p = self
-            .projects
-            .get_mut(project)
-            .ok_or("unknown namespace project")?;
-        let ns = p
-            .namespaces
-            .get_mut(text(&record["namespace"])?)
-            .ok_or("unknown namespace")?;
-        if let Some(imports) = record["imports"].as_array() {
-            ns.imports = imports
-                .iter()
-                .map(|v| text(v).map(str::to_owned))
-                .collect::<Result<_>>()?;
-        }
-        if record["presentation"].is_object() {
-            ns.presentation = record["presentation"].clone();
-        }
-        self.pending_namespaces
-            .insert((project.into(), text(&record["namespace"])?.into()));
-        Ok(())
-    }
-    pub(super) fn namespace_include(&self,record:&Value)->Result<()> {
-        let import:crate::scope::Import=serde_json::from_value(record["view"].clone()).map_err(|error|CoreError::Invalid(error.to_string()))?;
-        let cell=complete(CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(crate::scope::FileScope{imports:vec![import]})})?;
-        let namespace=text(&record["namespace"])?;
-        crate::context::with(|c|c.store.cell_bind(namespace,&format!("@include/{}",cell.0),&CellName{source:None,cell:cell.clone(),metadata:json!({"definition":record["location"]})}))?;
-        self.validate_metric_family(record,namespace,"*")
     }
     /// Read the ordinary selector without publishing an inspection cell or Scope.
     pub(super) fn editor_candidates(&self, request:&Value)->Result<Value> {
         let receiver=match request["receiver_cell"].as_str() {Some(cell)=>CellId(cell.into()),None=>self.reference_cell(&request["receiver"])?};
-        let decision=crate::context::with(|c|crate::dimension_display::select(&c.store,&receiver,&request["scope"]))?;
+        let decision=crate::context::with(|c|crate::dimension_display::select(&c.store,&receiver,&crate::dimension_display::scope_input(&request["scope"])?))?;
         let mut candidates=Vec::new();
         for (index,(key,cell)) in decision.candidates.iter().enumerate() {
             let binding=crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.storage_name()))?.into_iter().find(|binding|binding.cell==*cell).ok_or("missing editor candidate")?;
-            let mut row=decision.declarations[index].clone();
+            let mut row=json!(decision.declarations[index]);
             row["result_type"]=json!(decision.result_types.get(row["name"].as_str().unwrap_or("")));
             row["cell"]=json!(cell.0);
             row["reference"]=json!(self.cell_view(cell,Some(key))?);
@@ -213,29 +183,56 @@ impl Graph {
         }
         Ok(json!(spaces))
     }
-    pub(super) fn namespace_exports(&self,reference:&Value)->Result<Value> {
-        let cell=self.reference_cell(reference)?;
-        let mut exports=Vec::new();
-        for user in crate::context::with(|c|c.store.cell_users(&cell))? {
-            let crate::storage::CellUser::Name{key,..}=user else {continue};
-            if key.namespace.starts_with('@') || key.name=="*" {continue;}
-            for binding in crate::context::with(|c|c.store.cell_candidates(&key.namespace,&key.storage_name()))?.into_iter().filter(|binding|binding.cell==cell) {
-                exports.push(json!({"namespace":key.namespace,"name":key.name,"path":format!("namespaces.{}.{}",key.namespace,key.name),"definition":binding.metadata["definition"]}));
+    pub(crate) fn namespace_exports(
+        &self, request: crate::lua_boundary::NamespaceExports,
+    ) -> Result<Vec<crate::lua_boundary::PublishedExport>> {
+        use crate::lua_boundary::PublishedExport;
+        let cell = match (request.value, request.callable) {
+            (Some(value), None) => self.projected_identity(value)?,
+            (None, Some(key)) => CellFormula { operation: "code-export".into(), inputs: vec![], literals: json!(key) }.id()?,
+            _ => return Err("expected a logical object or callable".into()),
+        };
+        let mut exports = Vec::new();
+        for user in crate::context::with(|c| c.store.cell_users(&cell))? {
+            let crate::storage::CellUser::Name { key, .. } = user else { continue; };
+            if key.namespace.starts_with('@') || key.name == "*" { continue; }
+            for binding in crate::context::with(|c| c.store.cell_candidates(&key.namespace, &key.storage_name()))?
+                .into_iter().filter(|binding| binding.cell == cell)
+            {
+                exports.push(PublishedExport {
+                    path: format!("namespaces.{}.{}", key.namespace, key.name),
+                    namespace: key.namespace.clone(),
+                    name: key.name.clone(),
+                    definition: serde_json::from_value(binding.metadata["definition"].clone())
+                        .map_err(|error| CoreError::Internal(error.to_string()))?,
+                });
             }
         }
-        Ok(json!(exports))
+        Ok(exports)
     }
-    pub(super) fn namespace_code_binding(&self,namespace:&str,name:&str)->Result<Option<Value>> {
-        let Some(ns)=self.projects.values().flat_map(|p|p.namespaces.values()).find(|ns|ns.name==namespace) else{return Ok(None)};
-        let rows=crate::context::with(|c|c.store.evaluate(&json!({"method":"name","scope_id":ns.native,"name":name})))?;
-        Ok(rows.as_array().and_then(|rows|rows.first()).map(|row|row["binding"].clone()))
+    pub(crate) fn namespace_object(&self, namespace: &str, name: &str) -> Result<crate::lua_boundary::NamespaceObject> {
+        use crate::lua_boundary::NamespaceObject::*;
+        let Some(binding) = crate::context::with(|c| c.store.cell_name(namespace, name))? else { return Ok(Missing) };
+        let formula = crate::context::with(|c| c.store.cell_formula(&binding.cell))?.ok_or("object has no formula")?;
+        if formula.operation == "code-export" {
+            let key = serde_json::from_value(formula.literals).map_err(|error| CoreError::Invalid(error.to_string()))?;
+            crate::context::with(|c| c.store.observe_namespace_callable(&key))?;
+            return Ok(Callable(key));
+        }
+        Ok(Dimension(crate::storage::CellNameKey::stored(namespace, name)))
     }
-    pub(super) fn namespace_member(&self,namespace:&str,name:&str)->Result<Value> {
+    pub(crate) fn namespace_names(&self, namespace: &str, views: Vec<crate::scope::View>) -> Result<Vec<String>> {
+        let scope = crate::scope::FileScope { imports: vec![crate::scope::Import { namespace: namespace.into(), views }] };
+        let (names, _) = self.file_scope_names(&scope)?;
+        Ok(names.into_iter().map(|(_, name)| name).collect::<std::collections::BTreeSet<_>>().into_iter().collect())
+    }
+    pub(crate) fn namespace_member(&self, namespace: &str, name: &str) -> Result<Option<u64>> {
         let candidates=crate::context::with(|c|c.store.cell_candidates(namespace,name))?;
         let unique=candidates.iter().map(|binding|binding.cell.clone()).collect::<std::collections::BTreeSet<_>>();
         if unique.len()>1 {return Err(format!("ambiguous namespace export {namespace}.{name}").into());}
         match unique.into_iter().next() {
             Some(cell)=>{
+                if crate::context::with(|c| c.store.cell_formula(&cell))?.is_some_and(|formula| formula.operation == "code-export") { return Ok(None); }
                 if let crate::semantic_plan::values::Completed{value:crate::semantic_plan::values::Value::Set{source,..},r#type:crate::semantic_plan::values::StaticType::Set(dtype),..}=crate::context::with(|c|c.store.cell_result_required(&cell))? {
                     if matches!(source,None | Some(crate::semantic_plan::values::Source::Product{..} | crate::semantic_plan::values::Source::Union(_) | crate::semantic_plan::values::Source::Input(_))) {
                     let facade=if source.is_some() {self.cell_view(&cell,None)?} else {self.type_view(&dtype)?};
@@ -244,145 +241,104 @@ impl Graph {
                     // This is an explicit namespace alias, never the canonical builtin.
                     body["alias"]=json!(true);body["named"]=json!(true);body["name"]=json!(name);
                     crate::context::with(|c|{c.views.borrow_mut().insert(facade,body);});
-                    return Ok(json!(facade));
+                    return Ok(Some(facade));
                     }
                 }
                 let facade=self.cell_view(&cell,Some(&crate::storage::CellNameKey{domain:None,namespace:namespace.into(),name:name.into()}))?;
                 let mut body=crate::context::with(|c|c.store.read_definition(facade))?;
                 body["name_reference"]=json!(crate::storage::CellNameKey{domain:None,namespace:namespace.into(),name:name.into()});
                 crate::context::with(|c|{c.views.borrow_mut().insert(facade,body);});
-                Ok(json!(facade))
-            },None=>Ok(self.namespace_code_binding(namespace,name)?.map(|binding|binding["target_id"].clone()).unwrap_or(Value::Null))
+                Ok(Some(facade))
+            },None=>Ok(None)
         }
     }
-    pub(super) fn export(&mut self, record: &Value) -> Result<()> {
-        let namespace=self.projects.get(text(&record["project"])?)
-            .and_then(|p|p.namespaces.get(record["namespace"].as_str()?)).ok_or("unknown export namespace")?.name.clone();
-        let name=record["name"].as_str().filter(|name| {
-            let mut chars=name.chars();chars.next().is_some_and(|c|c.is_ascii_alphabetic() || c=='_') && chars.all(|c|c.is_ascii_alphanumeric() || c=='_')
+    fn export(&mut self, declaration: crate::lua_boundary::ExportDeclaration, foreign: bool) -> Result<()> {
+        let reference = declaration.reference.clone();
+        let location = json!(declaration.location);
+        let name = declaration.name.clone().unwrap_or_default();
+        let namespace = match self.values.get(&declaration.namespace) {
+            Some(AddressValue::Namespace(name)) => Some(name.clone()),
+            _ => None,
+        };
+        match self.bind_export(declaration, foreign, &location) {
+            Err(CoreError::Invalid(cause)) => {
+                let previous = if let Some(namespace) = namespace.filter(|_| cause.starts_with("duplicate export ")) {
+                    crate::context::with(|c| c.store.cell_name(&namespace, &name))?
+                } else { None };
+                let related = previous.map(|binding| json!([binding.metadata["definition"], location])).unwrap_or(Value::Null);
+                let cell = complete_at(CellFormula { operation: "error".into(), inputs: vec![], literals: json!(cause) },
+                    &location, &related, None, &name)?;
+                let facade = self.cell_view(&cell, None)?;
+                self.cells.insert(facade, cell);
+                self.values.insert(reference, AddressValue::Handle(facade));
+                Ok(())
+            }
+            outcome => outcome,
+        }
+    }
+    fn bind_export(
+        &mut self, declaration: crate::lua_boundary::ExportDeclaration, foreign: bool, location: &Value,
+    ) -> Result<()> {
+        use crate::lua_boundary::DimensionInput;
+        use crate::storage::{CellInput, CellNameKey};
+
+        if foreign { return Err("value belongs to another project".into()); }
+        let AddressValue::Namespace(namespace) = self.address_value(&declaration.namespace)? else {
+            return Err("unknown export namespace".into());
+        };
+        let namespace = namespace.clone();
+        let name = declaration.name.as_deref().filter(|name| {
+            let mut chars = name.chars();
+            chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
         }).ok_or("export name must be an identifier")?;
-        let code=self.namespace_code_binding(&namespace,name)?;
-        if record["invalid"]==true {
-            if code.is_some() {return Err(format!("duplicate export {namespace}.{name}; step 5: callable replacement is unsupported").into());}
-            crate::context::with(|c|c.store.cell_check_export(&namespace,name,None,&Value::Null))?;
+        if declaration.invalid {
+            crate::context::with(|c| c.store.cell_check_export(&namespace, name, None, &Value::Null))?;
             return Err("namespace exports must be dimensions, metrics or functions".into());
         }
-        let source:Option<crate::storage::CellNameKey>=record.get("source").filter(|v|!v.is_null()).cloned().map(serde_json::from_value).transpose().map_err(|e|CoreError::Invalid(e.to_string()))?;
-        let target = self.resolve(&record["value"])?;
-        if code.is_some() {
-            return Err(format!("duplicate export {namespace}.{name}; step 5: callable replacement is unsupported").into());
-        }
-        if let Some(previous)=crate::context::with(|c|c.store.cell_name(&namespace,name))? {
-            let retiring=crate::context::with(|c|c.store.saved_name_context().is_some_and(|(module,_)|previous.metadata["declared_by"]==module && c.store.cell_declaration_retiring(&module,&crate::storage::CellNameKey{domain:None,namespace:namespace.clone(),name:name.into()})));
-            if !retiring && (previous.metadata.get("export_definition").is_some() || previous.metadata["declaration_ref"]!=record["value"]) {
+        let key = CellNameKey { domain: None, namespace: namespace.clone(), name: name.into() };
+        if let Some(previous) = crate::context::with(|c| c.store.cell_name(&namespace, name))? {
+            let retiring = crate::context::with(|c| c.store.saved_name_context().is_some_and(|(module, _)| {
+                previous.metadata["declared_by"] == module && c.store.cell_declaration_retiring(&module, &key)
+            }));
+            let initial_declaration = matches!(&declaration.value, Some(DimensionInput::Address(reference)) if previous.metadata["declaration_ref"] == *reference);
+            if !retiring && (previous.metadata.get("export_definition").is_some() || !initial_declaration) {
                 return Err(format!("duplicate export {namespace}.{name}").into());
             }
         }
-        let value = if let Some(id) = target.as_u64() {
-            id
-        } else {
-            type_facade(
-                text(&target)?,
-                &self.type_facades,
-                &self.named_types,
-                None,
-                &Value::Null,
-            )?
-        };
-        if let Some(cell)=self.cells.get(&value) {
-            if matches!(crate::context::with(|c|c.store.cell_result_required(cell))?.r#type,crate::semantic_plan::values::StaticType::Metric(_)) {return Err("publish metrics through Receiver.name".into());}
+        if let Some(callable) = declaration.callable {
+            crate::context::with(|c| c.store.define_namespace_callable(&callable.key, callable.code))?;
+            let cell = complete_at(CellFormula { operation: "code-export".into(), inputs: vec![], literals: json!(callable.key) },
+                location, &Value::Null, None, name)?;
+            return crate::context::with(|c| c.store.cell_bind(&namespace, name, &CellName {
+                source: None, cell, metadata: json!({"kind":"function","definition":location,"export_definition":location}),
+            }));
         }
-        let exported_cell = if let Some(source)=&source {
-            Some(crate::context::with(|c|c.store.cell_name(&source.namespace,&source.storage_name()))?.ok_or("alias source is absent")?.cell)
-        } else if let Some(cell) = self.cells.get(&value) {
-            Some(cell.clone())
-        } else if let Some(key) = target.as_str() {
-            Some(type_cell(&key, &self.named_types)?)
-        } else {
-            None
-        };
-        let p = self
-            .projects
-            .get_mut(text(&record["project"])?)
-            .ok_or("unknown export project")?;
-        let ns = p
-            .namespaces
-            .get_mut(text(&record["namespace"])?)
-            .ok_or("unknown export namespace")?;
-        let name = text(&record["name"])?;
-        ns.members.insert(format!("s:{name}"), value);
-        // Callable exports are Lua code, rather than formula declarations.
-        // Keep their code aliases until the remaining code-binding index goes.
-        if exported_cell.is_none() {
-            crate::context::with(|c| {
-                c.store.evaluate(&json!({"method":"bind","scope_id":ns.native,"name":name,"target_id":value,"path":record["location"]["path"],"line":record["location"]["line"]}))
-            })?;
-        }
-        ns.definitions
-            .insert(name.into(), record["location"].clone());
-        if let Some(cell) = exported_cell {
-            crate::context::with(|c| {
-                c.store.cell_bind(
-                    &ns.name,
-                    name,
-                    &CellName {source:source.clone(),
-                        cell: cell.clone(),
-                        metadata: {
-                            let module=c.store.saved_name_context().map(|(module,_)|module).unwrap_or_default();
-                            let mut metadata=c.store.cell_candidates(&ns.name,name)?.into_iter().find(|candidate|candidate.cell==cell && candidate.metadata["declared_by"].as_str().unwrap_or("")==module).map(|candidate|candidate.metadata).unwrap_or_else(||json!({"kind":"export"}));
-                            metadata["export_definition"]=record["location"].clone();
-                            metadata["facade"]=json!(value);metadata["definition"]=record["location"].clone();
-                            metadata["explicit_doc"]=record["doc"].clone();
-                            metadata["doc"]=c.store.name_documentation(&record["location"], &record["doc"])?;
-                            if metadata.get("declaration_ref").is_none() {metadata["declaration_ref"]=record["value"].clone();}
-                            metadata
-                        },
-                    },
-                )
-            })?;
-        }
-        self.pending_namespaces.insert((
-            text(&record["project"])?.into(),
-            text(&record["namespace"])?.into(),
-        ));
-        Ok(())
-    }
-}
-impl Project {
-    pub(super) fn publish_namespaces(
-        &self,
-        changed: &std::collections::BTreeSet<String>,
-    ) -> Result<()> {
-        for ns in changed.iter().filter_map(|key| self.namespaces.get(key)) {
-            let imports = ns
-                .imports
-                .iter()
-                .map(|name| {
-                    self.namespaces
-                        .values()
-                        .find(|ns| &ns.name == name)
-                        .map(|ns| ns.native)
-                        .ok_or_else(|| CoreError::Invalid(format!("unknown namespace {name}")))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            crate::context::with(|c| {
-                c.store.evaluate(&json!({"method":"scope","id":ns.native,"parent_id":self.native,"selector":format!("namespace:{}",ns.name),"imports":imports}))
-            })?;
-        }
-        for ns in changed.iter().filter_map(|key| self.namespaces.get(key)) {
-            let mut members = BTreeMap::new();
-            for (name, fallback) in &ns.members {
-                // Logical members are current Names, never saved transport IDs.
-                // Only ordinary Lua callable values need the retained code facade.
-                if crate::context::with(|c|c.store.cell_name(&ns.name,name.trim_start_matches("s:")))?.is_none() {
-                    members.insert(name.clone(),*fallback);
-                }
+        let input = self.returned_reference(declaration.value.ok_or("namespace object has no logical declaration")?)?;
+        let (cell, source) = match (declaration.source, input) {
+            (Some(source), _) | (None, CellInput::Name(source)) => {
+                let binding = crate::context::with(|c| c.store.cell_name(&source.namespace, &source.storage_name()))?.ok_or("alias source is absent")?;
+                // A nominal declaration may already bind its own key before the
+                // export site is attached. Only true aliases follow another Name.
+                let owner = (source != key).then_some(source);
+                (binding.cell, owner)
             }
-            let descriptor = json!({"kind":"Namespace","project":self.facade,"native_id":ns.native,"name":ns.name,
-                "imports":ns.imports,"members":members,"definitions":ns.definitions,"title":ns.presentation["title"],"description":ns.presentation["description"],"layer":ns.presentation["layer"]});
-            let descriptor = crate::context::with(|c| c.store.cell_namespace_view(descriptor))?;
-            definition(ns.facade, descriptor)?;
+            (None, CellInput::Cell(cell)) => (cell, None),
+        };
+        if matches!(crate::context::with(|c| c.store.cell_result_required(&cell))?.r#type, crate::semantic_plan::values::StaticType::Metric(_)) {
+            return Err("publish metrics through Receiver.name".into());
         }
+        let doc = json!(declaration.doc);
+        crate::context::with(|c| {
+            let module = c.store.saved_name_context().map(|(module, _)| module).unwrap_or_default();
+            let mut metadata = c.store.cell_candidates(&namespace, name)?.into_iter()
+                .find(|candidate| candidate.cell == cell && candidate.metadata["declared_by"].as_str().unwrap_or("") == module)
+                .map(|candidate| candidate.metadata).unwrap_or_else(|| json!({"kind":"export"}));
+            metadata["export_definition"] = location.clone();
+            metadata["definition"] = location.clone();
+            metadata["explicit_doc"] = doc.clone();
+            metadata["doc"] = c.store.name_documentation(location, &doc)?;
+            c.store.cell_bind(&namespace, name, &CellName { source, cell, metadata })
+        })?;
         Ok(())
     }
 }

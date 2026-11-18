@@ -165,7 +165,7 @@ describe('Namespaces',function()
     expect.raises('duplicate export NamespaceReplacement.Action',function() ns.Action=action end)
     expect.truthy(rawequal(ns.Action,action))
     expect.raises('duplicate export NamespaceReplacement.Action',function() ns.Action=tq.Number end)
-    expect.raises('step 5: callable replacement is unsupported',function() ns.Action=function() return false end end)
+    expect.raises('duplicate export NamespaceReplacement.Action',function() ns.Action=function() return false end end)
     expect.truthy(rawequal(ns.Action,action))
     -- A named base declaration admits one exact publication.
     ns.Row=tq.dimension(tq.String)

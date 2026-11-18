@@ -68,8 +68,8 @@ local function base(name, options, builtin, actual)
   assert(type(name)=='string' and name:match('^[%a_][%w_]*$'), 'invalid dimension name')
   options = options or {}
   local definition=options.definition or actual or {}
-  local id=require('typeql.native').identity('nominal-dimension',{name=name,project=options.project_id,
-    primitive=options.primitive,module=(actual or {}).path,builtin=builtin},false)
+  local id=require('typeql.native').type_node('nominal-dimension',{name=name,
+    primitive=options.primitive,module=(actual or {}).path,builtin=builtin})
   return node { tag='atom', key=id, name=name, primitive=options.primitive,
     base_union=true, definition=definition, description=options.description }
 end
@@ -82,9 +82,9 @@ function M.refine(name, parent, options)
   assert(options.accepts==nil,'Lua membership callbacks are unsupported; declare a Rust predicate')
   local actual=caller_definition() or {}
   local definition=options.definition or actual
-  local id=require('typeql.native').identity('refinement',{name=name,parent=state(parent).key,
+  local id=require('typeql.native').type_node('refinement',{name=name,parent=state(parent).key,
     module=actual.path,predicate=options.predicate,temporal=options.temporal,
-    unit=options.unit,step=options.step,identity_key=options.identity_key},false)
+    unit=options.unit,step=options.step})
   local shape={tag='refinement',key=id,name=name,parent=parent,base_union=true,definition=definition,
     predicate=options.predicate,temporal=options.temporal,unit=options.unit,step=options.step,description=options.description}
   if cache[id] and state(cache[id]).name~=name then
@@ -107,6 +107,7 @@ local function expression(method,a,b,fields)
     local result=M.request('union',value,M.empty)
     local loaded=M.from_key(result.type,result)
     local decoded={};for name,item in pairs(state(loaded)) do decoded[name]=item end
+      decoded.formula=shape.formula
     for _,name in ipairs{'name','definition','description','alias_of','literal_variants'} do local item=rawget(shape,name);if item~=nil then decoded[name]=item end end
     if decoded.tag=='product' then
       if method=='product' then decoded.left=a;decoded.right=b end
@@ -219,10 +220,13 @@ function M.prepare(method,a,b,options)
     local function remember(x)
       if not x then return end
       local s=state(x)
-      if rawget(s,'formula') and not rawget(s,'key') then
+      if rawget(s,'formula') then
         if seen[x] then return end;seen[x]=true;pending[#pending+1]=x
         local f=rawget(s,'formula');remember(f.left);remember(f.right)
         for _,field in ipairs(f.fields or {}) do remember(field.value) end
+        return
+      end
+      if rawget(s,'name_reference') or rawget(s,'cell_reference') then
         return
       end
       local R=package.loaded['typeql.runtime.declarations']
@@ -266,11 +270,13 @@ function M.prepare(method,a,b,options)
   local function reference(value)
     if not value then return nil end
     local shape=state(value);local formula=rawget(shape,'formula')
-    if formula and not rawget(shape,'key') then
+    if formula then
       local fields
       if formula.fields then fields=json.array();for i,entry in ipairs(formula.fields) do fields[i]={name=entry.name,type=reference(entry.value)} end end
       return {['$typeql_set']=formula.operation,left=reference(formula.left),right=reference(formula.right),fields=fields,null=state(M.Null).key}
     end
+    if rawget(shape,'name_reference') then return {['$typeql_name']=shape.name_reference} end
+    if rawget(shape,'cell_reference') then return {['$typeql_cell']=shape.cell_reference} end
     local R=package.loaded['typeql.runtime.declarations']
     return R and R.symbol(value) and not rawget(shape,'key') and R.symbol(value)..':type' or shape.key
   end
@@ -282,7 +288,7 @@ function M.prepare(method,a,b,options)
 end
 function M.syntax(value)
   local shape=state(value)
-  if not rawget(shape,"formula") or rawget(shape,"key") then return nil end
+  if not rawget(shape,"formula") then return nil end
   return M.prepare("declaration",value).left
 end
 function M.decode(result,preferred)

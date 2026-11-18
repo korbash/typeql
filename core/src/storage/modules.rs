@@ -1,56 +1,181 @@
-//! Saved module code observations, separate from immutable declaration values.
-use super::facade::Definition;
+//! Execution records keyed by module name. Semantic exports remain live Names.
 use super::*;
+use crate::CoreError;
+use crate::lua_boundary::{CallableCode, CallableKey, DimensionInput, LogicalShape, ModuleInfo, ModuleInput, ModuleOutput, ModuleSave, ModuleWork, ModuleWorkRequest, OutputKey, PhysicalInput};
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 pub(super) const MODULES: TableDefinition<&str, &[u8]> = TableDefinition::new("modules");
-/// Executable observations live in the existing module metadata. Cell exports
-/// are symbolic references; importing them does not observe their current value.
-#[derive(Deserialize)]
-struct ModuleRecord {
-    path: String,
-    code: String,
-    value: Option<u64>,
-    #[serde(default)]
-    display_dimension: Option<CellInput>,
-    #[serde(default)]
-    display_view: Option<crate::scope::Import>,
+
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct ModuleRecord {
+    pub name: String,
+    pub path: String,
+    pub code: String,
+    pub output: Option<ModuleOutput>,
+    pub callables: BTreeMap<String, CallableCode>,
+    pub requires: Vec<String>,
+    pub conservative: Vec<String>,
+    pub exports: Vec<CellNameKey>,
+    pub deleted: bool,
+    pub(super) inputs: CodeInputs,
 }
-fn module_record(db: &Store, name: &str) -> Result<Option<ModuleRecord>> {
-    db.module_bytes(name)?
-        .map(|bytes| decode::<Record<ModuleRecord>>(&bytes))
-        .transpose()
-        .map(|row| row.filter(|row| !row.deleted && !row.body.path.is_empty()).map(|row| row.body))
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct CodeInputs {
+    environment: BTreeMap<String, Option<String>>,
+    byte_files: BTreeMap<String, Option<String>>,
+    source_files: BTreeMap<String, Option<String>>,
+    callables: BTreeMap<String, Option<String>>,
 }
-pub(super) fn cell_exports(db: &Store, id: u64, seen: &mut HashSet<u64>) -> Result<bool> {
-    if !seen.insert(id) {
-        return Ok(true);
+
+impl CodeInputs {
+    pub(super) fn insert(&mut self, input: &CodeInput, hash: Option<String>) {
+        match input {
+            CodeInput::Environment(name) => self.environment.insert(name.clone(), hash),
+            CodeInput::Bytes(path) => self.byte_files.insert(path.clone(), hash),
+            CodeInput::Source(path) => self.source_files.insert(path.clone(), hash),
+            CodeInput::CallableModule(name) => self.callables.insert(name.clone(), hash),
+        };
     }
-    let Some((_, bytes)) = db.record_bytes(Role::Definition, &id)? else {
-        return Ok(false);
-    };
-    let row: Record<Definition> = decode(&bytes)?;
-    if row.deleted {
-        return Ok(false);
-    }
-    Ok(match row.body {
-        Definition::Project { .. }
-        | Definition::Dimension { .. }
-        | Definition::Expression { .. }
-        | Definition::Metric { .. } => true,
-        Definition::Module {display_dimension:Some(_),..} => true,
-        Definition::Module {
-            value: Some(value), ..
-        } => cell_exports(db, value, seen)?,
-        Definition::Group { members } | Definition::Namespace { members, .. } => {
-            let mut cells = true;
-            for member in members.values() {
-                cells &= cell_exports(db, *member, seen)?;
-            }
-            cells
+
+    pub(super) fn current(&self, db: &Store) -> Result<Self> {
+        fn digests(files: &BTreeMap<String, Option<String>>, db: &Store, bytes: bool)
+            -> Result<BTreeMap<String, Option<String>>>
+        {
+            files.keys().map(|path| {
+                let file = db.source_record(path)?;
+                let hash = file.and_then(|file| if bytes { file.disk_hash } else { file.active_hash });
+                Ok((path.clone(), hash))
+            }).collect()
         }
-        _ => false,
-    })
+        Ok(Self {
+            environment: self.environment.keys().map(|name| (name.clone(), db.environment_hash(name))).collect(),
+            byte_files: digests(&self.byte_files, db, true)?,
+            source_files: digests(&self.source_files, db, false)?,
+            callables: self.callables.keys().map(|name| Ok((name.clone(), db.callable_version(name)?))).collect::<Result<_>>()?,
+        })
+    }
+
+    pub(super) fn record_in_caller(&self, db: &Store) {
+        for (name, hash) in &self.environment {
+            db.record_code_input(CodeInput::Environment(name.clone()), hash.clone());
+        }
+        for (path, hash) in &self.source_files {
+            db.record_code_input(CodeInput::Source(path.clone()), hash.clone());
+        }
+        for (path, hash) in &self.byte_files {
+            db.record_code_input(CodeInput::Bytes(path.clone()), hash.clone());
+        }
+        for (name, version) in &self.callables {
+            db.record_code_input(CodeInput::CallableModule(name.clone()), version.clone());
+        }
+    }
+
+    pub(super) fn observe(&self, db: &Store) -> Result<()> {
+        if !db.read_only {
+            for path in self.source_files.keys().chain(self.byte_files.keys()) {
+                db.file(path)?;
+            }
+            for (path, expected) in &self.byte_files {
+                db.command_bytes.borrow_mut().entry(path.clone()).or_insert_with(|| expected.clone());
+            }
+            db.command_environment.borrow_mut().extend(self.environment.keys().cloned());
+        }
+        Ok(())
+    }
 }
+
+pub(super) enum CodeInput {
+    Environment(String),
+    Bytes(String),
+    Source(String),
+    CallableModule(String),
+}
+
+#[derive(Serialize)]
+pub(crate) struct ModuleInventory {
+    pub(crate) name: String,
+    pub(crate) path: String,
+    pub(crate) requires: Vec<String>,
+    pub(crate) conservative: Vec<String>,
+}
+
+struct ModuleCapture {
+    name: String,
+    roots: Vec<(CellNameKey, CellId)>,
+}
+
+impl ModuleCapture {
+    fn root(&mut self, input: CellInput, path: &[OutputKey]) -> Result<CellInput> {
+        let CellInput::Cell(cell) = input else { return Ok(input) };
+        let name = if path.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}:{:x}", self.name, Sha256::digest(canonical_key(path)?))
+        };
+        let key = CellNameKey::stored("@project/module-returns", &name);
+        self.roots.push((key.clone(), cell));
+        Ok(CellInput::Name(key))
+    }
+
+    fn output(
+        &mut self,
+        input: ModuleInput,
+        path: &mut Vec<OutputKey>,
+        logical: &mut impl FnMut(DimensionInput) -> Result<CellInput>,
+        physical: &mut impl FnMut(PhysicalInput) -> Result<String>,
+    ) -> Result<ModuleOutput> {
+        Ok(match input {
+            ModuleInput::Scalar(value) => ModuleOutput::Scalar(value),
+            ModuleInput::Symbolic { input, shape, view } => {
+                let input = self.root(logical(input)?, path)?;
+                ModuleOutput::Symbolic { input, shape, view }
+            }
+            ModuleInput::Fact { dtype, literal, unit } => {
+                let dtype = self.root(logical(dtype)?, path)?;
+                ModuleOutput::Fact { dtype, literal, unit }
+            }
+            ModuleInput::Namespace(view) => ModuleOutput::Namespace(view),
+            ModuleInput::Physical(input) => ModuleOutput::Physical(physical(input)?),
+            ModuleInput::Callable(key) => ModuleOutput::Callable(key),
+            ModuleInput::Container { id, entries } => {
+                let entries = entries.into_iter().map(|(key, input)| {
+                    path.push(key.clone());
+                    let output = self.output(input, path, logical, physical);
+                    path.pop();
+                    Ok((key, output?))
+                }).collect::<Result<Vec<_>>>()?;
+                ModuleOutput::Container { id, entries }
+            }
+            ModuleInput::Alias(id) => ModuleOutput::Alias(id),
+        })
+    }
+}
+
+impl ModuleRecord {
+
+    pub(super) fn binding_addresses(&self) -> Option<Vec<(Vec<OutputKey>, String)>> {
+        fn collect(output: &ModuleOutput, path: &mut Vec<OutputKey>, bindings: &mut Vec<(Vec<OutputKey>, String)>) -> bool {
+            match output {
+                ModuleOutput::Symbolic { .. } | ModuleOutput::Namespace(_) | ModuleOutput::Alias(_) => true,
+                ModuleOutput::Physical(key) => {
+                    bindings.push((path.clone(), key.clone()));
+                    true
+                }
+                ModuleOutput::Container { entries, .. } => entries.iter().all(|(key, value)| {
+                    path.push(key.clone());
+                    let symbolic = collect(value, path, bindings);
+                    path.pop();
+                    symbolic
+                }),
+                _ => false,
+            }
+        }
+        let mut bindings = Vec::new();
+        collect(self.output.as_ref()?, &mut Vec::new(), &mut bindings).then_some(bindings)
+    }
+}
+
 pub(super) fn code_version(db: &Store, path: &str, seen: &mut HashSet<String>) -> Result<String> {
     if !seen.insert(path.into()) {
         return Ok(String::new());
@@ -58,13 +183,23 @@ pub(super) fn code_version(db: &Store, path: &str, seen: &mut HashSet<String>) -
     let Some(mut file) = db.source_record(path)? else {
         return Ok(String::new());
     };
-    let mut imports = std::collections::BTreeMap::new();
-    for name in db.code_policy(&mut file)?.imports {
-        let Some(Definition::Module{path,display_dimension,value,..})=db.module_definition(&name)? else {
-            imports.insert(name,None);continue;
+    #[derive(Serialize)]
+    enum RequireVersion {
+        Unavailable,
+        BindingAddresses(Vec<(Vec<OutputKey>, String)>),
+        Code(String, CodeInputs),
+    }
+    let mut imports = BTreeMap::new();
+    for name in db.code_policy(&mut file)?.value_imports {
+        let Some(module) = db.module_definition(&name)? else {
+            imports.insert(name, RequireVersion::Unavailable);
+            continue;
         };
-        if display_dimension.is_some() || value.map(|value|cell_exports(db,value,&mut HashSet::new())).transpose()?.unwrap_or(false) {continue;}
-        imports.insert(name,Some(code_version(db,&path,seen)?));
+        if let Some(bindings) = module.binding_addresses() {
+            if !bindings.is_empty() { imports.insert(name, RequireVersion::BindingAddresses(bindings)); }
+        } else {
+            imports.insert(name, RequireVersion::Code(code_version(db, &module.path, seen)?, module.inputs.current(db)?));
+        }
     }
     Ok(format!(
         "{:x}",
@@ -72,349 +207,292 @@ pub(super) fn code_version(db: &Store, path: &str, seen: &mut HashSet<String>) -
     ))
 }
 
-pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
-    let method = request["method"].as_str().unwrap_or("");
-    if method == "module_work" {
-        let graph_modules = crate::module_graph::saved_wave_modules(request["finalize"]==true)?;
-        let entries = read!(db, tx, {
-            let table = match tx.open_table(MODULES) {
-                Ok(t) => t,
-                Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
-                Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
-            };
-            let entries = table
-                .iter()
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|entry| {
-                    { let (name, bytes)=entry.map_err(|e|crate::CoreError::Storage(e.to_string()))?;
-                      let record:Record<ModuleRecord>=decode(bytes.value())?;
-                      Ok((name.value().to_owned(),record.id)) }
-                })
-                .collect::<Result<Vec<_>>>()?;
-            Ok(entries)
-        })?;
-        let selection = request["modules"].as_array();
-        let requested = selection.or_else(|| request["roots"].as_array());
-        let requested_ids = requested
-            .into_iter()
-            .flatten()
-            .filter_map(|row| row["name"].as_str())
-            .map(|name| {
-                Ok((
-                    name.to_owned(),
-                    db.selected_id(Role::Definition, &format!("module:{name}"))?,
-                ))
-            })
-            .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
-        let mut candidates = entries
-            .into_iter()
-            .collect::<std::collections::BTreeMap<_, _>>();
-        if let Some(requested) = requested {
-            if selection.is_some() {
-                candidates.retain(|name, _| requested_ids.contains_key(name));
-            }
-            for row in requested {
-                if let Some(name) = row["name"].as_str() {
-                    candidates.insert(name.into(), requested_ids[name]);
+impl Store {
+    pub(super) fn record_code_input(&self, input: CodeInput, hash: Option<String>) {
+        if let Some((owner, _)) = self.saved_name_context() {
+            self.module_inputs.borrow_mut().entry(owner).or_default().insert(&input, hash.clone());
+        }
+        for frame in self.call_frames.borrow_mut().iter_mut() {
+            frame.inputs.insert(&input, hash.clone());
+        }
+    }
+
+    fn callable_version(&self, name: &str) -> Result<Option<String>> {
+        let mut pending = BTreeSet::from([name.to_owned()]);
+        let mut records = BTreeMap::new();
+        while let Some(name) = pending.pop_first() {
+            if records.contains_key(&name) { continue; }
+            let fingerprint = self.module_definition(&name)?.map(|module| {
+                pending.extend(module.inputs.callables.into_keys());
+                (module.code, module.inputs.environment, module.inputs.byte_files, module.inputs.source_files)
+            });
+            records.insert(name, fingerprint);
+        }
+        if records.get(name).is_none_or(Option::is_none) { return Ok(None); }
+        Ok(Some(format!("{:x}", Sha256::digest(canonical_key(&records)?))))
+    }
+
+    pub(crate) fn observe_namespace_callable(&self, key: &CallableKey) -> Result<()> {
+        if key.module.is_empty() || self.saved_name_context().is_some_and(|(owner, _)| owner == key.module) {
+            return Ok(());
+        }
+        let version = self.callable_version(&key.module)?;
+        self.record_code_input(CodeInput::CallableModule(key.module.clone()), version);
+        Ok(())
+    }
+
+    fn take_module_inputs(&self, name: &str) -> CodeInputs {
+        self.module_inputs.borrow_mut().remove(name).unwrap_or_default()
+    }
+
+    pub(crate) fn module_work(&self, request: ModuleWorkRequest) -> Result<Vec<ModuleWork>> {
+        let mut candidates: BTreeMap<_, _> = self.module_inventory()?.into_iter()
+            .map(|module| (module.name, module.path)).collect();
+        if request.modules.is_some() {
+            candidates.clear();
+        }
+        candidates.extend(request.modules.unwrap_or(request.roots).into_iter().map(|root| (root.name, root.path)));
+        let mut pending = BTreeMap::new();
+        for (name, path) in candidates {
+            if request.exclude.contains(&name) { continue; }
+            let current = code_version(self, &path, &mut HashSet::new())?;
+            let row = self.module_definition(&name)?;
+            if let Some(row) = &row {
+                if row.path == path && row.code == current && row.inputs == row.inputs.current(self)? {
+                    continue;
                 }
             }
-        }
-        for name in request["exclude"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            if !graph_modules.contains(name) {candidates.remove(name); }
-        }
-        let mut pending = std::collections::BTreeMap::new();
-        for (name, id) in candidates {
-            let planned = requested.and_then(|rows| rows.iter().find(|row| row["name"] == name));
-            let row = module_record(db, &name)?;
-            let path = planned
-                .and_then(|row| row["path"].as_str())
-                .or_else(|| row.as_ref().map(|row| row.path.as_str()));
-            let Some(path) = path else { continue };
-            let current = code_version(db, path, &mut HashSet::new())?;
-            if !graph_modules.contains(&name) && row
-                .as_ref()
-                .is_some_and(|row| row.path == path && row.code == current)
-            {
+            let Some(mut file) = self.source_record(&path)?.filter(|file| file.active_hash.is_some()) else {
                 continue;
-            }
-            if db
-                .source_record(path)?
-                .is_none_or(|file| file.active_hash.is_none())
-            {
-                continue;
-            }
-            let mut file = db.source_record(path)?.ok_or("missing module source")?;
-            let requires = db.code_policy(&mut file)?.imports;
-            let inputs = requires
-                .iter()
-                .filter_map(|name| {
-                    db.find_selected_id(Role::Definition, &format!("module:{name}"))
-                        .transpose()
-                })
-                .collect::<Result<Vec<_>>>()?;
-            pending.insert(
-                id,
-                json!({"id":id,"name":name,"path":path,"inputs":inputs,
-                "exists":row.is_some(),"affects_project":true,"force":graph_modules.contains(&name)}),
-            );
+            };
+            let mut inputs = self.code_policy(&mut file)?.imports;
+            inputs.extend(row.into_iter().flat_map(|row| row.inputs.callables.into_keys()));
+            inputs.sort();
+            inputs.dedup();
+            pending.insert(name.clone(), ModuleWork { name, path, inputs });
         }
         let mut ordered = Vec::new();
         while !pending.is_empty() {
-            let ready = pending
-                .iter()
-                .filter(|(_, row)| {
-                    !row["inputs"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_u64)
-                        .any(|id| pending.contains_key(&id))
-                })
-                .map(|(&id, _)| id)
-                .collect::<Vec<_>>();
+            let ready = pending.values().filter(|row| {
+                !row.inputs.iter().any(|name| pending.contains_key(name))
+            }).map(|row| row.name.clone()).collect::<Vec<_>>();
             if ready.is_empty() {
-                for (_, mut row) in pending {
-                    row["cycle"] = json!(true);
-                    ordered.push(row)
-                }
+                // The actual Lua loader diagnoses executable require cycles.
+                ordered.extend(pending.into_values());
                 break;
             }
-            for id in ready {
-                ordered.push(pending.remove(&id).unwrap());
+            for name in ready {
+                ordered.push(pending.remove(&name).unwrap());
             }
         }
-        return Ok(json!(ordered));
+        Ok(ordered)
     }
-    let name = request["name"].as_str().ok_or("missing module name")?;
-    let path = request["path"].as_str().ok_or("missing module path")?;
-    let id = db.selected_id(Role::Definition, &format!("module:{name}"))?;
-    if method == "module_get" {
-        db.file(path)?;
-        db.observe_module_sources(name)?;
-        let mut file = db.source_record(path)?.ok_or("missing module source")?;
+
+    pub(crate) fn module_get(&self, name: &str, path: &str) -> Result<ModuleInfo> {
+        self.file(path)?;
+        if !self.read_only {
+            for path in self.module_sources(vec![name.into()])? {
+                self.file(&path)?;
+            }
+        }
+        let mut file = self.source_record(path)?.ok_or("missing module source")?;
+        let cached = self.module_definition(name)?;
         if !file.syntax.is_empty() && !file.localized {
-            let previous = db
-                .record_bytes(Role::Definition, &id)?
-                .map(|(_, bytes)| decode::<Record<Definition>>(&bytes))
-                .transpose()?;
-            if let Some(Record {
-                body: Definition::Module { value, .. },
-                ..
-            }) = previous
-            {
-                return Ok(json!({"id":id,"value":value,"last_good":true}));
+            if let Some(row) = cached {
+                return Ok(ModuleInfo { output: row.output.filter(|output| !matches!(output, ModuleOutput::Symbolic { .. })), last_good: true, ..Default::default() });
             }
             return Err(format!("Syntax error cannot be localized in {path}").into());
         }
-        let mut policy = db.code_policy(&mut file)?;
-        policy.conservative = policy
-            .module_conservative
-            .take()
-            .unwrap_or(policy.conservative);
-        let cached = module_record(db, &name)?;
-        let current = code_version(db, path, &mut HashSet::new())?;
-        if !db.read_only && cached.as_ref().is_none_or(|row|row.path!=path || row.code!=current) {
-            // Record the current attempt before Lua can fail. Otherwise repair
-            // to the previous successful bytes looks unchanged after restart.
-            // Keep current ownership until the existing execution scope retires
-            // it; successful module_put supplies the new exported Lua value.
-            db.save(Role::Definition, &id, &Definition::Module {
-                display_dimension: None,
-                display_view: None,
-                name:name.into(), path:path.into(), code:current.clone(), value:None,
-                exports:db.cell_module_exports(name)?, barrier_reads:db.module_barrier_reads(name)?,
-                requires:policy.imports.clone(), conservative:policy.conservative.clone(),
+        let mut policy = self.code_policy(&mut file)?;
+        policy.conservative = policy.module_conservative.take().unwrap_or(policy.conservative);
+        let code = code_version(self, path, &mut HashSet::new())?;
+        if let Some(row) = cached.filter(|row| row.path == path && row.code == code) {
+            if row.inputs == row.inputs.current(self)? {
+                row.inputs.observe(self)?;
+                return Ok(ModuleInfo { output: row.output, policy: Some(policy), last_good: false });
+            }
+        }
+        if !self.read_only {
+            // Record the current attempt so a repair to previously successful
+            // bytes still schedules work after a failed command or restart.
+            self.save_module(&ModuleRecord {
+                name: name.into(), path: path.into(), code,
+                exports: self.cell_module_exports(name)?,
+                requires: policy.imports.clone(), conservative: policy.conservative.clone(),
+                ..Default::default()
             })?;
         }
-        // Ordinary imports can progress independently of a failed saved
-        // factory. Registry construction owns the saved-builder guard.
-        return Ok(match cached {
-            Some(ModuleRecord {
-                value,
-                display_dimension,
-                display_view,
-                path: cached_path,
-                code,
-                ..
-            }) if cached_path == path && code == current => {
-                json!({"id":id,"value":value,"display_dimension":display_dimension,"display_view":display_view,"policy":policy})
-            }
-            _ => json!({"id":id,"policy":policy}),
-        });
+        Ok(ModuleInfo { policy: Some(policy), ..Default::default() })
     }
-    if method != "module_put" {
-        return Err("unknown module operation".into());
-    }
-    let conservative = serde_json::from_value(request["conservative"].clone())
-        .map_err(|e| crate::CoreError::Invalid(format!("module policy: {e}")))?;
-    let mut source = db.source_record(path)?.ok_or("missing module source")?;
-    let requires = if let Some(values) = request["requires"].as_array() {
-        values
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect()
-    } else if source.syntax.is_empty() {
-        db.code_policy(&mut source)?.imports
-    } else {
-        source
-            .source
-            .as_deref()
-            .map(typeql_protocol::lua::module_policy)
-            .map(|policy| policy.imports)
-            .unwrap_or_default()
-    };
-    let display_dimension:Option<CellInput>=serde_json::from_value(request["display_dimension"].clone()).map_err(|e|crate::CoreError::Invalid(e.to_string()))?;
-    let display_dimension=match display_dimension {
-        Some(CellInput::Cell(cell))=> {
-            let key=CellNameKey{domain:None,namespace:"@project/module-returns".into(),name:name.into()};
-            db.cell_bind(&key.namespace,&key.name,&CellName{source:None,cell,metadata:json!({"declared_by":name,"declaration_phase":"module","definition":{"path":path,"line":1}})})?;
-            Some(CellInput::Name(key))
-        },
-        other=>other,
-    };
-    let code = code_version(db, path, &mut HashSet::new())?;
-    db.save(
-        Role::Definition,
-        &id,
-        &Definition::Module {
-            display_dimension: display_dimension.clone(),
-            display_view: serde_json::from_value(request["display_view"].clone()).map_err(|e|crate::CoreError::Invalid(e.to_string()))?,
-            name: name.into(),
-            path: path.into(),
-            code,
-            exports: db.cell_module_exports(name)?,
-            barrier_reads: db.module_barrier_reads(name)?,
-            requires,
-            // Code observations belong to the workspace, but values of a
-            // disposable project must never become durable module exports.
-            value: if display_dimension.is_some() {None}else {Some(request["value"].as_u64().ok_or("missing module value")?)
-                .filter(|id| !crate::project_stores::temporary(*id))},
-            conservative,
-        },
-    )?;
-    Ok(json!(id))
-}
 
-impl Store {
+
+    pub(crate) fn save_module_return(
+        &self,
+        result: ModuleSave,
+        mut logical: impl FnMut(DimensionInput) -> Result<CellInput>,
+        mut physical: impl FnMut(PhysicalInput) -> Result<String>,
+    ) -> Result<ModuleOutput> {
+        let mut capture = ModuleCapture { name: result.name.clone(), roots: Vec::new() };
+        let output = capture.output(result.output, &mut Vec::new(), &mut logical, &mut physical)?;
+        for (key, cell) in capture.roots {
+            self.cell_bind(&key.namespace, &key.name, &CellName {
+                source: None,
+                cell,
+                metadata: json!({"declared_by":result.name,"declaration_phase":"module","definition":{"path":result.path,"line":1}}),
+            })?;
+        }
+        let code = code_version(self, &result.path, &mut HashSet::new())?;
+        let mut callables = result.callables;
+        for callable in callables.values_mut() { self.position_callable(callable, true)?; }
+        self.save_module(&ModuleRecord {
+            exports: self.cell_module_exports(&result.name)?,
+            inputs: self.take_module_inputs(&result.name),
+            name: result.name.clone(),
+            path: result.path,
+            code,
+            output: Some(output.clone()),
+            callables: callables.into_iter().chain(self.module_definition(&result.name)?
+                .into_iter().flat_map(|row| row.callables.into_iter().filter(|(key, _)| key.starts_with("namespace:")))).collect(),
+            requires: result.requires,
+            conservative: result.conservative,
+            ..Default::default()
+        })?;
+        Ok(output)
+    }
+
+    pub(crate) fn define_namespace_callable(&self, key: &CallableKey, code: Option<CallableCode>) -> Result<()> {
+        if key.module.is_empty() { return Ok(()); } // Unsaved command-local Lua function.
+        let Some(mut code) = code else {
+            if self.module_callable(key)?.is_none() { return Err("unknown exported Lua function".into()); }
+            return Ok(());
+        };
+        let mut module = self.module_definition(&key.module)?.ok_or("missing callable module")?;
+        self.position_callable(&mut code, true)?;
+        module.callables.insert(key.selector.clone(), code);
+        self.save_module(&module)
+    }
+
+    pub(super) fn clear_namespace_callables(&self, name: &str) -> Result<()> {
+        let Some(mut module) = self.module_definition(name)? else { return Ok(()) };
+        if module.callables.keys().any(|key| key.starts_with("namespace:")) {
+            module.callables.retain(|key, _| !key.starts_with("namespace:"));
+            self.save_module(&module)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn module_callable(&self, key: &CallableKey) -> Result<Option<CallableCode>> {
+        let mut code = self.module_definition(&key.module)?.and_then(|mut module| module.callables.remove(&key.selector));
+        if let Some(code) = &mut code { self.position_callable(code, false)?; }
+        Ok(code)
+    }
+
     /// An actually executed current return grants an address; source alone does not.
     pub(crate) fn saved_namespace_return(&self,name:&str)->Result<Option<String>> {
-        let Some(Definition::Module{path,value:Some(id),..})=self.module_definition(name)? else {return Ok(None)};
+        let Some(ModuleRecord{path,output:Some(ModuleOutput::Namespace(view)),..})=self.module_definition(name)? else {return Ok(None)};
         let Some(file)=self.source_record(&path)? else {return Ok(None)};
         if file.disk_hash.is_none() || !file.syntax.is_empty() {return Ok(None)}
         if self.cell_errors(Some(&path))?.as_array().is_some_and(|errors|!errors.is_empty()) {return Ok(None)}
-        let value=self.read_definition(id)?;
-        Ok((value["kind"]=="Namespace").then(||value["name"].as_str().map(str::to_owned)).flatten())
+        Ok(Some(view.namespace))
     }
-    pub(crate) fn module_return(&self,path:&str)->Result<Option<(CellInput,Option<crate::scope::Import>)>> {
-        let path=self.canonical_file_path(path);
-        for row in self.module_inventory()?["modules"].as_array().into_iter().flatten() {
-            if row["path"].as_str().map(|p|self.canonical_file_path(p)).as_deref()!=Some(path.as_str()) {continue;}
-            let Some(file)=self.source_record(row["path"].as_str().ok_or("missing module path")?)? else {return Ok(None)};
-            if file.disk_hash.is_none() {return Ok(None);}
-            // A previous return is not evidence that it is independent of a
-            // syntax error in the current saved file. Refuse the whole return.
-            if !file.syntax.is_empty() {return Err("saved file has syntax errors; returned dimension is unavailable".into());}
-            let name=row["name"].as_str().ok_or("missing module name")?;
-            if let Some(Definition::Module{display_dimension:Some(value),display_view,..})=self.module_definition(name)? {return Ok(Some((value,display_view)));}
+    pub(crate) fn module_return(&self, path: &str) -> Result<Option<(CellInput, Option<crate::scope::Import>)>> {
+        let path = self.canonical_file_path(path);
+        for module in self.module_inventory()? {
+            if self.canonical_file_path(&module.path) != path { continue; }
+            let Some(file) = self.source_record(&module.path)? else { return Ok(None) };
+            if file.disk_hash.is_none() { return Ok(None); }
+            if !file.syntax.is_empty() {
+                return Err("saved file has syntax errors; returned dimension is unavailable".into());
+            }
+            if let Some(ModuleRecord { output: Some(ModuleOutput::Symbolic { input, shape: LogicalShape::Dimension, view }), .. }) = self.module_definition(&module.name)? {
+                return Ok(Some((input, view)));
+            }
         }
         Ok(None)
     }
 
-    /// A cached execution still reads the saved source of its imported code.
-    /// These are command-local conflict guards, with no persisted record edges.
-    pub(super) fn observe_module_sources(&self, name: &str) -> Result<()> {
-        if self.read_only { return Ok(()); }
-        let closure = self.module_closure(&json!({"module":name}))?;
-        for file in closure["files"].as_array().into_iter().flatten() {
-            if let Some(path) = file["path"].as_str() { self.file(path)?; }
+    pub(super) fn module_export_names(&self, name: &str) -> Result<Vec<CellNameKey>> {
+        Ok(self.module_record(name)?.map(|row| row.exports).unwrap_or_default())
+    }
+
+    pub(super) fn module_save_exports(&self, name: &str, exports: Vec<CellNameKey>) -> Result<()> {
+        if let Some(mut row) = self.module_record(name)? {
+            if row.exports != exports {
+                row.exports = exports;
+                self.save_module(&row)?;
+            }
         }
         Ok(())
     }
-    pub(super) fn module_barrier_reads(&self, name: &str) -> Result<Vec<cells::users::ModuleRead>> {
-        if let Some(reads)=self.name_draft.borrow().as_ref().and_then(|draft|draft.barrier_reads.get(name)) { return Ok(reads.iter().cloned().collect()); }
-        Ok(match self.module_bytes(name)?.map(|bytes|decode::<Record<Definition>>(&bytes)).transpose()?.map(|row|row.body) {Some(Definition::Module{barrier_reads,..})=>barrier_reads,_=>vec![]})
-    }
-    pub(super) fn module_save_barrier_reads(&self, name:&str, reads:Vec<cells::users::ModuleRead>)->Result<()> {
-        let Some(bytes)=self.module_bytes(name)? else {return Ok(())};
-        let mut row:Record<Definition>=decode(&bytes)?;
-        if let Definition::Module{barrier_reads,..}=&mut row.body {if *barrier_reads!=reads {*barrier_reads=reads;self.save(Role::Definition,&row.id,&row.body)?;}}
-        Ok(())
-    }
-    pub(super) fn module_export_names(&self,name:&str)->Result<Vec<CellNameKey>> {
-        Ok(match self.module_bytes(name)?.map(|bytes|decode::<Record<Definition>>(&bytes)).transpose()?.map(|row|row.body) {Some(Definition::Module{exports,..})=>exports,_=>vec![]})
-    }
-    pub(super) fn module_save_exports(&self,name:&str,exports:Vec<CellNameKey>)->Result<()> {
-        let Some(bytes)=self.module_bytes(name)? else {return Ok(())};
-        let mut row:Record<Definition>=decode(&bytes)?;
-        if let Definition::Module{exports:previous,..}=&mut row.body {if *previous!=exports {*previous=exports;self.save(Role::Definition,&row.id,&row.body)?;}}
-        Ok(())
-    }
-    pub(super) fn module_bytes(&self,name:&str)->Result<Option<Vec<u8>>> {
-        read!(self,tx,{
-            Ok(tx.open_table(MODULES).map_err(|e|crate::CoreError::Storage(e.to_string()))?
-                .get(name).map_err(|e|crate::CoreError::Storage(e.to_string()))?.map(|row|row.value().to_vec()))
-        })
-    }
-    pub(super) fn module_definition(&self,name:&str)->Result<Option<Definition>> {
-        Ok(self.module_bytes(name)?.map(|bytes|decode::<Record<Definition>>(&bytes)).transpose()?
-            .filter(|row|!row.deleted).map(|row|row.body))
-    }
-}
 
-impl Store {
-    pub(crate) fn module_inventory(&self) -> Result<Value> {
+    fn module_record(&self, name: &str) -> Result<Option<ModuleRecord>> {
         read!(self, tx, {
-            let modules=tx.open_table(MODULES).map_err(|e|crate::CoreError::Storage(e.to_string()))?;
-            let mut rows=Vec::new();
-            for row in modules.iter().map_err(|e|crate::CoreError::Storage(e.to_string()))? {
-                let (name,bytes)=row.map_err(|e|crate::CoreError::Storage(e.to_string()))?;
-                let record:Record<Definition>=decode(bytes.value())?;
-                if record.deleted {continue;}
-                if let Definition::Module{path,requires,conservative,..}=record.body {
-                    if !path.is_empty() { rows.push(json!({"id":record.id,"name":name.value(),"path":path,"requires":requires,"conservative":conservative})); }
-                } else {return Err("invalid module record".into());}
-            }
-            Ok(json!({"modules":rows}))
+            tx.open_table(MODULES).map_err(|error| CoreError::Storage(error.to_string()))?
+                .get(name).map_err(|error| CoreError::Storage(error.to_string()))?
+                .map(|row| decode(row.value())).transpose()
         })
     }
-    /// Native Lua descriptors still carry numeric handles until step 5.4.
-    /// Resolve those against canonical execution records, without an id index.
-    pub(super) fn module_bytes_by_id(&self, id:u64) -> Result<Option<Vec<u8>>> {
-        read!(self, tx, {
-            for row in tx.open_table(MODULES).map_err(|e|crate::CoreError::Storage(e.to_string()))?
-                .iter().map_err(|e|crate::CoreError::Storage(e.to_string()))? {
-                let (_,bytes)=row.map_err(|e|crate::CoreError::Storage(e.to_string()))?;
-                if record_field::<u64>(bytes.value(),"id")?.is_some_and(|field|field.0==id) {return Ok(Some(bytes.value().to_vec()));}
-            }
-            Ok(None)
-        })
+
+    pub(super) fn module_definition(&self, name: &str) -> Result<Option<ModuleRecord>> {
+        Ok(self.module_record(name)?.filter(|row| !row.deleted))
     }
-    pub(super) fn module_id(&self,name:&str,create:bool)->Result<Option<u64>> {
-        let existing=read!(self,tx,{
-            Ok(tx.open_table(MODULES).map_err(|e|crate::CoreError::Storage(e.to_string()))?
-                .get(name).map_err(|e|crate::CoreError::Storage(e.to_string()))?
-                .map(|row|record_field::<u64>(row.value(),"id")).transpose()?.flatten().map(|field|field.0))
+
+    pub(super) fn save_module(&self, module: &ModuleRecord) -> Result<()> {
+        self.ensure_project()?;
+        if self.module_record(&module.name)?.as_ref() == Some(module) {
+            return Ok(());
+        }
+        let data = encode(module)?;
+        self.write(|tx| {
+            tx.open_table(MODULES).map_err(|error| CoreError::Storage(error.to_string()))?
+                .insert(module.name.as_str(), data.as_slice()).map_err(|error| CoreError::Storage(error.to_string()))?;
+            Ok(())
         })?;
-        if existing.is_some() || !create {return Ok(existing)}
-        let id=self.allocate()?;
-        let body=Definition::Module{name:name.into(),path:String::new(),code:String::new(),value:None,
-            display_dimension:None,display_view:None,exports:vec![],barrier_reads:vec![],requires:vec![],conservative:vec![]};
-        self.save(Role::Definition,&id,&body)?;
-        Ok(Some(id))
+        self.project.borrow_mut().as_mut().unwrap().semantic_revision += 1;
+        self.row_writes.set(self.row_writes.get() + 1);
+        self.row_write_bytes.set(self.row_write_bytes.get() + data.len() as u64);
+        self.changed.set(true);
+        Ok(())
     }
 
+    pub(super) fn delete_module(&self, name: &str) -> Result<()> {
+        if let Some(mut row) = self.module_definition(name)? {
+            row.deleted = true;
+            self.save_module(&row)?;
+        }
+        Ok(())
+    }
 
+    pub(crate) fn module_inventory(&self) -> Result<Vec<ModuleInventory>> {
+        read!(self, tx, {
+            let table = tx.open_table(MODULES).map_err(|error| CoreError::Storage(error.to_string()))?;
+            let mut result = Vec::new();
+            for row in table.iter().map_err(|error| CoreError::Storage(error.to_string()))? {
+                let (_, data) = row.map_err(|error| CoreError::Storage(error.to_string()))?;
+                let module: ModuleRecord = decode(data.value())?;
+                if !module.deleted {
+                    result.push(ModuleInventory {
+                        name: module.name, path: module.path, requires: module.requires, conservative: module.conservative,
+                    });
+                }
+            }
+            Ok(result)
+        })
+    }
 
+    fn module_sources(&self, mut todo: Vec<String>) -> Result<BTreeSet<String>> {
+        let mut seen = HashSet::new();
+        let mut paths = BTreeSet::new();
+        while let Some(name) = todo.pop() {
+            if !seen.insert(name.clone()) { continue; }
+            if let Some(module) = self.module_definition(&name)? {
+                paths.insert(module.path);
+                todo.extend(module.requires);
+            }
+        }
+        Ok(paths)
+    }
 
-}
-
-impl Store {
     /// Public declaration sources are indexed by their mutable Name owner,
     /// independently of the module which invoked a constructor or any SDK facade.
     pub(crate) fn source_export_names(&self, path: &str) -> Result<Vec<CellNameKey>> {
@@ -427,19 +505,20 @@ impl Store {
         }
         Ok(names.into_iter().collect())
     }
-    pub(crate) fn module_closure(&self, request: &Value) -> Result<Value> {
-        let roots = if let Some(name)=request["module"].as_str() {
-            self.module_id(name,false)?.map(|_|name.to_owned()).into_iter().collect::<Vec<_>>()
-        } else if let Some(path)=request["path"].as_str() {
-            self.module_inventory()?["modules"].as_array().into_iter().flatten()
-                .filter(|module|module["path"]==path).filter_map(|module|module["name"].as_str().map(str::to_owned)).collect()
-        } else {vec![]};
-        let conservative=roots.is_empty();let mut todo=roots;let mut seen=HashSet::new();let mut files=Vec::new();
-        while let Some(name)=todo.pop() {
-            if !seen.insert(name.clone()) {continue;}
-            if let Some(Definition::Module{path,requires,..})=self.module_definition(&name)? {
-                if let Some(file)=self.source_record(&path)? {files.push(json!({"path":file.path,"hash":file.semantic_hash}));}
-                todo.extend(requires);
+    pub(crate) fn module_closure(&self, module: Option<&str>, path: Option<&str>) -> Result<Value> {
+        let roots = if let Some(name) = module {
+            self.module_definition(name)?.map(|_| name.to_owned()).into_iter().collect::<Vec<_>>()
+        } else if let Some(path) = path {
+            self.module_inventory()?.into_iter().filter(|module| module.path == path)
+                .map(|module| module.name).collect()
+        } else {
+            Vec::new()
+        };
+        let conservative = roots.is_empty();
+        let mut files = Vec::new();
+        for path in self.module_sources(roots)? {
+            if let Some(file) = self.source_record(&path)? {
+                files.push(json!({"path":file.path,"hash":file.semantic_hash}));
             }
         }
         Ok(json!({"files":files,"conservative":conservative}))
@@ -456,7 +535,7 @@ mod code_observation_tests {
         parent: std::path::PathBuf,
     }
     impl Fixture {
-        fn new(export: Definition) -> Self {
+        fn new(output: ModuleOutput) -> Self {
             let root = std::env::temp_dir().join(format!(
                 "typeql-module-code-{}-{}",
                 std::process::id(),
@@ -474,9 +553,7 @@ mod code_observation_tests {
             db.prepare(root.to_str().unwrap(), "engine").unwrap();
             db.file(child.to_str().unwrap()).unwrap();
             db.file(parent.to_str().unwrap()).unwrap();
-            let value = db.allocate().unwrap();
-            db.save(Role::Definition, &value, &export).unwrap();
-            evaluate(&db,&json!({"method":"module_put","name":"child","path":child,"value":value,"requires":[],"conservative":[]})).unwrap();
+            db.save_module(&ModuleRecord { name:"child".into(), path:child.to_string_lossy().into(), output:Some(output), ..Default::default() }).unwrap();
             Self {
                 root,
                 db,
@@ -501,24 +578,16 @@ mod code_observation_tests {
             let _ = std::fs::remove_dir_all(&self.root);
         }
     }
-    fn namespace() -> Definition {
-        serde_json::from_value(json!({"kind":"Namespace","project":1,"native_id":2,"name":"demo","imports":[],"members":{},"definitions":{},"title":null,"description":null,"layer":null})).unwrap()
+    fn namespace() -> ModuleOutput {
+        ModuleOutput::Namespace(crate::scope::Import { namespace: "demo".into(), views: vec![] })
     }
     #[test]
-    fn first_failed_module_preserves_direct_reads_and_repeated_get_is_noop() {
+    fn repeated_module_get_is_noop() {
         let fixture=Fixture::new(namespace());let db=&fixture.db;
         let path=fixture.root.join("fresh.lua");std::fs::write(&path,"return true").unwrap();
-        let request=json!({"method":"module_get","name":"fresh","path":path});
-        evaluate(db,&request).unwrap();let writes=db.row_writes.get();
-        evaluate(db,&request).unwrap();assert_eq!(db.row_writes.get(),writes,"existing module registration is read-only");
-        db.saved_names_begin("fresh").unwrap();db.saved_name_scope("fresh",false,true).unwrap();
-        let scope=crate::scope::FileScope::default();let cell=db.cell_put(&cells::Formula{operation:"scope".into(),inputs:vec![],literals:json!(scope)}).unwrap();
-        db.cell_complete(&cell,&crate::semantic_plan::values::Completed::new(crate::semantic_plan::values::Value::Scope(scope),crate::semantic_plan::values::StaticType::Scope).unwrap()).unwrap();
-        db.cell_observe_module_read(cells::Input::Cell(cell.clone())).unwrap();db.saved_name_failure("fresh",false).unwrap();
-        db.cell_names_finish().unwrap();db.saved_names_end();db.commit().unwrap();db.begin().unwrap();
-        assert_eq!(db.module_barrier_reads("fresh").unwrap().len(),1);assert_eq!(db.cell_refcount(&cell).unwrap(),1);
-        db.saved_names_begin("fresh").unwrap();db.saved_name_scope("fresh",false,true).unwrap();
-        assert!(db.module_barrier_reads("fresh").unwrap().is_empty());assert!(db.cell_users(&cell).unwrap().is_empty());
+        let path=path.to_str().unwrap();
+        db.module_get("fresh",path).unwrap();let writes=db.row_writes.get();
+        db.module_get("fresh",path).unwrap();assert_eq!(db.row_writes.get(),writes,"existing module registration is read-only");
     }
     #[test]
     fn cell_exports_do_not_change_consumer_executable_version() {
@@ -529,63 +598,37 @@ mod code_observation_tests {
     }
     #[test]
     fn scalar_import_changes_consumer_executable_version() {
-        let fixture = Fixture::new(Definition::Literal { value: json!(1) });
+        let fixture = Fixture::new(ModuleOutput::Scalar(crate::lua_boundary::LuaScalar::Integer(1)));
         let before = fixture.version();
         fixture.edit();
         assert_ne!(before, fixture.version());
     }
     #[test]
     fn callable_import_changes_consumer_executable_version() {
-        let callable=serde_json::from_value(json!({"kind":"Function","native_id":null,"selector":"helper","path":"helper.lua","line":1,"last":1,"parameters":[],"vararg":false,"documentation":null})).unwrap();
-        let fixture = Fixture::new(callable);
+        let fixture = Fixture::new(ModuleOutput::Callable(CallableKey { module:"child".into(),selector:"helper".into() }));
         let before = fixture.version();
         fixture.edit();
         assert_ne!(before, fixture.version());
     }
     #[test]
     fn canonical_modules_keep_identity_ownership_and_deletion_without_directory_copies() -> Result<()> {
-        let db=Store::memory().unwrap();let id=db.module_id("fixture",true).unwrap().unwrap();
+        let db=Store::memory()?;
         let export=CellNameKey::stored("fixture","side_effect");
-        db.save(Role::Definition,&id,&Definition::Module{name:"fixture".into(),path:"/fixture.lua".into(),code:"v1".into(),
-            exports:vec![export.clone()],barrier_reads:vec![],display_dimension:None,display_view:None,requires:vec![],value:None,conservative:vec![]}).unwrap();
-        db.commit().unwrap();db.begin().unwrap();
-        assert_eq!(db.module_id("fixture",false).unwrap(),Some(id));
+        db.save_module(&ModuleRecord { name:"fixture".into(),path:"/fixture.lua".into(),code:"v1".into(),
+            exports:vec![export.clone()],..Default::default() })?;
+        db.commit()?;db.begin()?;
+        assert!(db.module_definition("fixture")?.is_some());
         read!(db,tx,{
-            assert!(tx.open_table(OBJECTS).unwrap().get(id).unwrap().is_none());
-            assert!(tx.open_table(SELECTORS).unwrap().get((Role::Definition as u8,"module:fixture")).unwrap().is_none());
             assert!(tx.open_table(MODULES).unwrap().get("fixture").unwrap().is_some());Ok(())
-        }).unwrap();
-        db.delete_object(id).unwrap();
-        assert!(db.module_definition("fixture").unwrap().is_none());
-        assert!(db.module_inventory().unwrap()["modules"].as_array().unwrap().is_empty());
-        assert_eq!(db.module_export_names("fixture").unwrap(),vec![export]);
-        db.abort().unwrap();db.begin().unwrap();assert!(db.module_definition("fixture").unwrap().is_some());
+        })?;
+        db.delete_module("fixture")?;
+        assert!(db.module_definition("fixture")?.is_none());
+        assert!(db.module_inventory()?.is_empty());
+        assert_eq!(db.module_export_names("fixture")?,vec![export]);
+        db.abort()?;db.begin()?;assert!(db.module_definition("fixture")?.is_some());
         Ok(())
     }
-    #[test]
-    fn absent_export_descriptor_is_not_a_cell_export() {
-        let db = Store::memory().unwrap();
-        assert!(!cell_exports(&db, 123, &mut HashSet::new()).unwrap());
-        let id = db.allocate().unwrap();
-        db.save(
-            Role::Definition,
-            &id,
-            &Definition::Module {
-                display_dimension: None,
-                display_view: None,
-                name: "unknown".into(),
-                path: "missing.lua".into(),
-                code: "unknown".into(),
-                exports: vec![],
-                barrier_reads: vec![],
-                requires: vec![],
-                value: None,
-                conservative: vec![],
-            },
-        )
-        .unwrap();
-        assert!(!cell_exports(&db, id, &mut HashSet::new()).unwrap());
-    }
+
 }
 
 #[cfg(test)]
@@ -601,15 +644,19 @@ mod returned_dimension_tests {
         let cell=db.cell_put(&CellFormula{operation:"anonymous-return-fixture".into(),inputs:vec![],literals:json!(1)}).unwrap();
         db.cell_complete(&cell,&Completed::new(OwnedValue::Set{plan:SetPlan::Static(dtype.clone()),source:None},StaticType::Set(dtype)).unwrap()).unwrap();
         db.saved_names_begin("model").unwrap();db.saved_name_scope("model",false,true).unwrap();
-        evaluate(&db,&json!({"method":"module_put","name":"model","path":path,"display_dimension":CellInput::Cell(cell.clone()),"requires":[],"conservative":[]})).unwrap();
+        db.save_module_return(ModuleSave { name:"model".into(),path:path.to_string_lossy().into(),
+            output: ModuleInput::Symbolic { input:DimensionInput::Cell {cell:cell.clone()},shape:LogicalShape::Dimension,view:None },
+            callables:Default::default(),requires:vec![],conservative:vec![] },
+            |input| match input { DimensionInput::Cell {cell} => Ok(CellInput::Cell(cell)),_=>unreachable!() }, |_| unreachable!()).unwrap();
         db.cell_names_finish().unwrap();db.saved_names_end();db.cell_collect_garbage().unwrap();
         assert_eq!(db.cell_refcount(&cell).unwrap(),1);
         let (CellInput::Name(key),_)=db.module_return(path.to_str().unwrap()).unwrap().unwrap() else {panic!("return must retain a live Name")};
         assert!(db.cell_module_exports("model").unwrap().contains(&key));assert_eq!(db.cell_name(&key.namespace,&key.name).unwrap().unwrap().cell,cell);
-        let cached=evaluate(&db,&json!({"method":"module_get","name":"model","path":path})).unwrap();assert_eq!(cached["display_dimension"],json!(CellInput::Name(key.clone())));assert!(cached["value"].is_null());
+        let cached=db.module_get("model",path.to_str().unwrap()).unwrap();assert!(matches!(cached.output,Some(ModuleOutput::Symbolic{input:CellInput::Name(name),..}) if name==key));
         db.saved_names_begin("model").unwrap();db.saved_name_scope("model",false,true).unwrap();
-        let value=db.allocate().unwrap();db.save(Role::Definition,&value,&Definition::Literal{value:json!(true)}).unwrap();
-        evaluate(&db,&json!({"method":"module_put","name":"model","path":path,"value":value,"requires":[],"conservative":[]})).unwrap();
+        db.save_module_return(ModuleSave { name:"model".into(), path:path.to_string_lossy().into(),
+            output:ModuleInput::Scalar(crate::lua_boundary::LuaScalar::Boolean(true)),callables:Default::default(),
+            requires:vec![],conservative:vec![] }, |_| unreachable!(), |_| unreachable!()).unwrap();
         db.cell_names_finish().unwrap();db.saved_names_end();db.cell_collect_garbage().unwrap();
         assert!(db.cell_name(&key.namespace,&key.name).unwrap().is_none());assert!(db.cell_formula(&cell).unwrap().is_none());assert!(db.module_return(path.to_str().unwrap()).unwrap().is_none());
         std::fs::remove_dir_all(root).unwrap();

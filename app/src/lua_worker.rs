@@ -11,7 +11,7 @@ use std::{
 };
 use typeql_core::CoreError;
 
-pub const ABI: u64 = 4;
+pub const ABI: u64 = 5;
 type Channel = Rc<RefCell<Transport>>;
 // A C boundary retains a tail-calling Lua frame while reading its source.
 // No source positions, block identity or local values enter this fact.
@@ -65,6 +65,76 @@ impl Drop for ConstructionScope {
 }
 fn external(error: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::runtime(error.to_string())
+}
+fn observe_file(channel: &Channel, method: &str, path: &mlua::String) -> mlua::Result<()> {
+    let path = std::path::absolute(Path::new(path.to_str()?.as_ref())).map_err(external)?;
+    channel.borrow_mut().exchange(json!({
+        "operation": "storage",
+        "method": method,
+        "path": crate::platform::normalized(&path),
+    })).map_err(external)?;
+    Ok(())
+}
+
+fn observe_code_inputs(
+    lua: &Lua,
+    module: &Table,
+    channel: &Channel,
+) -> mlua::Result<()> {
+    let executing = Rc::new(Cell::new(false));
+    let code_scope = executing.clone();
+    module.set("execute_code", lua.create_function(move |_, mut args: MultiValue| {
+        let Some(LuaValue::Function(body)) = args.pop_front() else {
+            return Err(external("expected a Lua function"));
+        };
+        let _scope = ConstructionScope::enter(&code_scope);
+        body.call::<MultiValue>(args)
+    })?)?;
+
+    let globals = lua.globals();
+    let os: Table = globals.get("os")?;
+    let getenv: Function = os.get("getenv")?;
+    let scope = executing.clone();
+    let transport = channel.clone();
+    module.set("code_getenv", lua.create_function(move |_, name: mlua::String| {
+        let value: Option<mlua::String> = getenv.call(name.clone())?;
+        if scope.get() {
+            use sha2::{Digest, Sha256};
+            let digest = value.as_ref().map(|value| format!("{:x}", Sha256::digest(value.as_bytes())));
+            transport.borrow_mut().exchange(json!({
+                "operation": "storage", "method": "environment", "name": name.to_str()?.as_ref(), "hash": digest
+            })).map_err(external)?;
+        }
+        Ok(value)
+    })?)?;
+
+    let io: Table = globals.get("io")?;
+    let raw_open: Function = io.get("open")?;
+    module.set("source_open", raw_open)?;
+    for (table, name, method) in [
+        (&io, "open", "file_bytes"),
+        (&io, "lines", "file_bytes"),
+        (&globals, "loadfile", "lua_code_file"),
+        (&globals, "dofile", "lua_code_file"),
+    ] {
+        let reader: Function = table.get(name)?;
+        let scope = executing.clone();
+        let transport = channel.clone();
+        module.set(format!("code_{name}"), lua.create_function(move |_, args: MultiValue| {
+            if scope.get() {
+                if let Some(LuaValue::String(path)) = args.front() {
+                    let reads = name != "open" || match args.get(1) {
+                        None | Some(LuaValue::Nil) => true,
+                        Some(LuaValue::String(mode)) => mode.as_bytes().starts_with(b"r"),
+                        _ => false,
+                    };
+                    if reads { observe_file(&transport, method, path)?; }
+                }
+            }
+            reader.call::<MultiValue>(args)
+        })?)?;
+    }
+    Ok(())
 }
 fn memory_error(error: &mlua::Error) -> bool {
     match error {
@@ -234,10 +304,18 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
         }
         let module = lua.create_table()?;
         module.set("abi", ABI)?;
+        observe_code_inputs(&lua, &module, &transport)?;
         module.set("file_use",lua.create_function(|lua,callback:Function|file_fact(lua,callback,true,false))?)?;
         module.set("file_context",lua.create_function(|lua,callback:Function|file_fact(lua,callback,false,true))?)?;
         module.set("file_access",lua.create_function(|lua,callback:Function|file_fact(lua,callback,false,false))?)?;
         let construction = Rc::new(Cell::new(false));
+        let building = construction.clone();
+        module.set("require_inspection", lua.create_function(move |_, ()| {
+            if building.get() {
+                return Err(mlua::Error::runtime("computed types are available only when inspecting a built model"));
+            }
+            Ok(())
+        })?)?;
         let building = construction.clone();
         module.set(
             "model_factory",
@@ -252,13 +330,6 @@ xpcall=function(fn,handler,...) return x(fn,function(err) mark(err);return handl
             lua.create_function(move |_, body: Function| {
                 let _construction = ConstructionScope::enter(&building);
                 body.call::<MultiValue>(())
-            })?,
-        )?;
-        module.set(
-            "environment_digest",
-            lua.create_function(|_, value: Option<String>| {
-                use sha2::{Digest, Sha256};
-                Ok(value.map(|s| format!("{:x}", Sha256::digest(s.as_bytes()))))
             })?,
         )?;
         let array = lua.array_metatable();

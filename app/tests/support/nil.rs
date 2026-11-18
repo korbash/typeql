@@ -8,7 +8,7 @@ fn inspect(model: &Model, report: &Value, ns: &str, name: &str) -> Value {
     model.rpc("typeql/inspect",json!({"cell":named(report,ns,name)}))
 }
 fn unchanged_consumer(model: &Model, report: &Value) {
-    assert_eq!(report["attempt"]["modules"],json!(["demo.provider","demo.model"]),"{report}");
+    assert_eq!(report["attempt"]["modules"],json!(["demo.provider"]),"{report}");
     assert_eq!(report["attempt"]["barriers"],0,"{report}");
     assert_eq!(fs::read(model.0.join("nil-consumer-calls")).unwrap(),b"x");
 }

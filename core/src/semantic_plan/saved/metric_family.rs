@@ -68,7 +68,7 @@ impl Evaluator {
         Ok(Selection {
             formula: selected,
             names: vec![],
-            response: serde_json::json!({}),
+            response: crate::dimensions::RankResult::empty(),
             declarations: vec![],
             candidates: vec![],
             result_types: Default::default(),

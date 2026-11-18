@@ -1,22 +1,26 @@
 //! SDK combinators resolve their symbolic inputs in the same executor as calls.
 use super::rows::RowOutput;
 use super::*;
+use crate::lua_boundary::{
+    CallConstruction, DimensionInput, DisplayScope, ExpressionSite, LuaArgument, LuaDatum,
+    ProductComponent, ScalarSyntax, SdkConstruction, SdkOperator, SetSourceDeclaration, SetSourceLabel, SetSourceMetadata,
+};
+use crate::storage::CellInput;
 
 impl Graph {
     pub(super) fn keys_call(
         &mut self,
-        record: &Value,
+        syntax: &CallConstruction,
         receiver: &Expression,
-        arguments: &[Value],
-        inputs: Vec<CellId>,
-        syntax: Value,
+        arguments: &[&LuaArgument],
+        recipe: &CellFormula,
     ) -> Result<()> {
         let parent = crate::catalog::metric_data(receiver.raw)?;
         let mut source =
             crate::context::with(|c| c.catalog.borrow().sources.expand(parent.source_id))?;
         let names = arguments
             .first()
-            .and_then(|v| v["entries"].as_object())
+            .and_then(|value| value.entries())
             .ok_or("keys expects a map of names to 1-based group key positions")?
             .iter()
             .map(|(name, value)| {
@@ -25,7 +29,7 @@ impl Graph {
                         .strip_prefix("s:")
                         .ok_or("invalid group key name")?
                         .into(),
-                    index: value["value"].as_f64().unwrap_or(f64::NAN),
+                    index: value.scalar().and_then(|value| value.datum().as_f64()).unwrap_or(f64::NAN),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -77,131 +81,136 @@ impl Graph {
         if parent.shape == crate::catalog::MetricShape::Row && receiver.dimension {
             let formula = CellFormula {
                 operation: "keys".into(),
-                inputs: (inputs)
-                    .into_iter()
-                    .map(crate::storage::CellInput::Cell)
-                    .collect(),
-                literals: syntax,
+                inputs: recipe.inputs.clone(),
+                literals: recipe.literals["arguments"].clone(),
             };
             let cell = crate::context::with(|c| c.store.cell_put(&formula))?;
             let owner = read(receiver.facade)?["owner"].clone();
-            self.row_output(record,receiver,RowOutput{raw,fields,formula,cell,
+            self.row_output_at(&syntax.site, "", None, &syntax.scope, receiver,RowOutput{raw,fields,formula,cell,
                 info:json!({"type":receiver.dtype,"action":"inherit","group_result":owner["group_result"],"masked":owner["masked_fields"],"imported":owner["imported_fields"]}),owner})
         } else {
-            self.expression_result(
-                record,
-                receiver,
-                raw,
-                &receiver.dtype,
-                "keys",
-                inputs,
-                syntax,
-                None,
-            )
+            self.expression_result_at(&syntax.site, "", receiver, raw, &receiver.dtype, "keys", CellFormula {
+                operation: "keys".into(), inputs: recipe.inputs.clone(), literals: recipe.literals["arguments"].clone(),
+            }, None)
         }
     }
-    pub(super) fn sdk(&mut self, record: &Value) -> Result<()> {
-        match text(&record["name"])? {
-            "binding_source" => self.binding_source(record),
-            "binding_catalog" => self.binding_catalog(record),
-            "binding_read" => self.binding_read(record),
-            "binding_from" => self.binding_from(record),
-            "duration" => {
-                let semantics = self.semantics()?;
-                let dtype = text(&semantics["builtins"][text(&record["value"]["duration_unit"])?])?;
-                let value = crate::context::with_sets(|engine| crate::temporal::duration_value(engine,dtype,&record["value"]["value"]))?;
-                let literal = complete(CellFormula { operation:"literal".into(), inputs:vec![crate::storage::CellInput::Cell(type_cell(dtype,&self.named_types)?)], literals:json!(value) })?;
-                let cell = complete_record(record,CellFormula { operation:"formula".into(), inputs:vec![type_cell("1",&self.named_types)?,literal].into_iter().map(crate::storage::CellInput::Cell).collect(), literals:Value::Null })?;
-                let facade=self.cell_view(&cell,None)?;self.cells.insert(facade,cell);self.values.insert(text(&record["ref"])?.into(),json!(facade));self.projections.insert(facade,text(&record["ref"])?.into());Ok(())
+    pub(in crate::module_graph) fn sdk(&mut self, syntax: SdkConstruction, foreign: bool) -> Result<()> {
+        let SdkConstruction { site, scope, operation } = syntax;
+        let name = operation.name();
+        if foreign { return self.constructor_error(&site, name, "value belongs to another project".into()); }
+        let result = self.sdk_operation(&site, &scope, operation, name);
+        match result {
+            Err(CoreError::Invalid(cause)) => self.constructor_error(&site, name, cause)?,
+            result => result?,
+        }
+        if site.raw_result {
+            match self.raw_projection(&site.reference) {
+                Ok(()) | Err(CoreError::Invalid(_)) => (),
+                Err(error) => return Err(error),
             }
-            "literal" => {
-                let carrier=match record["value"]["kind"].as_str() {Some("string")=>"String",Some("number")=>"Number",Some("boolean")=>"Bool",_=>"Null"};
-                let literal_type=type_cell(text(&self.semantics()?["builtins"][carrier])?,&self.named_types)?;
-                let literal = complete(CellFormula {
-                    operation: "literal".into(),
-                    inputs: vec![crate::storage::CellInput::Cell(literal_type)],
-                    literals: record["value"]["value"].clone(),
-                })?;
-                let cell = complete(CellFormula {
-                    operation: "formula".into(),
-                    inputs: vec![type_cell("1", &self.named_types)?, literal].into_iter()
-                        .map(crate::storage::CellInput::Cell).collect(),
-                    literals: Value::Null,
-                })?;
-                let facade = self.cell_view(&cell, None)?;
-                self.cells.insert(facade, cell);
-                self.values.insert(text(&record["ref"])?.into(), json!(facade));
-                self.projections.insert(facade, text(&record["ref"])?.into());
-                Ok(())
+        }
+        Ok(())
+    }
+
+    fn sdk_operation(&mut self, site: &ExpressionSite, scope: &DisplayScope, operation: SdkOperator, name: &str) -> Result<()> {
+        use SdkOperator::*;
+        match operation {
+            BindingSource { domain, storage } => self.binding_source(site, domain, storage, scope),
+            BindingCatalog { domain, rows, label } => self.binding_catalog(site, domain, rows, label, scope),
+            BindingRead { source } => self.binding_read(site, source),
+            BindingFrom { target, target_scope, decoded, decoded_scope, sources, identity } =>
+                self.binding_from(target, &target_scope, decoded, &decoded_scope, sources, identity),
+            Literal { value } | Duration { value } => self.sdk_literal(site, name, value),
+            OneOf { alternatives } => self.logical_union(site, name, alternatives),
+            DimensionSum { alternatives, columns } => {
+                if !columns.is_empty() { return Err("union metrics must be declared and exported in a namespace".into()); }
+                self.logical_union(site, name, alternatives)
             }
-            "one_of" | "dimension_sum" => self.logical_union(record),
-            "enumeration" => self.enumeration(record),
-            "membership_check" => self.sdk_check(record),
-            "pair" | "tuple" => self.product_value(record),
-            "cube_population" | "cube_axis" | "cube_level" => self.product_value(record),
-            "fact" | "defined" | "witness" | "membership" => self.support(record),
-            name => Err(format!("unknown SDK combinator {name}").into()),
+            Enumeration { label, description, entries } => self.enumeration(site, scope, label, description, entries),
+            Pair { values, named } | Tuple { values, named } => self.sdk_product(site, name, values, named),
+            CubePopulation { by } => {
+                self.seed_argument(&by)?;
+                let mut inputs = Vec::new();
+                let by = self.argument_recipe(&by, &mut inputs)?;
+                self.complete_expression(site, name, CellFormula {
+                    operation: "cube-population".into(), inputs: inputs.into_iter().map(CellInput::Cell).collect(),
+                    literals: json!({"by":by}),
+                })
+            }
+            CubeAxis { value, role } => self.sdk_source(site, name, "cube-axis", value, json!(role)),
+            CubeLevel { value } => self.sdk_source(site, name, "cube-level", value, Value::Null),
+            Defined { value } | Fact { value } | Witness { value } => self.sdk_source(site, name, name, value, Value::Null),
+            Membership { value, target } => {
+                if let Some(nodes) = target.sets {
+                    crate::context::with_sets(|engine| {
+                        for node in nodes.nodes { engine.insert(node)?; }
+                        Ok(())
+                    })?;
+                }
+                let value = self.formula_operand(value)?;
+                let target = if let Some(input) = target.reference { self.formula_operand(input)? }
+                    else { self.declaration_operand(target.dimension, true)? };
+                self.complete_expression(site, name, CellFormula {
+                    operation: "membership".into(), inputs: vec![CellInput::Cell(value), CellInput::Cell(target)], literals: Value::Null,
+                })
+            }
         }
     }
 
-    pub(super) fn sdk_check(&mut self, record: &Value) -> Result<()> {
-        self.product_value(record)
+    fn sdk_source(&mut self, site: &ExpressionSite, name: &str, operation: &str, input: DimensionInput, literals: Value) -> Result<()> {
+        self.complete_expression(site, name, CellFormula {
+            operation: operation.into(), inputs: vec![CellInput::Cell(self.formula_operand(input)?)], literals,
+        })
     }
 
-    pub(super) fn sdk_values(&mut self, record: &Value) -> Result<()> {
-        let expected = text(&self.resolve(&record["element_type"])?)?.to_owned();
-        let carrier = crate::context::with_sets(|sets| sets.carrier(&expected))?;
-        if crate::context::with_sets(|sets| Ok(sets.node(&carrier)?.tag != "atom"))? {
-            return Err("values expects one scalar carrier; construct tuples with *".into());
+    fn sdk_product(&mut self, site: &ExpressionSite, name: &str, mut values: Vec<ProductComponent>, named: bool) -> Result<()> {
+        if named { values.sort_by(|left, right| left.name.cmp(&right.name)); }
+        let mut inputs = Vec::new();
+        let mut components = Vec::new();
+        for value in values {
+            self.seed_argument(&value.value)?;
+            let mut component = json!({"value":self.argument_recipe(&value.value, &mut inputs)?});
+            if let Some(name) = value.name { component["name"] = json!(name); }
+            components.push(component);
         }
+        self.complete_expression(site, name, CellFormula {
+            operation: name.into(), inputs: inputs.into_iter().map(CellInput::Cell).collect(),
+            literals: json!({"named":named,"values":components}),
+        })
+    }
+
+    fn sdk_literal(&mut self, site: &ExpressionSite, name: &str, value: ScalarSyntax) -> Result<()> {
         let semantics = self.semantics()?;
-        let instant = crate::set_requests::evaluate(
-            &json!({"method":"temporal_info","left":expected,"builtins":semantics["builtins"],"null":semantics["null"]}),
-        )?["value"]["kind"]
-            == "instant";
+        let dtype = text(&semantics["builtins"][value.duration_unit.as_deref().unwrap_or_else(|| value.kind.builtin())])?;
+        let literal = match value.duration_unit {
+            Some(_) => json!(crate::context::with_sets(|engine| crate::temporal::duration_value(engine, dtype, &value.datum()))?),
+            None => value.datum(),
+        };
+        let literal = complete(CellFormula {
+            operation: "literal".into(), inputs: vec![CellInput::Cell(self.type_cell(dtype)?)], literals: literal,
+        })?;
+        self.complete_expression(site, name, CellFormula {
+            operation: "formula".into(), inputs: vec![CellInput::Cell(self.type_cell("1")?), CellInput::Cell(literal)], literals: Value::Null,
+        })
+    }
+
+    pub(super) fn enumerable_source(&mut self, site: &ExpressionSite, name: Option<String>, expected: String, identity: &str, values: &[LuaDatum]) -> Result<()> {
         let mut dtype = "0".to_owned();
-        for entry in record["values"]
-            .as_array()
-            .ok_or("values expects an array")?
-        {
-            let raw_value = entry
-                .get("fact")
-                .map(|fact| &fact["value"])
-                .unwrap_or(entry);
-            let normalized = if instant && !raw_value.is_null() {
-                crate::temporal::evaluate(&json!({"method":"normalize","value":raw_value}))?
-            } else {
-                raw_value.clone()
-            };
-            let value = &normalized;
-            if value.is_null() {
-                continue;
-            }
-            if value["nonfinite"] == true {
-                return Err("set values must be finite".into());
-            }
-            let literal = if let Some(fact) = entry.get("fact") {
-                json!({"$typeql_fact":{"type":self.resolve(&fact["type"])?,"value":value}})
-            } else {
-                value.clone()
-            };
-            let accepted = crate::context::with_sets(|sets| {
-                crate::membership::analyze(
-                    sets,
-                    &json!({"method":"accepts_literal","left":expected,"value":literal,"builtins":semantics["builtins"],"null":semantics["null"]}),
-                )
-            })?;
-            if accepted != true {
-                return Err(format!("value does not belong to {expected}: {value}").into());
-            }
+        for value in values {
             dtype = crate::context::with_sets(|sets| {
-                let literal = crate::membership::literal(sets, value, &carrier)?;
+                let literal = crate::membership::literal(sets, &json!(value), &expected)?;
                 sets.combine("union", &dtype, &literal)
             })?;
         }
-        self.set_source(&json!({"kind":"set_source","ref":record["ref"],"dtype":dtype,"name":record["label"],"operation":"union",
-            "scalar_type":dtype,"element_type":expected,"identity":record["identity"],"location":record["location"],
-            "sets":{"names":{(dtype.clone()):{"name":record["label"],"named":true,"alias":true,"definition":record["location"]}}}}))
+        let label = SetSourceLabel {
+            name: name.clone(), named: true, alias: true, filtered: None,
+            description: None, definition: site.location.clone(), literal_variants: None,
+        };
+        self.set_source(SetSourceDeclaration {
+            site: site.clone(), dtype: DimensionInput::Address(dtype.clone()), name,
+            operation: None, identity: Some(identity.into()), left: None, right: None,
+            scalar_type: Some(DimensionInput::Address(dtype.clone())), element_type: Some(DimensionInput::Address(expected)),
+            sets: SetSourceMetadata { names: BTreeMap::from([(dtype,label)]), ..Default::default() },
+        })
     }
-
 }

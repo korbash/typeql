@@ -11,15 +11,6 @@ impl Store {
                 .map(|r| r.value().to_vec()))
         })?;
         let Some(mut bytes) = bytes else {
-            if let Some(bytes)=self.module_bytes_by_id(id)? {
-                let mut row:Record<facade::Definition>=decode(&bytes)?;
-                if !row.deleted {if let facade::Definition::Module{name,..}=&row.body {
-                    row.deleted=true;let bytes=encode(&row)?;
-                    self.write(|tx| {tx.open_table(modules::MODULES).map_err(|e|crate::CoreError::Storage(e.to_string()))?
-                        .insert(name.as_str(),bytes.as_slice()).map_err(|e|crate::CoreError::Storage(e.to_string()))?;Ok(())})?;
-                    self.changed.set(true);
-                }}
-            }
             return Ok(());
         };
         let Some((deleted, first, last)) = record_field::<bool>(&bytes, "deleted")? else {
@@ -27,18 +18,6 @@ impl Store {
         };
         if deleted {
             return Ok(());
-        }
-        let role = record_field::<Role>(&bytes, "role")?.map(|v| v.0);
-        if role == Some(Role::Binding) {
-            let row: Record<Binding> = decode(&bytes)?;
-            let binding = row.body;
-            self.write(|tx| {
-                tx.open_multimap_table(NAMES)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .remove((binding.scope_id, binding.name.as_str()), id)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                Ok(())
-            })?;
         }
         bytes.splice(first..last, encode(&true)?);
         self.write(|tx| {
@@ -57,8 +36,8 @@ impl Store {
             for (owner, _) in self.regions_for_file(&file.path)? {
                 if let source::RegionOwner::Object(id) = decode(&owner)? { removed.insert(id); }
             }
-            for module in self.module_inventory()?["modules"].as_array().into_iter().flatten() {
-                if module["path"] == file.path { if let Some(id)=module["id"].as_u64() {removed.insert(id);} }
+            for module in self.module_inventory()? {
+                if module.path == file.path { self.delete_module(&module.name)?; }
             }
         }
         for id in removed {

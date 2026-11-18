@@ -117,38 +117,23 @@ pub(crate) fn subset_declaration(key: &str) -> Result<NominalDeclKey> {
         .map_err(|e| crate::CoreError::Invalid(format!("invalid refinement identity: {e}")))
 }
 
-/// SDK constructor transport adapter. It uses explicit declaration facts and
-/// existing set nodes; allocation order never enters the resulting key.
+/// Register a nominal or refinement node in the remaining native set algebra.
 pub(crate) fn construct(
     engine: &mut crate::sets::Engine,
-    kind: &str,
-    parts: &serde_json::Value,
+    declaration: crate::lua_boundary::TypeNodeDeclaration,
 ) -> Result<String> {
+    use crate::lua_boundary::TypeNodeDeclaration::*;
     use super::Type;
     use crate::sets::Node;
-    match kind {
-        "nominal-dimension" => {
-            if !parts["project"].is_null() {
-                return Err(
-                    "nominal declaration needs a namespace, not a native project handle".into(),
-                );
-            }
-            let identity = if let Some(builtin) = parts.get("builtin").filter(|v| !v.is_null()) {
-                BaseIdentity::Builtin(serde_json::from_value(builtin.clone()).map_err(|e| {
-                    crate::CoreError::Invalid(format!("unknown builtin type kind: {e}"))
-                })?)
+    match declaration {
+        NominalDimension { name, module, primitive, builtin } => {
+            let identity = if let Some(builtin) = builtin {
+                BaseIdentity::Builtin(builtin)
             } else {
+                if name.is_empty() { return Err("nominal declaration has no name".into()); }
                 BaseIdentity::Declared(NominalDeclKey {
-                    namespace: parts["module"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .ok_or("nominal declaration has no module namespace")?
-                        .into(),
-                    name: parts["name"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .ok_or("nominal declaration has no name")?
-                        .into(),
+                    namespace: module.filter(|module| !module.is_empty()).ok_or("nominal declaration has no module namespace")?,
+                    name: name.clone(),
                 })
             };
             let key = identity.key()?;
@@ -156,7 +141,7 @@ pub(crate) fn construct(
             node.base_union = true;
             match &identity {
                 BaseIdentity::Builtin(kind) => {
-                    if parts["name"] != kind.name() {
+                    if name != kind.name() {
                         return Err("builtin kind and declaration disagree".into());
                     }
                     node.name = kind.name().into();
@@ -168,40 +153,31 @@ pub(crate) fn construct(
                 BaseIdentity::Declared(declaration) => {
                     node.name = declaration.name.clone();
                     node.namespace = declaration.namespace.clone();
-                    node.primitive = parts["primitive"].as_str().unwrap_or("").into();
+                    node.primitive = primitive.unwrap_or_default();
                 }
             }
             engine.insert(node)?;
             Ok(key)
         }
-        "refinement" => {
-            let parent = parts["parent"].as_str().ok_or("refinement has no parent")?;
-            let parent_type = Type::capture(engine, parent)?;
-            let predicate = parts["predicate"].as_str().unwrap_or("");
-            let temporal = parts["temporal"].as_str().unwrap_or("");
-            let unit = parts["unit"].as_str().unwrap_or("");
-            let step = parts["step"].as_f64();
+        Refinement { name, module, parent, predicate, temporal, unit, step } => {
+            let parent_type = Type::capture(engine, &parent)?;
+            let predicate = predicate.unwrap_or_default();
+            let temporal = temporal.unwrap_or_default();
+            let unit = unit.unwrap_or_default();
             let mut node = Node::syntax(String::new(), "refinement");
-            node.parent = parent.into();
-            node.predicate = predicate.into();
-            node.temporal = temporal.into();
-            node.unit = unit.into();
+            node.parent = parent;
+            node.predicate = predicate;
+            node.temporal = temporal;
+            node.unit = unit;
             node.step = step;
             node.base_union = true;
             let key =
-                if predicate.is_empty() && temporal.is_empty() && unit.is_empty() && step.is_none()
+                if node.predicate.is_empty() && node.temporal.is_empty() && node.unit.is_empty() && step.is_none()
                 {
+                    if name.is_empty() { return Err("anonymous opaque refinement has no declaration key".into()); }
                     let declaration = NominalDeclKey {
-                        namespace: parts["module"]
-                            .as_str()
-                            .filter(|s| !s.is_empty())
-                            .ok_or("opaque refinement has no module namespace")?
-                            .into(),
-                        name: parts["name"]
-                            .as_str()
-                            .filter(|s| !s.is_empty())
-                            .ok_or("anonymous opaque refinement has no declaration key")?
-                            .into(),
+                        namespace: module.filter(|module| !module.is_empty()).ok_or("opaque refinement has no module namespace")?,
+                        name: name.clone(),
                     };
                     subset_key(&declaration, &parent_type.hash()?)?
                 } else {
@@ -218,12 +194,17 @@ pub(crate) fn construct(
                     format!("type:{}", Type::Set(Box::new(normal)).hash()?)
                 };
             node.key = key.clone();
-            node.name = parts["name"].as_str().unwrap_or("").into();
+            node.name = name;
             engine.insert(node)?;
             Ok(key)
         }
-        _ => Err("not a type constructor identity".into()),
     }
+}
+
+#[cfg(test)]
+pub(super) fn construct_fixture(engine: &mut crate::sets::Engine, kind: &str, parts: &serde_json::Value) -> Result<String> {
+    let request: crate::lua_boundary::TypeNodeRequest = serde_json::from_value(serde_json::json!({"kind":kind,"parts":parts})).unwrap();
+    construct(engine, request.declaration)
 }
 
 impl MetricDeclKey {

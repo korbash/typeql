@@ -350,7 +350,7 @@ mod tests {
     #[test]
     fn sdk_number_and_owned_number_have_the_same_proven_base_in_both_directions() {
         let mut engine = Engine::default();
-        let key = super::super::identity::construct(
+        let key = super::super::identity::construct_fixture(
             &mut engine,
             "nominal-dimension",
             &serde_json::json!({"builtin":"Number","name":"Number","primitive":"number"}),
@@ -368,13 +368,13 @@ mod tests {
     #[test]
     fn distinct_declared_bases_with_the_same_carrier_remain_disjoint() {
         let mut engine = Engine::default();
-        let a = super::super::identity::construct(
+        let a = super::super::identity::construct_fixture(
             &mut engine,
             "nominal-dimension",
             &serde_json::json!({"module":"one","name":"Same","primitive":"number"}),
         )
         .unwrap();
-        let b = super::super::identity::construct(
+        let b = super::super::identity::construct_fixture(
             &mut engine,
             "nominal-dimension",
             &serde_json::json!({"module":"two","name":"Same","primitive":"number"}),
@@ -399,20 +399,20 @@ mod tests {
     #[test]
     fn structural_refinement_names_do_not_change_identity_and_unions_restore_structurally() {
         let mut engine = Engine::default();
-        let number = super::super::identity::construct(
+        let number = super::super::identity::construct_fixture(
             &mut engine,
             "nominal-dimension",
             &serde_json::json!({"builtin":"Number","name":"Number"}),
         )
         .unwrap();
-        let string = super::super::identity::construct(
+        let string = super::super::identity::construct_fixture(
             &mut engine,
             "nominal-dimension",
             &serde_json::json!({"builtin":"String","name":"String"}),
         )
         .unwrap();
-        let a=super::super::identity::construct(&mut engine,"refinement",&serde_json::json!({"module":"one","name":"First","parent":number,"predicate":"integer"})).unwrap();
-        let b=super::super::identity::construct(&mut engine,"refinement",&serde_json::json!({"module":"two","name":"Second","parent":number,"predicate":"integer"})).unwrap();
+        let a=super::super::identity::construct_fixture(&mut engine,"refinement",&serde_json::json!({"module":"one","name":"First","parent":number,"predicate":"integer"})).unwrap();
+        let b=super::super::identity::construct_fixture(&mut engine,"refinement",&serde_json::json!({"module":"two","name":"Second","parent":number,"predicate":"integer"})).unwrap();
         assert_eq!(a, b);
         assert_eq!(
             Type::capture(&engine, &a).unwrap().hash().unwrap(),

@@ -17,6 +17,7 @@ pub const SEMANTICS_VERSION: u32 = storage::SEMANTICS_VERSION;
 pub struct ObjectId(pub u64);
 pub const ENGINE_HASH: &str = concat!(env!("TYPEQL_SEMANTIC_HASH"), ":", env!("CARGO_PKG_VERSION"));
 pub use formula::{Expression, Operator};
+pub mod lua_boundary;
 use serde_json::Value;
 /// Inputs owned by an embedding process. No process-global environment changes
 /// are needed by the workspace owner.
@@ -57,6 +58,91 @@ pub struct Engine(std::rc::Rc<context::CoreContext>);
 impl Engine {
     pub fn saved_files(&self) -> Result<SavedFiles, CoreError> {
         self.0.store.saved_files()
+    }
+    pub fn type_node(&self, mut request: lua_boundary::TypeNodeRequest) -> Result<String, CoreError> {
+        if let Some(source) = request.declaration.source() {
+            *source = self.0.store.module_namespace(source);
+        }
+        self.with(|| context::with_sets(|sets| semantic_plan::identity::construct(sets, request.declaration)))
+    }
+    pub fn module_get(&self, name: &str, path: &str) -> Result<lua_boundary::ModuleInfo, CoreError> {
+        self.0.store.module_get(name, path)
+    }
+    pub fn save_module_return(&self, result: lua_boundary::ModuleSave) -> Result<lua_boundary::ModuleOutput, CoreError> {
+        self.with(|| {
+            self.0.flush()?;
+            let graph = self.0.module_graph.borrow();
+            self.0.store.save_module_return(result, |input| graph.returned_reference(input), |input| graph.physical_binding_key(input))
+        })
+    }
+    pub fn module_callable(&self, key: &lua_boundary::CallableKey) -> Result<Option<lua_boundary::CallableCode>, CoreError> {
+        self.0.store.module_callable(key)
+    }
+    pub fn compile_dimension(&self, request: lua_boundary::CompileDimension) -> Result<Value, CoreError> {
+        project_stores::compile_dimension(&self.0, request)
+    }
+    pub fn name_facts(&self, batch: lua_boundary::DeclarationBatch, notification: bool) -> Result<(), CoreError> {
+        let result = project_stores::name_facts(&self.0, batch);
+        if let Err(error) = &result {
+            self.0.fail(error.clone());
+            if notification { self.notification_failed(error.clone()); }
+        }
+        result
+    }
+    pub fn notification_failed(&self, error: CoreError) {
+        self.0.notification_failed(error);
+    }
+    pub fn reference_view(&self, input: lua_boundary::CellInput) -> Result<u64, CoreError> {
+        let target = self.0.project_stores.active();
+        project_stores::with_graph(&self.0, target, |graph| graph.reference_view(input))
+    }
+    pub fn cell_identity(&self, input: lua_boundary::DimensionInput) -> Result<lua_boundary::CellId, CoreError> {
+        let target = project_stores::query_target(&self.0, Some(&input))?;
+        project_stores::with_graph(&self.0, target, |graph| graph.projected_identity(input))
+    }
+    pub fn namespace_exports(&self, request: lua_boundary::NamespaceExports) -> Result<Vec<lua_boundary::PublishedExport>, CoreError> {
+        project_stores::namespace_exports(&self.0, request)
+    }
+    pub fn namespace_names(&self, namespace: &str, views: Vec<lua_boundary::ViewOptions>) -> Result<Vec<String>, CoreError> {
+        self.with(|| {
+            let graph = self.0.module_graph.borrow();
+            graph.namespace_names(namespace, views)
+        })
+    }
+    pub(crate) fn namespace_member_view(&self, namespace: &str, name: &str) -> Result<Option<u64>, CoreError> {
+        self.with(|| {
+            let graph = self.0.module_graph.borrow();
+            graph.namespace_member(namespace, name)
+        })
+    }
+    pub fn namespace_object(&self, namespace: &str, name: &str) -> Result<lua_boundary::NamespaceObject, CoreError> {
+        self.with(|| {
+            let graph = self.0.module_graph.borrow();
+            graph.namespace_object(namespace, name)
+        })
+    }
+    pub fn module_work(&self, request: lua_boundary::ModuleWorkRequest) -> Result<Vec<lua_boundary::ModuleWork>, CoreError> {
+        self.with(|| {
+            module_graph::advance_saved_wave(request.finalize)?;
+            self.0.store.module_work(request)
+        })
+    }
+    pub fn start_exported_call(&self, request: lua_boundary::CallStart) -> Result<lua_boundary::CallMemo, CoreError> {
+        self.with(|| {
+            self.0.flush()?;
+            let graph = self.0.module_graph.borrow();
+            self.0.store.start_exported_call(request, |input| graph.returned_reference(input))
+        })
+    }
+    pub fn cancel_exported_call(&self, key: &str) -> Result<(), CoreError> {
+        self.0.store.cancel_exported_call(key)
+    }
+    pub fn finish_exported_call(&self, request: lua_boundary::CallFinish) -> Result<(), CoreError> {
+        self.with(|| {
+            self.0.flush()?;
+            let graph = self.0.module_graph.borrow();
+            self.0.store.finish_exported_call(request, |input| graph.returned_reference(input))
+        })
     }
     pub fn complete_saved(
         &self,
@@ -160,11 +246,6 @@ impl Engine {
     pub fn abort_unit_names(&self) {
         self.0.store.abort_unit_names();
     }
-    /// Existing engine-channel metadata marks an actual Lua read; no extra
-    /// exchange, persistent flag or static constructor denylist is involved.
-    pub fn note_construction_barrier(&self) {
-        self.0.store.call_observed_barrier();
-    }
     pub fn saved_names_begin(&self, module: &str) -> Result<(), CoreError> {
         self.0.store.saved_names_begin(module)
     }
@@ -175,27 +256,17 @@ impl Engine {
     /// its execution scope without replacing the saved workspace model.
     pub fn script_module_begin(&self, path: &str) -> Result<(), CoreError> {
         let module = self.0.store.module_namespace(path);
-        self.request(serde_json::json!({"operation":"storage","method":"module_get","name":module,"path":path}))?;
+        self.module_get(&module, path)?;
         self.saved_name_scope(&module, false, false)
     }
     pub fn saved_name_scope_finish(&self, module: &str, factory: bool) -> Result<(), CoreError> {
         self.with(|| {
-            {
-                let mut graph=self.0.module_graph.borrow_mut();graph.flush()?;
-                // Pending file-use edits must reach already consumed reads
-                // before retirement detaches them for output cleanup.
-                graph.saved_cell_wave()?;
-            }
-            let reads=self.0.store.cell_detach_module_reads(module)?;
+            let mut graph = self.0.module_graph.borrow_mut();
             self.0.store.saved_name_scope_finish(module, factory)?;
-            let mut graph=self.0.module_graph.borrow_mut();
-            let wave=graph.saved_cell_wave()?;
-            self.0.store.cell_restore_module_reads(module,reads,&wave.replacements)?;
-            graph.check_module_barriers(module).map(|_|())
+            graph.saved_cell_wave().map(|_| ())
         })
     }
     pub fn saved_name_failure(&self, module: &str, factory: bool) -> Result<(), CoreError> {
-        self.with(||self.0.module_graph.borrow_mut().check_module_barriers(module))?;
         self.0.store.saved_name_failure(module, factory)
     }
     pub fn saved_names_end(&self) {
@@ -333,16 +404,11 @@ fn dispatch_data(request: &Value) -> Result<Value, crate::CoreError> {
                 c.flush()?;
                 Ok(serde_json::json!(true))
             }
-            "module_put" | "application_put" | "registry_put" => {
-                c.flush()?;
-                c.store.evaluate(request)
-            }
             _ => c.store.evaluate(request),
         }),
         "diagnostics" => diagnostics::evaluate(request),
         "allocate" => Ok(serde_json::json!(allocate()?)),
         "compile" => match request["method"].as_str() {
-            Some("dimension") => module_graph::compile_dimension(request),
             Some("quote") => Ok(Value::String(sql::quote(
                 request["value"]
                     .as_str()

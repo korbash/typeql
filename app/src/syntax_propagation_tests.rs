@@ -146,11 +146,9 @@ fn broken_constructor_rebuild() -> (Fixture, Worker, Value) {
 #[test]
 fn a_broken_constructor_keeps_other_constructors_and_their_consumers_current() {
     let (fixture, mut worker, counts) = broken_constructor_rebuild();
-    // Step 2: the legacy input-check cutoff currently also executes alias and
-    // entrypoint modules. Keep syntax recovery covered while Cell/Name users
-    // replace that scheduler; target incrementality is checked separately.
+    // The adjacent test tracks the exact set of executed modules.
     assert!(counts["modules"].as_array().unwrap().contains(&json!("sample.models")), "{counts}");
-    assert_eq!(counts["factory_calls"], 1, "{counts}");
+    assert_eq!(counts["factory_calls"], 0, "{counts}");
     assert!(counts["new_cells"].as_u64().unwrap_or(0) > 0, "{counts}");
     // Architecture §6.5 preserves declarations outside the broken constructor.
     let hover = fixture.hover(&mut worker, "Right");

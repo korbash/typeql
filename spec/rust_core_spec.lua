@@ -3,48 +3,6 @@ local expect=require('spec.native_support')
 local native=require('typeql.native')
 local json=require('typeql.json')
 describe('Rust core boundary',function()
-  it('restores Lua map iteration without nil entries and retains false values',function()
-    local absent=native.request{operation='allocate'}
-    local present=native.request{operation='allocate'}
-    local id=native.request{operation='allocate'}
-    for key,definition in pairs({[absent]={kind='Literal',value=json.null},[present]={kind='Literal',value=false},
-      [id]={kind='Group',members={['s:absent']=absent,['s:present']=present}}}) do
-      native.request{operation='storage',method='definition_put',id=key,definition=definition}
-    end
-    local value=require('typeql.runtime.definitions').get(id)
-    expect.equal(value.absent,nil);expect.equal(value.present,false)
-    local count=0
-    for key,child in pairs(value) do
-      expect.equal(key,'present');expect.equal(child,false);count=count+1
-    end
-    expect.equal(count,1)
-  end)
-  it.skip('reads known example declarations directly with the same locations as Lua',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local definitions=require('typeql.runtime.definitions')
-    local inspection=require('typeql.inspection')
-    local D=require('typeql.dimensions.core')
-    local registry=require('examples.project')()
-    definitions.publish(registry,'declaration-equivalence')
-    local seen,count={},0
-    local function visit(value,path)
-      if seen[value] then return end
-      if D.is(value) or type(value)=='function' then
-        seen[value]=true
-        local expected=inspection.definition(value)
-        if expected and expected.path and expected.line and expected.line>0 then
-          local id=definitions.publish(value,path,true)
-          local actual=native.request{operation='storage',method='definition_location',id=id}
-          expect.equal(actual.path,expected.path);expect.equal(actual.line,expected.line)
-          count=count+1
-        end
-      elseif require('typeql.util').is_plain(value) then
-        seen[value]=true
-        for name,child in pairs(value) do visit(child,path..'.'..tostring(name)) end
-      end
-    end
-    visit(registry,'example')
-    expect.equal(count>0,true)
-  end)
   it('replays immutable type metadata without mixing different type keys',function()
     local S=require('typeql.dimensions.set')
     local request=S.prepare('storage',S.Number)
@@ -120,17 +78,22 @@ describe('Rust core boundary',function()
     expect.equal(E.state(D.unwrap(result)).source,original.source)
     expect.equal((Item.id+2)~=nil,true)
   end)
-  it.skip('stores function aliases as bindings to one callable definition','step 5: callable semantic_id has no immutable cell; retain alias binding assertions for owned callable projection',function()
+  it('shares one ordinary Lua function across namespace aliases',function()
     local identity=function(value) return value end
     local first,second=tq.namespace('CallableFirst'),tq.namespace('CallableSecond')
     first.one=identity;first.two=identity;second.three=identity
-    local namespaces=require('typeql.namespaces')
-    local function target(space,name)
-      return native.request{operation='storage',method='name',scope_id=namespaces.state(tq.namespace(space)).id,name=name}[1].binding.target_id
+    expect.equal(first.one, identity)
+    expect.equal(first.one, first.two)
+    expect.equal(first.one, second.three)
+    expect.equal(second.three(false),false)
+    local function address(namespace,name)
+      local object=native.request{operation='module_graph',method='namespace_object',namespace=namespace,name=name}
+      expect.equal(object.kind,'Callable')
+      return object.value
     end
-    expect.equal(target('CallableFirst','one'),target('CallableFirst','two'))
-    expect.equal(target('CallableFirst','one'),target('CallableSecond','three'))
-    expect.equal(namespaces.semantic_id(identity),'function:'..target('CallableFirst','one'))
+    local key=address('CallableFirst','one')
+    expect.equal(address('CallableFirst','two').selector,key.selector)
+    expect.equal(address('CallableSecond','three').selector,key.selector)
   end)
   it.skip('stores a column named _runtime as data','step 5: this native column fixture queues physical construction and fails at command flush; restore the physical evaluator before materializing this case',function()
     local p=tq.project()

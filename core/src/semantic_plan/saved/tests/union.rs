@@ -26,18 +26,6 @@ fn union_preserves_disjoint_nominal_facts_and_deduplicates_type_without_new_base
     cells[&ab].1.validate_inputs(&cells[&ab].0).unwrap();
 }
 #[test]
-fn variants_validate_nullable_contracts_and_recompute_after_input_substitution() {
-    let (types,item)=setup();let mut e=Evaluator::new(&types).unwrap();let mut cells=Cells::new();let rows=dimension(&mut cells,&item);
-    let number=types["Number"].clone();let null=types["Null"].clone();
-    let nk=number.restore(&mut e.sets).unwrap();let zk=null.restore(&mut e.sets).unwrap();let optional=e.sets.combine("union",&nk,&zk).unwrap();let optional=Type::capture(&e.sets,&optional).unwrap();
-    let field=super::dates::scalar(&mut cells,&rows,&item,&optional,json!(1),true);let n=dimension(&mut cells,&number);let z=dimension(&mut cells,&null);
-    let f=CellFormula{operation:"variants".into(),inputs:vec![field.clone(),n.clone(),field.clone(),z.clone()].into_iter().map(CellInput::Cell).collect(),literals:json!([["amount"],["amount"]])};
-    let good=evaluate(&mut e,&f,&cells);assert!(matches!(good.value,Value::Composition{..}));good.validate_inputs(&f).unwrap();
-    let string=dimension(&mut cells,&types["String"]);let mut broken=f.clone();broken.inputs[1]=CellInput::Cell(string);assert!(matches!(evaluate(&mut e,&broken,&cells).value,Value::Error(_)));
-    assert_eq!(evaluate(&mut e,&f,&cells).type_hash,good.type_hash);
-}
-
-#[test]
 fn metric_union_uses_defined_input_facts_and_keeps_falsy_values() {
  let (types,item)=setup();let mut e=Evaluator::new(&types).unwrap();let mut cells=Cells::new();let rows=dimension(&mut cells,&item);
  for (name,value) in [("Bool",json!(false)),("Number",json!(0)),("String",json!(""))] {

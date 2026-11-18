@@ -5,6 +5,20 @@ fn provider(reverse: bool, name: &str) -> String {
 }
 const CONSUMER: &str="local tq=require('typeql')\ntq.use('core')\nlocal Product=tq.namespace('core').Product\nlocal Same=tq.namespace('core').Same\nlocal Nested=tq.namespace('core').Nested\nlocal Static=tq.namespace('core').Static\nlocal f=assert(io.open('product-calls','ab'));f:write('x');f:close()\nlocal ns=tq.namespace('out');local out=Product.with_namespace(ns);local same=Same.with_namespace(ns);local nested=Nested.with_namespace(ns);local static=Static.with_namespace(ns)\nout.buyer=Product.buyer\nout.seller=Product.seller\nsame.left=Same.left\nsame.right=Same.right\nnested.nested=Nested.left.right\nstatic.rounded=Static.left:floor()\nout.score=Product.buyer.score\nout.reader=Product.buyer.score\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {published_body(model,model.rpc("typeql/inspect",json!({"cell":named(report,"out",name)})))}
+fn assert_product_inputs(model: &Model, report: &Value, product: &Value, expected: [&str; 2]) {
+    let operands = product["formula"]["inputs"].as_array().unwrap().iter()
+        .filter_map(|input| {
+            let read = model.rpc("typeql/inspect", json!({"cell":input["Cell"]}));
+            (read["formula"]["operation"] == "lookup-read").then_some(read)
+        }).collect::<Vec<_>>();
+    assert_eq!(operands.len(), 2, "{product}");
+    for (operand, name) in operands.iter().zip(expected) {
+        let inputs = operand["formula"]["inputs"].as_array().unwrap();
+        assert!(inputs.iter().any(|input| input["Name"] == json!({"namespace":"core","name":name})), "{operand}");
+        assert!(inputs.iter().any(|input| input["Cell"] == named(report, "core", name)), "{operand}");
+    }
+}
+
 #[test]
 fn public_dimension_product_sources_and_projections_rebind_without_consumer_lua() {
     let first=provider(false,"buyer");
@@ -15,20 +29,18 @@ fn public_dimension_product_sources_and_projections_rebind_without_consumer_lua(
     assert_eq!(left["formula"]["literals"]["projection"],true);
     let before=inspect(&model,&initial,"buyer");
     let product=model.rpc("typeql/inspect",json!({"cell":named(&initial,"core","Product")}));
-    assert_eq!(product["formula"]["inputs"][0]["Cell"],named(&initial,"core","A"));
-    assert_eq!(product["formula"]["inputs"][1]["Cell"],named(&initial,"core","B"));
+    assert_product_inputs(&model, &initial, &product, ["A", "B"]);
     let parent=model.rpc("typeql/inspect",json!({"cell":before["formula"]["inputs"][0]["Cell"]}));
     assert_eq!(parent["formula"]["operation"],"lookup-read","product receiver must retain its imported Name: {parent}");
     assert!(parent["formula"]["inputs"].as_array().unwrap().iter().any(|input|input["Name"]==json!({"namespace":"core","name":"Product"})),"{parent}");
     let a=model.rpc("typeql/inspect",json!({"cell":named(&initial,"core","A")}));
     assert_eq!(before["result"]["type"]["Metric"]["result"],a["result"]["type"]["Set"]);
     let reversed=model.save("demo/provider.lua",&provider(true,"buyer"));
-    assert_eq!(reversed["attempt"]["modules"],json!(["demo.provider","demo.model"]),"{reversed}");
+    assert_eq!(reversed["attempt"]["modules"],json!(["demo.provider"]),"{reversed}");
     assert_eq!(fs::read(model.0.join("product-calls")).unwrap(),b"x");
     assert_ne!(named(&initial,"core","Product"),named(&reversed,"core","Product"));
     let swapped=model.rpc("typeql/inspect",json!({"cell":named(&reversed,"core","Product")}));
-    assert_eq!(swapped["formula"]["inputs"][0]["Cell"],named(&reversed,"core","B"));
-    assert_eq!(swapped["formula"]["inputs"][1]["Cell"],named(&reversed,"core","A"));
+    assert_product_inputs(&model, &reversed, &swapped, ["B", "A"]);
     let after=inspect(&model,&reversed,"buyer");
     let b=model.rpc("typeql/inspect",json!({"cell":named(&reversed,"core","B")}));
     assert_eq!(after["result"]["type"]["Metric"]["result"],b["result"]["type"]["Set"]);

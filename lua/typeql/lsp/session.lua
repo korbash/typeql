@@ -1,4 +1,4 @@
-local source_open=io.open -- Module loading is distinct from user byte I/O.
+local source_open=require('typeql.native').source_open
 -- One command-local require graph over saved modules. Only the SDK is loaded
 -- into package.loaded.
 local M = {}
@@ -27,7 +27,7 @@ function M.executing(path)
 end
 
 function M.new(failures,retry_modules,read_only)
-  local self = { modules = {}, module_ids={}, module_events={}, loading = {}, paths = {}, dependencies = {} }
+  local self = { modules = {}, module_events={}, loading = {}, paths = {}, dependencies = {} }
   self.read_only=read_only==true
   current_session=self
   local retries={};for _,name in ipairs(retry_modules or {}) do retries[name]=true end
@@ -60,27 +60,14 @@ function M.new(failures,retry_modules,read_only)
     if failures and failures[name] then error(failures[name],0) end
     local info=native.request{operation='storage',method='module_get',name=name,path=path}
     local definitions=require('typeql.runtime.definitions')
-    local cached=(info.last_good or not force) and ((info.display_dimension and info.display_dimension~=require('typeql.json').null) or (info.value and info.value~=require('typeql.json').null))
-    if cached then
-      native.request{operation='catalog',method='restore'}
-      local ok,value=pcall(function()
-        local value
-        if info.display_dimension and info.display_dimension~=require('typeql.json').null then
-          local reference=native.request{operation='module_graph',method='module_dimension_view',input=info.display_dimension}
-          value=definitions.get_reference(reference)
-          if info.display_view and info.display_view~=require('typeql.json').null then value=value.with_namespace(require('typeql.namespaces').restore_view(info.display_view)) end
-        else value=definitions.get(info.value,true) end
-        return value
-      end)
-      if ok then
-        self.modules[name]=value;self.module_ids[name]=info.id
-        return value
-      end
-      if info.last_good or (info.display_dimension and info.display_dimension~=require('typeql.json').null) then error(value,0) end
+    if (info.last_good or not force) and info.output then
+      local value=definitions.module_result(info.output)
+      self.modules[name]=value
+      return value
     end
     self.loading[name]=true
-    local compiled_source
     local executing=false
+    local recorded=false
     local ok,result=pcall(function()
       local syntax=native.request{operation='storage',method='syntax_state',path=path}
       local source=syntax.source
@@ -92,13 +79,22 @@ function M.new(failures,retry_modules,read_only)
         native.request{operation='storage',method='runtime_source',path=path,source=source}
       end
       local environment=self.environment()
-      compiled_source=source
       require('typeql.dimensions.scope').set_source(path,source)
       local chunk=assert(load(source,'@'..path,'t',environment))
       if self.builder then native.emit{operation='transport',method='module_executing',name=name,path=path};executing=true end
       require('typeql.namespaces').begin_file(path)
-      local value=definitions.with_observations(chunk,name,path)
-      require('typeql.runtime.declarations').flush()
+      local value=definitions.execute_module(chunk,name,path,source)
+      local declarations=require('typeql.runtime.declarations')
+      declarations.flush()
+      if value==nil then value=true end
+      if not self.read_only then
+        local cacheable,output,callables,bind=pcall(definitions.module_output,value,name,source)
+        if cacheable then
+          local saved=native.request{operation='storage',method='module_save',name=name,path=path,output=output,callables=callables,
+            conservative=info.policy.conservative,requires=info.policy.imports}
+          value=bind(saved);recorded=true
+        end
+      end
       return value
     end)
     if not ok then require('typeql.runtime.declarations').discard_pending() end
@@ -107,23 +103,9 @@ function M.new(failures,retry_modules,read_only)
     if not ok then error(result,0) end
     if result==nil then result=true end
     self.module_events[#self.module_events+1]={name=name,path=path,executed=true,conservative=info.policy and info.policy.conservative or {}}
-    definitions.mark_module(result,name)
-    -- Runtime-only modules retain their actual values in this command, not
-    -- saved callable facades or constructor memo entries.
-    local cacheable,value=false
-    local dimension_return=require('typeql.dimensions.set').is(result)
-    if not self.read_only then
-      if dimension_return then cacheable=true else cacheable,value=pcall(definitions.publish,result,'@module:'..name,true) end
-    end
-    M.flush(self,path)
-    if cacheable and not self.read_only then
-      local id=native.request{operation='storage',method='module_put',name=name,path=path,value=value,display_dimension=dimension_return and require('typeql.runtime.declarations').reference(result) or nil,display_view=(function() local ns=require('typeql.dimensions.core').qualified_namespace(result);if ns then local state=require('typeql.namespaces').state(ns);return {namespace=state.namespace or state.name,views=state.views or require('typeql.json').array()} end end)(),conservative=info.policy.conservative,requires=info.policy.imports}
-      self.module_ids[name]=id
-    else
-      if not self.read_only then native.request{operation='storage',method='observe_effect',event='module.opaque'} end
+    if not recorded and not self.read_only then
       self.module_events[#self.module_events].conservative={'unsupported module result'}
     end
-    if cacheable and not self.read_only then result=definitions.wrap_module(result,compiled_source) end
     self.modules[name]=result;return result
   end
 
@@ -134,11 +116,11 @@ function M.new(failures,retry_modules,read_only)
     if not ok then error(value,0) end
     return value
   end
-  function self.project(force)
+  function self.project()
     if failures and failures[entrypoint] then error(failures[entrypoint],0) end
     if not self.built then
       self.built, self.building = true, true
-      local ok, result = xpcall(function() return require('typeql.runtime.definitions').load(entrypoint,load_module,force,not self.read_only) end,debug.traceback)
+      local ok, result = xpcall(function() return require('typeql.runtime.definitions').load(entrypoint,load_module) end,debug.traceback)
       self.building = false
       if ok then self.value = result else self.failure = result end
     end
@@ -169,7 +151,5 @@ function M.new(failures,retry_modules,read_only)
   return self
 end
 function M.finish() current_session=nil end
-
-function M.flush() end
 
 return M

@@ -258,6 +258,305 @@ fn d9_cached_return_keeps_its_live_name_when_a_consumer_is_replayed() {
 }
 
 #[test]
+fn saved_named_dimension_accepts_another_module_field_without_lua_replay() {
+    let provider = r#"
+local tq=require('typeql')
+local ns=tq.namespace('shared')
+ns.Item=tq.dimension(tq.Number)
+local Item=ns.Item.with_namespace(ns)
+Item:declare('alpha',tq.Number,{inverse=true,doc='Existing amount'})
+return Item
+"#;
+    let model = Model::new(&[
+        ("demo/model.lua","require('demo.provider');require('demo.extension');return true"),
+        ("demo/provider.lua",provider),
+        ("demo/extension.lua","return true"),
+    ]);
+    let first = model.rebuild();
+    assert_eq!(first["errors"], json!([]));
+    let alpha = metric(&first,"shared","alpha");
+    let source = "local Item=require('demo.provider');Item:declare('beta',require('typeql').String);return Item";
+    let extended = model.save("demo/extension.lua",source);
+    assert_eq!(extended["errors"], json!([]),"{}",extended["errors"]);
+    assert_eq!(extended["attempt"]["modules"],json!(["demo.extension"]));
+    assert_eq!(metric(&extended,"shared","alpha"),alpha);
+    let beta = metric(&extended,"shared","beta");
+    assert_ne!(beta,alpha);
+    let binding = extended["names"].as_array().unwrap().iter()
+        .find(|row| row[0]=="shared" && row[2]["cell"] == alpha).unwrap();
+    assert_eq!(binding[2]["metadata"]["doc"], "Existing amount");
+}
+
+#[test]
+fn f1_qualified_unit_return_survives_loading_a_new_sibling_after_save() {
+    let source = r#"
+local tq=require('typeql')
+local ns=tq.namespace('inputs')
+ns.Item=tq.dimension(tq.Number)
+local Item=ns.Item.with_namespace(ns)
+Item:declare('amount',tq.Number)
+local out=tq.Unit.with_namespace(tq.file_namespace('output'))
+out.total=Item.amount:sum()
+out.items=Item:count()
+return out
+"#;
+    let sibling = "local tq=require('typeql');local out=tq.Unit.with_namespace(tq.file_namespace('details'));out.answer=42;return out";
+    let model = Model::new(&[("demo/model.lua", source), ("demo/details.lua", sibling)]);
+    assert_eq!(model.rebuild()["errors"], json!([]));
+    let before = display(&model, "demo/model.lua");
+    assert_eq!(column_names(&before), vec!["items", "total"]);
+    let updated = source.replace("return out", "require('demo.details')\nreturn out");
+    let report = model.save("demo/model.lua", &updated);
+    assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
+    assert_eq!(display(&model, "demo/model.lua"), before);
+    assert_eq!(column_names(&display(&model, "demo/details.lua")), vec!["answer"]);
+    assert!(model.command(&["owner", "stop"]).status.success());
+    assert_eq!(display(&model, "demo/model.lua"), before);
+}
+
+#[test]
+fn f1_symbolic_set_alias_rebuilds_return_and_publication_without_consumer_lua() {
+    let provider = "local tq=require('typeql');local ns=tq.namespace('core');ns.A=tq.dimension(tq.Number);ns.B=tq.dimension(tq.Number);ns.Other=tq.dimension(tq.Number);ns.A.with_namespace(ns):declare('only_a',tq.String);ns.B.with_namespace(ns):declare('only_b',tq.Number);ns.Selected=ns.A;return ns.Selected";
+    let consumer = r#"
+local tq=require('typeql')
+local Selected=require('demo.provider')
+local core=tq.use('core')
+local f=assert(io.open('consumer-runs','ab'));f:write('x');f:close()
+local Combined=Selected | core.Other
+tq.namespace('out').Combined=Combined
+return Combined
+"#;
+    let entry = "require('demo.consumer');return true";
+    let model = Model::new(&[("demo/model.lua", entry), ("demo/provider.lua", provider), ("demo/consumer.lua", consumer)]);
+    assert_eq!(model.rebuild()["errors"], json!([]));
+    assert_eq!(column_names(&display(&model, "demo/consumer.lua")), vec!["only_a"]);
+    let updated = provider.replace("ns.Selected=ns.A", "ns.Selected=ns.B");
+    let report = model.save("demo/provider.lua", &updated);
+    assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
+    assert_eq!(report["attempt"]["modules"], json!(["demo.provider"]));
+    assert_eq!(fs::read(model.0.join("consumer-runs")).unwrap(), b"x");
+    let shown = display(&model, "demo/consumer.lua");
+    assert_eq!(column_names(&shown), vec!["only_b"]);
+    let clean = Model::new(&[("demo/model.lua", entry), ("demo/provider.lua", &updated), ("demo/consumer.lua", consumer)]);
+    let clean_report = clean.rebuild();
+    assert_eq!(clean_report["errors"], json!([]));
+    assert_eq!(shown["dimension"], display(&clean, "demo/consumer.lua")["dimension"]);
+    let export = |report: &Value| report["names"].as_array().unwrap().iter()
+        .find(|row| row[0] == "out" && row[1] == "Combined").unwrap()[2]["cell"].clone();
+    assert_eq!(export(&report), export(&clean_report));
+}
+
+#[test]
+fn f1_ordinary_require_values_and_code_reexecute_the_dependent_module() {
+    let entry = "require('demo.consumer');return true";
+    let consumer = r#"
+local tq=require('typeql')
+local value=require('demo.value')
+local calculate=require('demo.calculate')
+local f=assert(io.open('ordinary-runs','ab'));f:write('x');f:close()
+local out=tq.Unit.with_namespace(tq.file_namespace('output'))
+out.answer=calculate(value)
+return out
+"#;
+    let model = Model::new(&[
+        ("demo/model.lua", entry),
+        ("demo/value.lua", "return 4"),
+        ("demo/calculate.lua", "return function(a) return a*2 end"),
+        ("demo/consumer.lua", consumer),
+    ]);
+    let initial = model.rebuild();
+    assert_eq!(initial["errors"], json!([]), "{}", initial["errors"]);
+    let answer = |n: i64| {
+        let query = aggregate_sql(&model, "demo/consumer.lua");
+        let fixture = json!({"tables":[],"queries":[{"name":"ordinary Lua evaluation",
+            "sql":query["sql"],"parameters":query["parameters"],"expected":[{"answer":n}]}]});
+        assert_eq!(sql_execution::check(&fixture, false), 1);
+    };
+    answer(8);
+    let constant = model.save("demo/value.lua", "return 5");
+    assert_eq!(constant["errors"], json!([]), "{}", constant["errors"]);
+    assert!(constant["attempt"]["modules"].as_array().unwrap().contains(&json!("demo.consumer")));
+    answer(10);
+    let function = model.save("demo/calculate.lua", "return function(a) return a+1 end");
+    assert_eq!(function["errors"], json!([]), "{}", function["errors"]);
+    assert!(function["attempt"]["modules"].as_array().unwrap().contains(&json!("demo.consumer")));
+    answer(6);
+    assert_eq!(fs::read(model.0.join("ordinary-runs")).unwrap(), b"xxx");
+}
+
+#[test]
+fn f1_saved_namespace_callable_reopens_and_tracks_ordinary_code() {
+    let provider = r#"
+local tq=require('typeql')
+local ns=tq.namespace('ordinary')
+local function increment(n)
+  local f=assert(io.open('calls','ab'));f:write('x');f:close()
+  return n+2
+end
+ns.increment=increment
+ns.alias=increment
+return true
+"#;
+    let entry = r#"
+local tq=require('typeql')
+require('demo.provider')
+local ns=tq.namespace('ordinary')
+assert(type(ns.increment)=='function' and rawequal(ns.increment,ns.alias))
+local out=tq.Unit.with_namespace(tq.file_namespace('output'))
+out.answer=ns.increment(3)
+return out
+"#;
+    let model = Model::new(&[("demo/model.lua",entry),("demo/provider.lua",provider)]);
+    let check = |answer| {
+        let query = aggregate_sql(&model,"demo/model.lua");
+        assert_eq!(sql_execution::check(&json!({"tables":[],"queries":[{"name":"ordinary namespace function",
+            "sql":query["sql"],"parameters":query["parameters"],"expected":[{"answer":answer}]}]}),false),1);
+    };
+    let first = model.rebuild();
+    assert_eq!(first["errors"],json!([]),"{}",first["errors"]);
+    check(5);
+    let replay = model.save("demo/model.lua",&format!("local marker=1;{entry}"));
+    assert_eq!(replay["errors"],json!([]),"{}",replay["errors"]);
+    assert_eq!(replay["attempt"]["modules"],json!(["demo.model"]));
+    assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"x");
+    let changed = model.save("demo/provider.lua",&provider.replace("n+2","n+4"));
+    assert_eq!(changed["errors"],json!([]),"{}",changed["errors"]);
+    assert!(changed["attempt"]["modules"].as_array().unwrap().contains(&json!("demo.model")));
+    check(7);
+    assert_eq!(fs::read(model.0.join("calls")).unwrap(),b"xx");
+}
+
+#[test]
+fn f1_ordinary_byte_input_reexecutes_its_module_and_scalar_consumer() {
+    let model = Model::new(&[
+        ("demo/model.lua", "require('demo.consumer');return true"),
+        ("demo/value.lua", "local f=assert(io.open('input.txt','rb'));local value=f:read('*a');f:close();return tonumber(value)"),
+        ("demo/consumer.lua", "local tq=require('typeql');local value=require('demo.value');local out=tq.Unit.with_namespace(tq.file_namespace());out.answer=value;return out"),
+        ("input.txt", "4"),
+    ]);
+    let check = |answer| {
+        let query = aggregate_sql(&model, "demo/consumer.lua");
+        let fixture = json!({"tables":[],"queries":[{"name":"ordinary byte input",
+            "sql":query["sql"],"parameters":query["parameters"],"expected":[{"answer":answer}]}]});
+        assert_eq!(sql_execution::check(&fixture, false), 1);
+    };
+    let initial = model.rebuild();
+    assert_eq!(initial["errors"], json!([]), "{initial}");
+    check(4);
+    let updated = model.save("input.txt", "5");
+    assert_eq!(updated["errors"], json!([]), "{updated}");
+    assert_eq!(updated["attempt"]["modules"], json!(["demo.value","demo.consumer"]));
+    check(5);
+}
+
+#[test]
+fn f2_saved_list_and_range_parameters_keep_their_binding_contracts() {
+    let source = r#"
+local tq=require('typeql')
+local ns=tq.namespace('readings')
+ns.Reading=tq.dimension(tq.Number)
+local Reading=ns.Reading.with_namespace(ns)
+Reading:declare('id',tq.Number,{inverse=true})
+Reading:declare('at',tq.Date|nil)
+Reading:declare('label',tq.String)
+local target=Reading.with_namespace(ns:only{'id','at','label'})
+local physical=target:materialized_as{database='main',table='readings'}
+local decoded=tq.file_namespace('decoded')
+target:from(physical,function(read)
+  local raw=read.with_namespace(physical.columns)
+  local out=read.with_namespace(decoded)
+  out.id=raw.id;out.at=raw.at;out.label=raw.label
+  return out
+end,{identity='id'})
+Reading.window=tq.Date:parameter('window','Reporting window')
+local output=Reading.with_namespace(tq.file_namespace('output'))
+output.id=Reading.id
+output.in_range=Reading.window:contains(Reading.at)
+output.in_set=Reading.id:is(tq.Number:parameter('ids','Selected readings'))
+output.text=Reading.label:contains('b')
+return output
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
+    assert_eq!(report["attempt"]["barriers"], 0);
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let find = |name: &str| query["parameters"].as_array().unwrap().iter()
+        .find(|item| item["name"] == name).unwrap();
+    assert_eq!(find("window_from")["role"], "range_start");
+    assert_eq!(find("window_to")["role"], "range_end");
+    assert_eq!(find("ids")["role"], "set");
+    assert_eq!(find("ids")["encoding"], "json_array");
+    let fixture = json!({
+        "bindings":{"ids":[1,3],"window_from":"2026-02-02","window_to":"2026-02-03"},
+        "tables":[{"database":"main","name":"readings","fields":[{"name":"id","kind":"number"},{"name":"at","kind":"date"},{"name":"label","kind":"string"}],"rows":[
+            {"id":1,"at":"2026-02-01","label":"a"},{"id":2,"at":"2026-02-02","label":"b"},
+            {"id":3,"at":"2026-02-03","label":"cb"},{"id":4,"at":null,"label":""}
+        ]}],
+        "queries":[{"name":"start inclusive, end exclusive and null outside","sql":query["sql"],"parameters":query["parameters"],
+            "expected":[{"id":1,"in_range":false,"in_set":true,"text":false},{"id":2,"in_range":true,"in_set":false,"text":true},
+                {"id":3,"in_range":false,"in_set":true,"text":true},{"id":4,"in_range":false,"in_set":false,"text":false}]}]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn f2_named_operation_branches_narrow_exact_fields_and_keep_the_wide_union_nullable() {
+    let source = r#"
+local tq=require('typeql')
+local ns=tq.namespace('operations')
+ns.Incoming=tq.dimension(tq.Number);ns.Outgoing=tq.dimension(tq.Number)
+local Incoming=ns.Incoming.with_namespace(ns)
+local Outgoing=ns.Outgoing.with_namespace(ns)
+Incoming:declare('id',tq.Number,{inverse=true})
+Outgoing:declare('id',tq.Number,{inverse=true})
+Incoming:declare('left',tq.Number)
+Outgoing:declare('right',tq.Number)
+local function bind(dimension, role, id, value)
+  local target=dimension.with_namespace(ns:only{'id',role})
+  local source=tq.catalog{schema=target,rows={{id=id,[role]=value}}}
+  local decoded=tq.file_namespace(role)
+  target:from(source,function(read)
+    local raw=read.with_namespace(source.columns)
+    local out=read.with_namespace(decoded)
+    out.id=raw.id;out[role]=raw[role]
+    return out
+  end,{identity='id'})
+end
+bind(Incoming,'left',1,10)
+bind(Outgoing,'right',2,20)
+Incoming.direction='in'
+Outgoing.direction='out'
+local Operation=tq.one_of{Incoming,Outgoing}
+local wide=Operation.with_namespace(ns)
+local out=Operation.with_namespace(tq.file_namespace('output'))
+out.direction=Operation:case{{Incoming,Incoming.direction},{Outgoing,Outgoing.direction}}
+out.left=wide.left
+out.right=wide.right
+out.amount=Operation:case{{Incoming,Incoming.left},{Outgoing,Outgoing.right}}
+return out
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
+    assert_eq!(report["attempt"]["barriers"], 0);
+    let shown = display(&model, "demo/model.lua");
+    let column = |name: &str| shown["columns"].as_array().unwrap().iter()
+        .find(|item| item["name"] == name).unwrap();
+    assert_eq!(column("left")["nullable"], true);
+    assert_eq!(column("right")["nullable"], true);
+    assert_eq!(column("amount")["nullable"], false);
+    assert_eq!(column("direction")["nullable"], false);
+    let sql = aggregate_sql(&model, "demo/model.lua");
+    let fixture = json!({"tables":[],"queries":[{"name":"exact Operation branches",
+        "sql":sql["sql"],"parameters":sql["parameters"],"expected":[
+            {"direction":"in","left":10,"right":null,"amount":10},
+            {"direction":"out","left":null,"right":20,"amount":20}
+        ]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
 fn h_explicit_binding_compiles_the_saved_dimension_on_request() {
  let source=r#"local tq=require('typeql')
 local ns=tq.namespace('core');ns.Item=tq.dimension(tq.Number);local Item=ns.Item
@@ -700,4 +999,24 @@ return Item.with_namespace(ns)"#;
  let output=model.command(&["sql"]);assert!(!output.status.success(),"subset recovery supplied the base population: {}",String::from_utf8_lossy(&output.stdout));
  let subset=source.replace("return Item.with_namespace(ns)","return Positive.with_namespace(ns)");let model=Model::new(&[("demo/model.lua",&subset)]);assert_eq!(model.rebuild()["errors"],json!([]));let query=model.command(&["sql"]);assert!(query.status.success(),"{}",String::from_utf8_lossy(&query.stderr));let sql=String::from_utf8(query.stdout).unwrap();
  let fixture=json!({"tables":[{"database":"main","name":"positive_items","fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"}],"rows":[{"id":1,"amount":5}]}],"queries":[{"name":"exact filtered recovery","sql":sql,"parameters":[],"expected":[{"id":1,"amount":5}]}]});assert_eq!(sql_execution::check(&fixture,false),1);
+}
+
+#[test]
+fn model_code_cannot_read_inferred_types_or_semantic_proofs() {
+    let source = "local tq=require('typeql');local ns=tq.namespace('core');ns.Row=tq.dimension(tq.Number);local Row=ns.Row.with_namespace(ns);Row:declare('amount',tq.Number);Row.result=Row.amount+1;";
+    let typed = format!("{source} local measured=tq.type_of(Row.result);return Row");
+    let model = Model::new(&[("demo/model.lua", &typed)]);
+    let rejected = model.rebuild();
+    assert!(rejected["errors"].to_string().contains("computed types are available only when inspecting a built model"), "{rejected}");
+    assert_eq!(rejected["attempt"]["barriers"], 0, "{rejected}");
+
+    let proof = format!("{source} assert(tq.is_subtype(tq.Number,tq.Number));return Row");
+    let rejected = model.save("demo/model.lua", &proof);
+    assert!(rejected["errors"].to_string().contains("semantic results are available only when inspecting a built model"), "{rejected}");
+    assert_eq!(rejected["attempt"]["barriers"], 0, "{rejected}");
+
+    let current = model.save("demo/model.lua", &format!("{source} ns.NullType=tq.type_of(nil);return Row"));
+    assert_eq!(current["errors"], json!([]), "{current}");
+    let result = model.rpc("typeql/inspect", json!({"cell":metric(&current,"core","result")}));
+    assert_eq!(result["result"]["type"]["Metric"]["result"], json!({"Base":{"Builtin":"Number"}}), "{result}");
 }

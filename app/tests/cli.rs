@@ -267,7 +267,6 @@ print('ok')
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]
-#[ignore = "step 5: legacy reopened Explorer construction fails because sdk has no owned constructor"]
 fn ready_explorer_reopens_without_replaying_model_and_preserves_its_description() {
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let dir = std::env::temp_dir().join(format!("typeql ready explorer {}", uuid::Uuid::new_v4()));
@@ -275,44 +274,45 @@ fn ready_explorer_reopens_without_replaying_model_and_preserves_its_description(
     fs::write(
         dir.join("typeql.json"),
         json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
-    )
-    .unwrap();
+    ).unwrap();
     fs::write(dir.join("lua/demo/model.lua"),r#"
 local tq=require('typeql')
-return function()
-  local marker=assert(io.open(os.getenv('TYPEQL_ROOT')..'/executions.txt','a'));marker:write('run\n');marker:close()
-  local p=tq.project{name='ready_explorer'}
-  local Rows=p:catalog{name='Rows',metrics={amount=tq.returns(tq.Number),label=tq.returns(tq.String)},rows={{amount=5,label='a'}}}
-  local query=function(options) return Rows:select{'amount'} end
-  p:export{zeta={Rows=Rows}}
-  p:export{core={Rows=Rows,query=query}}
-  return {project=p,dimensions={Rows=Rows},queries={rows=query}}
-end
+local marker=assert(io.open(os.getenv('TYPEQL_ROOT')..'/executions.txt','a'))
+marker:write('run\n');marker:close()
+local ns=tq.namespace('core')
+ns.Rows=tq.dimension(tq.Number)
+local Rows=ns.Rows.with_namespace(ns)
+--- Verified amount
+Rows:declare('amount',tq.Number)
+return Rows
 "#).unwrap();
-    let run = |snapshot: &str| {
-        let out = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
-            .args(["benchmark", "dimensions.Rows", snapshot])
-            .current_dir(&dir)
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_typeql-lsp")).args(args).current_dir(&dir)
             .env("TYPEQL_SELECTED_LAUNCHER", "test")
             .env_remove("TYPEQL_ROOT")
-            .env("TYPEQL_STORE_FILE", dir.join("graph.redb"))
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<serde_json::Value>(&fs::read(dir.join(snapshot)).unwrap()).unwrap()
+            .output().unwrap()
     };
-    let first = run("first.json");
-    assert_eq!(first, run("reopened.json"));
-    assert_eq!(
-        fs::read_to_string(dir.join("executions.txt")).unwrap(),
-        "run\n"
-    );
-    typeql_lsp::workspace_owner::stop(&typeql_lsp::workspace::Workspace::load(&dir).unwrap())
-        .unwrap();
+    let read = |args: &[&str]| {
+        let out = run(args);
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let first = read(&["preview","core.Rows","--inspect"]);
+    assert_eq!(first["kind"], "dimension");
+    assert!(first["columns"].as_array().unwrap().iter().any(|column| column["name"]=="amount"));
+    let file = read(&["inspect","lua/demo/model.lua","--json"]);
+    assert_eq!(file["columns"], first["columns"]);
+    let metric = read(&["inspect","core.amount","--json"]);
+    assert_eq!(metric["type"]["name"], "Number");
+    assert_eq!(metric["description"], "Verified amount");
+    let obsolete = run(&["inspect","core.Rows","--filter","amount=5"]);
+    assert!(!obsolete.status.success());
+    assert!(String::from_utf8_lossy(&obsolete.stderr).contains("The --filter option was removed"));
+    let workspace = typeql_lsp::workspace::Workspace::load(&dir).unwrap();
+    typeql_lsp::workspace_owner::stop(&workspace).unwrap();
+    assert_eq!(first, read(&["preview","core.Rows","--inspect"]));
+    assert_eq!(fs::read_to_string(dir.join("executions.txt")).unwrap(), "run\n");
+    typeql_lsp::workspace_owner::stop(&workspace).unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 // Removed separate query-list entity: saved entrypoint SQL and owner failures

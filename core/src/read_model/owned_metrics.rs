@@ -172,7 +172,7 @@ pub(super) fn read_reference(store:&Store,engine:&crate::Engine,types:&TypePrese
     let mut candidates=Vec::new();
     for (index,(key,cell)) in decision.candidates.iter().enumerate() {
         let candidate=store.cell_candidates(&key.namespace,&key.storage_name())?.into_iter().find(|candidate|candidate.cell==*cell).ok_or("missing AST candidate")?;
-        let mut row=decision.declarations[index].clone();row["cell"]=json!(cell.0);
+        let mut row=json!(decision.declarations[index]);row["cell"]=json!(cell.0);
         row["result_type"]=json!(decision.result_types.get(row["name"].as_str().unwrap_or("")));
         row["binding"]=binding_descriptor(key,cell,&row["name"],&candidate.metadata,Some(path));
         row["definition"]=candidate.metadata["definition"].clone();row["doc"]=candidate.metadata["doc"].clone();candidates.push(row);

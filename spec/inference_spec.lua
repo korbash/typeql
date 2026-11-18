@@ -195,33 +195,5 @@ describe('Automatic formula nullability', function()
     expect.equal(tq.type_of(nested.bonus), tq.Number | nil)
   end)
 
-  it.skip('uses correlated source variants through row unions and product projections',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
-    local p = tq.project()
-    local direction = p:dimension { name = 'Direction', one_of = { 'in', 'out' } }
-    local money = tq.product { amount = tq.Number, currency = tq.String }
-    local optional = tq.product { amount = tq.Number | nil, currency = tq.String | nil }
-    local empty = tq.product { amount = tq.type_of(nil), currency = tq.type_of(nil) }
-    local A = p:dimension { name = 'TwoSided', metrics = {
-      direction = tq.returns(direction), left = tq.returns(money), right = tq.returns(money),
-    } }
-    local B = p:dimension { name = 'OneSided', metrics = {
-      direction = tq.returns(direction), left = tq.returns(optional), right = tq.returns(optional),
-    }, variants = {
-      { direction = 'in', left = money, right = empty },
-      { direction = 'out', left = empty, right = money },
-    } }
-    local rows = tq.one_of { A, B }
-    local complete = rows.left.amount:is_not():and_(rows.left.currency:is_not())
-    expect.equal(tq.type_of(complete:choose(rows.left.amount, rows.right.amount)), tq.Number)
-    expect.equal(tq.type_of(complete:choose(rows.left.currency, rows.right.currency)), tq.String)
-    expect.equal(tq.type_of(B.left.amount), tq.Number | nil)
-    local wrapped = B:assign { left = tq.tuple { amount = B.left.amount, currency = B.left.currency } }
-    local wrapped_has = wrapped.left.amount:is_not():and_(wrapped.left.currency:is_not())
-    expect.equal(tq.type_of(wrapped_has:choose(wrapped.left.amount, wrapped.right.amount)), tq.Number)
-    local unknown = p:dimension { name = 'UnknownSides', metrics = {
-      left = tq.returns(optional), right = tq.returns(optional),
-    } }
-    local has = unknown.left.amount:is_not():and_(unknown.left.currency:is_not())
-    expect.equal(tq.type_of(has:choose(unknown.left.amount, unknown.right.amount)), tq.Number | nil)
-  end)
+  -- Exact Incoming and Outgoing branch checks run through the saved Operation fixture in declarations_api.
 end)

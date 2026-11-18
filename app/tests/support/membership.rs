@@ -11,16 +11,16 @@ fn inspect(model: &Model, report: &Value, name: &str) -> Value {
 fn saved(model: &Model, report: &Value) {
     assert_eq!(
         report["attempt"]["modules"],
-        json!(["demo.provider", "demo.model"]),
+        json!(["demo.provider"]),
         "{report}"
     );
-    assert_eq!(report["attempt"]["modules_executed"], 2);
+    assert_eq!(report["attempt"]["modules_executed"], 1);
     assert_eq!(
         fs::read(model.0.join("membership-consumer-calls")).unwrap(),
         b"x"
     );
     for (field, expected) in [
-        ("factory_calls", 1),
+        ("factory_calls", 0),
         ("constructor_calls", 0),
         ("barriers", 0),
     ] {
@@ -117,7 +117,7 @@ fn shared_static_set_aliases_keep_separate_name_reads_and_retarget_declared_retu
     assert_eq!(changed["errors"], json!([]));
     assert_eq!(
         changed["attempt"]["modules"],
-        json!(["demo.provider", "demo.model"])
+        json!(["demo.provider"])
     );
     assert_eq!(changed["attempt"]["barriers"], 0);
     assert_eq!(

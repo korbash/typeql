@@ -1,37 +1,54 @@
 //! Member application uses the same native catalogue as editor inspection.
 use super::*;
+use crate::lua_boundary::{DimensionInput, MemberConstruction};
+
 impl Graph {
-    pub(super) fn observe_lookup(&mut self, record: &Value, receiver: &Expression, interface: bool) -> Result<()> {
-        // Flush mutations before recording this read, not after adding its user.
-        if crate::context::with(|c|c.store.cell_names_active()) {self.saved_cell_wave()?;}
-        let formula=self.lookup_formula(record,receiver,Some(if interface {"interface"}else{"resolve"}))?;
-        let cell=complete_record(record,formula)?;
-        // Checked keys belong to this ordinary selection cell. Only its result
-        // is read by Lua; an unchanged selection keeps the same CellId.
-        self.observe_read(crate::storage::CellInput::Cell(cell))
+    pub(in crate::module_graph) fn member(&mut self, mut record: MemberConstruction, foreign: bool) -> Result<()> {
+        let result = if foreign {
+            Err("value belongs to another project".into())
+        } else {
+            self.member_at(&mut record)
+        };
+        match result {
+            Err(CoreError::Invalid(cause)) => {
+                let formula = if foreign {
+                    CellFormula { operation: "error".into(), inputs: vec![], literals: json!(cause) }
+                } else {
+                    self.member_recipe(&record)?
+                };
+                self.complete_expression(&record.site, &record.name, formula)
+            }
+            result => {
+                result?;
+                if record.site.raw_result { self.raw_projection(&record.site.reference)?; }
+                Ok(())
+            }
+        }
     }
 
-    pub(super) fn member(&mut self, record: &Value) -> Result<()> {
-        let receiver = self.expression(&record["receiver"])?;
-        if let Some(namespace) = &receiver.namespace {
-            let mut record = record.clone();
-            record["receiver"] = json!(receiver.facade);
+    pub(super) fn member_at(&mut self, record: &mut MemberConstruction) -> Result<()> {
+        let mut receiver = self.expression_for(record.receiver.clone())?;
+        if let Some(namespace) = receiver.namespace.take() {
+            record.receiver = DimensionInput::Handle(receiver.facade);
+            receiver = self.expression_for(record.receiver.clone())?;
             if matches!(namespace.as_str(), "fields" | "ops") {
-                record["access"] = json!(namespace);
+                record.access = Some(namespace);
             } else {
-                record["name"] = json!(format!("{namespace}.{}", text(&record["name"])?));
+                record.name = format!("{namespace}.{}", record.name);
             }
-            return self.member(&record);
         }
-        let name = text(&record["name"])?;
+        let name = record.name.as_str();
         if name == "inverse" && self.invertible(&receiver)? {
             return self.method(record, receiver, name, false);
         }
-        if record["access"].is_null() && matches!(name, "fields" | "ops") {
+        if name == "contains" && self.range_parameter(&receiver)? {
+            return self.method(record, receiver, name, false);
+        }
+        if record.access.is_none() && matches!(name, "fields" | "ops") {
             return self.member_namespace(record, receiver, name);
         }
-        if record["access"] != "ops" {
-            let selection = self.lookup_decision(record, &receiver, None)?;
+        if record.access.as_deref() != Some("ops") {
+            let selection = self.member_selection(record, &receiver, None)?;
             let formula = selection.formula;
             let owned_member = receiver.raw == 0 && (formula.literals["path"].is_array()
                 || formula.literals["lookup"]["condition"].is_object() || {
@@ -43,7 +60,7 @@ impl Graph {
                 return self.method(record, receiver, name, false);
             }
             if formula.literals["projection"] == true || owned_member {
-                let cell = complete_record(record, formula)?;
+                let cell = complete_at(formula, &json!(record.site.location), &Value::Null, None, name)?;
                 let facade = self.cell_view(&cell, None)?;
                 if selection.names.len()==1 {
                     let (key,selected)=&selection.names[0];
@@ -56,73 +73,52 @@ impl Graph {
                     }
                 }
                 self.cells.insert(facade, cell);
-                self.values.insert(text(&record["ref"])?.into(), json!(facade));
-                self.projections.insert(facade, text(&record["ref"])?.into());
+                self.values.insert(record.site.reference.clone(), AddressValue::Handle(facade));
+                self.projections.insert(facade, record.site.reference.clone());
                 return Ok(());
             }
         }
         let selected = self.member_choice(record, &receiver)?;
         self.apply_member_choice(record, &receiver, selected)
     }
-    fn member_namespace(&mut self, record: &Value, receiver: Expression, name: &str) -> Result<()> {
-        let cell = complete_record(record,
-            CellFormula {
-                operation: "member-namespace".into(),
-                inputs: (vec![receiver.cell.clone()])
-                    .into_iter()
-                    .map(crate::storage::CellInput::Cell)
-                    .collect(),
-                literals: json!(name),
-            })?;
-        let facade = handle("member-namespace", &cell)?;
-        let dtype = type_facade(
-            &receiver.dtype,
-            &self.type_facades,
-            &self.named_types,
-            None,
-            &Value::Null,
-        )?;
-        definition(
-            facade,
-            json!({"kind":"Expression","cell":cell.0,"syntax":{
-            "value":receiver.raw,"dtype":dtype,"project":receiver.project,"source":receiver.source,"components":[],
-            "member_namespace":name,"namespace_receiver":receiver.facade}}))?;
+    fn member_namespace(&mut self, record: &MemberConstruction, receiver: Expression, name: &str) -> Result<()> {
+        let facade = crate::context::with(|c| c.view_id());
         let mut value = receiver;
         value.namespace = Some(name.into());
-        value.cell = cell;
+        self.cells.insert(facade, value.cell.clone());
         self.expressions.insert(facade, value);
         self.values
-            .insert(text(&record["ref"])?.into(), json!(facade));
+            .insert(record.site.reference.clone(), AddressValue::Handle(facade));
         Ok(())
     }
     pub(super) fn member_choice(
         &self,
-        record: &Value,
+        record: &MemberConstruction,
         receiver: &Expression,
     ) -> Result<crate::lookup::Member> {
-        if record["name"] == "inverse" && self.invertible(receiver)? {
+        if record.name == "inverse" && self.invertible(receiver)? {
             return Ok(crate::lookup::Member::Operation { hidden: false });
         }
         let raw = crate::catalog::metric_data(receiver.raw)?;
         let body = read(receiver.facade).unwrap_or(Value::Null);
         crate::lookup::member(
             crate::lookup::MemberQuery {
-                name: text(&record["name"])?,
-                access: record["access"].as_str(),
+                name: &record.name,
+                access: record.access.as_deref(),
                 receiver: &raw,
                 body: &body,
             },
-            || self.lookup_record_with_formula(record, receiver, "resolve"),
+            || self.present_selection(self.member_selection(record, receiver, None)?),
         )
     }
     pub(super) fn apply_member_choice(
         &mut self,
-        record: &Value,
+        record: &MemberConstruction,
         receiver: &Expression,
         selected: crate::lookup::Member,
     ) -> Result<()> {
         use crate::lookup::Member;
-        let name = text(&record["name"])?;
+        let name = record.name.as_str();
         match selected {
             Member::GroupKey { index, metric } => {
                 let key = crate::catalog::metric_data(metric)?;
@@ -130,19 +126,15 @@ impl Graph {
                 let dtype = key.returns.clone();
                 let value =
                     self.clone_formula(key.id, &dtype, &json!({"source":parent.source()}))?;
-                self.expression_result(
-                    record,
-                    receiver,
-                    value,
-                    &dtype,
-                    "group-key",
-                    vec![
-                        receiver.cell.clone(),
-                        self.formula_input(key.id, &key.returns)?,
+                let formula = CellFormula {
+                    operation: "group-key".into(),
+                    inputs: vec![
+                        crate::storage::CellInput::Cell(receiver.cell.clone()),
+                        crate::storage::CellInput::Cell(self.formula_input(key.id, &key.returns)?),
                     ],
-                    json!(index),
-                    None,
-                )
+                    literals: json!(index),
+                };
+                self.expression_result_at(&record.site, name, receiver, value, &dtype, "group-key", formula, None)
             }
             Member::Field {
                 metric,
@@ -159,54 +151,30 @@ impl Graph {
                 } else {
                     metric
                 };
-                let mut inputs = vec![receiver.cell.clone()];
-                let mut declaration = None;
-                if direct {
-                    let binding =
-                        crate::context::with(|c| c.store.cell_name(&receiver.cell.0, name))?;
-                    declaration = binding
-                        .as_ref()
-                        .and_then(|binding| binding.metadata["facade"].as_u64());
-                    inputs.push(match binding {
-                        Some(binding) => binding.cell,
-                        None => self.formula_input(metric, &dtype)?,
-                    });
-                }
-                self.expression_result(
-                    record,
-                    receiver,
-                    metric,
-                    &dtype,
-                    "member",
-                    inputs,
-                    if declaration.is_some() {
-                        json!([])
-                    } else {
-                        json!(name)
-                    },
-                    declaration,
-                )
+                let declaration = if direct {
+                    crate::context::with(|c| c.store.cell_name(&receiver.cell.0, name))?
+                        .and_then(|binding| binding.metadata["facade"].as_u64())
+                } else {
+                    None
+                };
+                let formula = self.member_selection(record, receiver, None)?.formula;
+                self.expression_result_at(&record.site, name, receiver, metric, &dtype, "member", formula, declaration)
             }
             Member::Declaration {formula} => {
-                let cell=complete_record(record,formula)?;
-                let facade=self.cell_view(&cell,None)?;
-                self.cells.insert(facade,cell);
-                self.values.insert(text(&record["ref"])?.into(),json!(facade));
-                self.projections.insert(facade,text(&record["ref"])?.into());
-                Ok(())
+                self.complete_expression(&record.site, name, formula)
             }
             Member::Operation { hidden } => self.method(record, receiver.clone(), name, hidden),
         }
     }
     fn method(
         &mut self,
-        record: &Value,
+        record: &MemberConstruction,
         receiver: Expression,
         name: &str,
         hidden: bool,
     ) -> Result<()> {
         let available = self.operation_interface(&receiver)?;
-        if !["functions", "common_functions"]
+        if !(name == "contains" && self.range_parameter(&receiver)?) && !["functions", "common_functions"]
                 .iter()
                 .flat_map(|key| available[key].as_array().into_iter().flatten())
                 .any(|v| v["kind"] != "operator" && v["name"] == name)
@@ -218,27 +186,13 @@ impl Graph {
             }
             .into());
         }
-        let facade = handle("cell-method-reference", &(receiver.cell.clone(), name))?;
-        let cell=receiver.cell.clone();
-        let dtype = type_facade(
-            &receiver.dtype,
-            &self.type_facades,
-            &self.named_types,
-            None,
-            &Value::Null,
-        )?;
-        definition(
-            facade,
-            json!({"kind":"Expression","cell":cell.0,"syntax":{
-            "value":receiver.raw,"dtype":dtype,"project":if receiver.project==0{None}else{Some(receiver.project)},
-            "source":receiver.source,"method_name":name,"method_receiver":receiver.facade,
-            "raw_call":read(receiver.facade)?["kind"]=="Metric","components":[]}}))?;
+        let facade = crate::context::with(|c| c.view_id());
         let mut method = receiver;
         method.method = Some(name.into());
-        method.cell = cell;
+        self.cells.insert(facade, method.cell.clone());
         self.expressions.insert(facade, method);
         self.values
-            .insert(text(&record["ref"])?.into(), json!(facade));
+            .insert(record.site.reference.clone(), AddressValue::Handle(facade));
         Ok(())
     }
     pub(super) fn operation_interface(&self, receiver: &Expression) -> Result<Value> {
@@ -281,21 +235,48 @@ impl Graph {
         let value = crate::context::with(|c| c.store.cell_result_required(&receiver.cell))?;
         Ok(matches!(value.value, OwnedValue::Metric(plan) if plan.unique))
     }
+    pub(super) fn range_parameter(&self, receiver: &Expression) -> Result<bool> {
+        crate::context::with(|c| {
+            if !crate::semantic_plan::values::is_parameter(&receiver.cell, |id| {
+                Ok((c.store.cell_formula(id)?.ok_or("missing parameter formula")?, c.store.cell_result_required(id)?))
+            })? {
+                return Ok(false);
+            }
+            crate::context::with_sets(|sets| {
+                let kind = crate::semantics::storage_kind(sets, &receiver.dtype)?;
+                Ok(matches!(kind.as_str(), "date" | "datetime" | "time"))
+            })
+        })
+    }
     pub(super) fn lookup_record(
         &self,
         record: &Value,
         receiver: &Expression,
         method: &str,
     ) -> Result<(Value, Vec<Value>)> {
-        let (response,candidates,_)=self.lookup_record_with_formula(record,receiver,method)?;Ok((response,candidates))
+        let decision = self.lookup_decision(record, receiver, (method != "resolve").then_some(method))?;
+        let (response, candidates, _) = self.present_selection(decision)?;
+        Ok((response, candidates))
     }
-    fn lookup_record_with_formula(&self,record:&Value,receiver:&Expression,method:&str)->Result<(Value,Vec<Value>,CellFormula)> {
-        let decision=self.lookup_decision(record,receiver,if method=="resolve" {None}else{Some(method)})?;
+    fn member_selection(&self, record: &MemberConstruction, receiver: &Expression, method: Option<&str>) -> Result<crate::semantic_plan::saved::Selection> {
+        self.lookup_decision_for(Some(&record.name), &record.scope, record.site.location.as_ref().map(|location| location.path.as_str()), receiver, method)
+    }
+    pub(super) fn member_recipe(&self, record: &MemberConstruction) -> Result<CellFormula> {
+        let cell = self.formula_operand(record.receiver.clone())?;
+        if matches!(crate::context::with(|c| c.store.cell_result_required(&cell))?.value, crate::semantic_plan::values::Value::Error(_)) {
+            return Ok(CellFormula {
+                operation: "member".into(), inputs: vec![crate::storage::CellInput::Cell(cell)],
+                literals: json!({"lookup":{"name":record.name,"candidates":[]}}),
+            });
+        }
+        Ok(self.member_selection(record, &self.expression_for(record.receiver.clone())?, None)?.formula)
+    }
+    fn present_selection(&self, decision: crate::semantic_plan::saved::Selection) -> Result<(Value, Vec<Value>, CellFormula)> {
         if let Some(condition)=decision.formula.literals["lookup"].get("condition") {
             let condition:crate::semantic_plan::saved::SelectionCondition=serde_json::from_value(condition.clone()).map_err(|error|CoreError::Internal(error.to_string()))?;
             return Err(condition.message().into());
         }
         let candidates=self.selection_descriptors(&decision)?;
-        Ok((decision.response,candidates,decision.formula))
+        Ok((json!(decision.response),candidates,decision.formula))
     }
 }

@@ -34,6 +34,48 @@ impl Evaluator {
         let input = |index:usize| inputs.get(index).ok_or_else(||crate::CoreError::Internal(format!("{} missing input {index}",formula.operation)));
         let static_set = |dtype:Type,source:Option<Source>| Completed::new(Value::Set{plan:SetPlan::Static(dtype.clone()),source}, StaticType::Set(dtype));
         match formula.operation.as_str() {
+            "set-expression" => {
+                use crate::lua_boundary::SetOperator;
+                let operator: SetOperator = serde_json::from_value(formula.literals["operator"].clone())
+                    .map_err(|error| crate::CoreError::Internal(error.to_string()))?;
+                let mut key = |index| set_type(&input(index)?.1)?.restore(&mut self.sets);
+                let left = key(0)?;
+                let (key, source) = match operator {
+                    SetOperator::Negate => (self.sets.negate(&left)?, None),
+                    SetOperator::NamedProduct => {
+                        let names = formula.literals["fields"].as_array().ok_or("missing named product fields")?;
+                        let fields = names.iter().enumerate().map(|(index, name)| {
+                            Ok((name.as_str().ok_or("missing product field name")?.to_owned(), key(index + 1)?))
+                        }).collect::<Result<Vec<_>>>()?;
+                        let source = matches!(input(0)?.1.value, Value::Set { source: Some(_), .. })
+                            .then(|| Source::Input(inputs[0].0.clone()));
+                        (crate::semantics::named_product(&mut self.sets, &left, &fields)?, source)
+                    }
+                    SetOperator::Union | SetOperator::PublicUnion => {
+                        let right = key(1)?;
+                        let union = if matches!(operator, SetOperator::PublicUnion) {
+                            crate::set_ops::public_union(&mut self.sets, &left, &right, self.types.get("Null")?)?
+                        } else {
+                            self.sets.combine("union", &left, &right)?
+                        };
+                        let source = Source::Union(inputs.iter().map(|(cell, _)| Source::Input(cell.clone())).collect());
+                        (union, Some(source))
+                    }
+                    SetOperator::Intersection => {
+                        let right = key(1)?;
+                        (self.sets.combine("intersection", &left, &right)?, None)
+                    }
+                    SetOperator::Product => {
+                        let right = key(1)?;
+                        let source = Source::Product {
+                            left: Box::new(Source::Input(inputs[0].0.clone())),
+                            right: Box::new(Source::Input(inputs[1].0.clone())),
+                        };
+                        (crate::set_ops::product(&mut self.sets, &left, &right)?, Some(source))
+                    }
+                };
+                static_set(Type::capture(&self.sets, &key)?, source)
+            }
             "set" => {
                 let dtype = if let Some(identity) = formula.literals.get("base_identity") {
                     Type::Base(serde_json::from_value::<BaseIdentity>(identity.clone()).map_err(|e|crate::CoreError::Internal(e.to_string()))?)
@@ -119,6 +161,10 @@ impl Evaluator {
                 Completed::new(Value::Composition{members,constraints:inputs[names.len()..].iter().map(|(id,_)|id.clone()).collect()},StaticType::Composition(types))
             }
             "scope" => Completed::new(Value::Scope(serde_json::from_value(formula.literals.clone()).map_err(|error|crate::CoreError::Invalid(error.to_string()))?),StaticType::Scope),
+            "code-export" => Completed::new(
+                Value::Callable(serde_json::from_value(formula.literals.clone()).map_err(|error| crate::CoreError::Invalid(error.to_string()))?),
+                StaticType::Callable,
+            ),
             "namespace" => Completed::new(Value::Namespace(formula.literals.as_str().or_else(||formula.literals["name"].as_str()).ok_or("namespace has no name")?.into()),StaticType::Namespace),
             "literal" => {
                 let dtype=set_type(&input(0)?.1)?;

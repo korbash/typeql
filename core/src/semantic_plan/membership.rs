@@ -15,6 +15,7 @@ pub(crate) struct Population<I, P, S> {
     pub candidate: Expr<I, P, S>,
     pub source: S,
     pub dynamic: bool,
+    pub parameter: bool,
 }
 fn node<I, P, S>(value: Expression<Expr<I, P, S>, P, S>) -> Expr<I, P, S> {
     Expr::Node(Box::new(value))
@@ -97,14 +98,13 @@ pub(crate) fn build<I: Clone, P: Clone, S: Clone>(
                 .iter()
                 .find(|p| &p.target == target)
                 .ok_or("membership target has no logical population")?;
-            total(node(Expression::InQuery {
-                meta: Metadata {
-                    value_kind: Some(population.kind.clone()),
-                    ..Default::default()
-                },
-                value: raw.clone(),
-                candidate: population.candidate.clone(),
-                candidate_source: population.source.clone(),
+            let meta = Metadata { value_kind: Some(population.kind.clone()), ..Default::default() };
+            let value = raw.clone();
+            let candidate = population.candidate.clone();
+            total(node(if population.parameter {
+                Expression::In { meta, value, candidates: vec![candidate] }
+            } else {
+                Expression::InQuery { meta, value, candidate, candidate_source: population.source.clone() }
             }))
         }
     })

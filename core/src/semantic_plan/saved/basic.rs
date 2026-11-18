@@ -164,6 +164,12 @@ impl Evaluator {
             .cloned()
             .unwrap_or_default();
         let method = formula.literals["method"].as_str();
+        if method == Some("contains")
+            && matches!(kind.as_str(), "date" | "datetime" | "time")
+            && super::super::values::is_parameter(&first.cell, &mut *fetch)?
+        {
+            return self.range_contains(first, &arguments, &inputs, fetch);
+        }
         let operation = if formula.operation == "unary" {
             kernel::Operation::Unary(
                 serde_json::from_value(formula.literals.clone())

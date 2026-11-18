@@ -29,7 +29,6 @@ fn unique(scope: &str, name: &str, values: Vec<Name>) -> Result<Option<Name>> {
 pub(in crate::storage) struct Draft {
     pub(in crate::storage) depth: usize,
     pub(in crate::storage) wave: bool,
-    pending_modules: BTreeSet<String>,
     // Old public keys awaiting the existing execution scope completion.
     retiring: BTreeMap<(String,bool),BTreeSet<NameKey>>,
     modules_replaced: std::collections::HashSet<String>,
@@ -37,18 +36,11 @@ pub(in crate::storage) struct Draft {
     // Sparse single-binding overrides; None removes a key.
     names: BTreeMap<(String, String), Option<Name>>,
     exports: BTreeMap<String, BTreeSet<NameKey>>,
-    pub(in crate::storage) barrier_reads: BTreeMap<String, BTreeSet<super::users::ModuleRead>>,
     changes: BTreeSet<(String, String)>,
 }
 impl Store {
     pub(crate) fn saved_name_context(&self) -> Option<(String, bool)> {
         self.saved_name_owner.borrow().clone()
-    }
-    /// An error/declaration owner alone (for example --run) is not a model
-    /// execution frame. Only the local saved wave owns ModuleUser subscriptions.
-    pub(crate) fn saved_model_context(&self)->Option<(String,bool)> {
-        self.name_draft.borrow().as_ref().filter(|draft|draft.wave)?;
-        self.saved_name_context()
     }
     pub(crate) fn cell_declaration_retiring(&self,module:&str,key:&NameKey)->bool {
         self.name_draft.borrow().as_ref().is_some_and(|draft|draft.retiring.iter().any(|((owner,_),keys)|owner==module && keys.contains(key)))
@@ -111,10 +103,8 @@ impl Store {
         factory: bool,
         replace: bool,
     ) -> Result<()> {
-        // Retain old candidates until this execution replaces their key or
-        // finishes. A barrier midway through Lua must not publish the temporary
-        // absence of declarations that have not executed yet. All scopes share
-        // the rebuild's outer transaction.
+        // Each execution replaces its candidates within the rebuild's
+        // outer transaction. Later declarations may still use these keys.
         let (first, replace_errors) = {
             let mut current = self.name_draft.borrow_mut();
             if let Some(draft) = current.as_mut().filter(|draft| draft.wave) {
@@ -122,7 +112,6 @@ impl Store {
                     && !draft.factories_replaced.contains(module);
                 if replace {
                     if factory {draft.factories_replaced.insert(module.into());} else {draft.modules_replaced.insert(module.into());}
-                    if !factory {draft.pending_modules.remove(module);}
                 }
                 let first=replace;
                 (first, errors)
@@ -131,7 +120,7 @@ impl Store {
             }
         };
         if first {
-            self.cell_replace_module_reads(module, factory)?;
+            if !factory { self.clear_namespace_callables(module)?; }
             let keys = self.cell_module_export_keys(module)?;
             if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
                 draft.exports.entry(module.into()).or_default();
@@ -231,6 +220,17 @@ impl Store {
         }
         Ok(())
     }
+    pub(super) fn cell_sync_wave_roots(&self, keys: &BTreeSet<NameKey>) -> Result<()> {
+        let current = self.name_draft.borrow();
+        let Some(draft) = current.as_ref() else { return Ok(()) };
+        for key in keys {
+            let address = (key.namespace.clone(), key.storage_name());
+            if let Some(value) = draft.names.get(&address) {
+                self.cell_store_candidates(&address.0, &address.1, value.as_ref().map(std::slice::from_ref).unwrap_or(&[]))?;
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn take_cell_name_changes(&self) -> Result<BTreeSet<NameKey>> {
         let mut current = self.name_draft.borrow_mut();
         let Some(draft) = current.as_mut() else {
@@ -246,26 +246,9 @@ impl Store {
     pub(crate) fn saved_names_end(&self) {
         self.saved_name_owner.borrow_mut().take();
     }
-    pub(crate) fn take_composition_projections(&self) -> Vec<u64> {
-        std::mem::take(&mut *self.composition_projections.borrow_mut())
-            .into_iter()
-            .collect()
-    }
     pub(crate) fn cell_names_begin(&self) {
         let mut current = self.name_draft.borrow_mut();
         current.get_or_insert_with(Draft::default).depth += 1;
-    }
-    pub(crate) fn cell_names_active(&self) -> bool {self.name_draft.borrow().is_some()}
-    pub(crate) fn cell_queue_module_users(&self, modules: impl IntoIterator<Item=String>) {
-        // This transient frontier is consumed by the current rebuild. The
-        // durable subscriptions remain solely in cells.users/names.users.
-        if let Some(draft)=self.name_draft.borrow_mut().as_mut() {draft.pending_modules.extend(modules);}
-    }
-    pub(crate) fn cell_ack_module_work(&self,module:&str) {
-        if let Some(draft)=self.name_draft.borrow_mut().as_mut() {draft.pending_modules.remove(module);}
-    }
-    pub(crate) fn cell_take_module_users(&self) -> BTreeSet<String> {
-        self.name_draft.borrow_mut().as_mut().map(|draft|std::mem::take(&mut draft.pending_modules)).unwrap_or_default()
     }
     pub(crate) fn cell_names_outermost(&self) -> bool { self.name_draft.borrow().as_ref().is_some_and(|draft|draft.depth==1) }
     pub(crate) fn cell_names_prepare(&self) -> Result<()> {
@@ -277,7 +260,6 @@ impl Store {
         // The entry module may have been loaded before its factory runs. Only
         // final publication proves that a previously executed factory is absent.
         for module in retired {
-            self.cell_replace_module_reads(&module,true)?;
             for key in self.cell_module_export_keys(&module)? {
                 let mut values=self.cell_candidates(&key.namespace,&key.storage_name())?;
                 values.retain(|value|owner(value)!=module || value.metadata["declaration_phase"]!="factory");
@@ -328,14 +310,14 @@ impl Store {
 
         Ok(())
     }
-    pub(crate) fn cell_names_finish(&self) -> Result<Vec<u64>> {
+    pub(crate) fn cell_names_finish(&self) -> Result<()> {
         self.cell_names_prepare()?;
         let draft = {
             let mut current = self.name_draft.borrow_mut();
             let draft = current.as_mut().ok_or("no name publication")?;
             draft.depth -= 1;
             if draft.depth != 0 {
-                return Ok(Vec::new());
+                return Ok(());
             }
             current.take().unwrap()
         };
@@ -345,9 +327,6 @@ impl Store {
                 &key.1,
                 draft.names.get(key).and_then(Option::as_ref).map(std::slice::from_ref).unwrap_or(&[]),
             )?;
-        }
-        for (module, reads) in draft.barrier_reads {
-            self.module_save_barrier_reads(&module, reads.into_iter().collect())?;
         }
         for (module, keys) in draft.exports {
             let mut published = self
@@ -369,7 +348,7 @@ impl Store {
                 .collect::<Result<Vec<_>>>()?;
             self.module_save_exports(&module, published)?;
         }
-        Ok(self.take_composition_projections())
+        Ok(())
     }
     pub(crate) fn cell_bind(&self, scope: &str, name: &str, value: &Name) -> Result<()> {
         let mut value = value.clone();
@@ -385,16 +364,6 @@ impl Store {
         }
         if self.cell_formula(&value.cell)?.is_none() {
             return Err("name without a formula cell".into());
-        }
-        if name == "*"
-            && !self
-                .cell_candidates(scope, name)?
-                .iter()
-                .any(|old| old.cell == value.cell)
-        {
-            if let Some(facade) = value.metadata["facade"].as_u64() {
-                self.composition_projections.borrow_mut().insert(facade);
-            }
         }
         let key=NameKey::stored(scope,name);
         let factory=value.metadata["declaration_phase"]=="factory";
@@ -620,7 +589,7 @@ impl Store {
             Ok(())
         })
     }
-    pub(crate) fn cell_bind_error(&self, name: &str, mut value: Name) -> Result<()> {
+    pub(crate) fn cell_bind_error(&self, name: &str, mut value: Name) -> Result<NameKey> {
         let current = self
             .saved_name_owner
             .borrow()
@@ -657,27 +626,21 @@ impl Store {
             }
             owners.pop_first().unwrap()
         };
+        let key = NameKey::stored(&error_namespace(&module), name);
         value.metadata["declared_by"] = json!(module);
-        self.cell_bind(&error_namespace(&module), name, &value)
-    }
-    pub(crate) fn cell_publish_module_cycle(&self,module:&str,metadata:&Value)->Result<()> {
-        use crate::semantic_plan::values::{Completed,StaticType,Value as OwnedValue};
-        let cause=format!("cyclic module barrier dependency {module}");
-        let cell=self.cell_put(&Formula{operation:"error".into(),inputs:vec![],literals:json!(cause)})?;
-        self.cell_complete(&cell,&Completed::new(OwnedValue::Error(cause),StaticType::Error)?)?;
-        let diagnostic=metadata.get("definition").or_else(||metadata.get("diagnostic")).filter(|v|v.is_object()).cloned().unwrap_or_else(||json!({}));
-        self.cell_publish_error(&cell,&json!({"declared_by":module,"diagnostic":diagnostic}),"","failure")
+        self.cell_bind(&key.namespace, &key.name, &value)?;
+        Ok(key)
     }
     /// A diagnostic is an ordinary Name user of the erroneous operation.
     /// Location and owner remain metadata; no error recipe or reverse index.
-    pub(crate) fn cell_publish_error(&self, cell:&CellId, metadata:&Value, scope:&str, name:&str)->Result<()> {
+    pub(crate) fn cell_publish_error(&self, cell:&CellId, metadata:&Value, scope:&str, name:&str)->Result<Option<NameKey>> {
         // Memo locators retain recipes, not current user declarations. Live
         // public Names and actual construction users publish the same cause.
-        if scope.starts_with(super::super::calls::CACHE_PREFIX) {return Ok(())}
-        if !matches!(self.cell_result_required(cell)?.value,crate::semantic_plan::values::Value::Error(_)) {return Ok(())}
+        if scope.starts_with(super::super::calls::CACHE_PREFIX) {return Ok(None)}
+        if !matches!(self.cell_result_required(cell)?.value,crate::semantic_plan::values::Value::Error(_)) {return Ok(None)}
         let mut cycle_metrics=BTreeSet::new();
         let mut pending=vec![cell.clone()];let mut seen=BTreeSet::new();
-        let cause=match self.cell_result_required(cell)?.value {crate::semantic_plan::values::Value::Error(cause)=>cause,_=>return Ok(())};
+        let cause=match self.cell_result_required(cell)?.value {crate::semantic_plan::values::Value::Error(cause)=>cause,_=>return Ok(None)};
         while let Some(input)=pending.pop() {
             if !seen.insert(input.clone()) {continue;}
             let formula=self.cell_formula(&input)?.ok_or("diagnostic without original formula")?;
@@ -754,10 +717,10 @@ impl Store {
         }
         if !conflicts.is_empty() && diagnostic.is_object() {diagnostic["related"]=json!(&conflicts);}
         if conflicts.is_empty() && cycle_metrics.is_empty() && metadata["related"].is_array() && diagnostic.is_object() {diagnostic["related"]=metadata["related"].clone();}
-        if !diagnostic.is_object() {return Ok(())}
+        if !diagnostic.is_object() {return Ok(None)}
         let key=format!("{}:{:x}",cell.0,Sha256::digest(canonical_key(&diagnostic)?));
         let mut metadata=metadata.clone();metadata["diagnostic"]=diagnostic;metadata["scope"]=json!(scope);metadata["name"]=json!(name);
-        self.cell_bind_error(&key,Name{source:None,cell:cell.clone(),metadata})
+        self.cell_bind_error(&key,Name{source:None,cell:cell.clone(),metadata}).map(Some)
     }
     fn cell_error_names(&self) -> Result<Vec<(String, String, Name)>> {
         self.cell_name_prefix(ERRORS.as_bytes())
@@ -934,27 +897,17 @@ mod saved_wave_tests {
         let error=store.cell_bind_error("ambiguous",Name{source:None,cell,metadata:json!({"diagnostic":{"path":"/owner.lua","line":3}})}).unwrap_err();
         assert!(matches!(error,crate::CoreError::Internal(_)),"{error}");
     }
-    fn module(store: &Store, name: &str, value: Option<u64>) {
-        let id = store
-            .selected_id(Role::Definition, &format!("module:{name}"))
-            .unwrap();
+    fn module(store: &Store, name: &str) {
         store
-            .save(
-                Role::Definition,
-                &id,
-                &crate::storage::facade::Definition::Module {
-                    display_dimension: None,
-                    display_view: None,
+            .save_module(&crate::storage::modules::ModuleRecord {
                     name: name.into(),
                     path: format!("/{name}.lua"),
                     code: "test".into(),
                     exports: vec![],
-                    barrier_reads: vec![],
                     requires: vec![],
-                    value,
                     conservative: vec![],
-                },
-            )
+                    ..Default::default()
+                })
             .unwrap();
     }
 
@@ -1028,11 +981,11 @@ mod saved_wave_tests {
         };
         for name in ["a", "b"] {
             if store
-                .find_selected_id(Role::Definition, &format!("module:{name}"))
+                .module_definition(name)
                 .unwrap()
                 .is_none()
             {
-                module(&store, name, None);
+                module(&store, name);
             }
         }
         store.saved_names_begin("entry").unwrap();
@@ -1088,30 +1041,16 @@ mod side_effect_exports_tests {
     #[test]
     fn a_return_true_module_exports_and_releases_its_side_effect_names() {
         let db = Store::memory().unwrap();
-        let returned = db.allocate().unwrap();
-        db.save(
-            Role::Definition,
-            &returned,
-            &crate::storage::facade::Definition::Literal { value: json!(true) },
-        )
-        .unwrap();
-        let id = db.selected_id(Role::Definition, "module:consumer").unwrap();
-        db.save(
-            Role::Definition,
-            &id,
-            &crate::storage::facade::Definition::Module {
-                display_dimension: None,
-                display_view: None,
+        db.save_module(&crate::storage::modules::ModuleRecord {
                 name: "consumer".into(),
                 path: "/consumer.lua".into(),
                 code: "test".into(),
                 exports: vec![],
-                barrier_reads: vec![],
                 requires: vec![],
-                value: Some(returned),
+                output:Some(crate::lua_boundary::ModuleOutput::Scalar(crate::lua_boundary::LuaScalar::Boolean(true))),
                 conservative: vec![],
-            },
-        )
+                ..Default::default()
+            })
         .unwrap();
         let cell = db
             .cell_put(&Formula {

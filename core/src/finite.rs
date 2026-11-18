@@ -107,109 +107,117 @@ pub fn evaluate(r: &Value) -> Result<Value, crate::CoreError> {
     Err(format!("unknown finite relation operation {method}").into())
 }
 
-pub(crate) fn enumeration(r: &Value) -> Result<Value, crate::CoreError> {
-    let entries = r["entries"]
-        .as_array()
-        .ok_or("literal one_of expects a list")?;
+use crate::lua_boundary::{LuaDatum, LuaScalar, ScalarKind};
+use std::collections::BTreeMap;
+
+pub(crate) struct Enumeration {
+    pub(crate) identity: &'static str,
+    pub(crate) kind: ScalarKind,
+    pub(crate) values: Vec<LuaDatum>,
+    pub(crate) variants: Vec<Variant>,
+    pub(crate) attributes: BTreeMap<String, Attribute>,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct Variant {
+    value: LuaDatum,
+    fields: BTreeMap<String, LuaDatum>,
+}
+
+pub(crate) struct Attribute {
+    pub(crate) kind: ScalarKind,
+    pub(crate) entries: Vec<(LuaDatum, LuaDatum)>,
+    pub(crate) complete: bool,
+}
+
+fn record(value: &LuaDatum) -> Option<&BTreeMap<String, LuaDatum>> {
+    match value { LuaDatum::Record(fields) => Some(fields), _ => None }
+}
+
+fn present<'a>(fields: &'a BTreeMap<String, LuaDatum>, name: &str) -> Option<&'a LuaDatum> {
+    fields.get(name).filter(|value| !matches!(value, LuaDatum::Null))
+}
+
+fn enumeration_kind(value: &LuaDatum) -> Result<ScalarKind, crate::CoreError> {
+    Ok(match value {
+        LuaDatum::Scalar(LuaScalar::String(_)) => ScalarKind::String,
+        LuaDatum::Scalar(LuaScalar::Integer(_) | LuaScalar::Number(_)) => ScalarKind::Number,
+        LuaDatum::Scalar(LuaScalar::Boolean(_)) => ScalarKind::Boolean,
+        LuaDatum::Record(fields) if fields.get("nonfinite") == Some(&LuaDatum::Scalar(LuaScalar::Boolean(true))) =>
+            return Err("literal values must be finite".into()),
+        _ => return Err("literal one_of expects values of one scalar kind".into()),
+    })
+}
+
+pub(crate) fn enumeration(entries: Vec<LuaDatum>) -> Result<Enumeration, crate::CoreError> {
     let mut identity = "id";
-    for entry in entries {
-        if entry.is_object() {
-            if !entry["id"].is_null() {
-                identity = "id";
-                break;
-            }
-            if !entry["value"].is_null() || entry["name"].is_string() {
-                identity = "value";
-            }
+    for fields in entries.iter().filter_map(record) {
+        if present(fields, "id").is_some() {
+            identity = "id";
+            break;
+        }
+        if present(fields, "value").is_some() || matches!(fields.get("name"), Some(LuaDatum::Scalar(LuaScalar::String(_)))) {
+            identity = "value";
         }
     }
-    let scalar = |value: &Value| -> Result<&'static str, crate::CoreError> {
-        match value {
-            Value::String(_) => Ok("string"),
-            Value::Number(_) => Ok("number"),
-            Value::Bool(_) => Ok("boolean"),
-            v if v["nonfinite"] == true => Err("literal values must be finite".into()),
-            _ => Err("literal one_of expects values of one scalar kind".into()),
-        }
-    };
     let mut kind = None;
     let mut values = Vec::new();
     let mut variants = Vec::new();
     let mut seen = HashMap::new();
-    let mut attributes: std::collections::BTreeMap<String, (String, Vec<Value>, HashSet<String>)> =
-        std::collections::BTreeMap::new();
+    let mut attributes = BTreeMap::<String, (Attribute, HashSet<String>)>::new();
     for entry in entries {
-        if entry["nonfinite"] == true {
-            return Err("literal values must be finite".into());
-        }
-        let record = entry.is_object();
-        let value = if record {
+        let fields = record(&entry);
+        let value = if let Some(fields) = fields {
+            if fields.get("nonfinite") == Some(&LuaDatum::Scalar(LuaScalar::Boolean(true))) {
+                return Err("literal values must be finite".into());
+            }
             if identity == "id" {
-                if entry["id"].is_null() {
-                    return Err("literal one_of record requires id".into());
-                }
-                entry["id"].clone()
-            } else if !entry["value"].is_null() {
-                entry["value"].clone()
-            } else if entry["name"].is_string() {
-                entry["name"].clone()
+                present(fields, "id").ok_or("literal one_of record requires id")?
             } else {
-                return Err("literal one_of record requires value or string name".into());
+                present(fields, "value").or_else(|| fields.get("name").filter(|value| matches!(value, LuaDatum::Scalar(LuaScalar::String(_)))))
+                    .ok_or("literal one_of record requires value or string name")?
             }
         } else {
-            entry.clone()
+            &entry
         };
-        let current = scalar(&value)?;
-        if kind.is_some_and(|v| v != current) {
+        let current = enumeration_kind(value)?;
+        if kind.is_some_and(|kind| kind != current) {
             return Err("literal one_of expects values of one scalar kind".into());
         }
         kind = Some(current);
-        let key = stable(&value);
-        if seen
-            .get(&key)
-            .is_some_and(|was_record| record || *was_record)
-        {
-            return Err("literal one_of has duplicate value metadata".into());
-        }
-        if !seen.contains_key(&key) {
-            variants.push(json!({"value":value,"fields":if record{entry.clone()}else{let mut fields=serde_json::Map::new();fields.insert(identity.into(),value.clone());Value::Object(fields)}}));
-        }
-        seen.insert(key.clone(), record);
-        values.push(value.clone());
-        if let Some(fields) = entry.as_object() {
-            for (name, attribute) in fields {
-                if name == identity {
-                    continue;
-                }
-                let mut chars = name.chars();
-                if !chars
-                    .next()
-                    .is_some_and(|v| v.is_ascii_alphabetic() || v == '_')
-                    || !chars.all(|v| v.is_ascii_alphanumeric() || v == '_')
-                {
-                    return Err("invalid literal metric name".into());
-                }
-                let field_kind = scalar(attribute)
-                    .map_err(|_| "literal metrics expect scalar values".to_owned())?;
-                let state = attributes.entry(name.clone()).or_insert((
-                    field_kind.into(),
-                    Vec::new(),
-                    HashSet::new(),
-                ));
-                if state.0 != field_kind {
-                    return Err(
-                        format!("literal metric values must have one scalar kind: {name}").into(),
-                    );
-                }
-                state.1.push(json!({"input":value,"value":attribute}));
-                state.2.insert(key.clone());
+        let key = stable(&json!(value));
+        if let Some(was_record) = seen.insert(key.clone(), fields.is_some()) {
+            if was_record || fields.is_some() {
+                return Err("literal one_of has duplicate value metadata".into());
             }
+        } else {
+            variants.push(Variant {
+                value: value.clone(),
+                fields: fields.cloned().unwrap_or_else(|| BTreeMap::from([(identity.into(), value.clone())])),
+            });
+        }
+        values.push(value.clone());
+        for (name, attribute) in fields.into_iter().flatten() {
+            if name == identity { continue; }
+            let mut chars = name.chars();
+            if !chars.next().is_some_and(|value| value.is_ascii_alphabetic() || value == '_')
+                || !chars.all(|value| value.is_ascii_alphanumeric() || value == '_')
+            {
+                return Err("invalid literal metric name".into());
+            }
+            let kind = enumeration_kind(attribute).map_err(|_| "literal metrics expect scalar values".to_owned())?;
+            let (output, present) = attributes.entry(name.clone()).or_insert_with(|| (
+                Attribute { kind, entries: Vec::new(), complete: false }, HashSet::new(),
+            ));
+            if output.kind != kind { return Err(format!("literal metric values must have one scalar kind: {name}").into()); }
+            output.entries.push((value.clone(), attribute.clone()));
+            present.insert(key.clone());
         }
     }
-    let kind =
-        kind.ok_or("literal one_of expects a nonempty list of strings, numbers or booleans")?;
-    let attributes:Vec<_>=attributes.into_iter().map(|(name,(kind,entries,present))|json!({"name":name,"kind":kind,"entries":entries,"complete":seen.keys().all(|key|present.contains(key))})).collect();
-    Ok(
-        json!({"identity":identity,"kind":kind,"values":values,"variants":variants,"attributes":attributes}),
-    )
+    let kind = kind.ok_or("literal one_of expects a nonempty list of strings, numbers or booleans")?;
+    let attributes = attributes.into_iter().map(|(name, (mut output, present))| {
+        output.complete = seen.keys().all(|key| present.contains(key));
+        (name, output)
+    }).collect();
+    Ok(Enumeration { identity, kind, values, variants, attributes })
 }

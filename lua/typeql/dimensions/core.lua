@@ -44,7 +44,6 @@ function M.symbol_declaration(state)
     if key=='value' or key=='type' or key=='internal' or key=='native_id' then require('typeql.runtime.declarations').materialize(value);return es[value][key] end
   end}))
   local ps=M.project_state(state.project)
-  ps.declarations[#ps.declarations+1]=value
   ps.handles=ps.handles or {};if rawget(state,'native_id') then ps.handles[state.native_id]=value end;ps.symbolic=true
   scope.register(value,{kind='metric',name=state.name,domain=state.domain,definition=state.definition})
   return value
@@ -82,10 +81,6 @@ function M.restore_owner(value,state,id)
       if id then require('typeql.ast').restore_target(value,plan) else require('typeql.ast').register_plan(plan,value) end
       if plan.tag=='model' and not state.view then refs.restore(state.value,state.type or value) end
     end
-  end
-  if state.project then
-    local ps=M.project_state(state.project)
-    ps.by_key[sets.state(value).key]=value
   end
   if sets.state(value).definition then scope.restore(value,{kind='dimension',dimension=value,name=sets.name(value),definition=sets.state(value).definition}) end
 end
@@ -127,15 +122,16 @@ function M.is(x) return sets.is(x) or M.is_expr(x) end
 function M.project_state(p)
   local state=require('typeql.project').state(p)
   if projects[p] and projects[p].state~=state then projects[p]=nil end
-  projects[p]=projects[p] or {state=state,id=state.native_id,declarations={},dimensions={},by_key={},handles={},revision=0}
+  projects[p]=projects[p] or {state=state,id=state.native_id,handles={}}
   return projects[p]
 end
 local backing,wrap,apply,member
 local function unview(t) return ds[t] and ds[t].type or t end
 function M.type_of(x)
+  if x==nil then return sets.Null end
+  require('typeql.native').require_inspection()
   if facts[x] then return facts[x].type end
   if not sets.is(x) and not es[x] then
-    if x==nil then return sets.Null end
     return sets.literal(x,types.for_literal(x))
   end
   return sets.is(x) and unview(x) or assert(es[x],'expected metric').type
@@ -155,12 +151,9 @@ function M.unwrap(x)
   return x
 end
 -- Values have no row domain until a declaration or a peer supplies one.
-function M.expression(value, anchor)
-  if M.is(value) and (not anchor or engine.compatible_source(M.unwrap(value),M.unwrap(anchor))) then return value end
-  local raw=M.unwrap(value)
-  if not engine.is_metric(raw) then raw=engine.literal(nil,raw) end
-  if anchor then raw=engine.anchor(raw,M.unwrap(anchor)) end
-  return wrap(raw,engine.state(raw).returns,anchor and M.source_of(anchor) or M.source_of(value))
+function M.expression(value)
+  if M.is(value) then return value end
+  return require('typeql.runtime.declarations').literal(value)
 end
  -- A grouping's semantic domain depends only on its keys. Its populated rows
 -- and null-key filtering belong to execution, not to set identity.
@@ -238,8 +231,6 @@ end
 M.source_of=source_of
 local function attach(t,p,row)
   ds[t]={project=p,type=t,value=row}
-  M.project_state(p).dimensions[#M.project_state(p).dimensions+1]=t
-  M.project_state(p).by_key[sets.state(t).key]=t
   if row and engine.state(row).plan then
     local plan=engine.state(row).plan
     sources_by_plan[plan]=t
@@ -375,8 +366,11 @@ function M.value(dtype,value)
   assert(sets.state(sets.carrier(dtype)).tag=='atom','value expects one scalar carrier')
   assert(M.accepts_literal(dtype,value),'invalid literal for '..sets.name(dtype)..': '..tostring(value))
   if temporal.info(dtype) and temporal.info(dtype).kind=='instant' then value=temporal.normalize(value) end
+  return M.recorded_fact(dtype,value,sets.equal(dtype,sets.Unit))
+end
+function M.recorded_fact(dtype,value,unit)
   if value==nil then return nil end
-  if sets.equal(dtype,sets.Unit) then return M.unit end
+  if unit then return M.unit end
   local fact=setmetatable({},fact_mt)
   facts[fact]={type=dtype,value=value}
   return fact
@@ -437,18 +431,6 @@ function methods:import(specification)
   return require('typeql.dimensions.schema').import(self,specification)
 end
 function M.catalog(t,catalog)
-  local state=ds[t]
-  if not state.view then
-    local previous=state.catalog_snapshot or {}
-    local changed=#previous~=#catalog
-    for i,decl in ipairs(catalog) do if previous[i]~=decl then changed=true;break end end
-    if changed then
-      state.graph_revision=(state.graph_revision or 0)+1
-      local ps=M.project_state(state.project);ps.revision=ps.revision+1
-      local N=package.loaded['typeql.namespaces'];if N then N.model_changed(state.project,t,state.catalog) end
-      state.catalog_snapshot={table.unpack(catalog)}
-    end
-  end
   ds[t].catalog=catalog
   local members={};for _,decl in ipairs(catalog) do members[decl]=true end
   ds[t].catalog_members=members
@@ -556,7 +538,6 @@ function M.presentation_inputs(context,roots)
   context=context or scope.capture()
   local aliases,seen=context._visible_aliases or {},{}
   local prepared=context._visible_aliases~=nil
-  local definitions=package.loaded['typeql.runtime.definitions']
   local type_keys,keys_seen=require('typeql.json').array(),{}
   local function key(t)
     if not sets.is(t) then return end
@@ -576,11 +557,6 @@ function M.presentation_inputs(context,roots)
   local function walk(value,name,rank,depth)
     if sets.is(value) then add(value,name,rank); return end
     if not require('typeql.util').is_plain(value) or seen[value] or depth>3 then return end
-    local rows=#type_keys>0 and definitions and definitions.visible(value,nil,type_keys)
-    if rows then
-      for _,row in ipairs(rows) do add(definitions.get(row.id),row.name,rank) end
-      return
-    end
     seen[value]=true
     for key,child in pairs(value) do if type(key)=='string' then walk(child,key,rank,depth+1) end end
     -- A shared module may also be visible through a shallower lexical path.
