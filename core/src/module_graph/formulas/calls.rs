@@ -58,7 +58,7 @@ impl Graph {
         if let Some(method) = callee.method.clone() {
             let name = method.as_str();
             if callee.raw == 0 {return self.product_value(record);}
-            if matches!(name,"at"|"asof"|"inverse"|"coalesce"|"case"|"choose"|"is"|"is_not") || crate::semantic_plan::aggregate::is_method(name) || crate::semantic_plan::dates::is_method(name) { return self.product_value(record); }
+            if matches!(name,"at"|"asof"|"inverse"|"coalesce"|"case"|"choose"|"is"|"is_not"|"cube") || crate::semantic_plan::aggregate::is_method(name) || crate::semantic_plan::dates::is_method(name) { return self.product_value(record); }
             let formula_arguments =
                 self.argument_formula(&Value::Array(arguments.clone()), &mut inputs)?;
             if name == "keys" {

@@ -38,11 +38,14 @@ Key rules:
 - Relations are declared only on the many side as single-valued metrics
   (`Deal.buyer`). There are no reverse collections such as `User.deals`;
   aggregate with `by` and publish the result as an ordinary metric.
-- A cube has its own structural row dimension with explicit key metrics in the
-  logical schema. Fact identity includes the schema, present axes and key facts;
-  buyer/seller totals remain distinct even when both keys target `User`. Rolled
-  axes project to null. Ordinary group-by retains the key domain; no-key
-  aggregation uses `Unit`. See semantics §6.2 and architecture §3.11.
+- A cube has its own structural row dimension with named axis and aggregate
+  metrics. An axis is identified by its role. Fact identity includes the schema,
+  the set of present roles and their key facts. Reordering fields preserves
+  schema, level and fact identity. Buyer/seller totals remain distinct even
+  when both keys target `User`. Rolled axes project to null. The `level` metric
+  returns the exact set of present roles, including the empty set. Ordinary group-by
+  retains the key domain; no-key aggregation uses `Unit`. See semantics §6.2
+  and architecture §3.11.
 - `tq.use(ns, {only, hide, rename, prefix, suffix})` is file-top-level only and
   returns the namespace for explicit access to non-metric objects. Options affect
   only metrics, not object names/access. Separate tq.import and Lua map are absent.

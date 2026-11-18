@@ -294,6 +294,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "day",
             "sortText": "1_day"
           },
@@ -926,6 +932,12 @@
             "kind": 3,
             "label": "compile_sql",
             "sortText": "1_compile_sql"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
           },
           {
             "detail": "Lua function",
@@ -1800,6 +1812,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "day",
             "sortText": "1_day"
           },
@@ -2483,6 +2501,12 @@
             "kind": 3,
             "label": "compile_sql",
             "sortText": "1_compile_sql"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
           },
           {
             "detail": "Lua function",
@@ -3391,6 +3415,12 @@
             "kind": 3,
             "label": "compile_sql",
             "sortText": "1_compile_sql"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
           },
           {
             "detail": "Lua function",
@@ -4418,6 +4448,12 @@
             "kind": 3,
             "label": "compile_sql",
             "sortText": "1_compile_sql"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
           },
           {
             "detail": "Lua function",
@@ -6082,6 +6118,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "day",
             "sortText": "1_day"
           },
@@ -7149,6 +7191,12 @@
             "kind": 3,
             "label": "compile_sql",
             "sortText": "1_compile_sql"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
           },
           {
             "detail": "Lua function",
@@ -8236,6 +8284,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "day",
             "sortText": "1_day"
           },
@@ -9315,6 +9369,12 @@
             "kind": 3,
             "label": "compile_sql",
             "sortText": "1_compile_sql"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
           },
           {
             "detail": "Lua function",
@@ -10410,6 +10470,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "day",
             "sortText": "1_day"
           },
@@ -11489,6 +11555,12 @@
             "kind": 3,
             "label": "compile_sql",
             "sortText": "1_compile_sql"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
           },
           {
             "detail": "Lua function",
@@ -12875,6 +12947,12 @@
             "kind": 3,
             "label": "compile_sql",
             "sortText": "1_compile_sql"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
           },
           {
             "detail": "Lua function",
@@ -14656,6 +14734,12 @@
             "kind": 3,
             "label": "compile_sql",
             "sortText": "1_compile_sql"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
           },
           {
             "detail": "Lua function",
@@ -18585,6 +18669,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "day",
             "sortText": "1_day"
           },
@@ -20170,6 +20260,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "day",
             "sortText": "1_day"
           },
@@ -20837,6 +20933,12 @@
             "kind": 3,
             "label": "compile_sql",
             "sortText": "1_compile_sql"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
           },
           {
             "detail": "Lua function",
@@ -22496,6 +22598,12 @@
             "kind": 3,
             "label": "compile_sql",
             "sortText": "1_compile_sql"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
           },
           {
             "detail": "Lua function",
@@ -31431,6 +31539,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "day",
             "sortText": "1_day"
           },
@@ -37179,6 +37293,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "day",
             "sortText": "1_day"
           },
@@ -40291,6 +40411,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "day",
             "sortText": "1_day"
           },
@@ -42754,6 +42880,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "day",
             "sortText": "1_day"
           },
@@ -43755,6 +43887,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "day",
             "sortText": "1_day"
           },
@@ -44456,6 +44594,12 @@
             "kind": 3,
             "label": "compile_sql",
             "sortText": "1_compile_sql"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
           },
           {
             "detail": "Lua function",
@@ -47190,6 +47334,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "day",
             "sortText": "1_day"
           },
@@ -47720,6 +47870,12 @@
             "kind": 3,
             "label": "compile_sql",
             "sortText": "1_compile_sql"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
           },
           {
             "detail": "Lua function",
@@ -48278,6 +48434,12 @@
             "kind": 3,
             "label": "compile_sql",
             "sortText": "1_compile_sql"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
           },
           {
             "detail": "Lua function",
@@ -50712,6 +50874,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "day",
             "sortText": "1_day"
           },
@@ -51550,6 +51718,12 @@
             "kind": 3,
             "label": "compile_sql",
             "sortText": "1_compile_sql"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
           },
           {
             "detail": "Lua function",
@@ -54356,6 +54530,12 @@
             "kind": 3,
             "label": "compile_sql",
             "sortText": "1_compile_sql"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
           },
           {
             "detail": "Lua function",
@@ -58578,6 +58758,12 @@
             "kind": 3,
             "label": "compile_sql",
             "sortText": "1_compile_sql"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "cube",
+            "sortText": "1_cube"
           },
           {
             "detail": "Lua function",

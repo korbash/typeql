@@ -6,7 +6,7 @@ import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AgGridAngular } from 'ag-grid-angular';
 import { AllCommunityModule, ModuleRegistry, themeQuartz } from 'ag-grid-community';
-import type { ColDef, SizeColumnsToFitGridStrategy, ValueFormatterParams } from 'ag-grid-community';
+import type { ColDef, GetRowIdParams, SizeColumnsToFitGridStrategy, ValueFormatterParams } from 'ag-grid-community';
 import { Api } from './api';
 import type { Preview, CatalogItem, Result, Parameter } from './api';
 import { ChartComponent } from './chart';
@@ -154,7 +154,10 @@ export class AppComponent implements OnDestroy {
   setRowCount(value: number | null) {
     this.rowCount.set(typeof value === 'number' && Number.isFinite(value) ? Math.max(1, Math.min(2000, Math.floor(value))) : 50);
   }
-  readonly grouping = computed(() => this.preview()?.grouping || this.inspection()?.grouping);
+  readonly grouping = computed(() => {
+    const grouping = this.preview()?.grouping || this.inspection()?.grouping;
+    return grouping?.branches.length ? grouping : undefined;
+  });
   readonly columns = computed<ColDef[]>(() => [...(this.grouping() ? [{ field: '__dimension', headerName: 'Размерность', headerTooltip: 'Множество, которому принадлежит строка', cellDataType: false as const }] : []), ...(this.result()?.columns || []).map<ColDef>((column, index) => ({
     hide: groupingColumns(this.grouping()).has(column.name),
     field: 'c' + index, headerName: column.displayName, headerTooltip: column.type,
@@ -163,7 +166,19 @@ export class AppComponent implements OnDestroy {
     valueFormatter: ({ value }: ValueFormatterParams) => value === null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value ?? ''),
     tooltipValueGetter: params => params.value === null ? 'NULL — значение отсутствует' : String(params.value ?? ''),
   }))]);
-  readonly rows = computed(() => (this.visibleResult()?.rows || []).map(row => ({ ...Object.fromEntries(row.map((value, i) => ['c' + i, value])), __dimension: groupingType(this.grouping(), this.result()?.columns || [], row) || 'Не определена' })));
+  readonly rows = computed(() => {
+    const result = this.result();
+    const indices = new Map(result?.rows.map((row, index) => [row, index] as const));
+    return (this.visibleResult()?.rows || []).map(row => {
+      const index = indices.get(row)!;
+      return {
+        ...Object.fromEntries(row.map((value, i) => ['c' + i, value])),
+        __dimension: groupingType(this.grouping(), result?.columns || [], row) || 'Не определена',
+        __identity: result?.rowIdentities?.[index] ?? String(index),
+      };
+    });
+  });
+  readonly rowId = ({data}: GetRowIdParams<{__identity: string}>) => data.__identity;
   readonly measures = computed(() => (this.result()?.columns || []).map((column, index) => ({ ...column, index })).filter(c => numeric(c.type) && !groupingColumns(this.grouping()).has(c.name)));
   readonly theme = themeQuartz.withParams({
     accentColor: '#509ee3', backgroundColor: '#ffffff', foregroundColor: '#34465a',

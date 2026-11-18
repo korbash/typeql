@@ -8,7 +8,7 @@ local M = {
   tuple = dimensions.tuple,
   product = dimensions.product,
   pair = dimensions.pair,
-  one_of = schema.union,
+  one_of = schema.union, cube = schema.cube,
   returns = schema.returns,
   undefined = schema.unused,
   use = require("typeql.namespaces").use,

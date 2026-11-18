@@ -452,6 +452,13 @@ impl Engine {
                     if product.is_some() {
                         return Ok(false);
                     }
+                    if n.tag == "cube" {
+                        for (axis, rolled) in n.fields.iter().zip(n.schema.bytes()) {
+                            if rolled == b'0' && self.is_empty(&axis.dtype)? {
+                                return Ok(false);
+                            }
+                        }
+                    }
                     let kind = self.carrier(if n.tag == "literal" {
                         &n.primitive
                     } else {

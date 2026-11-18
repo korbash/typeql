@@ -64,7 +64,7 @@ fn resolve(library:&Path,module:&str,name:&str,depth:usize)->Option<Value> {
     if value.kind()=="function_call" {
         let factory=value.child_by_field_name("name")?;
         if factory.kind()=="dot_index_expression" && required(&source,factory.child_by_field_name("table")?).as_deref()==Some("typeql.native")
-            && ["file_use","file_context"].contains(&text(&source,factory.child_by_field_name("field")?).as_str()) {
+            && ["file_use","file_context","file_access"].contains(&text(&source,factory.child_by_field_name("field")?).as_str()) {
             let args=value.child_by_field_name("arguments")?;
             if args.named_child_count()==1 {
                 let mut descriptor=callable(&source,args.named_child(0)?,&path,name)?;

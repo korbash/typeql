@@ -8,7 +8,7 @@
 //! scope, an unknown member) has no descriptor; the client gets an empty reply.
 use crate::{storage::Store, CoreError};
 use serde_json::{json, Value};
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::{BTreeMap, HashSet}, sync::Arc};
 mod owned_metrics;
 use owned_metrics::owned_metric_packet;
 
@@ -247,6 +247,40 @@ fn open_saved(store:&Store, engine:&crate::Engine, packet:Value)->Result<Value,C
     if let OwnedValue::Metric(plan)=&completed.value {
         doc.link.extra.insert("nullable".into(),json!(plan.properties.nullable));
         doc.link.extra.insert("invertible".into(),json!(plan.unique));
+    } else if matches!(completed.r#type, StaticType::Set(crate::semantic_plan::Type::Cube(_))) {
+        let scope = json!({"path":candidate.metadata["definition"]["path"]});
+        let display = crate::dimension_display::project(store, engine, &candidate.cell, &scope)?;
+        doc.metrics = display["columns"].as_array().ok_or("cube display has no projected metrics")?.iter().map(|column| {
+            let name = column["name"].as_str().ok_or("cube metric has no visible name")?.to_owned();
+            let target = column["type"]["name"].as_str().ok_or("cube metric has no visible type")?.to_owned();
+            let binding = &column["binding"];
+            Ok(Document {
+                link: Link {
+                    name,
+                    semantic_id: column["cell"].as_str().map(str::to_owned),
+                    kind: Some("metric".into()),
+                    definition: serde_json::from_value(binding["definition"].clone()).ok(),
+                    namespace: binding["namespace"].as_str().map(str::to_owned),
+                    description: binding["description"].as_str().map(str::to_owned),
+                    extra: BTreeMap::from([
+                        ("version".into(), json!(1)),
+                        ("nullable".into(), column["nullable"].clone()),
+                        ("applicability".into(), column["applicability"].clone()),
+                        ("functions".into(), json!([])),
+                        ("commonFunctions".into(), json!([])),
+                    ]),
+                    ..Link::default()
+                },
+                type_label: target.clone(),
+                types: vec![Link {
+                    name: target, kind: Some("dimension".into()),
+                    definition: serde_json::from_value(column["type"]["definition"].clone()).ok(),
+                    ..Link::default()
+                }],
+                source: Some(doc.link.clone()),
+                ..Document::default()
+            })
+        }).collect::<Result<Vec<_>, CoreError>>()?;
     }
     let mut projected=json!({"operation":"explorer","method":"open","document":doc,"objectUrl":address.url()});
     for key in ["options","documentUrl"] {if let Some(value)=packet.get(key) {projected[key]=value.clone();}}

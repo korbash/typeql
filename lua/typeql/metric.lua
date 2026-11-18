@@ -476,7 +476,7 @@ local function metric_is_group_dimension(value, group_source)
   local dimensions=require('typeql.json').array()
   for _,dimension in ipairs(group_source and group_source.dimensions or {}) do
     local expression=get_state(dimension).expression
-    dimensions[#dimensions+1]={key=expression_key(expression),inner_key=(expression.tag=='cube' or expression.tag=='top') and expression_key(expression.value) or nil}
+    dimensions[#dimensions+1]={key=expression_key(expression),inner_key=expression.tag=='top' and expression_key(expression.value) or nil}
   end
   return require('typeql.native').request{operation='metrics',method='group_dimension',left=source_descriptor(group_source),dimensions=dimensions,
     key=expression_key(get_state(value).expression)}

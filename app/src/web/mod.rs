@@ -1,6 +1,7 @@
 mod address;
 mod auth;
 mod code;
+mod cube_rows;
 mod freshness;
 pub use freshness::frontend_is_current;
 mod in_flight;
@@ -528,9 +529,9 @@ async fn route(
                 app.sql_tasks
                     .spawn(async move {
                         let _permit = permit;
-                        backend
-                            .execute(database, preview, parameters, limit, cancel)
-                            .await
+                        let cube = preview["grouping"]["cube"].clone();
+                        let result = backend.execute(database, preview, parameters, limit, cancel).await?;
+                        cube_rows::decode(result, &cube)
                     })
                     .await
                     .map_err(ApiError::internal)??

@@ -31,6 +31,7 @@ pub(crate) fn graph(
         cells: BTreeMap::new(),
         active: BTreeSet::new(),
         native: None,
+        needs_owned_cube: false,
         pullbacks: Vec::new(),
         physical: None,
         physical_columns: BTreeMap::new(),
@@ -39,7 +40,8 @@ pub(crate) fn graph(
     let (formula, value) = view.load(cell)?;
     let source = match &value.value {
         Value::Metric(plan) => view.source(cell, &formula, &plan.source)?,
-        _ => return Err("SQL entry is not a metric".into()),
+        Value::Set { source: Some(source), .. } => view.source(cell, &formula, source)?,
+        _ => return Err("SQL entry has no executable population".into()),
     };
     let expression = view.cell(cell)?;
     Ok(crate::sql::Graph {
@@ -76,30 +78,38 @@ pub(crate) fn dimension(store:&crate::storage::Store,cell:&CellId,columns:Vec<(S
     let mut view=View{fetch:|id:&CellId|->Result<(CellFormula,Completed)> {
         if let Some(value)=temporary.get(id){return Ok(value.clone());}
         Ok((store.cell_formula(id)?.ok_or("missing SQL input formula")?,store.cell_result_required(id)?))
-    },binding:|_:&CellId,_:&Type|->Result<model::Plan>{Err("SQL source requires an explicit binding".into())},physical:Some(store),physical_columns:BTreeMap::new(),active_bindings:BTreeSet::new(),expressions:Expressions::standalone(),plans:vec![],nominal_plans:BTreeMap::new(),cells:BTreeMap::new(),active:BTreeSet::new(),native:None,pullbacks:vec![]};
+    },binding:|_:&CellId,_:&Type|->Result<model::Plan>{Err("SQL source requires an explicit binding".into())},physical:Some(store),physical_columns:BTreeMap::new(),active_bindings:BTreeSet::new(),expressions:Expressions::standalone(),plans:vec![],nominal_plans:BTreeMap::new(),cells:BTreeMap::new(),active:BTreeSet::new(),native:None,needs_owned_cube:false,pullbacks:vec![]};
     let (formula,value)=view.load(cell)?;
     let source=match value.value {
         Value::Set{source:Some(source),..}=>view.source(cell,&formula,&source)?,
         Value::Set{plan:super::values::SetPlan::Static(domain),..}=>view.source(cell,&formula,&Source::Nominal{domain})?,
         Value::Error(cause)=>return Err(cause.into()),_=>return Err("SQL display requires a dimension".into()),
     };
-    let entries=selected.into_iter().map(|(name,cell)|Ok(crate::sql::Entry{name,expression:view.cell(&cell)?})).collect::<Result<Vec<_>>>()?;
-    Ok(crate::sql::Graph{version:1,expressions:view.expressions,plans:view.plans,entries,source,row_plan:None,export_grouping:false,grouping:None,dialect:"snowflake".into()})
+    let mut entries=selected.into_iter().map(|(name,cell)|Ok(crate::sql::Entry{name,expression:view.cell(&cell)?})).collect::<Result<Vec<_>>>()?;
+    let grouping = match value.r#type {
+        super::values::StaticType::Set(domain @ Type::Cube(_)) => {
+            let Type::Cube(schema) = &domain else { unreachable!() };
+            Some(view.cube_transport(cell, &domain, schema, &mut entries)?)
+        }
+        _ => None,
+    };
+    Ok(crate::sql::Graph{version:1,expressions:view.expressions,plans:view.plans,entries,source,row_plan:None,export_grouping:false,grouping,dialect:"snowflake".into()})
 }
 pub(crate) fn metric(store:&crate::storage::Store,cell:&CellId)->Result<crate::sql::Graph> {
-    let mut view=View{fetch:|id:&CellId|->Result<(CellFormula,Completed)> {Ok((store.cell_formula(id)?.ok_or("missing SQL input formula")?,store.cell_result_required(id)?))},binding:|_:&CellId,_:&Type|->Result<model::Plan>{Err("SQL source requires an explicit binding".into())},physical:Some(store),physical_columns:BTreeMap::new(),active_bindings:BTreeSet::new(),expressions:Expressions::standalone(),plans:vec![],nominal_plans:BTreeMap::new(),cells:BTreeMap::new(),active:BTreeSet::new(),native:None,pullbacks:vec![]};
+    let mut view=View{fetch:|id:&CellId|->Result<(CellFormula,Completed)> {Ok((store.cell_formula(id)?.ok_or("missing SQL input formula")?,store.cell_result_required(id)?))},binding:|_:&CellId,_:&Type|->Result<model::Plan>{Err("SQL source requires an explicit binding".into())},physical:Some(store),physical_columns:BTreeMap::new(),active_bindings:BTreeSet::new(),expressions:Expressions::standalone(),plans:vec![],nominal_plans:BTreeMap::new(),cells:BTreeMap::new(),active:BTreeSet::new(),native:None,needs_owned_cube:false,pullbacks:vec![]};
     let (formula,value)=view.load(cell)?;
     let Value::Metric(plan)=value.value else{return Err("SQL entry is not a metric".into())};
     let source=view.source(cell,&formula,&plan.source)?;let expression=view.cell(cell)?;
     Ok(crate::sql::Graph{version:1,expressions:view.expressions,plans:view.plans,entries:vec![crate::sql::Entry{name:"value".into(),expression}],source,row_plan:None,export_grouping:false,grouping:None,dialect:"snowflake".into()})
 }
 /// Same owned AST traversal, allocating only transport views of immutable data.
+/// A cube encountered inside a nominal expression keeps the entire view cell-backed.
 pub(crate) fn native(
     cell: &CellId,
     fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     binding: impl FnMut(&CellId, &Type) -> Result<model::Plan>,
     allocate: &mut dyn FnMut(crate::formula::Expression) -> Result<usize>,
-) -> Result<Native> {
+) -> Result<Option<Native>> {
     let mut view = View {
         fetch,
         binding,
@@ -109,6 +119,7 @@ pub(crate) fn native(
         cells: BTreeMap::new(),
         active: BTreeSet::new(),
         native: Some(allocate),
+        needs_owned_cube: false,
         pullbacks: Vec::new(),
         physical: None,
         physical_columns: BTreeMap::new(),
@@ -120,14 +131,13 @@ pub(crate) fn native(
         Value::Set { source: Some(source), .. } => (source, None),
         _ => return Err("native expression view has no logical source".into()),
     };
-    let source = view.source(cell, &formula, &source)?;
-    let expression = view.cell(cell)?;
-    let formula = match plan { Some(plan) => view.expression(cell, &formula, plan)?, None => expression };
-    Ok(Native {
-        expression,
-        formula,
-        source,
-    })
+    let result = (|| {
+        let source = view.source(cell, &formula, &source)?;
+        let expression = view.cell(cell)?;
+        let formula = match plan { Some(plan) => view.expression(cell, &formula, plan)?, None => expression };
+        Ok(Some(Native { expression, formula, source }))
+    })();
+    if view.needs_owned_cube { Ok(None) } else { result }
 }
 /// A transient lowering substitution, never a stored cell or type decision.
 #[derive(Clone, Copy)]
@@ -146,6 +156,7 @@ struct View<'a, R, B> {
     fetch: R,
     binding: B,
     native: Option<&'a mut dyn FnMut(crate::formula::Expression) -> Result<usize>>,
+    needs_owned_cube: bool,
     expressions: Expressions,
     plans: Vec<model::Plan>,
     nominal_plans: BTreeMap<String, usize>,
@@ -191,6 +202,16 @@ where
         }
         let (formula, value) = self.load(id)?;
         let expression = match value.value {
+            Value::Metric(plan) if matches!(plan.source, Source::Cube { .. })
+                && matches!(&plan.expression, Expr::Node(node) if matches!(node.as_ref(), crate::formula::Expression::Aggregate{..})) =>
+            {
+                let result = self.cube_metric(id, &formula, &plan.source, plan.expression)?;
+                self.active.remove(id);
+                if self.pullbacks.is_empty() {
+                    self.cells.insert(id.clone(), result);
+                }
+                return Ok(result);
+            }
             Value::Metric(plan) => plan.expression,
             Value::Literal { expression } => expression,
             Value::Set {
@@ -607,6 +628,18 @@ where
         while let Source::Filter { input, .. } = underlying {
             underlying = input;
         }
+        if matches!(underlying, Source::Cube { .. } | Source::CubeLevel { .. }) {
+            let target = self.source(function, &function_formula, &function_source)?;
+            let key = self.allocate(crate::formula::Expression::Field {
+                meta: Default::default(), plan: target.plan().ok_or("group level has no population")?,
+                name: "__typeql_fact_identity".into(),
+            })?;
+            let value = self.independent(|view| view.function_component(function, component))?;
+            return self.allocate(crate::formula::Expression::MetricRelation {
+                meta: Default::default(), parent, key, value,
+                value_source: FormulaSource::Data(Box::new(target)),
+            });
+        }
         if matches!(underlying, Source::Group { .. }) {
             let target = self.source(function, &function_formula, &function_source)?;
             let mut grouped = &target;
@@ -666,6 +699,201 @@ where
         };
         if self.native.is_some() {return Err("product SQL requires explicit logical bindings".into());}
         let id = self.plans.len() + 1; plan.id = id; self.plans.push(plan); Ok(id)
+    }
+    fn cube_group(
+        &mut self,
+        owner: &CellId,
+        formula: &CellFormula,
+        source: &Source,
+    ) -> Result<(model::Source, usize)> {
+        let Source::Cube { input, axes, schema } = source else { unreachable!() };
+        let input = self.source(owner, formula, input)?;
+        let mut facts = vec![self.allocate(crate::formula::Expression::Literal {
+            meta: Default::default(), value: Type::Cube(schema.clone()).hash()?.into(),
+        })?];
+        let mut dimensions = Vec::new();
+        for (axis, (role, definition)) in axes.iter().zip(&schema.roles) {
+            use crate::formula::Expression;
+            let axis = self.expression(owner, formula, axis.clone())?;
+            let axis = match self.expressions.get(axis) {
+                Some(Expression::Cube { value, .. }) => *value,
+                _ => axis,
+            };
+            // SQL must retain two independent roles even for GROUP BY (f, f).
+            let role = self.allocate(Expression::Literal { meta: Default::default(), value: role.clone().into() })?;
+            let key = self.allocate(Expression::Call {
+                meta: Default::default(), name: "tuple".into(), arguments: vec![role, axis],
+            })?;
+            let flag = if definition.rolled {
+                dimensions.push(self.allocate(Expression::Cube { meta: Default::default(), value: key })?);
+                Some(self.allocate(Expression::GroupingFlag { meta: Default::default(), value: key })?)
+            } else {
+                dimensions.push(key);
+                None
+            };
+            let projection = self.tuple_element(key, 1, "any")?;
+            let present = self.allocate(Expression::Literal { meta: Default::default(), value: 0.into() })?;
+            let included = self.allocate(Expression::Call {
+                meta: Default::default(), name: "tuple".into(), arguments: vec![present, projection],
+            })?;
+            let fact = if let Some(flag) = flag {
+                let omitted = self.allocate(Expression::Literal { meta: Default::default(), value: 1.into() })?;
+                let absent = self.allocate(Expression::Call {
+                    meta: Default::default(), name: "tuple".into(), arguments: vec![omitted],
+                })?;
+                let when = self.allocate(Expression::Compare {
+                    meta: Default::default(), operator: crate::formula::Operator::Equal, left: flag, right: omitted,
+                })?;
+                self.allocate(Expression::Case {
+                    meta: Default::default(), branches: vec![crate::formula::Branch { when, then_value: absent }],
+                    default: included,
+                })?
+            } else {
+                included
+            };
+            facts.push(fact);
+        }
+        let identity = self.allocate(crate::formula::Expression::Call {
+            meta: Default::default(), name: "tuple".into(), arguments: facts,
+        })?;
+        Ok((model::Source {
+            tag: "group".into(),
+            dimension_filter: input.dimension_filter,
+            input: Some(Box::new(input)),
+            dimensions,
+            ..Default::default()
+        }, identity))
+    }
+    fn cube_population(&mut self, owner: &CellId, formula: &CellFormula, source: &Source) -> Result<model::Source> {
+        if self.native.is_some() {
+            self.needs_owned_cube = true;
+            return Err("cube requires an owned population view".into());
+        }
+        let key = self.source_key(source, formula)?;
+        let id = if let Some(id) = self.nominal_plans.get(&key) {
+            *id
+        } else {
+            let (group, identity) = self.cube_group(owner, formula, source)?;
+            let id = self.plan("cube", Some(group), None, None, identity)?;
+            let plan = &mut self.plans[id - 1];
+            plan.name = "CubeRow".into();
+            self.nominal_plans.insert(key.clone(), id);
+            id
+        };
+        Ok(model::Source { tag: "plan".into(), id: Some(id), key: Some(key), ..Default::default() })
+    }
+    fn cube_metric(
+        &mut self,
+        owner: &CellId,
+        formula: &CellFormula,
+        source: &Source,
+        expression: ExpressionPlan,
+    ) -> Result<usize> {
+        let population = self.source(owner, formula, source)?;
+        let (group, key) = self.cube_group(owner, formula, source)?;
+        let parent = self.allocate(crate::formula::Expression::Field {
+            meta: Default::default(), plan: population.plan().ok_or("cube has no population")?,
+            name: "__typeql_fact_identity".into(),
+        })?;
+        let aggregate = self.independent(|view| view.expression(owner, formula, expression))?;
+        let mut aggregate = self.expressions.get(aggregate).ok_or("missing cube aggregate")?.clone();
+        let crate::formula::Expression::Aggregate { dimensions, .. } = &mut aggregate else {
+            return Err("expected a cube aggregate".into());
+        };
+        *dimensions = group.dimensions.clone();
+        let value = self.allocate(aggregate)?;
+        self.allocate(crate::formula::Expression::MetricRelation {
+            meta: Default::default(), parent, key, value, value_source: FormulaSource::Data(Box::new(group)),
+        })
+    }
+    fn tuple_element(&mut self, tuple: usize, index: usize, kind: &str) -> Result<usize> {
+        use crate::formula::Expression;
+        let index = self.allocate(Expression::Literal { meta: Default::default(), value: index.into() })?;
+        self.allocate(Expression::Call {
+            meta: Default::default(), name: format!("tuple_element_{kind}"), arguments: vec![tuple, index],
+        })
+    }
+    fn cube_transport(
+        &mut self, cell: &CellId, domain: &Type, schema: &super::CubeSchema, entries: &mut Vec<crate::sql::Entry>,
+    ) -> Result<serde_json::Value> {
+        use crate::formula::Expression;
+        let identity = self.cell(cell)?;
+        let mut axes = Vec::new();
+        for (index, (role, definition)) in schema.roles.iter().enumerate() {
+            let axis = self.tuple_element(identity, index + 1, "any")?;
+            let key = super::aggregate::axis_column(index);
+            let grouping = definition.rolled.then(|| super::aggregate::grouping_column(index));
+            if entries.iter().any(|entry| entry.name == key || grouping.as_ref() == Some(&entry.name)) {
+                return Err("visible metric conflicts with reserved cube transport column".into());
+            }
+            let projection = self.tuple_element(axis, 1, "any")?;
+            let expression = self.allocate(Expression::Call {
+                meta: Default::default(), name: "to_json".into(), arguments: vec![projection],
+            })?;
+            entries.push(crate::sql::Entry { name: key.clone(), expression });
+            if let Some(name) = &grouping {
+                let expression = self.tuple_element(axis, 0, "number")?;
+                entries.push(crate::sql::Entry { name: name.clone(), expression });
+            }
+            axes.push(serde_json::json!({"role":role,"key":key,"grouping":grouping}));
+        }
+        Ok(serde_json::json!({"branches":[],"cube":{"schema":domain.hash()?,"axes":axes}}))
+    }
+    fn cube_level(
+        &mut self, source: &Source, formula: &CellFormula, metric: &CellId, present: &BTreeSet<String>,
+    ) -> Result<model::Source> {
+        use crate::formula::{Expression, Operator};
+        let key = self.source_key(source, formula)?;
+        let id = if let Some(id) = self.nominal_plans.get(&key) {
+            *id
+        } else {
+            Self::checked(formula, metric)?;
+            let (formula, value) = self.load(metric)?;
+            let super::values::StaticType::Metric(dtype) = value.r#type else { return Err("cube level requires a metric".into()); };
+            let Type::Cube(schema) = dtype.domain else { return Err("cube level requires a cube metric".into()); };
+            let Value::Metric(plan) = value.value else { return Err("cube level requires a metric".into()); };
+            let population = self.source(metric, &formula, &plan.source)?;
+            let input = population.plan().ok_or("cube level has no input")?;
+            let identity = self.allocate(Expression::Field {
+                meta: Default::default(), plan: input, name: "__typeql_fact_identity".into(),
+            })?;
+            let mut axes = Vec::new();
+            let mut conditions = population.dimension_filter.into_iter().collect::<Vec<_>>();
+            for (index, role) in schema.roles.keys().enumerate() {
+                let present = present.contains(role);
+                let axis = self.tuple_element(identity, index + 1, "any")?;
+                if present { axes.push(self.tuple_element(axis, 1, "any")?); }
+                let flag = self.tuple_element(axis, 0, "number")?;
+                let expected = self.allocate(Expression::Literal {
+                    meta: Default::default(), value: usize::from(!present).into(),
+                })?;
+                conditions.push(self.allocate(Expression::Compare {
+                    meta: Default::default(), operator: Operator::Equal, left: flag, right: expected,
+                })?);
+            }
+            let mut keys = axes.into_iter();
+            let id_value = if let Some(first) = keys.next() {
+                keys.try_fold(first, |left, right| self.allocate(Expression::Call {
+                    meta: Default::default(), name: "tuple".into(), arguments: vec![left, right],
+                }))?
+            } else {
+                self.unit_value()?
+            };
+            let value = self.independent(|view| view.cell(metric))?;
+            let id = self.plan("project", None, None, None, id_value)?;
+            let plan = &mut self.plans[id - 1];
+            plan.name = "CubeLevel".into();
+            plan.input = Some(input);
+            plan.conditions = conditions;
+            plan.schema.push(model::Column {
+                name: super::aggregate::LEVEL_VALUE.into(), kind: "variant".into(),
+                nullable: true, unique: false, physical: None, expression: Some(value),
+                formula: Some(value), unused: false, value_type: None, type_key: None, description: None,
+            });
+            self.nominal_plans.insert(key.clone(), id);
+            id
+        };
+        Ok(model::Source { tag: "plan".into(), id: Some(id), key: Some(key), ..Default::default() })
     }
     fn source(
         &mut self,
@@ -826,6 +1054,8 @@ where
                     ..Default::default()
                 })
             }
+            Source::Cube { .. } => self.cube_population(owner, formula, source),
+            Source::CubeLevel { metric, present } => self.cube_level(source, formula, metric, present),
         }
     }
 }

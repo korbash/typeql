@@ -69,12 +69,21 @@ describe("Semantic SQL compiler", function()
   -- Saved catalog SQL behavior is active in declarations_api; removed data-read,
   -- p:values or inferred-from-rows constructors are not a second public API.
 
-  it.skip("preserves the level of nested cube subtotals","step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
-    local fixture = require("spec.sql_fixtures")()
-    local sql = fixture.project:compile_sql(fixture.queries.nested_cube)
-    expect.equal(select(2, sql:gsub("CUBE%(", "")), 1)
+  it("preserves the level of nested cube subtotals", function()
+    local Reading=require('spec.cube_support')('per_sensor')
+    local by={site=Reading.country:cube(),sensor=Reading.sensor}
+    local measures=tq.file_namespace('sensor_counts')
+    local Rows=tq.cube{namespace=measures,by=by,metrics={readings=Reading:count{by=by}}}
+    local groups=Rows.with_namespace(measures)
+    local selected=Rows:filter(groups.site:is()).with_namespace(measures)
+    local total=tq.Unit.with_namespace(tq.file_namespace('all_sites'))
+    total.sensors=selected:count()
+    total.repeat_sensors=selected.readings:gte(2):sum()
+    local sql=tq.compile_sql(total)
+    expect.contains(sql, "CUBE(")
     expect.contains(sql, "GROUPING(")
-    expect.contains(sql, '"__level_1"."__grouping_1"')
+    expect.contains(sql, "IS NULL")
+    expect.contains(sql, "COUNT(1)")
   end)
 
 

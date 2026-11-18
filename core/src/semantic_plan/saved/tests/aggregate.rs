@@ -1,4 +1,149 @@
 use super::*;
+
+#[test]
+fn cube_types_keep_named_roles_and_distinguish_levels_from_their_keys() {
+    let (mut types, user) = setup();
+    types.insert("Unit".into(), Type::Base(crate::semantic_plan::identity::BaseIdentity::Builtin(
+        crate::semantic_plan::identity::BuiltinKind::Unit,
+    )));
+    let mut evaluator = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let deals = domain(&mut cells, &user);
+    let buyer = constant(&mut cells, &deals, &user, &user, 1);
+    let seller = constant(&mut cells, &deals, &user, &user, 2);
+    let amount = constant(&mut cells, &deals, &user, &types["Integer"], 4);
+    let roll = |cells: &mut Cells, evaluator: &mut Evaluator, key| {
+        let formula = CellFormula {
+            operation: "call".into(), inputs: vec![CellInput::Cell(key)],
+            literals: json!({"method":"cube","arguments":[]}),
+        };
+        let result = evaluate(evaluator, &formula, cells);
+        insert(cells, formula, result)
+    };
+    let buyer_rolled = roll(&mut cells, &mut evaluator, buyer.clone());
+    let seller_rolled = roll(&mut cells, &mut evaluator, seller.clone());
+    let alias_formula = CellFormula {
+        operation: "lookup-read".into(), inputs: vec![CellInput::Cell(buyer_rolled.clone())],
+        literals: json!({"lookup":{"method":"value"}}),
+    };
+    let alias_value = evaluate(&mut evaluator, &alias_formula, &cells);
+    let alias = insert(&mut cells, alias_formula, alias_value);
+    let aggregate = |cells: &mut Cells, evaluator: &mut Evaluator, method, first, second, named| {
+        let entries = if named {
+            json!({"s:buyer":{"input":1},"s:seller":{"input":2}})
+        } else {
+            json!({"n:1":{"input":1},"n:2":{"input":2}})
+        };
+        let formula = CellFormula {
+            operation: "call".into(),
+            inputs: vec![amount.clone(), first, second].into_iter().map(CellInput::Cell).collect(),
+            literals: json!({"method":method,"arguments":[{"kind":"table","entries":
+                {"s:by":{"kind":"table","entries":entries}}}]}),
+        };
+        let result = evaluate(evaluator, &formula, cells);
+        result.validate_inputs(&formula).unwrap();
+        insert(cells, formula, result)
+    };
+    let total = aggregate(&mut cells, &mut evaluator, "sum", buyer_rolled.clone(), seller_rolled.clone(), true);
+    let average = aggregate(&mut cells, &mut evaluator, "avg", seller_rolled.clone(), buyer_rolled.clone(), true);
+    let aliased = aggregate(&mut cells, &mut evaluator, "sum", alias, seller_rolled.clone(), true);
+    let partial = aggregate(&mut cells, &mut evaluator, "sum", buyer.clone(), seller_rolled.clone(), true);
+    let other_partial = aggregate(&mut cells, &mut evaluator, "sum", buyer_rolled.clone(), seller.clone(), true);
+    let detail = aggregate(&mut cells, &mut evaluator, "sum", buyer, seller, false);
+    let user_key = user.restore(&mut evaluator.sets).unwrap();
+    let string_key = types["String"].restore(&mut evaluator.sets).unwrap();
+    let combined = |engine: &mut crate::sets::Engine, left, right| {
+        let key = engine.combine("union", left, right).unwrap();
+        Type::capture(engine, &key).unwrap()
+    };
+    let keys = [
+        combined(&mut evaluator.sets, &user_key, &string_key),
+        combined(&mut evaluator.sets, &string_key, &user_key),
+    ].map(|dtype| {
+        let key = constant(&mut cells, &deals, &user, &dtype, 3);
+        roll(&mut cells, &mut evaluator, key)
+    });
+    let typed = aggregate(&mut cells, &mut evaluator, "sum", buyer_rolled.clone(), keys[0].clone(), true);
+    let commuted = aggregate(&mut cells, &mut evaluator, "sum", buyer_rolled.clone(), keys[1].clone(), true);
+    let role_type_changed = aggregate(&mut cells, &mut evaluator, "sum", keys[0].clone(), buyer_rolled.clone(), true);
+    let cube_domain = |cells: &Cells, cell: &CellId| {
+        let StaticType::Metric(dtype) = &cells[cell].1.r#type else { panic!("{:?}", cells[cell]); };
+        dtype.domain.clone()
+    };
+    let schema = cube_domain(&cells, &total);
+    let Type::Cube(cube) = &schema else { panic!("expected cube"); };
+    assert_eq!(cube.roles.keys().map(String::as_str).collect::<Vec<_>>(), vec!["buyer", "seller"]);
+    for axis in cube.roles.values() {
+        assert!(axis.rolled);
+        assert_eq!(axis.dtype.hash().unwrap(), user.hash().unwrap());
+    }
+    assert_eq!(schema.hash().unwrap(), cube_domain(&cells, &average).hash().unwrap());
+    assert_eq!(schema.hash().unwrap(), cube_domain(&cells, &aliased).hash().unwrap());
+    assert_ne!(schema.hash().unwrap(), cube_domain(&cells, &typed).hash().unwrap());
+    assert_eq!(cube_domain(&cells, &typed).hash().unwrap(), cube_domain(&cells, &commuted).hash().unwrap());
+    assert_ne!(cube_domain(&cells, &typed).hash().unwrap(), cube_domain(&cells, &role_type_changed).hash().unwrap());
+    assert_ne!(cube_domain(&cells, &partial).hash().unwrap(), cube_domain(&cells, &other_partial).hash().unwrap());
+    let cube_key = schema.restore(&mut evaluator.sets).unwrap();
+    for other in [&user, &cube_domain(&cells, &detail), &types["Unit"]] {
+        let key = other.restore(&mut evaluator.sets).unwrap();
+        assert!(evaluator.sets.disjoint(&cube_key, &key).unwrap());
+    }
+
+    let project = |cells: &mut Cells, evaluator: &mut Evaluator, operation: &str, input: &CellId, literals| {
+        let formula = CellFormula { operation: operation.into(), inputs: vec![CellInput::Cell(input.clone())], literals };
+        let result = evaluate(evaluator, &formula, cells);
+        result.validate_inputs(&formula).unwrap();
+        insert(cells, formula, result)
+    };
+    let population = CellFormula {
+        operation: "cube-population".into(),
+        inputs: vec![CellInput::Cell(buyer_rolled), CellInput::Cell(seller_rolled)],
+        literals: json!({"by":{"kind":"table","entries":{"s:seller":{"input":1},"s:buyer":{"input":0}}}}),
+    };
+    let population_value = evaluate(&mut evaluator, &population, &cells);
+    population_value.validate_inputs(&population).unwrap();
+    let rows = insert(&mut cells, population, population_value);
+    let buyer_axis = project(&mut cells, &mut evaluator, "cube-axis", &rows, json!("buyer"));
+    let seller_axis = project(&mut cells, &mut evaluator, "cube-axis", &rows, json!("seller"));
+    let row_level = project(&mut cells, &mut evaluator, "cube-level", &rows, json!(null));
+    assert_ne!(buyer_axis, seller_axis);
+    let (Value::Metric(plan), StaticType::Metric(dtype)) = (&cells[&buyer_axis].1.value, &cells[&buyer_axis].1.r#type) else {
+        panic!("{:?}", cells[&buyer_axis]);
+    };
+    assert!(plan.properties.nullable);
+    assert_eq!(dtype.domain.hash().unwrap(), schema.hash().unwrap());
+    let Value::Metric(row_level_plan) = &cells[&row_level].1.value else { panic!("expected level projection"); };
+    assert!(!row_level_plan.properties.nullable);
+    assert!(matches!(&cells[&row_level].1.r#type, StaticType::Metric(dtype)
+        if matches!(&dtype.result, Type::CubeLevel(Some(roles)) if roles.len()==2 && roles.values().all(|rolled| *rolled))));
+    let level_member = CellFormula {
+        operation: "member".into(),
+        inputs: vec![CellInput::Cell(rows.clone()), CellInput::Cell(row_level)],
+        literals: json!({}),
+    };
+    let level_value = evaluate(&mut evaluator, &level_member, &cells);
+    let level_member = insert(&mut cells, level_member, level_value);
+    let buyer_level = project(&mut cells, &mut evaluator, "cube-level-on-keys", &total, json!(["buyer"]));
+    let total_level = project(&mut cells, &mut evaluator, "cube-level-on-keys", &total, json!([]));
+    assert_eq!(cube_domain(&cells, &buyer_level).hash().unwrap(), user.hash().unwrap());
+    assert_eq!(cube_domain(&cells, &total_level).hash().unwrap(), types["Unit"].hash().unwrap());
+    let compile = |id: &CellId| {
+        let graph = crate::semantic_plan::presentation::graph(id, "fact", "snowflake",
+            |id| Ok(cells[id].clone()), |_, _| Ok(serde_json::from_value::<crate::model::Plan>(json!({
+                "id":0,"tag":"values","name":"empty_deals","schema":[],"rows":[]
+            })).unwrap())).unwrap();
+        let result = crate::sql::compile_graph(graph).unwrap();
+        result["sql"].as_str().unwrap().to_owned()
+    };
+    let population_sql = compile(&rows);
+    assert!(population_sql.contains("COUNT(1)") && population_sql.contains("GROUPING("), "{population_sql}");
+    let level_sql = compile(&total_level);
+    assert!(level_sql.contains(" = 1") && level_sql.contains("GROUPING("), "{level_sql}");
+    let level_projection_sql = compile(&level_member);
+    for part in ["ARRAY_CONSTRUCT_COMPACT(", "GROUPING(", "'buyer'", "'seller'"] {
+        assert!(level_projection_sql.contains(part), "{level_projection_sql}");
+    }
+}
 #[test]
 fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_pair_inputs() {
     let (mut types, item) = setup();

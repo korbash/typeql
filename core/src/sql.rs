@@ -780,6 +780,7 @@ impl Compiler {
             "to_timestamp" => format!("TO_TIMESTAMP_TZ({})", args.join(", ")),
             "convert_timezone" => format!("CONVERT_TIMEZONE({}, {})", arg(1), arg(0)),
             "tuple" => format!("ARRAY_CONSTRUCT({})", args.join(", ")),
+            "compact_tuple" => format!("ARRAY_CONSTRUCT_COMPACT({})", args.join(", ")),
             "utc_date" => format!(
                 "TO_TIMESTAMP_TZ(TO_CHAR({}, 'YYYY-MM-DD') || ' 00:00:00 +00:00')",
                 arg(0)
@@ -803,11 +804,13 @@ impl Compiler {
                 arg(1),
                 arg(0)
             ),
-            _ if name.starts_with("tuple_left_") || name.starts_with("tuple_right_") => {
+            _ if name.starts_with("tuple_left_") || name.starts_with("tuple_right_") || name.starts_with("tuple_element_") => {
                 let (index, kind) = if let Some(kind) = name.strip_prefix("tuple_left_") {
-                    (0, kind)
+                    ("0".into(), kind)
+                } else if let Some(kind) = name.strip_prefix("tuple_element_") {
+                    (arg(1), kind)
                 } else {
-                    (1, name.strip_prefix("tuple_right_").unwrap())
+                    ("1".into(), name.strip_prefix("tuple_right_").unwrap())
                 };
                 let value = format!("GET({}, {index})", arg(0));
                 let target = match kind {
@@ -1127,7 +1130,7 @@ impl Compiler {
         }
         let sql = {
             match p.tag.as_str() {
-                "result" => {
+                "result" | "cube" => {
                     let entries = selected
                         .iter()
                         .map(|c| {
@@ -1137,10 +1140,12 @@ impl Compiler {
                             })
                         })
                         .collect::<Result<Vec<_>>>()?;
-                    self.compile_entries(
-                        entries,
-                        p.result_source.clone().ok_or("result plan has no source")?,
-                    )?
+                    let source = p.result_source.clone().ok_or("result plan has no source")?;
+                    if p.tag == "cube" {
+                        self.compile_cube_rows(entries, source)?
+                    } else {
+                        self.compile_entries(entries, source)?
+                    }
                 }
                 "cross" => {
                     let left = p.left.ok_or("cross plan has no left input")?;
@@ -1430,13 +1435,17 @@ impl Compiler {
         }
         if !dimensions.is_empty() {
             let mut groups = Vec::new();
+            let mut rolled = Vec::new();
             for id in dimensions {
                 let rendered = self.render(*id, r)?;
-                groups.push(if self.expr(*id)?.tag() == "cube" {
-                    format!("CUBE({rendered})")
+                if self.expr(*id)?.tag() == "cube" {
+                    rolled.push(rendered);
                 } else {
-                    rendered
-                });
+                    groups.push(rendered);
+                }
+            }
+            if !rolled.is_empty() {
+                groups.push(format!("CUBE({})", rolled.join(", ")));
             }
             tail.push(format!("GROUP BY {}", groups.join(", ")));
         }
@@ -1632,6 +1641,19 @@ impl Compiler {
         } else {
             self.nested(entries, plan, outer, inner, self.graph.export_grouping)
         }
+    }
+    fn compile_cube_rows(&mut self, mut entries: Vec<Entry>, source: Source) -> Result<String> {
+        // Keep the no-axis group even when the filtered input is empty and
+        // the population has no selected observation metrics.
+        let metric = self.graph.expressions.add(Expression::Literal {
+            meta: Default::default(), value: 1.into(),
+        })?;
+        let expression = self.graph.expressions.add(Expression::Aggregate {
+            meta: crate::formula::Metadata { dimension_filter: source.dimension_filter, ..Default::default() },
+            name: "count".into(), metric, dimensions: source.dimensions.clone(), metric_source: None,
+        })?;
+        entries.push(Entry { name: "__typeql_group_exists".into(), expression });
+        self.compile_entries(entries, source)
     }
     fn parameters(&mut self) -> Result<Vec<Value>> {
         let mut collector = Parameters {

@@ -37,4 +37,14 @@ end
 function M.unused(dtype,options)
   options=options or {};options.unused=true;return M.returns(dtype,options)
 end
+--- Create cube rows with named axes, a level metric and named aggregates.
+M.cube = require('typeql.native').file_access(function(path, options)
+  assert(require('typeql.util').is_plain(options), 'cube expects an options table')
+  for name in pairs(options) do
+    assert(name=='namespace' or name=='by' or name=='metrics', 'unknown cube option '..tostring(name))
+  end
+  local ns=require('typeql.namespaces').state(options.namespace)
+  assert(ns and ns.name, 'cube requires a publication namespace')
+  return require('typeql.runtime.declarations').build_cube(options.by,options.metrics,options.namespace,path)
+end)
 return M

@@ -139,6 +139,18 @@ fn render_uncached(
         return Ok(Form::leaf(dtype, "false | true".into()));
     }
     match n.tag.as_str() {
+        "cube-level" => Ok(Form::leaf(dtype, "CubeLevel".into())),
+        "refinement" if n.predicate == "cube-roles" => {
+            Ok(Form::leaf(dtype, "CubeLevel".into()))
+        }
+        "cube" => {
+            let mut labels = Vec::new();
+            for (axis, optional) in n.fields.iter().zip(n.schema.bytes()) {
+                let part = render(engine, &axis.dtype, aliases, boolean, names, memo, declared_names)?;
+                labels.push(format!("{}: {}{}", axis.name, part.name, if optional == b'1' { "?" } else { "" }));
+            }
+            Ok(Form::leaf(dtype, format!("CubeRow({})", labels.join(", "))))
+        }
         "union" => {
             let mut choices = Vec::new();
             let mut covered = HashSet::new();

@@ -535,6 +535,11 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
                     .map(|dim| self.expression(dim))
                     .collect::<Result<_>>()?,
             },
+            Source::Cube { input, axes, schema } => Source::Cube {
+                input: Box::new(self.source(*input)?),
+                axes: axes.into_iter().map(|axis| self.expression(axis)).collect::<Result<_>>()?,
+                schema,
+            },
             source => source,
         })
     }

@@ -14,7 +14,6 @@ pub(crate) enum Operation {
     #[serde(skip_deserializing)]
     Choose,
     Window,
-    Cube,
     Top,
 }
 impl Operation {
@@ -32,7 +31,6 @@ impl Operation {
             Self::Call => "call",
             Self::Choose => "choose",
             Self::Window => "window",
-            Self::Cube => "cube",
             Self::Top => "top",
         }
     }
@@ -212,9 +210,7 @@ fn group_dimension(m: &Operand, r: &Operand) -> Result<bool> {
         if crate::arena::keys(&[json!(id)])?[0] == key {
             return Ok(true);
         }
-        if (node["tag"] == "cube" || node["tag"] == "top")
-            && crate::arena::keys(&[node["value"].clone()])?[0] == key
-        {
+        if node["tag"] == "top" && crate::arena::keys(&[node["value"].clone()])?[0] == key {
             return Ok(true);
         }
     }
@@ -299,7 +295,6 @@ pub(crate) fn apply(
             parents.extend(partition.clone());
             parents.extend(ordering.clone());
         }
-        Operation::Cube => {}
         Operation::Top => {
             let by = argument(&args[0], None, &receiver, s, true)?;
             let other = argument(&args[1], Some(&json!(receiver.dtype)), &receiver, s, true)?;
@@ -325,7 +320,6 @@ pub(crate) fn apply(
             Operation::Window => {
                 json!({"tag":"window","name":options["window"],"metric":value,"arguments":if options["window"]=="row_number"{vec![]}else{vec![json!({"tag":"literal","value":offset})]},"partition_by":partition.iter().map(|m|json!(m.expression)).collect::<Vec<_>>(),"order_by":ordering.iter().map(|m|json!(m.expression)).collect::<Vec<_>>()})
             }
-            Operation::Cube => json!({"tag":"cube","value":value}),
             Operation::Top => {
                 json!({"tag":"top","value":value,"by":ids[1],"other":ids[2],"limit":limit,"input_source":json!(receiver.source)})
             }

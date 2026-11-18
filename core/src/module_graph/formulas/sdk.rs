@@ -138,6 +138,7 @@ impl Graph {
             "enumeration" => self.enumeration(record),
             "membership_check" => self.sdk_check(record),
             "pair" | "tuple" => self.product_value(record),
+            "cube_population" | "cube_axis" | "cube_level" => self.product_value(record),
             "fact" | "defined" | "witness" | "membership" => self.support(record),
             name => Err(format!("unknown SDK combinator {name}").into()),
         }

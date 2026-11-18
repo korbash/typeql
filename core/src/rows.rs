@@ -211,10 +211,6 @@ pub(crate) fn view(request: &Value) -> Result<Value> {
     )
 }
 
-#[derive(serde::Deserialize)]
-struct GroupBranch {
-    flags: std::collections::BTreeMap<String, u64>,
-}
 fn grouping_request(source: &Value, semantics: &Value) -> Result<Value> {
     fn add(source: &Value, sources: &mut Vec<Value>, plans: &mut HashSet<u64>) -> Result<usize> {
         if source.is_null() {
@@ -252,10 +248,7 @@ fn grouping_request(source: &Value, semantics: &Value) -> Result<Value> {
                 .as_u64()
                 .ok_or("missing grouping metric handle")?;
             let m = crate::catalog::metric_data(handle)?;
-            let n = crate::arena::node(
-                expression.as_u64().ok_or("invalid grouping expression")? as usize
-            )?;
-            dimensions.push(json!({"id":crate::arena::keys(std::slice::from_ref(expression))?[0],"type":m.returns,"tag":n["tag"]}));
+            dimensions.push(json!({"id":crate::arena::keys(std::slice::from_ref(expression))?[0],"type":m.returns}));
         }
         sources[id - 1]["dimensions"] = json!(dimensions);
         Ok(id)
@@ -275,17 +268,7 @@ pub(crate) fn grouping(request: &Value) -> Result<Value> {
         &request["source"],
         &request["semantics"],
     )?)?;
-    let mut domain = "0".to_owned();
-    crate::context::with_sets(|e| {
-        for b in branches["value"].as_array().into_iter().flatten() {
-            domain = e.combine(
-                "union",
-                &domain,
-                b["type"].as_str().ok_or("missing branch type")?,
-            )?;
-        }
-        Ok(())
-    })?;
+    let domain = branches["value"][0]["type"].as_str().unwrap_or("0");
     let domain =
         crate::set_requests::evaluate(&json!({"method":"union","left":domain,"right":"0"}))?;
     Ok(json!({"branches":branches,"domain":domain}))
@@ -305,89 +288,25 @@ pub(crate) fn project_group(request: &Value) -> Result<Value> {
     if source["tag"] != "group" || r.path.is_empty() {
         return Ok(Value::Null);
     }
-    let grouped = crate::set_requests::evaluate(&grouping_request(source, &r.semantics)?)?;
-    let branches: Vec<GroupBranch> = serde_json::from_value(grouped["value"].clone())
-        .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
     let dimensions: Vec<u64> = serde_json::from_value(source["dimension_metrics"].clone())
         .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
-    let mut target = "0".to_owned();
-    let mut cases = Vec::new();
-    let mut parents = vec![r.receiver];
-    let null = r.semantics["null"]
-        .as_str()
-        .ok_or("missing null dimension")?;
-    let mut direct = None;
-    for branch in branches {
-        let mut indices: Vec<_> = (0..dimensions.len())
-            .filter(|i| branch.flags.get(&format!("__typeql_grouping_{}", i + 1)) != Some(&1))
-            .collect();
-        for side in &r.path {
-            if indices.len() < 2 {
-                indices.clear();
-                break;
-            }
-            match side.as_str() {
-                "right" => indices = vec![*indices.last().unwrap()],
-                _ => {
-                    indices.pop();
-                }
-            }
+    let mut components = dimensions.as_slice();
+    for side in &r.path {
+        if components.len() < 2 {
+            return Ok(Value::Null);
         }
-        if indices.len() != 1 {
-            continue;
-        }
-        let metric = crate::catalog::metric_data(dimensions[indices[0]])?;
-        let value = metric.expression.ok_or("missing grouping formula")?;
-        let mut condition = None;
-        for (index, dimension) in dimensions.iter().enumerate() {
-            if let Some(flag) = branch
-                .flags
-                .get(&format!("__typeql_grouping_{}", index + 1))
-            {
-                let d = crate::catalog::metric_data(*dimension)?;
-                let node = crate::arena::node(d.expression.ok_or("missing cube formula")?)?;
-                if node["tag"] != "cube" {
-                    return Err("grouping flag requires a cube key".into());
-                }
-                let grouping =
-                    crate::arena::put(json!({"tag":"grouping_flag","value":node["value"]}))?;
-                let literal = crate::arena::put(json!({"tag":"literal","value":flag}))?;
-                let check = crate::arena::put(
-                    json!({"tag":"compare","operator":"=","left":grouping,"right":literal}),
-                )?;
-                condition = Some(if let Some(previous) = condition {
-                    crate::arena::put(
-                        json!({"tag":"boolean","operator":"AND","left":previous,"right":check}),
-                    )?
-                } else {
-                    check
-                });
-            }
-        }
-        crate::context::with_sets(|e| {
-            let negated = e.negate(null)?;
-            let nonnull = e.combine("intersection", &metric.returns, &negated)?;
-            target = e.combine("union", &target, &nonnull)?;
-            Ok(())
-        })?;
-        parents.push(metric.id);
-        if let Some(condition) = condition {
-            cases.push(json!({"when":condition,"then_value":value}));
-        } else {
-            direct = Some(value);
-            break;
-        }
+        let (last, left) = components.split_last().unwrap();
+        components = if side == "right" { std::slice::from_ref(last) } else { left };
     }
-    if direct.is_none() && cases.is_empty() {
+    let [component] = components else {
         return Ok(Value::Null);
-    }
-    let expression = if let Some(value) = direct {
-        value
-    } else {
-        target = crate::context::with_sets(|e| e.combine("union", &target, null))?;
-        let fallback = crate::arena::put(json!({"tag":"null"}))?;
-        crate::arena::put(json!({"tag":"case","branches":cases,"default":fallback}))?
     };
+    let metric = crate::catalog::metric_data(*component)?;
+    let expression = metric.expression.ok_or("missing grouping formula")?;
+    let target = crate::context::with_sets(|sets| {
+        crate::set_ops::nonnull(sets, &metric.returns, r.semantics["null"].as_str().ok_or("missing null dimension")?)
+    })?;
+    let parents = [r.receiver, *component];
     let mut scalar = r.semantics.clone();
     scalar["method"] = json!("scalar_result");
     scalar["left"] = json!(target);

@@ -53,7 +53,6 @@ impl Graph {
             if basic.default_zero && args.is_empty() {args=vec![json!({"kind":"number","value":0})];}
             basic.operation.transport()
         } else {match name {
-            "cube" => ("cube", json!({})),
             "top" => {
                 let entries = &arguments.first().ok_or("top expects options")?["entries"];
                 args.clear();

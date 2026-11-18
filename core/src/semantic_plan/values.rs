@@ -29,6 +29,12 @@ pub(crate) enum Source {
         input: Box<Source>,
         dimensions: Vec<ExpressionPlan>,
     },
+    Cube {
+        input: Box<Source>,
+        axes: Vec<ExpressionPlan>,
+        schema: super::CubeSchema,
+    },
+    CubeLevel { metric: CellId, present: BTreeSet<String> },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct MetricType {
@@ -173,7 +179,7 @@ impl Source {
         match self {
             Source::Read { .. } => true,
             Source::Filter { .. } => true,
-            Source::Group { .. } => include_groups,
+            Source::Group { .. } | Source::Cube { .. } | Source::CubeLevel { .. } => include_groups,
             Source::Union(parts) => parts.iter().any(|part|part.dynamic_population(include_groups)),
             Source::Product { left, right } => left.dynamic_population(include_groups) || right.dynamic_population(include_groups),
             _ => false,
@@ -183,13 +189,14 @@ impl Source {
         match self {
             Source::Unit | Source::Read { .. } | Source::Nominal { .. } => Ok(()),
             Source::Input(id) => visit(id),
+            Source::CubeLevel { metric, .. } => visit(metric),
             Source::Union(parts) => {for part in parts {part.visit_inputs(visit)?;} Ok(())},
             Source::Product { left, right } => {left.visit_inputs(visit)?;right.visit_inputs(visit)},
             Source::Filter { input, predicate } => {
                 input.visit_inputs(visit)?;
                 predicate.visit_inputs(visit)
             }
-            Source::Group { input, dimensions } => {
+            Source::Group { input, dimensions } | Source::Cube { input, axes: dimensions, .. } => {
                 input.visit_inputs(visit)?;
                 for expr in dimensions {
                     expr.visit_inputs(visit)?;
@@ -264,7 +271,7 @@ pub(crate) fn resolve_source(
                 active.remove(id);
                 Ok(resolved)
             }
-            Source::Unit | Source::Read { .. } | Source::Nominal { .. } => Ok(source.clone()),
+            Source::Unit | Source::Read { .. } | Source::Nominal { .. } | Source::CubeLevel { .. } => Ok(source.clone()),
             Source::Union(parts) => {
                 let mut normalized=Vec::new();
                 for part in parts {
@@ -288,6 +295,11 @@ pub(crate) fn resolve_source(
             Source::Group { input, dimensions } => Ok(Source::Group {
                 input: Box::new(walk(input, formula, fetch, active)?),
                 dimensions: dimensions.clone(),
+            }),
+            Source::Cube { input, axes, schema } => Ok(Source::Cube {
+                input: Box::new(walk(input, formula, fetch, active)?),
+                axes: axes.clone(),
+                schema: schema.clone(),
             }),
         }
     }
@@ -439,7 +451,7 @@ mod tests {
 
 /// Lossless comparison data for this computation only. It is never serialized
 /// or persisted, and cannot establish freshness or validate a saved name.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ResolvedSourceKey {
     bytes: Vec<u8>,
     unit: bool,

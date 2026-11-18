@@ -290,12 +290,12 @@ function M.declare(domain,name,returns,options,namespace,path)
   spec.namespace=publication_namespace(namespace);spec.access_path=path
   return M.metric(require('typeql.project').implicit(),domain,name,returns,spec)
 end
-function M.publish_metric(domain,name,value,namespace,path)
+function M.publish_metric(domain,name,value,namespace,path,cube_measure)
   local D=require('typeql.dimensions.core');assert(D.sets.is(domain),'metric receiver must be a dimension')
   local p=require('typeql.project').implicit()
   local expression=D.is(value) and value or M.literal(value,p)
   local ref=token()
-  append{kind='formula',declaration=true,ref=ref,project=M.reference(p),namespace=publication_namespace(namespace),
+  append{kind='formula',declaration=true,ref=ref,project=M.reference(p),namespace=publication_namespace(namespace),cube_measure=cube_measure,
     access_path=path,domain=M.reference(domain),name=name,formula={reference=M.reference(expression)},location=location()}
 end
 function M.metric(project,domain,name,returns,options,schema_field)
@@ -436,6 +436,39 @@ local function argument(value)
   assert(type(value)=='string' or type(value)=='number' or type(value)=='boolean','expected scalar expression')
   return {kind=type(value),value=N.scalar(value)}
 end
+function M.build_cube(by,metrics,namespace,path)
+  local function named(value,kind)
+    assert(require('typeql.util').is_plain(value),'cube '..kind..' require a named table')
+    local names={}
+    for name in pairs(value) do
+      assert(type(name)=='string' and name:match('^[%a_][%w_]*$'),'invalid cube '..kind..' name')
+      assert(name~='level','cube reserves the level metric')
+      names[#names+1]=name
+    end
+    table.sort(names)
+    return names
+  end
+  local roles=named(by,'roles')
+  local measures=named(metrics,'metrics')
+  assert(#roles>0,'cube requires named roles')
+  for _,name in ipairs(measures) do
+    assert(by[name]==nil,'cube metric conflicts with role '..name)
+  end
+  local D=require('typeql.dimensions.core')
+  local project=D.state(by[roles[1]]).project
+  local rows=node('sdk',project,{name='cube_population',by=argument(by),label='CubeRow',dimension_result=true,row_fields=false})
+  local reference=M.reference(rows)
+  for _,role in ipairs(roles) do
+    local projection=node('sdk',project,{name='cube_axis',value=reference,role=role})
+    M.publish_metric(rows,role,projection,namespace,path)
+  end
+  local level=node('sdk',project,{name='cube_level',value=reference})
+  M.publish_metric(rows,'level',level,namespace,path)
+  for _,name in ipairs(measures) do
+    M.publish_metric(rows,name,metrics[name],namespace,path,true)
+  end
+  return rows
+end
 function M.literal(value,project)
   return node('sdk',project,{name='literal',value=argument(value)})
 end
@@ -457,7 +490,8 @@ local function qualified_scope(value,project,path)
 end
 function M.compile(dimension)
   local D=require('typeql.dimensions.core')
-  local project=D.state(dimension).project or require('typeql.project').implicit()
+  local owner=D.stored_owner(dimension) or (D.is_expr(dimension) and D.state(dimension))
+  local project=owner and owner.project or require('typeql.project').implicit()
   return N.request{operation='compile',method='dimension',value=M.reference(dimension),scope=qualified_scope(dimension,project)}
 end
 function M.materialized_as(dimension,storage,path)

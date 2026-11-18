@@ -242,6 +242,23 @@ impl Graph {
         use crate::storage::CellInput::Cell;
         let operation=text(&record["kind"])?;
         let (inputs,literals)=match operation {
+            "sdk" if record["name"] == "cube_population" => {
+                let mut inputs = Vec::new();
+                let by = self.argument_formula(&record["by"], &mut inputs)?;
+                return Ok(CellFormula {
+                    operation: "cube-population".into(),
+                    inputs: inputs.into_iter().map(Cell).collect(),
+                    literals: json!({"by": by}),
+                });
+            }
+            "sdk" if matches!(record["name"].as_str(), Some("cube_axis"|"cube_level")) => {
+                let axis = record["name"] == "cube_axis";
+                return Ok(CellFormula {
+                    operation: if axis { "cube-axis" } else { "cube-level" }.into(),
+                    inputs: vec![Cell(self.reference_cell(&record["value"])?)],
+                    literals: if axis { record["role"].clone() } else { Value::Null },
+                });
+            }
             "sdk" if matches!(record["name"].as_str(),Some("pair"|"tuple"))=> {
                 let mut inputs=Vec::new();
                 let mut values=record["values"].as_array().ok_or("product expects components")?.clone();
@@ -311,7 +328,11 @@ impl Graph {
                 let body=if let Some(reference)=record["formula"].get("reference") {self.reference_cell(reference)?} else {self.literal(&record["formula"],&self.expression(&record["domain"])?)?.2};
                 let mut inputs=vec![Cell(domain),Cell(body)];
                 if let Some(returns)=record.get("returns").filter(|returns|!returns.is_null()) {inputs.push(Cell(self.type_reference_cell(returns)?));}
-                (inputs,json!({"unique":record["unique"]==true}))
+                let mut literals = json!({"unique":record["unique"]==true});
+                if record["cube_measure"] == true {
+                    literals["cube_measure"] = json!(true);
+                }
+                (inputs,literals)
             }
             _=>return Err(CoreError::Internal(format!("operation {operation} has no owned constructor"))),
         };

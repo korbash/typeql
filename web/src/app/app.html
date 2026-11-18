@@ -91,7 +91,7 @@
         @else if (visibleResult(); as data) {
           @if (!data.rowCount) { <p class="result-placeholder">Нет строк</p> }
           @else if (view() === 'table') {
-            <ag-grid-angular style="width: 100%;" domLayout="autoHeight" [theme]="theme" [rowData]="rows()" [columnDefs]="columns()" [defaultColDef]="defaultColDef" [autoSizeStrategy]="autoSizeStrategy" [enableCellTextSelection]="true" [animateRows]="false" />
+            <ag-grid-angular style="width: 100%;" domLayout="autoHeight" [theme]="theme" [rowData]="rows()" [getRowId]="rowId" [columnDefs]="columns()" [defaultColDef]="defaultColDef" [autoSizeStrategy]="autoSizeStrategy" [enableCellTextSelection]="true" [animateRows]="false" />
           } @else {
             <div class="chart-settings"><label>Ось X <select aria-label="Ось X" [(ngModel)]="chartX">@for (column of data.columns; track $index) { <option [ngValue]="$index">{{ column.displayName }}</option> }</select></label><label>Значение <select aria-label="Значение графика" [(ngModel)]="chartY">@for (column of measures(); track column.index) { <option [ngValue]="column.index">{{ column.displayName }}</option> }</select></label><select aria-label="Тип графика" [(ngModel)]="chartType"><option value="bar">Столбцы</option><option value="line">Линия</option></select></div>
             <query-chart [result]="data" [x]="chartX" [y]="chartY" [type]="chartType" />

@@ -127,11 +127,7 @@ impl Graph {
             Member::GroupKey { index, metric } => {
                 let key = crate::catalog::metric_data(metric)?;
                 let parent = crate::catalog::metric_data(receiver.raw)?;
-                let mut semantics = self.semantics()?;
-                semantics["method"] = json!("group_key_type");
-                semantics["left"] = json!(key.returns);
-                semantics["expression"] = json!(key.expression);
-                let dtype = text(&crate::set_requests::evaluate(&semantics)?["value"])?.to_owned();
+                let dtype = key.returns.clone();
                 let value =
                     self.clone_formula(key.id, &dtype, &json!({"source":parent.source()}))?;
                 self.expression_result(

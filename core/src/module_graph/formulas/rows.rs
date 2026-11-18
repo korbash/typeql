@@ -31,10 +31,8 @@ impl Graph {
     }
     pub(super) fn row_fields(
         &mut self,
-        record: &Value,
         receiver: &Expression,
         arguments: &[Value],
-        inputs: &mut Vec<CellId>,
     ) -> Result<Vec<(String, u64, String, Value)>> {
         let name = receiver.method.as_deref().unwrap();
         let original = crate::catalog::metric_data(receiver.raw)?;
@@ -286,10 +284,8 @@ impl Graph {
         }
         let owner = read(receiver.facade)?["owner"].clone();
         let mut fields = self.row_fields(
-            record,
             receiver,
             if name == "filter" { &[] } else { arguments },
-            &mut inputs,
         )?;
         let mut conditions = Vec::new();
         let mut condition_types = Vec::new();
@@ -359,7 +355,7 @@ impl Graph {
                 )?;
                 let mut refined = receiver.clone();
                 refined.raw = integer(&result["root"])?;
-                fields = self.row_fields(record, &refined, &[], &mut inputs)?;
+                fields = self.row_fields(&refined, &[])?;
             }
         }
         {

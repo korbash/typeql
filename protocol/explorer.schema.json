@@ -831,6 +831,25 @@
     "Grouping": {
       "type": "object",
       "properties": {
+        "cube": {
+          "type": "object",
+          "properties": {
+            "schema": { "type": "string" },
+            "axes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "role": { "type": "string" },
+                  "key": { "type": "string" },
+                  "grouping": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
+                },
+                "required": ["role", "key", "grouping"]
+              }
+            }
+          },
+          "required": ["schema", "axes"]
+        },
         "branches": {
           "type": "array",
           "items": {
@@ -2882,6 +2901,10 @@
             "type": "array",
             "items": {}
           }
+        },
+        "rowIdentities": {
+          "type": "array",
+          "items": { "type": "string" }
         },
         "rowCount": {
           "type": "number"

@@ -61,7 +61,16 @@ impl Compiler {
         if !self.compiling.insert(cache.clone()) {
             return Err(format!("cyclic fact identity in {}", p.name).into());
         }
-        let sql = if p.tag == "result" {
+        let sql = if p.tag == "cube" {
+            let mut entries = selected.iter().map(|column| Ok(Entry {
+                name: column.name.clone(),
+                expression: column.expression.ok_or("cube field has no expression")?,
+            })).collect::<Result<Vec<_>>>()?;
+            let expression = p.schema.iter().find(|column| Some(&column.name) == p.identity.as_ref())
+                .and_then(|column| column.expression).ok_or("cube has no structural fact expression")?;
+            entries.push(Entry { name: FACT.into(), expression });
+            self.compile_cube_rows(entries, p.result_source.clone().ok_or("cube has no grouping source")?)?
+        } else if p.tag == "result" {
             let source = p.result_source.clone().ok_or("result plan has no source")?;
             let mut entries = selected
                 .iter()
@@ -78,14 +87,7 @@ impl Compiler {
                 vec![self.graph.expressions.add(Expression::from_value(json!({
                     "tag":"literal","value":domain
                 }))?)?];
-            for dimension in source.grouping().map_or(source.dimensions.as_slice(), |group| &group.dimensions) {
-                arguments.push(*dimension);
-                if self.expr(*dimension)?.tag() == "cube" {
-                    arguments.push(self.graph.expressions.add(Expression::from_value(json!({
-                        "tag":"grouping_flag","value":self.expr(*dimension)?.id(crate::formula::Field::Value)?
-                    }))?)?);
-                }
-            }
+            arguments.extend(source.grouping().map_or(source.dimensions.as_slice(), |group| &group.dimensions));
             let fact = self.graph.expressions.add(Expression::from_value(json!({
                 "tag":"call","name":"tuple","arguments":arguments
             }))?)?;

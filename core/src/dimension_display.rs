@@ -179,9 +179,9 @@ pub(crate) fn project(
 fn reference_type(dtype: &Type) -> bool {
     use crate::semantic_plan::identity::BaseIdentity;
     match dtype {
-        Type::Base(BaseIdentity::Declared(_)) | Type::OpaqueSubset { .. } => true,
+        Type::Base(BaseIdentity::Declared(_)) | Type::OpaqueSubset { .. } | Type::Cube(_) => true,
         Type::Set(node) => {
-            if matches!(node.tag.as_str(), "product" | "cube") {
+            if node.tag == "product" {
                 return true;
             }
             let mut found = false;

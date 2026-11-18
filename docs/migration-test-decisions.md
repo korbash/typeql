@@ -920,7 +920,8 @@ member/composition publication → шаг 6; physical SQL/reverse/bindings/finit
 | Решение | Тесты |
 |---|---|
 | переписать/включить: step 5: legacy native facade validation/publication is unavailable: expected error containing \"has no reverse_from\ | `allows binding and extending a project after compilation and preview` |
-| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `uses one ordered WITH block and shares repeated row inputs`, `reads only live columns and shares semantic joins without changing row multiplicity`, `compiles finite values, empty relations and typed missing union fields`, `preserves the level of nested cube subtotals`, `compiles semantic aggregates through the receiver key`, `binds typed JSON sets and prunes parameters from unused columns`, `collects parameters required only by a semantic target's reverse read`, `escapes Snowflake strings and rejects non-finite numeric literals`, `queries recursive physical realizations instead of overflowing the stack` |
+| активен в 5.3 | `preserves the level of nested cube subtotals` |
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `uses one ordered WITH block and shares repeated row inputs`, `reads only live columns and shares semantic joins without changing row multiplicity`, `compiles finite values, empty relations and typed missing union fields`, `compiles semantic aggregates through the receiver key`, `binds typed JSON sets and prunes parameters from unused columns`, `collects parameters required only by a semantic target's reverse read`, `escapes Snowflake strings and rejects non-finite numeric literals`, `queries recursive physical realizations instead of overflowing the stack` |
 
 ### `spec/conformance_spec.lua`
 
@@ -1142,7 +1143,8 @@ member/composition publication → шаг 6; physical SQL/reverse/bindings/finit
 | Решение | Тесты |
 |---|---|
 | оставить на месте; полный semantic audit не выполнен | `keeps unit distinct from null, false, zero and the empty string` |
-| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `normalizes symbolic support to Unit and accepts witnesses in filters`, `models optional cube axes as omitted keys and the empty grouping as Unit` |
+| активен в 5.3 | `keeps omitted cube roles and the empty cube level distinct from Unit` (бывший `models optional cube axes as omitted keys and the empty grouping as Unit`) |
+| переписать/включить: step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection | `normalizes symbolic support to Unit and accepts witnesses in filters` |
 
 ### `spec/warmup_spec.lua`
 
@@ -2368,3 +2370,62 @@ hover-ответов: 35 добавили методы `min`/`max` для `Bool`
   Потребительский Lua исполняется один раз. Исторические пороги сохранены.
 - Метрики после исправления — **59673 / 25253 / 6589 / 186**. Добавились
   семь строк проверок в temporal fixture.
+
+## Порция 5.3 — куб с именованными осями
+
+`tq.cube{namespace=out, by=keys, metrics={...}}` создаёт структурный
+`CubeRow` и публикует оси, `level` и агрегаты в `out` обычными именами
+метрик. Идентичность схемы учитывает соответствие ролей их типам и
+разрешённые наборы ролей. Факт хранит ключи только присутствующих ролей.
+Перестановка полей и псевдонимы имён при импорте сохраняют схему,
+уровень и идентичность фактов. Общий итог имеет непустую метрику
+`level` со значением `{}`; отдельный агрегат без ключей имеет домен `Unit`.
+
+Типизированный план строит строки из `by` независимо от наблюдений
+каждой метрики и исключает null-ключи до любой группировки. Один путь
+привязок компилирует население и агрегаты через `CUBE` и `GROUPING`.
+Декодер восстанавливает именованный уровень и идентичность строки из
+флагов группировки. Значения `avg` и `uniq` вычисляются по исходным
+наблюдениям каждого уровня. Удалено старое построение осей как союза
+типов и итога как `Unit`.
+
+| Проверка | Приёмка |
+|---|---|
+| `saved_cube_sql_counts_original_rows_and_keeps_equal_user_keys_in_distinct_roles` | SQL и декодирование всех четырёх уровней, одинаковые ключи двух ролей `User`, перестановка, null-ключи, исходные суммы/средние/различимые значения, отдельно отфильтрованная метрика, повторное открытие и опубликованные оси. |
+| `partial_cube_keeps_fixed_axis_and_rename_keeps_grouping_identity` | Точные SQL-строки частичного куба, фиксированная роль, переименование оси и метрики через обычный namespace view. |
+| `nested_cube_counts_seller_groups_at_the_selected_subtotal` | Подсчёт фактов вложенного уровня после фильтрации; отдельный итог на `Unit` и детализация на обычном ключе `User`. |
+| `empty_sql_cube_total_preserves_the_fact_and_has_null_observations` | Общий итог пустого источника есть, все шесть значений null, `level` — пустое множество. |
+
+Возвращены **два** исходных Lua-пропуска 5.3 с проверками выбранного
+уровня вложенного агрегата и типизации строк куба. Остаток старых
+native DTO и оконных сценариев относится к 5.4. Метрики
+`typeql-dev metrics` — **59673 / 25253 / 6589 / 186 →
+60256 / 25753 / 6633 / 184**.
+
+Локально прошли пять cube-тестов в `declarations_api`, тест декодера
+строк куба, 66 Lua-спеков (114 прежних пропусков), проверка контракта
+Explorer, TypeScript и тест frontend-группировки. `cargo check --tests`
+для app, 205 тестов core library (8 прежних ignored) и digest test прошли.
+Вложенный агрегат,
+опубликованный на обычном `User`, читается по owned Cell вместо
+материализации переходного native DTO.
+
+В пяти строгих LSP-эталонах добавлен один пункт `tq.cube` в 116
+completion-ответов (`project`, `schema`, `dimensions`, `builtins`,
+`reverse` — 7/16/31/43/19). Позиции, hover и диагностика совпали.
+Непустые hover/completion по тем же моделям — 44/141, 98/347, 336/1044,
+358/1235 и 194/612. Исторические пороги, включая 2k/20k, сохранены.
+`SEMANTICS_VERSION` 15 → 16. Дайджест `spec/golden` —
+`9fb4e8f7756ddf33dd4e19d419114779713f7337353f0aacb5b5b7b5323e2c33`.
+
+Остаток 5.4 (F.1, восстановление результата модуля). В сохранённой
+`demo.model` объявить обычный dimension, опубликовать `:count()` и
+`:sum()` на `tq.Unit.with_namespace(tq.file_namespace('output'))` и
+вернуть этот receiver. Первый rebuild чистый. Перед тем же `return`
+добавить `require('demo.details')`, где второй модуль возвращает свой
+qualified `Unit` с обычной метрикой. Следующий rebuild на gate 189
+(`81791e16`) и на 5.3 выдаёт `no namespace export
+@project/module-returns.demo.model` и `memo output name is absent`.
+Проверка вложенных SQL-агрегатов строит каждый из двух entrypoint
+отдельно. Проверка перестановки ролей куба с сохранением и повторным
+открытием активна.

@@ -145,6 +145,14 @@ impl Evaluator {
                 let (domain_id,domain_input)=input(0)?;
                 let domain=set_type(domain_input)?;
                 let (body_id,body)=input(1)?;
+                if formula.literals["cube_measure"] == true {
+                    let StaticType::Metric(dtype) = &body.r#type else {
+                        return Err("cube metric must be an aggregate on the cube schema".into());
+                    };
+                    if !matches!(domain, Type::Cube(_)) || domain.hash()? != dtype.domain.hash()? {
+                        return Err("aggregate uses a different cube schema".into());
+                    }
+                }
                 self.require_public_fact(body_id,body,fetch)?;
                 // A body on its own Group/Filter is evaluated at the declared
                 // argument through the same composition kernel. Unit bodies

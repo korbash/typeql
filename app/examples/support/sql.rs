@@ -358,7 +358,7 @@ fn stamp(d: DateTime<FixedOffset>) -> Json {
     json!(d.to_rfc3339_opts(SecondsFormat::AutoSi, true))
 }
 fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
-    if name != "ARRAY_CONSTRUCT" && a.iter().any(Json::is_null) {
+    if !matches!(name, "ARRAY_CONSTRUCT" | "ARRAY_CONSTRUCT_COMPACT") && a.iter().any(Json::is_null) {
         return Ok(Json::Null);
     }
     let text = |i: usize| {
@@ -368,6 +368,7 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
     let date = |i: usize| parse(text(i)?);
     let result = match name {
         "ARRAY_CONSTRUCT" => Json::Array(a.to_vec()),
+        "ARRAY_CONSTRUCT_COMPACT" => Json::Array(a.iter().filter(|v| !v.is_null()).cloned().collect()),
         "GET" => a[0]
             .as_array()
             .ok_or("GET expects array")?
@@ -375,6 +376,7 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
             .cloned()
             .unwrap_or(Json::Null),
         "TO_VARIANT" => a[0].clone(),
+        "TO_JSON" => Json::String(a[0].to_string()),
         "PARSE_JSON" => serde_json::from_str(text(0)?).map_err(|e| e.to_string())?,
         "FLOOR" => json!(a[0].as_f64().ok_or("FLOOR value")?.floor()),
         "TO_DOUBLE" => json!(a[0]
@@ -486,9 +488,11 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
 fn register(db: &Connection) {
     for (name, arity) in [
         ("ARRAY_CONSTRUCT", -1),
+        ("ARRAY_CONSTRUCT_COMPACT", -1),
         ("GET", 2),
         ("FLOOR", 1),
         ("TO_VARIANT", 1),
+        ("TO_JSON", 1),
         ("PARSE_JSON", 1),
         ("TO_DOUBLE", 1),
         ("TO_TIMESTAMP_TZ", 1),

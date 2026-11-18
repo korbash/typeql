@@ -16,9 +16,29 @@ pub(crate) enum Type {
         parent: Box<Type>,
     },
     Set(Box<Node<Type>>),
+    Cube(CubeSchema),
+    CubeLevel(Option<BTreeMap<String, bool>>),
+}
+
+/// Roles identify axes. Rollable roles vary independently, which describes
+/// the allowed role sets without storing their exponential expansion.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct CubeSchema {
+    pub roles: BTreeMap<String, CubeAxis>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct CubeAxis {
+    pub dtype: Type,
+    pub rolled: bool,
 }
 type Result<T> = std::result::Result<T, crate::CoreError>;
 impl Type {
+    pub(super) fn storage_kind(&self) -> Result<String> {
+        let mut engine = Engine::default();
+        let key = self.restore(&mut engine)?;
+        crate::semantics::storage_kind(&mut engine, &key)
+    }
     pub(crate) fn capture(engine: &Engine, key: &str) -> Result<Self> {
         Self::capture_known(engine, key, &BTreeMap::new())
     }
@@ -41,6 +61,43 @@ impl Type {
                 return Err("cyclic static type".into());
             }
             let mut node = engine.node(key)?.as_ref().clone();
+            if node.tag == "cube-level" || node.predicate == "cube-roles" {
+                let roles = if node.tag == "cube-level" {
+                    None
+                } else {
+                    Some(node.schema.split_terminator('\0').map(|entry| {
+                        let role = entry.get(1..).filter(|role| !role.is_empty()).ok_or("invalid cube role")?;
+                        let rolled = match entry.as_bytes()[0] {
+                            b'0' => false,
+                            b'1' => true,
+                            _ => return Err("invalid cube level range".into()),
+                        };
+                        Ok((role.into(), rolled))
+                    }).collect::<Result<BTreeMap<_, _>>>()?)
+                };
+                let value = Type::CubeLevel(roles);
+                active.remove(key);
+                memo.insert(key.into(), value.clone());
+                return Ok(value);
+            }
+            if node.tag == "cube" {
+                if node.schema.len() != node.fields.len() {
+                    return Err("invalid cube presence schema".into());
+                }
+                let roles = node.fields.iter().zip(node.schema.bytes()).map(|(axis, rolled)| {
+                    let dtype = visit(engine, &axis.dtype, active, memo, known)?;
+                    let rolled = match rolled {
+                        b'0' => false,
+                        b'1' => true,
+                        _ => return Err("invalid cube presence schema".into()),
+                    };
+                    Ok((axis.name.clone(), CubeAxis { dtype, rolled }))
+                }).collect::<Result<BTreeMap<_, _>>>()?;
+                let value = Type::Cube(CubeSchema { roles });
+                active.remove(key);
+                memo.insert(key.into(), value.clone());
+                return Ok(value);
+            }
             if node.tag == "atom" {
                 let identity = known
                     .get(key)
@@ -158,6 +215,36 @@ impl Type {
                     node.base_union = true;
                     engine.insert(node)
                 }
+                Type::Cube(schema) => {
+                    let mut node = Node::syntax(format!("type:{}", value.hash()?), "cube");
+                    for (role, axis) in &schema.roles {
+                        node.fields.push(crate::sets::Component {
+                            name: role.clone(), dtype: visit(&axis.dtype, engine)?, path: Vec::new(),
+                        });
+                        node.schema.push(if axis.rolled { '1' } else { '0' });
+                    }
+                    node.base_union = true;
+                    engine.insert(node)
+                }
+                Type::CubeLevel(roles) => {
+                    let key = format!("type:{}", value.hash()?);
+                    let mut node = if let Some(roles) = roles {
+                        let mut node = Node::syntax(key, "refinement");
+                        node.parent = visit(&Type::CubeLevel(None), engine)?;
+                        node.predicate = "cube-roles".into();
+                        for (role, rolled) in roles {
+                            node.schema.push(if *rolled { '1' } else { '0' });
+                            node.schema.push_str(role);
+                            node.schema.push('\0');
+                        }
+                        node
+                    } else {
+                        Node::syntax(key, "cube-level")
+                    };
+                    node.storage = "any".into();
+                    node.base_union = true;
+                    engine.insert(node)
+                }
                 Type::Set(node) => {
                     if node.tag == "atom" {
                         return Err("unproven atom in structural type".into());
@@ -182,7 +269,7 @@ impl Type {
             }
         }
         match self {
-            Self::Set(_) | Self::Base(_) | Self::OpaqueSubset { .. } => visit(self, engine),
+            Self::Set(_) | Self::Base(_) | Self::OpaqueSubset { .. } | Self::Cube(_) | Self::CubeLevel(_) => visit(self, engine),
             _ => Err("static result type is not a set".into()),
         }
     }

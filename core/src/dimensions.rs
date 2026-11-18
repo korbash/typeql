@@ -326,10 +326,8 @@ fn group_branches(engine: &mut Engine, request: &Value) -> Result<Value, crate::
         }
         break;
     }
-    let mut branches: Vec<(Vec<String>, BTreeMap<String, usize>)> =
-        vec![(Vec::new(), BTreeMap::new())];
+    let mut keys = Vec::new();
     let mut seen = HashSet::new();
-    let mut index = 0;
     for key in sources[at - 1]["dimensions"]
         .as_array()
         .into_iter()
@@ -339,53 +337,18 @@ fn group_branches(engine: &mut Engine, request: &Value) -> Result<Value, crate::
         if !seen.insert(identity) {
             continue;
         }
-        index += 1;
-        let part = without_null(
+        keys.push(without_null(
             engine,
             key["type"].as_str().unwrap_or("0"),
             request["null"].as_str().unwrap_or(""),
-        )?;
-        let cube = key["tag"] == "cube";
-        let mut next = Vec::new();
-        for (keys, flags) in branches {
-            let mut included = keys.clone();
-            included.push(part.clone());
-            let mut included_flags = flags.clone();
-            if cube {
-                included_flags.insert(format!("__typeql_grouping_{index}"), 0);
-            }
-            next.push((included, included_flags));
-            if cube {
-                let mut flags = flags;
-                flags.insert(format!("__typeql_grouping_{index}"), 1);
-                next.push((keys, flags));
-            }
-        }
-        branches = next;
+        )?);
     }
-    let mut result = Vec::new();
-    for (keys, flags) in branches {
-        let mut dtype = None;
-        for part in &keys {
-            dtype = Some(if let Some(left) = dtype {
-                let left: String = left;
-                if left == "0" || part == "0" {
-                    "0".into()
-                } else {
-                    let mut n = Node::syntax(format!("p({left},{part})"), "product");
-                    n.left = left;
-                    n.right = part.clone();
-                    n.base_union =
-                        engine.node(&n.left)?.base_union && engine.node(&n.right)?.base_union;
-                    engine.insert(n)?
-                }
-            } else {
-                part.clone()
-            });
-        }
-        result.push(json!({"type":dtype.unwrap_or_else(||request["unit"].as_str().unwrap_or("0").into()),"keys":keys,"flags":flags}));
+    let mut keys_iter = keys.iter();
+    let mut dtype = keys_iter.next().cloned().unwrap_or_else(|| request["unit"].as_str().unwrap_or("0").into());
+    for axis in keys_iter {
+        dtype = crate::set_ops::product(engine, &dtype, axis)?;
     }
-    Ok(json!(result))
+    Ok(json!([{"type":dtype,"keys":keys,"flags":{}}]))
 }
 pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, crate::CoreError> {
     let a = request["left"].as_str().unwrap_or("0");
@@ -449,7 +412,7 @@ pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, cr
         "group_branches" => group_branches(engine, request)?,
         "configure_storage" | "storage" | "scalar_result"
         | "refine_metrics" | "merge_metric" | "finite_values" | "literal" | "fact_equal" | "operation_type" | "binary_type" | "named_path"
-        | "component" | "defined_type" | "aligned_type" | "group_key_type"
+        | "component" | "defined_type" | "aligned_type"
         | "identity_reference" | "cast_type" | "public_union" | "named_product" => {
             crate::semantics::evaluate(engine, request)?
         }

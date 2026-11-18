@@ -145,7 +145,7 @@ impl Graph {
             fn owned(source: &crate::semantic_plan::values::Source, graph: &Graph) -> Result<bool> {
                 use crate::semantic_plan::values::Source;
                 Ok(match source {
-                    Source::Read { .. } | Source::Product { .. } | Source::Union(_) | Source::Filter { .. } | Source::Group { .. } => true,
+                    Source::Read { .. } | Source::Product { .. } | Source::Union(_) | Source::Filter { .. } | Source::Group { .. } | Source::Cube { .. } | Source::CubeLevel { .. } => true,
                     Source::Nominal { domain } => {
                         let key=crate::context::with_sets(|sets|sets.with_scratch(|sets|domain.restore(sets)))?;
                         !graph.named_types.get(&key).is_some_and(|cell|graph.projects.values().any(|p|p.dimensions.contains_key(&cell.0)))
@@ -161,7 +161,7 @@ impl Graph {
         match (&completed.value, &completed.r#type) {
             (OwnedValue::Set { .. }, StaticType::Set(dtype)) => self.dimension_view(cell,dtype,name),
             (OwnedValue::Error(cause), _) => Ok(crate::context::with(|c|c.definition_view(json!({"kind":"Error","cell":cell.0,"message":cause})))),
-            (OwnedValue::Metric(plan), StaticType::Metric(dtype)) => self.expression_view(cell, &dtype.result, name, plan.shape, &plan.properties, plan.unique),
+            (OwnedValue::Metric(plan), StaticType::Metric(dtype)) => self.expression_view(cell, &completed, &dtype.result, name, plan.shape, &plan.properties, plan.unique),
             _ => Err(CoreError::Internal(
                 "immutable result has no SDK output view".into(),
             )),
@@ -187,7 +187,7 @@ impl Graph {
                 "dtype":facade,"project":project,"value":null,"owned_source":cell.0,"properties":properties,"shape":shape,"memo_name":name,"components":[]}}))))
         }
     }
-    fn expression_view(&self, cell: &CellId, result_type: &Type, name: Option<&crate::storage::CellNameKey>, shape: crate::model::MetricShape, properties: &crate::metric_create::Properties, unique: bool) -> Result<u64> {
+    fn expression_view(&self, cell: &CellId, completed: &crate::semantic_plan::values::Completed, result_type: &Type, name: Option<&crate::storage::CellNameKey>, shape: crate::model::MetricShape, properties: &crate::metric_create::Properties, unique: bool) -> Result<u64> {
         let mut allocate = |node| {
             crate::context::with(|c| {
                 let id = c.view_id() as usize;
@@ -195,7 +195,7 @@ impl Graph {
                 Ok(id)
             })
         };
-        let view = crate::semantic_plan::presentation::native(
+        let Some(view) = crate::semantic_plan::presentation::native(
             cell,
             |id| {
                 crate::context::with(|c| {
@@ -214,7 +214,9 @@ impl Graph {
                     .map_err(|e| CoreError::Internal(e.to_string()))
             },
             &mut allocate,
-        )?;
+        )? else {
+            return self.owned_reference_view(cell, completed, name);
+        };
         let scalar = crate::context::with_sets(|sets| {
             sets.with_scratch(|sets| {
                 let returns = result_type.restore(sets)?;

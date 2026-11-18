@@ -15,7 +15,7 @@ pub(crate) mod presentation;
 mod types;
 pub(crate) mod values;
 use serde::{Deserialize, Serialize};
-pub(crate) use types::Type;
+pub(crate) use types::{CubeAxis, CubeSchema, Type};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Lookup {
     Asof { next: bool },

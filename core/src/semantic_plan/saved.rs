@@ -94,6 +94,8 @@ impl Evaluator {
             "binary" => self.binary(formula, &mut fetch, &mut infer),
             "tuple" | "pair" => self.product(formula,&mut fetch),
             "call" if formula.literals["method"].as_str().is_some_and(super::aggregate::is_method) => self.aggregate(formula, &mut fetch),
+            "call" if formula.literals["method"]=="cube" => self.cube_key(formula, &mut fetch),
+            "cube-population" | "cube-axis" | "cube-level" | "cube-level-on-keys" => self.cube(formula, &mut fetch),
             "membership-check" => self.membership(formula,&mut fetch),
             "call" if matches!(formula.literals["method"].as_str(),Some("is"|"is_not")) => self.membership_call(formula,&mut fetch),
             "call" if formula.literals["method"]=="parameter" => self.parameter(formula,&mut fetch),

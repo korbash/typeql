@@ -101,7 +101,7 @@ pub(crate) fn named_path(
     null: &str,
 ) -> Result<Option<Vec<String>>, crate::CoreError> {
     let n = e.node(t)?;
-    if !n.fields.is_empty() {
+    if n.tag == "product" && !n.fields.is_empty() {
         return Ok(n
             .fields
             .clone()
@@ -168,19 +168,6 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
                 e.combine("union", unit, null)?
             } else {
                 unit.to_owned()
-            }))
-        }
-        "group_key_type" => {
-            let expression = r["expression"]
-                .as_u64()
-                .ok_or("missing group key formula")? as usize;
-            let cube = crate::context::with(|c| {
-                c.arena.borrow().get(expression).map(|n| n.tag() == "cube")
-            })?;
-            Ok(json!(if cube {
-                e.combine("union", t, null)?
-            } else {
-                t.to_owned()
             }))
         }
         "aligned_type" => {
@@ -564,7 +551,7 @@ pub(crate) fn storage_kind(e: &mut Engine, t: &str) -> Result<String, crate::Cor
         return Ok(n.storage.clone());
     }
     Ok(match n.tag.as_str() {
-        "empty" | "any" | "product" | "not" => "any".into(),
+        "empty" | "any" | "product" | "cube" | "not" => "any".into(),
         "literal" => storage_kind(e, &n.primitive)?,
         "refinement" => storage_kind(e, &n.parent)?,
         "union" | "intersection" => {
