@@ -20,15 +20,20 @@ Key rules:
   Anonymous base properties are absent; computed expressions may be anonymous.
   `Receiver.name = expression` publishes a metric on that exact domain, using
   `tq.set_default_namespace(ns)` or `Receiver.with_namespace(ns)`.
-- Object keys are `(namespace, name)`; metric keys include the declaration domain.
+- Object keys are `(namespace, name)`; metric keys include the exact declaration domain.
+  A static type hash cannot identify that domain; different formula hashes do not
+  prove unequal sets. Report a duplicate only for proven equal domains, and
+  distinguish unproved compatibility from equality.
   `ns.user` reads a non-metric object; `Purchase.user` resolves a metric. A precise
   key permits one publication, even for the same object. Factories need distinct
   keys. Rebuilding replaces the module's previous declarations atomically.
 - `tq.file_namespace(name?)` returns an ordinary globally addressable namespace
   keyed by the file path and optional suffix name. Creation does not import it.
-- Empty aggregates (`sum`, `count`, `uniq`, `avg`, `min`, `max`) return `0` only
-  inside their domain. Aggregating from `Bot` preserves that domain: a bot without
-  deals gets `0`; a non-bot user gets `null`.
+- Empty `sum`, `count`, `uniq` return `0` inside their domain; empty `avg`, `min`,
+  `max` return `null`. Extrema and averages ignore null values and return null if
+  none remain. Their types include Null unless nonemptiness is proven. Aggregating
+  from `Bot` preserves that domain: a bot without deals gets `0` for count, null
+  for min; a non-bot user always gets `null`.
 - A cube has its own structural row dimension with explicit key metrics in the
   logical schema. Fact identity includes the schema, present axes and key facts;
   buyer/seller totals remain distinct even when both keys target `User`. Rolled
