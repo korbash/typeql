@@ -63,6 +63,13 @@ fact inputs. Связанные отложенные тесты удаляютс
   в её `--help`): строки production Rust, строки тестов Rust, строки `lua/typeql`,
   число `#[ignore]` + статических `it.skip`. Каждое число должно уменьшаться к
   концу шага; рост в порции — с названием порции, которая его вернёт.
+- План — не журнал. В него записываются только цель, правила, состояние, порции
+  и критерии готовности. Описание сделанного, схемы хранения и инвентаризации —
+  в коммите, отчёте или `migration-test-decisions.md`. Статус порции — одно слово
+  («готово», «идёт») и, если нужно, одна строка об остатке со ссылкой на порцию.
+- Изменения целевых документов пользователем применяются к уже выполненным
+  порциям: если готовый код противоречит новой формулировке, это новая порция
+  исправления, а не пометка «готово».
 
 ## 2. Состояние
 
@@ -71,9 +78,9 @@ fact inputs. Связанные отложенные тесты удаляютс
 | 1. Сохранённые файлы, ленивая пересборка | готов | — |
 | 2. Граф без старого пересчёта | готов | отложенное передано в шаг 5 (§3, шаг 5) |
 | Синтаксис `nil`, `:is`, `Receiver:case` | готов | — |
-| 4. Namespaces и видимость | готов логический контракт | перечисленный physical/owned остаток — шаг 5 |
-| 3. Хранилище | 3a/3b: производные копии удалены | полный §8.1 после native inputs в 5.1/5.4/5.6 |
-| 5. Граница Lua — Rust и привязки | не начат | 5.1–5.6 |
+| 4. Namespaces и видимость | логический контракт готов | **4.6** — ключ точной области; физический остаток — шаг 5 |
+| 3. Хранилище | 3a/3b готовы | оставшиеся native-таблицы удаляются в 5.1/5.4/5.6 (таблица в шаге 3) |
+| 5. Граница Lua — Rust и привязки | идёт 5.1 | 5.1–5.6 |
 | 6. Идентичность и типы | 5 из 8 | `sets::Engine`, служебные `Composition`/`Namespace`, §4.2.C.5 |
 | 7. Производительность | не начат | всё |
 
@@ -96,7 +103,7 @@ upvalues и `lexical`, `project`/`p:`, `named`; прямые алиасы `B = A
 - Ключи: объект — `(ns, name)`, метрика — `(ns, domain, name)`.
 - Включить §4.2.D.1–4, D.8, D.10.
 
-**4.2. Выбор метрики по областям.**
+**4.2. Выбор метрики по областям — готово** (ключ области исправляется в 4.6).
 - Заменить правило «одно имя — одна метрика» (`d850b13`) на:
   - проверку совместимости при регистрации: области непересекающиеся или вложенные,
     иначе ошибка;
@@ -121,6 +128,20 @@ preview; полный runtime-контракт через bindings и SQL ост
 editor gate возвращён. Исторические physical позиции приложения А и точные
 условия deferral в 5.1/5.4 перечислены в `migration-test-decisions.md`, порция 4.5.
 
+**4.6. Ключ точной области** (семантика §7.6, архитектура §3.4; выполнить сразу
+после текущей порции 5.1, до 5.2).
+- Сейчас `MetricDeclKey.domain` — хеш статического типа области
+  (`core/src/module_graph/cell_facades.rs`, `dtype.hash()`). Из-за этого
+  `Defined(User.email)` и `Defined(User.phone)` получают один ключ и считаются
+  дубликатом. Ключ и кандидат должны хранить точную область, включая условие
+  отбора; `type_hash` и `CellId` её не заменяют.
+- Проверка семейства различает четыре исхода: доказанное равенство (дубликат),
+  строгое вложение или непересечение (допустимо), доказанное невложенное
+  пересечение (ошибка) и недоказанную совместимость (отдельная диагностика).
+  Совпадение типов не схлопывает кандидатов.
+- Выбор по §7.5 сравнивает точные области, а не их типы.
+- Включить «Дополнительную приёмку D.5» из §4.2.
+
 **Готово, когда:** §4.2.D.1–8 и D.10 активны, логическая часть D.9 проверена;
 полный runtime-контракт D.9 включается в 5.1. Ignores/skips с причиной «step 4» = 0,
 эталоны редактора обновлены и проходят в gate.
@@ -136,71 +157,11 @@ editor gate возвращён. Исторические physical позиции
 **Готово, когда:** схема совпадает с §8.1, число записей на правку одного объявления
 указано в отчёте.
 
-**Текущая схема 43 после 3a/3b.** `cells.formulas`, `cells.results`,
-`cells.users` и `cells.refcount` используют fixed 32-byte ключи; `names` и
-`names.users` — UTF-8 `namespace \0 name [\0 exact-domain]`. Formula, Candidate
-и User хранятся позиционно с binary Cell references. Formula identity и внешние
-hex-ссылки сохранены. `files` адресуется путём без `files.by_path`; `regions` —
-компактным ключом владельца (native object или точный Name + declared_by),
-`regions.by_file` — путём. Отдельных source-region IDs, `sources.by_object`,
-`sources.objects` и `modules.by_file` нет.
-
-`modules` содержит единственный execution Record под именем модуля, включая
-native код/возвращённый дескриптор, экспорт NameKey и прямые ModuleRead.
-`Module` в `objects`, `modules.by_name` и module:* в `objects.by_selector`
-удалены. Обычные module get/work/version dependencies, exports, observations и
-closure читают имя напрямую. Только id-only native DTO restoration/module_version
-ещё разрешает numeric handle чтением modules; новый обратный индекс не добавлен.
-Этот carrier убирается в 5.4. `scopes` хранит одну scope candidate по пути файла;
-в `names` её копии нет. Прежний внутренний NameKey остаётся идентичностью
-подписки через `names.users`, а чтение/замена/retire маршрутизируются в Scopes.
-Metadata кандидата сохраняет владельца/диагностику и import_locations — только
-namespace reference + source location выполненных tq.use. Семантические imports/views
-читаются из CellResult; provenance не участвует в Formula/CellId/type hash.
-`cells.calls` переименована в `calls`.
-
-Удалены `ObjectMap::decoded/decoded_epoch`, производные declaration Group и
-catalog directories, Presentation payload и их SELECTORS/multimap writes.
-Каталоги/видимые члены/адреса — чтения Names и актуальных native owner inputs;
-восстановление объявлений — чтение Regions/Names. Native owner.catalog — реальный
-вход physical kernel, а Group для результата обычного Lua-кода — данные этого
-результата; их не удаляли вместе с производными каталогами. Project и
-Name-backed Namespace при сохранении не копируют текущие logical каталоги и
-места определений; эти поля собираются на чтении.
-
-`multimaps.indexed` и все `multimaps.members:*` удалены полностью. Уникальное
-ребро users создаётся/снимается из уже известного перехода владельца: новый/GC
-Formula с уникальными inputs, previous→next точного Candidate или source alias,
-уникальный Input прямых ModuleRead независимо от execution phase. Этот же факт
-меняет refcount. В staging остаются только разности; противоположные известные
-переходы схлопываются. Native multimaps, callers которых не используют membership
-bool, хранят последнее намерение для пары. Нет contains per edge, линейного
-поиска обратного списка при добавлении или второго membership индекса. Одна
-publish transaction и прежние pending/save/readers/rollback сохранены.
-
-Обычная фикстура
-`storage::cells::storage_tests::one_declaration_edit_has_ten_record_mutations_without_membership_copies`:
-два независимых литерала fixture.x=1, fixture.y=10; замена только x на 2,
-retarget его единственного кандидата, GC старой ячейки, один commit. До 3b:
-10 staged + 2 helper mutations = 12. После: **10 mutations всего** —
-formulas 2, results 2, users 2, refcount 2, names 1, meta 1. Проверяется отсутствие
-всех multimaps.* tables. Это число записей/удалений строк, не страниц redb и не
-тайминг. Lua/парсинг здесь не участвуют. Historical 2k/20k fixture и latency
-threshold сохранены; их sparse accounting unit проверяет touched rows/private
-bytes/reader snapshots, а не release latency или output budgets.
-
-Существующий CellResult сравнивается с canonical codec bytes без декодирования
-старого значения. Несовместимые schema/engine при открытии сбрасывают все таблицы,
-в том числе уже удалённые/неизвестные, до чтения старых typed rows. Fallback к
-старому формату нет. Вложенные result DTO, FileRecord policy и native execution
-Record ещё named MessagePack: tagged/flattened Expression и skip-optional
-Properties/ModulePolicy требуют явного typed DTO codec в 5.4. RegionOwner NameKey
-использует явную тройку namespace/name/domain, включая None, без skip-поля.
-
-**Оставшиеся native данные и владельцы удаления.** Полный registry —
-`core/src/storage/tables.rs`. Схема §8.1 **ещё не выполнена полностью**: нет
-bindings и остаются десять native таблиц ниже. Новых skips нет; возвращён
-presentation_reads_select_only_matching_bindings_and_track_renamed_members.
+**Состояние: 3a/3b готовы** (схема 43). Ключи ячеек — 32 байта, производные
+копии и `multimaps.*` удалены, правка одного объявления — 10 записей (тест
+`one_declaration_edit_has_ten_record_mutations_without_membership_copies`).
+Схема §8.1 выполнена не полностью: нет `bindings` и остаются native-таблицы
+ниже, каждая удаляется указанной порцией шага 5.
 
 | Таблицы/данные | Реальный caller/назначение; порция удаления |
 |---|---|
@@ -224,6 +185,11 @@ presentation_reads_select_only_matching_bindings_and_track_renamed_members.
 - Условия данных принимаются как факты.
 - Конечные каталоги как источник привязки (reverse-sources.md): объявление литералов
   каталога, его атрибуты как метрики и их материализация в SQL.
+- `tq.catalog` — только источник для `:from` и метрики-атрибуты; методы `:value`,
+  `:values`, `:map`, возвращающие данные в Lua, удалить.
+- Эталоны редактора `builtins`, `dimensions`, `reverse` обновить: число непустых
+  ответов не ниже уровня `955e830` (hover/completion 258/54, 244/69, 105/29);
+  пропавшие из-за смены синтаксиса позиции объяснить в `migration-test-decisions.md`.
 - Включить §4.2.C.6, §4.2.H.
 
 **5.2. Агрегаты и связи.** Внутри области пустые `sum`/`count`/`uniq` дают `0`,
