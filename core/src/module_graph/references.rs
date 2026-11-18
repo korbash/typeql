@@ -55,33 +55,6 @@ impl Graph {
     pub(crate) fn type_cell(&self, key: &str) -> Result<CellId> {
         type_cell(key, &self.named_types)
     }
-    pub(super) fn legacy_symbol(&mut self, proposed: &str, project: &Value) -> String {
-        // SQL spelling is a retained presentation choice. The counter is never
-        // an input of a formula cell, type hash, name binding or cache key.
-        let Some(p) = self
-            .projects
-            .values_mut()
-            .find(|p| Some(p.native) == project.as_u64())
-        else {
-            return proposed.into();
-        };
-        if let Some((head, tail)) = proposed.split_once('_') {
-            if head
-                .strip_prefix('m')
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-            {
-                p.display_sequence += 1;
-                return format!("m{}_{}", p.display_sequence, tail);
-            }
-        }
-        if let Some((head, tail)) = proposed.rsplit_once("_d") {
-            if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
-                p.display_sequence += 1;
-                return format!("{head}_d{}", p.display_sequence);
-            }
-        }
-        proposed.into()
-    }
     pub(super) fn resolve(&self, value: &Value) -> Result<Value> {
         match value {
             Value::String(key) if key.starts_with("@typeql:") => {

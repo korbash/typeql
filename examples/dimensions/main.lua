@@ -1,42 +1,33 @@
--- step 5: retained physical/SQL fixture uses removed project/named-local/application syntax;
--- port its complete binding/query behavior through namespaces before re-enabling it.
-package.path = './lua/?.lua;./lua/?/init.lua;./?.lua;' .. package.path
-local tq = require('typeql')
-local schema = require('examples.dimensions.schema')
-local storage = require('examples.dimensions.storage')
-local User, Bot, Deal = schema.User, schema.Bot, schema.Deal
-
-
--- Values retain null; a metric used as a dimension excludes only null.
-local WithConfirmation = tq.defined(User.confirmed)
-local profiles = tq.result('Profiles', {
-  { 'id', User.id },
-  { 'email', User.email },
-  { 'registered', User.registration_date },
-})
-local confirmed_profiles = tq.result('Confirmation is present, including false', {
-  { 'id', WithConfirmation.id },
-  { 'confirmed', WithConfirmation.confirmed },
-})
-local revenue = Deal.amount:sum { by = Deal.buyer.email }
-local by_email = tq.result('Sales by buyer email', {
-  { 'email', revenue._1 },
-  { 'revenue', revenue },
-  { 'deals', Deal:count { by = Deal.buyer.email } },
-})
-local bots = tq.result('Bot specialization', { { 'name', Bot.name } })
-local inverse = tq.result('Explicit inverse, including absent keys', {
-  {'deal', storage.Deals.deal_id},
-  {'email', schema.user_id:inverse(storage.Deals.buyer_id).email},
-})
-local membership = tq.result('Membership in a filtered dimension', {
-  {'id', User.id}, {'present', User.id:as_type(User):is(WithConfirmation)},
-  {'email_is_null', User.email:is()},
-})
-local OnlyBots = User:filter(User:is(Bot))
-local narrowed = tq.result('Narrowed domain and frozen computed metric', {
-  {'id', OnlyBots.id}, {'name', OnlyBots.name}, {'upper_name', OnlyBots.upper_name},
-})
-local queries = { narrowed=narrowed, inverse=inverse, membership=membership, profiles = profiles, confirmed = confirmed_profiles, sales = by_email, bots = bots }
-if ...==nil then require('examples.dimensions.verify').main(User,Bot,queries) end
-return { schema = schema, storage = storage, queries = queries }
+-- A file returns a dimension. Each query is an exact population with its own
+-- ordinary namespace of output metrics; no report/model object is constructed.
+local tq=require('typeql')
+local schema=require('examples.dimensions.schema')
+require('examples.dimensions.storage')
+tq.use('core');tq.use('bots')
+local core,bots=tq.namespace('core'),tq.namespace('bots')
+local User,Bot,Deal=schema.User,schema.Bot,schema.Deal
+local user,deal=User.with_namespace(core),Deal.with_namespace(core)
+local exports=tq.namespace('dimension_queries')
+local function query(name,dimension)
+  exports[name]=dimension
+  return dimension.with_namespace(tq.namespace('dimension_query.'..name))
+end
+local profiles=query('profiles',User)
+profiles.id=user.id;profiles.email=user.email;profiles.registered=user.registration_date
+local WithConfirmation=tq.defined(user.confirmed)
+local confirmed=query('confirmed',WithConfirmation)
+confirmed.id=user.id;confirmed.confirmed=user.confirmed
+local revenue=deal.amount:sum{by=deal.buyer.email}
+local Sales=tq.defined(revenue)
+local sales=query('sales',Sales)
+sales.email=Sales:fact();sales.revenue=revenue;sales.deals=Deal:count{by=deal.buyer.email}
+local bot_rows=query('bots',Bot)
+bot_rows.name=Bot.with_namespace(bots).name
+local related=query('inverse',Deal)
+related.deal=deal.id;related.email=deal.buyer.email
+local membership=query('membership',User)
+membership.id=user.id;membership.present=User:fact():is(WithConfirmation);membership.email_is_null=user.email:is()
+local OnlyBots=User:filter(User:fact():is(Bot))
+local narrowed=query('narrowed',OnlyBots)
+narrowed.id=user.id;narrowed.name=Bot.with_namespace(bots).name;narrowed.upper_name=Bot.with_namespace(bots).upper_name
+return profiles

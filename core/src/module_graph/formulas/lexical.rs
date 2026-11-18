@@ -5,6 +5,11 @@ impl Graph {
     pub(in crate::module_graph) fn file_scope_key(record:&Value)->crate::storage::CellNameKey {
         crate::storage::CellNameKey{domain:None,namespace:crate::scope::FILE_SCOPES.into(),name:crate::context::with(|c|c.store.canonical_file_path(record["scope"]["path"].as_str().or_else(||record["location"]["path"].as_str()).unwrap_or("")))}
     }
+    pub(in crate::module_graph) fn selection_scope_key(record:&Value)->crate::storage::CellNameKey {
+        if record["scope"]["namespace"].is_string() || record["scope"].get("source").is_some() {
+            crate::storage::CellNameKey { domain: None, namespace: crate::scope::FILE_SCOPES.into(), name: "@project/qualified-binding".into() }
+        } else {Self::file_scope_key(record)}
+    }
     pub(in crate::module_graph) fn existing_scope(&self,record:&Value)->Result<Option<(CellId,crate::scope::FileScope)>> {
         let key=Self::file_scope_key(record);
         if let Some(binding)=crate::context::with(|c|c.store.cell_name(&key.namespace,&key.storage_name()))? {
@@ -15,6 +20,14 @@ impl Graph {
         Ok(None)
     }
     pub(in crate::module_graph) fn file_scope_value(&self,record:&Value)->Result<(CellId,crate::scope::FileScope)> {
+        if let Some(source)=record["scope"].get("source") {
+            let mut record=record.clone();
+            let id=integer(&self.resolve(source)?)?;let handle=read(id)?;
+            if handle["kind"]!="PhysicalSource"{return Err("column view requires a physical source handle".into());}
+            record["scope"]["namespace"]=json!(format!("@project/source-columns/{}",text(&handle["key"])?));
+            record["scope"].as_object_mut().unwrap().remove("source");
+            return self.file_scope_value(&record);
+        }
         if let Some(namespace)=record["scope"]["namespace"].as_str() {
             let scope=crate::scope::FileScope{imports:vec![crate::scope::Import{namespace:namespace.into(),views:serde_json::from_value(record["scope"].get("views").cloned().unwrap_or_else(||json!([]))).map_err(|e|CoreError::Invalid(e.to_string()))?}]};
             return Ok((complete(CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(scope)})?,scope));
@@ -66,11 +79,11 @@ impl Graph {
         })
     }
     pub(super) fn lookup_formula(&self,record:&Value,receiver:&Expression,method:Option<&str>)->Result<CellFormula> {Ok(self.lookup_decision(record,receiver,method)?.formula)}
-    pub(super) fn lookup_decision(&self,record:&Value,receiver:&Expression,method:Option<&str>)->Result<crate::semantic_plan::saved::Selection> {
+    pub(in crate::module_graph) fn lookup_decision(&self,record:&Value,receiver:&Expression,method:Option<&str>)->Result<crate::semantic_plan::saved::Selection> {
         let (scope,_)=self.file_scope_value(record)?;
         let formula=CellFormula{operation:if method.is_some(){"lookup-read"}else{"member"}.into(),
-            inputs:vec![crate::storage::CellInput::Cell(receiver.cell.clone()),crate::storage::CellInput::Cell(scope),crate::storage::CellInput::Name(Self::file_scope_key(record))],
-            literals:json!({"lookup":{"name":record["name"],"method":method,"qualified":record["scope"]["namespace"].is_string(),"file_scope":Self::file_scope_key(record)}})};
+            inputs:vec![crate::storage::CellInput::Cell(receiver.cell.clone()),crate::storage::CellInput::Cell(scope),crate::storage::CellInput::Name(Self::selection_scope_key(record))],
+            literals:json!({"lookup":{"name":record["name"],"method":method,"qualified":record["scope"]["namespace"].is_string() || record["scope"].get("source").is_some(),"file_scope":Self::selection_scope_key(record)}})};
         let mut evaluator=cell_evaluator()?;
         evaluator.select_decision(&formula,|key|crate::context::with(|c|c.store.cell_selector_bindings(key)),
             |cell|crate::context::with(|c|Ok((c.store.cell_formula(cell)?.ok_or("missing selection input")?,c.store.cell_result_required(cell)?))))

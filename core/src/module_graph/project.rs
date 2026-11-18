@@ -55,7 +55,7 @@ impl Graph {
         definition(
             facade,
             json!({"kind":"Project","native_id":native,"name":project.name,"dialect":project.dialect,
-            "namespaces":{},"namespace_order":[],"declarations":{},"models":{},"materializations":{},"reverse":{}}))?;
+            "namespaces":{},"namespace_order":[],"declarations":{},"models":{}}))?;
         self.register_builtins(record)?;
         self.values.insert(format!("{token}:native"), json!(native));
         self.values.insert(token.into(), json!(facade));
@@ -71,7 +71,6 @@ impl Graph {
         }
         let scope = match record["slot"].as_str() {
             Some("models") => crate::storage::PROJECT_MODELS,
-            Some("materializations") => crate::storage::PROJECT_MATERIALIZATIONS,
             _ => return Err("unknown project reference slot".into()),
         };
         let expression = self.expression(&value)?;

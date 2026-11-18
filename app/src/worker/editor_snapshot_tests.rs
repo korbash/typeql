@@ -5,7 +5,7 @@ use crate::syntax::{self, Position};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-const DIMENSIONS_MODEL: &str = "return function() local m=require('examples.dimensions.main');return {project=m.schema.project,base={Human=m.schema.Human,Bot=m.schema.Bot,User=m.schema.User,Deal=m.schema.Deal},queries=m.queries,tables=m.storage} end\n";
+const DIMENSIONS_MODEL: &str = "return require('examples.dimensions.main')\n";
 
 fn copy_tree(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
@@ -624,33 +624,22 @@ fn public_examples_editor_snapshot_equivalence() {
         (
             "builtins",
             "project",
-            Some("return function() return require('examples.dimensions.builtins') end\n"),
-            &["examples/dimensions/builtins.lua"],
+            Some("return require('examples.dimensions.builtins')\n"),
+            &["examples/dimensions/builtin_schema.lua","examples/dimensions/builtins.lua"],
         ),
         (
             "reverse",
             "project",
-            Some("return function() return require('examples.reverse_sources') end\n"),
+            Some("return require('examples.reverse_sources')\n"),
             &["examples/reverse_sources.lua"],
         ),
     ];
     let mut snapshot = serde_json::Map::new();
-    let mut deferred=0;
     for &(name, entrypoint, wrapper, files) in models {
         if std::env::var("TYPEQL_EDITOR_MODEL").is_ok_and(|selected| selected != name)
             || std::env::var("TYPEQL_EDITOR_FILE")
                 .is_ok_and(|selected| !files.contains(&selected.as_str()))
         {
-            continue;
-        }
-        // The precise deferred files still contain their complete physical
-        // fixtures. They must not disable equivalence for independent logical
-        // models, and cease to be deferred as soon as their old inputs change.
-        if matches!(name,"dimensions"|"builtins"|"reverse") {
-            let source=fs::read_to_string(repository.join(if name=="dimensions" {"examples/dimensions/main.lua"}else{files[0]})).unwrap();
-            assert!(source.starts_with("-- step 5: retained physical/SQL fixture uses removed project/named-local/application syntax;") && (source.contains("tq.result(") || source.contains("p:table(")),"physical editor deferral must be reconsidered for {name}");
-            eprintln!("editor-snapshot: {name} deferred to 5.1: explicit bindings/SQL and remaining owned source kernels");
-            deferred+=1;
             continue;
         }
         let root = base.join(name);
@@ -664,10 +653,22 @@ fn public_examples_editor_snapshot_equivalence() {
         )
         .unwrap();
         let mut model = capture(&root, files);
+        if std::env::var_os("TYPEQL_EDITOR_FILE").is_none() {
+            let minimum = match name { "builtins" => Some((258,54)), "dimensions" => Some((244,69)), "reverse" => Some((105,29)), _=>None };
+            if let Some((hover,completion)) = minimum {
+                let requests = model["requests"].as_array().unwrap();
+                let actual_hover = requests.iter().filter(|r|r["operation"]=="hover" && r["response"]["result"]["contents"]["value"].as_str().is_some_and(|v|!v.trim().is_empty())).count();
+                let actual_completion = requests.iter().filter(|r|r["operation"]=="completion" && r["response"]["result"]["items"].as_array().is_some_and(|v|!v.is_empty())).count();
+                eprintln!("editor-snapshot: {name} nonempty hover/completion {actual_hover}/{actual_completion}");
+                canonical_snapshot(&mut model, &crate::platform::normalized(&root));
+                fs::write(output.with_extension(format!("{name}.json")),serde_json::to_vec(&json!({(name):model.clone()})).unwrap()).unwrap();
+                assert!(actual_hover>=hover && actual_completion>=completion,"{name}: nonempty hover/completion {actual_hover}/{actual_completion}, baseline minimum {hover}/{completion}");
+            }
+        }
         canonical_snapshot(&mut model, &crate::platform::normalized(&root));
         snapshot.insert(name.into(), model);
     }
-    if snapshot.is_empty() {assert!(deferred>0,"No selected example model");return;}
+    assert!(!snapshot.is_empty(),"No selected example model");
     let snapshot = Value::Object(snapshot);
     fs::write(&output, serde_json::to_vec(&snapshot).unwrap()).unwrap();
     eprintln!("editor snapshot written to {}", output.display());

@@ -139,8 +139,8 @@ impl PublishedModel {
                 Some("--compile") => {
                     let packet:Value=serde_json::from_str(request["args"][1].as_str().ok_or("missing compile packet")?).map_err(|e|CoreError::Invalid(e.to_string()))?;
                     if packet["selector"].get("locator").is_some() {return Err("Ссылки на выражения из редактора временно недоступны.".into())}
-                    if packet["selector"].get("saved").is_some() {return Err("SQL для сохранённых Cell/Name пока недоступен.".into())}
-                    return Ok(Value::Null);
+                    let result=engine.with(||crate::dimension_display::compile(&store,&engine,&packet))?;
+                    return Ok(json!({"result":result,"revision":store.read_revision()}));
                 }
                 _ => return Ok(Value::Null),
             };
@@ -258,12 +258,32 @@ fn open_saved(store:&Store, engine:&crate::Engine, packet:Value)->Result<Value,C
     opened["document"]["generation"]=json!(version);
     Ok(opened)
 }
+fn file_namespace_reference(store:&Store,path:&str,reference:&Value)->String {
+    let base=crate::file_namespace_name(&store.canonical_file_path(path),"");
+    let suffix=reference["suffix"].as_str().unwrap_or("");
+    if reference["named"]==true || !suffix.is_empty() {format!("file-named:{}",json!([base,suffix]))} else {base}
+}
 fn read_expression(
     store: &Store,
     engine: &crate::Engine,
     request: &Value,
 ) -> Result<Value, CoreError> {
     let missing = || json!({"descriptor":null,"revision":store.read_revision()});
+    fn saved_modules(store:&Store,value:&mut Value)->Result<bool,CoreError> {
+        if let Some(module)=value["module"].as_str() {
+            let Some(namespace)=store.saved_namespace_return(module)? else {return Ok(false)};
+            value["namespace"]=json!(namespace);value["name_reference"]=json!(true);
+        }
+        match value {
+            Value::Array(values)=>for value in values {if !saved_modules(store,value)? {return Ok(false)}},
+            Value::Object(values)=>for value in values.values_mut() {if !saved_modules(store,value)? {return Ok(false)}},
+            _=>{}
+        }
+        Ok(true)
+    }
+    let mut current=request.clone();
+    if !saved_modules(store,&mut current["namespace_reference"])? {return Ok(missing())}
+    let request=&current;
     let path = request["path"].as_str().ok_or("missing read path")?;
 
     let expression = request["expression"]
@@ -325,7 +345,7 @@ fn read_expression(
         // positions. Repeated file_namespace calls share the same address.
         let mut namespaces=std::collections::BTreeSet::new();
         if reference["file_namespace"]==true {
-            let name=crate::file_namespace_name(&store.canonical_file_path(path), reference["suffix"].as_str().unwrap_or(""));
+            let name=file_namespace_reference(store,path,reference);
             if !store.cell_candidates(crate::storage::PROJECT_NAMESPACES,&name)?.is_empty() {namespaces.insert(name);}
         } else if reference["name_reference"]==true {
             // A literal import addresses a global Name; it does not construct
@@ -413,7 +433,7 @@ fn read_expression(
         let qualification=&request["namespace_reference"]["qualification"];
         let mut scope=json!({"path":path});
         if qualification.is_object() {
-            scope["namespace"]=if qualification["file_namespace"]==true {json!(crate::file_namespace_name(&store.canonical_file_path(path),qualification["suffix"].as_str().unwrap_or("")))}else{qualification["namespace"].clone()};
+            scope["namespace"]=if qualification["file_namespace"]==true {json!(file_namespace_reference(store,path,qualification))}else{qualification["namespace"].clone()};
         }
         let selection=engine.request(json!({"operation":"module_graph","method":"editor_candidates","receiver_cell":object["cell"],"receiver":id,"scope":scope}))?;
         let mut metrics=Vec::new();

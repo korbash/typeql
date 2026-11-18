@@ -11,7 +11,7 @@ mod wave;
 mod storage_tests;
 pub(super) use names::Draft as NameDraft;
 pub(crate) use project::{
-    PROJECT_DECLARATIONS, PROJECT_MATERIALIZATIONS, PROJECT_MODELS, PROJECT_NAMESPACES,
+    PROJECT_DECLARATIONS, PROJECT_MODELS, PROJECT_NAMESPACES,
 };
 pub(crate) use wave::Wave;
 

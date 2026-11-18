@@ -142,8 +142,7 @@ impl Graph {
             fn owned(source: &crate::semantic_plan::values::Source, graph: &Graph) -> Result<bool> {
                 use crate::semantic_plan::values::Source;
                 Ok(match source {
-                    Source::Product { .. } | Source::Union(_) => true,
-                    Source::Filter { input, .. } | Source::Group { input, .. } => owned(input,graph)?,
+                    Source::Read { .. } | Source::Product { .. } | Source::Union(_) | Source::Filter { .. } | Source::Group { .. } => true,
                     Source::Nominal { domain } => {
                         let key=crate::context::with_sets(|sets|sets.with_scratch(|sets|domain.restore(sets)))?;
                         !graph.named_types.get(&key).is_some_and(|cell|graph.projects.values().any(|p|p.dimensions.contains_key(&cell.0)))
@@ -273,11 +272,46 @@ mod tests {
         values::{Completed, MetricPlan, MetricType, Source},
         Expr,
     };
+
+    fn assert_grouped_projection(store: &crate::storage::Store, cell: &CellId, view: u64) {
+        let spec = store.read_definition(view).unwrap();
+        assert_eq!(spec["kind"], "Expression");
+        assert_eq!(spec["cell"], cell.0);
+        // A grouped source is carried by its immutable cell. The transport
+        // has no native metric or plan ID for that source.
+        assert_eq!(spec["syntax"]["owned_source"], cell.0);
+        assert!(spec["syntax"]["value"].is_null());
+        assert_eq!(spec["syntax"]["shape"], "scalar");
+        assert_eq!(spec["syntax"]["properties"]["nullable"], false);
+        let dtype = spec["syntax"]["dtype"].as_u64().unwrap();
+        let definition = store.read_definition(dtype).unwrap();
+        let key = definition["key"].as_str().unwrap();
+        assert_eq!(
+            crate::context::with_sets(|sets| sets.node(key)).unwrap().name,
+            "Number"
+        );
+        let completed = store.cell_result_required(cell).unwrap();
+        let OwnedValue::Metric(MetricPlan { source, expression, .. }) = completed.value else {
+            panic!("projected cell must retain its metric plan");
+        };
+        let Source::Group { input, dimensions } = source else {
+            panic!("projected cell must retain its grouped source");
+        };
+        assert!(dimensions.is_empty());
+        let Source::Filter { input, predicate: Expr::Node(predicate) } = *input else {
+            panic!("group must retain its filtered input");
+        };
+        assert!(matches!(*input, Source::Unit));
+        assert!(matches!(*predicate, crate::formula::Expression::Literal { value, .. } if value == true));
+        assert!(matches!(expression, Expr::Node(node)
+            if matches!(&*node, crate::formula::Expression::Literal { value, .. } if value == &json!(7))));
+    }
+
     #[test]
     fn projected_metric_and_type_survive_scratch_and_next_decode_without_saved_writes() {
         let store = crate::storage::Store::memory().unwrap();
         let context = std::rc::Rc::new(crate::context::CoreContext::new(store.clone()));
-        let (first,cell) = crate::context::enter(context.clone(), || {
+        let (first, cell, before) = crate::context::enter(context.clone(), || {
             context.command("begin").unwrap();
             let cell = store
                 .cell_put(&CellFormula {
@@ -297,7 +331,16 @@ mod tests {
                     &Completed::new(
                         OwnedValue::Metric(MetricPlan {
                             shape: crate::model::MetricShape::Scalar,
-                            source: Source::Group {input:Box::new(Source::Filter {input:Box::new(Source::Unit),predicate:Expr::Node(Box::new(crate::formula::Expression::Literal{meta:Default::default(),value:json!(true)}))}),dimensions:vec![]},
+                            source: Source::Group {
+                                input: Box::new(Source::Filter {
+                                    input: Box::new(Source::Unit),
+                                    predicate: Expr::Node(Box::new(crate::formula::Expression::Literal {
+                                        meta: Default::default(),
+                                        value: json!(true),
+                                    })),
+                                }),
+                                dimensions: vec![],
+                            },
                             expression: expression.clone(),
                             formula: expression,
                             properties: crate::metric_create::Properties {
@@ -319,56 +362,14 @@ mod tests {
             let before = store.stats();
             let graph = Graph::default();
             let first = graph.cell_view(&cell, None).unwrap();
-            let spec = store.read_definition(first).unwrap();
-            let raw = spec["syntax"]["value"].as_u64().unwrap();
-            let dtype = spec["syntax"]["dtype"].as_u64().unwrap();
-            let key = store.read_definition(dtype).unwrap()["key"]
-                .as_str()
-                .unwrap()
-                .to_owned();
-            assert_eq!(
-                crate::context::with_sets(|sets| sets.node(&key))
-                    .unwrap()
-                    .name,
-                "Number"
-            );
-            let source_key=crate::context::with(|c|c.catalog.borrow().sources.key(crate::catalog::metric_data(raw).unwrap().source_id)).unwrap();
-            assert!(source_key.starts_with("owned:"));
             let second = graph.cell_view(&cell, None).unwrap();
-            let second_raw=store.read_definition(second).unwrap()["syntax"]["value"].as_u64().unwrap();
-            let second_key=crate::context::with(|c|c.catalog.borrow().sources.key(crate::catalog::metric_data(second_raw).unwrap().source_id)).unwrap();
-            assert_eq!(source_key,second_key,"temporary source keys are independent of native allocation order");
             assert_ne!(first, second);
-            assert_eq!(
-                store.read_definition(first).unwrap()["syntax"]["value"],
-                raw
-            );
-            let metric = crate::catalog::metric_data(raw).unwrap();
-            assert_eq!(metric.returns, key);
-            assert_eq!(
-                metric.dtype, key,
-                "native scalar dtype is the result carrier, not its domain"
-            );
-            assert_eq!(
-                crate::arena::typed(metric.expression.unwrap())
-                    .unwrap()
-                    .to_value()["value"],
-                7
-            );
-            assert_eq!(
-                crate::context::with_sets(|sets| sets.node(&key))
-                    .unwrap()
-                    .name,
-                "Number"
-            );
+            assert_grouped_projection(&store, &cell, first);
+            assert_grouped_projection(&store, &cell, second);
             context.flush().unwrap();
-            let still_live=crate::catalog::metric_data(raw).expect("a read-only metric view survives flush until explicit decode reset");
-            assert_eq!(crate::arena::typed(still_live.expression.unwrap()).unwrap().to_value()["value"],7);
-            let after = store.stats();
-            for key in ["object_writes", "record_write_bytes", "cells_created"] {
-                assert_eq!(before[key], after[key], "projection wrote {key}");
-            }
-            (first,cell)
+            assert_grouped_projection(&store, &cell, first);
+            assert!(!context.catalog.borrow().metrics.has_ephemeral());
+            (first, cell, before)
         });
         let foreign = std::rc::Rc::new(crate::context::CoreContext::default());
         crate::context::enter(foreign.clone(), || {
@@ -384,14 +385,23 @@ mod tests {
                 "cleared transport view survived its context lifecycle"
             );
             assert!(!context.catalog.borrow().metrics.has_ephemeral());
-            let projected=Graph::default().cell_view(&cell,None).unwrap();
-            let raw=store.read_definition(projected).unwrap()["syntax"]["value"].as_u64().unwrap();
+            let projected = Graph::default().cell_view(&cell, None).unwrap();
+            assert_grouped_projection(&store, &cell, projected);
+            context.flush().unwrap();
+            let after = store.stats();
+            for key in ["object_writes", "record_write_bytes", "cells_created"] {
+                assert_eq!(before[key], after[key], "projection wrote {key}");
+            }
             context.command("commit").unwrap();
             assert!(context.views.borrow().is_empty());
-            assert!(!context.catalog.borrow().metrics.has_ephemeral(),"command end must release backing read views");
             context.command("begin").unwrap();
             assert!(store.read_definition(projected).is_err());
-            assert!(crate::catalog::metric_data(raw).is_err());
+            context.command("commit").unwrap();
+        });
+        let reader = std::rc::Rc::new(crate::context::CoreContext::new(store.clone()));
+        crate::context::enter(reader, || {
+            let projected = Graph::default().cell_view(&cell, None).unwrap();
+            assert_grouped_projection(&store, &cell, projected);
         });
     }
 }

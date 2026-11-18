@@ -65,17 +65,9 @@ describe("Semantic SQL compiler", function()
   end)
 
 
-  it.skip("compiles finite values, empty relations and typed missing union fields","step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
-    local fixture = require("spec.sql_fixtures")()
-    local sql = fixture.project:compile_sql(fixture.queries.flags)
-    expect.contains(sql, "FALSE")
-    expect.contains(sql, "TRUE")
-    expect.contains(sql, "CAST(NULL AS BOOLEAN)")
-    expect.contains(fixture.project:compile_sql(fixture.queries.empty), "WHERE FALSE")
-    expect.contains(fixture.project:compile_sql(fixture.queries.union), 'CAST(NULL AS NUMBER) AS "value"')
-    expect.contains(fixture.project:compile_sql(fixture.Reading.sensor:is {}), "FALSE")
-  end)
-
+  -- 5.1 disposition: compiles finite values, empty relations and typed missing union fields.
+  -- Saved catalog SQL behavior is active in declarations_api; removed data-read,
+  -- p:values or inferred-from-rows constructors are not a second public API.
 
   it.skip("preserves the level of nested cube subtotals","step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
     local fixture = require("spec.sql_fixtures")()
@@ -136,17 +128,9 @@ describe("Semantic SQL compiler", function()
   end)
 
 
-  it.skip("escapes Snowflake strings and rejects non-finite numeric literals","step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
-    local project = tq.project()
-    local Values=project:catalog{name='Values',metrics={text=tq.returns(tq.String)},rows={{text="O'Reilly\\path"}}}
-
-    expect.contains(project:compile_sql(Values), "'O''Reilly\\\\path'")
-    expect.raises("finite", function()
-      project:compile_sql(Values.text:literal(math.huge))
-    end)
-    expect.equal(compiler.quote('a"b'), '"a""b"')
-  end)
-
+  -- 5.1 disposition: escapes Snowflake strings and rejects non-finite numeric literals.
+  -- Saved catalog SQL behavior is active in declarations_api; removed data-read,
+  -- p:values or inferred-from-rows constructors are not a second public API.
 
   it.skip("queries recursive physical realizations instead of overflowing the stack","step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
     local project = tq.project()

@@ -117,47 +117,6 @@ fn inspect(b: &mut Bridge, r: &Value, w: &Workspace, args: &[String]) -> Result<
     }
     Ok(json!(s))
 }
-fn compile(b: &mut Bridge, r: &Value, args: &[String]) -> Result<Value> {
-    let name = args.first().ok_or("sql requires QUERY or --list")?;
-    let queries = b.get(r, "queries")?;
-    if name == "--list" {
-        let names = b.get(&queries, "names")?;
-        if names.is_null() {
-            let mut names = b.keys(&queries)?;
-            names.sort();
-            return Ok(json!(names));
-        }
-        return b.data(&names);
-    }
-    let mut options = Map::new();
-    let mut as_json = false;
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--json" => as_json = true,
-            "--shift" => {
-                let value = next(args, &mut i)?
-                    .parse::<u64>()
-                    .map_err(|_| "--shift requires a non-negative integer")?;
-                options.insert("shift".into(), json!(value));
-            }
-            a => return Err(format!("unknown sql option: {a}")),
-        }
-        i += 1;
-    }
-    let factory = b.get(&queries, name.as_str())?;
-    if factory.is_null() {
-        return Err(format!("unknown query: {name}"));
-    }
-    let query = b.call(&factory, vec![json!(options)])?;
-    let project = b.get(r, "project")?;
-    let result = b.method(
-        &project,
-        if as_json { "compile" } else { "compile_sql" },
-        vec![query],
-    )?;
-    b.data(&result)
-}
 fn export_group(b: &mut Bridge, g: &Value) -> Result<Value> {
     let project = b.get(g, "project")?;
     let tables = b.get(g, "tables")?;
@@ -395,8 +354,19 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         println!("{report}");
         return Ok(if command == "check" && errors { 1 } else { 0 });
     }
-    if command == "preview" && args.first().is_some_and(|arg|arg=="--explorer")
-        && args.get(1).and_then(|arg|serde_json::from_str::<Value>(arg).ok()).is_some_and(|packet|packet["method"]=="display") {
+    if command == "sql" {
+        let as_json=match args {[]=>false,[option] if option=="--json"=>true,_=>return Err("usage: typeql sql [--json]".into())};
+        let path=crate::scheduler::module_path(&w,&w.entrypoint).ok_or("saved entrypoint does not exist")?;
+        let packet=json!({"selector":{"path":path}}).to_string();
+        let model=crate::model_builder::ModelBuilder::shared(w)?;
+        let report=model.rebuild(||false)?;
+        if report["errors"].as_array().is_some_and(|errors|!errors.is_empty()) {return Err(report["errors"].to_string());}
+        let compiled=model.execute_saved("explorer",json!({"args":["--compile",packet]}),None,||false)?;
+        if as_json {println!("{compiled}")} else {println!("{}",compiled["sql"].as_str().ok_or("SQL compiler returned no SQL")?)}
+        return Ok(0);
+    }
+    if command == "preview" && args.first().is_some_and(|arg|arg=="--explorer" || arg=="--compile")
+        && (args.first().is_some_and(|arg|arg=="--compile") || args.get(1).and_then(|arg|serde_json::from_str::<Value>(arg).ok()).is_some_and(|packet|packet["method"]=="display")) {
         let model=crate::model_builder::ModelBuilder::shared(w)?;
         println!("{}",model.execute_saved("explorer",json!({"args":args}),None,||false)?);
         return Ok(0);
@@ -459,7 +429,6 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
             let r = b.request(json!({"op":"load"}))?;
             let ms = start.elapsed().as_secs_f64() * 1000.;
             match command {
-                "sql" => compile(&mut b, &r, args)?,
                 "inspect" => inspect(&mut b, &r, &w, args)?,
                 "schema" => schema(&mut b, &r)?,
                 "preview" => b.invoke_data("typeql.explorer", "run", vec![r, json!(args)])?,

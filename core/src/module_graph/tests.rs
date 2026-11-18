@@ -264,20 +264,26 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
         .request(json!({"operation":"storage","method":"flush"}))
         .unwrap();
     assert_eq!(snapshot(&engine),original);
-    engine.with(|| {
-        crate::catalog::register_plans(
-            decode_plans(json!([
-                {"id":10000,"tag":"table","name":"stored","schema":[]}
-            ]))
-            .unwrap(),
-        )
-        .unwrap();
-    });
-    engine
-        .request(
-            json!({"operation":"catalog","method":"reverse","plan":row["plan"],"reverse":10000}),
-        )
-        .unwrap();
+    engine.with(|| crate::context::with(|c| -> Result<()> {
+        use crate::storage::bindings::{Contract, Storage};
+        c.module_graph.borrow_mut().binding_source(&json!({
+            "ref":"@typeql:stored",
+            "domain":"@typeql:d",
+            "scope":{},
+            "storage":{"database":"main","table":"stored"}
+        }))?;
+        let mut bindings = c.store.physical_bindings()?;
+        assert_eq!(bindings.len(), 1);
+        let (key, mut binding) = bindings.pop().unwrap();
+        let Contract::Representation(source) = &mut binding.contract else {
+            panic!("expected a representation contract");
+        };
+        let before = c.store.stats()["cells_created"].clone();
+        source.storage = Storage::Table { database: "main".into(), table: "updated".into() };
+        c.store.physical_put(&key, &binding)?;
+        assert_eq!(c.store.stats()["cells_created"], before);
+        Ok(())
+    })).unwrap();
     engine
         .request(json!({"operation":"storage","method":"flush"}))
         .unwrap();

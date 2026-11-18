@@ -1,5 +1,4 @@
-//! SQL lowering over a closed graph. Plan references are IDs, including reverse
-//! bindings and semantic targets; no callback into the declaration language.
+//! SQL lowering over a closed graph, with plan IDs for sources and semantic targets.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1099,6 +1098,9 @@ pub(crate) fn compile_graph(graph:Graph) -> Result<Value> {
 impl Compiler {
     fn compile_plan(&mut self, id: Id, required: Option<BTreeSet<String>>) -> Result<String> {
         let p = self.plan(id)?;
+        // A terminal implementation read has one execution-local row numbering
+        // for this request. Different projections must share its complete CTE.
+        let required=if matches!(p.tag.as_str(),"table"|"values") && p.identity.as_deref()==Some("__typeql_read_identity") {None}else{required};
         let selected: Vec<_> = p
             .schema
             .iter()
@@ -1117,9 +1119,7 @@ impl Compiler {
             )
             .into());
         }
-        let sql = if let Some(reverse) = p.reverse {
-            self.compile_plan(reverse, Some(names.iter().cloned().collect()))?
-        } else {
+        let sql = {
             match p.tag.as_str() {
                 "result" => {
                     let entries = selected
@@ -1178,9 +1178,13 @@ impl Compiler {
                 }
                 "values" => {
                     let mut rows = Vec::new();
-                    for row in &p.rows {
+                    for (index, row) in p.rows.iter().enumerate() {
                         let mut columns = Vec::new();
                         for c in &selected {
+                            if c.name=="__typeql_read_identity" && c.physical.is_none() {
+                                columns.push(format!("ARRAY_CONSTRUCT({}, {}) AS {}",literal(&json!(p.fact_domain))?,index+1,quote(&c.name)));
+                                continue;
+                            }
                             let value = row.get(&c.name).unwrap_or(&Value::Null);
                             let value = if value.is_null()
                                 || matches!(c.kind.as_str(), "date" | "datetime" | "time")
@@ -1214,7 +1218,7 @@ impl Compiler {
                 }
                 "model" => {
                     return Err(format!(
-                    "virtual model {} has no reverse_from; explicitly select a materialized model",
+                    "logical dimension {} requires an explicit physical binding",
                     p.name
                 )
                     .into())
@@ -1223,6 +1227,10 @@ impl Compiler {
                     let alias = label(&p.name);
                     let mut columns = Vec::new();
                     for c in &selected {
+                        if c.name=="__typeql_read_identity" && c.physical.is_none() {
+                            columns.push(format!("ARRAY_CONSTRUCT({}, ROW_NUMBER() OVER (ORDER BY NULL)) AS {}",literal(&json!(p.fact_domain))?,quote(&c.name)));
+                            continue;
+                        }
                         let physical = c
                             .physical
                             .as_ref()
@@ -1285,7 +1293,8 @@ impl Compiler {
                         .iter()
                         .filter_map(|c| c.expression)
                         .collect::<Vec<_>>();
-                    let wanted = self.required(&expressions, input)?;
+                    let mut wanted = self.required(&expressions, input)?;
+                    wanted.extend(self.required(&p.conditions,input)?);
                     let sql = self.compile_plan(input, Some(wanted))?;
                     let alias = self.alias(input, "p");
                     let mut renderer = Renderer::at(input, alias.clone());
@@ -1303,7 +1312,10 @@ impl Compiler {
                     if columns.is_empty() {
                         columns.push("1 AS \"__row\"".into());
                     }
-                    self.select(columns, sql, &alias, &renderer, Vec::new())?
+                    let mut conditions=Vec::new();let mut windows=Vec::new();
+                    for condition in &p.conditions {let rendered=self.render(*condition,&mut renderer)?;if self.contains(*condition,"window")? {windows.push(rendered)}else{conditions.push(rendered)}}
+                    let mut tail=Vec::new();if !conditions.is_empty(){tail.push(format!("WHERE {}",conditions.join(" AND ")));}if !windows.is_empty(){tail.push(format!("QUALIFY {}",windows.join(" AND ")));}
+                    self.select(columns, sql, &alias, &renderer, tail)?
                 }
                 "union" => self.compile_fact_union(&p, &selected, false)?,
                 tag => return Err(format!("unsupported row plan {tag}").into()),
@@ -1585,7 +1597,7 @@ impl Compiler {
             .plan()
             .ok_or("SQL query requires at least one physical or constructed source")?;
         let (mut outer, inner) = self.levels(&entries)?;
-        if outer.is_empty() && (source.tag == "group" || source.dimension_filter.is_some()) {
+        if source.dimension_filter.is_some() || (outer.is_empty() && source.tag == "group") {
             let mut data = BTreeMap::new();
             data.insert("dimensions".into(), json!(source.dimensions));
             if let Some(filter) = source.dimension_filter {
@@ -1742,9 +1754,6 @@ impl Compiler {
                     self.parameter_expression(*expression, c)?;
                 }
             }
-        }
-        if let Some(reverse) = p.reverse {
-            return self.parameter_plan(reverse, Some(names.into_iter().collect()), c);
         }
         let mut expressions = Vec::new();
         for column in selected {

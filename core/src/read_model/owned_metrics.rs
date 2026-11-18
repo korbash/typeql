@@ -20,20 +20,16 @@ fn owned_metric_view(store:&Store, engine:&crate::Engine, types:&TypePresentatio
     if let OwnedValue::Error(cause) = &completed.value {
         return Err(cause.clone().into());
     }
-    let (OwnedValue::Metric(plan), StaticType::Metric(dtype)) =
-        (&completed.value, &completed.r#type)
-    else {
-        return Ok(None);
+    let (result_type,domain_type,mut shape,invertible,kind)=match (&completed.value,&completed.r#type) {
+        (OwnedValue::Metric(plan),StaticType::Metric(dtype))=>(&dtype.result,Some(&dtype.domain),plan.shape,plan.unique,"metric"),
+        (OwnedValue::Set{..},StaticType::Set(dtype))=>(dtype,None,crate::model::MetricShape::Scalar,false,"dimension"),
+        _=>return Ok(None),
     };
-    let result = types.owned(engine, store, &dtype.result)?;
-    let domain = types.owned(engine, store, &dtype.domain)?;
-    let storage = engine.with(|| {
-        crate::set_requests::evaluate(&json!({"method":"storage","left":result["key"]}))
-    })?["value"]
-        .clone();
-    let interface = crate::operations::evaluate(
-        &json!({"method":"interface","shape":plan.shape,"kind":storage["kind"],"groups":storage["capabilities"],"dimension_kind":"metric"}),
-    )?;
+    let result=types.owned(engine,store,result_type)?;
+    let domain=domain_type.map(|domain|types.owned(engine,store,domain)).transpose()?;
+    let storage=engine.with(||crate::set_requests::evaluate(&json!({"method":"storage","left":result["key"]})))?["value"].clone();
+    if kind=="dimension" && storage["kind"]=="record" {shape=crate::model::MetricShape::Row;}
+    let interface=crate::operations::evaluate(&json!({"method":"interface","shape":shape,"kind":storage["kind"],"groups":storage["capabilities"],"dimension_kind":kind}))?;
     let mut metrics = Vec::new();
     for name in selection["response"]["value"]["names"]
         .as_array()
@@ -67,7 +63,7 @@ fn owned_metric_view(store:&Store, engine:&crate::Engine, types:&TypePresentatio
         let result = if candidate["result_type"].is_object() || candidate["result_type"].is_string() {types.owned(engine,store,&serde_json::from_value(candidate["result_type"].clone()).map_err(|e|CoreError::Invalid(e.to_string()))?)?}else{types.owned(engine,store,&dtype.result)?};
         metrics.push(json!({"name":name,"typeLabel":result["name"],"definition":candidate["definition"],"description":candidate["doc"],"binding":candidate["binding"],"applicability":if entry["full"]==true{"full"}else{"partial"}}));
     }
-    let mut descriptor = json!({"kind":"metric","name":name,"type":result,"domain":domain,"invertible":plan.unique,"metrics":metrics,"functions":interface["functions"],"commonFunctions":interface["common_functions"]});
+    let mut descriptor = json!({"kind":kind,"name":name,"type":result,"domain":domain,"invertible":invertible,"metrics":metrics,"functions":interface["functions"],"commonFunctions":interface["common_functions"]});
     apply_binding(&mut descriptor, binding);
     Ok(Some(
         json!({"descriptor":descriptor,"revision":store.read_revision()}),
@@ -98,7 +94,7 @@ impl Reader<'_> {
     fn scope(&mut self,qualification:&Value)->Result<Vec<crate::storage::CellInput>,CoreError> {
         use crate::storage::{CellFormula,CellInput};
         if !qualification.is_object() {return Ok(vec![])}
-        let namespace=if qualification["file_namespace"]==true {crate::file_namespace_name(&self.store.canonical_file_path(self.path),qualification["suffix"].as_str().unwrap_or(""))}else{qualification["namespace"].as_str().ok_or("missing qualified namespace")?.into()};
+        let namespace=if qualification["file_namespace"]==true {file_namespace_reference(self.store,self.path,qualification)}else{qualification["namespace"].as_str().ok_or("missing qualified namespace")?.into()};
         let context=crate::scope::FileScope{imports:vec![crate::scope::Import{namespace,views:vec![]}]};
         Ok(vec![CellInput::Cell(self.evaluate(CellFormula{operation:"scope".into(),inputs:vec![],literals:json!(context)})?)])
     }
@@ -134,6 +130,9 @@ impl Reader<'_> {
                     if argument["literal"].is_object() {arguments.push(argument["literal"].clone());}
                     else {let index=inputs.len();inputs.push(CellInput::Cell(self.reference(argument,depth+1)?.0));arguments.push(json!({"input":index}));}
                 }
+                if reference["operation"]=="call" && matches!(reference["method"].as_str(),Some("fact"|"defined"|"witness")) && arguments.is_empty() {
+                    return Ok((self.evaluate(CellFormula{operation:reference["method"].as_str().unwrap().into(),inputs,literals:Value::Null})?,Value::Null));
+                }
                 let literals=if reference["operation"]=="unary" {reference["operator"].clone()}else{json!({"method":reference["method"],"arguments":arguments})};
                 Ok((self.evaluate(CellFormula{operation:reference["operation"].as_str().unwrap().into(),inputs,literals})?,Value::Null))
             },
@@ -153,7 +152,7 @@ impl Reader<'_> {
             _=>{
                 let members=reference["members"].as_array().ok_or("missing saved members")?;
                 let (mut current,rest)=if let Some(cell)=reference["cell"].as_str() {(CellId(cell.into()),members.as_slice())}else {
-                    let namespace=if reference["file_namespace"]==true {crate::file_namespace_name(&self.store.canonical_file_path(self.path),reference["suffix"].as_str().unwrap_or(""))}else{reference["namespace"].as_str().ok_or("missing saved namespace")?.into()};
+                    let namespace=if reference["file_namespace"]==true {file_namespace_reference(self.store,self.path,reference)}else{reference["namespace"].as_str().ok_or("missing saved namespace")?.into()};
                     let name=members.first().and_then(Value::as_str).ok_or("missing saved object")?;
                     let candidates=self.store.cell_candidates(&namespace,name)?;
                     if candidates.len()!=1 {return Err("saved object name is missing or ambiguous".into())}

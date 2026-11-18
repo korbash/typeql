@@ -15,6 +15,7 @@ impl Graph {
         Ok(arguments)
     }
     pub(super) fn call(&mut self, record: &Value) -> Result<()> {
+        if record["builtin"]=="filter" {return self.product_value(record); }
         let callee = self.expression(&record["callee"])?;
         let arguments=self.call_arguments(record,&callee)?;
         let mut inputs = vec![callee.cell.clone()];
@@ -72,9 +73,6 @@ impl Graph {
                 }
                 "semantic_subtype" => {
                     self.semantic_subtype_call(record, callee, arguments, inputs, formula_arguments)
-                }
-                "doc" | "materialized_as" => {
-                    self.presentation_call(record, &callee, &arguments, inputs, formula_arguments)
                 }
                 "at" | "asof" => {
                     self.relation_call(record, &callee, &arguments, inputs, formula_arguments)

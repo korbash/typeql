@@ -85,7 +85,7 @@ local function view(value,options)
   local state=as_view(value);local chain=J.array();for i,v in ipairs(state.views) do chain[i]=v end
   chain[#chain+1]=options
   local object=setmetatable({}, {__index=methods,__newindex=function() error('namespace views are immutable') end,__metatable=false})
-  views[object]={project=state.project,namespace=state.namespace,views=chain};return object
+  views[object]={project=state.project,namespace=state.namespace,source=state.source,views=chain};return object
 end
 local function names(values) local out=J.array();for i,name in ipairs(values) do out[i]=name end;return out end
 for _,key in ipairs{'only','hide'} do methods[key]=function(self,value) return view(self,{[key]=names(value)}) end end
@@ -94,6 +94,10 @@ function M.restore_view(state)
   local value=M.namespace(state.namespace)
   for _,options in ipairs(state.views or {}) do value=view(value,options) end
   return value
+end
+function M.source_columns(source)
+  local object=setmetatable({}, {__index=methods,__newindex=function() error('source column views are immutable') end,__metatable=false})
+  views[object]={project=require('typeql.source').state(source).project,source=source,views=J.array()};return object
 end
 M.ns=M.namespace
 local function normalize(value,options)

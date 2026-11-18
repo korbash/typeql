@@ -179,13 +179,6 @@ pub(super) struct Documentation {
     parameters: BTreeMap<String, ParameterDocumentation>,
 }
 #[derive(Clone, Serialize, Deserialize)]
-pub(super) struct Reverse {
-    mode: String,
-    target: u64,
-    from: u64,
-    model: u64,
-}
-#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub(super) enum Definition {
     FileBytes {
@@ -207,14 +200,11 @@ pub(super) enum Definition {
         declarations: BTreeMap<String, u64>,
         #[serde(default)]
         models: BTreeMap<String, u64>,
-        #[serde(default)]
-        materializations: BTreeMap<String, u64>,
-        #[serde(default)]
-        reverse: BTreeMap<String, Reverse>,
     },
     Group {
         members: BTreeMap<String, u64>,
     },
+    PhysicalSource { key:String, project:u64 },
     Registry {
         value: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -377,8 +367,8 @@ impl Codec for Definition {
     fn stored(&self, db: &Store, _: Role, _: &[u8]) -> Result<Self> {
         let mut value=self.clone();
         match &mut value {
-            Self::Project{namespaces,namespace_order,declarations,models,materializations,reverse,..}=>{
-                namespaces.clear();namespace_order.clear();declarations.clear();models.clear();materializations.clear();reverse.clear();
+            Self::Project{namespaces,namespace_order,declarations,models,..}=>{
+                namespaces.clear();namespace_order.clear();declarations.clear();models.clear();
             }
             Self::Namespace{name,members,definitions,..}=>{
                 for (name,_) in db.cell_members(name)? {members.remove(&format!("s:{name}"));definitions.remove(&name);}

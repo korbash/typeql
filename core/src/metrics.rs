@@ -16,39 +16,6 @@ fn scalar(value: &Value, name: &str) -> Result<(), crate::CoreError> {
         .map_err(|e| crate::CoreError::Invalid(format!("invalid metric shape: {e}")))?;
     require_scalar(shape, name)
 }
-pub(crate) fn model_source(name: &str, fields: &[Value]) -> Result<Value, crate::CoreError> {
-    let mut formula = false;
-    let mut selected = None;
-    let mut selected_source = String::new();
-    for (i, field) in fields.iter().enumerate() {
-        if field["declared"] == true {
-            continue;
-        }
-        formula = true;
-        if field["metric"] != true {
-            continue;
-        }
-        if field["same_project"] != true {
-            return Err(format!(
-                "model metric {name}.{} belongs to another project",
-                field["name"].as_str().unwrap_or("")
-            )
-            .into());
-        }
-        if field["source"]["tag"] != "unit" {
-            let key = source(&field["source"]);
-            if selected.is_some() && selected_source != key {
-                return Err(format!("model {name} combines incompatible metric sources: {selected_source} and {key}").into());
-            }
-            if selected.is_none() {
-                selected = Some(i + 1);
-                selected_source = key;
-            }
-        }
-    }
-    Ok(json!({"formula":formula,"source":selected}))
-}
-
 pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     for field in ["left", "right"] {
         if request[field]["kind"].is_null() {

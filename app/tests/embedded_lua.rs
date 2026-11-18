@@ -324,7 +324,7 @@ fn cli_commands_isolate_user_modules_globals_files_and_specs() {
     fs::write(fixture.0.join("typeql.json"), json!({"library":std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(),"entrypoint":"third_party.project"}).to_string()).unwrap();
     fs::write(
         fixture.0.join("lua/third_party/project.lua"),
-        "local tq=require('typeql');return function() return {project=tq.project()} end",
+        "local tq=require('typeql');local schema=tq.namespace('fixture');schema.Item=tq.dimension(tq.Number);return schema.Item",
     )
     .unwrap();
     fs::write(

@@ -139,9 +139,6 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
             "rename",
             "drop",
             "describe",
-            "materialized_as",
-            "materialization",
-            "reverse_binding",
         ],
     ),
     ("typeql.pair", false, &[]),
@@ -225,7 +222,6 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
         }
     }
     if let Some(kind) = request["dimension_kind"].as_str() {
-        descriptors.remove("reverse_binding");
         let common: &[&str] = if kind == "dimension" {
             &[
                 "declare",
@@ -233,6 +229,7 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 "keys",
                 "fact",
                 "from",
+                "materialized_as",
                 "membership",
                 "is",
                 "is_not",

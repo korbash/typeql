@@ -5,7 +5,6 @@ local S=core.sets
 local E=require('typeql.metric')
 local C=require('typeql.contract')
 local M={}
-local catalogues=setmetatable({},{__mode='k'})
 function M.returns(...)
   assert(select('#',...)>=1,'tq.returns requires a result dimension')
   local dtype,options=...
@@ -31,29 +30,6 @@ function M.derive(p,spec)
   if not formula then for _,value in pairs(spec.metrics or {}) do if not C.is_field(value) then formula=true;break end end end
   if not formula then return M.dimension(p,spec) end
   return require('typeql.runtime.declarations').model(p,spec,true)
-end
-function M.catalog(p,spec)
-  assert(spec.relations==nil and spec.fields==nil,"catalog declarations use metrics")
-  local d=require("typeql.runtime.declarations").catalog(p,spec)
-  catalogues[d]={key=spec.key}
-  return d
-end
-function M.catalog_method(d,key)
-  local c=catalogues[d];if not c then return nil end
-  local native,J=require('typeql.native'),require('typeql.json')
-  local function plan() return E.state(core.unwrap(d)).plan.id end
-  if key=='value' then return function(_,match,name)
-    local value=native.request{operation='finite',method='catalog_value',plan=plan(),key=c.key,value=match,field=name or c.key}
-    if value~=J.null then return value end
-  end end
-  if key=='values' then return function(_,name)
-    local values=native.request{operation='finite',method='catalog_values',plan=plan(),field=name or c.key}
-    local out={};for _,value in ipairs(values) do if value~=J.null then out[#out+1]=value end end;return out
-  end end
-  if key=='map' then return function(_,from,to)
-    local entries=native.request{operation='finite',method='catalog_map',plan=plan(),from=from,to=to}
-    local out={};for _,entry in ipairs(entries) do if entry.value~=J.null then out[entry.key]=entry.value end end;return out
-  end end
 end
 function M.union(values,options)
   return require("typeql.runtime.declarations").union(values,options)

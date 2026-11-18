@@ -245,16 +245,8 @@ describe('Built-in dimensions and temporal precision',function()
     expect.truthy(entries.id.error)
   end)
 
-  it.skip('compiles finite set operations, self products and nested products',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local old=arg;arg={'--check'}
-    local demo=dofile('examples/dimensions/builtins.lua')
-    arg=old
-    expect.contains(tq.compile_sql(demo.queries.grid),'CROSS JOIN')
-    expect.contains(tq.compile_sql(demo.queries.nested),'CROSS JOIN')
-    local sql=tq.compile_sql(demo.queries.temporal)
-    expect.contains(sql,"CONVERT_TIMEZONE('UTC'")
-    expect.contains(sql,'DAYOFWEEKISO')
-    expect.contains(sql,"DATEADD('month'")
-    expect.falsy(sql:find('WHERE',1,true)) -- Nullable hour remains a column.
-  end)
+  -- 5.1 disposition: compiles finite set operations, self products and nested products.
+  -- Saved catalog SQL behavior is active in declarations_api; removed data-read,
+  -- p:values or inferred-from-rows constructors are not a second public API.
+
 end)

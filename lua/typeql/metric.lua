@@ -85,8 +85,7 @@ local function new_metric(state,object)
     plan=state.plan and state.plan.id,fields=json.object()}
   local function location(v) return v and {path=v.path,line=v.line} end
   local annotations={is_result=state.is_result==true,definition=location(state.definition),source_definition=location(state.source_definition),
-    materialization_definition=location(state.materialization_definition),materialization=state.materialization,
-    materialization_origin=state.materialization_origin and get_state(state.materialization_origin).native_id,components=json.array()}
+    components=json.array()}
   for i,v in ipairs(state.components or {}) do annotations.components[i]=get_state(v).native_id end
   if state.physical then
     local p=state.physical
@@ -214,8 +213,7 @@ function M.restore(id)
     state[name]={};for i,r in ipairs(record[name]) do state[name][i]={target=r.target,subtype=S.from_key(r.subtype),preserve_null=r.preserve_null} end
   end
   local annotations=record.annotations
-  for _,name in ipairs{'definition','source_definition','materialization_definition','materialization','is_result'} do state[name]=present(annotations[name]) end
-  if present(annotations.materialization_origin) then state.materialization_origin=native_metric(annotations.materialization_origin) end
+  for _,name in ipairs{'definition','source_definition','is_result'} do state[name]=present(annotations[name]) end
   state.components=metric_links(annotations.components)
   if present(annotations.physical) then
     local p=annotations.physical;state.physical={}
@@ -550,38 +548,6 @@ function M.scalar_call(value, name, returns, arguments)
   return require('typeql.runtime.declarations').builtin(value,'call',arguments or {},{call=name,returns=returns})
 end
 
-function M.model(project,spec)
-  return require('typeql.runtime.declarations').model(project,spec)
-end
-
--- The dimension frontend checks set inclusion (or inserts a membership guard)
--- before this representation-preserving conversion.
-function M.dimension_cast(value, value_type)
-  local state = get_state(value)
-  return clone(value, { returns = sets.scalar_result(value_type,
-    sets.scalar_result(state.returns).nullable).returns })
-end
-
-
-local function row_materialization(record)
-  local value = get_state(record).materialization
-  if value == nil then
-    return nil
-  end
-  return {
-    database = value.database,
-    table = value.table,
-  }
-end
-
-
--- A physical read is a separate execution plan. Never attach it to the
--- semantic model's formula graph or register a second public source.
-function M.materialization_read(record)
-  return require("typeql.runtime.declarations").reverse_read(get_state(record).project,nil,record,true)
-end
-
-
 local function metric_is_group_dimension(value, group_source)
   local dimensions=require('typeql.json').array()
   for _,dimension in ipairs(group_source and group_source.dimensions or {}) do
@@ -741,7 +707,7 @@ end
 
 readers={operations=metric_operations,metrics=metric_metrics,storage_fields=metric_storage_fields,
   members=metric_members,interface=metric_interface,descriptions=metric_descriptions,
-  materialization=row_materialization,ir=function(value) return require('typeql.ir').metric(value) end,
-  reverse_binding=function(value) local state=get_state(value);return state.project:_reverse_binding(state.plan) end}
+  ir=function(value) return require('typeql.ir').metric(value) end,
+}
 
 return M

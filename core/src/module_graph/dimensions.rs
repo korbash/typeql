@@ -186,11 +186,8 @@ impl Graph {
             schema.push(json!({"name":field.internal,"kind":storage(text(&scalar["type"])?)?["kind"],
                 "nullable":scalar["nullable"],"unique":field.unique,"type_key":field.returns,"description":field.doc,"unused":field.unused}));
         }
-        let reverse = crate::context::with(|c| c.store.cell_name(&d.cell.0, "@reverse"))?
-            .and_then(|binding| binding.metadata["plan"].as_u64())
-            .map(|id| id as usize);
         crate::catalog::register_plans(decode_plans(
-            json!([{"id":d.plan,"tag":"model","name":d.source_name,"identity":d.identity,"reverse":reverse,"fact_domain":if d.identity.is_none(){Some(&d.key)}else{None},"schema":schema}]),
+            json!([{"id":d.plan,"tag":"model","name":d.source_name,"identity":d.identity,"fact_domain":if d.identity.is_none(){Some(&d.key)}else{None},"schema":schema}]),
         )?)?;
         let mut fields = BTreeMap::new();
         if let Some(name) = &d.identity {

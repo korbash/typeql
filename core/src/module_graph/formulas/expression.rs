@@ -256,6 +256,14 @@ impl Graph {
                 let values=self.argument_formula(&json!(values),&mut inputs)?;
                 return Ok(CellFormula{operation:text(&record["name"])?.into(),inputs:inputs.into_iter().map(Cell).collect(),literals:json!({"named":record["named"]==true,"values":values})});
             }
+            "sdk" if matches!(record["name"].as_str(),Some("defined"|"fact"|"witness"|"membership"))=> {
+                let mut inputs=vec![Cell(self.reference_cell(&record["value"])? )];
+                if record["name"]=="membership" {
+                    let target=if record["target"]["reference"].is_null(){self.type_reference_cell(&record["target"]["dimension"])?}else{self.reference_cell(&record["target"]["reference"])?};
+                    inputs.push(Cell(target));
+                }
+                return Ok(CellFormula{operation:text(&record["name"])?.into(),inputs,literals:Value::Null});
+            }
             "sdk" if record["name"]=="membership_check"=> {
                 let value=self.reference_cell(&record["value"])?;
                 let target=if !record["target"]["reference"].is_null() {self.reference_cell(&record["target"]["reference"])?}
@@ -280,16 +288,16 @@ impl Graph {
             }
             "unary"=>(vec![Cell(self.reference_cell(&record["value"])?)],record["operator"].clone()),
             "call"=> {
-                let callee_id=integer(&self.resolve(&record["callee"])?)?;
                 let callee=match self.expression(&record["callee"]) {Ok(value)=>Some(value),Err(CoreError::Invalid(_))=>None,Err(error)=>return Err(error)};
-                let spec=read(callee_id)?;
+                let callee_id=callee.as_ref().map(|callee|callee.facade).or(self.resolve(&record["callee"])?.as_u64());
+                let spec=callee_id.map(read).transpose()?.unwrap_or(Value::Null);
                 let arguments=if let Some(callee)=&callee {self.call_arguments(record,callee)?}else{record["arguments"].as_array().ok_or("missing call arguments")?.clone()};
                 let receiver=self.reference_cell(&record["callee"])?;
                 let method=callee.and_then(|c|c.method).or_else(||spec["syntax"]["method_name"].as_str().map(str::to_owned));
                 if method.as_deref()==Some("case") {return self.case_formula(receiver,&arguments);}
                 let mut inputs=vec![receiver];
                 let arguments=self.argument_formula(&json!(arguments),&mut inputs)?;
-                let literals=if let Some(builtin)=record["builtin"].as_str(){json!({"builtin":builtin,"arguments":arguments,"options":self.resolve(&record["options"])?})}else{json!({"method":method,"arguments":arguments})};
+                let literals=if let Some(builtin)=record["builtin"].as_str(){if builtin=="filter" {json!({"method":builtin,"arguments":arguments})} else {json!({"builtin":builtin,"arguments":arguments,"options":self.resolve(&record["options"])?})}}else{json!({"method":method,"arguments":arguments})};
                 (inputs.into_iter().map(Cell).collect(),literals)
             }
             "field"=> {

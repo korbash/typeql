@@ -165,7 +165,7 @@ function M.plan(id)
   local p={id=id,tag=spec.tag,name=spec.name,_typeql_plan=true,_version=1,_restored=true,schema={}}
   plans[id]=p
   for _,key in ipairs{'identity','fact_domain','table'} do if spec[key]~=json.null then p[key]=spec[key] end end
-  for _,key in ipairs{'input','left','right','reverse'} do if spec[key]~=json.null then p[key]=M.plan(spec[key]) end end
+  for _,key in ipairs{'input','left','right'} do if spec[key]~=json.null then p[key]=M.plan(spec[key]) end end
   for i,child in ipairs(spec.branches) do p.branches=p.branches or {};p.branches[i]=M.plan(child) end
   for i,c in ipairs(spec.schema) do
     local t=require('typeql.dimensions.set').from_key(c.type_key)

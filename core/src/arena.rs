@@ -515,7 +515,7 @@ pub fn capture(graph: &Value) -> Result<Value, crate::CoreError> {
                     })?)
                     .map_err(|e| crate::CoreError::Invalid(e.to_string()))?
                 };
-                for key in ["input", "left", "right", "reverse"] {
+                for key in ["input", "left", "right"] {
                     if let Some(id) = plan[key].as_u64() {
                         plan_ids.insert(id);
                     }
@@ -672,24 +672,23 @@ mod tests {
         assert!(result.get("expressions").is_none());
     }
     #[test]
-    fn registered_plans_close_transitively_and_preserve_explicit_reverse_updates() {
+    fn registered_plans_close_transitively_and_include_current_schemas() {
         let context = std::rc::Rc::new(crate::context::CoreContext::default());
         crate::context::enter(context, || {
             let input = put(json!({"tag":"field","plan":901,"name":"amount"}));
+            let extra = put(json!({"tag":"literal","value":""}));
             crate::catalog::register_plans(serde_json::from_value(json!([
                 {"id":901,"tag":"values","schema":[{"name":"amount","kind":"number"}],"rows":[{"amount":7}]},
-                {"id":902,"tag":"project","input":901,"schema":[{"name":"renamed","kind":"number","expression":input,"formula":input}]},
-                {"id":903,"tag":"model","schema":[{"name":"renamed","kind":"number"}]}
+                {"id":902,"tag":"project","input":901,"schema":[{"name":"renamed","kind":"number","expression":input,"formula":input},{"name":"extra","kind":"string","expression":extra,"formula":extra}]},
+                {"id":903,"tag":"filter","input":902,"schema":[{"name":"renamed","kind":"number"}]}
             ])).unwrap()).unwrap();
-            crate::catalog::evaluate(&json!({"method":"reverse","plan":903,"reverse":902}))
-                .unwrap();
             crate::catalog::register_plans(serde_json::from_value(json!([
-                {"id":903,"tag":"model","schema":[{"name":"renamed","kind":"number"},{"name":"extra","kind":"string"}]}
+                {"id":903,"tag":"filter","input":902,"schema":[{"name":"renamed","kind":"number"},{"name":"extra","kind":"string"}]}
             ])).unwrap()).unwrap();
             let field = put(json!({"tag":"field","plan":903,"name":"renamed"}));
             let graph=capture(&json!({"arena":true,"version":1,"source":{"tag":"plan","id":903},"entries":[{"name":"renamed","expression":field}]})).unwrap();
             assert_eq!(graph["plans"].as_array().unwrap().len(), 3);
-            assert_eq!(graph["plans"][2]["reverse"], 902);
+            assert_eq!(graph["plans"][2]["input"], 902);
             assert_eq!(graph["plans"][2]["schema"].as_array().unwrap().len(), 2);
             assert!(graph["expressions"]["nodes"]
                 .get(input.to_string())

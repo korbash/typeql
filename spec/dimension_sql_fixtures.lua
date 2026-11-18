@@ -14,11 +14,22 @@ local function table_fixture(name, columns, rows)
   end
   return {database='DEFAULT',name=name,fields=fields,rows=records}
 end
+local dimension_columns={profiles={'id','email','registered'},confirmed={'id','confirmed'},sales={'email','revenue','deals'},bots={'name'},narrowed={'id','name','upper_name'},inverse={'deal','email'},membership={'id','present','email_is_null'}}
 local function queries(example, expected)
   local result = {}
-  for name, query in pairs(dofile(example).queries) do
-    assert(expected[name], 'missing expectation: '..name)
-    result[#result+1] = {name=name,sql=tq.compile_sql(query),parameters=json.array(),expected=expected[name]}
+  local returned=dofile(example)
+  local source=example=='examples/dimensions/main.lua' and tq.namespace('dimension_queries') or tq.namespace('builtin_queries')
+  local names={};for name in pairs(expected) do names[#names+1]=name end;table.sort(names)
+  for _,name in ipairs(names) do
+    local query=example=='examples/dimensions/main.lua' and source[name].with_namespace(tq.namespace('dimension_query.'..name)) or source[name].with_namespace(tq.namespace('builtin_query.'..name))
+    assert(query, 'missing query: '..name)
+    local rows=expected[name]
+    if example=='examples/dimensions/main.lua' then
+      local mapped={}
+      for _,row in ipairs(rows) do local record={};for index,column in ipairs(dimension_columns[name]) do record[column]=row[index] end;mapped[#mapped+1]=record end
+      rows=mapped
+    end
+    result[#result+1] = {name=name,sql=tq.compile_sql(query),parameters=json.array(),expected=rows}
   end
   return result
 end

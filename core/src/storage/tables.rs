@@ -12,10 +12,8 @@ macro_rules! tables {
         $normal!(crate::storage::cells::CELL_NAMES, Other, reset);
         $normal!(crate::storage::cells::FILE_SCOPES, Other, reset);
         $normal!(crate::storage::calls::CALLS, Other, reset);
+        $normal!(crate::storage::bindings::BINDINGS, Other, reset);
         $normal!(crate::storage::OBJECTS, Other, reset);
-        $normal!(crate::storage::codec::POSITIONS, Other, reset);
-        $normal!(crate::storage::codec::CARRIERS, Other, reset);
-        $normal!(crate::storage::source::SYMBOLS, Other, reset);
         $normal!(crate::storage::source::REGIONS, Other, reset);
         $multi!(crate::storage::source::REGION_FILES, Other, reset);
         $normal!(crate::storage::FILES, Other, retain);

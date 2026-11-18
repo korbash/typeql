@@ -13,6 +13,7 @@ use std::{
 #[macro_use]
 mod tables;
 mod calls;
+pub(crate) mod bindings;
 mod cells;
 pub(crate) use cells::{
     CellId, Formula as CellFormula, Input as CellInput,
@@ -20,7 +21,7 @@ pub(crate) use cells::{
 };
 pub(crate) use cells::User as CellUser;
 pub(crate) use cells::{
-    PROJECT_DECLARATIONS, PROJECT_MATERIALIZATIONS, PROJECT_MODELS, PROJECT_NAMESPACES,
+    PROJECT_DECLARATIONS, PROJECT_MODELS, PROJECT_NAMESPACES,
 };
 mod codec;
 mod facade;
@@ -127,9 +128,9 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 43; // Canonical files/regions and owner-driven user transitions.
+const SCHEMA_VERSION: u32 = 44; // Canonical files/regions and owner-driven user transitions.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 12; // Direct alias candidates retain their selected source Name; old stores rebuild.
+pub(crate) const SEMANTICS_VERSION: u32 = 13; // Exact source coverage preserves defined branch/application result types; old stores rebuild.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const OBJECTS: TableDefinition<u64, &[u8]> = TableDefinition::new("objects");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
@@ -2437,14 +2438,6 @@ impl Store {
                     &parts,
                 )?))
             }
-            "source_symbol" => Ok(json!(self.source_symbol(
-                request["owner"]
-                    .as_u64()
-                    .ok_or("missing source symbol owner")?,
-                request["proposed"]
-                    .as_str()
-                    .ok_or("missing proposed source symbol")?
-            )?)),
             "audit" => self.audit(),
             "model_generation" => Ok(json!(self.model_generation()?)),
             "stats" => Ok(self.stats()),

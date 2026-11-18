@@ -102,19 +102,17 @@ impl Graph {
     }
     pub(super) fn sdk(&mut self, record: &Value) -> Result<()> {
         match text(&record["name"])? {
+            "binding_source" => self.binding_source(record),
+            "binding_catalog" => self.binding_catalog(record),
+            "binding_read" => self.binding_read(record),
+            "binding_from" => self.binding_from(record),
             "duration" => {
-                let anchor = self.value_anchor([])?;
                 let semantics = self.semantics()?;
                 let dtype = text(&semantics["builtins"][text(&record["value"]["duration_unit"])?])?;
-                let value = crate::context::with_sets(|engine| {
-                    crate::temporal::duration_value(engine, &dtype, &record["value"]["value"])
-                })?;
-                let (raw, dtype, _) = self.literal(
-                    &json!({"kind":"number","dtype":dtype,"value":value}),
-                    &anchor,
-                )?;
-                self.expression_result(record, &anchor, raw, &dtype, "literal",
-                    vec![type_cell(&dtype, &self.named_types)?], json!(value), None)
+                let value = crate::context::with_sets(|engine| crate::temporal::duration_value(engine,dtype,&record["value"]["value"]))?;
+                let literal = complete(CellFormula { operation:"literal".into(), inputs:vec![crate::storage::CellInput::Cell(type_cell(dtype,&self.named_types)?)], literals:json!(value) })?;
+                let cell = complete_record(record,CellFormula { operation:"formula".into(), inputs:vec![type_cell("1",&self.named_types)?,literal].into_iter().map(crate::storage::CellInput::Cell).collect(), literals:Value::Null })?;
+                let facade=self.cell_view(&cell,None)?;self.cells.insert(facade,cell);self.values.insert(text(&record["ref"])?.into(),json!(facade));self.projections.insert(facade,text(&record["ref"])?.into());Ok(())
             }
             "literal" => {
                 let carrier=match record["value"]["kind"].as_str() {Some("string")=>"String",Some("number")=>"Number",Some("boolean")=>"Bool",_=>"Null"};
@@ -136,14 +134,7 @@ impl Graph {
                 self.projections.insert(facade, text(&record["ref"])?.into());
                 Ok(())
             }
-            "model" | "physical" => self.model(record),
-            "reverse_read" => self.reverse_read(record),
-            "reverse" => self.reverse_bind(record),
             "one_of" | "dimension_sum" => self.logical_union(record),
-            "catalog" => self
-                .sdk_catalog(record)
-                .map_err(|error| format!("catalog {}: {error}", record["label"]).into()),
-            "values" => self.sdk_values(record),
             "enumeration" => self.enumeration(record),
             "membership_check" => self.sdk_check(record),
             "pair" | "tuple" => self.product_value(record),
@@ -210,132 +201,6 @@ impl Graph {
         self.set_source(&json!({"kind":"set_source","ref":record["ref"],"dtype":dtype,"name":record["label"],"operation":"union",
             "scalar_type":dtype,"element_type":expected,"identity":record["identity"],"location":record["location"],
             "sets":{"names":{(dtype.clone()):{"name":record["label"],"named":true,"alias":true,"definition":record["location"]}}}}))
-    }
-
-    fn sdk_catalog(&mut self, record: &Value) -> Result<()> {
-        let project = self
-            .projects
-            .get("")
-            .ok_or("missing catalog project")?
-            .facade;
-        let name = text(&record["label"])?;
-        let mut semantics = self.semantics()?;
-        let mut schema = Vec::new();
-        let mut inputs = Vec::new();
-        for field in record["columns"]
-            .as_array()
-            .ok_or("catalog expects metrics")?
-        {
-            let dtype = text(&self.resolve(&field["returns"])?)?.to_owned();
-            inputs.push(type_cell(&dtype, &self.named_types)?);
-            let scalar = crate::set_requests::evaluate(
-                &json!({"method":"scalar_result","left":dtype,"null":semantics["null"]}),
-            )?;
-            schema.push(json!({"name":field["name"],"kind":storage(&dtype)?["kind"],"type_key":dtype,
-                "nullable":scalar["value"]["nullable"],"unique":field["unique"]==true,"description":field["doc"]}));
-        }
-        semantics["method"] = json!("catalog_validate");
-        semantics["rows"] = record["rows"].clone();
-        semantics["fields"] = json!(schema
-            .iter()
-            .map(|field| json!({"name":field["name"],"type":field["type_key"]}))
-            .collect::<Vec<_>>());
-        crate::set_requests::evaluate(&semantics)?;
-        let domain = complete_record(record,
-            CellFormula {
-                operation: "catalog-domain".into(),
-                inputs: vec![],
-                literals: json!(name),
-            })?;
-        let dtype = format!("r{}", handle("cell-catalog-type", &domain)?);
-        let mut node = crate::sets::Node::syntax(dtype.clone(), "atom");
-        node.name = name.into();
-        node.base_union = true;
-        crate::context::with_sets(|sets| sets.insert(node))?;
-        self.named_types.insert(dtype.clone(), domain);
-        let formula = CellFormula {
-            operation: "catalog".into(),
-            inputs: (inputs)
-                .into_iter()
-                .map(crate::storage::CellInput::Cell)
-                .collect(),
-            literals: json!({"name":name,"columns":schema.iter().map(|f|&f["name"]).collect::<Vec<_>>(),"rows":record["rows"]}),
-        };
-        let cell = crate::context::with(|c| c.store.cell_put(&formula))?;
-        let plan = handle("cell-catalog-plan", &cell)?;
-        crate::catalog::register_plans(decode_plans(
-            json!([{"id":plan,"tag":"values","name":name,"identity":"value",
-            "fact_domain":dtype,"schema":schema,"rows":record["rows"]}]),
-        )?)?;
-        let raw = self.set_row(
-            project,
-            plan,
-            text(&semantics["builtins"]["Record"])?,
-            &schema,
-        )?;
-        let row = crate::catalog::metric_data(raw)?;
-        let fields = schema
-            .iter()
-            .map(|field| {
-                Ok((
-                    text(&field["name"])?.into(),
-                    *row.fields
-                        .get(text(&field["name"])?)
-                        .ok_or("missing catalogue field")?,
-                    text(&field["type_key"])?.into(),
-                    field["description"].clone(),
-                ))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let facade = type_facade(
-            &dtype,
-            &self.type_facades,
-            &self.named_types,
-            Some(name),
-            &Value::Null,
-        )?;
-        let receiver = Expression {
-            cell: cell.clone(),
-            facade,
-            raw,
-            dtype: dtype.clone(),
-            project,
-            source: None,
-            declaration: None,
-            dimension: true,
-            method: None,
-            namespace: None,
-            projection: None,
-        };
-        self.row_output(record,&receiver,RowOutput{raw,fields,formula,cell,owner:Value::Null,
-            info:json!({"type":dtype,"name":name,"action":"infer","masked":{},"imported":null})})
-    }
-
-    pub(super) fn result_plan(&self, value: &Expression) -> Result<u64> {
-        let row = crate::catalog::metric_data(value.raw)?;
-        if row.plan.is_some() {
-            return Ok(value.raw);
-        }
-        if row.shape != crate::catalog::MetricShape::Row {
-            return Err("one_of expects dimensions".into());
-        }
-        let source = crate::context::with(|c| c.catalog.borrow().sources.expand(row.source_id))?;
-        let mut input = &source;
-        while input["tag"] == "group" {
-            input = &input["input"];
-        }
-        let input = integer(&input["id"])?;
-        let schema=row.ordered_fields.iter().map(|id| {
-            let field=crate::catalog::metric_data(*id)?;
-            Ok(json!({"name":field.name,"kind":storage(&field.dtype)?["kind"],"type_key":field.returns,
-                "nullable":field.nullable,"unique":field.unique,"description":field.doc,"expression":field.expression,"formula":field.formula}))
-        }).collect::<Result<Vec<_>>>()?;
-        let plan = handle("cell-result-plan", &value.cell)?;
-        crate::catalog::register_plans(decode_plans(
-            json!([{"id":plan,"tag":"result","name":row.name,
-            "schema":schema,"input":input,"result_source":source,"fact_domain":value.dtype}]),
-        )?)?;
-        self.set_row(value.project, plan, &row.returns, &schema)
     }
 
 }

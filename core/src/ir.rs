@@ -243,7 +243,7 @@ pub fn evaluate(request: &Value) -> Result<Value> {
             copy(
                 &mut out,
                 descriptor,
-                &["name", "shape", "value_type", "materialization"],
+                &["name", "shape", "value_type"],
             );
             for key in ["formula", "expression"] {
                 if !descriptor[key].is_null() {

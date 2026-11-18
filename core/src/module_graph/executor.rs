@@ -171,13 +171,6 @@ pub(crate) fn single(mut request: Value) -> Result<Value> {
     let mut request = crate::context::with(|c| c.module_graph.borrow().resolve(&request))?;
     if let Some(arguments)=arguments {request["arguments"]=arguments;}
     if let Some(display)=display {request["display_dimension"]=json!(display);}
-    if request["operation"] == "storage" && request["method"] == "source_symbol" {
-        let proposed = text(&request["proposed"])?;
-        request["proposed"] = json!(crate::context::with(|c| c
-            .module_graph
-            .borrow_mut()
-            .legacy_symbol(proposed, &request["project"])));
-    }
     let mut result = crate::execute_operation(request.clone())?;
     if request["operation"] == "storage" && request["method"] == "definition_get" {
         if let Some(record) = crate::context::with(|c| {
@@ -436,7 +429,7 @@ impl Graph {
                 error
             );
         }
-        let formula=if record["kind"]=="module" || record["kind"]=="export" || error.to_string().starts_with("duplicate export ") {
+        let formula=if record["kind"]=="module" || record["kind"]=="export" || record["kind"]=="sdk" && matches!(record["name"].as_str(),Some("binding_source"|"binding_catalog"|"binding_read"|"binding_from")) || error.to_string().starts_with("duplicate export ") {
             CellFormula{operation:"error".into(),inputs:vec![],literals:json!(module_failure_message(&error.to_string()))}
         } else {self.construction_formula(record)?};
         let mut diagnostic=record.clone();
@@ -457,9 +450,15 @@ impl Graph {
         // A rejected public declaration is still the candidate of its original
         // operation. Its Name and checked inputs keep recovery live without Lua.
         if record["kind"]=="formula" && !error.to_string().starts_with("duplicate export ") {
-            let domain=self.expression(&record["domain"])?;
-            crate::context::with(|c|c.store.cell_bind(&domain.cell.0,text(&record["name"])?,&CellName{source:None,cell:cell.clone(),
-                metadata:json!({"definition":record["location"],"doc":record["doc"]})}))?;
+            let domain_cell=self.construction_input(&record["domain"])?;
+            // A failed source read has no valid declaration domain. Its Error
+            // already owns the primary cause; do not project its facade again
+            // while recording a dependent decoder publication.
+            if !matches!(crate::context::with(|c|c.store.cell_result_required(&domain_cell))?.value,crate::semantic_plan::values::Value::Error(_)) {
+                let domain=self.expression(&record["domain"])?;
+                crate::context::with(|c|c.store.cell_bind(&domain.cell.0,text(&record["name"])?,&CellName{source:None,cell:cell.clone(),
+                    metadata:json!({"definition":record["location"],"doc":record["doc"]})}))?;
+            }
         }
         let facade=self.cell_view(&cell,None)?;
         self.cells.insert(facade,cell);

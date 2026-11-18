@@ -11,6 +11,7 @@ impl Evaluator {
         receiver: &Input,
         value: &Input,
         narrowed: Option<&str>,
+        population: Option<&super::super::values::ResolvedSourceKey>,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<(ExpressionPlan, String)> {
         match (&value.value.value, &value.value.r#type) {
@@ -64,7 +65,13 @@ impl Evaluator {
                 else {
                     return Err("case branch application did not produce a metric".into());
                 };
-                Ok((plan.expression, dtype.result.restore(&mut self.sets)?))
+                // A dimension branch checks the exact runtime population. A
+                // value defined on that same population is inside its domain
+                // here, even when both populations share a wider static type.
+                let result=if population.is_some_and(|population|resolved.comparison_key().ok().as_ref()==Some(population)) {
+                    match &value.value.r#type {StaticType::Metric(dtype)=>dtype.result.restore(&mut self.sets)?,_=>unreachable!()}
+                }else{dtype.result.restore(&mut self.sets)?};
+                Ok((plan.expression,result))
             }
             _ => Err("case branch expects a scalar value or metric".into()),
         }
@@ -89,12 +96,16 @@ impl Evaluator {
             _ => return Err("case needs a dimension or metric receiver".into()),
         };
         let default = inputs.last().unwrap();
-        let (default, default_type) = self.case_value(receiver, default, None, fetch)?;
+        let (default, default_type) = self.case_value(receiver, default, None, None, fetch)?;
+        let resolved_receiver=super::super::values::resolve_source(&operand.source,formula,|id|{let (formula,value)=fetch(id)?;Ok((formula,value.value))})?;
+        let populations=match resolved_receiver {Source::Union(parts)=>parts,source=>vec![source]};
+        let mut uncovered=populations.iter().map(Source::comparison_key).collect::<Result<std::collections::BTreeSet<_>>>()?;
         let mut returns = "0".to_owned();
         let mut remaining = operand.temporal_type.clone();
         let mut branches = Vec::new();
         for pair in inputs[1..inputs.len() - 1].chunks_exact(2) {
             let condition = &pair[0];
+            let mut branch_population=None;
             let mut possible = !self.sets.is_empty(&remaining)?;
             let (when, narrowed) = match (&condition.value.value, &condition.value.r#type) {
                 (Value::Metric(_), StaticType::Metric(dtype)) => {
@@ -103,7 +114,7 @@ impl Evaluator {
                     if !matches!(kind.as_str(), "boolean" | "null") {
                         return Err("case condition must be a set or Bool metric".into());
                     }
-                    let (when, key) = self.case_value(receiver, condition, None, fetch)?;
+                    let (when, key) = self.case_value(receiver, condition, None, None, fetch)?;
                     let true_type = crate::membership::literal(
                         &mut self.sets,
                         &serde_json::json!(true),
@@ -152,6 +163,10 @@ impl Evaluator {
                 }
                 (Value::Set { .. }, StaticType::Set(_)) => {
                     let (target, population) = self.membership_target(condition, fetch)?;
+                    if let Some(population)=&population {
+                        let source=super::super::values::resolve_source(&population.source,formula,|id|{let (formula,value)=fetch(id)?;Ok((formula,value.value))})?;
+                        let key=source.comparison_key()?;uncovered.remove(&key);branch_population=Some(key);
+                    }
                     let narrowed = self.sets.combine("intersection", &remaining, &target)?;
                     possible &= !self.sets.is_empty(&narrowed)?;
                     if !population.as_ref().is_some_and(|p| p.dynamic) {
@@ -187,13 +202,13 @@ impl Evaluator {
                 _ => return Err("case condition must be a set or Bool metric".into()),
             };
             let (then_value, result) =
-                self.case_value(receiver, &pair[1], narrowed.as_deref(), fetch)?;
+                self.case_value(receiver, &pair[1], narrowed.as_deref(), branch_population.as_ref(), fetch)?;
             if possible {
                 returns = self.sets.combine("union", &returns, &result)?;
             }
             branches.push(Branch { when, then_value });
         }
-        if !self.sets.is_empty(&remaining)? {
+        if !self.sets.is_empty(&remaining)? && !uncovered.is_empty() {
             returns = self.sets.combine("union", &returns, &default_type)?;
         }
         let nullable = !self.sets.disjoint(&returns, self.types.get("Null")?)?;

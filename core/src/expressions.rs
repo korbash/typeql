@@ -286,7 +286,7 @@ impl Formulas {
         let result = if e.tag() == "field" {
             let key = self.key(id)?;
             if !seen.insert(key.clone()) {
-                return Err(format!("cyclic formula in auto_reverse_from: {key}").into());
+                return Err(format!("cyclic physical formula: {key}").into());
             }
             let field_name = e.text(crate::formula::Field::Name)?;
             let formula = self
@@ -461,30 +461,7 @@ impl Formulas {
         }
         Ok(true)
     }
-    pub fn replace(&mut self, id: usize, stored: &HashMap<String, usize>) -> Result<usize> {
-        let key = self.key(id)?;
-        if let Some(id) = stored.get(&key) {
-            return Ok(*id);
-        }
-        let e = self.expr(id)?;
-        if !matches!(
-            e.tag(),
-            "literal"
-                | "null"
-                | "binary"
-                | "compare"
-                | "boolean"
-                | "unary"
-                | "call"
-                | "coalesce"
-                | "case"
-                | "in"
-                | "null_check"
-        ) {
-            return Err(format!("no stored formula for {key}").into());
-        }
-        self.map_children(id, |this, child, _| this.replace(child, stored))
-    }
+
 }
 pub fn evaluate(request: &Value) -> Result<Value> {
     let graph: Graph = serde_json::from_value(request["graph"].clone())

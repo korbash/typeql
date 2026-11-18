@@ -43,20 +43,9 @@ describe('Namespaces',function()
     right.OtherCode=right.Code
     expect.equal(N.semantic_id(right.OtherCode),N.semantic_id(right.Code))
   end)
-  it.skip('keeps row columns ahead of same-name namespace qualifiers',"step 5: physical catalog, filter, assignment and SQL bindings",function()
-    local p=tq.project()
-    local imports=tq.use{p:namespace('raw')}
-    local rows=p:catalog{name='ColumnNamespaceRows',metrics={
-      raw=tq.returns(tq.String),amount=tq.returns(tq.Number),
-    },rows={{raw='sample',amount=3}}}
-    D.scope.with({values={imports=imports}},function()
-      local selected=rows:filter(rows.amount:gt(0))
-      expect.equal(tq.type_of(selected.raw),tq.String)
-      local result=selected:assign{doubled=selected.amount*2}
-      expect.equal(tq.type_of(result.raw),tq.String)
-      expect.contains(p:compile_sql(result),'"raw"')
-    end)
-  end)
+  -- 5.1: explicit source.columns + namespace object collision executes in
+  -- h_catalog_columns_and_same_name_namespace_objects_use_explicit_views.
+
   it('creates stable global namespaces and validates names and values',function()
     local core=tq.namespace('NamespaceValidation')
     expect.truthy(rawequal(core,tq.namespace('NamespaceValidation')))

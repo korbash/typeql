@@ -324,6 +324,8 @@ function M.publish(value,selector,reuse_known)
         end
         spec.metadata=meta
       end
+    elseif require('typeql.source').state(value) then
+      local source=require('typeql.source').state(value);spec={kind='PhysicalSource',key=source.key,project=ref(source.project)}
     elseif D.is_expr(value) then
       local st=D.state(value);if st.declaration then D.sync_declarations(st.project) end
       local syntax={value=E.state(st.value).native_id,dtype=save(st.type),project=ref(st.project),source=ref(st.source),domain=ref(st.domain),
@@ -433,6 +435,8 @@ function M.get(id,implementation,target)
     namespaces.spaces=group(spec.namespaces)
     namespaces.order={}
     for i,name in ipairs(spec.namespace_order) do namespaces.order[i]=name end
+  elseif spec.kind=='PhysicalSource' then
+    value=require('typeql.source').new(get(spec.project),spec.key);restored[id]=value;declarations.restore(value,id,spec,get(spec.project))
   elseif spec.kind=='Group' then
     value=members(spec.members);restored[id]=value
     if spec.members['s:project'] then value.project=M.get(spec.members['s:project']) end

@@ -432,7 +432,7 @@ pub(crate) fn evaluate(engine: &mut Engine, request: &Value) -> Result<Value, cr
         "group_branches" => group_branches(engine, request)?,
         "configure_storage" | "storage" | "scalar_result"
         | "refine_metrics" | "merge_metric" | "finite_values" | "literal" | "fact_equal" | "operation_type" | "binary_type" | "named_path"
-        | "component" | "catalog_validate" | "defined_type" | "aligned_type" | "group_key_type"
+        | "component" | "defined_type" | "aligned_type" | "group_key_type"
         | "identity_reference" | "cast_type" | "public_union" | "named_product" => {
             crate::semantics::evaluate(engine, request)?
         }

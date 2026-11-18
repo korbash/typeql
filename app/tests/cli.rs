@@ -315,52 +315,9 @@ end
         .unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
-#[test]
-#[ignore = "step 5: namespace SQL fixture requires materialized_as which has no saved evaluator"]
-fn sql_lists_direct_namespace_queries() {
-    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let dir = std::env::temp_dir().join(format!("typeql namespace cli {}", uuid::Uuid::new_v4()));
-    fs::create_dir_all(dir.join("lua/demo")).unwrap();
-    fs::write(
-        dir.join("typeql.json"),
-        json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
-    )
-    .unwrap();
-    fs::write(
-        dir.join("lua/demo/model.lua"),
-        r#"
-local tq=require('typeql')
-return function()
-  local p=tq.project{name='namespace_cli'}
-  local raw,queries=p:namespace('raw'),p:namespace('queries')
-  raw.Rows=p:derive{name='Rows',metrics={amount=tq.undefined(tq.Number)}}
-    :materialized_as{database='test',table='rows'}
-  queries.rows=function() return raw.Rows:select{'amount'} end
-  return {project=p,raw=raw,queries=queries}
-end
-"#,
-    )
-    .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
-        .args(["sql", "--list"])
-        .current_dir(&dir)
-        .env("TYPEQL_SELECTED_LAUNCHER", "test")
-        .env_remove("TYPEQL_ROOT")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
-        json!(["rows"])
-    );
-    typeql_lsp::workspace_owner::stop(&typeql_lsp::workspace::Workspace::load(&dir).unwrap())
-        .unwrap();
-    fs::remove_dir_all(dir).unwrap();
-}
+// Removed separate query-list entity: saved entrypoint SQL and owner failures
+// execute in declarations_api::h_cli_sql and target_acceptance::C4.
+
 #[test]
 #[ignore = "step 5: native asof materialization fails with unknown project reference @typeql:2:53"]
 fn durable_restart_rebinds_sources_decoded_from_asof_formulas() {

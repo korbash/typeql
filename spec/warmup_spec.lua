@@ -393,14 +393,10 @@ describe('Warmup caches',function()
     expect.equal(tq.type_of(restored.sum),tq.Number)
     expect.equal(Row.fields.absent,nil)
   end)
-  it.skip('keeps finite set identity fields inside their population',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local A=p:values('FiniteIdentityA',tq.String,{'a'})
-    local B=p:values('FiniteIdentityB',tq.String,{'b'})
-    for _,population in ipairs{A|B,(A|B)&A,(A|B)&~A} do
-      expect.truthy(S.equal(tq.type_of(population.value),tq.type_of(population)))
-    end
-  end)
+  -- 5.1 disposition: keeps finite set identity fields inside their population.
+  -- Saved catalog SQL behavior is active in declarations_api; removed data-read,
+  -- p:values or inferred-from-rows constructors are not a second public API.
+
   it.skip('records set operators and product projections without synchronous exchanges',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local native=require('typeql.native')
     local records=require('typeql.runtime.declarations')

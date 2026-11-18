@@ -289,9 +289,6 @@ function M.product(raw_fields)
   for i=2,#entries do binary=binary*entries[i].value end
   return sets.named_product(entries,binary)
 end
-function M.values(p,name,dtype,values,identity_name)
-  return require("typeql.runtime.declarations").values(p,name,dtype,values,identity_name)
-end
 M.backing=backing
 local function view(dtype,row,p,origin)
   local t=sets.alias(dtype,sets.name(dtype))
@@ -409,6 +406,9 @@ function methods:keys(names)
   local records=require('typeql.runtime.declarations')
   return records.call(records.member(self,'keys'),names)
 end
+function methods:filter(predicate)
+  return require('typeql.runtime.declarations').builtin(self,'filter',{predicate})
+end
 function methods:fact()
   return require('typeql.runtime.declarations').support('fact',self)
 end
@@ -455,8 +455,6 @@ function M.catalog(t,catalog)
   scope.export(t,catalog)
   return t
 end
-function methods:materialization() return engine.state(M.unwrap(self)).materialization end
-function methods:reverse_binding() local state=engine.state(M.unwrap(self));return state.project:_reverse_binding(state.plan) end
 function methods:get_matrix(context) return M.matrix(self,context) end
 function methods:interface(context,options) return require('typeql.runtime.declarations').interface(self,context,options) end
 -- Normalize a metric's support, never its truthiness. Bool false is defined.
@@ -482,9 +480,12 @@ end
 function methods:defined()
   return require('typeql.runtime.declarations').support('defined',self)
 end
-function methods:from(physical,builder)
-  return require("typeql.runtime.declarations").reverse(self,physical,builder)
+function methods:from(physical,builder,options)
+  return require("typeql.runtime.declarations").reverse(self,physical,builder,options)
 end
+methods.materialized_as=require('typeql.native').file_access(function(path,receiver,storage)
+  return require('typeql.runtime.declarations').materialized_as(receiver,storage,path)
+end)
 function methods:returns() return M.type_of(self) end
 function methods:ir() return engine.invoke(M.unwrap(self),'ir') end
 local function read_fields(self,method)
@@ -522,7 +523,7 @@ member=function(receiver,key)
   if state and rawget(state,'member_namespace') then
     return require('typeql.runtime.declarations').member(state.namespace_receiver,key,state.member_namespace)
   end
-  return methods[key] or require('typeql.dimensions.schema').catalog_method(receiver,key)
+  return methods[key]
     or require('typeql.runtime.declarations').member(receiver,key)
 end
 sets.lookup=member
@@ -544,9 +545,6 @@ for _,mt in ipairs{expr_mt,decl_mt} do
   end
   mt.__unm=function(value) return require('typeql.runtime.declarations').unary(value,'-') end
   mt.__call=function(value,...) return require('typeql.runtime.declarations').call(value,...) end
-end
-function M.physical(p,name,columns,storage)
-  return require('typeql.runtime.declarations').physical(p,name,columns,storage)
 end
 function M.pair(...) return require("typeql.runtime.declarations").product("pair",...) end
 function M.tuple(...) return require("typeql.runtime.declarations").product("tuple",...) end
@@ -681,10 +679,6 @@ function M.display_type(dtype, context)
   return result
 end
 
-function M.compile(value)
-  local raw=M.unwrap(value)
-  local p=engine.state(raw).project
-  return p:compile_sql(raw)
-end
+function M.compile(value) return require('typeql.runtime.declarations').compile(value).sql end
 M.temporal=temporal
 return M

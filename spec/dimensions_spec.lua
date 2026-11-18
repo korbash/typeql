@@ -136,50 +136,13 @@ describe('Dimension and independent metric core', function()
     assert.raises('same identity representation',function() p:dimension{name='BadCode',parent=Code,identity=tq.Number} end)
     assert.raises('requires an identity',function() p:dimension{name='NoIdentity',parent=Code} end)
   end)
-  it.skip('declares finite literal dimensions and preserves them across nullable lowering',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local Kind=p:dimension{name='Kind',one_of={'interactive','worker','worker'}}
-    local Codes=p:dimension{name='Codes',one_of={0,1,2}}
-    local Flags=p:dimension{name='Flags',one_of={false,true}}
-    assert.truthy(sets.subtype(Kind,tq.String))
-    assert.truthy(require('typeql.dimensions.core').check_literal(Kind,'worker'))
-    assert.falsy(require('typeql.dimensions.core').check_literal(Kind,'unknown'))
-    assert.truthy(require('typeql.dimensions.core').check_literal(Codes,0))
-    assert.falsy(require('typeql.dimensions.core').check_literal(Codes,3))
-    assert.truthy(sets.equal(Flags,tq.Bool))
-    assert.truthy(sets.equal(tq.type_of(Kind.id),tq.String))
-    assert.truthy(sets.equal(require('typeql.dimensions.set').scalar_result(Kind| nil).returns,Kind| nil))
-    assert.raises('literal does not belong',function() return Kind.id:literal('typo',Kind) end)
-    assert.raises('literal does not belong',function() return Kind.id:literal('typo',Kind| nil) end)
-    assert.raises('one scalar kind',function() p:dimension{name='Mixed',one_of={'one',1}} end)
-    assert.raises('nonempty list',function() p:dimension{name='EmptyEnum',one_of={}} end)
-    assert.raises('finite',function() p:dimension{name='Infinite',one_of={math.huge}} end)
-    assert.raises('catalog value does not belong',function()
-      p:catalog{name='InvalidKinds',metrics={kind=tq.returns(Kind)},rows={{kind='typo'}}}
-    end)
-  end)
+  -- 5.1 disposition: declares finite literal dimensions and preserves them across nullable lowering.
+  -- Saved catalog SQL behavior is active in declarations_api; removed data-read,
+  -- p:values or inferred-from-rows constructors are not a second public API.
 
-  it.skip('infers independent metrics from literal metadata without losing false or optional values',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local Kind=p:dimension{name='DescribedKind',one_of={
-      {value='a',name='Alpha',enabled=false,comment=''},
-      {value='b',name='Beta',enabled=true},
-    }}
-    assert.truthy(sets.subtype(tq.type_of(Kind.name),tq.String))
-    assert.truthy(require('typeql.dimensions.core').check_literal(tq.type_of(Kind.name),'Alpha'))
-    assert.falsy(require('typeql.dimensions.core').check_literal(tq.type_of(Kind.name),'unknown'))
-    assert.truthy(sets.equal(tq.type_of(Kind.enabled),tq.Bool))
-    assert.truthy(sets.equal(tq.type_of(Kind.comment),sets.union(sets.literal('',tq.String),tq.type_of(nil))))
-    assert.equal(core.state(core.state(Kind.name).decl).domain,Kind)
-    local Named=p:dimension{name='NamedKind',one_of={{name='named_kind',comment='Short comment'}}}
-    assert.truthy(require('typeql.dimensions.core').check_literal(Named,'named_kind'))
-    assert.truthy(sets.equal(tq.type_of(Named.name),Named))
-    assert.truthy(sets.equal(tq.type_of(Named.comment),sets.literal('Short comment',tq.String)))
-    assert.raises('record requires id',function() p:dimension{name='Missing',one_of={{comment='Missing name'}}} end)
-    assert.raises('duplicate value metadata',function() p:dimension{name='Duplicate',one_of={{value='a',name='A'},{value='a',name='B'}}} end)
-    assert.raises('one scalar kind',function() p:dimension{name='MixedMetadata',one_of={{value='a',name='A'},{value='b',name=false}}} end)
-    assert.raises('scalar values',function() p:dimension{name='NestedMetadata',one_of={{value='a',name={}}}} end)
-  end)
+  -- 5.1 disposition: infers independent metrics from literal metadata without losing false or optional values.
+  -- Saved catalog SQL behavior is active in declarations_api; removed data-read,
+  -- p:values or inferred-from-rows constructors are not a second public API.
 
   it.skip('reuses variant declarations through nested sums and compiles reference navigation',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local f=require('spec.normalization_sql_fixtures')()
@@ -214,24 +177,9 @@ describe('Dimension and independent metric core', function()
     for _,query in pairs(f.queries) do assert.truthy(tq.compile_sql(query)) end
   end)
 
-  it.skip('uses explicit literal ids consistently before and after inclusion in a sum',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local Bot=p:dimension{name='ExplicitBot',one_of={{id='robot',bot_type='worker'}}}
-    assert.truthy(sets.equal(tq.type_of(Bot.id),tq.String))
-    assert.raises('no metric or operation value',function() return Bot.value end)
-    local User=p:dimension{name='ExplicitUser',identity=tq.String}
-    p:dimension{name='ExplicitActor',one_of={User,Bot}}
-    assert.truthy(sets.equal(tq.type_of(Bot.id),tq.String))
-    assert.raises('no metric or operation value',function() return Bot.value end)
-    local Codes=p:dimension{name='ExplicitCodes',one_of={{id=0},{id=1}}}
-    local Flags=p:dimension{name='ExplicitFlags',one_of={{id=false},{id=true}}}
-    assert.truthy(require('typeql.dimensions.core').check_literal(Codes,0));assert.truthy(require('typeql.dimensions.core').check_literal(Flags,false))
-    assert.truthy(tq.compile_sql(tq.result('Explicit ids',{{'id',Codes.id}})))
-    assert.truthy(tq.compile_sql(tq.result('Boolean ids',{{'id',Flags.id}})))
-    assert.raises('record requires id',function()
-      p:dimension{name='MixedIdentities',one_of={{id='a'},{value='b'}}}
-    end)
-  end)
+  -- 5.1 disposition: uses explicit literal ids consistently before and after inclusion in a sum.
+  -- Saved catalog SQL behavior is active in declarations_api; removed data-read,
+  -- p:values or inferred-from-rows constructors are not a second public API.
 
   it('decides inclusion, complements, finite booleans and product differences', function()
     local A, B, C = sets.base('A'), sets.base('B'), sets.base('C')

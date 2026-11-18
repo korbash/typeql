@@ -302,6 +302,15 @@ pub(super) fn evaluate(db: &Store, request: &Value) -> Result<Value> {
 }
 
 impl Store {
+    /// An actually executed current return grants an address; source alone does not.
+    pub(crate) fn saved_namespace_return(&self,name:&str)->Result<Option<String>> {
+        let Some(Definition::Module{path,value:Some(id),..})=self.module_definition(name)? else {return Ok(None)};
+        let Some(file)=self.source_record(&path)? else {return Ok(None)};
+        if file.disk_hash.is_none() || !file.syntax.is_empty() {return Ok(None)}
+        if self.cell_errors(Some(&path))?.as_array().is_some_and(|errors|!errors.is_empty()) {return Ok(None)}
+        let value=self.read_definition(id)?;
+        Ok((value["kind"]=="Namespace").then(||value["name"].as_str().map(str::to_owned)).flatten())
+    }
     pub(crate) fn module_return(&self,path:&str)->Result<Option<(CellInput,Option<crate::scope::Import>)>> {
         let path=self.canonical_file_path(path);
         for row in self.module_inventory()?["modules"].as_array().into_iter().flatten() {

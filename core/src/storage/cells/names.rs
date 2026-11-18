@@ -500,6 +500,7 @@ impl Store {
             return Ok(());
         }
         let key = NameKey::stored(scope,name);
+        if scope==crate::storage::bindings::BINDING_NAMES && values.is_empty() {self.physical_remove(name)?;}
         if !scope.starts_with('@') && name!="*" {
             for old in &previous {
                 if !values.iter().any(|value|owner(value)==owner(old)) {self.remove_name_region(&key,owner(old))?;}

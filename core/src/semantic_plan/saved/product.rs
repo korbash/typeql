@@ -14,6 +14,7 @@ impl Evaluator {
         }).ok_or("projection has no parent")?;
         let (parent_formula, parent) = fetch(cell)?;
         parent.validate_inputs(&parent_formula)?;
+        self.require_public_fact(cell,&parent,fetch)?;
         if let Value::Error(cause) = &parent.value {
             return Completed::new(Value::Error(cause.clone()), StaticType::Error);
         }

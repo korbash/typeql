@@ -4,7 +4,6 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 pub(crate) const PROJECT_MODELS: &str = "@project.models";
-pub(crate) const PROJECT_MATERIALIZATIONS: &str = "@project.materializations";
 pub(crate) const PROJECT_NAMESPACES: &str = "@project.namespaces";
 pub(crate) const PROJECT_DECLARATIONS: &str = "@project.declarations";
 
@@ -77,7 +76,6 @@ impl Store {
                 .collect()
         };
         header["models"] = json!(references(PROJECT_MODELS)?);
-        header["materializations"] = json!(references(PROJECT_MATERIALIZATIONS)?);
         header["namespaces"] = json!(references(PROJECT_NAMESPACES)?);
         let mut namespaces = self.cell_members(PROJECT_NAMESPACES)?;
         namespaces.sort_by_key(|(_, binding)| binding.metadata["order"].as_u64().unwrap_or(0));
@@ -86,17 +84,6 @@ impl Store {
             .map(|(name, _)| name)
             .collect::<Vec<_>>());
         let declarations = self.cell_project_declarations()?;
-        let mut reverse = BTreeMap::new();
-        for (_, name, binding) in self.cell_names()? {
-            if name == "@reverse" {
-                if let Some(target) = binding.metadata["target_plan"].as_u64() {
-                    reverse.insert(
-                        target.to_string(),
-                        json!({"from":binding.metadata["from"],"model":binding.metadata["model"],"target":binding.metadata["target"],"mode":binding.metadata["mode"]}),
-                    );
-                }
-            }
-        }
         header["declarations"] = json!(declarations
             .iter()
             .map(|(id, facade)| (id.to_string(), *facade))
@@ -106,7 +93,6 @@ impl Store {
             .enumerate()
             .map(|(index, facade)| (format!("n:{}", index + 1), *facade))
             .collect::<BTreeMap<_, _>>());
-        header["reverse"] = json!(reverse);
         Ok(header)
     }
 }
@@ -142,24 +128,18 @@ mod tests {
         bind(PROJECT_NAMESPACES, "second", json!({"facade":2,"order":2}));
         bind(PROJECT_NAMESPACES, "first", json!({"facade":1,"order":1}));
         bind(PROJECT_MODELS, "Source", json!({"facade":30}));
-        bind(PROJECT_MATERIALIZATIONS, "Source", json!({"facade":30}));
         bind("domain", "field", json!({"declaration":40,"facade":41}));
         bind(
             PROJECT_DECLARATIONS,
             "alias",
             json!({"declaration":40,"facade":42,"project_rank":0}),
         );
-        bind(
-            "domain",
-            "@reverse",
-            json!({"target_plan":50,"target":51,"model":30,"from":52,"mode":"manual"}),
-        );
         let header = json!({"kind":"Project","native_id":100,"name":"model","dialect":"snowflake",
             "models":{"s:stale":999},"declarations":{"999":999}});
         let project=db.allocate().unwrap();
         db.save(Role::Definition,&project,&crate::storage::facade::Definition::Project {
             native_id:100,name:"model".into(),dialect:"snowflake".into(),namespaces:BTreeMap::new(),namespace_order:vec![],
-            declarations:BTreeMap::new(),models:BTreeMap::from([("stale".into(),999)]),materializations:BTreeMap::new(),reverse:BTreeMap::new(),
+            declarations:BTreeMap::new(),models:BTreeMap::from([("stale".into(),999)]),
         }).unwrap();
         let before = db.row_writes.get();
         {
@@ -170,7 +150,7 @@ mod tests {
             assert!(header.get("models").is_none(),"Graph header cannot carry stale logical roots");
         }
         let view = db.cell_project_view(header.clone()).unwrap();
-        for scope in ["models","materializations"] {
+        for scope in ["models"] {
             let projected=view[scope]["s:Source"].as_u64().unwrap();
             assert_ne!(projected,30,"persistent facade metadata is not logical authority");
             assert_eq!(db.read_definition(projected).unwrap()["kind"],"Dimension");
@@ -179,19 +159,13 @@ mod tests {
         assert_eq!(view["namespace_order"], json!(["first", "second"]));
         assert_eq!(view["declarations"], json!({"40":41}));
         assert_eq!(view["declaration_members"], json!({"n:1":41}));
-        assert_eq!(
-            view["reverse"],
-            json!({"50":{"target":51,"model":30,"from":52,"mode":"manual"}})
-        );
         assert_eq!(db.row_writes.get(), before);
         db.cell_unbind("domain", "field").unwrap();
         db.cell_unbind(PROJECT_MODELS, "Source").unwrap();
-        db.cell_unbind("domain", "@reverse").unwrap();
         let view = db.cell_project_view(header).unwrap();
         assert_eq!(view["declarations"], json!({"40":42}));
         assert_eq!(view["declaration_members"], json!({"n:1":42}));
         assert_eq!(view["models"], json!({}));
-        assert_eq!(view["reverse"], json!({}));
         });
     }
 }

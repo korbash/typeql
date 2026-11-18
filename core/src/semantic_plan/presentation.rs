@@ -11,7 +11,10 @@ use crate::{
     storage::{CellFormula, CellId, CellInput},
 };
 use std::collections::{BTreeMap, BTreeSet};
+mod bindings;
 type Result<T> = std::result::Result<T, crate::CoreError>;
+// Unit kernels inject an explicit closed binding fixture without a Store.
+#[cfg(test)]
 pub(crate) fn graph(
     cell: &CellId,
     name: &str,
@@ -29,6 +32,9 @@ pub(crate) fn graph(
         active: BTreeSet::new(),
         native: None,
         pullbacks: Vec::new(),
+        physical: None,
+        physical_columns: BTreeMap::new(),
+        active_bindings: BTreeSet::new(),
     };
     let (formula, value) = view.load(cell)?;
     let source = match &value.value {
@@ -56,6 +62,37 @@ pub(crate) struct Native {
     pub formula: usize,
     pub source: model::Source,
 }
+/// Display is a projection of the exact population. No projection column is
+/// added to its row identity, and nullable values never become row predicates.
+pub(crate) fn dimension(store:&crate::storage::Store,cell:&CellId,columns:Vec<(String,CellId)>)->Result<crate::sql::Graph> {
+    let mut evaluator=crate::module_graph::cell_evaluator()?;
+    let mut temporary=BTreeMap::new();let mut selected=Vec::new();
+    for (name,metric) in columns {
+        let formula=CellFormula{operation:"member".into(),inputs:vec![CellInput::Cell(cell.clone()),CellInput::Cell(metric)],literals:serde_json::json!({})};
+        let value=evaluator.evaluate(&formula,|id|Ok((store.cell_formula(id)?.ok_or("missing display metric formula")?,store.cell_result_required(id)?)),crate::semantics::binary_type)?;
+        if let Value::Error(cause)=&value.value{return Err(cause.clone().into());}
+        let id=formula.id()?;temporary.insert(id.clone(),(formula,value));selected.push((name,id));
+    }
+    let mut view=View{fetch:|id:&CellId|->Result<(CellFormula,Completed)> {
+        if let Some(value)=temporary.get(id){return Ok(value.clone());}
+        Ok((store.cell_formula(id)?.ok_or("missing SQL input formula")?,store.cell_result_required(id)?))
+    },binding:|_:&CellId,_:&Type|->Result<model::Plan>{Err("SQL source requires an explicit binding".into())},physical:Some(store),physical_columns:BTreeMap::new(),active_bindings:BTreeSet::new(),expressions:Expressions::standalone(),plans:vec![],nominal_plans:BTreeMap::new(),cells:BTreeMap::new(),active:BTreeSet::new(),native:None,pullbacks:vec![]};
+    let (formula,value)=view.load(cell)?;
+    let source=match value.value {
+        Value::Set{source:Some(source),..}=>view.source(cell,&formula,&source)?,
+        Value::Set{plan:super::values::SetPlan::Static(domain),..}=>view.source(cell,&formula,&Source::Nominal{domain})?,
+        Value::Error(cause)=>return Err(cause.into()),_=>return Err("SQL display requires a dimension".into()),
+    };
+    let entries=selected.into_iter().map(|(name,cell)|Ok(crate::sql::Entry{name,expression:view.cell(&cell)?})).collect::<Result<Vec<_>>>()?;
+    Ok(crate::sql::Graph{version:1,expressions:view.expressions,plans:view.plans,entries,source,row_plan:None,export_grouping:false,grouping:None,dialect:"snowflake".into()})
+}
+pub(crate) fn metric(store:&crate::storage::Store,cell:&CellId)->Result<crate::sql::Graph> {
+    let mut view=View{fetch:|id:&CellId|->Result<(CellFormula,Completed)> {Ok((store.cell_formula(id)?.ok_or("missing SQL input formula")?,store.cell_result_required(id)?))},binding:|_:&CellId,_:&Type|->Result<model::Plan>{Err("SQL source requires an explicit binding".into())},physical:Some(store),physical_columns:BTreeMap::new(),active_bindings:BTreeSet::new(),expressions:Expressions::standalone(),plans:vec![],nominal_plans:BTreeMap::new(),cells:BTreeMap::new(),active:BTreeSet::new(),native:None,pullbacks:vec![]};
+    let (formula,value)=view.load(cell)?;
+    let Value::Metric(plan)=value.value else{return Err("SQL entry is not a metric".into())};
+    let source=view.source(cell,&formula,&plan.source)?;let expression=view.cell(cell)?;
+    Ok(crate::sql::Graph{version:1,expressions:view.expressions,plans:view.plans,entries:vec![crate::sql::Entry{name:"value".into(),expression}],source,row_plan:None,export_grouping:false,grouping:None,dialect:"snowflake".into()})
+}
 /// Same owned AST traversal, allocating only transport views of immutable data.
 pub(crate) fn native(
     cell: &CellId,
@@ -73,6 +110,9 @@ pub(crate) fn native(
         active: BTreeSet::new(),
         native: Some(allocate),
         pullbacks: Vec::new(),
+        physical: None,
+        physical_columns: BTreeMap::new(),
+        active_bindings: BTreeSet::new(),
     };
     let (formula, value) = view.load(cell)?;
     let (source, plan) = match value.value {
@@ -99,6 +139,9 @@ struct Pullback {
     row: bool,
 }
 struct View<'a, R, B> {
+    physical: Option<&'a crate::storage::Store>,
+    physical_columns: BTreeMap<(String,CellId),(usize,String)>,
+    active_bindings: BTreeSet<String>,
     pullbacks: Vec<Pullback>,
     fetch: R,
     binding: B,
@@ -131,6 +174,15 @@ where
         }
     }
     fn cell(&mut self, id: &CellId) -> Result<usize> {
+        if self.physical.is_some() {
+            let (formula,value)=self.load(id)?;
+            if let (super::values::StaticType::Metric(dtype),Value::Metric(metric))=(value.r#type,value.value) {
+                let key=self.source_key(&metric.source,&formula)?;
+                if let Some((plan,name))=self.physical_columns.get(&(key,id.clone())).cloned() {
+                    return self.physical_reference(&dtype.domain,plan,name);
+                }
+            }
+        }
         if let Some(result) = self.cells.get(id).filter(|_| self.pullbacks.is_empty()) {
             return Ok(*result);
         }
@@ -149,6 +201,7 @@ where
                 plan: source,
                 name: "__typeql_fact_identity".into(),
             })),
+            Value::Set {plan:super::values::SetPlan::Static(domain),source:None} => Expr::Node(Box::new(crate::formula::Expression::Field{meta:Default::default(),plan:Source::Nominal{domain},name:"__typeql_fact_identity".into()})),
             Value::Error(cause) => return Err(cause.into()),
             _ => return Err("expression input is not a metric or literal".into()),
         };
@@ -217,6 +270,10 @@ where
                             }
                         } else {
                             let target = self.source(owner, formula, plan)?;
+                            let name=if self.physical.is_some() {
+                                let (_,value)=self.load(owner)?;
+                                if let Value::Metric(metric)=value.value {let key=self.source_key(&metric.source,formula)?;self.physical_columns.get(&(key,owner.clone())).map(|(_,column)|column.clone()).unwrap_or_else(||name.clone())}else{name.clone()}
+                            }else{name.clone()};
                             crate::formula::Expression::Property {
                                 meta: crate::formula::Metadata {
                                     target_plan: target.plan(),
@@ -224,7 +281,7 @@ where
                                     ..Default::default()
                                 },
                                 parent,
-                                name: name.clone(),
+                                name,
                             }
                         };
                         return self.allocate(value);
@@ -439,6 +496,7 @@ where
                 source: Some(source),
                 ..
             } => (source, true),
+            Value::Set{plan:super::values::SetPlan::Static(domain),source:None}=>(Source::Nominal{domain},true),
             Value::Literal { .. } => (Source::Unit, false),
             Value::Error(cause) => return Err(cause.into()),
             _ => return Err("application receiver has no logical source".into()),
@@ -449,21 +507,49 @@ where
         })?;
         let from_key = from.comparison_key()?;
         let receiver_key = self.resolved_source_key(&receiver_source, &receiver_formula)?;
+        if self.physical.is_some() && component.is_none() {
+            let resolved=super::values::resolve_source(&receiver_source,&receiver_formula,|id|{let(formula,value)=self.load(id)?;Ok((formula,value.value))})?;
+            let mut base=&resolved;while let Source::Filter{input,..}=base{base=input;}
+            if let Source::Nominal{domain}=base {
+                // An inherited declaration may be implemented on an exact
+                // narrower target. Its binding cannot replace the wider
+                // function globally in another part of this same request.
+                let _=self.source(receiver,&receiver_formula,&receiver_source)?;
+                let key=self.source_key(&receiver_source,&receiver_formula)?;
+                if let Some((plan,name))=self.physical_columns.get(&(key,function.clone())).cloned() {
+                    return self.physical_reference(domain,plan,name);
+                }
+            }
+        }
         // An identity dimension application retains the function's exact source.
         if row && from_key == receiver_key {
             return self.function_component(function, component);
         }
-        let parent = self.cell(receiver)?;
+        // Union/product rows carry fact identities, not a branch's storage
+        // columns. An explicit application into a branch is a key lookup;
+        // flattening it onto the union row would read nonexistent columns.
+        if row {
+            let population=super::values::resolve_source(&receiver_source,&receiver_formula,|id|{let(formula,value)=self.load(id)?;Ok((formula,value.value))})?;
+            let mut receiver_base=&population;while let Source::Filter{input,..}=receiver_base{receiver_base=input;}
+            let mut function_base=&from;while let Source::Filter{input,..}=function_base{function_base=input;}
+            let separate_nominal=matches!((function_base,receiver_base),(Source::Nominal{domain:a},Source::Nominal{domain:b}) if a.hash()?!=b.hash()?);
+            if matches!(population,Source::Union(_)|Source::Product{..}) || separate_nominal {row=false;}
+        }
+        let mut parent = self.cell(receiver)?;
         let mut source = self.source(receiver, &receiver_formula, &receiver_source)?;
         if row {
+            let receiver_population=super::values::resolve_source(&receiver_source,&receiver_formula,|id|{let(formula,value)=self.load(id)?;Ok((formula,value.value))})?;
+            let mut underlying_receiver=&receiver_population;while let Source::Filter{input,..}=underlying_receiver{underlying_receiver=input;}
+            let underlying_receiver_key=underlying_receiver.comparison_key()?;
             if let Some(outer) = self
                 .pullbacks
                 .iter()
                 .rev()
-                .find(|outer| outer.from == receiver_key)
+                .find(|outer| outer.from == receiver_key || outer.from == underlying_receiver_key)
             {
                 // The formal dimension may already denote an outer scalar or
                 // rebased row. Continue that substitution instead of restoring it.
+                parent = outer.parent;
                 row = outer.row;
                 source = outer.source.clone();
             }
@@ -528,7 +614,7 @@ where
             schema: vec![model::Column { name: "value".into(), kind: "variant".into(), nullable: false, unique: true,
                 physical: None, expression: Some(identity), formula: Some(identity), unused: false, value_type: None,
                 type_key: None, description: None }],
-            fact_domain: None, table: None, reverse: None, input: None, left, right, branches: vec![], conditions: vec![],
+            fact_domain: None, table: None, input: None, left, right, branches: vec![], conditions: vec![],
             rows: vec![], result_source, variants: vec![], projections: BTreeMap::new(),
         };
         if self.native.is_some() {return Err("product SQL requires explicit logical bindings".into());}
@@ -548,11 +634,15 @@ where
         formula: &CellFormula,
         source: &Source,
     ) -> Result<model::Source> {
+        if self.physical.is_some() {
+            if let Some(source)=self.physical_population(source,formula)? {return Ok(source);}
+        }
         match source {
             Source::Unit => Ok(model::Source {
                 tag: "unit".into(),
                 ..Default::default()
             }),
+            Source::Read { binding } => self.physical_read(binding),
             Source::Input(id) => {
                 Self::checked(formula, id)?;
                 let (formula, value) = self.load(id)?;
@@ -569,6 +659,7 @@ where
                 self.source(id, &formula, &source)
             }
             Source::Nominal { domain } => {
+                if self.physical.is_some() {return Err("logical dimension has no explicitly selected physical implementation".into());}
                 let key = domain.hash()?;
                 let id = if let Some(id) = self.nominal_plans.get(&key) {
                     *id
@@ -593,6 +684,8 @@ where
             }
             Source::Union(parts) => {
                 if self.native.is_some() {return Err("union SQL requires explicit logical bindings".into());}
+                let mut distinct=BTreeMap::new();for part in parts {distinct.entry(self.source_key(part,formula)?).or_insert(part);}
+                if distinct.len()==1 {return self.source(owner,formula,distinct.into_values().next().unwrap());}
                 let key=format!("union:{}",self.source_key(source,formula)?);
                 let id=if let Some(id)=self.nominal_plans.get(&key) {*id} else {
                     let mut branches=Vec::new();

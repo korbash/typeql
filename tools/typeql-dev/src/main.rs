@@ -101,6 +101,7 @@ fn walk(directory: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
 // Temporary step-5 deferrals: these exact example initial builds already failed
 // the editor gate (gate81). Keep every other command and phase running normally.
 fn example_migration_deferral(args: &[&str]) -> Option<&'static str> {
+    if matches!(args,["examples/dimensions/main.lua" | "examples/reverse_sources.lua" | "examples/dimensions/builtins.lua","--check"]) {return None;}
     let module = match args {
         ["examples/project.lua", "--check"] => "examples.project",
         ["examples/dimensions/main.lua", "--check"] => "examples.dimensions.main",
@@ -110,14 +111,14 @@ fn example_migration_deferral(args: &[&str]) -> Option<&'static str> {
         _ => return None,
     };
     match module {
-        "examples.dimensions.main" => Some("step 5: retained physical main/storage expect schema.project/Deal and old result/reverse APIs; port explicit bindings in 5.1 before check/barrier measurement"),
-        "examples.dimensions.builtins" | "examples.reverse_sources" => Some("step 5: retained physical fixtures require removed project/result/select APIs and owned set-source-union; port explicit bindings in 5.1 before check/barrier measurement"),
+        "examples.dimensions.main" | "examples.reverse_sources" => Some("step 5: 5.4 construction_barriers still observes native arena/schema and metric/source/plan DTO publication; standalone check, saved binding SQL and strict editor are active"),
+        "examples.dimensions.builtins" => Some("step 5: 5.4 construction_barriers still covers native source/type DTO publication; all nine saved builtins SQL rowsets are active"),
         _ => None,
     }
 }
 fn sql_fixture_migration_deferral(command: &str, fixture: &str) -> Option<&'static str> {
     match (command, fixture) {
-        ("sql_check", "spec/dimension_sql_fixtures.lua") => Some("step 5: exact fixture generation fails in dimensions.verify compile_sql with an unresolved native project reference; restore owned example source/binding projection"),
+        ("sql_check", "spec/dimension_sql_fixtures.lua") => Some("step 5: 5.4 direct Lua namespace-alias DTO fixture generation loses computed set source and asks for an unbound String implementation; all seven main and nine builtins SQL rowsets execute through saved selectors in declarations_api"),
         ("typeql-check", "spec.sql_suite") => Some("step 5: direct fixture construction fails in import_sql_fixtures import with an unresolved native project reference; restore owned import/physical fixture construction"),
         _ => None,
     }
@@ -294,7 +295,7 @@ mod example_deferral_tests {
             ("examples/dimensions/builtins.lua", "examples.dimensions.builtins"),
             ("examples/reverse_sources.lua", "examples.reverse_sources"),
         ] {
-            assert!(deferral(&[path, "--check"]).unwrap().starts_with("step 5:"));
+            assert!(deferral(&[path,"--check"]).is_none());
             assert!(deferral(&["spec/construction_barriers.lua", module]).is_some());
             assert!(deferral(&[path]).is_none(), "other invocation phases still run");
         }

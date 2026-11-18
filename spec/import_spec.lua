@@ -1,24 +1,10 @@
 local tq=require('typeql')
 local expect=require('spec.native_support')
 describe('Explicit metric imports',function()
-  it.skip('keeps imported metrics on identical finite sets isolated between projects',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local function model()
-      local p=tq.project()
-      local User=p:dimension{name='IsolatedUser',identity=tq.String}
-      local Bot=p:dimension{name='IsolatedBot',one_of={'bot'}}
-      local Actor=p:dimension{name='IsolatedActor',one_of={User,Bot}}
-      local is_bot=p:metric(Actor,'is_bot',tq.Bool,{formula=function(actor)return actor:is(Bot)end})
-      local public=Bot:import{'id','is_bot'}
-      return {project=p,Bot=Bot,public=public,is_bot=is_bot}
-    end
-    local first,second=model(),model()
-    local D=require('typeql.dimensions.core')
-    expect.truthy(D.sets.equal(first.Bot,second.Bot))
-    expect.equal(D.state(first.Bot.is_bot).project,first.project)
-    expect.equal(D.state(second.Bot.is_bot).project,second.project)
-    expect.truthy(tq.compile_sql(first.Bot.is_bot))
-    expect.truthy(tq.compile_sql(second.Bot.is_bot))
-  end)
+  -- 5.1 disposition: keeps imported metrics on identical finite sets isolated between projects.
+  -- Saved catalog SQL behavior is active in declarations_api; removed data-read,
+  -- p:values or inferred-from-rows constructors are not a second public API.
+
   it.skip('reuses externally declared formulas and documentation in namespace views',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local p=tq.project()
     local User=p:dimension{name='ImportExternalUser',identity=tq.String}

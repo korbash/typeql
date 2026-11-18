@@ -4,8 +4,7 @@ local native = require('typeql.native')
 local metric = require('typeql.metric')
 local M = {}
 function M.query(value, options)
-  assert(metric.is_metric(value), 'compile_sql expects a TypeQL metric')
-  return native.request { operation='compile', graph=graph.snapshot(value,options) }
+  return require('typeql.runtime.declarations').compile(value)
 end
 function M.compile(value, options) return M.query(value,options).sql end
 function M.parameters(value) return M.query(value).parameters end

@@ -23,6 +23,8 @@ mod selection;
 mod scopes;
 mod metric_family;
 mod name_cycles;
+mod implementation;
+mod support;
 pub(crate) use selection::{SelectionCondition,Selection,NameBinding};
 pub(crate) struct Evaluator {
     sets: crate::sets::Engine,
@@ -81,6 +83,8 @@ impl Evaluator {
         ) -> Result<Option<String>>,
     ) -> Result<Completed> {
         let value = match formula.operation.as_str() {
+            "defined" | "fact" | "witness" | "membership" => self.support(formula,&mut fetch),
+            "implementation-read" | "implementation-column" => self.implementation(formula, &mut fetch),
             "error" => Completed::new(Value::Error(formula.literals.as_str().ok_or("error has no cause")?.into()), StaticType::Error),
             "one-of" => self.union(formula, &mut fetch),
             "variants" => self.variants(formula, &mut fetch),

@@ -73,7 +73,6 @@ pub struct Plan<T = String, S = Source> {
     #[serde(default)]
     pub fact_domain: Option<String>,
     pub table: Option<String>,
-    pub reverse: Option<Id>,
     pub input: Option<Id>,
     pub left: Option<Id>,
     pub right: Option<Id>,
@@ -114,11 +113,6 @@ pub(crate) struct Location {
     pub line: i64,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct Materialization {
-    pub database: String,
-    pub table: String,
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct MetricPhysical<T = String> {
     pub table: String,
     pub column: String,
@@ -133,10 +127,7 @@ pub(crate) struct MetricPhysical<T = String> {
 pub(crate) struct Annotations<T = String> {
     pub definition: Option<Location>,
     pub source_definition: Option<Location>,
-    pub materialization_definition: Option<Location>,
     pub physical: Option<MetricPhysical<T>>,
-    pub materialization: Option<Materialization>,
-    pub materialization_origin: Option<u64>,
     #[serde(default)]
     pub is_result: bool,
     #[serde(default)]

@@ -98,7 +98,7 @@ impl Evaluator {
                         value.validate_inputs(&formula)?;
                         Ok((formula, value.value))
                     })?;
-                dynamic = receiver_source.comparison_key()? != resolved.comparison_key()?;
+                dynamic = !resolved.covers(&receiver_source)?;
             }
         }
         let population = Population {

@@ -29,16 +29,10 @@ describe('Canonical dimension representation',function()
     A:from(p:table('MetricNamesStorage',{id=A.id,name=A.name,kind=A.kind,property=A.property},{database='test',table='names'}))
     expect.contains(tq.compile_sql(A),'"PROPERTY"')
   end)
-  it.skip('isolates identical finite dimensions across independent projects',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local first=tq.project();local second=tq.project()
-    local A=first:dimension{name='FiniteFirst',one_of={{id='same',label='First'}}}
-    local B=second:dimension{name='FiniteSecond',one_of={{id='same',label='Second'}}}
-    expect.truthy(require('typeql.dimensions.core').check_literal(tq.type_of(A.label),'First'))
-    expect.falsy(require('typeql.dimensions.core').check_literal(tq.type_of(A.label),'Second'))
-    expect.truthy(require('typeql.dimensions.core').check_literal(tq.type_of(B.label),'Second'))
-    expect.contains(tq.compile_sql(A.label),"'First'")
-    expect.contains(tq.compile_sql(B.label),"'Second'")
-  end)
+  -- 5.1 disposition: isolates identical finite dimensions across independent projects.
+  -- Saved catalog SQL behavior is active in declarations_api; removed data-read,
+  -- p:values or inferred-from-rows constructors are not a second public API.
+
   it.skip('records arithmetic without synchronous exchanges and reuses literal handles',"step 5: transient native definition is unavailable through saved facade restoration; restore owned Cell/Name DTO projection",function()
     local p=tq.project()
     local Item=p:dimension{name='AtomicItem',identity=tq.String,metrics={amount=tq.returns(tq.Number)}}

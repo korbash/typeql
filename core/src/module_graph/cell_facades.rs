@@ -20,14 +20,7 @@ pub(super) fn text<'a>(value: &'a Value) -> Result<&'a str> {
 pub(super) fn handle(kind: &str, value: &impl serde::Serialize) -> Result<u64> {
     crate::context::with(|c| c.store.intern_handle(kind, value))
 }
-pub(super) fn source_symbol(cell: &CellId, proposed: &str) -> Result<String> {
-    let owner = handle("cell-sql-symbol", cell)?;
-    let value = crate::context::with(|c| {
-        c.store
-            .evaluate(&json!({"method":"source_symbol","owner":owner,"proposed":proposed}))
-    })?;
-    Ok(text(&value)?.into())
-}
+pub(super) fn source_symbol(cell:&CellId,_proposed:&str)->Result<String> {Ok(format!("cell_{}",cell.0))}
 pub(super) fn definition(id: u64, value: Value) -> Result<()> {
     crate::context::with(|c| {
         c.store.evaluate(&json!({"method":"definition_put","id":id,"definition":value}))
@@ -141,30 +134,6 @@ pub(super) fn cell_type_hash(cell: &CellId) -> Result<String> {
 pub(super) fn metric_declaration_key(record:&Value,domain:&CellId)->Result<crate::semantic_plan::identity::MetricDeclKey> {
     if record["kind"]!="field" && !(record["kind"]=="formula" && record["declaration"]==true) {return Err(CoreError::Internal("nominal key requested for a non-declaration".into()))}
     Ok(crate::semantic_plan::identity::MetricDeclKey {namespace:text(&record["namespace"])?.into(),name:text(&record["name"])?.into(),domain:crate::context::with(|c|match c.store.cell_result_required(domain)?.r#type {crate::semantic_plan::values::StaticType::Set(dtype)=>Ok(CellId(dtype.hash()?)),_=>Err(CoreError::Invalid("metric domain must be a dimension".into()))})?})
-}
-pub(super) fn bind_declaration(
-    bindings: &mut BTreeMap<u64, Vec<Value>>,
-    scope: &str,
-    name: &str,
-    cell: &CellId,
-    facade: u64,
-    declaration: u64,
-    record: &Value,
-    returns: &str,
-) -> Result<()> {
-    let declarations = bindings.entry(facade).or_default();
-    declarations.push(
-        json!({"reference":record["ref"],"definition":record["location"],"doc":record["doc"]}),
-    );
-    let metadata = declarations
-        .iter()
-        .map(|binding| json!({"definition":binding["definition"],"doc":binding["doc"]}))
-        .collect::<Vec<_>>();
-    crate::context::with(|c| {
-        c.store.cell_bind(scope, name, &CellName {source:None,
-        cell:cell.clone(), metadata:json!({"kind":"metric-declaration","facade":facade,"declaration":declaration,"definition":record["location"],"explicit_doc":record["doc"],"doc":c.store.name_documentation(&record["location"], &record["doc"])?,"returns":returns,"bindings":metadata,"declaration_ref":record["ref"]})
-    })
-    })
 }
 #[cfg(test)]
 pub(super) fn shape_type_hash(formula: &CellFormula) -> Result<String> {

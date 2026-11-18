@@ -62,22 +62,21 @@ impl Lsp {
     }
 }
 #[test]
-#[ignore = "step 5: 5.1 retained SQL --list and check scenario needs explicit physical query bindings"]
 fn c4_graph_only_invalid_result_is_diagnostic_and_cli_failure() {
-    let mut lsp=cross_module_graph();
-    let provider=fs::read_to_string(lsp.root.join("demo/provider.lua")).unwrap();
-    lsp.saved("demo/provider.lua",&provider.replace("p:metric(Item,'a',tq.Number)\n",""));
-    let rebuilt=lsp.rebuild();
-    let id=module_cell(&lsp.report(),"demo.consumer","total");
+    let provider="local tq=require('typeql')\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension(tq.Number);local Item=p.Item\nItem:declare('id',tq.Number,{inverse=true})\nItem:declare('a',tq.Number)\nlocal view=p:only{'id','a'};local target=Item.with_namespace(view);local source=target:materialized_as{database='main',table='items'};local decoded=tq.file_namespace('decoded');target:from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=raw.id;out.a=raw.a;return out end,{identity='id'});return true\n";
+    let consumer="local tq=require('typeql');local ns=tq.use('target');ns.Item.with_namespace(ns).total=ns.Item.a+1;return true";
+    let entry="local tq=require('typeql');require('demo.provider');require('demo.consumer');return tq.namespace('target').Item.with_namespace(tq.namespace('target'))";
+    let mut lsp=project("demo.model",&[("demo/provider.lua",provider),("demo/consumer.lua",consumer),("demo/model.lua",entry)]);
+    assert_clean_rebuild(&lsp);
+    lsp.saved("demo/provider.lua",&provider.replace("Item:declare('a',tq.Number)\n",""));
+    let rebuilt=lsp.rebuild();let id=owned_name_cell(&lsp.report(),"demo.consumer","total");
     let observed=lsp.inspect(210,json!({"cell":id}));
     assert!(observed["result"]["value"]["Error"].is_string(),"{observed}");
     let errors=lsp.inspect(211,json!({"namespace":"@error/demo.consumer"}));
     assert!(errors.as_object().is_some_and(|e|!e.is_empty()),"graph-only Error was hidden: {observed}; diagnostics={errors}; rebuilt={rebuilt}");
     assert_cli_model_error(&lsp,observed["result"]["value"]["Error"].as_str().unwrap());
-    lsp.saved("demo/provider.lua",&provider);
-    assert_clean_rebuild(&lsp);
-    assert!(lsp.run(&["check"]).status.success());
-    assert!(lsp.run(&["sql","--list"]).status.success());
+    lsp.saved("demo/provider.lua",provider);assert_clean_rebuild(&lsp);
+    assert!(lsp.run(&["check"]).status.success());assert!(lsp.run(&["sql"]).status.success());
 }
 
 #[test]
@@ -135,7 +134,7 @@ fn assert_current_safe_interface(lsp:&mut Lsp) {
 }
 
 fn assert_cli_model_error(lsp:&Lsp,cause:&str) {
-    for args in [vec!["check"],vec!["sql","--list"]] {
+    for args in [vec!["check"],vec!["sql"]] {
         let output=lsp.run(&args);
         let diagnostic=format!("{}{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
         assert!(!output.status.success(),"{args:?} accepted a model error: {diagnostic}");
@@ -586,34 +585,19 @@ fn c5_bases_are_nominal_and_structural_formulas_share_one_cell() {
 }
 
 #[test]
-#[ignore = "step 5"]
 fn c6_physical_binding_changes_sql_but_creates_no_logical_cells() {
-    let storage = |column: &str| {
-        format!("local tq=require('typeql')\nlocal core=tq.namespace 'core'\nlocal Users=tq.table('users',{{{column}=core.id,name=core.name}})\ncore.User:from(Users)\ncore.rows=tq.result('rows',{{{{'name',core.User.name}}}})\n")
-    };
-    let entry = "require('people')\nrequire('storage')\n";
-    let mut lsp = project(
-        "main",
-        &[
-            ("main.lua", entry),
-            ("people.lua", PEOPLE),
-            ("storage.lua", &storage("user_id")),
-        ],
-    );
-    let before = lsp.run(&["sql", "rows"]);
-    assert!(
-        before.status.success(),
-        "{}",
-        String::from_utf8_lossy(&before.stderr)
-    );
-    let cells = lsp.report()["cells"].clone();
-    lsp.saved("storage.lua", &storage("account_id"));
-    let after = lsp.run(&["sql", "rows"]);
-    let report = lsp.report();
-    assert_eq!(report["attempt"]["new_cells"], 0, "{report}");
-    assert_eq!(report["cells"], cells);
-    assert_ne!(before.stdout, after.stdout);
-    assert!(String::from_utf8_lossy(&after.stdout).contains("account_id"));
+    let people="local tq=require('typeql');local core=tq.namespace('core');core.User=tq.dimension(tq.Number);local user=core.User.with_namespace(core);user:declare('id',tq.Number,{inverse=true});user:declare('name',tq.String);return core.User";
+    let storage=|column:&str|format!("local tq=require('typeql');local User=require('people');local core=tq.namespace('core');local user=User.with_namespace(core);local view=tq.file_namespace('stored');local out=User.with_namespace(view);out.{column}=user.id;out.name=user.name;local source=out:materialized_as{{database='main',table='users'}};local decoded=tq.file_namespace('decoded');User.with_namespace(core):from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=raw.{column};out.name=raw.name;return out end,{{identity='id'}});return true");
+    let entry="local tq=require('typeql');local User=require('people');require('storage');return User.with_namespace(tq.namespace('core'):only{'name'})";
+    let mut lsp=project("main",&[("main.lua",entry),("people.lua",people),("storage.lua",&storage("user_id"))]);
+    let before=lsp.run(&["sql"]);assert!(before.status.success(),"{}",String::from_utf8_lossy(&before.stderr));
+    let logical=|report:&Value| report["cells"].as_object().unwrap().values().flat_map(|members|members.as_object().unwrap().iter()).filter(|(key,_)|key.starts_with("core::")).map(|(key,value)|(key.clone(),value.clone())).collect::<std::collections::BTreeMap<_,_>>();
+    let cells=logical(&lsp.report());assert!(!cells.is_empty());
+    lsp.saved("storage.lua",&storage("account_id"));let after=lsp.run(&["sql"]);assert!(after.status.success(),"{}",String::from_utf8_lossy(&after.stderr));
+    // Typed implementation columns may change; no logical declaration changes.
+    // The direct canonical-row unit also asserts exactly zero cell creations.
+    assert_eq!(logical(&lsp.report()),cells);assert_ne!(before.stdout,after.stdout);
+    assert!(String::from_utf8_lossy(&after.stdout).contains("ACCOUNT_ID"));
 }
 
 // D.7 is active on target declarations in declarations_api::d7_*; bulk examples are 4.4.

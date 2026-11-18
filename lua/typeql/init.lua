@@ -37,6 +37,9 @@ end
 function M.dimension(representation,options)
   return require('typeql.runtime.declarations').virtual_dimension(representation,options)
 end
+M.catalog = require('typeql.native').file_access(function(path,options)
+  return require('typeql.runtime.declarations').catalog(options,path)
+end)
 function M.type_of(value)
   return dimensions.type_of(value)
 end
@@ -49,21 +52,7 @@ function M.defined(value) return dimensions.expression(value):defined() end
 function M.as_type(value, dimension) return dimensions.expression(value):as_type(dimension) end
 function M.literal(anchor, value, dimension) return anchor:literal(value, dimension) end
 
-local function owner(value)
-  assert(dimensions.is(value), "expected a TypeQL dimension or metric")
-  local raw = dimensions.unwrap(value)
-  return assert(metric.state(raw).project, "value is not attached to a TypeQL project"), raw
-end
-function M.compile_sql(value)
-  local p, raw = owner(value)
-  return p:compile_sql(raw)
-end
-function M.compile(value)
-  local p, raw = owner(value)
-  return p:compile(raw)
-end
-function M.parameters(value)
-  local p, raw = owner(value)
-  return p:parameters(raw)
-end
+function M.compile_sql(value) return require('typeql.runtime.declarations').compile(value).sql end
+function M.compile(value) return require('typeql.runtime.declarations').compile(value) end
+function M.parameters(value) return require('typeql.runtime.declarations').compile(value).parameters end
 return require('typeql.util').freeze(M,'TypeQL API',true)

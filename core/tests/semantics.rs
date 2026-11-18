@@ -138,16 +138,6 @@ fn literal_identity_normalizes_float_integers_without_rounding_large_integers() 
     assert_eq!(result, true);
 }
 #[test]
-fn finite_lookups_preserve_false_and_validate_exact_integer_uniqueness() {
-    let request_data = json!({"operation":"finite","method":"validate","name":"Flags","key":["id"],"fields":[{"name":"id","kind":"number","nullable":false,"unique":true},{"name":"flag","kind":"boolean","nullable":false}],"rows":[{"id":9007199254740992_i64,"flag":true},{"id":9007199254740993_i64,"flag":false}]});
-    request(request_data.clone());
-    let mut lookup = request_data;
-    lookup["method"] = json!("value");
-    lookup["field"] = json!("flag");
-    lookup["value"] = json!(9007199254740993_i64);
-    assert_eq!(request(lookup), false);
-}
-#[test]
 fn pullback_transforms_only_the_selected_domain_fields() {
     let result = request(
         json!({"operation":"expressions","method":"pullback","from":1,"parent":3,"projection":{"amount":4},"graph":{

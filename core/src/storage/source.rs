@@ -202,7 +202,6 @@ impl Store {
             .definition
             .iter_mut()
             .chain(&mut metric.annotations.source_definition)
-            .chain(&mut metric.annotations.materialization_definition)
         {
             if let Some(map) = self.sources(&location.path)? {
                 location.line = map.line(location.line.max(0) as u64, original) as i64;
@@ -291,8 +290,6 @@ pub(super) const REGIONS: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("regions");
 pub(super) const REGION_FILES: redb::MultimapTableDefinition<&str, &[u8]> =
     redb::MultimapTableDefinition::new("regions.by_file");
-pub(super) const SYMBOLS: redb::TableDefinition<u64, &str> =
-    redb::TableDefinition::new("sources.symbols");
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) enum RegionOwner {
     Object(u64),
@@ -321,24 +318,6 @@ pub(super) struct Region {
     location_byte: Option<usize>,
 }
 impl Store {
-    pub(super) fn source_symbol(&self, owner: u64, proposed: &str) -> Result<String> {
-        self.write(|tx| {
-            let mut table = tx
-                .open_table(SYMBOLS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let previous = table
-                .get(owner)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|v| v.value().to_owned());
-            if let Some(previous) = previous {
-                return Ok(previous);
-            }
-            table
-                .insert(owner, proposed)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            Ok(proposed.to_owned())
-        })
-    }
     pub(super) fn regions_for_file(&self, path: &str) -> Result<Vec<(Vec<u8>, Region)>> {
         read!(self, tx, {
             let regions = tx.open_table(REGIONS).map_err(|e| crate::CoreError::Storage(e.to_string()))?;

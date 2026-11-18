@@ -9,6 +9,9 @@ pub(crate) type ExpressionPlan = Expr<CellId, Source, Source>;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Source {
     Unit,
+    /// Terminal parameter of an explicit physical implementation, rather than
+    /// a company dimension or a request to compute represented expressions.
+    Read { binding: String },
     Input(CellId),
     Union(Vec<Source>),
     Product {
@@ -143,9 +146,32 @@ impl Expr<CellId, Source, Source> {
     }
 }
 impl Source {
+    /// Exact population inclusion justified by the expression itself. A filter
+    /// only removes facts; a union requires coverage of every input population.
+    /// This never guesses inclusion between two independent physical reads.
+    pub(crate) fn covers(&self,receiver:&Source)->Result<bool> {
+        if self.comparison_key()?==receiver.comparison_key()? {return Ok(true);}
+        if let Source::Filter{input,..}=receiver {return self.covers(input);}
+        if let Source::Union(parts)=receiver {for part in parts {if !self.covers(part)? {return Ok(false);}}return Ok(true);}
+        if let Source::Union(parts)=self {for part in parts {if part.covers(receiver)? {return Ok(true);}}}
+        Ok(false)
+    }
+    /// Terminal read rows have an execution-local separator, not public facts.
+    /// Group keys are explicit typed values; internal case/membership checks
+    /// may still use raw row identity without converting it to a scalar value.
+    pub(crate) fn execution_local_identity(&self)->bool {
+        match self {
+            Source::Read{..}=>true,
+            Source::Filter{input,..}=>input.execution_local_identity(),
+            Source::Union(parts)=>parts.iter().any(Source::execution_local_identity),
+            Source::Product{left,right}=>left.execution_local_identity()||right.execution_local_identity(),
+            _=>false,
+        }
+    }
     /// After resolving inputs, these populations retain constraints not present in their static type.
     pub(crate) fn dynamic_population(&self, include_groups: bool) -> bool {
         match self {
+            Source::Read { .. } => true,
             Source::Filter { .. } => true,
             Source::Group { .. } => include_groups,
             Source::Union(parts) => parts.iter().any(|part|part.dynamic_population(include_groups)),
@@ -155,7 +181,7 @@ impl Source {
     }
     fn visit_inputs(&self, visit: &mut impl FnMut(&CellId) -> Result<()>) -> Result<()> {
         match self {
-            Source::Unit | Source::Nominal { .. } => Ok(()),
+            Source::Unit | Source::Read { .. } | Source::Nominal { .. } => Ok(()),
             Source::Input(id) => visit(id),
             Source::Union(parts) => {for part in parts {part.visit_inputs(visit)?;} Ok(())},
             Source::Product { left, right } => {left.visit_inputs(visit)?;right.visit_inputs(visit)},
@@ -238,7 +264,7 @@ pub(crate) fn resolve_source(
                 active.remove(id);
                 Ok(resolved)
             }
-            Source::Unit | Source::Nominal { .. } => Ok(source.clone()),
+            Source::Unit | Source::Read { .. } | Source::Nominal { .. } => Ok(source.clone()),
             Source::Union(parts) => {
                 let mut normalized=Vec::new();
                 for part in parts {
@@ -248,7 +274,8 @@ pub(crate) fn resolve_source(
                 }
                 let mut keyed=normalized.into_iter().map(|part|Ok((crate::storage::canonical_key(&part)?,part))).collect::<Result<Vec<_>>>()?;
                 keyed.sort_by(|a,b|a.0.cmp(&b.0));keyed.dedup_by(|a,b|a.0==b.0);
-                Ok(Source::Union(keyed.into_iter().map(|(_,part)|part).collect()))
+                if keyed.len()==1 {Ok(keyed.pop().unwrap().1)}
+                else {Ok(Source::Union(keyed.into_iter().map(|(_,part)|part).collect()))}
             },
             Source::Product { left, right } => Ok(Source::Product {
                 left: Box::new(walk(left, formula, fetch, active)?),
@@ -412,7 +439,7 @@ mod tests {
 
 /// Lossless comparison data for this computation only. It is never serialized
 /// or persisted, and cannot establish freshness or validate a saved name.
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ResolvedSourceKey {
     bytes: Vec<u8>,
     unit: bool,

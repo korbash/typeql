@@ -372,15 +372,8 @@ describe('Rust core boundary',function()
     expect.truthy(names['+']);expect.truthy(names.round);expect.truthy(names.eq)
     expect.equal(names.lower,nil)
   end)
-  it.skip('looks up catalogue data in Rust and preserves false values',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local Catalog=p:catalog{name='NativeLookup',key='id',metrics={id=tq.returns(tq.Number),flag=tq.returns(tq.Bool)},
-      rows={{id=1,flag=false},{id=2,flag=true}}}
-    local value,requests=trace(function() return Catalog:value(1,'flag') end)
-    expect.equal(value,false);expect.equal(count(requests,'finite','catalog_value'),1)
-    local values=Catalog:values('flag');expect.equal(values[1],false);expect.equal(values[2],true)
-    local mapped=Catalog:map('id','flag');expect.equal(mapped[1],false);expect.equal(mapped[2],true)
-    expect.equal(pcall(function() Catalog:value(3,'flag') end),false)
-  end)
+  -- 5.1 disposition: looks up catalogue data in Rust and preserves false values.
+  -- Saved catalog SQL behavior is active in declarations_api; removed data-read,
+  -- p:values or inferred-from-rows constructors are not a second public API.
 
 end)

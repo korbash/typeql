@@ -340,7 +340,6 @@ fn current_runtime_sources_targets_and_plan_identity_are_seen_after_updates() {
                 .unwrap()
         });
         crate::catalog::evaluate(&json!({"method":"target","runtime":101,"plan":14})).unwrap();
-        crate::catalog::evaluate(&json!({"method":"reverse","plan":11,"reverse":14})).unwrap();
         let second = typed::registered_keys(&[relation]).unwrap();
         assert_ne!(first, second);
         let result = compare(&[aggregate], &operation);

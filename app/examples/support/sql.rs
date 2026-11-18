@@ -525,6 +525,10 @@ fn quote(s: &str) -> String {
 fn normalize(v: &Json, dates: bool) -> Json {
     match v {
         Json::Bool(b) => json!(if *b { 1.0 } else { 0.0 }),
+        // Large integer results must compare exactly: rounding through f64
+        // would make distinct integer identities compare equal.
+        Json::Number(n) if n.as_i64().is_some_and(|i| i.unsigned_abs() >= (1 << 53))
+            || n.as_u64().is_some_and(|i| i >= (1 << 53)) => v.clone(),
         Json::Number(n) => json!((n.as_f64().unwrap() * 1e9).round() / 1e9),
         Json::String(s) if dates && s.len() >= 10 && parse(s).is_ok() => json!(&s[..10]),
         Json::Array(a) => Json::Array(a.iter().map(|v| normalize(v, dates)).collect()),
@@ -551,7 +555,7 @@ pub fn check(group: &Json, dates: bool) -> usize {
     let mut schemas = BTreeSet::new();
     for t in list(&group["tables"]) {
         let schema = t["database"].as_str().unwrap();
-        if schemas.insert(schema) {
+        if schemas.insert(schema) && schema!="main" {
             db.execute_batch(&format!("ATTACH DATABASE ':memory:' AS {}", quote(schema)))
                 .unwrap();
         }

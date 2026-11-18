@@ -68,62 +68,6 @@ function M.implicit()
   return implicit
 end
 
-function methods:values(name, dtype, values)
-  return require("typeql.dimensions.core").values(self,name,dtype,values)
-end
-
-function methods:table(name, columns, storage)
-  return require("typeql.dimensions.core").physical(self, name, columns, storage)
-end
-
-
-local function reserve_member(project,kind,name)
-  assert(get_state(project)[kind][name]==nil,'duplicate TypeQL '..kind..' '..name)
-end
-local function member_changed(project,kind,name,value)
-  declarations.project_member(project,kind,name,value)
-end
-function methods:_model(spec)
-  local row=metric.model(self,spec)
-  local state=get_state(self)
-  reserve_member(self,'models',spec.name)
-  state.models[spec.name]=row
-  member_changed(self,'models',spec.name,row)
-  return row
-end
-function methods:materializations()
-  local values={}
-  for name,id in pairs(declarations.project_data(self).materializations) do values[name:sub(3)]=require('typeql.runtime.definitions').get(id) end
-  return values
-end
-function methods:_materialization(name)
-  local id=declarations.project_data(self).materializations['s:'..name]
-  return id and require('typeql.runtime.definitions').get(id)
-end
-
-function methods:_reverse_binding(plan)
-  local data=declarations.project_data(self)
-  local saved=data.reverse[tostring(plan.id)]
-  if not saved then return nil end
-  local definitions=require("typeql.runtime.definitions")
-  local binding={mode=saved.mode,target=definitions.get(saved.target),from=definitions.get(saved.from),model=definitions.get(saved.model)}
-  if not binding then return nil end
-  local copy = util.copy_map(binding)
-  if not metric.is_metric(copy.from) then copy.from = util.copy_map(copy.from) end
-  return copy
-end
-
-
-function methods:reverse_bindings()
-  local bindings = {}
-  for plan in pairs(declarations.project_data(self).reverse) do
-    bindings[#bindings+1]=self:_reverse_binding(require("typeql.ast").plan(tonumber(plan)))
-  end
-  table.sort(bindings, function(left, right)
-    return metric.state(left.target).name < metric.state(right.target).name
-  end)
-  return bindings
-end
 
 
 function methods:compile_sql(value)

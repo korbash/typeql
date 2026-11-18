@@ -1,42 +1,57 @@
--- step 5: retained physical/SQL fixture uses removed project/named-local/application syntax;
--- port its complete binding/query behavior through namespaces before re-enabling it.
--- Public API only. No database connection is needed to compile this model.
-local tq = require('typeql')
-local p = tq.project { name = 'reverse-sources' }
-local Source = p:dimension { name = 'EventSource', one_of = {'old', 'current'} }
-local Event = p:dimension {
-  name = 'Event',
-  identity = tq.product { source = Source, native_id = tq.String },
-  metrics = {
-    source = tq.returns(Source), native_id = tq.returns(tq.String),
-    time = tq.returns(tq.Time), amount = tq.returns(tq.Number),
-    comment = tq.returns(tq.String | nil),
-  },
-}
-local OldEvents = p:table('OldEvents', {
-  legacy_id = Event.native_id, recorded_at = Event.time,
-  units = Event.amount * 100, note = Event.comment,
-})
-local CurrentEvents = p:table('CurrentEvents', {
-  event_uuid = Event.native_id, created_at = Event.time,
-  units = Event.amount, note = Event.comment,
-})
-
-local function restore(read, source, id, time, amount)
-  local origin = id:literal(source, Source)
-  return read:assign {
-    id = tq.tuple { source = origin, native_id = id }:as_type(Event),
-    source = origin, native_id = id, time = time,
-    amount = amount, comment = read.note,
-  }:select { 'id', 'source', 'native_id', 'time', 'amount', 'comment' }
-end
-
-Event:from({ old = OldEvents, current = CurrentEvents }, function(reads)
-  local old, current = reads.old, reads.current
-  return tq.one_of {
-    restore(old, 'old', old.legacy_id, old.recorded_at, old.units / 100),
-    restore(current, 'current', current.event_uuid, current.created_at, current.units),
-  }
-end)
-
-return { project = p, Event = Event, tables = { old = OldEvents, current = CurrentEvents } }
+-- Two explicitly selected stores restore one logical event contract.
+local tq=require('typeql')
+local schema=tq.namespace('reverse_sources')
+tq.use(schema)
+schema.Event=tq.dimension(tq.String)
+local Event=schema.Event
+local event=Event.with_namespace(schema)
+event:declare('id',tq.product{source=tq.String,native_id=tq.String},{inverse=true})
+event:declare('source',tq.String)
+event:declare('native_id',tq.String)
+event:declare('time',tq.Time)
+event:declare('amount',tq.Number)
+event:declare('comment',tq.String|nil)
+event:declare('enabled',tq.Bool|nil)
+local old_columns=tq.namespace('reverse_sources.old_storage')
+local old=Event.with_namespace(old_columns)
+old.legacy_id=event.native_id;old.recorded_at=event.time
+old.units=event.amount*100;old.note=event.comment;old.enabled=event.enabled
+local current_columns=tq.namespace('reverse_sources.current_storage')
+local current=Event.with_namespace(current_columns)
+current.event_uuid=event.native_id;current.created_at=event.time
+current.units=event.amount;current.note=event.comment;current.enabled=event.enabled
+local Old=old:materialized_as{database='DEFAULT',table='OldEvents'}
+local Current=current:materialized_as{database='DEFAULT',table='CurrentEvents'}
+local old_decoded=tq.namespace('reverse_sources.old_decoded')
+local current_decoded=tq.namespace('reverse_sources.current_decoded')
+local decoded=tq.namespace('reverse_sources.decoded')
+event:from({old=Old,current=Current},function(reads)
+  local a=reads.old.with_namespace(Old.columns)
+  local c=reads.current.with_namespace(Current.columns)
+  local old=reads.old.with_namespace(old_decoded)
+  old.id=tq.tuple{source='old',native_id=a.legacy_id}
+  old.source='old';old.native_id=a.legacy_id;old.time=a.recorded_at
+  old.amount=a.units/100;old.comment=a.note;old.enabled=a.enabled
+  local current=reads.current.with_namespace(current_decoded)
+  current.id=tq.tuple{source='current',native_id=c.event_uuid}
+  current.source='current';current.native_id=c.event_uuid;current.time=c.created_at
+  current.amount=c.units;current.comment=c.note;current.enabled=c.enabled
+  local all=tq.one_of{reads.old,reads.current}
+  local out=all.with_namespace(decoded)
+  -- Shared metrics require explicit cases; union does not choose declarations.
+  out.id=all:case{{reads.old,old.id},{reads.current,current.id}}
+  out.source=all:case{{reads.old,old.source},{reads.current,current.source}}
+  out.native_id=all:case{{reads.old,old.native_id},{reads.current,current.native_id}}
+  out.time=all:case{{reads.old,old.time},{reads.current,current.time}}
+  out.amount=all:case{{reads.old,old.amount},{reads.current,current.amount}}
+  out.comment=all:case{{reads.old,old.comment},{reads.current,current.comment}}
+  out.enabled=all:case{{reads.old,old.enabled},{reads.current,current.enabled}}
+  return out
+end,{identity='id'})
+local output=tq.namespace('reverse_sources.output')
+local query=Event.with_namespace(output)
+query.identity_source=event.id.source;query.identity_id=event.id.native_id
+query.source=event.source;query.native_id=event.native_id
+query.time=event.time;query.amount=event.amount
+query.comment=event.comment;query.enabled=event.enabled
+return query

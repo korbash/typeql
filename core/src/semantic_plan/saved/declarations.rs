@@ -94,7 +94,7 @@ impl Evaluator {
                 if let (Value::Metric(plan),StaticType::Metric(dtype))=(&value.value,&value.r#type) {
                     return Completed::new(Value::Metric(MetricPlan{expression:Expr::Input(selected.clone()),formula:Expr::Input(selected.clone()),source:Source::Input(selected.clone()),..plan.clone()}),StaticType::Metric(dtype.clone()));
                 }
-                let Value::Set { plan: SetPlan::Static(dtype), source } = &value.value else {return Err("namespace value reference is not a dimension or metric".into());};
+                let (Value::Set { source, .. },StaticType::Set(dtype)) = (&value.value,&value.r#type) else {return Err("namespace value reference is not a dimension or metric".into());};
                 static_set(dtype.clone(), source.as_ref().map(|_| Source::Input(selected.clone())))
             }
             "lookup-read" => {
@@ -145,6 +145,7 @@ impl Evaluator {
                 let (domain_id,domain_input)=input(0)?;
                 let domain=set_type(domain_input)?;
                 let (body_id,body)=input(1)?;
+                self.require_public_fact(body_id,body,fetch)?;
                 // A body on its own Group/Filter is evaluated at the declared
                 // argument through the same composition kernel. Unit bodies
                 // are independent values, just like literal constants.

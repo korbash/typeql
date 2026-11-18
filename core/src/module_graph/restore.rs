@@ -83,7 +83,7 @@ impl Graph {
                 self.values
                     .insert(format!("{token}:native"), spec["native_id"].clone());
             }
-            "Group" => {}
+            "Group" | "PhysicalSource" => {}
             "Dimension" | "Expression" | "Metric" | "Error" if spec["cell"].is_string() => {
                 let cell = CellId(text(&spec["cell"])?.into());
                 self.cells.insert(id, cell);

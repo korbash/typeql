@@ -1925,3 +1925,317 @@ Cargo check core/app прошли. Official metrics после исправле�
 passed**: production saved_rebuild::request_without_save_reports_zero_rebuild_work
 и structural-product reader. Исторический 2k correctness не понадобился и не
 запускался; никаких performance выводов из этих запусков не делалось.
+
+### Порция 5.1 — явные bindings и SQL при запросе
+
+Пользователь выбрал отдельный `tq.catalog`. Реализована форма schema/rows с
+необязательным локальным name для разных источников одной schema/view. Schema —
+обычный dimension и его объявленные метрики; inline literals не выводят логические
+типы. Типизированные PhysicalLiteral хранятся только в canonical binding row.
+Semantics/architecture/AGENTS не изменялись. Конкретный API записан в
+reverse-sources.md; p:values и legacy sdk_catalog удалены, второго пути нет.
+
+Canonical `bindings` хранит representation и recovery отдельно от логических
+результатов. Ссылки строк — обычные owned Name candidates в
+`@project/binding-inputs/<key>`, якорь — `@project/bindings`; нового User::Binding,
+глобального вида namespace или второго графа нет. В `CellResult` уже до этой
+порции были только value/type/type_hash; SQL туда не добавляется и собирается
+только по запросу из owned plan и bindings. Терминальное чтение реализации не
+создаёт новую базовую виртуальную размерность. Данные из Lua не читаются.
+
+Удалены прежние model/physical/result constructors, automatic recovery,
+project materialization/reverse catalogue, catalog reverse override,
+`Plan.reverse`, `@reverse`, Lua AST reverse traversal, `sources.symbols`,
+`declarations.positions` и `declarations.carriers`. Новое SQL lowering не
+обращается к старому Scope/registry/Arena/Catalog за физическим выбором. Остаток
+native facade/operation transport, numeric code identity, Lua identity/restore,
+memo и JSON DTO остаётся в 5.4; Set/facts — в 5.6. Тестовый closed-graph adapter
+`presentation::graph` оставлен под cfg(test), с явной инъекцией bindings fixture.
+
+Внутренняя row identity чтения — execution-local `(source key, row number)`.
+Один handle в одном запросе имеет один полный read plan/CTE, даже при разных
+проекциях; два выбранных sources не склеиваются. Это не экспортируемый факт и
+не стабильный ключ между SQL-запросами. Восстановление использует выбранную
+явную inverse identity metric, а declared completeness/uniqueness/nonnull/image
+принимаются как доверенные условия без проверки реальных данных.
+
+| Приёмка / перенесённая проверка | Активная проверка |
+|---|---|
+| C.6, row edit → другой SQL и 0 новых logical cells | `storage::bindings::changing_physical_storage_creates_zero_logical_cells_and_ordinary_names_own_gc` — exact zero creations на прямой правке canonical row; `target_acceptance::c6_physical_binding_changes_sql_but_creates_no_logical_cells` — saved storage-column rename и неизменные logical declaration CellIds. Implementation cells отдельно могут заменяться. |
+| Освобождение при замене/удалении | `storage::bindings::module_replacement_and_removal_release_owned_implementation_inputs`: ordinary module Name ownership, удаление старой строки и GC реализации, сохранение logical root. |
+| H.1–3: обязательные builder/identity/view, типы, nullable, missing field, terminal source и cycle | `h_requires_explicit_builder_inverse_and_a_qualified_complete_decoder`, `h_nullable_target_requires_an_explicit_decoder_value_and_accepts_null`, `h_rejects_unselected_terminal_reads_and_logical_recovery_cycles` (включая membership в filter). |
+| H.2/5: author scope, transformed physical names, exact only, новый невыбранный property | `h_author_scope_fixes_physical_names_and_exact_only_survives_new_properties`, `h_named_handle_survives_module_reopen_and_storage_edits_leave_logical_cells_identical`. |
+| H.4: named sources, composite keys, null/false/0/empty string, filters и archive | `h_named_sources_use_explicit_union_case_and_keep_equal_external_ids_distinct`, `h_reverse_sources_example_executes_composite_keys_nulls_filters_and_archive_priority`. Archive — активный explicit grouped candidate, не deferral 5.2. |
+| Независимые события с одинаковым external ID / повторное чтение handle | Первое сохраняет old/current события и два CTE; `h_repeated_reads_of_one_handle_share_one_execution_local_row_identity` сохраняет один source и один CTE. |
+| Копии одного события | `h_explicit_grouped_decoder_distinguishes_copies_of_one_event` активен: два экземпляра одного id группируются явно, amount вычисляется min. Полный nullable вариант отдельно сохранён ниже. |
+| D.9 runtime | `h_explicit_binding_compiles_the_saved_dimension_on_request`, `d9_binding_runtime_keeps_relation_references_direct_and_nullable_rows_present`, no-ID rows в named-handle тесте, `d9_sql_rejects_ambiguous_visible_columns`, `h_multiple_implementations_are_ambiguous_instead_of_ordered_fallback`. Nullable projection не фильтрует; related facts — прямые references; нет projection dedup или import-order fallback. |
+| Main SQL fixtures | `h_dimension_examples_use_explicit_bindings_and_return_dimensions`: все семь исходных expected rowsets profiles/confirmed/sales/bots/inverse/membership/narrowed через saved selectors с explicit scope, без Lua replay. Прежние массивы ожиданий отображены в имена колонок, значения не ослаблены. |
+| CLI SQL | `h_cli_sql_compiles_the_saved_entrypoint_and_reports_failures`, `h_no_recovery_is_discovered_and_duplicate_contracts_are_rejected`; active C.2/C.4 original-cause checks используют `sql`, а не удалённый `sql --list`. |
+
+21 старое skipped тело заменены активными saved/Rust проверками либо удалены как
+утверждения именно об отменённом automatic API. Это не перенос неудобных проверок
+в skips. Их распределение:
+
+| Старое имя | Решение |
+|---|---|
+| restores renamed fields without changing model identity or lineage | author-scope + named-handle/C.6; old materialization/reverse_binding inspection удалён вместе с сущностью. |
+| uses only the explicitly selected materialization | explicit selected source H + ambiguity, без ordered fallback. |
+| does not discover an undeclared reverse during compilation | h_no_recovery_is_discovered…; materialized_as сам не создаёт recovery. |
+| recomputes derived fields from stored operands | units/100 и составной id в runtime reverse_sources. |
+| rejects incomplete or lossy formulas atomically | missing target metrics/type checks активны; heuristic losslessness automatic decoder больше не контракт. |
+| never treats a nullable missing field as a constant NULL | h_nullable_target_requires… проверяет missing label и отдельно явный nil. |
+| rejects row loss and unrelated sources even with matching field names | unrelated/unselected reads активны; полнота выбранной population — доверенный from constraint, автоматическая проверка данных удалена по контракту. |
+| does not turn a stored sum into either of its alternatives | builder обязателен; automatic expression inversion не восстанавливается. |
+| supports manual read formulas without reversing forward expressions | explicit units decoder + filters runtime H. |
+| validates manual field types, nullability, completeness and unused dependencies | negative H + explicit nullable decoder + target only/extra source fields. |
+| rejects recursive manual definitions and requires an actual physical source | h_rejects_unselected_terminal_reads_and_logical_recovery_cycles и invalid handle H. |
+| validates transitive filter dependencies while allowing unused extra columns | transitive membership filter H + exact contract selection. |
+| accepts an explicitly supplied NULL only for a nullable manual result | h_nullable_target_requires… + nonnullable nil rejection. |
+| rejects duplicate bindings before and after compilation | h_no_recovery_is_discovered… проверяет обе фазы; иная implementation неоднозначна при SQL, не выбирается по порядку. |
+| compiles both selected physical reads as a set union | named-sources/runtime reverse_sources H; explicit case metrics вместо неявного dispatch. |
+| compiles independent filters and explicit archive membership | три режима runtime reverse_sources, прежние thresholds и expected values. |
+| requires named sources and an explicit builder | H rejects empty/numeric-name/invalid handles, missing builder/options. Old independent project entity не возвращается. |
+| rejects incompatible branch types atomically | selected decoder type/nullable negative H; shared saved case/type kernels остаются активны. |
+| rejects unselected physical and virtual dependencies, including membership | transitive filter + terminal read + logical-property cycle H. |
+| runs the public example without private modules | standalone reverse_sources --check + сохранённый runtime SQL fixture. |
+| supports a named singleton and a selected finite catalog | h_named_table_and_catalog_handles_keep_false_and_null_and_selected_column_names; прежние false/null и mixed table+finite source исполняются через explicit id. |
+
+Сохранены прежние deferred тела native source-proxy cache и dynamic/scalar
+interface metadata (5.4), identity/inverse property navigation (5.2), selected
+finite catalog заменён active catalog tests; Остальные агрегаты/связи (5.2),
+cube (5.3), list/range/window/DTO (5.4) не заменены упрощёнными fixtures.
+
+Полный старый reverse_sources data fixture с двумя copies события duplicate
+сохранён. Его явный replacement —
+`h_grouped_copies_preserve_all_original_nullable_reverse_source_rows` и
+`spec/reverse_source_model_fixture.lua(copies=true)`: исходные 6/4/5 событий для
+plain/filtered/archive и все восемь полей. Decoder использует group by native_id,
+min, а для nullable comment/enabled — count-presence + choose. Точный текущий
+отказ: capability selector не предоставляет min для String/Bool (`no metric min`),
+что относится к 5.2/E.3. Неявный dedup при нарушении trusted unique condition
+не возвращается. Независимые old/current события same остаются активным тестом.
+
+Standalone main/reverse_sources --check проходят. Неизменённый historical
+construction_barriers harness ещё наблюдает native qualified-return publication:
+58 barriers у main, 8 у reverse_sources (arena/schema, metric/plan/source DTO и
+resolve). Это отдельная 5.4 обязанность; threshold 0 не менялся. Direct Lua
+`spec/dimension_sql_fixtures.lua` ещё теряет computed set source в namespace-alias
+DTO и требует unbound String implementation; saved main rowsets уже активны.
+Finite literals/attributes/VALUES исполняются через tq.catalog. Deferral dispatch/tests обновлены по
+этим точным фазам, а не на все примеры/проверки.
+
+Exact temporal counters после полного исполнения6фаз: initial1182→1181.
+В SDK closure добавлен source.lua (files42→43), удалены sources.symbols1 и
+соответствующий objects.by_role_key entry (232→231); net−1. builtin_schema.lua
+не входит в этот module closure и не добавляет file record. Первоначальная
+гипотеза о втором файле была проверена и отвергнута, expected исправлен по
+полному named-table map. Все остальные named tables совпали с baseline3b.
+
+| Фаза | modules | new cells | deleted cells | writes3b→5.1 |
+|---|---:|---:|---:|---:|
+| initial |3|88|0|1182→1181|
+| body |2|21|21|333→333|
+| unit |2|7|7|120→120|
+| invalid unit |2|7|7|126→126|
+| repair |2|7|7|126→126|
+| type |2|24|23|414→414|
+
+factory_calls=1, constructor_calls=0, barriers=0 сохранены во всех6фазах;
+исходные планы/hover/errors/repair и запрет consumer Lua не ослаблены.
+Повторная проверка exact constants и named maps записана ниже.
+Исторические 2k/20k fixtures, iterations, deadlines и thresholds не менялись.
+
+Дополнительный H boundary probe воспроизвёл реальную утечку: при inverse id с
+nominal result `out.id=read:fact()` выдавал user id из __typeql_read_identity.
+Закрыты только преобразования raw implementation population в scalar fact:
+explicit fact, Set body в formula и структурная projection Set. Проверка смотрит
+на resolved Read/Filter/Union/Product вне Group; общего taint-графа нет. Внутренние
+case/membership guards продолжают использовать SQL-local separators, grouped keys
+по declared columns и обычные logical facts разрешены. Рядом с H сохранены
+negative wrappers и positive SQL ordinary/grouped fact checks.
+
+Catalog checks дополнительно проверяют exact SQL literals, пустой источник,
+nullable attrs (false/0/empty/null), ошибки имён после author view rename, type
+mismatch, named table+catalog и grouped duplicate count. Row-only edit после
+cold reopen даёт strict new_cells=0 и другой SQL; core bindings unit отдельно
+изменяет Table/Finite rows и проверяет ноль cell creations. Ключи/selection не
+включают rows. Qualified lookup использует только explicit scope input, а не
+семантически незначимый caller path; tq.catalog берёт author access через native
+file_access, включая tail return. Временный SQL row separator не экспортируется.
+
+После пользовательского уточнения main77c48dd editor deferral удалён: три
+physical модели обязаны пройти strict minimum955e830, без переноса этого условия
+в5.4. Входы: dimensions — schema/storage/main; builtins — builtin_schema/builtins;
+reverse — полноценный reverse_sources.lua. Generic decoder plain/filtered/archive
+и full copies сохранён как independent spec/reverse_source_model_fixture.lua;
+plain runtime проверяет непосредственно публичныйexample. Синтаксические позиции
+и окончательные nonempty counts фиксируются после strict проверки ниже.
+
+Перенесённые каталожные skips дополнительно: reverse selected finite source1;
+compiler finite empty/nullable union1 и escaping/nonfinite1; builtins finite
+products1. Отменённые механизмы: Rust catalog:value/values/map1, project isolation
+через p:values2, literal one_of data-inferred dimension/metadata/ids3 и warmup
+population.value inferred-from-rows1. Эти10 тел удалены; retained target behavior
+literals/attrs/duplicates/false/null/empty/escaping проверяется saved runtime.
+Новый public catalog не выводит logical types из physical rows. Дополнительно
+бывший5.1-tag C4 graph-only invalid result/CLI sql/check активен с исходной причиной
+ошибки и repair. Это отдельно от20 прежних automatic reverse skips и C6.
+
+Ещё один catalog-backed namespace priority skip перенесён в
+h_catalog_columns_and_same_name_namespace_objects_use_explicit_views: обычный
+объект ns.raw и колонка raw не конкурируют, source.columns задаёт явный view.
+Boolean id=false/true отдельно исполняется как два факта через inverse metric.
+Итого catalog:5 behavioral skips заменены active saved checks,7 assertions об
+отменённых constructors/data-read mechanisms удалены. Rust5.1-tag:C4,1→0;
+C6 отдельно активен. Старый CLI sql_lists_direct_namespace_queries с --list
+удалён как проверка отменённой отдельной query-list сущности; saved sql/check,
+JSON и failure/repair исполняются активными H/C4. Native callable inspection/cache
+не является finite data catalog и остаётся5.4 с отдельной обязанностью.
+
+
+Strict editor 5.1: capture и повтор штатного strict check прошли для всех трёх
+моделей. Считаются отдельно уникальные request keys с непустым hover markdown
+и completion.items, а не число items, позиций или сумма двух операций.
+
+| Модель | Реальные входные .lua | Позиций / разных requests | Nonempty hover / completion | Minimum955e830 |
+|---|---|---:|---:|---:|
+| builtins | examples/dimensions/builtin_schema.lua; examples/dimensions/builtins.lua |5577/2475|358/1235|258/54|
+| dimensions | examples/dimensions/schema.lua; examples/dimensions/storage.lua; examples/dimensions/main.lua |4575/1972|336/1044|244/69|
+| reverse | examples/reverse_sources.lua |3158/1549|194/612|105/29|
+
+Диагностики пустые, error-like hover отсутствуют. Пробники не расширялись ради
+счётчика: parser обходит настоящий AST исполняемых примеров и transitive schema.
+Одна schema.lua содержит полный самостоятельный User/Bot/Deal пример; отдельной
+копии dimensions schema для сохранения прежнего golden нет. Логический strict
+schema control также обновлён по этим объявлениям и повторно PASS (98/347).
+
+Исторический полный список выпавших coordinates из Appendix A сохранён выше,
+в подразделе «Приложение А: покрытие и точный остаток» порции4.5. После замены
+AST старые координаты не притворяются теми же запросами. Удалённые синтаксические
+позиции (LSP строки с нуля в955e830) перечислены отдельно:
+
+| Исходник | Удалённые старые формы и их строки | Сохраняемая обязанность |
+|---|---|---|
+| builtins.lua | tq.project2; p:values7,8,12; p:dimension17; p:metric18–24; p:table/from25; tq.result47–53,57,63; .value на finite population | tq.catalog sources + declared columns, explicit grouped dedup, обычные output metrics; все9 исходных SQL rowsets |
+| schema.lua | tq.project1; project:dimension3–6; project:metric8–16,19–21; anonymous return-table publication | namespace keys/declare/computed expression и canonical returned namespace; full logical schema |
+| main.lua | tq.result8,13,18,23,24,28,33; metric-call/inverse application26; tq.contains29,30 | return dimension + scoped metrics, явная inverse metric application, membership/null checks; все7 SQL rowsets |
+| storage.lua | project:table3,11; automatic from17,18; старый read proxy builder19 | materialized_as + source.columns + mandatory from builder + explicit identity |
+| reverse_sources.lua | tq.project1; p:dimension2,3; tq.returns7–9; p:table12,16; read:assign23; :select27; старый from30 | explicit selected views/decoders, named sources и inverse id; public plain/filtered/archive runtime |
+
+Старые local aliases p/project/queries и адреса самих отменённых result/table
+entities не должны иметь нового semantic ответа. Обычные locals, literal require
+и qualified expressions читаются по сохранённым ячейкам; reader не восстанавливает
+неизвестный return из Lua тела. Out-of-model/unexecuted require по-прежнему не
+импортирует names; отрицательный lsp_inputs fixture сохранён с прежними IDs/deadline.
+
+
+
+
+Temporal exact recheck прошёл все6фаз: initial1181, body333, unit120,
+invalid126, repair126, type414. Named maps совпадают с указанной выше разницей.
+Планы, hover, исходные diagnostics/repair и нулевые barriers сохранены.
+
+
+Распределение оставшихся после шага2 сценариев:
+
+| Сценарий | Порция и состояние |
+|---|---|
+| finite literal declarations/attrs |5.1: активный tq.catalog schema/rows, typed literals и SQL через source.columns/from; data lookup constructors удалены |
+| source-free Product/Union DTO |5.1: реальные finite population SQL products/unions и исходные9 builtins rowsets активны; isolated native metadata/restore DTO callers остаются5.4, не становятся вторым source graph |
+| correlated variants/inverse relation collections/asof |5.2: существующие deferred fixtures/expected rows сохранены; runtime named-source case H работает сейчас |
+| cube structural identities/rollup |5.3: исходные cube fixtures и expected schema сохранены, не подменены bindings |
+| list/range parameters, window:contains |5.4: native method/parameter DTO lowering и capability interface; прежние fixtures сохранены, отдельный новый kernel в5.1 не вводился |
+
+Physical callers из инвентаря3b теперь используют bindings: request SQL не читает
+objects.by_selector/by_role_key/by_formula/formula_key и objects как physical
+выбор или native expression authority. Исторические code/facade transport записи
+этих таблиц ещё создаются Lua мостом при построении; их удаление вместе с
+identity/restore относится к5.4, sets/type_key — к5.6. declarations positions/
+carriers и sources.symbols удалены из схемы44. Это не заявление об удалении всех
+native tables: оставшиеся callers и новые exact write maps явно перечислены.
+
+Дополнительный exact-target H probe воспроизвёл ложную подмену: recovery для
+Item:filter(Item.amount:gt(0)) обслуживал return Item, потому что выбирался по
+статическому type hash. Matching заменён сравнением resolved Source сохранённого
+target expression; cache и selected-column bindings используют тот же exact key.
+Новый h_filtered_recovery_does_not_supply_the_base_population проверяет отказ для
+базы и исполняет положительный SQL самого подмножества. Новый MetricDeclKey/proof
+механизм4.6 не добавлялся.
+
+Итоговые четыре числа (штатная typeql-dev metrics):
+production_rust_loc59883→58881 (−1002), test_rust_loc24084→24654 (+570),
+lua_typeql_loc6810→6664 (−146), ignored_or_skipped_tests227→193 (−34).
+Это статический inventory, не количество runtime assertions. Каталожные skips:
+12→0 в покрываемых/отменённых механизмах (5 behavioral +7 отменённых API).
+Точная сверка с базой: удалена одна метка с буквальным `5.1` (C.4);
+у C.6 снята одна общая метка `step 5`. Всего удалено или переназначено
+39 строк статических ignore/skip и добавлено 5 (4 переназначения и новый
+отложенный тест 5.2), итог −34.
+20 прочих automatic reverse skips заменены/отменены по таблице выше; новый
+точный String/Bool min fixture5.2 добавляет один ignore и сохраняет все строки.
+
+Пять строк отчёта5.1:
+1. Удалены physical/result/reverse authorities и stored native SQL selection; добавлены canonical bindings, typed terminal reads, separate tq.catalog и request SQL из owned plan+bindings.
+2. Включены C.6/H и D.9 runtime, finite behavioral cases, main7/builtins9/reverse SQL, три strict editor capture/recheck; saved kernels49, owned binding GC/zero cells2, temporal6фаз проверены целево.
+3. Метрики59883/24084/6810/227→58881/24654/6664/193; temporal initial1182→1181, остальные5 exact maps без изменений; historical2k/20k thresholds не менялись.
+4. Остались native Lua identity/restore/code DTO/barriers5.4, aggregates/relations5.2, cube5.3 и sets5.6; полной release/gate/perf проверки локально не запускалось.
+5. Следующая последовательная порция —4.6 exact-domain metric declaration keys; затем5.2 с отдельно согласованной aggregate null семантикой.5.1 её не реализует.
+
+Финальный digest всех spec/golden файлов: `6abf747a60a973b3200ba96958e992ef43aa6f7c91d8efb4a5ae834ee8aeace7`.
+SEMANTICS_VERSION 13 обязателен из-за конкретного inference change:
+metric application на доказанно покрытой exact Source больше не добавляет
+ложный null; dimension case по всем известным union populations не включает
+недостижимый null default. Например, (A|B):case с метриками A/B становится
+nonnull при полном покрытии. Это существующее правило определённости на области,
+впервые реализованное для typed implementation populations в 5.1. Один editor
+capture сам по себе bump не требовал бы. Записи 1–12 сохранены побайтно, новый
+audited digest добавлен как 13. SQL exact-target matching отдельно не меняет
+inference. Целевые semantics/architecture/AGENTS не редактировались.
+
+Финальные targeted результаты после exact-target SQL fix: declarations_api65passed/1 retained5.2 ignore; target_acceptance14passed/9 прежних ignores; lsp_inputs3passed; tools/typeql-dev16passed. Temporal fixture повторно прошёл с точными1181/333/120/126/126/414 writes и исходными semantic assertions. Full local gate/release/editor UI/perf не запускались. Frontend protocol/schema не менялись.
+
+Финальное version13 подтверждение: matching debug typeql-lsp rebuilt; h_filtered_recovery_does_not_supply_the_base_population повторно PASS на нём. core::semantic_version PASS (тот же тест checksum, с dev opt-level=0 для завершающей сборки). Аудит sorted paths/NUL/bytes/NUL независимо подтвердил9 golden files, неизменную запись12 и новую запись13. Все собственные fixture owners и процессы завершены перед release lease.
+
+#### Исправление gate 181
+
+| Проверка | Решение |
+|---|---|
+| `registered_plans_close_transitively_and_preserve_explicit_reverse_updates` | Три зарегистрированных плана теперь связаны двумя обычными `input`. Проверяются транзитивное замыкание, актуальная схема после повторной публикации, зависимое выражение и SQL. Удалены запрос override и обход поля `reverse` удалённого Plan. |
+| `current_runtime_sources_targets_and_plan_identity_are_seen_after_updates` | Удалён только вызов reverse override. Остались оба чтения актуального runtime source/target, изменение ключа выражения и pullback после обновления identity. |
+| `projected_metric_and_type_survive_scratch_and_next_decode_without_saved_writes` | `Source::Group` попадает в `owned_reference_view`: `syntax.value` пуст, `syntax.owned_source` указывает на исходную immutable Cell. Сохранены Group/Filter/Unit, literal и тип, проверки повторного чтения и изоляции после flush, decode reset, commit и открытия нового контекста. Ожидание native ID группы заменено проверкой точной CellId. |
+| `changing_realization_does_not_invalidate_a_logical_member` | Прежний compound nullable member сверяется целиком до/после обновления canonical representation row и в новом reader. Проверки прежнего native reader сохранены. При обновлении row счётчик новых ячеек равен нулю, а внешний C.6 уже проверяет неизменные logical IDs и изменение request-time SQL. |
+| `finite_lookups_preserve_false_and_validate_exact_integer_uniqueness` | Перенесён в `h_catalog_lowers_exact_large_integer_ids_and_false`: тот же соседний integer pair и связанные true/false исполняются через `tq.catalog`, явную inverse identity и SQL. SQL fixture сравнивает большие целые без f64-округления. Прежняя проверка API-уникальности относится к удалённому lookup; производство сохраняет дубли физических строк, что проверяет `h_catalog_duplicates_are_preserved_until_an_explicit_grouped_decoder`. |
+| `cli_commands_isolate_user_modules_globals_files_and_specs` | При аудите app найдена активная ссылка на удалённый `tq.project` в entrypoint. Он объявляет и возвращает обычный dimension, тест изоляции закрытий, модулей, globals, файлов и spec оставлен прежним. |
+
+`typeql-dev metrics` в порядке production Rust / test Rust / Lua / ignore+skip:
+база 59883 / 24084 / 6810 / 227 → исправленная порция
+58884 / 24697 / 6664 / 193. Относительно первой отправки
+58881 / 24654 / 6664 / 193 добавились проверки, среди которых штатный
+счётчик относит SQL fixture helper из `app/examples` к production Rust.
+
+Аудит активных Rust, CLI, production LSP и Lua/SQL сценариев учитывает
+отрицательные проверки отсутствующих методов и сохранённые deferred тела.
+Пороги и fixtures 2k/20k, temporal write maps и strict editor golden остаются
+на исходном для этой отправки контракте 5.1. Исправление не затрагивает
+SEMANTICS_VERSION 13 и его digest.
+
+Локальная проверка исправления: core library 204 прошли, 9 прежних ignored;
+`core/tests/semantics` 12 прошли; `cargo check` core и app прошли.
+На matching debug прошли пять catalog SQL tests, C.6, CLI isolation,
+63 активных Lua specs и `construction_barriers.lua examples.project` с 0
+барьеров. Strict release editor, production timings и полный gate выполняет очередь.
+
+#### Исправление снимка project после gate 182
+
+Gate 182 прошёл остальные этапы, включая четыре других strict editor снимка.
+Полная сверка нормализованных ответов `project` нашла добавление
+`materialized_as()` в 14 hover и метода `materialized_as` в 6 completion.
+После вычитания этих добавлений все 185 ответов и диагностика совпадают со
+старым снимком. Захват прошёл 497 позиций без ошибок запросов, непустые ответы
+сохранили 44 hover и 141 completion, диагностика пуста.
+
+Обновлён только editor golden `project.json`. В таблице дайджестов заменена
+запись 13, записи 1–12 сохранены побайтно. Повторный строгий захват `project`
+на release-бинарниках gate 182 и тест `semantic_version` прошли. Метрики
+`typeql-dev metrics` после ремонта 58884 / 24697 / 6664 / 193, новых
+ignore/skip нет.

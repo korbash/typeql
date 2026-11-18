@@ -243,7 +243,6 @@ pub(crate) fn create(request: &Value, draft: Draft) -> Result<Value, crate::Core
     let mut identity = metric.clone();
     identity.annotations.definition = None;
     identity.annotations.source_definition = None;
-    identity.annotations.materialization_definition = None;
     metric.id = crate::context::with(|c| c.store.intern_handle("metric-instance", &identity))?;
     out["id"] = json!(metric.id);
     crate::context::with(|c| {

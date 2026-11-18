@@ -145,19 +145,6 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                 );
                 Ok(json!(true))
             }
-            "reverse" => {
-                let plan = request["plan"].as_u64().ok_or("missing reverse plan")?;
-                catalog
-                    .plans
-                    .get_mut(&plan)?
-                    .ok_or("unknown reverse plan")?
-                    .reverse = Some(
-                    request["reverse"]
-                        .as_u64()
-                        .ok_or("missing reverse source")? as usize,
-                );
-                Ok(json!(true))
-            }
             method => Err(format!("unknown catalog operation {method}").into()),
         }
     })
@@ -180,12 +167,6 @@ pub(crate) fn register_plans(plans: Vec<Plan>) -> Result<(), crate::CoreError> {
                 }
             }
             let already_bound = !catalog.active_plans.insert(plan.id as u64);
-            if already_bound && plan.reverse.is_none() {
-                plan.reverse = catalog
-                    .plans
-                    .get(&(plan.id as u64))?
-                    .and_then(|p| p.reverse);
-            }
             if already_bound && plan.variants.is_empty() {
                 plan.variants = catalog
                     .plans

@@ -229,8 +229,8 @@ Keep model credentials in consumer `.env.local`, never in the SDK or its package
 ## Commands
 
 ```sh
-typeql sql QUERY --shift 1
-typeql sql --list
+typeql sql
+typeql sql --json
 typeql inspect base.Item --filter active=true
 typeql inspect base.Item --json
 typeql preview base.Item --inspect
@@ -318,3 +318,5 @@ CLI, saved LSP scopes and Explorer paths follow the selected project root.
 The SDK is installed separately; a consumer does not need an SDK subdirectory.
 
 Lua API: [values, constants and source dimensions](docs/lua-values.md).
+
+Конечные inline источники задаются `tq.catalog {schema = Dimension.with_namespace(view), rows = {{id="worker", title="Worker"}}}`. Конструктор возвращает source handle с `.columns`; восстановление требует явного builder и inverse identity. См. [контракт bindings](docs/reverse-sources.md#конечный-каталог-literals-и-атрибутов).

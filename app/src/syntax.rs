@@ -704,8 +704,10 @@ pub(crate) fn saved_namespace_reference(source:&str, offset:usize, expression:&s
                 }
                 if text(&wrapped,call)=="require" {
                     let args=expr.child_by_field_name("arguments")?;
-                    if args.named_child_count()==1 && clean_string(&text(&wrapped,args.named_child(0)?)).as_deref()==Some("typeql") {
-                        return Some(serde_json::json!({"sdk":true,"namespace":"@sdk","members":[],"name_reference":true}));
+                    if args.named_child_count()==1 && !bindings.iter().any(|binding|binding.name=="require") {
+                        let module=clean_string(&text(&wrapped,args.named_child(0)?))?;
+                        return Some(if module=="typeql" {serde_json::json!({"sdk":true,"namespace":"@sdk","members":[],"name_reference":true})}
+                            else {serde_json::json!({"module":module,"members":[]})});
                     }
                 }
                 if call.kind()!="dot_index_expression" {return None}
@@ -727,7 +729,7 @@ pub(crate) fn saved_namespace_reference(source:&str, offset:usize, expression:&s
                 let args=expr.child_by_field_name("arguments")?;
                 if method=="file_namespace" {
                     let suffix=if args.named_child_count()==0 {String::new()}else if args.named_child_count()==1 {clean_string(&text(&wrapped,args.named_child(0)?))?}else{return None};
-                    return Some(serde_json::json!({"file_namespace":true,"suffix":suffix,"members":[]}))
+                    return Some(serde_json::json!({"file_namespace":true,"suffix":suffix,"named":args.named_child_count()==1,"members":[]}))
                 }
                 if args.named_child_count()!=1 {return None}
                 let namespace=clean_string(&text(&wrapped,args.named_child(0)?))?;

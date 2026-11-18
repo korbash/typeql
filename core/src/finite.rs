@@ -1,11 +1,6 @@
 //! Validation and lookup of declared finite relations and catalogs.
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
-fn text(v: &Value) -> String {
-    v.as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| v.to_string())
-}
 fn stable(v: &Value) -> String {
     if v.as_i64().is_some() || v.as_u64().is_some() {
         return v.to_string();
@@ -24,32 +19,6 @@ fn stable(v: &Value) -> String {
     }
 }
 pub fn evaluate(r: &Value) -> Result<Value, crate::CoreError> {
-    if let Some(method) = r["method"]
-        .as_str()
-        .and_then(|m| m.strip_prefix("catalog_"))
-    {
-        let id = r["plan"].as_u64().ok_or("missing catalogue plan")?;
-        let plan = crate::context::with(|c| c.catalog.borrow().plans.get(&id))?
-            .ok_or("unknown catalogue plan")?;
-        let rows = json!(plan.rows);
-        let fields = plan
-            .schema
-            .iter()
-            .map(|f| json!({"name":f.name}))
-            .collect::<Vec<_>>();
-        let request = json!({"method":method,"rows":rows,"fields":fields,"key":[r["key"]],"field":r["field"],
-            "value":r["value"],"from":r["from"],"to":r["to"]});
-        if method == "value"
-            && !plan.rows.iter().any(|row| {
-                r["key"].as_str().is_some_and(|key| {
-                    stable(row.get(key).unwrap_or(&Value::Null)) == stable(&r["value"])
-                })
-            })
-        {
-            return Err(format!("unknown catalogue value {}", text(&r["value"])).into());
-        }
-        return evaluate(&request);
-    }
     let method = r["method"].as_str().unwrap_or("");
     let rows = r["rows"]
         .as_array()
@@ -134,56 +103,6 @@ pub fn evaluate(r: &Value) -> Result<Value, crate::CoreError> {
             validated.push(row.clone());
         }
         return Ok(json!(validated));
-    }
-    let field = r["field"].as_str().unwrap_or("nil");
-    if matches!(method, "values" | "value") && !names.contains(field) {
-        return Err(format!("unknown finite relation field {field}").into());
-    }
-    if method == "values" {
-        return Ok(json!(rows
-            .iter()
-            .map(|v| v[field].clone())
-            .collect::<Vec<_>>()));
-    }
-    if method == "map" {
-        let from = r["from"].as_str().unwrap_or("nil");
-        let to = r["to"].as_str().unwrap_or("nil");
-        if !names.contains(from) {
-            return Err(format!("unknown finite relation key field {from}").into());
-        }
-        if !names.contains(to) {
-            return Err(format!("unknown finite relation value field {to}").into());
-        }
-        let mut seen = HashSet::new();
-        let mut result = Vec::new();
-        for row in rows {
-            let key = &row[from];
-            if key.is_null() {
-                return Err(format!("finite relation map key {from} is NULL").into());
-            }
-            if !row[to].is_null() && !seen.insert(stable(key)) {
-                return Err(format!("finite relation map key {} is not unique", text(key)).into());
-            }
-            result.push(json!({"key":key,"value":row[to]}));
-        }
-        return Ok(json!(result));
-    }
-    if matches!(method, "row" | "value") {
-        if keys.len() != 1 {
-            return Err("row lookup requires a one-field finite relation key".into());
-        }
-        let found = rows
-            .iter()
-            .find(|v| stable(&v[keys[0]]) == stable(&r["value"]));
-        return Ok(found
-            .map(|v| {
-                if method == "row" {
-                    v.clone()
-                } else {
-                    v[field].clone()
-                }
-            })
-            .unwrap_or(Value::Null));
     }
     Err(format!("unknown finite relation operation {method}").into())
 }

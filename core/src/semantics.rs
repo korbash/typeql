@@ -160,39 +160,6 @@ pub(crate) fn evaluate(e: &mut Engine, r: &Value) -> Result<Value, crate::CoreEr
     let null = r["null"].as_str().unwrap_or("");
     let method = r["method"].as_str().unwrap_or("");
     match method {
-        "catalog_validate" => {
-            let mut scalars = null.to_owned();
-            for name in ["String", "Number", "Bool"] {
-                scalars = e.combine(
-                    "union",
-                    &scalars,
-                    r["builtins"][name]
-                        .as_str()
-                        .ok_or("missing catalog carrier")?,
-                )?;
-            }
-            for field in r["fields"].as_array().ok_or("missing catalog fields")? {
-                let dtype = field["type"].as_str().ok_or("missing catalog field type")?;
-                if e.subtype(dtype, &scalars)? {
-                    for row in r["rows"].as_array().ok_or("missing catalog rows")? {
-                        let name = field["name"].as_str().ok_or("missing catalog field name")?;
-                        let value = &row[name];
-                        let accepted = crate::membership::analyze(
-                            e,
-                            &json!({"method":"accepts_literal","left":dtype,"value":value,"null":null,"builtins":r["builtins"]}),
-                        )?;
-                        if accepted != true {
-                            return Err(format!(
-                                "catalog value does not belong to {}: {name}={value}",
-                                e.node(dtype)?.name
-                            )
-                            .into());
-                        }
-                    }
-                }
-            }
-            Ok(json!(true))
-        }
         "defined_type" => {
             let unit = r["unit"].as_str().ok_or("missing Unit type")?;
             Ok(json!(if e.subtype(t, null)? {

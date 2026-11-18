@@ -161,7 +161,7 @@ pub(crate) fn view(request: &Value) -> Result<Value> {
     let action = if r.row_fields && r.name != "filter" {
         match r.name.as_str() {
             "assign" | "rename" | "drop" => "local",
-            "alias" | "nest" | "describe" | "materialized_as" => "inherit",
+            "alias" | "nest" | "describe" => "inherit",
             _ => "infer",
         }
     } else {

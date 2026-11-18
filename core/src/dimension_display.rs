@@ -53,6 +53,16 @@ pub(crate) fn read(store: &Store, engine: &Engine, request: &Value) -> Result<Va
     };
     project(store, engine, &cell, &scope)
 }
+pub(crate) fn compile(store:&Store,engine:&Engine,request:&Value)->Result<Value> {
+    let display=read(store,engine,request).map_err(|error|CoreError::Invalid(format!("SQL: {error}")))?;
+    compile_projection(store,display)
+}
+pub(crate) fn compile_projection(store:&Store,display:Value)->Result<Value> {
+    let cell=CellId(display["dimension"]["cell"].as_str().ok_or("display lost its dimension identity")?.into());
+    let columns=display["columns"].as_array().ok_or("display lost its selected columns")?.iter().map(|column|Ok((column["name"].as_str().ok_or("display column has no name")?.into(),CellId(column["cell"].as_str().ok_or("display column has no metric")?.into())))).collect::<Result<Vec<_>>>()?;
+    let graph=crate::semantic_plan::presentation::dimension(store,&cell,columns)?;
+    let mut compiled=crate::sql::compile_graph(graph)?;compiled["version"]=json!(1);compiled["inspection"]=display;Ok(compiled)
+}
 
 pub(crate) fn project(
     store: &Store,

@@ -1,4 +1,6 @@
 //! Active file-scope/namespace acceptance against the matching executable.
+#[path="../examples/support/sql.rs"]
+mod sql_execution;
 use serde_json::{json,Value};
 use std::{fs,path::PathBuf,process::{Command,Output}};
 struct Model(PathBuf);
@@ -251,4 +253,450 @@ fn d9_cached_return_keeps_its_live_name_when_a_consumer_is_replayed() {
  let alias=replay["names"].as_array().unwrap().iter().find(|row|row[0]=="out"&&row[1]=="Saved").unwrap();assert_eq!(alias[2]["source"]["namespace"],"core");assert_eq!(alias[2]["source"]["name"],"Selected");
  let changed=model.save("demo/provider.lua",&provider.replace("ns.Selected=ns.A","ns.Selected=ns.B"));assert_eq!(changed["errors"],json!([]),"{}",changed["errors"]);
  assert_eq!(fs::read(model.0.join("executions")).unwrap(),b"xy");let shown=display(&model,"demo/consumer.lua");assert_eq!(column_names(&shown),vec!["value"]);assert_eq!(shown["columns"][0]["type"]["name"],"String");
+}
+
+#[test]
+fn h_explicit_binding_compiles_the_saved_dimension_on_request() {
+ let source=r#"local tq=require('typeql')
+local ns=tq.namespace('core');ns.Item=tq.dimension(tq.Number);local Item=ns.Item
+tq.set_default_namespace(ns);tq.use(ns)
+Item:declare('id',tq.Number,{inverse=true});Item:declare('amount',tq.Number);Item:declare('label',tq.String,{nullable=true})
+local source=Item.with_namespace(ns):materialized_as{database='main',table='items'}
+local decoded=tq.file_namespace('decoded')
+Item.with_namespace(ns):from(source,function(read)
+ local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded)
+ out.id=raw.id;out.amount=raw.amount;out.label=raw.label
+ return out
+end,{identity='id'})
+return Item"#;
+ let model=Model::new(&[("demo/model.lua",source)]);let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{report}");
+ let packet=json!({"selector":{"path":model.0.join("demo/model.lua")}});
+ let query=model.rpc("typeql/explorer",json!({"args":["--compile",packet.to_string()]}));
+ let sql=query["sql"].as_str().expect("SQL document");assert!(sql.contains("\"main\".\"items\""),"{query}");assert!(sql.contains("\"amount\"")&&sql.contains("\"label\""),"{query}");
+ assert!(!sql.contains("IS NOT NULL"),"nullable projection must not filter rows: {sql}");
+ let fixture=json!({"tables":[{"database":"main","name":"items","fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"},{"name":"label","kind":"string"}],"rows":[{"id":1,"amount":0,"label":null},{"id":2,"amount":0,"label":null},{"id":3,"amount":5,"label":""}]}],"queries":[{"name":"nullable rows","sql":sql,"parameters":[],"expected":[{"id":1,"amount":0,"label":null},{"id":2,"amount":0,"label":null},{"id":3,"amount":5,"label":""}]}]});
+ assert_eq!(sql_execution::check(&fixture,false),1);
+}
+
+const BINDING_SCHEMA:&str=r#"local tq=require('typeql')
+local ns=tq.namespace('core');ns.Item=tq.dimension(tq.Number);local Item=ns.Item
+tq.set_default_namespace(ns);tq.use(ns)
+Item:declare('id',tq.Number,{inverse=true});Item:declare('amount',tq.Number)
+local source=Item.with_namespace(ns):materialized_as{database='main',table='items'}
+local decoded=tq.file_namespace('decoded')
+"#;
+
+#[test]
+fn h_requires_explicit_builder_inverse_and_a_qualified_complete_decoder() {
+ for (body,cause) in [
+ ("Item.with_namespace(ns):from(source)","explicit builder"),
+ ("Item.with_namespace(ns):from({},function(read) return read end,{identity='id'})","at least one"),
+ ("Item.with_namespace(ns):from({source},function(read) return read end,{identity='id'})","string names"),
+ ("Item.with_namespace(ns):from({bad=false},function(read) return read end,{identity='id'})","source handle"),
+ ("Item.with_namespace(ns):from(source,function(read) return read end)","inverse identity"),
+ ("Item.with_namespace(ns):from(source,function(read) return read end,{identity='id'})","qualified"),
+ ("Item.with_namespace(ns):from(source,function(read) return {} end,{identity='id'})","qualified"),
+ ("Item.with_namespace(ns):from(source,function(read) local out=read.with_namespace(decoded);out.id=read.with_namespace(source.columns).id;return out end,{identity='id'})","missing target metric amount"),
+ ("Item.with_namespace(ns):from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=raw.id;out.amount=raw.amount;return out end,{identity='amount'})","invertible"),
+ ("Item.with_namespace(ns):from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=raw.id;out.amount='wrong';return out end,{identity='id'})","incompatible type"),
+ ("Item.with_namespace(ns):from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=raw.id;out.amount=nil;return out end,{identity='id'})","incompatible type"),
+ ] {
+  let model=Model::new(&[("demo/model.lua",&format!("{BINDING_SCHEMA}{body};return Item"))]);let report=model.rebuild();assert!(report["errors"].to_string().contains(cause),"{body}: {report}");
+ }
+}
+
+#[test]
+fn h_named_handle_survives_module_reopen_and_storage_edits_leave_logical_cells_identical() {
+ let schema="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension(tq.Number);ns.Item.with_namespace(ns):declare('id',tq.Number,{inverse=true});ns.Item.with_namespace(ns):declare('amount',tq.Number);return ns.Item";
+ let storage="local tq=require('typeql');local Item=require('demo.schema');return Item.with_namespace(tq.namespace('core')):materialized_as{database='storage',table='old_items'}";
+ let decoder="local tq=require('typeql');local Item=require('demo.schema');local source=require('demo.storage');local decoded=tq.file_namespace('decoded');Item.with_namespace(tq.namespace('core')):from({current=source},function(reads) local read=reads.current;local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=raw.id;out.amount=raw.amount;return out end,{identity='id'});return true";
+ let view="local tq=require('typeql');local Item=require('demo.schema');require('demo.decoder');tq.use('core',{only={'amount'}});return Item";
+ let model=Model::new(&[("demo/model.lua",view),("demo/schema.lua",schema),("demo/storage.lua",storage),("demo/decoder.lua",decoder)]);
+ let before=model.rebuild();assert_eq!(before["errors"],json!([]),"{before}");
+ let compile=||model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
+ let first=compile();assert!(first["sql"].as_str().unwrap().contains("old_items"));
+ let fixture=|sql:&Value,name:&str|json!({"tables":[{"database":"storage","name":name,"fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"}],"rows":[{"id":1,"amount":0},{"id":2,"amount":0},{"id":3,"amount":5}]}],"queries":[{"name":"no ID preserves facts","sql":sql,"parameters":[],"expected":[{"amount":0},{"amount":0},{"amount":5}]}]});
+ assert_eq!(sql_execution::check(&fixture(&first["sql"],"old_items"),false),1);
+ assert!(model.command(&["owner","stop"]).status.success());assert_eq!(compile()["sql"],first["sql"]);
+ let after=model.save("demo/storage.lua",&storage.replace("old_items","new_items"));assert_eq!(after["errors"],json!([]),"{after}");
+ for name in ["id","amount"] {assert_eq!(metric(&before,"core",name),metric(&after,"core",name));}
+ let second=compile();assert!(second["sql"].as_str().unwrap().contains("new_items"));assert!(!second["sql"].as_str().unwrap().contains("old_items"));
+ assert_eq!(sql_execution::check(&fixture(&second["sql"],"new_items"),false),1);
+}
+
+#[test]
+fn h_named_sources_use_explicit_union_case_and_keep_equal_external_ids_distinct() {
+ let model=Model::new(&[("demo/model.lua",r#"local tq=require('typeql')
+local ns=tq.namespace('core');ns.Event=tq.dimension(tq.String);local Event=ns.Event
+tq.use(ns);tq.set_default_namespace(ns)
+Event:declare('id',tq.String,{inverse=true});Event:declare('native_id',tq.String);Event:declare('amount',tq.Number)
+local old_view=tq.file_namespace('old_storage');local current_view=tq.file_namespace('current_storage')
+Event.with_namespace(old_view).native_id=Event.native_id;Event.with_namespace(old_view).units=Event.amount*100
+Event.with_namespace(current_view).native_id=Event.native_id;Event.with_namespace(current_view).units=Event.amount
+local Old=Event.with_namespace(old_view):materialized_as{database='storage',table='old_events'}
+local Current=Event.with_namespace(current_view):materialized_as{database='storage',table='current_events'}
+local old_decoded=tq.file_namespace('old_decoded');local current_decoded=tq.file_namespace('current_decoded');local decoded=tq.file_namespace('decoded')
+Event.with_namespace(ns:only{'id','amount'}):from({old=Old,current=Current},function(reads)
+ local a=reads.old.with_namespace(Old.columns);local c=reads.current.with_namespace(Current.columns)
+ local old=reads.old.with_namespace(old_decoded);old.id='old/'..a.native_id;old.amount=a.units/100
+ local current=reads.current.with_namespace(current_decoded);current.id='current/'..c.native_id;current.amount=c.units
+ local all=tq.one_of{reads.old,reads.current};local out=all.with_namespace(decoded)
+ out.id=all:case{{reads.old,old.id},{reads.current,current.id}}
+ out.amount=all:case{{reads.old,old.amount},{reads.current,current.amount}}
+ return out
+end,{identity='id'})
+return Event.with_namespace(ns:only{'id','amount'})"#)]);
+ let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{report}");
+ let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
+ let sql=query["sql"].as_str().unwrap();
+ let table=|name:&str,rows:Value|json!({"database":"storage","name":name,"fields":[{"name":"native_id","kind":"string"},{"name":"units","kind":"number"}],"rows":rows});
+ let fixture=json!({"tables":[table("old_events",json!([{"native_id":"same","units":200},{"native_id":"other","units":0}])),table("current_events",json!([{"native_id":"same","units":3}]))],"queries":[{"name":"independent sources","sql":sql,"parameters":[],"expected":[{"id":"old/same","amount":2},{"id":"old/other","amount":0},{"id":"current/same","amount":3}]}]});
+ assert_eq!(sql_execution::check(&fixture,false),1);
+ assert_eq!(sql.matches("ROW_NUMBER() OVER (ORDER BY NULL)").count(),2,"one CTE per explicit source: {sql}");
+}
+
+#[test]
+fn d9_binding_runtime_keeps_relation_references_direct_and_nullable_rows_present() {
+ let source=r#"local tq=require('typeql');local ns=tq.namespace('core');tq.use(ns);tq.set_default_namespace(ns)
+ns.User=tq.dimension(tq.Number);ns.User:declare('email',tq.String)
+ns.Item=tq.dimension(tq.Number);local Item=ns.Item
+Item:declare('id',tq.Number,{inverse=true});Item:declare('owner',ns.User,{nullable=true})
+local source=Item.with_namespace(ns):materialized_as{database='storage',table='items'}
+local decoded=tq.file_namespace('decoded')
+Item.with_namespace(ns):from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=raw.id;out.owner=raw.owner;return out end,{identity='id'})
+return Item"#;
+ let model=Model::new(&[("demo/model.lua",source)]);let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{report}");
+ let shown=display(&model,"demo/model.lua");assert_eq!(column_names(&shown),vec!["id","owner"]);assert_eq!(shown["columns"][1]["value"]["kind"],"reference");
+ let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
+ let sql=query["sql"].as_str().unwrap();assert!(!sql.contains("email"),"related properties must not expand: {sql}");
+ let fixture=json!({"tables":[{"database":"storage","name":"items","fields":[{"name":"id","kind":"number"},{"name":"owner","kind":"number"}],"rows":[{"id":1,"owner":7},{"id":2,"owner":null},{"id":3,"owner":7}]}],"queries":[{"name":"direct references","sql":sql,"parameters":[],"expected":[{"id":1,"owner":7},{"id":2,"owner":null},{"id":3,"owner":7}]}]});
+ assert_eq!(sql_execution::check(&fixture,false),1);
+}
+
+#[test]
+fn h_repeated_reads_of_one_handle_share_one_execution_local_row_identity() {
+ let source=format!(r#"{BINDING_SCHEMA}
+Item.with_namespace(ns):from({{a=source,b=source}},function(reads)
+ local all=tq.one_of{{reads.a,reads.b}};local out=all.with_namespace(decoded)
+ local raw=reads.a.with_namespace(source.columns);out.id=raw.id;out.amount=raw.amount
+ return out
+end,{{identity='id'}})
+return Item"#);
+ let model=Model::new(&[("demo/model.lua",&source)]);let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{report}");
+ let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
+ let sql=query["sql"].as_str().unwrap();assert_eq!(sql.matches("ROW_NUMBER() OVER (ORDER BY NULL)").count(),1,"{sql}");
+ let fixture=json!({"tables":[{"database":"main","name":"items","fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"}],"rows":[{"id":1,"amount":0},{"id":2,"amount":0}]}],"queries":[{"name":"repeated source","sql":sql,"parameters":[],"expected":[{"id":1,"amount":0},{"id":2,"amount":0}]}]});assert_eq!(sql_execution::check(&fixture,false),1);
+}
+
+#[test]
+fn h_reverse_sources_example_executes_composite_keys_nulls_filters_and_archive_priority() { reverse_sources_rows(false); }
+#[test]
+#[ignore="step 5: 5.2 full copies decoder preserves nullable String/Bool attributes with count-presence and min; those min methods are not exposed by the owned capability selector"]
+fn h_grouped_copies_preserve_all_original_nullable_reverse_source_rows() { reverse_sources_rows(true); }
+fn reverse_sources_rows(copies:bool) {
+ let sdk=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();let helper=fs::read_to_string(sdk.join("spec/reverse_source_model_fixture.lua")).unwrap();
+ for mode in ["plain","filtered","archive"] {
+  let model=if mode=="plain" && !copies {
+   let public=fs::read_to_string(sdk.join("examples/reverse_sources.lua")).unwrap();Model::new(&[("examples/reverse_sources.lua",&public),("demo/model.lua","return require('examples.reverse_sources')")])
+  } else {Model::new(&[("demo/model.lua",&format!("local tq=require('typeql');local Event=require('demo.reverse')('reverse_{mode}','{mode}',{copies});return Event.with_namespace(tq.namespace('reverse_{mode}.output'))")),("demo/reverse.lua",&helper)])};
+  let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{mode}: {}",report["errors"]);
+  let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
+  let day="2026-01-01T00:00:00Z";
+  let mut old=json!([{"legacy_id":"same","recorded_at":day,"units":200,"note":"old","enabled":false},{"legacy_id":"old-only","recorded_at":day,"units":0,"note":"","enabled":false}]);
+  if copies {for _ in 0..2 {old.as_array_mut().unwrap().push(json!({"legacy_id":"duplicate","recorded_at":day,"units":100}));}}
+  let current=json!([{"event_uuid":"same","created_at":day,"units":3,"note":"current","enabled":true},{"event_uuid":"new-only","created_at":day,"units":10,"note":null,"enabled":null},{"event_uuid":"","created_at":day,"units":0,"note":"","enabled":false}]);
+  let row=|origin:&str,id:&str,amount:i32,comment:Value,enabled:Value|json!({"identity_source":origin,"identity_id":id,"source":origin,"native_id":id,"time":day,"amount":amount,"comment":comment,"enabled":enabled});
+  let a=row("old","same",2,json!("old"),json!(false));let b=row("old","old-only",0,json!(""),json!(false));let c=row("current","same",3,json!("current"),json!(true));let n=row("current","new-only",10,Value::Null,Value::Null);
+  let e=row("current","",0,json!(""),json!(false));let d=row("old","duplicate",1,Value::Null,Value::Null);
+  let mut expected=match mode {"filtered"=>vec![a,c,e],"archive"=>vec![b,c,n,e],_=>vec![a,b,c,n,e]};if copies {expected.push(d); }
+  let table=|name:&str,fields:&[&str],rows:Value|json!({"database":"DEFAULT","name":name,"fields":fields.iter().map(|name|json!({"name":name,"kind":"any"})).collect::<Vec<_>>(),"rows":rows});
+  let fixture=json!({"tables":[table("OldEvents",&["legacy_id","recorded_at","units","note","enabled"],old),table("CurrentEvents",&["event_uuid","created_at","units","note","enabled"],current)],"queries":[{"name":mode,"sql":query["sql"],"parameters":[],"expected":expected}]});
+  assert_eq!(sql_execution::check(&fixture,false),1);
+ }
+}
+
+#[test]
+fn h_author_scope_fixes_physical_names_and_exact_only_survives_new_properties() {
+ let schema="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension(tq.Number);ns.Item.with_namespace(ns):declare('id',tq.Number,{inverse=true});ns.Item.with_namespace(ns):declare('amount',tq.Number);return ns.Item";
+ let storage="local tq=require('typeql');local Item=require('demo.schema');tq.use('core',{only={'id','amount'},prefix='raw_'});return Item:materialized_as{database='storage',table='items'}";
+ let view="local tq=require('typeql');local Item=require('demo.schema');local source=require('demo.storage');local ns=tq.namespace('core');local decoded=tq.file_namespace('decoded');Item.with_namespace(ns:only{'id','amount'}):from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=raw.raw_id;out.amount=raw.raw_amount;return out end,{identity='id'});tq.use(ns,{only={'amount'},rename={amount='quantity'}});return Item";
+ let model=Model::new(&[("demo/model.lua",view),("demo/schema.lua",schema),("demo/storage.lua",storage)]);assert_eq!(model.rebuild()["errors"],json!([]));
+ let compile=||model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
+ let before=compile();let sql=before["sql"].as_str().unwrap();assert!(sql.contains("RAW_ID")&&sql.contains("RAW_AMOUNT")&&sql.contains("\"quantity\""),"{sql}");
+ let changed=model.save("demo/schema.lua",&schema.replace("return ns.Item","ns.Item.with_namespace(ns):declare('unselected',tq.String);return ns.Item"));assert_eq!(changed["errors"],json!([]),"{}",changed["errors"]);assert_eq!(compile()["sql"],before["sql"]);
+}
+
+#[test]
+fn h_multiple_implementations_are_ambiguous_instead_of_ordered_fallback() {
+ let source=format!(r#"{BINDING_SCHEMA}
+local second=Item.with_namespace(ns):materialized_as{{database='main',table='other_items'}}
+local function decode(handle,namespace)
+ Item.with_namespace(ns):from(handle,function(read) local raw=read.with_namespace(handle.columns);local out=read.with_namespace(namespace);out.id=raw.id;out.amount=raw.amount;return out end,{{identity='id'}})
+end
+decode(source,decoded);decode(second,tq.file_namespace('second_decoder'));return Item"#);
+ let model=Model::new(&[("demo/model.lua",&source)]);assert_eq!(model.rebuild()["errors"],json!([]));
+ let output=model.command(&["preview","--compile",&json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]);assert!(!output.status.success());assert!(String::from_utf8_lossy(&output.stderr).contains("ambiguous physical implementations"),"{}",String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn h_dimension_examples_use_explicit_bindings_and_return_dimensions() {
+ let sdk=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+ let files=["schema","storage","main"].map(|name|(format!("examples/dimensions/{name}.lua"),fs::read_to_string(sdk.join(format!("examples/dimensions/{name}.lua"))).unwrap()));
+ let mut borrowed=files.iter().map(|(path,source)|(path.as_str(),source.as_str())).collect::<Vec<_>>();borrowed.push(("demo/model.lua","return require('examples.dimensions.main')"));
+ let model=Model::new(&borrowed);let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{}",report["errors"]);
+ let mut results=serde_json::Map::new();
+ for name in ["profiles","confirmed","sales","bots","inverse","membership","narrowed"] {
+  let named=report["names"].as_array().unwrap().iter().find(|row|row[0]=="dimension_queries"&&row[1]==name).unwrap();
+  let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"saved":{"cell":named[2]["cell"],"namespace":"dimension_queries","name":name}},"scope":{"path":model.0.join("examples/dimensions/main.lua"),"namespace":format!("dimension_query.{name}")}}).to_string()]}));
+  results.insert(name.into(),json!({"value":query["sql"]}));
+ }
+ let results=Value::Object(results);
+ let table=|name:&str,fields:&[&str],rows:Value|json!({"database":"DEFAULT","name":name,"fields":fields.iter().map(|name|json!({"name":name,"kind":"any"})).collect::<Vec<_>>(),"rows":rows});
+ let expected=json!({"profiles":[{"id":1,"email":"a@example.org","registered":"2026-01-01"},{"id":2,"email":null,"registered":null},{"id":3,"email":"","registered":"2026-01-02"},{"id":4,"email":"a@example.org","registered":"2026-01-03"}],"confirmed":[{"id":1,"confirmed":false},{"id":2,"confirmed":true},{"id":4,"confirmed":false}],"sales":[{"email":"a@example.org","revenue":25,"deals":3},{"email":"","revenue":0,"deals":1}],"bots":[{"name":"Automated agent"}],"narrowed":[{"id":2,"name":"Automated agent","upper_name":"ROBOT"}],"inverse":[{"deal":101,"email":"a@example.org"},{"deal":102,"email":"a@example.org"},{"deal":103,"email":null},{"deal":104,"email":null},{"deal":105,"email":"a@example.org"},{"deal":106,"email":null},{"deal":107,"email":""}],"membership":[{"id":1,"present":true,"email_is_null":false},{"id":2,"present":true,"email_is_null":true},{"id":3,"present":false,"email_is_null":false},{"id":4,"present":true,"email_is_null":false}]});
+ let fixture=json!({"tables":[table("Users",&["user_id","name","email","registered","kind","confirmed"],json!([{"user_id":1,"name":"Alice","email":"a@example.org","registered":"2026-01-01","kind":"human","confirmed":false},{"user_id":2,"name":"Robot","email":null,"registered":null,"kind":"bot","confirmed":true},{"user_id":3,"name":"Carol","email":"","registered":"2026-01-02","kind":"human","confirmed":null},{"user_id":4,"name":"Dave","email":"a@example.org","registered":"2026-01-03","kind":"human","confirmed":false}])),table("Deals",&["deal_id","buyer_id","amount"],json!([{"deal_id":101,"buyer_id":1,"amount":10},{"deal_id":102,"buyer_id":1,"amount":10},{"deal_id":103,"buyer_id":2,"amount":30},{"deal_id":104,"buyer_id":null,"amount":40},{"deal_id":105,"buyer_id":4,"amount":5},{"deal_id":106,"buyer_id":999,"amount":50},{"deal_id":107,"buyer_id":3,"amount":0}]))],"queries":results.as_object().unwrap().iter().map(|(name,result)|json!({"name":name,"sql":result["value"],"parameters":[],"expected":expected[name]})).collect::<Vec<_>>()});
+ assert_eq!(sql_execution::check(&fixture,false),7);
+}
+
+#[test]
+fn h_rejects_unselected_terminal_reads_and_logical_recovery_cycles() {
+ let capture=format!(r#"{BINDING_SCHEMA}
+local other=Item.with_namespace(ns):materialized_as{{database='main',table='unselected'}}
+local captured
+Item.with_namespace(ns):from(other,function(read) captured=read;local raw=read.with_namespace(other.columns);local out=read.with_namespace(tq.file_namespace('capture'));out.id=raw.id;out.amount=raw.amount;return out end,{{identity='id'}})
+Item.with_namespace(ns):from(source,function(read) local raw=captured.with_namespace(other.columns);local out=read.with_namespace(decoded);out.id=raw.id;out.amount=raw.amount;return out end,{{identity='id'}})
+return Item"#);
+ let cycle=format!(r#"{BINDING_SCHEMA}
+Item.with_namespace(ns):from(source,function(read) local out=read.with_namespace(decoded);out.id=Item.with_namespace(ns).id;out.amount=Item.with_namespace(ns).amount;return out end,{{identity='id'}})
+return Item"#);
+ let transitive=capture.replace("local raw=captured.with_namespace(other.columns);local out=read.with_namespace(decoded)","local raw=read.with_namespace(source.columns);local selected=read:filter(read:is(captured));local out=selected.with_namespace(decoded)");
+ for (source,message) in [(capture,"unselected physical source"),(transitive,"unselected physical source"),(cycle,"logical properties are not physical inputs")] {
+  let report=Model::new(&[("demo/model.lua",&source)]).rebuild();assert!(report["errors"].to_string().contains(message),"expected {message}: {}",report["errors"]);
+ }
+}
+
+#[test]
+fn h_cli_sql_compiles_the_saved_entrypoint_and_reports_failures() {
+ let source=format!(r#"{BINDING_SCHEMA}
+Item.with_namespace(ns):from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=raw.id;out.amount=raw.amount;return out end,{{identity='id'}})
+return Item"#);
+ let model=Model::new(&[("demo/model.lua",&source)]);
+ let plain=model.command(&["sql"]);assert!(plain.status.success(),"{}",String::from_utf8_lossy(&plain.stderr));let sql=String::from_utf8(plain.stdout).unwrap();assert!(sql.contains("\"main\".\"items\""),"{sql}");
+ let json=model.command(&["sql","--json"]);assert!(json.status.success(),"{}",String::from_utf8_lossy(&json.stderr));let compiled:Value=serde_json::from_slice(&json.stdout).unwrap();assert_eq!(compiled["sql"].as_str().unwrap(),sql.trim());
+ assert!(!model.command(&["sql","--list"]).status.success());
+ let bad=model.save("demo/model.lua",&source.replace("return Item","return true"));assert_eq!(bad["errors"],json!([]));let output=model.command(&["sql"]);assert!(!output.status.success());assert!(String::from_utf8_lossy(&output.stderr).contains("returned dimension"),"{}",String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn d9_sql_rejects_ambiguous_visible_columns() {
+ let source=format!(r#"{BINDING_SCHEMA}
+Item.with_namespace(ns):from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=raw.id;out.amount=raw.amount;return out end,{{identity='id'}})
+local alternative=tq.namespace('alternative');Item.with_namespace(alternative).amount=Item.with_namespace(ns).amount+1;tq.use(alternative)
+return Item"#);
+ let model=Model::new(&[("demo/model.lua",&source)]);assert_eq!(model.rebuild()["errors"],json!([]));let output=model.command(&["sql"]);assert!(!output.status.success());assert!(String::from_utf8_lossy(&output.stderr).contains("ambiguous metric amount"),"{}",String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn h_explicit_grouped_decoder_distinguishes_copies_of_one_event() {
+ let sdk=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();let helper=fs::read_to_string(sdk.join("spec/reverse_source_copies_fixture.lua")).unwrap();
+ let model=Model::new(&[("demo/copies.lua",&helper),("demo/model.lua","local tq=require('typeql');local Event=require('demo.copies')('copies');return Event.with_namespace(tq.namespace('copies'))")]);let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{}",report["errors"]);
+ let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
+ let fixture=json!({"tables":[{"database":"DEFAULT","name":"EventCopies","fields":[{"name":"native_id","kind":"string"},{"name":"units","kind":"number"}],"rows":[{"native_id":"duplicate","units":100},{"native_id":"duplicate","units":100},{"native_id":"another","units":0}]}],"queries":[{"name":"explicit copies grouping","sql":query["sql"],"parameters":[],"expected":[{"id":"duplicate","amount":1},{"id":"another","amount":0}]}]});assert_eq!(sql_execution::check(&fixture,false),1);
+}
+
+#[test]
+fn h_nullable_target_requires_an_explicit_decoder_value_and_accepts_null() {
+ let missing=format!("{BINDING_SCHEMA}Item.with_namespace(ns):declare('label',tq.String|nil);Item.with_namespace(ns):from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=raw.id;out.amount=raw.amount;return out end,{{identity='id'}});return Item");
+ let model=Model::new(&[("demo/model.lua",&missing)]);let report=model.rebuild();assert!(report["errors"].to_string().contains("missing target metric label"),"{}",report["errors"]);
+ let explicit=missing.replace("out.amount=raw.amount;return out","out.amount=raw.amount;out.label=nil;return out");let report=model.save("demo/model.lua",&explicit);assert_eq!(report["errors"],json!([]),"{}",report["errors"]);
+ let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
+ let fixture=json!({"tables":[{"database":"main","name":"items","fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"},{"name":"label","kind":"string"}],"rows":[{"id":1,"amount":0,"label":"unused"},{"id":2,"amount":5,"label":null}]}],"queries":[{"name":"explicit nullable decoder","sql":query["sql"],"parameters":[],"expected":[{"id":1,"amount":0,"label":null},{"id":2,"amount":5,"label":null}]}]});assert_eq!(sql_execution::check(&fixture,false),1);
+}
+
+#[test]
+fn h_no_recovery_is_discovered_and_duplicate_contracts_are_rejected() {
+ let model=Model::new(&[("demo/model.lua",&format!("{BINDING_SCHEMA}return Item"))]);assert_eq!(model.rebuild()["errors"],json!([]));let output=model.command(&["sql"]);assert!(!output.status.success());assert!(String::from_utf8_lossy(&output.stderr).contains("no explicitly selected physical implementation"),"{}",String::from_utf8_lossy(&output.stderr));
+ let source=format!(r#"{BINDING_SCHEMA}
+local function decode(view) Item.with_namespace(ns):from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(view);out.id=raw.id;out.amount=raw.amount;return out end,{{identity='id'}}) end
+decode(decoded)
+return Item"#);
+ for compile_first in [false,true] {
+  let model=Model::new(&[("demo/model.lua",&source)]);assert_eq!(model.rebuild()["errors"],json!([]));if compile_first {assert!(model.command(&["sql"]).status.success());}
+  let report=model.save("demo/model.lua",&source.replace("return Item","decode(tq.file_namespace('second'));return Item"));assert!(report["errors"].to_string().contains("duplicate export @project/bindings"),"{}",report["errors"]);
+ }
+}
+
+#[test]
+fn h_execution_local_row_identity_cannot_be_a_user_identity_value() {
+ let source=r#"local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension(tq.String);local Item=ns.Item;local item=Item.with_namespace(ns)
+item:declare('id',Item,{inverse=true});item:declare('amount',tq.Number)
+local source=item:materialized_as{database='main',table='items'};local decoded=tq.file_namespace('decoded')
+item:from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=read:fact();out.amount=raw.amount;return out end,{identity='id'})
+return item"#;
+ for identity in ["read:fact()","read","tq.defined(read):fact()","tq.one_of{read,read}:fact()"] {
+  let model=Model::new(&[("demo/model.lua",&source.replace("read:fact()",identity))]);let report=model.rebuild();assert!(report["errors"].to_string().contains("no public scalar fact identity"),"{identity}: {}",report["errors"]);
+ }
+ let structural="local tq=require('typeql');local ns=tq.namespace('core');local Pair=tq.product{a=tq.String,b=tq.String};ns.Pair=Pair;Pair=ns.Pair;Pair.with_namespace(ns):declare('id',tq.String,{inverse=true});local source=Pair.with_namespace(ns):materialized_as{database='main',table='pairs'};local decoded=tq.file_namespace('decoded');Pair.with_namespace(ns):from(source,function(read) local out=read.with_namespace(decoded);out.id=read.a;return out end,{identity='id'});return Pair";
+ let report=Model::new(&[("demo/model.lua",structural)]).rebuild();assert!(report["errors"].to_string().contains("no public scalar fact identity"),"structural row projection: {}",report["errors"]);
+ let positive=source.replace("out.id=read:fact()","out.id=raw.id").replace("return item","local shown=tq.file_namespace('shown');local out=Item.with_namespace(shown);out.id=item.id;out.fact=Item:fact();return out");
+ let model=Model::new(&[("demo/model.lua",&positive)]);assert_eq!(model.rebuild()["errors"],json!([]));let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
+ let fixture=json!({"tables":[{"database":"main","name":"items","fields":[{"name":"id","kind":"string"},{"name":"amount","kind":"number"}],"rows":[{"id":"one","amount":5},{"id":"two","amount":5}]}],"queries":[{"name":"ordinary logical facts","sql":query["sql"],"parameters":[],"expected":[{"id":"one","fact":"one"},{"id":"two","fact":"two"}]}]});assert_eq!(sql_execution::check(&fixture,false),1);
+}
+
+#[test]
+fn h_catalog_literals_attributes_and_storage_edits_use_typed_owned_bindings() {
+ let schema="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension(tq.Number);local item=ns.Item.with_namespace(ns);item:declare('id',tq.Number,{inverse=true});item:declare('title',tq.String);item:declare('enabled',tq.Bool|nil);item:declare('amount',tq.Number);return ns.Item";
+ let storage="local tq=require('typeql');local Item=require('demo.schema');return tq.catalog{schema=Item.with_namespace(tq.namespace('core')),rows={{id=0,title='',enabled=false,amount=0},{id=1,title='one',amount=5}}}";
+ let entry="local tq=require('typeql');local Item=require('demo.schema');local source=require('demo.storage');local ns=tq.namespace('core');assert(source.value==nil and source.values==nil and source.map==nil);local decoded=tq.file_namespace('decoded');Item.with_namespace(ns):from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=raw.id;out.title=raw.title;out.enabled=raw.enabled;out.amount=raw.amount;return out end,{identity='id'});return Item.with_namespace(ns)";
+ let model=Model::new(&[("demo/model.lua",entry),("demo/schema.lua",schema),("demo/storage.lua",storage)]);let first=model.rebuild();assert_eq!(first["errors"],json!([]),"{}",first["errors"]);
+ let compile=||model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
+ let a=compile();let sql=a["sql"].as_str().unwrap();assert!(sql.contains("'one'")&&sql.contains("FALSE")&&sql.contains("CAST(NULL AS BOOLEAN)"),"{sql}");assert!(!sql.contains("ROW_NUMBER"));
+ let fixture=|query:&Value,title:&str|json!({"tables":[],"queries":[{"name":"catalog literals","sql":query["sql"],"parameters":[],"expected":[{"id":0,"title":"","enabled":false,"amount":0},{"id":1,"title":title,"enabled":null,"amount":5}]}]});assert_eq!(sql_execution::check(&fixture(&a,"one"),false),1);
+ assert!(model.command(&["owner","stop"]).status.success());assert_eq!(compile()["sql"],a["sql"]);
+ let second=model.save("demo/storage.lua",&storage.replace("'one'","'changed'"));assert_eq!(second["errors"],json!([]));
+ for name in ["id","title","enabled","amount"] {assert_eq!(metric(&first,"core",name),metric(&second,"core",name));}
+ assert_eq!(second["attempt"]["new_cells"],0,"physical row edit: {}",second["attempt"]);
+ let b=compile();assert_ne!(a["sql"],b["sql"]);assert_eq!(sql_execution::check(&fixture(&b,"changed"),false),1);
+ let escaped=storage.replace("'one'", r#""O'Reilly\\path""#);let report=model.save("demo/storage.lua",&escaped);assert_eq!(report["errors"],json!([]));let quoted=compile();assert!(quoted["sql"].as_str().unwrap().contains("O''Reilly"));assert_eq!(sql_execution::check(&fixture(&quoted,r"O'Reilly\path"),false),1);
+ for (rows,cause) in [("{{id=1,title='x',amount='bad'}}","catalog value does not belong to column amount"),("{{id=1,amount=1}}","catalog value does not belong to column title"),("{{id=1,title='x',amount=1,unknown=false}}","absent from the selected schema view"),("{{id=1,title={},amount=1}}","scalar literals"),("{{id=1,title='x',amount=math.huge}}","finite")] {
+  let bad=storage.replace("{{id=0,title='',enabled=false,amount=0},{id=1,title='one',amount=5}}",rows);let report=model.save("demo/storage.lua",&bad);assert!(report["errors"].to_string().contains(cause),"{cause}: {}",report["errors"]);
+ }
+ let empty=storage.replace("{{id=0,title='',enabled=false,amount=0},{id=1,title='one',amount=5}}","{}");let report=model.save("demo/storage.lua",&empty);assert_eq!(report["errors"],json!([]));let query=compile();assert_eq!(sql_execution::check(&json!({"tables":[],"queries":[{"name":"empty catalog","sql":query["sql"],"parameters":[],"expected":[]}]}),false),1);
+}
+
+#[test]
+fn h_catalog_lowers_exact_large_integer_ids_and_false() {
+    let source = r#"local tq = require('typeql')
+local ns = tq.namespace('flags')
+ns.Flag = tq.dimension(tq.Integer)
+local flag = ns.Flag.with_namespace(ns)
+flag:declare('id', tq.Integer, {inverse = true})
+flag:declare('enabled', tq.Bool)
+local catalog = tq.catalog{schema = flag, rows = {
+    {id = 9007199254740992, enabled = true},
+    {id = 9007199254740993, enabled = false},
+}}
+local decoded = tq.file_namespace('decoded')
+flag:from(catalog, function(read)
+    local raw = read.with_namespace(catalog.columns)
+    local out = read.with_namespace(decoded)
+    out.id = raw.id
+    out.enabled = raw.enabled
+    return out
+end, {identity = 'id'})
+return flag"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let output = model.command(&["sql"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let fixture = json!({"tables": [], "queries": [{
+        "name": "exact integer catalog identities",
+        "sql": String::from_utf8(output.stdout).unwrap(),
+        "parameters": [],
+        "expected": [
+            {"id": 9007199254740992_i64, "enabled": true},
+            {"id": 9007199254740993_i64, "enabled": false},
+        ]
+    }]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn h_catalog_duplicates_are_preserved_until_an_explicit_grouped_decoder() {
+ let source=r#"local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension(tq.String);local item=ns.Item.with_namespace(ns);item:declare('id',tq.String,{inverse=true});item:declare('copies',tq.Number)
+local source=tq.catalog{schema=item,rows={{id='same',copies=1},{id='same',copies=1},{id='',copies=1}}};local decoded=tq.file_namespace('decoded')
+item:from(source,function(read) local raw=read.with_namespace(source.columns);local copies=read:count{by=raw.id};local rows=tq.defined(copies);local out=rows.with_namespace(decoded);out.id=rows:fact();out.copies=copies;return out end,{identity='id'});return item"#;
+ let model=Model::new(&[("demo/model.lua",source)]);let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{}",report["errors"]);let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));let sql=query["sql"].as_str().unwrap();assert!(sql.contains("UNION ALL"),"{sql}");assert_eq!(sql_execution::check(&json!({"tables":[],"queries":[{"name":"explicit duplicate grouping","sql":sql,"parameters":[],"expected":[{"id":"same","copies":2},{"id":"","copies":1}]}]}),false),1);
+}
+
+#[test]
+fn h_builtin_examples_catalogs_and_typed_sql_keep_original_expected_rows() {
+ let sdk=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();let source=fs::read_to_string(sdk.join("examples/dimensions/builtins.lua")).unwrap();
+ let schema=fs::read_to_string(sdk.join("examples/dimensions/builtin_schema.lua")).unwrap();let model=Model::new(&[("examples/dimensions/builtins.lua",&source),("examples/dimensions/builtin_schema.lua",&schema),("demo/model.lua","return require('examples.dimensions.builtins')")]);let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{}",report["errors"]);
+ // Reuse every original seeded row and expected value; fixture generation here
+ // reads literals only and does not replay any model or its namespace aliases.
+ let fixture_source=fs::read_to_string(sdk.join("spec/dimension_sql_fixtures.lua")).unwrap();let start=fixture_source.find("local function queries(").unwrap();let end=fixture_source[start..].find("local dimensions = ").unwrap()+start;
+ let literal_script=format!("{}local function queries(example,expected) local result={{}};for name,rows in pairs(expected) do result[#result+1]={{name=name,expected=rows}} end;return result end\n{}",&fixture_source[..start],&fixture_source[end..]);let output=model.raw(&literal_script);assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));let fixtures:Value=serde_json::from_slice(&output.stdout).unwrap();let mut fixture=fixtures["builtins"].clone();
+ for query in fixture["queries"].as_array_mut().unwrap() {
+  let name=query["name"].as_str().unwrap();let named=report["names"].as_array().unwrap().iter().find(|row|row[0]=="builtin_queries"&&row[1]==name).unwrap();
+  let compiled=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"saved":{"cell":named[2]["cell"],"namespace":"builtin_queries","name":name}},"scope":{"path":model.0.join("examples/dimensions/builtins.lua"),"namespace":format!("builtin_query.{name}")}}).to_string()]}));assert!(compiled["sql"].is_string(),"{name}: {compiled}");query["sql"]=compiled["sql"].clone();query["parameters"]=json!([]);
+ }
+ assert_eq!(sql_execution::check(&fixture,false),9);
+}
+
+#[test]
+fn h_named_table_and_catalog_handles_keep_false_and_null_and_selected_column_names() {
+ let source=r#"local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension(tq.Number);local item=ns.Item.with_namespace(ns)
+item:declare('id',tq.Number,{inverse=true});item:declare('value',tq.Bool|nil)
+local stored=item:materialized_as{database='main',table='items'}
+local finite=tq.catalog{schema=ns.Item.with_namespace(ns:rename{id='code'}),rows={{code=2,value=false},{code=3}}}
+local decoded=tq.file_namespace('decoded');local left=tq.file_namespace('left');local right=tq.file_namespace('right')
+item:from({stored=stored,finite=finite},function(reads)
+ local a=reads.stored.with_namespace(stored.columns);local b=reads.finite.with_namespace(finite.columns)
+ reads.stored.with_namespace(left).id=a.id;reads.stored.with_namespace(left).value=a.value
+ reads.finite.with_namespace(right).id=b.code;reads.finite.with_namespace(right).value=b.value
+ local both=tq.one_of{reads.stored,reads.finite};local out=both.with_namespace(decoded)
+ out.id=both:case{{reads.stored,reads.stored.with_namespace(left).id},{reads.finite,reads.finite.with_namespace(right).id}}
+ out.value=both:case{{reads.stored,reads.stored.with_namespace(left).value},{reads.finite,reads.finite.with_namespace(right).value}}
+ return out
+end,{identity='id'});return item"#;
+ let model=Model::new(&[("demo/model.lua",source)]);let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{}",report["errors"]);let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));assert!(query["sql"].as_str().unwrap().contains("UNION ALL"));assert_eq!(sql_execution::check(&json!({"tables":[{"database":"main","name":"items","fields":[{"name":"id","kind":"number"},{"name":"value","kind":"boolean"}],"rows":[{"id":1,"value":true}]}],"queries":[{"name":"table and finite named handles","sql":query["sql"],"parameters":[],"expected":[{"id":1,"value":true},{"id":2,"value":false},{"id":3,"value":null}]}]}),false),1);
+ let bad=source.replace("{code=3}","{id=3}");let report=model.save("demo/model.lua",&bad);assert!(report["errors"].to_string().contains("catalog column id is absent from the selected schema view"),"{}",report["errors"]);
+}
+
+#[test]
+fn h_two_named_catalogs_with_one_schema_keep_distinct_stable_physical_keys() {
+ let source=r#"local tq=require('typeql');local ns=tq.namespace('core');local Item=tq.dimension(tq.String);ns.Item=Item;local item=Item.with_namespace(ns)
+item:declare('id',tq.String,{inverse=true});item:declare('value',tq.Number)
+local left=tq.catalog{name='left',schema=item,rows={{id='same',value=1}}}
+local right=tq.catalog{name='right',schema=item,rows={{id='same',value=2}}}
+local decoded=tq.file_namespace('decoded')
+item:from({left=left,right=right},function(reads)
+ local a=reads.left.with_namespace(left.columns);local b=reads.right.with_namespace(right.columns)
+ local all=tq.one_of{reads.left,reads.right};local out=all.with_namespace(decoded)
+ out.id=all:case{{reads.left,'left/'..a.id},{reads.right,'right/'..b.id}}
+ out.value=all:case{{reads.left,a.value},{reads.right,b.value}};return out
+end,{identity='id'});return item"#;
+ let model=Model::new(&[("demo/model.lua",source)]);let first=model.rebuild();assert_eq!(first["errors"],json!([]),"{}",first["errors"]);
+ let compile=||model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));let before=compile();assert_eq!(before["sql"].as_str().unwrap().matches("ARRAY_CONSTRUCT('read:").count(),2);
+ let fixture=|query:&Value,value:i64|json!({"tables":[],"queries":[{"name":"two named finite supports","sql":query["sql"],"parameters":[],"expected":[{"id":"left/same","value":1},{"id":"right/same","value":value}]}]});assert_eq!(sql_execution::check(&fixture(&before,2),false),1);
+ let second=model.save("demo/model.lua",&source.replace("value=2","value=3"));assert_eq!(second["errors"],json!([]));assert_eq!(second["attempt"]["new_cells"],0,"{}",second["attempt"]);assert_eq!(metric(&first,"core","id"),metric(&second,"core","id"));let after=compile();assert_ne!(before["sql"],after["sql"]);assert_eq!(sql_execution::check(&fixture(&after,3),false),1);
+ let duplicate=source.replace("name='right'","name='left'");let failed=model.save("demo/model.lua",&duplicate);assert!(failed["errors"].to_string().contains("duplicate export @project/bindings"),"{}",failed["errors"]);
+}
+
+#[test]
+fn h_catalog_columns_and_same_name_namespace_objects_use_explicit_views() {
+ let source=r#"local tq=require('typeql');local ns=tq.namespace('core');ns.raw=tq.String;ns.Item=tq.dimension(tq.Number);local Item=ns.Item;local item=Item.with_namespace(ns)
+item:declare('id',tq.Number,{inverse=true});item:declare('raw',tq.String);item:declare('amount',tq.Number)
+local source=tq.catalog{schema=item,rows={{id=1,raw='sample',amount=3}}};local decoded=tq.file_namespace('decoded')
+item:from(source,function(read) local raw=read.with_namespace(source.columns);local selected=read:filter(raw.amount:gt(0));local out=selected.with_namespace(decoded);out.id=raw.id;out.raw=raw.raw;out.amount=raw.amount;return out end,{identity='id'})
+local shown=tq.file_namespace('shown');local out=Item.with_namespace(shown);out.id=item.id;out.raw=item.raw;out.doubled=item.amount*2;return out"#;
+ let model=Model::new(&[("demo/model.lua",source)]);let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{}",report["errors"]);assert!(report["names"].as_array().unwrap().iter().any(|row|row[0]=="core"&&row[1]=="raw"));let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));assert_eq!(sql_execution::check(&json!({"tables":[],"queries":[{"name":"explicit physical column scope","sql":query["sql"],"parameters":[],"expected":[{"id":1,"raw":"sample","doubled":6}]}]}),false),1);
+}
+
+#[test]
+fn h_catalog_boolean_inverse_identity_keeps_false_as_a_fact() {
+ let source=r#"local tq=require('typeql');local ns=tq.namespace('flags');ns.Flag=tq.dimension(tq.Bool);local flag=ns.Flag.with_namespace(ns)
+flag:declare('id',tq.Bool,{inverse=true});local source=tq.catalog{schema=flag,rows={{id=false},{id=true}}};local decoded=tq.file_namespace('decoded')
+flag:from(source,function(read) local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded);out.id=raw.id;return out end,{identity='id'});return flag"#;
+ let model=Model::new(&[("demo/model.lua",source)]);let report=model.rebuild();assert_eq!(report["errors"],json!([]),"{}",report["errors"]);let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));assert_eq!(sql_execution::check(&json!({"tables":[],"queries":[{"name":"false fact identity","sql":query["sql"],"parameters":[],"expected":[{"id":false},{"id":true}]}]}),false),1);
+}
+
+#[test]
+fn h_filtered_recovery_does_not_supply_the_base_population() {
+ let source=r#"local tq=require('typeql')
+local ns=tq.namespace('subset');ns.Item=tq.dimension(tq.Number);local Item=ns.Item
+tq.set_default_namespace(ns);tq.use(ns)
+Item:declare('id',tq.Number,{inverse=true});Item:declare('amount',tq.Number)
+local physical=Item.with_namespace(ns):materialized_as{database='main',table='positive_items'}
+local Positive=Item:filter(Item.amount:gt(0))
+Positive.with_namespace(ns):from(physical,function(read)
+ local raw=read.with_namespace(physical.columns);local out=read.with_namespace(tq.file_namespace('decoded'))
+ out.id=raw.id;out.amount=raw.amount;return out
+end,{identity='id'})
+return Item.with_namespace(ns)"#;
+ let model=Model::new(&[("demo/model.lua",source)]);assert_eq!(model.rebuild()["errors"],json!([]));
+ let output=model.command(&["sql"]);assert!(!output.status.success(),"subset recovery supplied the base population: {}",String::from_utf8_lossy(&output.stdout));
+ let subset=source.replace("return Item.with_namespace(ns)","return Positive.with_namespace(ns)");let model=Model::new(&[("demo/model.lua",&subset)]);assert_eq!(model.rebuild()["errors"],json!([]));let query=model.command(&["sql"]);assert!(query.status.success(),"{}",String::from_utf8_lossy(&query.stderr));let sql=String::from_utf8(query.stdout).unwrap();
+ let fixture=json!({"tables":[{"database":"main","name":"positive_items","fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"}],"rows":[{"id":1,"amount":5}]}],"queries":[{"name":"exact filtered recovery","sql":sql,"parameters":[],"expected":[{"id":1,"amount":5}]}]});assert_eq!(sql_execution::check(&fixture,false),1);
 }

@@ -285,7 +285,6 @@ pub mod metrics;
 mod model;
 mod operations;
 mod presentation;
-mod reverse;
 mod scope;
 mod semantics;
 mod set_ops;
@@ -343,6 +342,7 @@ fn dispatch_data(request: &Value) -> Result<Value, crate::CoreError> {
         "diagnostics" => diagnostics::evaluate(request),
         "allocate" => Ok(serde_json::json!(allocate()?)),
         "compile" => match request["method"].as_str() {
+            Some("dimension") => module_graph::compile_dimension(request),
             Some("quote") => Ok(Value::String(sql::quote(
                 request["value"]
                     .as_str()

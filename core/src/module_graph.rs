@@ -9,6 +9,8 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, CoreError>;
 mod builtins;
+mod bindings;
+pub(crate) use bindings::compile as compile_dimension;
 mod formula_inputs;
 mod formulas;
 #[cfg(test)]

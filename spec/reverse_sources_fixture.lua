@@ -1,6 +1,9 @@
--- Step 5: old query-output membership requires an explicit bound value-set API.
--- is(metric) below checks Defined(metric), never the metric output list; these
--- deferred physical fixture expectations need the bindings proposal before porting.
+-- Original fixture retained while its full nullable-copy decoder needs 5.2.
+-- Active saved SQL coverage: declarations_api::h_reverse_sources_example_*.
+-- Explicit grouped replacement, with every expected row below preserved:
+-- declarations_api::h_grouped_copies_preserve_all_original_nullable_reverse_source_rows
+-- and spec/reverse_source_model_fixture.lua(copies=true). String/Bool min capability
+-- selection is currently absent; no implicit dedup or data repair replaces it.
 -- Fictional independent data; each mode gets its own project and binding.
 local tq = require('typeql')
 local null = require('typeql.json').null

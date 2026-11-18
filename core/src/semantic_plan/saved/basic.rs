@@ -143,6 +143,20 @@ impl Evaluator {
             return Err("metric call has been removed; apply metrics through receiver.name".into());
         }
         let first = inputs.first().ok_or("scalar operation requires a metric")?;
+        if formula.literals["method"]=="filter" {
+            if let StaticType::Set(domain)=&first.value.r#type {
+                let arguments=formula.literals["arguments"].as_array().ok_or("filter requires one predicate")?;
+                if arguments.len()!=1 {return Err("filter requires one predicate".into());}
+                let index=arguments[0]["input"].as_u64().ok_or("filter requires a symbolic predicate")? as usize;
+                let predicate=inputs.get(index).ok_or("filter lost its predicate")?;
+                let (_,dtype)=metric(predicate)?;
+                let key=dtype.result.restore(&mut self.sets)?;
+                let boolean=self.types.get("Bool")?;let null=self.types.get("Null")?;
+                let accepted=self.sets.combine("union",boolean,null)?;
+                if !self.sets.subtype(&key,&accepted)? {return Err("filter predicate must be boolean".into());}
+                return Completed::new(Value::Set{plan:super::super::values::SetPlan::Static(domain.clone()),source:Some(Source::Filter{input:Box::new(Source::Input(first.cell.clone())),predicate:Expr::Input(predicate.cell.clone())})},StaticType::Set(domain.clone()));
+            }
+        }
         let mut receiver = self.basic_input(first, fetch)?;
         let kind = crate::semantics::storage_kind(&mut self.sets, &receiver.value.dtype)?;
         let mut arguments = formula.literals["arguments"]

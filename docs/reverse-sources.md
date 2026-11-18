@@ -58,6 +58,46 @@ return Money:materialized_as {
 не namespace базовых свойств и не отдельное базовое множество. Он позволяет явно
 обращаться к колонкам через тот же `with_namespace`, не импортируя их глобально.
 
+## Конечный каталог literals и атрибутов
+
+Отдельный конструктор записывает inline данные как физический источник. Логическая
+схема объявляется обычными dimension/declare и не выводится из строк каталога:
+
+```lua
+local kind = Kind.with_namespace(schema)
+kind:declare("id", tq.String, { inverse = true })
+kind:declare("title", tq.String)
+kind:declare("enabled", tq.Bool | nil)
+local source = tq.catalog {
+    schema = kind,
+    rows = {
+        { id = "worker", title = "Worker", enabled = false },
+        { id = "interactive", title = "" },
+    },
+}
+local decoded = tq.file_namespace("catalog_decoder")
+kind:from(source, function(read)
+    local raw = read.with_namespace(source.columns)
+    local out = read.with_namespace(decoded)
+    out.id = raw.id; out.title = raw.title; out.enabled = raw.enabled
+    return out
+end, { identity = "id" })
+```
+
+`schema` выбирает колонки через тот же author scope или явный namespace/view,
+что и materialized_as. Физические имена после rename/only должны совпадать с
+ключами records в `rows`. Rust проверяет scalar literals по объявленным типам;
+отсутствующий nullable атрибут означает null. false, 0 и пустая строка сохраняются.
+Пустой каталог допустим. Повторные records сохраняются; если они означают копии
+одного факта, decoder явно группирует их по declared identity, как любой другой
+источник. Сам конструктор не выводит ограничения или literal subtype из данных.
+
+Результат — такой же opaque source handle с `.columns`. Отдельного result/model
+и p:values нет. Необязательный `name` различает несколько каталогов с одинаковым
+schema/view в одном модуле; это локальный ключ привязки, не новое имя объекта.
+Изменение только rows меняет SQL, но не logical CellId. Временный идентификатор
+строки остаётся внутри SQL; факты восстанавливаются по явной inverse identity.
+
 ## Явное восстановление: полная форма
 
 ```lua
@@ -186,7 +226,8 @@ codecs, автообращение и автоматическая подста�
 
 ## Перенос прежних примеров
 
-`examples/reverse_sources.lua` и соответствующие SQL fixtures пока используют
-старый API. Сохранить их сценарии нескольких источников, фильтров, null, одинаковых
-ID и архивного приоритета; перенести на этот контракт на шаге 5. Само наличие
+`examples/reverse_sources.lua` использует явные named handles и builder. SQL
+fixtures сохраняют сценарии нескольких источников, фильтров, null, одинаковых ID
+и архивного приоритета. Полный grouped nullable вариант ждёт String/Bool min
+из шага 5.2. Само наличие
 прежнего автоматического reverse в коде не делает его требованием прототипа.
