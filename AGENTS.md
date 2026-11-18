@@ -31,9 +31,12 @@ Key rules:
   keyed by the file path and optional suffix name. Creation does not import it.
 - Empty `sum`, `count`, `uniq` return `0` inside their domain; empty `avg`, `min`,
   `max` return `null`. Extrema and averages ignore null values and return null if
-  none remain. Their types include Null unless nonemptiness is proven. Aggregating
-  from `Bot` preserves that domain: a bot without deals gets `0` for count, null
-  for min; a non-bot user always gets `null`.
+  none remain. Their types include Null unless nonemptiness is proven. The result
+  domain is the `by` key domain: with a key narrowed to `Bot`, a bot without deals
+  gets `0` for count, null for min; a non-bot user always gets `null`.
+- Relations are declared only on the many side as single-valued metrics
+  (`Deal.buyer`). There are no reverse collections such as `User.deals`;
+  aggregate with `by` and publish the result as an ordinary metric.
 - A cube has its own structural row dimension with explicit key metrics in the
   logical schema. Fact identity includes the schema, present axes and key facts;
   buyer/seller totals remain distinct even when both keys target `User`. Rolled
