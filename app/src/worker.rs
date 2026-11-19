@@ -42,7 +42,7 @@ fn read_editor(host: &Host, operation: &str, request: &Value, explorer: Option<&
         // Describe the saved receiver's interface, never execute the call.
         request["syntax"]["receiver"].as_str()
     } else if request["syntax"]["role"] == "metric_field" {
-        // Legacy row/schema fields need the owned source kernels (step 5).
+        // Legacy row/schema keys have no saved Name to resolve.
         None
     } else {
         request["syntax"]["runtime_expression"]
@@ -1175,12 +1175,11 @@ return true
         assert_eq!(lookup("explicit")["metadata"]["doc"], "Changed explicit parameter");
     }
 
-    #[ignore = "step 5: physical fixture requires explicit target bindings after declaration API removal"]
     #[test]
     fn saved_explorer_link_uses_selected_name_and_reads_without_lua_or_bindings() {
         let fixture=Fixture::new();
         let file="lua/sample/project.lua";
-        let source="local tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension(tq.Number)\nlocal metric=tq.metric(ns.Model,tq.String)\n--- First export\nns.first=metric\n--- Second export\nns.second=metric\ntq.use(ns)\nns.applied=ns.Model.first\nreturn true\n";
+        let source="local tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension(tq.Number)\nns.Model.with_namespace(ns):declare('raw',tq.String)\nlocal metric=ns.Model.with_namespace(ns).raw\n--- First export\nns.Model.with_namespace(ns).first=metric\n--- Second export\nns.Model.with_namespace(ns).second=metric\ntq.use(ns)\nns.applied=ns.Model.first\nreturn true\n";
         fs::write(fixture.root.join(file),source).unwrap();
         let explorer=Explorer{url:"http://localhost:4311".into(),directory:String::new(),access_token:None};
         let mut worker=Worker::default();
@@ -1198,10 +1197,10 @@ return true
         let before=host.read_model(json!({"kind":"inspect_cells"})).unwrap();
         let calls=host.stats().unwrap()["calls"].clone();
         let open=|address:&Value|json!({"args":["--explorer",json!({"method":"open","selector":{"saved":address},"options":{"kind":"graph","direction":"out","depth":1}}).to_string()]});
-        for (address,line) in [(&addresses[0],6),(&addresses[1],8)] {
+        for (address,line) in [(&addresses[0],7),(&addresses[1],9)] {
             let opened=worker.evaluate(&fixture.root,"explorer",open(address),None).unwrap();
             assert_eq!(opened["document"]["saved"],*address);
-            assert_eq!(opened["document"]["description"],if line==6 {"First export"} else {"Second export"},"documentation belongs to the selected Name");
+            assert_eq!(opened["document"]["description"],if line==7 {"First export"} else {"Second export"},"documentation belongs to the selected Name");
             assert_eq!(opened["document"]["definition"]["line"],line);
             assert_eq!(opened["document"]["typeLabel"],"String");
             assert!(opened["document"]["source"]["name"].as_str().is_some());
@@ -1218,14 +1217,10 @@ return true
         assert!(worker.evaluate(&fixture.root,"explorer",compile,None).unwrap_err().contains("SQL"));
         fs::write(fixture.root.join("consumer.lua"),source).unwrap();
         assert!(worker.evaluate(&fixture.root,"hover",fixture.request_at("consumer.lua","first=metric"),Some(&explorer)).unwrap().is_null());
-        let edited=source.replace("ns.first=metric","ns.first=tq.metric(ns.Model,tq.Bool)");
+        let edited=source.replace(".first=metric",".first=true");
         fs::write(fixture.root.join(file),edited).unwrap();publish_saved_change(&worker,&fixture.root.join(file)).unwrap();
         assert!(worker.evaluate(&fixture.root,"explorer",open(&addresses[0]),None).unwrap_err().contains("удалено или изменено"));
-        // Rebinding the anonymous virtual declaration's first export can also
-        // change the reexported Cell. Resolve its current Name explicitly.
-        let current=host.read_model(json!({"kind":"inspect","namespace":"fixture","name":"second"})).unwrap();
-        let mut second=addresses[1].clone();second["cell"]=current[0]["cell"].clone();
-        assert_eq!(worker.evaluate(&fixture.root,"explorer",open(&second),None).unwrap()["document"]["typeLabel"],"String");
+        assert_eq!(worker.evaluate(&fixture.root,"explorer",open(&addresses[1]),None).unwrap()["document"]["typeLabel"],"String");
     }
 
     const SOURCE: &str = "local p = require('sample.project')()\nlocal value = p.base.Model.field\nlocal result = value\n";
@@ -1426,22 +1421,15 @@ return true
     }
 
     #[test]
-    #[ignore = "step 5: derived presentation fixture requires row-field which has no saved evaluator"]
     fn saved_editor_roles_and_derived_provenance_use_declarations() {
         let fixture = Fixture::new();
         let path = fixture.root.join("lua/sample/project.lua");
-        let source = fs::read_to_string(&path).unwrap().replace(
-            "  return { project = project, base = { Model = model } }",
-            "  local view = model:filter(model.field:eq('x'))\n  return { project = project, base = { Model = model }, view = view }"
-        );
-        fs::write(&path, &source).unwrap();
+        let source = "local tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension(tq.Number)\ntq.use(ns)\nlocal model=ns.Model.with_namespace(ns)\nmodel:declare('field',tq.String)\nns.View=model:filter(model.field:eq('x'))\nlocal value=ns.View.field\nreturn ns.View\n";
+        fs::write(&path, source).unwrap();
         let mut worker = Worker::default();
-        worker
-            .evaluate(&fixture.root, "model", json!({}), None)
-            .unwrap();
         for (needle, expected) in [
-            ("model = project", "**dimension:**"),
-            ("view = model:filter", "full · local"),
+            ("Model=tq.dimension", "**dimension:**"),
+            ("field\nreturn", "**Binding:** [`fixture.field`]"),
         ] {
             let offset = source.find(needle).unwrap() + 1;
             let prefix = &source[..offset];
@@ -1870,16 +1858,15 @@ return true
         );
     }
 
-    #[ignore = "step 5: physical fixture requires explicit target bindings after declaration API removal"]
     #[test]
-    fn module_change_runs_the_project_factory_with_cached_imports() {
+    fn editing_a_required_module_refreshes_declarations() {
         let fixture = Fixture::new();
-        let model = "local tq=require('typeql')\nlocal ns=tq.namespace('first');ns.Model=tq.dimension(tq.Number)\nns.field=tq.metric(ns.Model,tq.String)\nreturn ns.Model\n";
+        let model = "local tq=require('typeql')\nlocal ns=tq.namespace('first');ns.Model=tq.dimension(tq.Number)\nns.Model.with_namespace(ns):declare('field',tq.String)\ntq.use(ns)\nlocal field=ns.Model.field\nreturn ns.Model\n";
         let path = fixture.root.join("lua/sample/first.lua");
         fs::write(&path, model).unwrap();
         fs::write(fixture.root.join("lua/sample/project.lua"),"require('sample.first');return true\n").unwrap();
         let mut worker = Worker::default();
-        let first = fixture.hover_at(&mut worker, "lua/sample/first.lua", "field=tq.metric");
+        let first = fixture.hover_at(&mut worker, "lua/sample/first.lua", "field\nreturn");
         assert!(
             first["contents"]["value"]
                 .as_str()
@@ -1897,20 +1884,13 @@ return true
             },
         )]);
         save_and_rebuild(&mut worker, &fixture.root, &documents).unwrap();
-        assert_eq!(
-            rebuild_report(&worker)["factory_calls"]
-                .as_u64()
-                .unwrap_or(0),
-            1,
-            "{:?}",
-            worker.wave
-        );
-        let result = fixture.hover_at(&mut worker, "lua/sample/first.lua", "field=tq.metric");
+        assert_eq!(rebuild_report(&worker)["modules_executed"], 1);
+        let result = fixture.hover_at(&mut worker, "lua/sample/first.lua", "field\nreturn");
         assert!(
             result["contents"]["value"]
                 .as_str()
                 .unwrap_or("")
-                .contains("false | true"),
+                .contains("true"),
             "{result}"
         );
         let trivia = format!("-- moved declaration\n{edited}");
@@ -1927,17 +1907,15 @@ return true
                 },
             )]);
             save_and_rebuild(&mut worker, &fixture.root, &documents).unwrap();
+            let report = rebuild_report(&worker);
+            if version == 2 {
+                assert_eq!(report["new_cells"], 0, "{report}");
+            }
             assert_eq!(
-                worker.wave.get("model_writes").copied().unwrap_or(0),
-                0,
-                "{:?}",
-                worker.wave
-            );
-            assert_eq!(
-                rebuild_report(&worker)["factory_calls"]
+                report["modules_executed"]
                     .as_u64()
                     .unwrap_or(0),
-                u64::from(version != 2),
+                if version == 2 { 0 } else { 1 },
                 "{:?}",
                 worker.wave
             );
@@ -2038,27 +2016,26 @@ return true
         );
     }
     #[test]
-    #[ignore = "step 5: native Explorer inspection rejects transient formula allocation boundary before source-path checks"]
     fn explorer_keeps_sources_when_parent_pwd_is_another_workspace() {
         let fixture = Fixture::new();
         let mut worker = Worker::default();
-        let document = worker
-            .evaluate(
-                &fixture.root,
-                "explorer",
-                json!({"args":["base.Model", "--inspect"]}),
-                None,
-            )
-            .unwrap();
-        let sources = document["sourceFiles"]
-            .as_object()
-            .expect("saved source files");
-        assert!(
-            sources
-                .keys()
-                .any(|path| path.ends_with("/lua/sample/project.lua")),
-            "{document}"
-        );
-        assert!(document["sourceCode"]["code"].is_string(), "{document}");
+        let path = fixture.root.join("lua/sample/project.lua");
+        let report = worker.evaluate(&fixture.root, "model", json!({}), None).unwrap();
+        let host = &worker.runtime.as_ref().unwrap().host;
+        let names = host.read_model(json!({"kind":"inspect_names"})).unwrap();
+        let entry = names.as_array().unwrap().iter()
+            .find(|row| row[0] == "fixture" && row[1] == "Model")
+            .unwrap_or_else(|| panic!("missing saved Name: {report}"));
+        let saved = json!({"namespace":"fixture","name":"Model","cell":entry[2]["cell"]});
+        let request = json!({"method":"open","selector":{"saved":saved}});
+        let opened = worker.evaluate(
+            &fixture.root, "explorer",
+            json!({"args":["--explorer",request.to_string()]}), None,
+        ).unwrap();
+        let document = &opened["document"];
+        assert_eq!(document["saved"], saved);
+        let relative = document["definition"]["path"].as_str().unwrap();
+        assert_eq!(fixture.root.join(relative), path, "{document}");
+        assert_eq!(document["definition"]["line"], 7, "{document}");
     }
 }

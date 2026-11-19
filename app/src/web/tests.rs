@@ -91,21 +91,32 @@ impl QueryBackend for PendingBackend {
     }
 }
 #[tokio::test]
-#[ignore = "step 5: SQL cancellation fixture cannot warm up because physical has no saved evaluator; restore bindings/SQL setup first"]
 async fn http_disconnect_cancels_sql_and_releases_query_limit() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let directory = Directory::new();
-    fs::create_dir(directory.0.join("examples")).unwrap();
-    fs::copy(
-        repository.join("examples/project.lua"),
-        directory.0.join("examples/project.lua"),
-    )
-    .unwrap();
+    fs::write(directory.0.join("model.lua"), r#"local tq=require('typeql')
+local ns=tq.namespace('core')
+ns.Item=tq.dimension(tq.Number)
+local Item=ns.Item.with_namespace(ns)
+Item:declare('id',tq.Number,{inverse=true})
+Item:declare('field',tq.String)
+local source=Item:materialized_as{database='main',table='items'}
+local decoded=tq.file_namespace('decoded')
+Item:from(source,function(read)
+  local raw=read.with_namespace(source.columns)
+  local out=read.with_namespace(decoded)
+  out.id=raw.id;out.field=raw.field
+  return out
+end,{identity='id'})
+local observed=Item.field
+return Item
+"#).unwrap();
     fs::write(
         directory.0.join("typeql.json"),
-        json!({"library":repository,"entrypoint":"examples.project"}).to_string(),
+        json!({"library":repository,"entrypoint":"model"}).to_string(),
     )
     .unwrap();
+    let selector = json!({"path":"model.lua"});
     let settings =
         Settings::with_environment(&directory.0, std::collections::HashMap::new()).unwrap();
     let (began, mut started) = tokio::sync::mpsc::channel(3);
@@ -127,19 +138,20 @@ async fn http_disconnect_cancels_sql_and_releases_query_limit() {
         &base,
         &token,
         "/api/compile",
-        json!({"name":"queries.items"}),
+        json!({"selector":selector}),
     )
     .await
     .json()
     .await
     .unwrap();
     assert!(compiled["generation"].is_string(), "{compiled}");
+    assert!(compiled["sql"].as_str().unwrap().contains("\"main\".\"items\""), "{compiled}");
     let repeated: Value = post(
         &client,
         &base,
         &token,
         "/api/compile",
-        json!({"name":"queries.items"}),
+        json!({"selector":selector}),
     )
     .await
     .json()
@@ -149,7 +161,13 @@ async fn http_disconnect_cancels_sql_and_releases_query_limit() {
         compiled["generation"], repeated["generation"],
         "unchanged preview inputs must retain their generation"
     );
-    let payload = json!({"selector":{"path":"queries.items"},"generation":compiled["generation"],"database":"FIXTURE_DB","parameters":{}});
+    let payload = json!({"selector":selector,"generation":compiled["generation"],"database":"FIXTURE_DB","parameters":{}});
+    let mut stale = payload.clone();
+    stale["generation"] = json!("stale");
+    assert_eq!(
+        post(&client, &base, &token, "/api/execute", stale).await.status(),
+        409,
+    );
     let path = "/api/execute".to_owned();
     let mut requests = Vec::new();
     for _ in 0..3 {

@@ -125,8 +125,7 @@ pub(super) fn read_user(bytes: &[u8]) -> Result<User> {
         },
     })
 }
-// The completed value contains legacy tagged/flattened expression DTOs until
-// step 5.4. Keep their named codec; the result envelope itself is positional.
+// Encode the completed value and type inside a positional result envelope.
 pub(super) fn result(value: &CellResult) -> Result<Vec<u8>> {
     encode(&(&value.value, &value.r#type, &value.type_hash))
 }

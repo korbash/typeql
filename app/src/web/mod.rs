@@ -458,17 +458,34 @@ async fn route(
                     "Поддерживаются только аргументы функции",
                 ));
             }
-            let selector = address::validate(
-                input
-                    .get("selector")
-                    .cloned()
-                    .unwrap_or_else(|| json!({"path":input["name"]})),
-            )?;
-            let mut packet = json!({"selector":selector});
+            let requested = input.get("selector").cloned()
+                .unwrap_or_else(|| json!({"path":input["name"]}));
+            let (selector, target) = if let Some(file) = requested["path"].as_str().filter(|file| file.ends_with(".lua")) {
+                if requested.as_object().unwrap().keys().any(|key| key != "path" && key != "generation") {
+                    return Err(ApiError::new(400, "Неоднозначная ссылка"));
+                }
+                let resolved = code::path(&app.settings.root, &json!(file))?;
+                (json!({"path":file}), json!({"path":crate::platform::normalized(&resolved)}))
+            } else {
+                let selector = address::validate(requested)?;
+                (selector.clone(), selector)
+            };
+            let mut packet = json!({"selector":target});
             copy(&mut packet, &input, &["arguments"]);
-            let preview = app
+            let mut preview = app
                 .packet_context("--compile", packet, address::locator_context(&selector))
                 .await?;
+            if let Some(version) = preview["version"].as_u64() {
+                preview["generation"] = json!(version.to_string());
+                preview["title"] = selector["path"].clone();
+                let fields = preview.as_object_mut().unwrap();
+                // The saved SQL compiler returns a projection. The wire
+                // inspection field belongs to the separate Explorer document.
+                fields.remove("inspection");
+                if fields.get("grouping").is_some_and(Value::is_null) {
+                    fields.remove("grouping");
+                }
+            }
             if path == "/api/compile" {
                 let arguments = if preview["configuration"]["signature"]["kind"] == "function" {
                     preview["configuration"]["arguments"].clone()

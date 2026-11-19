@@ -2746,3 +2746,57 @@ Gate 196 выявил два случая несовпадения с дейст
 Физические привязки в этих чтениях не участвуют. Шесть расходившихся
 позиций примера dimensions совпали с эталоном на актуальном debug-бинаре.
 Три LSP inputs прошли повторно. Эталоны и пороги сохранены.
+
+
+## Закрытие Rust-отсрочек шага 5
+
+База `fe2aa832` (gate 198). В Rust было 22 вхождения `step 5`, из них
+20 `#[ignore]` и два комментария. Оба счётчика теперь равны нулю.
+Включены или перенесены 11 проверок, пять дубликатов сведены к целевым
+проверкам, четыре проверки упразднённых механизмов удалены.
+
+| Исходный тест | Решение |
+|---|---|
+| `web::tests::http_disconnect_cancels_sql_and_releases_query_limit` | Включён. Сохранённый entrypoint возвращает измерение с явной привязкой. HTTP compile/execute принимает путь сохранённого файла через существующую проверку границы проекта. SQL содержит физическую таблицу. Повторная компиляция сохраняет поколение, четвёртый запрос получает 429, разрыв соединения прерывает backend и освобождает место новому запросу. |
+| `worker::tests::saved_explorer_link_uses_selected_name_and_reads_without_lua_or_bindings` | Включён. Два имени у одной ячейки сохраняют разные позиции и описания. Применение открывает выбранное имя. После правки старая ссылка отвергается, ссылка второго имени работает. Чтения проверяются без записи ячеек и запуска Lua. |
+| `worker::tests::saved_editor_roles_and_derived_provenance_use_declarations` | Включён. Hover различает опубликованное измерение и метрику отфильтрованного измерения. Привязка берётся из сохранённой декларации. |
+| `worker::tests::module_change_runs_the_project_factory_with_cached_imports` | Перенесён в `editing_a_required_module_refreshes_declarations`. Изменение зависимого файла обновляет тип поля. В счётчике один выполненный модуль при содержательной правке и ноль при сдвиге строк. Счётчик вызовов старой фабрики больше не требуется. |
+| `worker::tests::explorer_keeps_sources_when_parent_pwd_is_another_workspace` | Включён. SavedAddress открывает Name с путём и строкой объявления в workspace fixture. Legacy `sourceFiles/sourceCode` DTO убран из проверки. |
+| `dimensions_entrypoint_replay_keeps_registered_declarations_current` | Удалён старый replay и ожидания пустого hover/completion до шага 4. `public_examples_editor_snapshot_equivalence` проверяет dimensions целиком, включая обёртку entrypoint и текущие ответы сохранённых файлов. |
+| `changing_only_realization_refreshes_sql_with_the_same_result_type` | Дубликат `h_named_handle_survives_module_reopen_and_storage_edits_leave_logical_cells_identical`. Он сравнивает идентификаторы логических метрик, проверяет SQL до/после смены таблицы и исполняет обе версии. |
+| `repaired_module_removes_committed_semantic_diagnostics` | Дубликат `c4_original_error_and_namespace_diagnostics_disappear_after_repair`. Ошибки имени и зависимого алиаса совпадают, `@error` исчезает после правки, потребитель без replay. |
+| `sql_rejects_an_unused_model_error_and_succeeds_after_repair` | Дубликат `c4_graph_only_invalid_result_is_diagnostic_and_cli_failure`. Независимый от реализации вывод метрики ошибочен, check и sql отвергают его с исходной причиной, после восстановления имени обе команды успешны. |
+| `ready_query_survives_process_restart_without_running_model_modules` | SQL и счётчик запусков после остановки владельца проверяет перенесённый `default_disk_model_serves_cli_and_restarted_lsp_without_reexecuting_modules`. Старый список callable-запросов и передача `--shift` удалены. Изоляция окружения владельца проверяется в `workspace_owner.rs`. |
+| `ready_callable_misses_keep_project_identity_after_reading_model_in_one_owner` | Удалено сравнение Lua project ID при вызове функции из `queries`. Сохранённые измерения читаются через Name и возвращаемое значение entrypoint. |
+| `durable_owner_restart_reuses_definitions_plans_and_callable_bindings` | Удалено воспроизведение сырого Lua проекта и проверка нативных фасадов, их идентификаторов и счётчика объектов. Перезапуск сохранённой модели покрывают `unchanged_owner_restart_creates_no_cells` и `default_disk_model_serves_cli_and_restarted_lsp_without_reexecuting_modules`. |
+| `public_cli_uses_an_unrelated_project` | Перенесён в `persistent_model.rs`. Действующие команды doctor, inspect, sql и test проверяются в независимом каталоге. Удаление `--filter` проверяет `ready_explorer_reopens_without_replaying_model_and_preserves_its_description`. Старый вызов schema опирался на Lua `r.tables` (известный остаток из 5.4), его перенос остаётся отдельной работой. |
+| `restored_identity_metric_keeps_its_owner_without_rebuilding_the_registry` | Удалено восстановление владельца Lua-фасада identity и `identity.field`. `h_execution_local_row_identity_cannot_be_a_user_identity_value` проверяет текущую границу явного ключа и выдаёт совпадающие значения логического ключа и факта. |
+| `set_union_fact_identity_survives_saved_plan_and_result_restarts` | Включён. Два символических чтения одного источника объединяются в явном декодере. SQL содержит одно нумерование строк и совпадает после остановки владельца без запуска модели. Исполняемые строки проверяет также `h_repeated_reads_of_one_handle_share_one_execution_local_row_identity`. |
+| `default_disk_model_serves_cli_and_restarted_lsp_without_reexecuting_modules` | Включён. Проверяет физическую таблицу в SQL, повторное открытие базы, hover, completion, точную позицию definition и CLI SQL при живом LSP. Счётчик запуска Lua остаётся равным одному. |
+| `killing_an_owner_mid_transaction_preserves_the_last_completed_model` | Старое тело с raw `allocate` удалено. Перенесено в A.8, который убивает процесс исполнителя после завершения первого модуля, проверяет откат ревизии, Cells и Names, pending и компиляцию новой таблицы только после повтора. |
+| `saved_source_changes_invalidate_the_persisted_model` | Включён. Проверяет смену String на Number в hover и замену таблицы в SQL на сохранённой правке, всего два запуска модели. |
+| `concurrent_cli_processes_share_one_completed_default_model` | Включён. Два параллельных процесса получают одинаковый непустой SQL и вместе запускают сохранённый модуль один раз. |
+| `failed_rebuild_rolls_back_and_next_request_retries_pending` | Включён как A.8 с явной привязкой. SQL на сохранённой ревизии до сбоя читает старую таблицу. Восстановленный запрос читает новую таблицу. |
+
+Два комментария. В Worker ветка для legacy `metric_field` продолжает
+возвращать пустой ответ для ключей старой схемы. Прежняя ссылка на будущий
+нативный kernel убрана. Кодек `CellResult` сохраняет позиционную оболочку
+типизированного результата. Ссылка на удалённые DTO устарела.
+
+Пять строгих эталонов редактора и KPI, исторические фикстуры 2k/20k и
+их пороги сохранены. Отсрочки Lua и Composition/Namespace остаются.
+
+| `typeql-dev metrics` | Gate 198 | После переноса |
+|---|---:|---:|
+| Production Rust LOC | 58 143 | 58 159 |
+| Test Rust LOC | 24 460 | 23 876 |
+| Lua SDK LOC | 5 937 | 5 937 |
+| Статические ignore/skip | 126 | 106 |
+
+На актуальном debug LSP прошли `cargo check --tests`, 5 целевых unit-тестов
+HTTP/worker, 2 CLI, 6 persistent model, A.8, 5 C.4 и 3 проверки H для
+явных источников и идентичности. Один внешний тест совместимости
+`TYPEQL_PREVIOUS_RUNTIME` остаётся условным. HTTP сохранил отдельное
+предупреждение старой фоновой команды Explorer `--warmup`, которая не
+участвует в компиляции возвращённого измерения. Полный release gate,
+пять эталонов редактора и замеры локально не запускались.

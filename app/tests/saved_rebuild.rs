@@ -191,27 +191,38 @@ fn rebuild_and_check_build_saved_files_and_check_fails() {
     lsp.saved("demo/model.lua", &model(0., "String"));
     assert!(lsp.cli("check").status.success());
 }
-#[ignore = "step 5: physical fixture requires explicit target bindings after declaration API removal"]
 #[test]
 fn failed_rebuild_rolls_back_and_next_request_retries_pending() {
     let mut lsp = Lsp::baseline();
-    let first = |kind: &str| {
-        format!("local tq=require('typeql');local ns=tq.namespace('first');ns.First=tq.dimension(tq.Number);ns.value=tq.metric(ns.First,tq.{kind});return ns.First")
+    let first = |kind: &str, table: &str| {
+        format!(r#"local tq=require('typeql')
+local ns=tq.namespace('first');ns.First=tq.dimension(tq.Number)
+local first=ns.First.with_namespace(ns)
+first:declare('id',tq.Number,{{inverse=true}})
+first:declare('value',tq.{kind})
+local source=first:materialized_as{{database='main',table='{table}'}}
+local decoded=tq.file_namespace('decoded')
+first:from(source,function(read)
+ local raw=read.with_namespace(source.columns);local out=read.with_namespace(decoded)
+ out.id=raw.id;out.value=raw.value;return out
+end,{{identity='id'}})
+return first"#)
     };
-    fs::write(lsp.root.join("demo/first.lua"), first("String")).unwrap();
-    lsp.saved(
-        "demo/model.lua",
-        &(String::from("local a=require('demo.first');") + &model(0., "String")),
-    );
+    let entry = |model_source: String| {
+        "local a=require('demo.first');".to_owned()
+            + &model_source.replace("return true", "return a")
+    };
+    fs::write(lsp.root.join("demo/first.lua"), first("String", "first_old")).unwrap();
+    lsp.saved("demo/model.lua", &entry(model(0., "String")));
     string_hover(&lsp.hover_ready(3));
+    let sql = lsp.cli("sql");
+    assert!(sql.status.success(), "{}", String::from_utf8_lossy(&sql.stderr));
+    assert!(String::from_utf8_lossy(&sql.stdout).contains("\"main\".\"first_old\""));
     let before = lsp.report();
-    lsp.saved("demo/first.lua", &first("Bool"));
+    lsp.saved("demo/first.lua", &first("Bool", "first_new"));
     let gated =
         model(0., "Number").replace("local ns=tq.namespace('demo');", &(gate() + "local ns=tq.namespace('demo');"));
-    lsp.saved(
-        "demo/model.lua",
-        &(String::from("local a=require('demo.first');") + &gated),
-    );
+    lsp.saved("demo/model.lua", &entry(gated));
     lsp.hover(4);
     let pid = stopped_executor(&lsp);
     eprintln!("A8: executor stopped after first module");
@@ -244,6 +255,10 @@ fn failed_rebuild_rolls_back_and_next_request_retries_pending() {
         "{retried}"
     );
     assert!(lsp.report()["pending"].as_object().unwrap().is_empty());
+    let sql = lsp.cli("sql");
+    assert!(sql.status.success(), "{}", String::from_utf8_lossy(&sql.stderr));
+    let sql = String::from_utf8_lossy(&sql.stdout);
+    assert!(sql.contains("\"main\".\"first_new\"") && !sql.contains("first_old"), "{sql}");
 }
 fn twenty() -> Lsp {
     let lsp=Lsp::new(0.);let mut entry=String::new();
