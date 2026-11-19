@@ -970,7 +970,7 @@ member/composition publication → шаг 6; physical SQL/reverse/bindings/finit
 
 ### `spec/finite_actor_sql_fixtures.lua`
 
-Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+Старый helper удалён после переноса всех восьми наборов строк в `spec.sql_suite` с текущим API.
 
 ### `spec/golden_spec.lua`
 
@@ -1060,7 +1060,7 @@ member/composition publication → шаг 6; physical SQL/reverse/bindings/finit
 
 ### `spec/normalization_sql_fixtures.lua`
 
-Оставить fixture/helper/runner; bodies не проходили полный semantic audit. Владелец переноса — использующее семейство spec (шаг 4 для namespace API; шаг 5 для physical/restore; шаг 7 для runner/замеров).
+Старый helper удалён после переноса всех десяти наборов строк в `spec.sql_suite` с текущим API.
 
 ### `spec/packaging_spec.lua`
 
@@ -3293,31 +3293,48 @@ nullable-ссылки и конечный тип результата. Два т
 для отсутствующей ссылки. Формулы, выведенные типы, семантическая версия 20
 и байты редакторских эталонов сохранены.
 
-Отдельный сценарий для переноса номинального ключа в группировку. Добавить
-к `spec/sql_models/nominal_identity.lua`:
+### Шаг 5. Номинальные ключи групп, кубов и окон
+
+`spec/sql_models/nominal_identity.lua` группирует три сделки по ссылке,
+полученной из явного `case` и обратных ключей:
 
 ```lua
 local total = Deal:count{by=reference}
 local grouped = tq.defined(total)
-query('grouped', grouped, {id=grouped:fact(), total=total})
+local key = grouped:fact()
+query('grouped', grouped, {id=key, total=total, kind=key.bot_type})
 ```
 
-Те же строки сделок 6, 7 и 8 должны дать две строки
-`{id='shared', total=1}`, по одной для каждого номинального факта.
-Сделка 8 имеет null-ключ и исключается. SQLite с текущим компилятором
-возвращает `[{id='shared', total=2}, {id='shared', total=null}]`.
-Группировка по carrier `shared` склеивает два номинальных ключа, хотя
-последующее соединение различает их. Исправление требует перенести ключ факта
-в формирование групп и проекции ключей.
+Сделки 6 и 7 дают две строки `{id='shared', total=1}`. Только у строки
+`Bot/shared` есть `kind='interactive'`. Сделка 8 имеет null-ключ, не
+попадает в группу и получает `null` при применении агрегата к ссылке.
+Две ссылки на один `User/shared` через исходное имя и alias образуют одну
+группу из двух наблюдений.
+
+SQL сохраняет carrier для показа и использует точный ключ для группировки
+и соединения. В кубе `GROUPING` отмечает присутствие роли, а служебные
+проекции сохраняют теги `sql.nominal_identity.schema.User` и
+`sql.nominal_identity.schema.Bot`. Проверены две детальные строки, по
+две строки уровней `{buyer}` и `{seller}` и итог `{}` со счётом 2.
+Ключи `buyer` и `seller` остаются двумя ролями даже у одного факта. В рейтинге
+по сумме ключей `6` и `7` побеждает `Bot/shared`. В окне обе ссылки
+получают позицию 1 в своих разделах.
+
+Прежние контрольные случаи кубов, окон, рейтинга и составного календарного
+ключа проходят. Файлы прежних fixtures normalization и
+finite actors удалены после проверки отсутствия потребителей и переноса
+всех 18 наборов строк. Семантическая версия 20 и золотые эталоны
+сохранены.
 
 Остаются 17 статических отсрочек шага 5 (namespaces 1, rust_core 5,
 warmup 11). По всем шагам в Lua-наборе остаются 18 пропусков. Выполнены
-76 проверок в 13 SQL-группах и 115 Lua-тестов. Динамических SQL-отсрочек
+82 проверки в 13 SQL-группах, включая шесть новых сценариев, и 115
+Lua-тестов. Динамических SQL-отсрочек
 и отсрочек команды нет.
 
-| `typeql-dev metrics` | Gate 210 | Номинальные ключи |
+| `typeql-dev metrics` | Gate 212 | Номинальные ключи групп |
 |---|---:|---:|
-| Production Rust LOC | 58 301 | 58 509 |
+| Production Rust LOC | 58 509 | 58 642 |
 | Test Rust LOC | 24 734 | 24 734 |
 | Lua SDK LOC | 5 937 | 5 937 |
-| Ignore/skip в исходниках | 38 | 36 |
+| Ignore/skip в исходниках | 36 | 36 |

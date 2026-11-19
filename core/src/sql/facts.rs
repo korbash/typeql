@@ -21,6 +21,25 @@ impl Compiler {
             return Ok(Some(self.tag_fact(id, domain.clone())?));
         }
         let expression = match expression {
+            Expression::Top { value, .. } if self.fact_key(value)?.is_some() => {
+                Expression::Call {
+                    meta: Default::default(), name: TOP_KEY.into(), arguments: vec![id],
+                }
+            }
+            Expression::Call { name, arguments, .. } if name == KEYED_VALUE => {
+                return arguments.get(1).copied().map(Some).ok_or("missing projected fact key".into());
+            }
+            Expression::Call { meta, name, mut arguments } if name == "tuple" => {
+                let mut typed = false;
+                for value in &mut arguments {
+                    if let Some(key) = self.fact_key(*value)? {
+                        *value = key;
+                        typed = true;
+                    }
+                }
+                if !typed { return Ok(None); }
+                Expression::Call { meta, name, arguments }
+            }
             Expression::Field { plan, name, .. } if name == FACT => {
                 let population = self.plan(plan)?;
                 if population.tag == "union" {
@@ -90,12 +109,19 @@ impl Compiler {
     }
 
     fn group_fact_key(&mut self, keys: &[Id]) -> Result<Id> {
+        if let [key] = keys {
+            if let Some(identity) = self.fact_key(*key)? {
+                return Ok(identity);
+            }
+        }
         let domain = self.fact_domain_label("group".into());
         let tag = self.graph.expressions.add(Expression::Literal {
             meta: Default::default(), value: domain.into(),
         })?;
         let mut arguments = vec![tag];
-        arguments.extend(keys);
+        for key in keys {
+            arguments.push(self.fact_key(*key)?.unwrap_or(*key));
+        }
         self.graph.expressions.add(Expression::Call {
             meta: Default::default(), name: "tuple".into(), arguments,
         })
@@ -112,6 +138,11 @@ impl Compiler {
     }
 
     fn fact_domain_label(&mut self, key: String) -> String {
+        // Cube transport is decoded outside the SQL request. A base's tag must
+        // survive different visible projections and different binding choices.
+        if key.starts_with("base:") {
+            return key;
+        }
         let next = self.fact_domains.len() + 1;
         self.fact_domains
             .entry(key)

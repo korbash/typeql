@@ -71,6 +71,19 @@ local service = {id='service',kind=null}
 local bot = {id='bot',kind='worker'}
 local robot = {id='robot',kind='worker'}
 local historical = {id='historical',kind='worker'}
+local actor_tag = 'base:81a84465636c6172656482a96e616d657370616365bb73716c2e6e6f6d696e616c5f6964656e746974792e736368656d61a46e616d65'
+local user_key = '["' .. actor_tag .. 'a455736572","shared"]'
+local bot_key = '["' .. actor_tag .. 'a3426f74","shared"]'
+local function actor_cube_row(buyer, seller, level, total)
+  return {
+    buyer=buyer and 'shared' or null, seller=seller and 'shared' or null,
+    buyer_kind=buyer == bot_key and 'interactive' or null,
+    seller_kind=seller == bot_key and 'interactive' or null,
+    level=level,total=total,
+    __typeql_axis_1=buyer or null, __typeql_axis_2=seller or null,
+    __typeql_grouping_1=buyer and 0 or 1, __typeql_grouping_2=seller and 0 or 1,
+  }
+end
 
 return {
   project='spec/sql_models',
@@ -99,6 +112,26 @@ return {
           {id=6,actor='shared',kind=null,comment=null,is_bot=false,has_actor=true},
           {id=7,actor='shared',kind='interactive',comment='Requests',is_bot=true,has_actor=true},
           {id=8,actor=null,kind=null,comment=null,is_bot=false,has_actor=false},
+        }},
+        {selector='sql.nominal_identity.grouped',expected={
+          {id='shared',total=1,kind=null}, {id='shared',total=1,kind='interactive'},
+        }},
+        {selector='sql.nominal_identity.group_lookup',expected={
+          {id=6,total=1},{id=7,total=1},{id=8,total=null},
+        }},
+        {selector='sql.nominal_identity.alias_group',expected={{id='shared',total=2}}},
+        {selector='sql.nominal_identity.actor_cube',expected={
+          actor_cube_row(user_key,user_key,'["buyer","seller"]',1),
+          actor_cube_row(bot_key,bot_key,'["buyer","seller"]',1),
+          actor_cube_row(user_key,nil,'["buyer"]',1), actor_cube_row(bot_key,nil,'["buyer"]',1),
+          actor_cube_row(nil,user_key,'["seller"]',1), actor_cube_row(nil,bot_key,'["seller"]',1),
+          actor_cube_row(nil,nil,'[]',2),
+        }},
+        {selector='sql.nominal_identity.ranked_actors',expected={
+          {id=6,actor=null,kind=null},{id=7,actor='shared',kind='interactive'},{id=8,actor=null,kind=null},
+        }},
+        {selector='sql.nominal_identity.actor_positions',expected={
+          {id=6,position=1},{id=7,position=1},{id=8,position=1},
         }},
       },
     },

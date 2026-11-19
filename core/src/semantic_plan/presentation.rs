@@ -211,14 +211,8 @@ where
             return Err("cycle in owned expression inputs".into());
         }
         let (formula, value) = self.load(id)?;
-        let fact_domain = if self.physical.is_some() && formula.operation == "cube-axis" {
-            match &value.r#type {
-                super::values::StaticType::Metric(dtype) => bindings::nominal_domain(&dtype.result)?,
-                _ => None,
-            }
-        } else {
-            None
-        };
+        let tagged_axis = self.physical.is_some() && formula.operation == "cube-axis"
+            && matches!(&value.r#type, super::values::StaticType::Metric(dtype) if bindings::has_nominal(&dtype.result));
         let expression = match value.value {
             Value::Metric(plan) if matches!(plan.source, Source::Cube { .. })
                 && matches!(&plan.expression, Expr::Node(node) if matches!(node.as_ref(), crate::formula::Expression::Aggregate{..})) =>
@@ -245,12 +239,8 @@ where
             _ => return Err("expression input is not a metric or literal".into()),
         };
         let result = self.expression(id, &formula, expression)?;
-        let result = if let Some(domain) = fact_domain {
-            // An axis extracts a fact from a structural cube key. The carrier
-            // alone cannot recover the nominal type of that fact.
-            let mut projection = self.expressions.get(result).ok_or("missing cube axis projection")?.clone();
-            projection.meta_mut().fact_domain = Some(domain);
-            self.allocate(projection)?
+        let result = if tagged_axis {
+            self.cube_axis_projection(result)?
         } else {
             result
         };
@@ -529,7 +519,10 @@ where
                 let category = view.expression(owner, formula, value)?;
                 let score = view.expression(owner, formula, by)?;
                 let fallback = view.expression(owner, formula, other)?;
-                view.rank_categories(source, key, category, score, fallback, limit)
+                let (_, value) = view.load(owner)?;
+                let tagged = matches!(value.r#type,
+                    super::values::StaticType::Metric(dtype) if bindings::has_nominal(&dtype.result));
+                view.rank_categories(source, key, category, score, fallback, limit, tagged)
             } else {
                 let value = view.expression(owner, formula, Expr::Node(window))?;
                 Ok((key, value, source))
@@ -551,14 +544,20 @@ where
         score: usize,
         fallback: usize,
         limit: u64,
+        tagged: bool,
     ) -> Result<(usize, usize, model::Source)> {
         use crate::formula::Expression;
         // Evaluate each operand at the receiver grain before grouping its
         // category. This also preserves filters and already grouped inputs.
         let id = self.plan("result", Some(population), None, None, identity)?;
+        let mut columns = vec![("category", category), ("score", score), ("fallback", fallback)];
+        if tagged {
+            columns.push(("category_key", self.exact_key(category)?));
+            columns.push(("fallback_key", self.exact_key(fallback)?));
+        }
         let plan = &mut self.plans[id - 1];
         plan.name = "RankedRows".into();
-        for (name, expression) in [("category", category), ("score", score), ("fallback", fallback)] {
+        for (name, expression) in columns {
             plan.schema.push(model::Column {
                 name: name.into(), kind: "variant".into(), nullable: true,
                 expression: Some(expression), ..Default::default()
@@ -571,6 +570,13 @@ where
         let value = column("category")?;
         let by = column("score")?;
         let other = column("fallback")?;
+        let (value, other) = if tagged {
+            let category_key = column("category_key")?;
+            let fallback_key = column("fallback_key")?;
+            (self.keyed_value(value, category_key)?, self.keyed_value(other, fallback_key)?)
+        } else {
+            (value, other)
+        };
         let source = model::Source { tag: "plan".into(), id: Some(id), ..Default::default() };
         let value = self.allocate(Expression::Top {
             meta: Default::default(), value, by, other, limit,
@@ -832,10 +838,18 @@ where
                 Some(Expression::Cube { value, .. }) => *value,
                 _ => axis,
             };
+            let axis = if let Some(domain) = bindings::nominal_domain(&definition.dtype)? {
+                let mut value = self.expressions.get(axis).ok_or("missing cube axis value")?.clone();
+                value.meta_mut().fact_domain = Some(domain);
+                self.allocate(value)?
+            } else {
+                axis
+            };
+            let exact = self.exact_key(axis)?;
             // SQL must retain two independent roles even for GROUP BY (f, f).
             let role = self.allocate(Expression::Literal { meta: Default::default(), value: role.clone().into() })?;
             let key = self.allocate(Expression::Call {
-                meta: Default::default(), name: "tuple".into(), arguments: vec![role, axis],
+                meta: Default::default(), name: "tuple".into(), arguments: vec![role, axis, exact],
             })?;
             let flag = if definition.rolled {
                 dimensions.push(self.allocate(Expression::Cube { meta: Default::default(), value: key })?);
@@ -845,9 +859,10 @@ where
                 None
             };
             let projection = self.tuple_element(key, 1, "any")?;
+            let exact = self.tuple_element(key, 2, "any")?;
             let present = self.allocate(Expression::Literal { meta: Default::default(), value: 0.into() })?;
             let included = self.allocate(Expression::Call {
-                meta: Default::default(), name: "tuple".into(), arguments: vec![present, projection],
+                meta: Default::default(), name: "tuple".into(), arguments: vec![present, projection, exact],
             })?;
             let fact = if let Some(flag) = flag {
                 let omitted = self.allocate(Expression::Literal { meta: Default::default(), value: 1.into() })?;
@@ -926,6 +941,29 @@ where
             meta: Default::default(), name: format!("tuple_element_{kind}"), arguments: vec![tuple, index],
         })
     }
+    fn exact_key(&mut self, value: usize) -> Result<usize> {
+        self.allocate(crate::formula::Expression::Call {
+            meta: Default::default(), name: crate::sql::EXACT_KEY.into(), arguments: vec![value],
+        })
+    }
+    fn keyed_value(&mut self, carrier: usize, key: usize) -> Result<usize> {
+        self.allocate(crate::formula::Expression::Call {
+            meta: Default::default(), name: crate::sql::KEYED_VALUE.into(), arguments: vec![carrier, key],
+        })
+    }
+    fn cube_axis_projection(&mut self, carrier: usize) -> Result<usize> {
+        use crate::formula::Expression;
+        let mut projection = carrier;
+        if let Some(Expression::Case { branches, .. }) = self.expressions.get(carrier) {
+            projection = branches.first().ok_or("missing cube axis branch")?.then_value;
+        }
+        let Some(Expression::Call { arguments, .. }) = self.expressions.get(projection) else {
+            return Err("missing cube axis projection".into());
+        };
+        let axis = *arguments.first().ok_or("missing cube axis fact")?;
+        let key = self.tuple_element(axis, 2, "any")?;
+        self.keyed_value(carrier, key)
+    }
     fn cube_transport(
         &mut self, cell: &CellId, domain: &Type, schema: &super::CubeSchema, entries: &mut Vec<crate::sql::Entry>,
     ) -> Result<serde_json::Value> {
@@ -939,7 +977,9 @@ where
             if entries.iter().any(|entry| entry.name == key || grouping.as_ref() == Some(&entry.name)) {
                 return Err("visible metric conflicts with reserved cube transport column".into());
             }
-            let projection = self.tuple_element(axis, 1, "any")?;
+            let index = if bindings::has_nominal(&definition.dtype)
+                && bindings::nominal_domain(&definition.dtype)?.is_none() { 2 } else { 1 };
+            let projection = self.tuple_element(axis, index, "any")?;
             let expression = self.allocate(Expression::Call {
                 meta: Default::default(), name: "to_json".into(), arguments: vec![projection],
             })?;

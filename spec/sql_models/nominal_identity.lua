@@ -1,7 +1,8 @@
 local tq = require('typeql')
 local fixture = require('support')
-local schema = tq.file_namespace('schema')
+local schema = tq.namespace('sql.nominal_identity.schema')
 tq.use(schema, {only={'bot_type','comment'}})
+tq.use('sql.nominal_identity.grouped', {only={'total'}})
 local query = fixture.queries('nominal_identity')
 
 local function catalog(name, id_type, properties, rows)
@@ -31,3 +32,34 @@ query('references', Deal, {
   id=deal.id, actor=reference, kind=reference.bot_type, comment=reference.comment,
   is_bot=reference:is(Bot), has_actor=reference:is_not(),
 })
+
+local total = Deal:count{by=reference}
+local grouped = tq.defined(total)
+local key = grouped:fact()
+query('grouped', grouped, {id=key,total=total,kind=key.bot_type})
+query('group_lookup', Deal, {id=deal.id,total=reference.total})
+
+schema.UserAlias = User
+local AliasDeal, alias_deal = catalog('AliasDeal', tq.Integer, {actor_id=tq.String, aliased=tq.Bool}, {
+  {id=1,actor_id='shared',aliased=false}, {id=2,actor_id='shared',aliased=true},
+})
+local alias_user = schema.UserAlias.with_namespace(schema)
+local alias_reference = alias_deal.aliased:choose(
+  alias_user.id:inverse(alias_deal.actor_id), user.id:inverse(alias_deal.actor_id)
+)
+local alias_count = AliasDeal:count{by=alias_reference}
+local alias_groups = tq.defined(alias_count)
+query('alias_group', alias_groups, {id=alias_groups:fact(),total=alias_count})
+
+local by = {buyer=reference:cube(),seller=reference:cube()}
+local cube_view = tq.file_namespace('actor_cube')
+local cube = tq.cube{namespace=cube_view,by=by,metrics={total=Deal:count{by=by}}}
+local axes = cube.with_namespace(cube_view)
+query('actor_cube', cube, {
+  buyer=axes.buyer, seller=axes.seller, level=axes.level, total=axes.total,
+  buyer_kind=axes.buyer.bot_type, seller_kind=axes.seller.bot_type,
+})
+local ranked = reference:top{by=deal.id,limit=1}
+query('ranked_actors', Deal, {id=deal.id,actor=ranked,kind=ranked.bot_type})
+local position = deal.id:row_number{partition_by=reference,order_by=deal.id}
+query('actor_positions', Deal, {id=deal.id,position=position})

@@ -6,6 +6,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 mod facts;
 use facts::{has_fact_domain, FACT, KEY};
 
+pub(crate) const EXACT_KEY: &str = "__typeql_exact_key";
+pub(crate) const KEYED_VALUE: &str = "__typeql_keyed_value";
+const TOP_KEY: &str = "__typeql_top_key";
+
 type Id = usize;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
@@ -727,7 +731,8 @@ impl Compiler {
                 if !partition_by.clone().is_empty() {
                     let mut values = Vec::new();
                     for value in partition_by.clone() {
-                        values.push(self.render(value, r)?);
+                        let key = self.fact_key(value)?.unwrap_or(value);
+                        values.push(self.render(key, r)?);
                         if let Some(flag) = r.partition_grouping.get(&self.key(value)?) {
                             values.push(flag.clone());
                         }
@@ -755,7 +760,7 @@ impl Compiler {
                 }
             }
             Expression::Cube { value, .. } => self.render(*value, r)?,
-            Expression::Top { .. } => self.top(&e, r)?,
+            Expression::Top { .. } => self.top(&e, r, false)?,
             Expression::ValueUnion { alternatives, .. } => format!(
                 "COALESCE({})",
                 self.render_list(alternatives.clone(), r)?.join(", ")
@@ -774,9 +779,23 @@ impl Compiler {
         ids.into_iter().map(|id| self.render(id, r)).collect()
     }
     fn call(&mut self, e: &Expression, r: &mut Renderer) -> Result<String> {
-        let args = self.render_list(e.ids(crate::formula::Field::Arguments), r)?;
-        let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
         let name = e.text(crate::formula::Field::Name)?;
+        let operands = e.ids(crate::formula::Field::Arguments);
+        if name == TOP_KEY {
+            let top = self.expr(*operands.first().ok_or("missing ranked expression")?)?;
+            return self.top(&top, r, true);
+        }
+        if matches!(name, EXACT_KEY | KEYED_VALUE) {
+            let value = *operands.first().ok_or("missing value for logical fact key")?;
+            let value = if name == EXACT_KEY {
+                self.fact_key(value)?.unwrap_or(value)
+            } else {
+                value
+            };
+            return self.render(value, r);
+        }
+        let args = self.render_list(operands, r)?;
+        let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
         Ok(match name {
             "cast_string" | "cast_number" | "cast_boolean" | "cast_date" | "cast_time"
             | "cast_timestamp" => format!(
@@ -1070,53 +1089,65 @@ impl Compiler {
         };
         Ok(format!("{}.\"__value\"", quote(&alias)))
     }
-    fn top(&mut self, e: &Expression, r: &mut Renderer) -> Result<String> {
+    fn top(&mut self, e: &Expression, r: &mut Renderer, project_key: bool) -> Result<String> {
         let source: Source =
             serde_json::from_value(e.value(crate::formula::Field::InputSource).clone())
                 .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
         let plan = source.plan().ok_or("top dimension has no row plan")?;
+        let value = e.id(crate::formula::Field::Value)?;
+        let key = self.fact_key(value)?.unwrap_or(value);
         let wanted = self.required(
-            &[
-                e.id(crate::formula::Field::Value)?,
-                e.id(crate::formula::Field::By)?,
-            ],
+            &[value, key, e.id(crate::formula::Field::By)?],
             plan,
         )?;
         let input = self.compile_plan(plan, Some(wanted))?;
         let alias = self.alias(plan, "top");
         let mut inner = Renderer::at(plan, alias.clone());
-        let value = self.render(e.id(crate::formula::Field::Value)?, &mut inner)?;
+        let carrier = self.render(value, &mut inner)?;
+        let exact = self.render(key, &mut inner)?;
         let by = self.render(e.id(crate::formula::Field::By)?, &mut inner)?;
         let mut lines = vec![
-            format!("SELECT {value} AS \"__value\""),
+            format!("SELECT {exact} AS \"__value\""),
             format!("FROM {} AS {}", self.cte(&input, None), quote(&alias)),
         ];
         lines.extend(self.joins(&inner)?);
+        let mut groups = vec![carrier.clone()];
+        let mut order = vec![format!("{carrier} ASC")];
+        if exact != carrier {
+            order.push(format!("{exact} ASC"));
+            groups.push(exact.clone());
+        }
         lines.extend([
-            format!("WHERE {value} IS NOT NULL"),
-            format!("GROUP BY {value}"),
-            format!("ORDER BY SUM({by}) DESC NULLS LAST, {value} ASC"),
+            format!("WHERE {exact} IS NOT NULL"),
+            format!("GROUP BY {}", groups.join(", ")),
+            format!("ORDER BY SUM({by}) DESC NULLS LAST, {}", order.join(", ")),
             format!("LIMIT {}", e.value(crate::formula::Field::Limit)),
         ]);
         let candidates = self.cte(&lines.join("\n"), Some("top"));
-        let value = self.render(e.id(crate::formula::Field::Value)?, r)?;
-        let key = format!("top:{candidates}:{value}");
-        let matched = if let Some(m) = r.join_by_key.get(&key) {
+        let exact = self.render(key, r)?;
+        let joined = format!("top:{candidates}:{exact}");
+        let matched = if let Some(m) = r.join_by_key.get(&joined) {
             m.clone()
         } else {
             let m = format!("__top_match_{}", r.joins.len() + 1);
-            r.join_by_key.insert(key, m.clone());
+            r.join_by_key.insert(joined, m.clone());
             r.joins.push(Join::Sql(format!(
-                "LEFT JOIN {candidates} AS {} ON {value} = {}.\"__value\"",
+                "LEFT JOIN {candidates} AS {} ON {exact} = {}.\"__value\"",
                 quote(&m),
                 quote(&m)
             )));
             m
         };
+        let other = e.id(crate::formula::Field::Other)?;
+        let (selected, other) = if project_key {
+            (exact, self.fact_key(other)?.unwrap_or(other))
+        } else {
+            (self.render(value, r)?, other)
+        };
         Ok(format!(
-            "CASE WHEN {}.\"__value\" IS NOT NULL THEN {value} ELSE {} END",
+            "CASE WHEN {}.\"__value\" IS NOT NULL THEN {selected} ELSE {} END",
             quote(&matched),
-            self.render(e.id(crate::formula::Field::Other)?, r)?
+            self.render(other, r)?
         ))
     }
 }
@@ -1443,6 +1474,19 @@ impl Compiler {
         }
         self.unique(values)
     }
+    fn grouping_terms(&mut self, id: Id, renderer: &mut Renderer) -> Result<Vec<String>> {
+        // The carrier remains available for projections, including compound
+        // keys. Only the exact key determines whether equal carriers coalesce.
+        let carrier = self.render(id, renderer)?;
+        let mut values = vec![carrier.clone()];
+        if let Some(key) = self.fact_key(id)? {
+            let key = self.render(key, renderer)?;
+            if key != carrier {
+                values.push(key);
+            }
+        }
+        Ok(values)
+    }
     fn tail(
         &mut self,
         dimensions: &[Id],
@@ -1480,11 +1524,10 @@ impl Compiler {
             let mut groups = Vec::new();
             let mut rolled = Vec::new();
             for id in dimensions {
-                let rendered = self.render(*id, r)?;
                 if self.expr(*id)?.tag() == "cube" {
-                    rolled.push(rendered);
+                    rolled.push(self.render(*id, r)?);
                 } else {
-                    groups.push(rendered);
+                    groups.extend(self.grouping_terms(*id, r)?);
                 }
             }
             if !rolled.is_empty() {
@@ -1517,7 +1560,8 @@ impl Compiler {
             }
             match self.expr(id)? {
                 Expression::Aggregate { .. } => (),
-                Expression::MetricRelation { parent, .. } if keys.contains(&self.key(parent)?) => {
+                Expression::MetricRelation { parent, .. } | Expression::Property { parent, .. }
+                    if keys.contains(&self.key(parent)?) => {
                     // A single-valued lookup from an existing group key is
                     // constant within the group. Snowflake still requires
                     // its projected column in the grouping clause.
@@ -1622,6 +1666,11 @@ impl Compiler {
             let name = format!("__dim_{}", index + 1);
             columns.push(format!("{} AS {}", self.render(*id, &mut r)?, quote(&name)));
             projected.push((*id, name));
+            if let Some(key) = self.fact_key(*id)? {
+                let name = format!("__dim_key_{}", index + 1);
+                columns.push(format!("{} AS {}", self.render(key, &mut r)?, quote(&name)));
+                projected.push((key, name));
+            }
             let e = self.expr(*id)?;
             if e.tag() == "cube" {
                 let flag = format!("__grouping_{}", index + 1);
@@ -1684,12 +1733,11 @@ impl Compiler {
                 groups.push(self.render(*id, &mut r)?);
                 groups.push(format!("{}.{}", quote(level), quote(flag)));
             } else {
-                let value = self.render(*id, &mut r)?;
-                groups.push(if e.tag() == "cube" {
-                    format!("CUBE({value})")
+                if e.tag() == "cube" {
+                    groups.push(format!("CUBE({})", self.render(*id, &mut r)?));
                 } else {
-                    value
-                });
+                    groups.extend(self.grouping_terms(*id, &mut r)?);
+                }
             }
         }
         let mut tail = self.tail(&[], &mut r, &outer)?;

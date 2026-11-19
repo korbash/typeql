@@ -278,3 +278,17 @@ pub(super) fn nominal_domain(dtype: &Type) -> Result<Option<String>> {
         _ => None,
     })
 }
+
+pub(super) fn has_nominal(dtype: &Type) -> bool {
+    use super::super::identity::BaseIdentity;
+    match dtype.carrier() {
+        Type::Base(BaseIdentity::Declared(_)) => true,
+        Type::Set(node) => match node.tag.as_str() {
+            "literal" => has_nominal(&node.primitive),
+            "union" | "intersection" => node.parts.iter().any(has_nominal),
+            "product" => has_nominal(&node.left) || has_nominal(&node.right),
+            _ => false,
+        },
+        _ => false,
+    }
+}
