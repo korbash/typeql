@@ -31,7 +31,7 @@ pub(crate) fn graph(
         cells: BTreeMap::new(),
         active: BTreeSet::new(),
         native: None,
-        needs_owned_cube: false,
+        needs_owned_population: false,
         pullbacks: Vec::new(),
         physical: None,
         physical_columns: BTreeMap::new(),
@@ -78,7 +78,7 @@ pub(crate) fn dimension(store:&crate::storage::Store,cell:&CellId,columns:Vec<(S
     let mut view=View{fetch:|id:&CellId|->Result<(CellFormula,Completed)> {
         if let Some(value)=temporary.get(id){return Ok(value.clone());}
         Ok((store.cell_formula(id)?.ok_or("missing SQL input formula")?,store.cell_result_required(id)?))
-    },binding:|_:&CellId,_:&Type|->Result<model::Plan>{Err("SQL source requires an explicit binding".into())},physical:Some(store),physical_columns:BTreeMap::new(),active_bindings:BTreeSet::new(),expressions:Expressions::standalone(),plans:vec![],nominal_plans:BTreeMap::new(),cells:BTreeMap::new(),active:BTreeSet::new(),native:None,needs_owned_cube:false,pullbacks:vec![]};
+    },binding:|_:&CellId,_:&Type|->Result<model::Plan>{Err("SQL source requires an explicit binding".into())},physical:Some(store),physical_columns:BTreeMap::new(),active_bindings:BTreeSet::new(),expressions:Expressions::standalone(),plans:vec![],nominal_plans:BTreeMap::new(),cells:BTreeMap::new(),active:BTreeSet::new(),native:None,needs_owned_population:false,pullbacks:vec![]};
     let (formula,value)=view.load(cell)?;
     let source=match value.value {
         Value::Set{source:Some(source),..}=>view.source(cell,&formula,&source)?,
@@ -96,14 +96,14 @@ pub(crate) fn dimension(store:&crate::storage::Store,cell:&CellId,columns:Vec<(S
     Ok(crate::sql::Graph{version:1,expressions:view.expressions,plans:view.plans,entries,source,row_plan:None,export_grouping:false,grouping,dialect:"snowflake".into()})
 }
 pub(crate) fn metric(store:&crate::storage::Store,cell:&CellId)->Result<crate::sql::Graph> {
-    let mut view=View{fetch:|id:&CellId|->Result<(CellFormula,Completed)> {Ok((store.cell_formula(id)?.ok_or("missing SQL input formula")?,store.cell_result_required(id)?))},binding:|_:&CellId,_:&Type|->Result<model::Plan>{Err("SQL source requires an explicit binding".into())},physical:Some(store),physical_columns:BTreeMap::new(),active_bindings:BTreeSet::new(),expressions:Expressions::standalone(),plans:vec![],nominal_plans:BTreeMap::new(),cells:BTreeMap::new(),active:BTreeSet::new(),native:None,needs_owned_cube:false,pullbacks:vec![]};
+    let mut view=View{fetch:|id:&CellId|->Result<(CellFormula,Completed)> {Ok((store.cell_formula(id)?.ok_or("missing SQL input formula")?,store.cell_result_required(id)?))},binding:|_:&CellId,_:&Type|->Result<model::Plan>{Err("SQL source requires an explicit binding".into())},physical:Some(store),physical_columns:BTreeMap::new(),active_bindings:BTreeSet::new(),expressions:Expressions::standalone(),plans:vec![],nominal_plans:BTreeMap::new(),cells:BTreeMap::new(),active:BTreeSet::new(),native:None,needs_owned_population:false,pullbacks:vec![]};
     let (formula,value)=view.load(cell)?;
     let Value::Metric(plan)=value.value else{return Err("SQL entry is not a metric".into())};
     let source=view.source(cell,&formula,&plan.source)?;let expression=view.cell(cell)?;
     Ok(crate::sql::Graph{version:1,expressions:view.expressions,plans:view.plans,entries:vec![crate::sql::Entry{name:"value".into(),expression}],source,row_plan:None,export_grouping:false,grouping:None,dialect:"snowflake".into()})
 }
 /// Same owned AST traversal, allocating only transport views of immutable data.
-/// A cube encountered inside a nominal expression keeps the entire view cell-backed.
+/// A cube or ranked category population keeps the entire view cell-backed.
 pub(crate) fn native(
     cell: &CellId,
     fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
@@ -119,7 +119,7 @@ pub(crate) fn native(
         cells: BTreeMap::new(),
         active: BTreeSet::new(),
         native: Some(allocate),
-        needs_owned_cube: false,
+        needs_owned_population: false,
         pullbacks: Vec::new(),
         physical: None,
         physical_columns: BTreeMap::new(),
@@ -137,7 +137,7 @@ pub(crate) fn native(
         let formula = match plan { Some(plan) => view.expression(cell, &formula, plan)?, None => expression };
         Ok(Some(Native { expression, formula, source }))
     })();
-    if view.needs_owned_cube { Ok(None) } else { result }
+    if view.needs_owned_population { Ok(None) } else { result }
 }
 /// A transient lowering substitution, never a stored cell or type decision.
 #[derive(Clone, Copy)]
@@ -156,7 +156,7 @@ struct View<'a, R, B> {
     fetch: R,
     binding: B,
     native: Option<&'a mut dyn FnMut(crate::formula::Expression) -> Result<usize>>,
-    needs_owned_cube: bool,
+    needs_owned_population: bool,
     expressions: Expressions,
     plans: Vec<model::Plan>,
     nominal_plans: BTreeMap<String, usize>,
@@ -268,10 +268,19 @@ where
                 self.lookup(&function, &receiver, lookup)
             }
             Expr::Node(mut node) => {
-                if let crate::formula::Expression::Window { meta, .. } = node.as_mut() {
-                    if let Some(population) = meta.source_type.take() {
-                        return self.window(owner, formula, population, Expr::Node(node));
+                let population = match node.as_mut() {
+                    crate::formula::Expression::Window { meta, .. } => meta.source_type.take(),
+                    crate::formula::Expression::Top { input_source, .. } => {
+                        if self.native.is_some() {
+                            self.needs_owned_population = true;
+                            return Err("ranked categories require an owned population view".into());
+                        }
+                        input_source.take()
                     }
+                    _ => None,
+                };
+                if let Some(population) = population {
+                    return self.window(owner, formula, population, node);
                 }
                 if let crate::formula::Expression::Call { name, arguments, .. } = node.as_ref() {
                     if (name.starts_with("tuple_left_") || name.starts_with("tuple_right_")) && arguments.len() == 1 {
@@ -484,7 +493,7 @@ where
         owner: &CellId,
         formula: &CellFormula,
         population: Source,
-        expression: ExpressionPlan,
+        window: Box<crate::formula::Expression<ExpressionPlan, Source, Source>>,
     ) -> Result<usize> {
         use crate::formula::{Expression, Metadata};
         let source = self.source(owner, formula, &population)?;
@@ -496,10 +505,17 @@ where
         // Compute the window on its own population, then use fact identity to
         // carry its value through filters, aggregate consumers and composition.
         let parent = self.expression(owner, formula, identity.clone())?;
-        let (key, value) = self.independent(|view| {
+        let (key, value, source) = self.independent(|view| {
             let key = view.expression(owner, formula, identity)?;
-            let value = view.expression(owner, formula, expression)?;
-            Ok((key, value))
+            if let Expression::Top { value, by, other, limit, .. } = *window {
+                let category = view.expression(owner, formula, value)?;
+                let score = view.expression(owner, formula, by)?;
+                let fallback = view.expression(owner, formula, other)?;
+                view.rank_categories(source, key, category, score, fallback, limit)
+            } else {
+                let value = view.expression(owner, formula, Expr::Node(window))?;
+                Ok((key, value, source))
+            }
         })?;
         self.allocate(Expression::MetricRelation {
             meta: Metadata { name: Some("window".into()), ..Default::default() },
@@ -508,6 +524,41 @@ where
             value,
             value_source: FormulaSource::Data(Box::new(source)),
         })
+    }
+    fn rank_categories(
+        &mut self,
+        population: model::Source,
+        identity: usize,
+        category: usize,
+        score: usize,
+        fallback: usize,
+        limit: u64,
+    ) -> Result<(usize, usize, model::Source)> {
+        use crate::formula::Expression;
+        // Evaluate each operand at the receiver grain before grouping its
+        // category. This also preserves filters and already grouped inputs.
+        let id = self.plan("result", Some(population), None, None, identity)?;
+        let plan = &mut self.plans[id - 1];
+        plan.name = "RankedRows".into();
+        for (name, expression) in [("category", category), ("score", score), ("fallback", fallback)] {
+            plan.schema.push(model::Column {
+                name: name.into(), kind: "variant".into(), nullable: true,
+                expression: Some(expression), ..Default::default()
+            });
+        }
+        let mut column = |name: &str| self.allocate(Expression::Field {
+            meta: Default::default(), plan: id, name: name.into(),
+        });
+        let key = column("value")?;
+        let value = column("category")?;
+        let by = column("score")?;
+        let other = column("fallback")?;
+        let source = model::Source { tag: "plan".into(), id: Some(id), ..Default::default() };
+        let value = self.allocate(Expression::Top {
+            meta: Default::default(), value, by, other, limit,
+            input_source: Some(FormulaSource::Data(Box::new(source.clone()))),
+        })?;
+        Ok((key, value, source))
     }
     fn lookup(&mut self, function: &CellId, receiver: &CellId, lookup: Lookup) -> Result<usize> {
         use crate::formula::{Expression, Metadata};
@@ -810,7 +861,7 @@ where
     }
     fn cube_population(&mut self, owner: &CellId, formula: &CellFormula, source: &Source) -> Result<model::Source> {
         if self.native.is_some() {
-            self.needs_owned_cube = true;
+            self.needs_owned_population = true;
             return Err("cube requires an owned population view".into());
         }
         let key = self.source_key(source, formula)?;

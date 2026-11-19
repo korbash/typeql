@@ -460,9 +460,6 @@ impl ScalarKind {
     pub(crate) fn builtin(self) -> &'static str {
         match self { Self::Nil => "Null", Self::Boolean => "Bool", Self::Number => "Number", Self::String => "String" }
     }
-    pub(crate) fn name(self) -> &'static str {
-        match self { Self::Nil => "nil", Self::Boolean => "boolean", Self::Number => "number", Self::String => "string" }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

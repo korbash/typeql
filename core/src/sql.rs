@@ -1060,8 +1060,9 @@ impl Compiler {
         ];
         lines.extend(self.joins(&inner)?);
         lines.extend([
+            format!("WHERE {value} IS NOT NULL"),
             format!("GROUP BY {value}"),
-            format!("ORDER BY SUM({by}) DESC NULLS LAST"),
+            format!("ORDER BY SUM({by}) DESC NULLS LAST, {value} ASC"),
             format!("LIMIT {}", e.value(crate::formula::Field::Limit)),
         ]);
         let candidates = self.cte(&lines.join("\n"), Some("top"));
@@ -1458,6 +1459,40 @@ impl Compiler {
         }
         Ok(tail)
     }
+    fn grouped_projections(&mut self, entries: &[Entry], mut dimensions: Vec<Id>) -> Result<Vec<Id>> {
+        if dimensions.is_empty() {
+            return Ok(dimensions);
+        }
+        let mut keys = HashSet::new();
+        for dimension in &dimensions {
+            if self.expr(*dimension)?.tag() == "cube" {
+                return Ok(dimensions);
+            }
+            keys.insert(self.key(*dimension)?);
+        }
+        let mut visited = HashSet::new();
+        let mut added = HashSet::new();
+        let mut pending = entries.iter().rev().map(|entry| entry.expression).collect::<Vec<_>>();
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            match self.expr(id)? {
+                Expression::Aggregate { .. } => (),
+                Expression::MetricRelation { parent, .. } if keys.contains(&self.key(parent)?) => {
+                    // A single-valued lookup from an existing group key is
+                    // constant within the group. Snowflake still requires
+                    // its projected column in the grouping clause.
+                    let key = self.key(id)?;
+                    if !keys.contains(&key) && added.insert(key) {
+                        dimensions.push(id);
+                    }
+                }
+                _ => pending.extend(self.children(id)?.into_iter().rev()),
+            }
+        }
+        Ok(dimensions)
+    }
     fn flat(
         &mut self,
         entries: Vec<Entry>,
@@ -1522,6 +1557,7 @@ impl Compiler {
         if columns.is_empty() {
             columns.push("1 AS \"__row\"".into());
         }
+        let dimensions = self.grouped_projections(&entries, dimensions)?;
         let tail = self.tail(&dimensions, &mut renderer, &aggregates)?;
         self.select(columns, input, &alias, &renderer, tail)
     }

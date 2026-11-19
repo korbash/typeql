@@ -57,6 +57,22 @@ describe('Built-in dimensions and temporal precision',function()
       expect.raises('lag offset must be a positive integer',function() return Event.id:lag{order_by=Event.id,offset=offset} end)
     end
   end)
+  it('constructs top category labels without semantic barriers',function()
+    local ns=tq.namespace('OwnedTopCategories')
+    ns.Reading=tq.dimension(tq.Integer)
+    local Reading=ns.Reading.with_namespace(ns)
+    Reading:declare('category',tq.String | nil)
+    Reading:declare('score',tq.Number | nil)
+    local native=require('typeql.native')
+    local before=native.transport_totals().construction_barriers
+    local filled,nullable=native.construction_scope(function()
+      return Reading.category:top{by=Reading.score,other='Other'},
+             Reading.category:top{by=Reading.score,limit=2}
+    end)
+    expect.equal(native.transport_totals().construction_barriers,before)
+    expect.truthy(S.equal(tq.type_of(filled),tq.String))
+    expect.truthy(S.equal(tq.type_of(nullable),tq.String | nil))
+  end)
   it('models refinements and overlapping calendar boundaries',function()
     expect.truthy(tq.is_subtype(tq.Year,tq.Month))
     expect.truthy(tq.is_subtype(tq.Day,tq.Minute))

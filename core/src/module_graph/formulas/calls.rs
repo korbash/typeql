@@ -102,7 +102,7 @@ impl Graph {
             || method == "contains" && self.range_parameter(&callee)?
             || matches!(method, "at" | "asof" | "inverse" | "coalesce" | "case" | "choose" | "is" | "is_not" | "cube" | "parameter")
             || crate::semantic_plan::aggregate::is_method(method) || crate::semantic_plan::dates::is_method(method)
-            || crate::semantic_plan::saved::is_window_method(method)
+            || crate::semantic_plan::saved::is_window_method(method) || method == "top"
         {
             return Ok(false);
         }

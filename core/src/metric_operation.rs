@@ -13,24 +13,12 @@ pub(crate) enum Operation {
     // Only the unported SDK membership/witness adapter uses this typed choice.
     #[serde(skip_deserializing)]
     Choose,
-    Top,
 }
 impl Operation {
     pub(crate) fn parse(name: &str) -> Result<Self> {
         use serde::Deserialize;
         Self::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(name))
             .map_err(|e| crate::CoreError::Invalid(format!("invalid builtin operation: {e}")))
-    }
-    fn name(self) -> &'static str {
-        match self {
-            Self::Compare => "compare",
-            Self::Unary => "unary",
-            Self::Boolean => "boolean",
-            Self::NullCheck => "null_check",
-            Self::Call => "call",
-            Self::Choose => "choose",
-            Self::Top => "top",
-        }
     }
 }
 #[derive(Clone)]
@@ -70,51 +58,6 @@ impl Operand {
             false_refinements: m.false_refinements.clone(),
         })
     }
-    pub(crate) fn node(&self, key: &str) -> Option<usize> {
-        if key == "formula" {
-            self.formula
-        } else {
-            self.expression
-        }
-    }
-}
-fn builtin(s: &Value, name: &str) -> Result<Value> {
-    s["builtins"][name]
-        .as_str()
-        .map(|v| json!(v))
-        .ok_or_else(|| crate::CoreError::Invalid(format!("missing builtin {name}")))
-}
-fn kind(t: &Value, _s: &Value) -> Result<Value> {
-    crate::sets::with_wire(|e| {
-        Ok(json!(crate::semantics::storage_kind(
-            e,
-            t.as_str().ok_or("missing metric type")?
-        )?))
-    })
-}
-fn scalar(m: &Operand, name: &str) -> Result<()> {
-    crate::metrics::require_scalar(m.shape, name)
-}
-fn check_kind(m: &Operand, accepted: &str, name: &str, s: &Value) -> Result<()> {
-    scalar(m, name)?;
-    crate::metrics::require_kind(
-        kind(&json!(m.dtype), s)?.as_str().unwrap(),
-        &[accepted],
-        &m.dtype,
-        name,
-    )
-}
-fn compatible(a: &Operand, b: &Operand, name: &str, s: &Value) -> Result<()> {
-    compatible_type(&a.dtype, b, name, s)
-}
-fn compatible_type(dtype: &str, b: &Operand, name: &str, s: &Value) -> Result<()> {
-    crate::metrics::require_compatible(
-        kind(&json!(dtype), s)?.as_str().unwrap(),
-        kind(&json!(b.dtype), s)?.as_str().unwrap(),
-        dtype,
-        &b.dtype,
-        name,
-    )
 }
 pub(crate) fn source(m: &Operand) -> Result<Value> {
     crate::context::with(|c| {
@@ -128,21 +71,9 @@ fn argument(
     expected: Option<&Value>,
     receiver: &Operand,
     s: &Value,
-    anchor: bool,
 ) -> Result<Operand> {
     if a["handle"].is_u64() {
-        let mut m = Operand::metric(&a["handle"])?;
-        if anchor {
-            let tag = crate::arena::node(m.expression.ok_or("missing expression")?)?["tag"].clone();
-            let anchored = crate::metrics::evaluate(
-                &json!({"method":"ensure_source","left":source(&m)?,"right":source(receiver)?,"has_expected":true,"expression_tag":tag}),
-            )?;
-            if anchored == true {
-                m.source = receiver.source.clone();
-                m.source_id = receiver.source_id;
-            }
-        }
-        return Ok(m);
+        return Operand::metric(&a["handle"]);
     }
     let kind = crate::semantic_plan::LiteralKind::parse(a["kind"].as_str().unwrap_or(""))?;
     let plan = crate::sets::with_wire(|engine| {
@@ -170,17 +101,6 @@ fn argument(
         false_refinements: Vec::new(),
     })
 }
-fn nullable(policy: &str, values: &[Operand]) -> Result<Value> {
-    let selected = values.iter().enumerate().filter(|(i, _)| match policy {
-        "fallbacks" => *i > 0,
-        _ => true,
-    });
-    Ok(json!(if policy == "all" {
-        selected.clone().all(|(_, v)| v.nullable)
-    } else {
-        selected.clone().any(|(_, v)| v.nullable)
-    }))
-}
 pub(crate) fn apply(
     operation: Operation,
     receiver: u64,
@@ -191,145 +111,11 @@ pub(crate) fn apply(
 ) -> Result<Value> {
     crate::set_requests::evaluate(s)?;
     let receiver = Operand::from_id(receiver)?;
-    if let Some(basic)=basic::operation(operation,options)? {return basic::apply(basic,&receiver,args,s,public);}
-    let name = operation.name();
-    scalar(&receiver, name)?;
-    let mut parents = vec![receiver.clone()];
-    let returns = options["returns"]
-        .as_str()
-        .map(|v| json!(v))
-        .unwrap_or_else(|| json!(receiver.dtype));
-    let refinements = json!({"true":[],"false":[]});
-    let mut nodes = serde_json::Map::new();
-    let source_id = receiver.source_id;
-    let source_handle = receiver.source.clone();
-    let group_refs = Value::Null;
-    match operation {
-        Operation::Compare | Operation::Unary | Operation::Boolean | Operation::NullCheck | Operation::Call => unreachable!("basic operations use the typed kernel"),
-        Operation::Choose => unreachable!("SDK choice uses the typed kernel"),
-        Operation::Top => {
-            let by = argument(&args[0], None, &receiver, s, true)?;
-            let other = argument(&args[1], Some(&json!(receiver.dtype)), &receiver, s, true)?;
-            check_kind(&by, "number", "top by", s)?;
-            compatible(&receiver, &other, "top other", s)?;
-            let limit = options["limit"]
-                .as_u64()
-                .filter(|v| *v > 0)
-                .ok_or("top limit must be a positive integer")?;
-            nodes.insert("limit".into(), json!(limit));
-            parents.extend([by, other]);
-        }
-    }
-    let limit = nodes.remove("limit");
-
-    for key in ["expression", "formula"] {
-        let ids: Vec<_> = parents.iter().map(|m| json!(m.node(key))).collect();
-        let value = json!(receiver.node(key));
-        let node = match operation {
-            Operation::Compare | Operation::Unary | Operation::Boolean | Operation::NullCheck | Operation::Call => unreachable!("basic operations use the typed kernel"),
-            Operation::Choose => unreachable!("SDK choice uses the typed kernel"),
-            Operation::Top => {
-                json!({"tag":"top","value":value,"by":ids[1],"other":ids[2],"limit":limit,"input_source":json!(receiver.source)})
-            }
-        };
-        nodes.insert(key.into(), node);
-    }
-    let parent_ids: Vec<_> = parents.iter().filter_map(|m| m.id).collect();
-    let mut scalar_request = s.clone();
-    scalar_request["method"] = json!("scalar_result");
-    scalar_request["left"] = returns;
-    let nullable_value = nullable("any", &parents)?;
-    let draft = crate::metric_create::Draft {
-        source: source_handle.clone(),
-        source_id: Some(source_id),
-        nullable: nullable_value.as_bool(),
-        parents: parent_ids.clone(),
-        true_refinements: serde_json::from_value(refinements["true"].clone())
-            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?,
-        false_refinements: serde_json::from_value(refinements["false"].clone())
-            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?,
-        ..Default::default()
-    };
-    let mut result = crate::metric_create::create(
-        &json!({"scalar":scalar_request,"expression":nodes["expression"],"formula":nodes["formula"]}),
-        draft,
-    )?;
-    result["parents"] = json!(parent_ids);
-    result["source_id"] = json!(source_id);
-    result["source"] = if source_handle["_runtime"].is_number() {
-        source_handle
-    } else {
-        crate::context::with(|c| c.catalog.borrow().sources.handle(source_id))
-    };
-    if source_id != receiver.source_id {
-        result["source_data"] =
-            crate::context::with(|c| c.catalog.borrow().sources.expand(source_id))?;
-    }
-    result["group_refs"] = group_refs;
-    result["refinements"] = refinements;
-    if let Some(public) = public {
-        let metric = crate::catalog::metric_data(result["id"].as_u64().unwrap())?;
-        result["public"] = public_result(public, s, &metric)?;
-    }
-    Ok(result)
+    let operation = basic::operation(operation, options)?;
+    basic::apply(operation, &receiver, args, s, public)
 }
 
-pub(crate) enum PublicArgument {
-    Typed { dtype: String },
-    Literal { kind: String, value: Value },
-}
 pub(crate) struct PublicOperation {
-    pub receiver: String,
     pub name: String,
-    pub arguments: Vec<PublicArgument>,
     pub precision: Option<Value>,
-    pub literal_type: Option<String>,
-    pub literal_null: Option<bool>,
-}
-fn public_result(
-    operation: PublicOperation,
-    s: &Value,
-    metric: &crate::catalog::Metric,
-) -> Result<Value> {
-    let mut public = s.clone();
-    public["left"] = json!(operation.receiver);
-    public["name"] = json!(operation.name);
-    public["method"] = json!("temporal_operation");
-    public["raw_type"] = json!(metric.returns);
-    let temporal = crate::set_requests::evaluate(&public)?["value"].clone();
-    let mut arguments = Vec::new();
-    for argument in operation.arguments {
-        arguments.push(match argument {
-            PublicArgument::Typed { dtype } => json!(dtype),
-            PublicArgument::Literal { kind, value } => {
-                let carrier=match kind.as_str() { "nil"=>"Null", "boolean"=>"Bool", "number"=>"Number", "string"=>"String", v=>return Err(format!("invalid public literal kind {v}").into()) };
-                if carrier=="Null" { builtin(s,carrier)? } else {
-                    crate::set_requests::evaluate(&json!({"method":"literal","left":builtin(s,carrier)?,"value":value,"null":s["null"]}))?["value"]["type"].clone()
-                }
-            }
-        });
-    }
-    public["method"] = json!("operation_type");
-    public["arguments"] = json!(arguments);
-    public["temporal_type"] = temporal;
-    public["integer"] = builtin(s, "Integer")?;
-    public["nullable"] = json!(metric.nullable);
-    public["precision"] = json!(operation.precision);
-    public["literal_type"] = json!(operation.literal_type);
-    public["literal_null"] = json!(operation.literal_null);
-    let inferred = if matches!(
-        public["name"].as_str(),
-        Some("choose" | "coalesce")
-    ) {
-        json!(metric.returns)
-    } else {
-        crate::set_requests::evaluate(&public)?["value"].clone()
-    };
-    public["method"] = json!("scalar_result");
-    public["left"] = if inferred.is_null() {
-        json!(metric.returns)
-    } else {
-        inferred
-    };
-    crate::set_requests::evaluate(&public)
 }

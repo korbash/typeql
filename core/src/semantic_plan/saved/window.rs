@@ -37,20 +37,7 @@ impl Evaluator {
             let offset = if offset.is_null() || offset["kind"] == "nil" {
                 1
             } else {
-                let invalid = "lag offset must be a positive integer";
-                let value = &offset["value"];
-                value
-                    .as_u64()
-                    .or_else(|| {
-                        value
-                            .as_f64()
-                            .filter(|value| {
-                                *value >= 1. && *value < u64::MAX as f64 && value.fract() == 0.
-                            })
-                            .map(|value| value as u64)
-                    })
-                    .filter(|value| *value > 0)
-                    .ok_or(invalid)?
+                positive_integer(&offset["value"]).ok_or("lag offset must be a positive integer")?
             };
             vec![Expr::Node(Box::new(Expression::Literal {
                 meta: Metadata::default(),

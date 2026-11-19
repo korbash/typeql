@@ -26,6 +26,15 @@ mod name_cycles;
 mod implementation;
 mod support;
 mod window;
+mod top;
+
+fn positive_integer(value: &serde_json::Value) -> Option<u64> {
+    value.as_u64().or_else(|| {
+        value.as_f64().filter(|value| {
+            *value >= 1. && *value < u64::MAX as f64 && value.fract() == 0.
+        }).map(|value| value as u64)
+    }).filter(|value| *value > 0)
+}
 
 pub(crate) fn is_window_method(method: &str) -> bool {
     matches!(method, "row_number" | "lag")
@@ -93,6 +102,7 @@ impl Evaluator {
             "call" if formula.literals["method"]=="at" => self.application_call(formula,&mut fetch),
             "call" if matches!(formula.literals["method"].as_str(), Some("asof" | "inverse")) => self.lookup_call(formula, &mut fetch),
             "call" if formula.literals["method"].as_str().is_some_and(is_window_method) => self.window(formula, &mut fetch),
+            "call" if formula.literals["method"] == "top" => self.top(formula, &mut fetch),
             "unary" | "call" => self.basic(formula,&mut fetch),
             "metric-family" => self.metric_family(formula,&mut fetch),
             "scope" | "lookup-read" | "set" | "set-expression" | "dimension" | "source-field" | "identity-field" | "identity-representation" | "literal" | "formula" | "namespace" | "code-export" | "composition" | "member" => self.declaration(formula, &mut fetch),

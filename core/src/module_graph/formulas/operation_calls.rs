@@ -45,39 +45,12 @@ impl Graph {
             .as_str()
             .unwrap_or("any")
             .to_owned();
-        let basic=crate::semantic_plan::basic::method(name,&kind,args.len());
-        let (operation, options) = if let Some(basic)=basic {
-            if basic.default_zero && args.is_empty() {args=vec![json!({"kind":"number","value":0})];}
-            basic.operation.transport()
-        } else {match name {
-            "top" => {
-                let entries = arguments.first().and_then(|argument| argument.entries()).ok_or("top expects options")?;
-                args.clear();
-                for name in ["s:by", "s:other"] {
-                    let entry = entries.get(name);
-                    args.push(if let Some(reference) = entry.and_then(LuaArgument::reference) {
-                        json!({"handle":self.expression_for(reference.clone())?.raw})
-                    } else {
-                        json!(entry.and_then(LuaArgument::scalar).cloned().unwrap_or_else(ScalarSyntax::null))
-                    });
-                }
-                let limit = entries.get("s:limit").and_then(LuaArgument::scalar).and_then(|value| value.datum().as_u64()).unwrap_or(10);
-                ("top", json!({"limit":limit}))
-            }
-            _ => return Err(format!("unimplemented method {name}").into()),
-        }};
-        let public_args = arguments.iter().filter_map(|argument| {
-            use crate::metric_operation::PublicArgument;
-            if let Some(reference) = argument.reference() {
-                self.expression_for(reference.clone()).ok().map(|value| PublicArgument::Typed { dtype: value.dtype })
-            } else if let Some(value) = argument.scalar() {
-                if let Some(dtype) = &value.dtype {
-                    self.project_type(dtype.clone()).ok().map(|dtype| PublicArgument::Typed { dtype })
-                } else {
-                    Some(PublicArgument::Literal { kind: value.kind.name().into(), value: value.datum() })
-                }
-            } else { None }
-        }).collect::<Vec<_>>();
+        let basic = crate::semantic_plan::basic::method(name, &kind, args.len())
+            .ok_or_else(|| format!("unimplemented method {name}"))?;
+        if basic.default_zero && args.is_empty() {
+            args.push(json!({"kind":"number","value":0}));
+        }
+        let (operation, options) = basic.operation.transport();
         let response = crate::metric_operation::apply(
             crate::metric_operation::Operation::parse(operation)?,
             callee.raw,
@@ -85,17 +58,13 @@ impl Graph {
             &options,
             &semantics,
             Some(crate::metric_operation::PublicOperation {
-                receiver: callee.dtype.clone(),
                 name: name.into(),
-                arguments: public_args,
                 precision: (name == "round").then(|| {
                     arguments
                         .first()
                         .and_then(|argument| argument.scalar()).map(ScalarSyntax::datum)
                         .unwrap_or(json!(0))
                 }),
-                literal_type: None,
-                literal_null: None,
             }),
         )?;
         let raw = integer(&response["id"])?;

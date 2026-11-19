@@ -2868,7 +2868,7 @@ Lua-тесты использовали TMPDIR в app/target. Полный relea
 | `builtin_dimensions_spec`: `preserves refined columns through queries, enumeration and windows` | Включён как `preserves refined columns through grouped queries and windows`. Исходный счётчик имеет Integer \| Null, публикация на населённых группах — Integer. Сохранены Hour, nullable `lag` и арифметика с ним. Перечисление перенесено на сохранённый display в `saved_group_and_cube_windows_order_population_keys`, который проверяет тип Day, колонки и nullable. |
 | `sql_fixtures`: `row_number`, `row_number_filtered`, `window_filter` | Точные строки выполняет `saved_row_windows_keep_grain_under_display_and_predicate_filters`. Повторяющийся видимый id сохранён у двух различных фактов с явными обратимыми ключами. Отфильтрованный id=2 сохраняет позицию 3. Предикат по `lag` пропускает две строки. Отдельно проверены nullable-значение, смещение 2 и тождественный SQL двух независимых моделей. |
 | `sql_fixtures`: `window`, `window_cube` | `saved_group_and_cube_windows_order_population_keys` выполняет точные значения `lag` на дневных группах и уровнях куба, созданных с явной привязкой. Snowflake SQL содержит `GROUPING` и `LAG`. Для куба проверяются роли, transport identity и строки каждого уровня через SQLite. |
-| `sql_fixtures`: `top`, `top_cube` | Открытый контракт. Историческое ожидание `Other = 15` включает 5 от строки с null-ссылкой и трактует строковый литерал `"Other"` как факт номинального `Sensor`. Нужен выбор контракта для категории, ключа группировки и null. |
+| `sql_fixtures`: `top`, `top_cube` | Перенесены в `saved_top_ranks_summed_categories_and_labels_every_original_row`: активные группы `s1 = 40`, `Other = 15`, итог куба `55`. Исходная фикстура использует строковый ключ `Reading.sensor.id` для совместимости с явно заданным `Other`. |
 | Динамические SQL-эталоны `golden_spec` | Остаются `keeps relation stable through the public DSL`, `keeps union stable through the public DSL`, `keeps metric_relation stable through the public DSL`. Сохранены исходные файлы `spec/golden/*.sql`. |
 | Команда `typeql-check spec.sql_suite` | Остаётся отсрочка `step 5: direct fixture construction fails in import_sql_fixtures import with an unresolved native project reference; restore owned import/physical fixture construction`. Точные сценарии окон теперь выполняются через `declarations_api`. |
 
@@ -2890,3 +2890,66 @@ Lua-тесты использовали TMPDIR в app/target. Полный relea
 `declarations_api` (92 теста) и `spec/run.lua` (90 тестов, 60 пропусков).
 Пять сценариев окон выполнены через SQLite. Полный release/editor gate
 передан очереди интеграции.
+
+## Ранжирование категорий `:top` в сохранённых формулах шага 5
+
+`:top{by, limit, other}` группирует исходные факты по ненулевому ключу
+категории, упорядочивает категории по `SUM(by) DESC NULLS LAST` и по самому
+ключу при равном счёте. Выбранные категории сохраняют ключ на каждой
+исходной строке, остальные получают заданный `other` или null. Результат
+имеет исходный grain. Совместимость `other` проверяется по типу ключа,
+включая номинальную идентичность. Rust сохраняет формулу и использует
+существующие Top IR и SQL. Удалена прежняя ветка нативного построения.
+
+`saved_top_ranks_summed_categories_and_labels_every_original_row` проверяет
+`A, A, Other` для покупок `60, 60, 100`, группы `120` и `100`, итог `220`.
+Проверки используют фактические строки в SQLite и Snowflake SQL. Также проверены
+равные суммы, исходная строка с null-ключом и суммой выше лидера, вход с
+фильтром, уже сгруппированный вход и исключение отсутствующих ключей
+до всех уровней куба. `saved_top_requires_a_compatible_fallback_and_positive_limit`
+исполняет номинальный `other` из явного свойства, проверяет тип ссылки
+и диагностирует строковый литерал для номинальной категории, неверный
+`limit` и нечисловой `by`. Lua-тест
+`constructs top category labels without semantic barriers` проверяет
+нулевое число барьеров, необязательный `limit` и типы при наличии и
+отсутствии `other`.
+
+Обычная группировка на Gate 201 воспроизводила отдельный дефект SQL:
+
+```lua
+local total = Reading.value:sum { by = Reading.day }
+local rows = tq.defined(total)
+local out = rows.with_namespace(tq.file_namespace('output'))
+out.day = rows:fact()
+out.value = total
+out.previous = out.value:lag { order_by = out.day }
+return out
+```
+
+Обычный `out.value` и вариант с `lag` проецировали значение из
+`LEFT JOIN` вне `GROUP BY`. Общий SQL-компилятор добавляет проекцию
+скалярного lookup в `GROUP BY`, если его аргумент совпадает с уже
+существующим ключом группы. Значение lookup постоянно для этого ключа,
+поэтому сохраняются состав и кратность исходных групп. Для куба действуют
+его структурные оси. Проверка Snowflake AST сверяет проекцию и группировку
+в обычных группах, а SQLite сравнивает точные строки для обычного
+агрегата, `lag` и `:top`.
+
+Остаются 56 статических Lua-отсрочек шага 5, динамические эталоны
+`keeps relation stable through the public DSL`,
+`keeps union stable through the public DSL` и
+`keeps metric_relation stable through the public DSL`.
+Команда `typeql-check spec.sql_suite` остаётся отложена из-за legacy
+`import_sql_fixtures`. Эталоны редактора, их пороги и SQL-эталоны сохранены.
+
+| `typeql-dev metrics` | Gate 201 | Сохранённый `:top` |
+|---|---:|---:|
+| Production Rust LOC | 58 283 | 58 242 |
+| Test Rust LOC | 24 086 | 24 393 |
+| Lua SDK LOC | 5 937 | 5 937 |
+| Статические ignore/skip | 76 | 76 |
+
+На соответствующем debug LSP прошли `cargo check --tests`, `declarations_api`
+(94 теста) и `spec/run.lua` (91 тест, 60 пропусков). CLI `sql --json` и
+Explorer возвращают одинаковые SQL и параметры. Проверка диалекта использует
+Snowflake AST, выполнение строк использует SQLite.

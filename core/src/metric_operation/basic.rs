@@ -8,9 +8,9 @@ fn operator(value: &Value) -> Result<Operator> {
 pub(super) fn operation(
     operation: Operation,
     options: &Value,
-) -> Result<Option<kernel::Operation>> {
+) -> Result<kernel::Operation> {
     use kernel::Operation as B;
-    Ok(Some(match operation {
+    Ok(match operation {
         Operation::Choose => B::Choose,
         Operation::Compare => B::Compare(operator(&options["operator"])?),
         Operation::Unary => B::Unary(operator(&options["operator"])?),
@@ -23,8 +23,7 @@ pub(super) fn operation(
                 .into(),
             returns: options["returns"].as_str().map(|key| crate::sets::with_wire(|wire| wire.dtype(key))).transpose()?,
         },
-        _ => return Ok(None),
-    }))
+    })
 }
 fn input(m: &Operand) -> Result<kernel::Input<usize, Value, String, String>> {
     let node = m.expression.ok_or("missing expression")?;
@@ -91,7 +90,7 @@ pub(super) fn apply(
         let previous = parents.get(1).map(|p| crate::sets::with_wire(|wire| wire.dtype(&p.dtype))).transpose()?;
         let expected = kernel::argument_type(&operation, &receiver_input.value.dtype, position, previous.as_ref(), &types)?
             .as_ref().map(crate::semantic_plan::Type::wire_key).transpose()?.map(Value::String);
-        parents.push(argument(arg, expected.as_ref(), receiver, s, false)?);
+        parents.push(argument(arg, expected.as_ref(), receiver, s)?);
     }
     let arguments = parents[1..].iter().map(input).collect::<Result<Vec<_>>>()?;
     let output: kernel::Output<_, _, usize, crate::formula::FormulaSource, _> = kernel::apply(

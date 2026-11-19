@@ -63,6 +63,17 @@ ranked.previous=Reading.optional_value:lag{partition_by=Reading.sensor,order_by=
 ranked.two_back=Reading.optional_value:lag{partition_by=Reading.sensor,order_by=order,offset=2}
 return ranked
 "#;
+const WINDOW_PLAIN_GROUP: &str = r#"
+local tq=require('typeql')
+local Reading=require('demo.readings')
+local total=Reading.value:sum{by=Reading.day}
+local rows=tq.defined(total)
+local out=rows.with_namespace(tq.file_namespace('output'))
+out.day=rows:fact()
+out.value=total
+return out
+"#;
+
 const WINDOW_GROUP_MODEL: &str = r#"
 local tq=require('typeql')
 local Reading=require('demo.readings')
@@ -147,13 +158,69 @@ return count
     );
 }
 
+fn assert_sql_groups_projected_lookups(sql: &str) {
+    use sqlparser::{
+        ast::{Expr, GroupByExpr, Query, SelectItem, SetExpr, Statement},
+        dialect::SnowflakeDialect,
+        parser::Parser,
+    };
+
+    fn check(query: &Query, checked: &mut usize) {
+        if let Some(with) = &query.with {
+            for cte in &with.cte_tables {
+                check(&cte.query, checked);
+            }
+        }
+        let SetExpr::Select(select) = query.body.as_ref() else {
+            return;
+        };
+        let GroupByExpr::Expressions(keys, _) = &select.group_by else {
+            return;
+        };
+        if keys.is_empty() {
+            return;
+        }
+        for item in &select.projection {
+            let SelectItem::ExprWithAlias {
+                expr: Expr::CompoundIdentifier(parts),
+                ..
+            } = item
+            else {
+                continue;
+            };
+            if parts.last().is_some_and(|part| part.value == "__value") {
+                assert!(
+                    keys.contains(&Expr::CompoundIdentifier(parts.clone())),
+                    "{select}"
+                );
+                *checked += 1;
+            }
+        }
+    }
+
+    let mut statements = Parser::parse_sql(&SnowflakeDialect {}, sql).unwrap();
+    let Statement::Query(query) = statements.pop().unwrap() else {
+        panic!("expected a query")
+    };
+    let mut checked = 0;
+    check(&query, &mut checked);
+    assert!(
+        checked > 0,
+        "fixture must project a lookup in a grouped SQL block"
+    );
+}
+
 #[test]
 fn saved_group_and_cube_windows_order_population_keys() {
-    let group_entry = WINDOW_GROUP_MODEL.replace("return out", "require('demo.cube')\nreturn out");
+    let group_entry = WINDOW_GROUP_MODEL.replace(
+        "return out",
+        "require('demo.cube')\nrequire('demo.plain')\nreturn out",
+    );
     let model = Model::new(&[
         ("demo/model.lua", &group_entry),
         ("demo/readings.lua", WINDOW_READINGS),
         ("demo/cube.lua", WINDOW_CUBE_MODEL),
+        ("demo/plain.lua", WINDOW_PLAIN_GROUP),
     ]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
@@ -180,6 +247,9 @@ fn saved_group_and_cube_windows_order_population_keys() {
     assert_eq!(columns[2]["nullable"], true);
     assert_eq!(columns[3]["nullable"], false);
     let grouped = aggregate_sql(&model, "demo/model.lua");
+    let plain = aggregate_sql(&model, "demo/plain.lua");
+    assert_sql_groups_projected_lookups(grouped["sql"].as_str().unwrap());
+    assert_sql_groups_projected_lookups(plain["sql"].as_str().unwrap());
     let cube = aggregate_sql(&model, "demo/cube.lua");
     let sql = cube["sql"].as_str().unwrap();
     assert!(sql.contains("GROUPING(") && sql.contains("LAG("), "{sql}");
@@ -203,7 +273,10 @@ fn saved_group_and_cube_windows_order_population_keys() {
             {"day":"2026-01-01","value":35,"previous":null,"scoped_previous":null},
             {"day":"2026-01-02","value":20,"previous":35,"scoped_previous":35}
         ]},
+        {"name":"plain grouped projection","sql":plain["sql"],"parameters":plain["parameters"],"expected":[
+            {"day":"2026-01-01","value":35},{"day":"2026-01-02","value":20}
+        ]},
         {"name":"window over cube levels","sql":cube["sql"],"parameters":cube["parameters"],"expected":cube_rows}
     ]});
-    assert_eq!(sql_execution::check(&fixture, false), 2);
+    assert_eq!(sql_execution::check(&fixture, false), 3);
 }

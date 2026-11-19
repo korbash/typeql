@@ -119,7 +119,7 @@ return function()
   local sensors = Reading.sensor:parameter("sensors", "Selected sensors")
   -- Step 5: list parameter membership requires the agreed physical bindings API.
   -- Intended predicate: sensor belongs to the supplied sensors list.
-  local top = Reading.sensor:top { by = Reading.value, limit = 1, other = "Other" }
+  local top = Reading.sensor.id:top { by = Reading.value, limit = 1, other = "Other" }
   local top_value=Reading.value:sum{by=top}
   queries.top = tq.result("Top sensor", tq.fields {
     { "sensor", top_value._1 }, { "value", top_value },
