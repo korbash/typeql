@@ -3379,12 +3379,20 @@ golden и строгий предел 1800 ms сохранены.
 
 | Точка входа и живой вызов | Целевой путь |
 |---|---|
-| `lua/typeql/runtime/definitions.lua::begin_request` загружает `typeql.ast`, его модуль читает `arena:schema` при загрузке. Старые IR, expression и raw metric методы в `ast.lua` используют `arena:get/put`. `core/src/lib.rs` обрабатывает raw arena и `arena::capture/finish` при native graph-пакетах. | Для деклараций оставить типизированные формулы Cells и SDK ссылки. Завершённый IR и отображение читать через Rust reader. SQL уже использует собственный request-local план из Cells/bindings. После переноса вызывающих мест убрать transport schema/get/put и persisted интернирование native expression. |
+| `lua/typeql/runtime/definitions.lua::begin_request` загружает `typeql.ast` и вызывает `arena:schema`. `graph.snapshot` ещё вызывают `metric.lua::expression_key` и `compiler.lua::compile_plan`. Создание нативных метрик передаёт expression и source через `ast.prepare` и `ast.prepare_source`. `core/src/lib.rs` обрабатывает raw arena и `arena::capture/finish`. | Для деклараций оставить типизированные формулы Cells и SDK ссылки. Сохранённый SQL использует собственный request-local план из Cells/bindings. После переноса вызывающих мест убрать transport schema/get/put и persisted интернирование native expression. |
+| Удалены `:ir()`, `typeql.ir` и native `ir:{expression,plan,metric}`. | Сохранённые формулы и их связи читают `typeql inspect` и Explorer через `read_model`. |
 | `lua/typeql/metric.lua::restore/from_engine/adopt` использует `catalog:metric_get`, затем `ast.plan` и `ast.source_from_id`. `dimensions/core.lua::attach` записывает raw source через `catalog:source`; старые проектные и row adapters всё ещё присутствуют. Каталог в Rust владеет `Role::Plan` и `sources::Registry`. | Видимые метрики и навигация разрешаются через Name/Cell, физические реализации через явные bindings. Перенести оставшиеся raw inspection/row consumers на эти два действующих пути, затем стереть Catalog DTO и native plan ownership. |
 | `lua/typeql/ast.lua::describe_source/plan/source_from_id` разыменовывает `catalog:source_get/plan_get/source_node` и передаёт source updates при native Arena вызовах. `core/src/sources.rs::Registry` адресует `Role::Source/SourceKey`; Lua source aliases ещё употребляются восстановленными metric/plan фасадами. | Сохранённый логический `Source` остаётся частью типизированного CellResult и формул декодера. Из него и bindings строить план текущего запроса. Убрать старую адресацию source id, Lua snapshots и registry после миграции raw callers. |
 | `lua/typeql/runtime/declarations.lua::materialize/load_projection` используется при явных SDK `type_of`/interface чтениях, обращается к `reference_view`, raw `definition_get`, `definitions.get/get_reference`. `module_graph/executor.rs::single` дополняет raw `definition_get` временным `_record`. `Role::Definition` и нативные фасады остаются достижимы. `definitions.lua` также выполняет настоящие Lua module/callable дескрипторы, например `module_function`/storage `module_callable`. | Завершённая инспекция использует `read_model` и Name/Cell DTO ответа. Обычные Lua code descriptors и require-зависимости остаются execution metadata модулей. Убрать object restoration отдельно от исполнения кода. |
 | `app/src/cli.rs::schema` запрашивает `Bridge::load`, затем Lua `r.tables`, `materialization` и `fields`. `lua/typeql/lsp/session.lua::project` и `runtime/definitions.lua::load` теперь возвращают `{project,namespaces}`; сохранённый entrypoint не поставляет старый r.tables. | Запрашивать представления физических таблиц из `storage::bindings::Contract::Representation` через Rust после lazy rebuild. Использовать canonical author selection для fields и тот же путь определения физического имени, что в SQL. Проверка supplied contracts в schema-check уже отдельна. |
-| `app/src/web/mod.rs::serve` после ready запускает `App::lua(["--warmup"])`, через `web/code.rs::Contexts::explore` и `requests::evaluate_explorer` вводит старый флаг в worker. Сохранённые запросы preview работают без этой подготовки. | Удалить фоновый legacy запрос. Сохранённые SQL/inspection выполняют lazy rebuild по обычному пути ModelBuilder. Явная команда rebuild остаётся определённой в CLI. |
+| Удалён фоновый `App::lua(["--warmup"])` из `app/src/web/mod.rs::serve`. | Сохранённые SQL/inspection выполняют lazy rebuild через ModelBuilder. Явная команда `rebuild` доступна в CLI. |
+
+Из editor golden удалены упоминания снятого метода `ir` в 267 completion
+и 588 hover: builtins 102/210, dimensions 86/185, project 6/22,
+reverse 56/127, schema 17/44. Позиции, число непустых ответов, остальные
+поля ответов и лимит 1800 ms сохранены. Digest для редакторской
+поверхности семантики 22 —
+`332ad8281d64f8f7e9d4a98f0fe75b0aa2fbd3d5ab8c4646d399cfac2e87e192`.
 
 Из кода этой порции удалён забытый
 забытый helper `runtime/declarations.project_data`, который использовал
@@ -3415,10 +3423,10 @@ golden и строгий предел 1800 ms сохранены.
    победителей. Неизменённый пример `examples/dimensions/main.lua` исполняет
    прежние семь запросов, включая явные формулы показа динамического подмножества.
 
-Следующая порция завершает два сохранённых случая области. Последующая
-очистка переводит schema на canonical bindings и убирает --warmup, затем
-переносит ещё достижимые SDK inspection и raw row callers. После этого
-можно удалять старые фасады, хранение нативных ролей и обработчики транспорта.
+Дальнейшая очистка шага 5 охватывает schema через canonical bindings,
+достижимые SDK inspection и raw row callers, старые фасады, хранение
+нативных ролей и обработчики транспорта. Два случая области Bot описывают
+отдельные воспроизведения для семантических изменений.
 
 | `typeql-dev metrics` | Gate 213 | Этот перенос |
 |---|---:|---:|

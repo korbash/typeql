@@ -630,8 +630,6 @@ end
 
 
 readers={operations=metric_operations,metrics=metric_metrics,storage_fields=metric_storage_fields,
-  members=metric_members,interface=metric_interface,descriptions=metric_descriptions,
-  ir=function(value) return require('typeql.ir').metric(value) end,
-}
+  members=metric_members,interface=metric_interface,descriptions=metric_descriptions}
 
 return M

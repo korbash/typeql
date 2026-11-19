@@ -468,7 +468,6 @@ methods.materialized_as=require('typeql.native').file_access(function(path,recei
   return require('typeql.runtime.declarations').materialized_as(receiver,storage,path)
 end)
 function methods:returns() return M.type_of(self) end
-function methods:ir() return engine.invoke(M.unwrap(self),'ir') end
 local function read_fields(self,method)
   local entries={}
   for _,entry in ipairs(engine.invoke(M.unwrap(self),method):entries()) do

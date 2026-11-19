@@ -638,17 +638,6 @@ pub(crate) async fn serve_owned(
     if let Some(ready) = ready {
         let _ = ready.send(Ok(()));
     }
-    let warm = app.clone();
-    tokio::spawn(async move {
-        let started = std::time::Instant::now();
-        match warm.lua(&["--warmup"]).await {
-            Ok(_) => eprintln!(
-                "typeql-web: warmup ready {}ms",
-                started.elapsed().as_millis()
-            ),
-            Err(error) => eprintln!("typeql-web: warmup failed: {error}"),
-        }
-    });
     let connections = CancellationToken::new();
     loop {
         let (socket, _) = tokio::select! {_ = shutdown.cancelled()=>break,result=listener.accept()=>result.map_err(ApiError::internal)?};

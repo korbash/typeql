@@ -41,7 +41,6 @@ mod diagnostics;
 mod error;
 mod explorer;
 mod formula;
-mod ir;
 mod lookup;
 mod metric_create;
 mod metric_operation;
@@ -428,7 +427,6 @@ fn dispatch_data(request: &Value) -> Result<Value, crate::CoreError> {
         "grouping" => rows::grouping(request),
         "group_projection" => rows::project_group(request),
         "row_members" => rows::members(request),
-        "ir" => ir::evaluate(request),
         "dependencies" => dependencies::evaluate(request),
         "explorer" => explorer::evaluate(request),
         operation => Err(format!("unknown TypeQL core operation {operation}").into()),

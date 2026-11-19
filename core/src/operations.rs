@@ -12,7 +12,6 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
             "members",
             "interface",
             "descriptions",
-            "ir",
             "doc",
             "parameter",
             "as_type",
