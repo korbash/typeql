@@ -57,33 +57,17 @@ impl Graph {
         self.values[&reference].as_u64().ok_or_else(|| "expected an inspection reference".into())
     }
 
-    pub(in crate::module_graph) fn resolve_member(&mut self, request: &Value) -> Result<Value> {
-        let receiver = self.expression(&request["receiver"])?;
-        let (response, candidates) = self.lookup_record(request, &receiver, "resolve")?;
-        let selected = response["value"]["candidates"]
-            .as_array()
-            .ok_or("missing member candidates")?;
-        if selected.len() > 1 {
-            return Err(format!("ambiguous metric {}", text(&request["name"])?).into());
-        }
-        let Some(selected) = selected.first() else {
-            return Ok(Value::Null);
-        };
-        let mut candidate = candidates
-            .iter()
-            .find(|v| v["id"] == selected["id"])
-            .ok_or("missing selected declaration")?
-            .clone();
-        candidate["path"] = selected["path"].clone();
-        candidate["aliases"] = selected["aliases"].clone();
-        Ok(json!({"candidate":candidate,"full":response["value"]["full"]}))
-    }
-
     pub(in crate::module_graph) fn member_interface(&mut self, request: &Value) -> Result<Value> {
         let receiver = self.interface_receiver(request)?;
         let raw = (receiver.raw != 0).then(||crate::catalog::metric_data(receiver.raw)).transpose()?;
-        let (catalogue, candidates) = self.lookup_record(request, &receiver, "interface")?;
-        let catalogue = &catalogue["value"];
+        let catalogue = self.lookup_decision(request, &receiver, Some("interface"))?;
+        if let Some(condition) = catalogue.formula.literals["lookup"].get("condition") {
+            let condition: crate::semantic_plan::saved::SelectionCondition =
+                serde_json::from_value(condition.clone())
+                    .map_err(|error| CoreError::Internal(error.to_string()))?;
+            return Err(condition.message().into());
+        }
+        let candidates = self.selection_descriptors(&catalogue)?;
         let mut items = BTreeMap::<String, Value>::new();
         let source = raw.as_ref().map(|raw|crate::context::with(|c| c.catalog.borrow().sources.expand(raw.source_id))).transpose()?.unwrap_or(Value::Null);
         if source["tag"] == "group" {
@@ -140,17 +124,12 @@ impl Graph {
                 );
             }
         } else {
-            for name in catalogue["names"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-            {
+            for (name, entry) in catalogue.response.entries().into_iter().flatten() {
+                let name = name.as_str();
                 if items.contains_key(name) {
                     continue;
                 }
-                let entry = &catalogue["entries"][name];
-                let selected = entry["best"].as_array().ok_or("invalid interface winner")?;
+                let selected = &entry.best;
                 if selected.len() > 1 {
                     items.insert(
                         name.into(),
@@ -161,7 +140,7 @@ impl Graph {
                 let Some(selected) = selected.first() else {
                     continue;
                 };
-                let declaration=candidates.iter().find(|candidate|candidate["id"]==selected["id"])
+                let declaration = candidates.get(selected.id - 1)
                     .ok_or("missing interface declaration")?;
                 let facade = integer(&declaration["facade"])?;
                 let syntax = &read(facade)?["syntax"];
@@ -184,13 +163,7 @@ impl Graph {
                     .as_str()
                     .filter(|name| !name.is_empty())
                     .map(|id| {
-                        let path = selected["path"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join(".");
+                        let path = selected.path.join(".");
                         if path.is_empty() {
                             id.to_owned()
                         } else {
@@ -198,15 +171,15 @@ impl Graph {
                         }
                     });
                 let mut aliases = Vec::new();
-                for alias in selected["aliases"].as_array().into_iter().flatten() {
-                    if let Some(alias) = candidates.iter().find(|v| v["id"] == *alias) {
+                for alias in &selected.aliases {
+                    if let Some(alias) = candidates.get(alias - 1) {
                         aliases.push(json!({"namespace":alias["namespace"],"name":alias["name"],"path":alias["export_path"]}));
                     }
                 }
                 items.insert(name.into(),json!({"name":name,"metric":metric,"description":declaration["doc"],
                     "definition":syntax["definition"],"declaration":facade,"declaration_reference":declaration["reference"],
-                    "origin":declaration["origin"],"rank":if entry["full"]==true{1}else{2},
-                    "domain":syntax["domain"],"projection":selected["path"],"namespace":namespace,
+                    "origin":declaration["origin"],"rank":if entry.full{1}else{2},
+                    "domain":syntax["domain"],"projection":selected.path,"namespace":namespace,
                     "namespace_rank":namespace.map(|_|declaration["namespace_rank"].clone()),
                     "export_path":declaration["export_path"].as_str().filter(|path|!path.is_empty()),
                     "export_name":declaration["name"],"semantic_id":semantic,"name_aliases":aliases,"lowering_error":lowering_error}));

@@ -179,7 +179,7 @@ pub(super) fn read_reference(store:&Store,engine:&crate::Engine,types:&TypePrese
         row["definition"]=candidate.metadata["definition"].clone();row["doc"]=candidate.metadata["doc"].clone();candidates.push(row);
     }
     let completed=reader.fetch(&current)?.1;
-    owned_metric_view(store,engine,types,&completed,name,&binding,&json!({"response":decision.response,"candidates":candidates}))?.ok_or_else(||CoreError::Internal("saved AST has no metric view".into()))
+    owned_metric_view(store,engine,types,&completed,name,&binding,&json!({"response":{"value":decision.response},"candidates":candidates}))?.ok_or_else(||CoreError::Internal("saved AST has no metric view".into()))
 }
 pub(super) fn read_chain(store:&Store,engine:&crate::Engine,types:&TypePresentation,root:&crate::storage::CellId,members:&[Value],path:&str,qualification:&Value)->Result<Value,CoreError> {
     read_reference(store,engine,types,&json!({"cell":root.0,"members":members,"qualification":qualification}),path,members.last().and_then(Value::as_str).unwrap_or(""))

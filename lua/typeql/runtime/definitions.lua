@@ -144,7 +144,6 @@ function M.get_reference(id,seen,target)
     project=M.get(spec.owner.project)
     D.symbol_dimension(value,{project=project,type=value,representation=get(spec.owner.representation),
       row_fields=spec.owner.row_fields,catalog={value},declared_fields=clean(spec.owner.declared_fields)})
-    if clean(spec.definition) then D.scope.restore(value,{kind='dimension',dimension=value,name=spec.name,definition=spec.definition}) end
   elseif spec.kind=='Expression' and clean(spec.cell) then
     project=M.get(spec.syntax.project)
     value=D.symbol_expression(project);seen[id]=value
@@ -216,12 +215,7 @@ function M.get(id,implementation,target)
       local lifted=J.object();for name,id in pairs(st.lifted_fields) do lifted['s:'..name]=id end
       owner.lifted_fields=group(lifted)
       D.restore_owner(value,owner,id)
-      if #st.catalog>0 then D.scope.export(value,owner.catalog,function(name)
-        local rows=N.request{operation='storage',method='definition_catalog',scope=id,name=name}
-        local out={};for i,id in ipairs(rows) do out[i]=M.get(id) end;return out
-      end) end
     end
-    if not st and clean(spec.literal_variants) and clean(spec.definition) then D.scope.restore(value,{kind='dimension',name=spec.name,dimension=value,definition=clean(spec.definition)}) end
     local meta=clean(spec.metadata)
     if meta then
       local contract=require('typeql.contract')

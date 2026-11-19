@@ -45,7 +45,6 @@ function M.symbol_declaration(state)
   end}))
   local ps=M.project_state(state.project)
   if rawget(state,'native_id') then ps.handles[state.native_id]=value end
-  scope.register(value,{kind='metric',name=state.name,domain=state.domain,definition=state.definition})
   return value
 end
 function M.symbol_expression(project,ref)
@@ -82,7 +81,6 @@ function M.restore_owner(value,state,id)
       if plan.tag=='model' and not state.view then refs.restore(state.value,state.type or value) end
     end
   end
-  if sets.state(value).definition then scope.restore(value,{kind='dimension',dimension=value,name=sets.name(value),definition=sets.state(value).definition}) end
 end
 function M.restore_expression(state,recorded)
   if recorded then
@@ -94,9 +92,6 @@ function M.restore_expression(state,recorded)
       state.type=rawget(pending,'type') or state.type
     end
     rawset(es,recorded,nil);engine.attach_syntax(recorded,state)
-    if state.declaration then
-      scope.restore(recorded,{kind='metric',name=state.name,domain=state.domain,definition=state.definition})
-    end
     if state.native_id then M.project_state(state.project).handles[state.native_id]=recorded end
     return recorded
   end
@@ -113,7 +108,6 @@ function M.restore_expression(state,recorded)
   if state.declaration then
     local ps=M.project_state(state.project)
     ps.handles=ps.handles or {};ps.handles[state.native_id]=value
-    scope.restore(value,{kind='metric',name=state.name,domain=state.domain,definition=state.definition})
   end
   return value
 end
@@ -268,7 +262,6 @@ function M.accessible_types(dtype)
   for _,part in ipairs(result) do part.type=sets.from_key(part.type) end
   return result
 end
-function M.resolve(receiver,name,context) return require('typeql.runtime.declarations').resolve_member(receiver,name,context) end
 -- Parsing a representation is explicit. A date-shaped Lua string is still
 -- a String fact; it cannot silently belong to the disjoint Time carrier.
 local function membership_request(method,dimension,value,dtype,prepare)
@@ -386,7 +379,6 @@ function methods:import(specification)
 end
 function M.catalog(t,catalog)
   ds[t].catalog=catalog
-  scope.export(t,catalog)
   return t
 end
 function methods:interface(context,options) return require('typeql.runtime.declarations').interface(self,context,options) end

@@ -65,14 +65,7 @@ impl Evaluator {
             cells.sort();
             selected.inputs = cells.into_iter().chain([CellInput::Name(key)]).collect();
         }
-        Ok(Selection {
-            formula: selected,
-            names: vec![],
-            response: crate::dimensions::RankResult::empty(),
-            declarations: vec![],
-            candidates: vec![],
-            result_types: Default::default(),
-        })
+        Ok(Selection::empty(selected))
     }
 
     pub(super) fn metric_family(
@@ -129,9 +122,7 @@ impl Evaluator {
                         return Err(format!("duplicate metric domain {namespace}.{name}").into())
                     }
                     Compatibility::Overlap => "overlap without nesting",
-                    Compatibility::Unknown => {
-                        "compatibility is not proved (disjointness or strict nesting is not proved)"
-                    }
+                    Compatibility::Unknown => "compatibility is not proved",
                 };
                 return Err(
                     format!("incompatible metric domains {namespace}.{name}: {reason}").into(),

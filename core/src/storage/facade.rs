@@ -222,7 +222,11 @@ pub(super) enum Definition {
 impl Definition {
     pub(super) fn name_reference(&self)->Option<&CellNameKey> {match self {Self::Dimension{name_reference,..}|Self::Expression{name_reference,..}|Self::Error{name_reference,..}=>name_reference.as_ref(),_=>None}}
     /// Proven declaration provenance, never a search for an alias by CellId.
-    pub(super) fn memo_reference(&self,db:&Store)->Result<Option<CellInput>> {
+    pub(super) fn memo_reference(
+        &self,
+        db: &Store,
+        resolve_type: impl FnOnce(&str) -> Result<CellId>,
+    ) -> Result<Option<CellInput>> {
         if let Some(source)=self.name_reference() {return Ok(Some(CellInput::Name(source.clone())))}
         let cell=match self {
             Self::Expression{cell:Some(cell),syntax,..}=>{
@@ -243,10 +247,7 @@ impl Definition {
                 cell.clone()
             }
             Self::Metric{cell:Some(cell),..}|Self::Error{cell,..}=>cell.clone(),
-            Self::Dimension{key,..}=>return crate::context::with(|c|{
-                if !std::ptr::eq(db,c.store.as_ref()){return Err(crate::CoreError::Invalid("memo output belongs to another store".into()))}
-                Ok(Some(CellInput::Cell(c.module_graph.borrow().type_cell(key)?)))
-            }),
+            Self::Dimension { key, .. } => resolve_type(key)?.0,
             _=>return Ok(None),
         };
         Ok(Some(CellInput::Cell(CellId(cell))))
@@ -263,19 +264,6 @@ impl Codec for Definition {
     }
 
 }
-/// Native physical declarations keep their explicit owner catalogue until 5.1.
-/// This is the input metadata itself, never a second persisted catalogue index.
-fn native_catalog(db:&Store,scope:u64,name:Option<&str>)->Result<Vec<u64>> {
-    let Some(Definition::Dimension{owner:Some(owner),..})=db.load(Role::Definition,&scope)? else {return Ok(vec![])};
-    let mut result=Vec::new();
-    for id in owner.catalog {
-        if let Some(name)=name {
-            if !matches!(db.load(Role::Definition,&id)?,Some(Definition::Expression{syntax,..}) if syntax.name.as_deref()==Some(name)) {continue;}
-        }
-        result.push(id);
-    }
-    Ok(result)
-}
 fn decode_definition(db: &Store, mut value: Value) -> Result<Definition> {
     db.position_definition(&mut value, true)?;
     serde_json::from_value(value)
@@ -290,8 +278,6 @@ pub(super) fn write_definition(db: &Store, id: u64, value: Value) -> Result<()> 
 pub(super) fn evaluate(db: &Store, request: &serde_json::Value) -> Result<serde_json::Value> {
     use serde_json::json;
     match request["method"].as_str().unwrap_or("") {
-        "definition_catalog" => Ok(json!(native_catalog(db,
-            request["scope"].as_u64().ok_or("missing catalog scope")?,request["name"].as_str())?)),
         "definition_put" | "definitions_put" => {
             let single = request["method"] == "definition_put";
             let entries = if single {

@@ -29,7 +29,7 @@ pub(crate) struct MemberQuery<'a> {
 /// the same decision; domain selection is fixed before lowering.
 pub(crate) fn member(
     query: MemberQuery<'_>,
-    declarations: impl FnOnce() -> Result<(Value, Vec<Value>, crate::storage::CellFormula), crate::CoreError>,
+    declarations: impl FnOnce() -> Result<crate::semantic_plan::saved::Selection, crate::CoreError>,
 ) -> Result<Member, crate::CoreError> {
     let MemberQuery {
         name,
@@ -68,21 +68,19 @@ pub(crate) fn member(
             });
         }
     }
-    let (response, _, formula) = declarations()?;
-    let selected = response["value"]["candidates"]
-        .as_array()
-        .ok_or("missing member candidates")?;
-    if selected.len() > 1 {
-        return Err(format!("ambiguous metric {name}").into());
+    let selection = declarations()?;
+    if let Some(condition) = selection.formula.literals["lookup"].get("condition") {
+        let condition: crate::semantic_plan::saved::SelectionCondition =
+            serde_json::from_value(condition.clone())
+                .map_err(|error| crate::CoreError::Internal(error.to_string()))?;
+        return Err(condition.message().into());
     }
-    if !selected.is_empty() {return Ok(Member::Declaration {formula});}
+    if matches!(selection.response, crate::dimensions::Ranking::Lookup(candidates) if !candidates.is_empty()) {
+        return Ok(Member::Declaration { formula: selection.formula });
+    }
     let hidden = false;
     if access == Some("fields") {
         return Err(format!("no metric {name} in scope").into());
     }
     Ok(Member::Operation { hidden })
-}
-
-pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
-    crate::set_requests::evaluate(request)
 }

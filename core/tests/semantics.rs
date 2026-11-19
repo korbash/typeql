@@ -30,22 +30,6 @@ fn combined(method: &str, left: &str, right: &str) -> String {
     sets(method, left, Some(right), json!({}))["type"].as_str().unwrap().into()
 }
 #[test]
-fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
-    let a = nominal("A");
-    let ab = combined("union", &a, &nominal("B"));
-    let rows = sets(
-        "resolve",
-        &a,
-        None,
-        json!({"name":"value","declarations":[
-            {"id":1,"name":"value","domain":ab,"eligible":true,"rank":10},
-            {"id":2,"name":"value","domain":a,"eligible":false,"rank":100}
-        ]}),
-    );
-    assert_eq!(rows["candidates"][0]["id"], 1);
-    assert_eq!(rows["candidates"].as_array().unwrap().len(), 1);
-}
-#[test]
 fn product_projection_is_access_not_set_inclusion() {
     let a = nominal("A");
     let product = combined("product", &a, &nominal("B"));

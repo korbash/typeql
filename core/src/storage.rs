@@ -112,7 +112,7 @@ impl Store {
 /// Bump when a persisted row codec or index meaning changes.
 const SCHEMA_VERSION: u32 = 48; // Set and proof tables removed.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 23; // Remove the legacy Lua membership API.
+pub(crate) const SEMANTICS_VERSION: u32 = 24; // Prove registration on exact metric domains.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const OBJECTS: TableDefinition<u64, &[u8]> = TableDefinition::new("objects");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
@@ -2025,7 +2025,7 @@ impl Store {
                 Ok(json!(true))
             }
 
-            "definition_catalog" | "definition_put" | "definitions_put" | "definition_get" => facade::evaluate(self, request),
+            "definition_put" | "definitions_put" | "definition_get" => facade::evaluate(self, request),
             "audit" => self.audit(),
             "model_generation" => Ok(json!(self.model_generation()?)),
             "stats" => Ok(self.stats()),

@@ -144,7 +144,7 @@ impl Graph {
             row["binding"]=crate::read_model::binding_descriptor(key,cell,&row["name"],&binding.metadata,request["scope"]["path"].as_str());
             row["definition"]=binding.metadata["definition"].clone();row["doc"]=binding.metadata["doc"].clone();candidates.push(row);
         }
-        Ok(json!({"response":decision.response,"candidates":candidates}))
+        Ok(json!({"response":{"value":decision.response},"candidates":candidates}))
     }
 
     fn file_entry_rows(&self, path: &str, wanted: Option<&str>, types_only: bool) -> Result<Vec<(crate::storage::CellNameKey, String, CellName, crate::semantic_plan::values::StaticType)>> {

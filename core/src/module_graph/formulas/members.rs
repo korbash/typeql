@@ -108,7 +108,7 @@ impl Graph {
                 receiver: &raw,
                 body: &body,
             },
-            || self.present_selection(self.member_selection(record, receiver, None)?),
+            || self.member_selection(record, receiver, None),
         )
     }
     pub(super) fn apply_member_choice(
@@ -248,16 +248,6 @@ impl Graph {
             })
         })
     }
-    pub(super) fn lookup_record(
-        &self,
-        record: &Value,
-        receiver: &Expression,
-        method: &str,
-    ) -> Result<(Value, Vec<Value>)> {
-        let decision = self.lookup_decision(record, receiver, (method != "resolve").then_some(method))?;
-        let (response, candidates, _) = self.present_selection(decision)?;
-        Ok((response, candidates))
-    }
     fn member_selection(&self, record: &MemberConstruction, receiver: &Expression, method: Option<&str>) -> Result<crate::semantic_plan::saved::Selection> {
         self.lookup_decision_for(Some(&record.name), &record.scope, record.site.location.as_ref().map(|location| location.path.as_str()), receiver, method)
     }
@@ -270,13 +260,5 @@ impl Graph {
             });
         }
         Ok(self.member_selection(record, &self.expression_for(record.receiver.clone())?, None)?.formula)
-    }
-    fn present_selection(&self, decision: crate::semantic_plan::saved::Selection) -> Result<(Value, Vec<Value>, CellFormula)> {
-        if let Some(condition)=decision.formula.literals["lookup"].get("condition") {
-            let condition:crate::semantic_plan::saved::SelectionCondition=serde_json::from_value(condition.clone()).map_err(|error|CoreError::Internal(error.to_string()))?;
-            return Err(condition.message().into());
-        }
-        let candidates=self.selection_descriptors(&decision)?;
-        Ok((json!(decision.response),candidates,decision.formula))
     }
 }

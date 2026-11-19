@@ -2,7 +2,7 @@
 use crate::set_ops::{nonnull, product};
 use crate::sets::{Component, TypeWire, Node};
 use crate::semantic_plan::{domains::Domain, Type};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -99,42 +99,31 @@ pub(crate) fn relation(
     })
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-pub(crate) struct Declaration<T = String> {
+#[derive(Serialize)]
+pub(crate) struct Declaration {
     pub(crate) id: usize,
-    pub(crate) domain: T,
     pub(crate) name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) namespace: Option<String>,
-    #[serde(default)]
-    pub(crate) result: T,
-    #[serde(default)]
-    pub(crate) identity: bool,
-    #[serde(default)]
-    pub(crate) result_local: bool,
-    #[serde(default)]
+    pub(crate) namespace: String,
+    #[serde(skip)]
+    pub(crate) result: Type,
     pub(crate) semantic_id: String,
-    pub(crate) eligible: bool,
-    #[serde(default)]
+    #[serde(skip)]
     pub(crate) canonical: bool,
-    #[serde(default)]
-    pub(crate) visibility: Option<Value>,
 }
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 pub(crate) struct Candidate {
     pub(crate) id: usize,
     pub(crate) path: Vec<String>,
-    pub(crate) result_local: bool,
     pub(crate) aliases: Vec<usize>,
 }
 fn selected_candidates(
-    declarations: &[Declaration<Type>], receiver: &Domain, wanted: Option<&str>,
+    declarations: &[Declaration], receiver: &Domain, wanted: Option<&str>,
     domains: &HashMap<usize, &Domain>,
 ) -> Result<(Vec<Candidate>, bool), crate::CoreError> {
     // Alias identity is structural; independent equal-domain declarations compete.
-    let mut unique: Vec<&Declaration<Type>> = Vec::new();
+    let mut unique: Vec<&Declaration> = Vec::new();
     let mut aliases: BTreeMap<usize,Vec<usize>> = BTreeMap::new();
-    let mut ordered=declarations.iter().filter(|d|d.eligible && wanted.is_none_or(|name|d.name==name)).collect::<Vec<_>>();
+    let mut ordered=declarations.iter().filter(|d|wanted.is_none_or(|name|d.name==name)).collect::<Vec<_>>();
     // Only identical aliases prefer the original object; independent declarations
     // receive no namespace or origin priority.
     ordered.sort_by_key(|declaration|!declaration.canonical);
@@ -152,8 +141,8 @@ fn selected_candidates(
     }
     let full=applicable.iter().any(|(_,full)|*full);
     if full {applicable.retain(|(_,full)|*full);}
-    let candidate = |d: &Declaration<Type>| Candidate { id: d.id, path: Vec::new(),
-        result_local: d.result_local, aliases: aliases.get(&d.id).cloned().unwrap_or_default() };
+    let candidate = |d: &Declaration| Candidate { id: d.id, path: Vec::new(),
+        aliases: aliases.get(&d.id).cloned().unwrap_or_default() };
     let mut best=Vec::new();
     for (declaration,_) in &applicable {
         let mut most_specific=true;
@@ -169,14 +158,12 @@ fn selected_candidates(
 #[derive(Clone, Copy)]
 pub(crate) enum RankMode {
     Resolve,
-    Catalog,
     Interface,
 }
 
 impl RankMode {
     pub(crate) fn from_method(method: &str) -> Self {
         match method {
-            "catalog" => Self::Catalog,
             "interface" => Self::Interface,
             _ => Self::Resolve,
         }
@@ -191,110 +178,46 @@ pub(crate) struct RankRequest<'a> {
 }
 
 #[derive(Serialize)]
-pub(crate) struct RankedEntry<T = Type> {
-    candidates: Vec<Candidate>,
+pub(crate) struct RankedEntry {
     pub(crate) best: Vec<Candidate>,
     pub(crate) full: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) result: Option<T>,
+    pub(crate) result: Option<Type>,
 }
 
 #[derive(Serialize)]
 #[serde(untagged)]
-pub(crate) enum Ranking<T = Type> {
-    Lookup { candidates: Vec<Candidate>, full: bool },
-    Entries { names: Vec<String>, entries: BTreeMap<String, RankedEntry<T>> },
+pub(crate) enum Ranking {
+    Lookup(Vec<Candidate>),
+    Entries { names: Vec<String>, entries: BTreeMap<String, RankedEntry> },
 }
 
-impl Ranking<Type> {
+impl Ranking {
     pub(crate) fn entries(&self) -> Option<&BTreeMap<String, RankedEntry>> {
         match self { Self::Entries { entries, .. } => Some(entries), _ => None }
     }
 }
 
-#[derive(Serialize)]
-pub(crate) struct RankResult {
-    pub(crate) value: Ranking,
-}
-
-impl RankResult {
-    pub(crate) fn empty() -> Self {
-        Self { value: Ranking::Lookup { candidates: Vec::new(), full: false } }
-    }
-}
-
 pub(crate) fn resolve_exact(
     request: RankRequest<'_>,
-    declarations: &[Declaration<Type>],
+    declarations: &[Declaration],
     receiver: &Domain,
     domains: &[Domain],
-) -> Result<RankResult, crate::CoreError> {
-    let value = rank(request, declarations, receiver, domains, &BTreeMap::new())?;
-    Ok(RankResult { value })
-}
-
-fn resolve_wire(engine: &mut TypeWire, request: &Value) -> Result<Value, crate::CoreError> {
-    let wire: Vec<Declaration> = serde_json::from_value(request["declarations"].clone())
-        .map_err(|error| crate::CoreError::Invalid(format!("invalid declaration catalog: {error}")))?;
-    let declarations = wire.into_iter().map(|d| {
-        let eligible = d.eligible && d.visibility.as_ref().is_none_or(crate::metrics::visible);
-        Ok(Declaration {
-            id: d.id, domain: engine.dtype(&d.domain)?,
-            result: if d.result.is_empty() { Type::Absent } else { engine.dtype(&d.result)? },
-            name: d.name, namespace: d.namespace, identity: d.identity, result_local: d.result_local,
-            semantic_id: d.semantic_id, eligible, canonical: d.canonical, visibility: None,
-        })
-    }).collect::<Result<Vec<_>, crate::CoreError>>()?;
-    let receiver_type = engine.dtype(request["left"].as_str().unwrap_or("0"))?;
-    let null = engine.dtype(request["null"].as_str().unwrap_or(""))?;
-    let receiver = Domain::typed(receiver_type.without_null(&null)?);
-    let domains = declarations.iter().map(|d| Domain::typed(d.domain.clone())).collect::<Vec<_>>();
-    let fields = request["receiver_fields"].as_object().into_iter().flatten()
-        .filter_map(|(name, field)| field["returns"].as_str().map(|key| Ok((name.clone(), engine.dtype(key)?))))
-        .collect::<Result<_, crate::CoreError>>()?;
-    let result = rank(RankRequest {
-        mode: RankMode::from_method(request["method"].as_str().unwrap_or("resolve")),
-        receiver_type: &receiver_type, null: &null, name: request["name"].as_str(),
-    }, &declarations, &receiver, &domains, &fields)?;
-    Ok(match result {
-        Ranking::Lookup { candidates, full } => json!(Ranking::<String>::Lookup { candidates, full }),
-        Ranking::Entries { names, entries } => {
-            let entries = entries.into_iter().map(|(name, entry)| {
-                Ok((name, RankedEntry { result: entry.result.map(|dtype| dtype.wire_key()).transpose()?,
-                    candidates: entry.candidates, best: entry.best, full: entry.full }))
-            }).collect::<Result<_, crate::CoreError>>()?;
-            json!(Ranking::Entries { names, entries })
-        }
-    })
-}
-
-fn rank(
-    request: RankRequest<'_>,
-    declarations: &[Declaration<Type>],
-    receiver: &Domain,
-    domains: &[Domain],
-    fields: &BTreeMap<String, Type>,
 ) -> Result<Ranking, crate::CoreError> {
     let domains = declarations.iter().map(|declaration| declaration.id).zip(domains).collect::<HashMap<_, _>>();
     if matches!(request.mode, RankMode::Resolve) {
-        let (candidates, full) = selected_candidates(declarations, receiver, request.name, &domains)?;
-        return Ok(Ranking::Lookup { candidates, full });
+        let (candidates, _) = selected_candidates(declarations, receiver, request.name, &domains)?;
+        return Ok(Ranking::Lookup(candidates));
     }
     let by_id: HashMap<_, _> = declarations.iter().map(|declaration| (declaration.id, declaration)).collect();
     let names = declarations.iter().map(|declaration| declaration.name.clone()).collect::<std::collections::BTreeSet<_>>();
     let mut entries = BTreeMap::new();
     for name in &names {
         let (best, full) = selected_candidates(declarations, receiver, Some(name), &domains)?;
-        let mut entry = RankedEntry { candidates: best.clone(), best, full, result: None };
-        if matches!(request.mode, RankMode::Interface) && entry.best.len() == 1 {
+        let mut entry = RankedEntry { best, full, result: None };
+        if entry.best.len() == 1 {
             let declaration = by_id[&entry.best[0].id];
             if declaration.result != Type::Absent {
                 let mut result = declaration.result.clone();
-                if !declaration.identity {
-                    if let Some(inferred) = fields.get(name) {
-                        if inferred.subtype(&result)? { result = inferred.clone(); }
-                    }
-                }
                 if !full || !request.receiver_type.disjoint(request.null)? {
                     result = result.union(request.null)?;
                 }
@@ -485,7 +408,6 @@ pub(crate) fn evaluate(engine: &mut TypeWire, request: &Value) -> Result<Value, 
             }
             json!({"relation":result,"access":access})
         }
-        "candidates" | "resolve" | "catalog" | "interface" => resolve_wire(engine, request)?,
         "group_branches" => group_branches(engine, request)?,
         "storage" | "scalar_result"
         | "refine_metrics" | "merge_metric" | "finite_values" | "literal" | "fact_equal" | "operation_type" | "binary_type" | "named_path"

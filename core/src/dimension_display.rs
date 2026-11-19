@@ -135,7 +135,7 @@ pub(crate) fn project(
     )?;
     let mut evaluator = crate::module_graph::cell_evaluator()?;
     let mut columns = Vec::new();
-    for (name, entry) in selection.response.value.entries().into_iter().flatten() {
+    for (name, entry) in selection.response.entries().into_iter().flatten() {
         let best = &entry.best;
         if best.is_empty() {
             continue;

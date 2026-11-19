@@ -171,21 +171,6 @@ pub(crate) fn require_compatible(
     }
 }
 
-// The same visibility rule serves scalar API calls and the candidate traversal.
-pub(crate) fn visible(request: &Value) -> bool {
-    let name = request["name"].as_str().unwrap_or("");
-    let imported = &request["imported"];
-    !(imported.is_object() && imported[name] != true
-        || request["masked"][name] == true
-        || request["result_local"] == true
-            && request["catalog_members"] != true
-            && !request["members"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|v| v == &Value::Bool(true)))
-}
-
 pub(crate) fn require_literal(
     is_null: bool,
     actual_kind: &str,

@@ -370,9 +370,9 @@ fn namespace_ranges_keep_actual_owners_without_a_duplicate_export_catalogue() {
         {"kind":"field","ref":"@typeql:extra","project":"@typeql:p","domain":"@typeql:a","namespace":"models.a","name":"extra","returns":"number","null":"null","location":{"path":"models/extra.lua","line":1}}
     ]}))).unwrap();
     engine.with(||crate::context::with(|c| {
-        let domain=c.module_graph.borrow().reference_cell(&json!("@typeql:a"))?;
-        let crate::semantic_plan::values::StaticType::Set(domain)=c.store.cell_result_required(&domain)?.r#type else {panic!("metric domain")};
-        let value_key=crate::storage::CellNameKey{namespace:"models.a".into(),name:"value".into(),domain:Some(domain.hash()?)};
+        use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
+        let domain = BaseIdentity::Declared(NominalDeclKey { namespace: "models.a".into(), name: "Status".into() });
+        let value_key=crate::storage::CellNameKey{namespace:"models.a".into(),name:"value".into(),domain:Some(domain.key()?)};
         let extra_key=crate::storage::CellNameKey{name:"extra".into(),..value_key.clone()};
         for (key,owner) in [(&value_key,"one"),(&extra_key,"two")] {
             let candidates=c.store.cell_candidates(&key.namespace,&key.storage_name())?;

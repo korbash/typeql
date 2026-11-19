@@ -2,10 +2,10 @@
 use super::rows::RowOutput;
 use super::*;
 
-use crate::lua_boundary::{DimensionInput, DisplayScope, ExpressionSite, LuaDatum};
+use crate::lua_boundary::{DimensionInput, ExpressionSite, LuaDatum};
 
 impl Graph {
-    pub(super) fn enumeration(&mut self, site: &ExpressionSite, scope: &DisplayScope, label: Option<String>, description: Option<String>, entries: Vec<LuaDatum>) -> Result<()> {
+    pub(super) fn enumeration(&mut self, site: &ExpressionSite, label: Option<String>, description: Option<String>, entries: Vec<LuaDatum>) -> Result<()> {
         let enumeration = crate::finite::enumeration(entries)?;
         let semantics = self.semantics()?;
         let primitive = text(&semantics["builtins"][enumeration.kind.builtin()])?.to_owned();
@@ -94,7 +94,7 @@ impl Graph {
             &row.returns,
             &json!({"semantic_fields":semantic}),
         )?;
-        self.row_output_at(site, "enumeration", description.as_deref(), scope, &receiver,RowOutput{raw,fields,formula,cell,owner:Value::Null,
+        self.row_output_at(site, "enumeration", description.as_deref(), &receiver,RowOutput{raw,fields,formula,cell,owner:Value::Null,
             info:json!({"type":receiver.dtype,"name":label,"identity":if identity=="id"{Some(identity)}else{None},
                 "action":"infer","row_fields":false,"result_local":false,"literal_variants":enumeration.variants,"masked":{},"imported":null})})?;
         let result = self.expression_for(DimensionInput::Address(site.reference.clone()))?;

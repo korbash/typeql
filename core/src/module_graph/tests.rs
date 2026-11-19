@@ -124,8 +124,13 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
     append_fixture(&engine,super::identity_tests::proven_fixture(json!({"operation":"module_graph","method":"append","records":[
         {"kind":"field","ref":"@typeql:compound","domain":both,"name":"compound","project":"@typeql:p","returns":"number","null":"null"}
     ]}))).unwrap();
-    let compound_key=crate::storage::CellNameKey{namespace:"fixture".into(),name:"compound".into(),
-        domain:Some(engine.with(||crate::sets::with_wire(|sets|sets.dtype(&both)?.hash())).unwrap())};
+    let compound_key = engine.with(|| crate::context::with(|c| -> Result<crate::storage::CellNameKey> {
+        let domain = c.module_graph.borrow().type_cell(&both)?;
+        let population = c.store.cell_dimension_domain(&domain)?.expect("compound domain");
+        Ok(crate::storage::CellNameKey {
+            namespace: "fixture".into(), name: "compound".into(), domain: Some(population.key()?),
+        })
+    })).unwrap();
     let snapshot=|engine:&crate::Engine|engine.with(||crate::context::with(|c|->Result<Value> {
         let binding=c.store.cell_name(&compound_key.namespace,&compound_key.storage_name())?.unwrap();
         Ok(json!({"cell":binding.cell,"result":c.store.cell_result_required(&binding.cell)?}))
@@ -189,6 +194,48 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
         engine.0.store.clone(),
     )));
     assert_eq!(snapshot(&reader),original);
+}
+
+#[test]
+fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command("begin").unwrap();
+    append_fixture(&engine, super::identity_tests::proven_fixture(json!({"records":[
+        {"kind":"project","ref":"@typeql:p","model":true},
+        {"kind":"dimension","ref":"@typeql:a","project":"@typeql:p","name":"A","representation":"number","record_type":"record","null":"null"},
+        {"kind":"dimension","ref":"@typeql:b","project":"@typeql:p","name":"B","representation":"number","record_type":"record","null":"null"},
+        {"kind":"field","ref":"@typeql:general","project":"@typeql:p","namespace":"general","name":"value",
+            "domain":{"$typeql_set":"union","left":"@typeql:a","right":"@typeql:b"},"returns":"number"},
+        {"kind":"field","ref":"@typeql:specific","project":"@typeql:p","namespace":"specific","name":"value",
+            "domain":"@typeql:a","returns":"number"},
+        {"kind":"file_scope","path":"hidden.lua","scope":{"imports":[
+            {"namespace":"general"},{"namespace":"specific","views":[{"hide":["value"]}]}
+        ]}},
+        {"kind":"file_scope","path":"visible.lua","scope":{"imports":[
+            {"namespace":"general"},{"namespace":"specific"}
+        ]}}
+    ]}))).unwrap();
+    engine.with(|| crate::context::with(|c| -> Result<()> {
+        let graph = c.module_graph.borrow();
+        let receiver = graph.expression(&json!("@typeql:a"))?;
+        let general = graph.reference_cell(&json!("@typeql:general"))?;
+        let specific = graph.reference_cell(&json!("@typeql:specific"))?;
+        for (path, namespace, expected, candidate_count) in [
+            ("hidden.lua", "general", general, 1),
+            ("visible.lua", "specific", specific, 2),
+        ] {
+            let selected = graph.lookup_decision(
+                &json!({"name":"value","scope":{"path":path}}), &receiver, None,
+            )?;
+            assert_eq!(selected.candidates.len(), candidate_count);
+            let [(name, cell)] = selected.names.as_slice() else { panic!("expected one winner for {path}") };
+            assert_eq!(name.namespace, namespace);
+            assert_eq!(name.name, "value");
+            assert_eq!(*cell, expected);
+            assert_eq!(selected.formula.inputs[1], crate::storage::CellInput::Cell(expected));
+        }
+        Ok(())
+    })).unwrap();
 }
 
 #[test]

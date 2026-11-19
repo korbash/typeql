@@ -223,7 +223,6 @@ function M.dimension(project,name,representation,options)
     record_type=S.state(record_type).key,null=S.state(S.Null).key,
     location=location(loc),identity_name=options and options.identity_name,simple=not options or options.simple~=false,
     has_identity=not options or options.has_identity~=false,row_fields=options and options.row_fields,doc=options and options.doc}
-  D.scope.register(value,{kind='dimension',dimension=value,name=name,definition=loc})
   return value
 end
 function M.adopt(project,value,name)
@@ -332,14 +331,6 @@ local function catalogue_request(value,context,fields)
   M.materialize(value)
   fields.scope=file_scope_context(D.state(value).project,context)
   return N.request(fields)
-end
-function M.resolve_member(value,name,context)
-  local result=catalogue_request(value,context,{method='resolve_member',name=name})
-  if result==J.null then return nil end
-  local candidate=result.candidate
-  candidate.value=M.record(candidate.reference) or require('typeql.runtime.definitions').get_reference(candidate.facade)
-  candidate.entry=require('typeql.dimensions.scope').entry(candidate.value)
-  return candidate,result.full
 end
 function M.interface(value,context,options)
   local D=require('typeql.dimensions.core');local E=require('typeql.metric');options=options or {}
@@ -675,7 +666,7 @@ function M.call(value,...)
   for i=first,args.n do arguments[#arguments+1]=argument(args[i]) end
   local project=(D.is(value) and D.state(value) or require('typeql.metric').state(value)).project
   return node('call',project,{callee=M.reference(value),arguments=arguments,receiver_argument_normalized=first==2,
-    scope=file_scope_context(project),raw_result=not D.is(value) or D.state(value).raw_call})
+    raw_result=not D.is(value) or D.state(value).raw_call})
 end
 function M.builtin(value,name,values,options)
   local D=require('typeql.dimensions.core')

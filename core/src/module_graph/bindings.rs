@@ -52,7 +52,7 @@ impl Graph {
                 })
             },
         )?;
-        if let Some(entries) = selected.response.value.entries() {
+        if let Some(entries) = selected.response.entries() {
             if let Some((name, _)) = entries.iter().find(|(_, entry)| entry.best.len() > 1) {
                 return Err(format!("ambiguous metric {name} in physical contract").into());
             }

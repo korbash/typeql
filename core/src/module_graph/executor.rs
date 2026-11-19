@@ -79,10 +79,6 @@ pub(crate) fn execute(request: &Value) -> Result<Value> {
                 
                 graph.member_interface(request)
             }
-            "resolve_member" => {
-                
-                graph.resolve_member(request)
-            }
             _ => Err("unknown module graph method".into()),
         }
     })

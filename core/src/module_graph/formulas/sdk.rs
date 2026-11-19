@@ -86,7 +86,7 @@ impl Graph {
             };
             let cell = crate::context::with(|c| c.store.cell_put(&formula))?;
             let owner = read(receiver.facade)?["owner"].clone();
-            self.row_output_at(&syntax.site, "", None, &syntax.scope, receiver,RowOutput{raw,fields,formula,cell,
+            self.row_output_at(&syntax.site, "", None, receiver,RowOutput{raw,fields,formula,cell,
                 info:json!({"type":receiver.dtype,"action":"inherit","group_result":owner["group_result"],"masked":owner["masked_fields"],"imported":owner["imported_fields"]}),owner})
         } else {
             self.expression_result_at(&syntax.site, "", receiver, raw, &receiver.dtype, "keys", CellFormula {
@@ -126,7 +126,7 @@ impl Graph {
                 if !columns.is_empty() { return Err("union metrics must be declared and exported in a namespace".into()); }
                 self.logical_union(site, name, alternatives)
             }
-            Enumeration { label, description, entries } => self.enumeration(site, scope, label, description, entries),
+            Enumeration { label, description, entries } => self.enumeration(site, label, description, entries),
             Pair { values, named } | Tuple { values, named } => self.sdk_product(site, name, values, named),
             CubePopulation { by } => {
                 let mut inputs = Vec::new();

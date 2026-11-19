@@ -36,11 +36,12 @@ fn object(db: &Store, id: u64) -> Result<Value> {
         return Err(unavailable("temporary project argument"));
     }
     let definition = definition(db, id)?;
+    let resolve_type = |key: &str| crate::context::with(|c| c.module_graph.borrow().type_cell(key));
     if matches!(
         &definition,
         Definition::Expression { .. }
     ) {
-        if let Some(CellInput::Name(name)) = definition.memo_reference(db)? {
+        if let Some(CellInput::Name(name)) = definition.memo_reference(db, resolve_type)? {
             return Ok(json!({"name":name}));
         }
     }
@@ -59,7 +60,7 @@ fn object(db: &Store, id: u64) -> Result<Value> {
         } => Ok(json!({"cell":cell})),
         Definition::Dimension {
             key, owner: None, ..
-        } => Ok(json!({"cell":crate::context::with(|c| c.module_graph.borrow().type_cell(&key))?})),
+        } => Ok(json!({"cell":resolve_type(&key)?})),
         Definition::Literal { value } => Ok(json!({"literal":value})),
         _ => Err(unavailable(
             "argument or capture contains mutable Lua state",

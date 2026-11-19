@@ -2,8 +2,6 @@
 -- in DSL visibility; ordinary editor binding analysis remains in app/syntax.rs.
 local M={}
 local paths=require('typeql.paths')
-local declarations=setmetatable({}, {__mode='k'})
-local contexts=setmetatable({}, {__mode='k'})
 local sources,indexes={},{}
 local override,call_origin
 function M.begin_request() sources={};indexes={};override=nil;call_origin=nil end
@@ -38,12 +36,6 @@ function M.capture()
   end
   return {path='<runtime>',line=1}
 end
-function M.remember(value) contexts[value]=M.capture() end
-function M.recorded(value) return contexts[value] end
-function M.register(value,entry) entry.definition=entry.definition or M.location();declarations[value]=entry;M.remember(value) end
-function M.restore(value,entry) entry.definition=entry.definition or M.location();declarations[value]=entry end
-function M.entry(value) return declarations[value] end
-function M.export(value) return value end
 function M.distance() return nil end
 function M.candidates(context,wanted,types)
   context=context or M.capture()

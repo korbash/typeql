@@ -73,9 +73,12 @@ fn d5_equal_domains_written_differently_repeat_the_exact_key() {
 }
 #[test]
 fn d5_crossing_and_unknown_domains_fail_registration_even_when_hidden() {
- for declarations in ["local X=A|B;local Y=B|C;X:declare('value',tq.Number);Y:declare('value',tq.String)","ns.X=tq.dimension(tq.Number,{parent=A});ns.Y=tq.dimension(tq.Number,{parent=A});ns.X:declare('value',tq.Number);ns.Y:declare('value',tq.String)"] {
+ for (declarations, reason) in [
+  ("local X=A|B;local Y=B|C;X:declare('value',tq.Number);Y:declare('value',tq.String)", "overlap without nesting"),
+  ("ns.X=tq.dimension(tq.Number,{parent=A});ns.Y=tq.dimension(tq.Number,{parent=A});ns.X:declare('value',tq.Number);ns.Y:declare('value',tq.String)", "compatibility is not proved"),
+ ] {
  let source=format!("{DOMAINS}{declarations};tq.use(ns,{{hide={{'value'}}}});return true");
- let report=Model::new(&[("demo/model.lua",&source)]).rebuild();assert!(report["errors"].to_string().contains("incompatible metric domains core.value"),"{report}");
+ let report=Model::new(&[("demo/model.lua",&source)]).rebuild();assert!(report["errors"].to_string().contains(&format!("incompatible metric domains core.value: {reason}")),"{report}");
  assert!(report["errors"].as_array().unwrap().iter().any(|error|error["related"].as_array().is_some_and(|places|places.len()>=2)),"{report}");
  }
 }
@@ -205,6 +208,95 @@ local Email = tq.one_of{User.email, User.email}
 local Phone = tq.one_of{User.phone, User.phone}
 local slots = tq.namespace('slots')
 "#;
+
+#[test]
+fn d5_one_proven_inclusion_registers_and_selects_exactly_until_email_becomes_required() {
+    let setup = EXACT_DOMAINS.replace("tq.one_of{User.email, User.email}", "tq.defined(User.email)");
+    let provider = format!("{setup}
+User.with_namespace(slots).value = 1
+Email.with_namespace(slots).value = 2
+core.Email = Email
+User.with_namespace(core):declare('id', tq.Number, {{inverse = true}})
+local target = User.with_namespace(core:only{{'id', 'email'}})
+local data = tq.catalog{{schema = target, rows = {{{{id = 1, email = 'one'}}, {{id = 2, email = 'two'}}}}}}
+local decoded = tq.file_namespace('decoded')
+target:from(data, function(read)
+    local raw = read.with_namespace(data.columns)
+    local out = read.with_namespace(decoded)
+    out.id = raw.id
+    out.email = raw.email
+    return out
+end, {{identity = 'id'}})
+return true");
+    let reader = r#"
+local tq = require('typeql')
+local people = tq.namespace('people')
+local out = tq.namespace('out')
+tq.use('slots')
+people.User.with_namespace(out).wide = people.User.value
+people.Email.with_namespace(out).narrow = people.Email.value
+return true
+"#;
+    let entry = "require('demo.provider'); require('demo.reader'); require('demo.wide'); require('demo.narrow'); return true";
+    let wide = "local tq = require('typeql'); tq.use('slots'); tq.use('people',{only={'id'}}); return tq.namespace('people').User";
+    let narrow = wide.replace(".User", ".Email");
+    let model = Model::new(&[("demo/model.lua", entry), ("demo/provider.lua", &provider), ("demo/reader.lua", reader),
+        ("demo/wide.lua", wide), ("demo/narrow.lua", &narrow)]);
+    let first = model.rebuild();
+    assert_eq!(first["errors"], json!([]), "{first}");
+    let mut selected = Vec::new();
+    for (file, name, value) in [("demo/wide.lua", "wide", 1), ("demo/narrow.lua", "narrow", 2)] {
+        let inspect = display(&model, file);
+        let column = inspect["columns"].as_array().unwrap().iter().find(|column| column["name"] == "value").unwrap();
+        let member = selected_read(&model, &first, name);
+        assert_eq!(member["formula"]["inputs"][1]["Cell"], column["binding"]["cell"], "{member}");
+        assert_eq!(column["applicability"], "full");
+        selected.push(column["binding"]["cell"].as_str().unwrap().to_owned());
+        let query = aggregate_sql(&model, file);
+        let fixture = json!({"tables":[],"queries":[{"name":name,"sql":query["sql"],"parameters":query["parameters"],
+            "expected":[{"id":1,"value":value},{"id":2,"value":value}]}]});
+        assert_eq!(sql_execution::check(&fixture, false), 1);
+    }
+    assert_ne!(selected[0], selected[1]);
+    let mut both = metric_cells(&first, "slots", "value");
+    both.sort();
+    selected.sort();
+    assert_eq!(selected, both);
+
+    let required = provider.replace("'email', tq.String | nil", "'email', tq.String");
+    let duplicate = model.save("demo/provider.lua", &required);
+    // Both domains now have the same canonical key, so the ordinary
+    // repeated-publication check rejects the second declaration.
+    let errors = duplicate["errors"].as_array().unwrap();
+    assert!(errors.iter().any(|error| error["message"].as_str().is_some_and(|message| {
+        message.starts_with("duplicate export slots.value") ||
+        message == "duplicate metric domain slots.value"
+    }) && error["related"].as_array().is_some_and(|related| related.len() == 2)), "{errors:?}");
+    assert_eq!(metric_cells(&duplicate, "slots", "value").len(), 1);
+    let restored = model.save("demo/provider.lua", &provider);
+    assert_eq!(restored["errors"], json!([]), "{}", restored["errors"]);
+    assert_eq!(metric_cells(&first, "slots", "value"), metric_cells(&restored, "slots", "value"));
+}
+
+#[test]
+fn d5_opaque_predicate_on_same_receiver_is_a_compatible_specialization() {
+    let source = format!("{EXACT_DOMAINS}
+User.with_namespace(core):declare('eligible', tq.Bool)
+local Eligible = User:filter(User.eligible)
+User.with_namespace(slots).value = 1
+Eligible.with_namespace(slots).value = 2
+tq.use(slots)
+User.with_namespace(tq.namespace('out')).wide = User.value
+Eligible.with_namespace(tq.namespace('out')).narrow = Eligible.value
+return true");
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(metric_cells(&report, "slots", "value").len(), 2);
+    let wide = selected_read(&model, &report, "wide");
+    let narrow = selected_read(&model, &report, "narrow");
+    assert_ne!(wide["formula"]["inputs"][1], narrow["formula"]["inputs"][1]);
+}
 
 #[test]
 fn d5_exact_filters_with_the_same_type_keep_separate_registrations() {

@@ -107,20 +107,13 @@ impl Domain {
         })
     }
 
-    /// A digest addresses the represented population through its immutable
-    /// candidate. Different digests only locate different recipes.
+    /// Base declarations already have canonical identities. Other keys
+    /// address exact population recipes, whose equality still needs proof.
     pub(crate) fn key(&self) -> Result<String> {
-        if let Source::Nominal { domain } = &self.source {
-            return domain.hash();
+        if let Source::Nominal { domain: Type::Base(identity) } = &self.source {
+            return identity.key();
         }
-        Ok(format!(
-            "{:x}",
-            Sha256::digest(crate::storage::canonical_key(&(
-                "domain",
-                &self.source,
-                &self.upper
-            ))?)
-        ))
+        Ok(format!("{:x}", Sha256::digest(crate::storage::canonical_key(&self.source)?)))
     }
 
     pub(crate) fn covers(&self, receiver: &Self) -> Result<bool> {
@@ -147,33 +140,33 @@ impl Domain {
         if ab && ba {
             return Ok(Compatibility::Equal);
         }
-        if self.disjoint(other)? {
+        if ab || ba || self.disjoint(other)? {
             return Ok(Compatibility::Compatible);
         }
-        // Exact static types use semantic subtyping in both directions.
-        // This includes declared refinements with a known parent. Their
-        // members still require a separate lower bound to prove overlap.
-        // Dynamic populations need a witness to prove strictness.
-        let static_pair = matches!(self.source, Source::Nominal { .. })
-            && matches!(other.source, Source::Nominal { .. });
-        let a_only = static_pair && !ba || self.has_facts_outside(other)?;
-        let b_only = static_pair && !ab || other.has_facts_outside(self)?;
-        if ab && a_only || ba && b_only {
-            return Ok(Compatibility::Compatible);
-        }
-        if a_only && b_only {
-            let a = lower(&self.source)?;
-            let b = lower(&other.source)?;
-            if !a.disjoint(&b)? {
-                return Ok(Compatibility::Overlap);
-            }
+        if self.has_facts_outside(other)? && other.has_facts_outside(self)?
+            && (self.has_facts_inside(other)? || other.has_facts_inside(self)?)
+        {
+            return Ok(Compatibility::Overlap);
         }
         Ok(Compatibility::Unknown)
     }
 
+    fn has_facts_inside(&self, other: &Self) -> Result<bool> {
+        for witness in witnesses(&self.source) {
+            if other.covers(&Self::typed(witness))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn has_facts_outside(&self, other: &Self) -> Result<bool> {
-        let lower = lower(&self.source)?;
-        Ok(!lower.subtype(&other.upper)? && !contains_opaque_subset(&other.upper))
+        for witness in witnesses(&self.source) {
+            if other.disjoint(&Self::typed(witness))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -256,49 +249,22 @@ fn disjoint(a: &Source, b: &Source) -> Result<bool> {
     }
 }
 
-fn lower(source: &Source) -> Result<Type> {
+// A complete base population or a literal supplies a witness in the
+// logical type universe. An arbitrary subset can be empty.
+fn witnesses(source: &Source) -> Vec<Type> {
     match source {
-        Source::Nominal { domain } => known_members(domain),
-        Source::Union(parts) => {
-            let mut lower_bound = Type::empty();
-            for part in parts {
-                let part = lower(part)?;
-                lower_bound = lower_bound.union(&part)?;
-            }
-            Ok(lower_bound)
-        }
-        Source::Filter { input, predicate } if constant(predicate) == Some(true) => lower(input),
-        _ => Ok(Type::empty()),
+        Source::Nominal { domain } => nominal_witnesses(domain),
+        Source::Union(parts) => parts.iter().flat_map(witnesses).collect(),
+        _ => Vec::new(),
     }
 }
 
-fn known_members(domain: &Type) -> Result<Type> {
-    if let Type::Set(node) = domain {
-        if node.tag == "union" {
-            let mut members = Type::empty();
-            for part in &node.parts {
-                let part = known_members(part)?;
-                members = members.union(&part)?;
-            }
-            return Ok(members);
-        }
-    }
-    if contains_opaque_subset(domain) {
-        Ok(Type::empty())
-    } else {
-        Ok(domain.clone())
-    }
-}
-
-fn contains_opaque_subset(domain: &Type) -> bool {
+fn nominal_witnesses(domain: &Type) -> Vec<Type> {
     match domain {
-        Type::OpaqueSubset { .. } => true,
-        Type::Set(node) => [&node.parent, &node.left, &node.right, &node.primitive]
-            .into_iter()
-            .chain(&node.parts)
-            .chain(node.fields.iter().map(|field| &field.dtype))
-            .any(contains_opaque_subset),
-        _ => false,
+        Type::Base(_) => vec![domain.clone()],
+        Type::Set(node) if node.tag == "union" => node.parts.iter().flat_map(nominal_witnesses).collect(),
+        Type::Set(node) if node.tag == "literal" && matches!(node.primitive, Type::Base(_)) => vec![domain.clone()],
+        _ => Vec::new(),
     }
 }
 
@@ -423,7 +389,7 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
             },
         ) = (&value.r#type, &value.value)
         {
-            CellId(dtype.hash()?)
+            CellId(Domain::typed(dtype.clone()).key()?)
         } else {
             if matches!(formula.operation.as_str(), "member" | "lookup-read")
                 && formula.literals["lookup"].is_object()

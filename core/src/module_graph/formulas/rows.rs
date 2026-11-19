@@ -1,7 +1,7 @@
 //! Row-valued calls use the same resolver and native row semantics as scalars.
 use super::*;
 use crate::catalog::MetricShape;
-use crate::lua_boundary::{CallConstruction, CompoundArgument, DimensionInput, DisplayScope, ExpressionSite, LuaArgument, ScalarKind, ScalarSyntax};
+use crate::lua_boundary::{CallConstruction, CompoundArgument, DimensionInput, ExpressionSite, LuaArgument, ScalarKind, ScalarSyntax};
 use crate::storage::CellInput;
 
 pub(super) type RowField = (String, u64, String, Value);
@@ -388,7 +388,7 @@ impl Graph {
             "row_fields":owner["row_fields"]==true,"public_fields":public,"assigned":public,"rename":rename,"drop":drop,"masked":owner["masked_fields"].as_object().cloned().unwrap_or_default(),"imported":owner["imported_fields"],"filtered":!conditions.is_empty()}),
         )?;
         self.row_output_at(
-            &syntax.site, "", None, &syntax.scope,
+            &syntax.site, "", None,
             receiver,
             RowOutput {
                 raw,
@@ -401,7 +401,7 @@ impl Graph {
         )
     }
     pub(super) fn row_output_at(
-        &mut self, site: &ExpressionSite, name: &str, description: Option<&str>, scope: &DisplayScope, receiver: &Expression, output: RowOutput,
+        &mut self, site: &ExpressionSite, name: &str, description: Option<&str>, receiver: &Expression, output: RowOutput,
     ) -> Result<()> {
         let location = json!(site.location);
         let complete_row_at = |formula| complete_at(formula, &location, &Value::Null, None, name);
@@ -469,38 +469,6 @@ impl Graph {
         } else {
             vec![facade]
         };
-        if inherited && !filtered && owner["physical"] != true && dtype != receiver.dtype {
-            // A narrowed view retains its lexical declarations. Resolve the
-            // complete interface once, with the same precedence as member access.
-            let decision = self.lookup_decision_for(None, scope, site.location.as_ref().map(|location| location.path.as_str()), receiver, Some("interface"))?;
-            let candidates = self.selection_descriptors(&decision)?;
-            let mut request = self.semantics()?;
-            request["method"] = json!("catalog");
-            request["left"] = json!(dtype);
-            request["declarations"] = json!(candidates);
-            let resolved = crate::lookup::evaluate(&request)?;
-            let facades = candidates
-                .iter()
-                .map(|candidate| Ok((integer(&candidate["id"])?, integer(&candidate["facade"])?)))
-                .collect::<Result<BTreeMap<_, _>>>()?;
-            let mut known = catalog
-                .iter()
-                .copied()
-                .collect::<std::collections::BTreeSet<_>>();
-            for entry in resolved["value"]["entries"]
-                .as_object()
-                .into_iter()
-                .flat_map(|entries| entries.values())
-            {
-                for winner in entry["best"].as_array().into_iter().flatten() {
-                    if let Some(&facade) = facades.get(&integer(&winner["id"])?) {
-                        if known.insert(facade) {
-                            catalog.push(facade);
-                        }
-                    }
-                }
-            }
-        }
         let mut members = Vec::new();
         let row = crate::catalog::metric_data(raw)?;
         if filtered {

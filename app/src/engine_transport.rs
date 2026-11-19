@@ -292,7 +292,7 @@ fn construction_query(call: &Value) -> bool {
         "catalog" => call["method"] != "restore",
         "module_graph" => matches!(
             call["method"].as_str(),
-            Some("resolve" | "interface" | "resolve_member" | "check" | "diagnostics" | "reference_view" | "cell_identity" | "namespace_exports" | "namespace_catalog" | "editor_candidates" | "file_entries")
+            Some("resolve" | "interface" | "check" | "diagnostics" | "reference_view" | "cell_identity" | "namespace_exports" | "namespace_catalog" | "editor_candidates" | "file_entries")
         ),
         _ => true,
     }

@@ -49,7 +49,9 @@ impl Graph {
                 if let Some(operand) = self.expressions.get(&id) {
                     return Ok(CellInput::Cell(operand.cell.clone()));
                 }
-                if let Some(input) = crate::context::with(|c| c.store.memo_definition_reference(id))? {
+                if let Some(input) = crate::context::with(|c| {
+                    c.store.memo_definition_reference(id, |key| self.type_cell(key))
+                })? {
                     return Ok(input);
                 }
                 self.cells.get(&id).cloned().map(CellInput::Cell).ok_or_else(||

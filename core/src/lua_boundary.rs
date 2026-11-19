@@ -192,8 +192,6 @@ pub(crate) struct CallConstruction {
     pub(crate) options: Option<BuiltinOptions>,
     #[serde(default)]
     pub(crate) receiver_argument_normalized: bool,
-    #[serde(default)]
-    pub(crate) scope: DisplayScope,
 }
 
 #[derive(Debug, Deserialize)]
