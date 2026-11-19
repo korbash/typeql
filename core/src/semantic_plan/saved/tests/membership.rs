@@ -138,7 +138,7 @@ fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_
             .value;
         let target_key = target.clone();
         let direct =
-            kernel::apply::<_, Source, _, _>(receiver, &target_key, None, &e.owned_builtins)
+            kernel::apply_many::<_, Source, _, _>(receiver, vec![(target_key, None)], false, &e.owned_builtins)
                 .unwrap();
         assert_eq!(
             crate::storage::canonical_key(&expression(direct.expression).unwrap()).unwrap(),

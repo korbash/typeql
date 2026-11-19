@@ -394,8 +394,7 @@ local function argument(value)
   if D.is(value) or require('typeql.metric').is_metric(value) then
     local state=D.is(value) and D.state(value)
     if state and rawget(state,'literal_syntax') then return state.literal_syntax end
-    return {reference=M.reference(value),member_of=state and state.member_of and M.reference(state.member_of,'type'),
-      member=state and state.member and M.reference(state.member)}
+    return {reference=M.reference(value)}
   end
   if D.is_value(value) then
     local state=D.fact_state(value)
@@ -593,13 +592,10 @@ function M.product(name,...)
   end
   return node('sdk',project,{name=name,values=values,named=named,scope=file_scope_context(project)})
 end
-function M.support(name,value,dimension)
+function M.support(name,value)
   local D=require('typeql.dimensions.core')
   local project=D.state(value).project
-  local target=dimension and {dimension=M.reference(dimension,'type'),reference=symbols[dimension]}
-  local result=node('sdk',project,{name=name,value=M.reference(value),target=target,dimension_result=name=='defined',scope=file_scope_context(project)})
-  if dimension then local state=D.state(result);state.member_of=dimension;state.member=value end
-  return result
+  return node('sdk',project,{name=name,value=M.reference(value),dimension_result=name=='defined',scope=file_scope_context(project)})
 end
 function M.union(values,options)
   assert(type(values)=='table' and #values>=2,'tq.one_of expects an array of at least two metrics')

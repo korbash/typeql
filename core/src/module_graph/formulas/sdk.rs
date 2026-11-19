@@ -139,14 +139,6 @@ impl Graph {
             CubeAxis { value, role } => self.sdk_source(site, name, "cube-axis", value, json!(role)),
             CubeLevel { value } => self.sdk_source(site, name, "cube-level", value, Value::Null),
             Defined { value } | Fact { value } | Witness { value } => self.sdk_source(site, name, name, value, Value::Null),
-            Membership { value, target } => {
-                let value = self.formula_operand(value)?;
-                let target = if let Some(input) = target.reference { self.formula_operand(input)? }
-                    else { self.declaration_operand(target.dimension, true)? };
-                self.complete_expression(site, name, CellFormula {
-                    operation: "membership".into(), inputs: vec![CellInput::Cell(value), CellInput::Cell(target)], literals: Value::Null,
-                })
-            }
         }
     }
 

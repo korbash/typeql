@@ -814,7 +814,9 @@ examples/editor и physical-зависимые fixtures остаются в оч
 
 | Решение | Тесты |
 |---|---|
-| оставить на месте; полный semantic audit не выполнен | `matrix_keeps_same_name_declarations_and_null_for_inapplicability`, `hidden_specific_declaration_cannot_shadow_visible_general_declaration`, `product_projection_is_access_not_set_inclusion`, `lattice_reduces_transitive_edges`, `sql_compilation_accepts_closed_graph_without_lua`, `set_refinement_preserves_null_only_when_requested`, `literal_identity_normalizes_float_integers_without_rounding_large_integers`, `finite_lookups_preserve_false_and_validate_exact_integer_uniqueness`, `pullback_transforms_only_the_selected_domain_fields`, `unary_empty_results_never_reference_an_absent_right_operand`, `canonical_scalar_results_preserve_null_without_nominal_declarations`, `rebase_preserves_a_renamed_projection_by_formula_identity`, `sql_rejects_cyclic_expression_graphs` |
+| перенесён в тест алгоритма Explorer без запроса `sets:lattice` | `lattice_reduces_transitive_edges` |
+| перенесён в `d9_same_name_metrics_on_disjoint_domains_preserve_bindings_and_nullability` | `matrix_keeps_same_name_declarations_and_null_for_inapplicability` |
+| оставить на месте; полный semantic audit не выполнен | `hidden_specific_declaration_cannot_shadow_visible_general_declaration`, `product_projection_is_access_not_set_inclusion`, `sql_compilation_accepts_closed_graph_without_lua`, `set_refinement_preserves_null_only_when_requested`, `literal_identity_normalizes_float_integers_without_rounding_large_integers`, `finite_lookups_preserve_false_and_validate_exact_integer_uniqueness`, `pullback_transforms_only_the_selected_domain_fields`, `unary_empty_results_never_reference_an_absent_right_operand`, `canonical_scalar_results_preserve_null_without_nominal_declarations`, `rebase_preserves_a_renamed_projection_by_formula_identity`, `sql_rejects_cyclic_expression_graphs` |
 
 ### `editors/zed/src/lib.rs`
 
@@ -3440,3 +3442,51 @@ reverse 56/127, schema 17/44. Позиции, число непустых отв
 целевых проверок сохранённого Lua-контракта. Digest v21 сверен независимо.
 Один намеренный локальный запуск отложенной динамической проверки подтвердил
 указанную ошибку выбора. Локальный release/editor/perf gate не выполнялся.
+
+### Удаление Lua membership и старого инспектора
+
+| Удалённый путь | Целевой путь |
+|---|---|
+| `tq.membership`, `:membership`, SDK-операция `membership`, старые признаки `member_of/same_receiver` и неиспользуемый `sets:accepts_literal` | Символический предикат `x:is_not():and_(x:is(A))` с `:choose(tq.unit, nil)` выражает принадлежность. `tq.witness` выражает поддержку метрики. Проверки над значениями и типами остаются в типизированном Rust. |
+| `typeql.inspection*`, `typeql.query_document`, `typeql.interaction`, `typeql.presentation`, `tq.get_matrix` и `:get_matrix()` | Сохранённые `inspect`, Explorer и LSP. `description`, `inspection`, `matrix`, `nearest`, `graph_nodes`, `lattice` больше не принимаются в `sets`. Алгоритмы графа типов и решётки вызываются из Explorer напрямую. |
+| Нативный запрос `explorer` и `metrics:visible` | Explorer из `PublishedModel` и видимость при выборе деклараций в Rust. Старый `explorer:provenance` заменён имеющимися связями сохранённых Cell/Name; форматирование нативной формулы, нужное Rust reader, вызывается напрямую. |
+| Остаток | `tq.type_of`, `tq.is_subtype`, `sets:contains_literal`, чтения `interface`, compile и восстановление нативных DTO ещё имеют вызывающие места. |
+
+Имена Lua-spec `normalizes symbolic support to Unit and uses their defined facts`,
+`describes a built-in interface without constructing a temporary project` и
+`describes a function when unrelated lexical bindings are unavailable` перенесены
+в `symbolic_support_uses_unit_and_keeps_false_as_an_observation` и
+`saved_builtin_inspection_is_read_only_and_callable_aliases_keep_code_metadata`.
+Сохранённые сигнатуры экспортированных Lua-функций проверяются через
+типизированные module/callable дескрипторы Rust.
+`d9_saved_inspection_is_the_display_path` проверяет текущий CLI и Explorer,
+включая nullable столбец и отсутствие старых Lua входов.
+Границы циклов проверяют `name_cycle_self_and_pair_are_original_operations_with_closed_chains_and_stable_cutoff` и
+`h_rejects_unselected_terminal_reads_and_logical_recovery_cycles`.
+Сохранённые ссылки и формулы покрывает
+`saved_explorer_reads_logical_result_and_exact_current_name_without_bindings`.
+
+Из editor golden удалены 369 completion записей `membership`, 115 записей
+`get_matrix` и 588 hover упоминаний `membership()`. Позиции, число непустых
+ответов, остальные поля и лимит 1800 ms сохранены. Digest v23 —
+`746bf0ebead0855a99d38bc96eeabe458e432ccd677227c3da8efd4cff921025`.
+
+Production Rust LOC 58 365 → 57 701, test Rust LOC 24 964 → 25 047,
+Lua SDK LOC 5 893 → 5 117. Ignore/skip 20. Число файлов core с
+`serde_json` 104 → 103, текстовых Lua совпадений `.request` 95 → 88,
+пар operation/method из SDK 80 → 73.
+
+Совпадающий debug прошёл три сохранённые проверки этой порции, 117 Lua-spec
+с одной прежней отсрочкой и все 82 проверки SQL в 13 группах плюс 16
+проверок примеров в двух группах. `cargo check --tests` для core и app
+и тест digest v23 прошли. Strict editor и performance проверяет сервер.
+
+Gate 217 обнаружил три обращения тестов к удалённым частям. Проверка слоёв
+обходит действующие нижние модули. Проверка решётки вызывает алгоритм
+Explorer и сохраняет рёбра A → A∪B → Any. Сохранённый тест двух метрик
+`value` различает точные привязки A → B и B → A. У C нет применимого
+столбца, а результат применения на A∪C сохраняет B и Null.
+Строки старой матрицы для неприменимых деклараций удалены вместе с DTO.
+Test Rust LOC после переноса 25 072. Digest v23 сохранён.
+Совпадающий debug прошёл все 203 теста core с четырьмя прежними пропусками
+и все 12 тестов D.9.

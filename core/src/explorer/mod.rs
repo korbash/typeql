@@ -103,7 +103,6 @@ fn generation() -> Result<String, crate::CoreError> {
 }
 pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
     match request["method"].as_str().unwrap_or("") {
-        "formula" | "provenance" => crate::presentation::evaluate(request),
         "namespace_visibility" | "namespace_tree" => navigation::evaluate(request),
         "navigation" => crate::context::with(|c| {
             let s = c.explorer.borrow();
@@ -149,23 +148,17 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             .map(Ok)
             .unwrap_or_else(|| {
                 let mut roots = Vec::new();
-                let mut paths = serde_json::Map::new();
+                let mut paths = HashMap::new();
                 for d in &data.dimensions {
-                    roots.push(json!(d.dtype));
+                    roots.push(d.dtype.clone());
                     if let Some(path) = &d.link.path {
-                        paths.entry(d.dtype.clone()).or_insert_with(|| json!(path));
+                        paths.entry(d.dtype.clone()).or_insert_with(|| path.clone());
                     }
                 }
                 for d in &data.declarations {
-                    roots.extend([json!(d.domain), json!(d.result)]);
+                    roots.extend([d.domain.clone(), d.result.clone()]);
                 }
-                let topology = crate::sets::with_wire(|engine| {
-                    
-                        crate::inspection::evaluate(
-                            engine,
-                            &json!({"method":"graph_nodes","roots":roots,"paths":paths}),
-                        )
-                })?;
+                let topology = crate::sets::with_wire(|engine| graph::graph_nodes(engine, &roots, &paths))?;
                 crate::context::with(|c| {
                     let mut s = c.explorer.borrow_mut();
                     s.pending = Some((signature, data));
@@ -268,14 +261,14 @@ pub(crate) fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
                     ..Edge::default()
                 });
             }
-            let dimensions = request["dimensions"].clone();
-            let lattice = crate::sets::with_wire(|e| {
-                crate::inspection::evaluate(e, &json!({"method":"lattice","dimensions":dimensions}))
-            })?;
+            let dimensions = request["dimensions"].as_array().ok_or("missing dimensions")?;
+            let types = dimensions.iter().map(|node| node["type"].as_str().ok_or("missing dimension type"))
+                .collect::<Result<Vec<_>, _>>()?;
+            let lattice = crate::sets::with_wire(|engine| graph::lattice(engine, &types))?;
             let mut type_edges = Vec::new();
-            for edge in lattice.as_array().ok_or("invalid type lattice")? {
-                let source = edge["source"].as_str().ok_or("missing source")?.to_owned();
-                let target = edge["target"].as_str().ok_or("missing target")?.to_owned();
+            for (source, target) in lattice {
+                let source = dimensions[source]["id"].as_str().ok_or("missing source")?.to_owned();
+                let target = dimensions[target]["id"].as_str().ok_or("missing target")?.to_owned();
                 let a = &nodes[by_id[&source]];
                 let b = &nodes[by_id[&target]];
                 type_edges.push(Edge {
@@ -573,9 +566,8 @@ mod tests {
     use super::*;
     use std::rc::Rc;
     fn call(method: &str, mut data: Value) -> Value {
-        data["operation"] = json!("explorer");
         data["method"] = json!(method);
-        crate::dispatch(data).unwrap()
+        evaluate(&data).unwrap()
     }
     fn register(name: &str) -> String {
         register_with_identity(name, false)
@@ -651,7 +643,7 @@ mod tests {
         })
     }
     #[test]
-    fn provenance_reads_typed_arena_and_bounds_cycles() {
+    fn formula_descriptions_read_the_typed_arena() {
         crate::context::enter(Rc::new(crate::context::CoreContext::default()), || {
             let left = crate::arena::put(json!({"tag":"literal","value":2})).unwrap();
             let right = crate::arena::put(json!({"tag":"literal","value":3})).unwrap();
@@ -660,23 +652,9 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                call("formula", json!({"expression":id}))["code"],
+                crate::presentation::formula(id).unwrap()["code"],
                 "(2 == 3)"
             );
-            crate::catalog::register_plans(
-                serde_json::from_value(json!([
-                    {"id":900,"tag":"filter","name":"Local","input":900,"conditions":[id]}
-                ]))
-                .unwrap(),
-            )
-            .unwrap();
-            let result = call(
-                "provenance",
-                json!({"type":crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Number).wire_key().unwrap(),"plan":900,"labels":{"plans":{"900":"local.Model"}}}),
-            );
-            assert_eq!(result["construction"]["expression"], "(2 == 3)");
-            assert_eq!(result["construction"]["children"][0]["truncated"], true);
-            assert_eq!(result["structure"]["operation"], "atom");
         })
     }
 }

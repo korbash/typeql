@@ -101,21 +101,6 @@ pub(crate) fn single(request: Value) -> Result<Value> {
             result["_record"] = json!(record);
         }
     }
-    if request["operation"] == "sets" && request["method"] == "matrix" {
-        if let Some(rows) = result["value"].as_array_mut() {
-            for row in rows {
-                if let Some(reference) = crate::context::with(|c| {
-                    c.module_graph
-                        .borrow()
-                        .projections
-                        .get(&row["id"].as_u64().unwrap_or(0))
-                        .cloned()
-                }) {
-                    row["_record"] = json!(reference);
-                }
-            }
-        }
-    }
     Ok(result)
 }
 impl Graph {

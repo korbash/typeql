@@ -202,9 +202,5 @@ pub(crate) fn analyze(wire: &TypeWire, request: &Value) -> Result<Value, crate::
     let target = wire.dtype(request["left"].as_str().unwrap_or("0"))?;
     let value = &request["value"];
     let types = crate::temporal::decode_builtins(wire, request)?;
-    match request["method"].as_str().unwrap_or("") {
-        "contains_literal" => Ok(json!(contains(&target, value, &types)?)),
-        "accepts_literal" => Ok(json!(accepts(&target, value, &types)?)),
-        method => Err(format!("unknown membership operation {method}").into()),
-    }
+    Ok(json!(contains(&target, value, &types)?))
 }

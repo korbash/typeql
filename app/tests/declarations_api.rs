@@ -275,10 +275,17 @@ fn d9_partial_metric_is_nullable_without_narrowing_the_returned_dimension() {
 }
 
 #[test]
-fn d9_legacy_query_documents_cannot_unwrap_dimensions_into_another_display_path() {
- let model=Model::new(&[("demo/model.lua","return true")]);
- let out=model.raw("local tq=require('typeql');local ok,error=pcall(require('typeql.query_document').document,tq.Number);assert(not ok and tostring(error):find('saved file or expression scope',1,true));print('ok')");
- assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
+fn d9_saved_inspection_is_the_display_path() {
+    let source = format!("{SETUP}Item:declare('value',tq.String|nil);return Item");
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    let output = model.raw("local tq=require('typeql');assert(tq.get_matrix==nil and tq.membership==nil);assert(not pcall(require,'typeql.query_document'));assert(not pcall(require,'typeql.inspection'))");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let inspection = model.command(&["inspect", "demo/model.lua", "--json"]);
+    assert!(inspection.status.success(), "{}", String::from_utf8_lossy(&inspection.stderr));
+    let inspection: Value = serde_json::from_slice(&inspection.stdout).unwrap();
+    assert_eq!(inspection, display(&model, "demo/model.lua"));
+    assert_eq!(column_names(&inspection), ["value"]);
+    assert_eq!(inspection["columns"][0]["nullable"], true);
 }
 
 #[test]

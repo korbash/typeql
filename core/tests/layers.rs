@@ -173,7 +173,6 @@ fn lower_layers_do_not_import_request_routers_or_ui() {
                 "sql",
             ][..],
         ),
-        ("inspection", &["explorer"][..]),
     ] {
         let found = dependencies(
             file,

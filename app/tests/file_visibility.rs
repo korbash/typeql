@@ -380,6 +380,48 @@ fn outside_model_editor_reads_explicit_saved_names_and_sdk_without_executing_use
 }
 
 #[test]
+fn saved_builtin_inspection_is_read_only_and_callable_aliases_keep_code_metadata() {
+    use typeql_core::{lua_boundary::NamespaceObject, Engine};
+    let provider = r#"local tq=require('typeql')
+local ns=tq.namespace('CallableInspection')
+local function add(left,right) return left+right end
+ns.add=add
+ns.also_add=add
+return true
+"#;
+    let view = r#"local tq=require('typeql')
+local builtin=tq.Bool
+local subtype=tq.is_subtype
+local effect=assert(io.open('inspection-executed','w'))
+effect:close()
+error('inspection must never execute this file')
+"#;
+    let model = Model::new(&[("demo/model.lua", provider), ("view.lua", view)]);
+    assert_eq!(model.rebuild()["errors"], json!([]));
+    let builtin = hover_type(&model, "view.lua", view, "tq.Bool");
+    assert_eq!(builtin.0, "false | true");
+    assert!(builtin.1.starts_with("**dimension:**"), "{}", builtin.1);
+    let (_, subtype) = hover_type(&model, "view.lua", view, "tq.is_subtype");
+    assert!(subtype.contains("is_subtype(candidate, expected)"), "{subtype}");
+    assert!(!model.0.join("inspection-executed").exists());
+    let unchanged = model.rebuild();
+    assert_eq!(unchanged["attempt"]["modules_executed"], 0);
+    assert_eq!(unchanged["attempt"]["new_cells"], 0);
+
+    assert!(model.command(&["owner", "stop"]).status.success());
+    let engine = Engine::open(model.0.join(".typeql/model.redb")).unwrap();
+    let read_code = |name| {
+        let NamespaceObject::Callable(key) = engine.namespace_object("CallableInspection", name).unwrap() else {
+            panic!("missing saved callable {name}");
+        };
+        serde_json::to_value(engine.module_callable(&key).unwrap().unwrap()).unwrap()
+    };
+    let original = read_code("add");
+    assert_eq!(original["parameters"], json!(["left", "right"]));
+    assert_eq!(original, read_code("also_add"));
+}
+
+#[test]
 fn editor_completion_groups_selected_nullable_metrics_and_excludes_disjoint_and_empty() {
     let source="local tq=require('typeql')\nlocal ns=tq.namespace('demo');tq.set_default_namespace(ns);tq.use(ns)\nns.User=tq.dimension(tq.Number);ns.Bot=tq.dimension(tq.Number,{parent=ns.User});ns.Purchase=tq.dimension(tq.Number)\nlocal User,Bot,Purchase=ns.User,ns.Bot,ns.Purchase\nUser:declare('common',tq.Number);Bot:declare('bot_only',tq.String);Purchase:declare('purchase_only',tq.String)\nlocal empty=tq.Empty\nif false then local a=User.common;local b=empty.common end\nreturn User\n";
     let model=Model::new(&[("demo/model.lua",source)]);assert_eq!(model.rebuild()["errors"],json!([]));

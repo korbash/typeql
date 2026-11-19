@@ -30,26 +30,6 @@ fn combined(method: &str, left: &str, right: &str) -> String {
     sets(method, left, Some(right), json!({}))["type"].as_str().unwrap().into()
 }
 #[test]
-fn matrix_keeps_same_name_declarations_and_null_for_inapplicability() {
-    let (a, b, null) = (nominal("A"), nominal("B"), builtin("Null"));
-    let declarations = json!([
-        {"id":1,"name":"value","domain":a,"result":b},
-        {"id":2,"name":"value","domain":b,"result":a}
-    ]);
-    let rows = sets(
-        "matrix",
-        &a,
-        None,
-        json!({"declarations":declarations}),
-    );
-    assert_eq!(rows.as_array().unwrap().len(), 2);
-    assert_eq!(rows[0]["id"], 1);
-    assert_eq!(rows[0]["result"], b);
-    assert_eq!(rows[1]["id"], 2);
-    assert_eq!(rows[1]["result"], null);
-    assert_eq!(rows[1]["applicable"], false);
-}
-#[test]
 fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
     let a = nominal("A");
     let ab = combined("union", &a, &nominal("B"));
@@ -76,23 +56,6 @@ fn product_projection_is_access_not_set_inclusion() {
     let access = sets("accessible", &product, None, json!({}));
     assert_eq!(access[1]["projection"], json!(["left"]));
     assert_eq!(access[1]["type"], a);
-}
-#[test]
-fn lattice_reduces_transitive_edges() {
-    let a = nominal("A");
-    let ab = combined("union", &a, &nominal("B"));
-    let edges = sets(
-        "lattice",
-        &a,
-        None,
-        json!({"dimensions":[
-            {"id":"a","type":a},{"id":"ab","type":ab},{"id":"any","type":"1"}
-        ]}),
-    );
-    assert_eq!(
-        edges,
-        json!([{"source":"a","target":"ab"},{"source":"ab","target":"any"}])
-    );
 }
 #[test]
 fn sql_compilation_accepts_closed_graph_without_lua() {

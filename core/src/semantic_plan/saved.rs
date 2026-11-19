@@ -86,7 +86,7 @@ impl Evaluator {
         mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
         let value = match formula.operation.as_str() {
-            "defined" | "fact" | "witness" | "membership" => self.support(formula,&mut fetch),
+            "defined" | "fact" | "witness" => self.support(formula,&mut fetch),
             "implementation-read" | "implementation-column" => self.implementation(formula, &mut fetch),
             "error" => Completed::new(Value::Error(formula.literals.as_str().ok_or("error has no cause")?.into()), StaticType::Error),
             "one-of" => self.union(formula, &mut fetch),
@@ -96,7 +96,6 @@ impl Evaluator {
             "call" if formula.literals["method"].as_str().is_some_and(super::aggregate::is_method) => self.aggregate(formula, &mut fetch),
             "call" if formula.literals["method"]=="cube" => self.cube_key(formula, &mut fetch),
             "cube-population" | "cube-axis" | "cube-level" | "cube-level-on-keys" => self.cube(formula, &mut fetch),
-            "membership-check" => self.membership(formula,&mut fetch),
             "call" if matches!(formula.literals["method"].as_str(),Some("is"|"is_not")) => self.membership_call(formula,&mut fetch),
             "call" if formula.literals["method"]=="parameter" => self.parameter(formula,&mut fetch),
             "call" if formula.literals["method"]=="at" => self.application_call(formula,&mut fetch),

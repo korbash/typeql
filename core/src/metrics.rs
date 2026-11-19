@@ -83,8 +83,6 @@ pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
             &request["key"]
         ))),
 
-        "visible" => Ok(json!(visible(request))),
-
         "source_key" => Ok(json!(source(left))),
         "same_source" => Ok(json!(same_source(left, right))),
         "ensure_source" => {

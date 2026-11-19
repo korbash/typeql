@@ -348,7 +348,6 @@ mod dimensions;
 pub mod expressions;
 pub mod finite;
 use typeql_protocol::inputs;
-mod inspection;
 mod membership;
 pub mod metrics;
 mod model;
@@ -428,7 +427,6 @@ fn dispatch_data(request: &Value) -> Result<Value, crate::CoreError> {
         "group_projection" => rows::project_group(request),
         "row_members" => rows::members(request),
         "dependencies" => dependencies::evaluate(request),
-        "explorer" => explorer::evaluate(request),
         operation => Err(format!("unknown TypeQL core operation {operation}").into()),
     }
 }

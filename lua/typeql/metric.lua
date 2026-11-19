@@ -271,11 +271,6 @@ end
 
 
 
-function M.type_of(metric)
-  return get_state(metric).returns
-end
-
-
 function M.compatible_source(left, right)
   return same_source(get_state(left).source, get_state(right).source)
 end

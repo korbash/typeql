@@ -352,11 +352,6 @@ fn name_fact(
                 }
                 CubePopulation { by } => by.inputs(&mut visit),
                 CubeAxis { value, .. } | CubeLevel { value } | Defined { value } | Fact { value } | Witness { value } => visit(value),
-                Membership { value, target } => {
-                    visit(value);
-                    visit(&target.dimension);
-                    if let Some(reference) = &target.reference { visit(reference); }
-                }
                 BindingSource { domain, .. } | BindingCatalog { domain, .. } => {
                     visit(domain);
                     if let Some(source) = &sdk.scope.source { physical_stores(&root.project_stores, source, &mut targets); }

@@ -107,13 +107,7 @@ struct RowView {
     masked: std::collections::BTreeMap<String, bool>,
     imported: Option<std::collections::BTreeMap<String, bool>>,
     #[serde(default)]
-    conditions: Vec<RowCondition>,
-}
-#[derive(serde::Deserialize)]
-struct RowCondition {
-    member_of: Option<String>,
-    #[serde(default)]
-    same_receiver: bool,
+    filtered: bool,
 }
 /// Derive the result interface independently of Lua's lexical visibility.
 pub(crate) fn view(request: &Value) -> Result<Value> {
@@ -189,25 +183,10 @@ pub(crate) fn view(request: &Value) -> Result<Value> {
             .map(|n| (n.clone(), true))
             .collect::<std::collections::BTreeMap<_, _>>()
     });
-    let mut dtype = r.receiver_type;
-    let mut filtered = false;
-    if r.name == "filter" {
-        crate::sets::with_wire(|e| {
-            for c in &r.conditions {
-                if c.same_receiver {
-                    if let Some(t) = &c.member_of {
-                        dtype = e.combine("intersection", &dtype, t)?;
-                        continue;
-                    }
-                }
-                filtered = true;
-            }
-            Ok(())
-        })?;
-    }
+    let dtype = r.receiver_type;
     let types = crate::set_requests::evaluate(&json!({"method":"union","left":dtype,"right":"0"}))?;
     Ok(
-        json!({"types":types,"action":action,"hints":hints,"masked":masked,"imported":imported,"type":dtype,"filtered":filtered}),
+        json!({"types":types,"action":action,"hints":hints,"masked":masked,"imported":imported,"type":dtype,"filtered":r.filtered}),
     )
 }
 

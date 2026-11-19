@@ -493,11 +493,8 @@ pub(crate) fn evaluate(engine: &mut TypeWire, request: &Value) -> Result<Value, 
         | "identity_reference" | "public_union" | "named_product" => {
             crate::semantics::evaluate(engine, request)?
         }
-        "description" | "matrix" | "inspection" | "nearest" | "lattice" | "graph_nodes" => {
-            crate::inspection::evaluate(engine, request)?
-        }
         method if method.starts_with("temporal_") => crate::temporal::analyze(engine, request)?,
-        "contains_literal" | "accepts_literal" => {
+        "contains_literal" => {
             crate::membership::analyze(engine, request)?
         }
         method => return Err(format!("unknown set operation {method}").into()),

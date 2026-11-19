@@ -16,6 +16,54 @@ fn d5_registration_allows_disjoint_and_nested_domains_without_readers() {
  let report=Model::new(&[("demo/model.lua",&source)]).rebuild();assert_eq!(report["errors"],json!([]),"{report}");assert_eq!(metric_cells(&report,"core","value").len(),3);
 }
 #[test]
+fn d9_same_name_metrics_on_disjoint_domains_preserve_bindings_and_nullability() {
+    let source = format!("{DOMAINS}
+A:declare('value',B)
+B:declare('value',A)
+local Outside=A|C
+local out=tq.namespace('out')
+Outside.with_namespace(out).selected=Outside.value
+return Outside");
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let published = metric_cells(&report, "core", "value");
+    assert_eq!(published.len(), 2);
+
+    let inspect = |name| {
+        let output = model.command(&["inspect", name, "--json"]);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let nominal = |name| json!({"Base":{"Declared":{"namespace":"core","name":name}}});
+    let exact = [("core.A", "B"), ("core.B", "A")].map(|(receiver, result)| {
+        let inspection = inspect(receiver);
+        assert_eq!(column_names(&inspection), ["value"]);
+        let column = &inspection["columns"][0];
+        assert_eq!(column["value"]["type"], nominal(result));
+        assert_eq!(column["applicability"], "full");
+        assert_eq!(column["nullable"], false);
+        let declaration = column["binding"]["cell"].as_str().unwrap().to_owned();
+        assert!(published.contains(&declaration));
+        declaration
+    });
+    assert_ne!(exact[0], exact[1]);
+    assert!(column_names(&inspect("core.C")).is_empty());
+
+    let outside = display(&model, "demo/model.lua");
+    assert_eq!(column_names(&outside), ["value"]);
+    assert_eq!(outside["columns"][0]["binding"]["cell"], exact[0]);
+    assert_eq!(outside["columns"][0]["applicability"], "partial");
+    assert_eq!(outside["columns"][0]["nullable"], true);
+    let selected = read_metric(&model, &report, "out", "selected");
+    let dtype = &selected["result"]["type"]["Metric"]["result"]["Set"];
+    assert_eq!(dtype["tag"], "union", "{selected}");
+    let parts = dtype["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 2);
+    assert!(parts.contains(&nominal("B")));
+    assert!(parts.contains(&json!({"Base":{"Builtin":"Null"}})));
+}
+#[test]
 fn d5_equal_domains_written_differently_repeat_the_exact_key() {
  for domains in [("A|B","B|A|A"),("A|B","A|(B|A)")] {
  let source=format!("{DOMAINS}local X={};local Y={};X:declare('value',tq.Number);Y:declare('value',tq.String);return true",domains.0,domains.1);

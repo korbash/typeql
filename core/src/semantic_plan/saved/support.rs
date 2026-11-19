@@ -106,28 +106,10 @@ impl Evaluator {
                 StaticType::Set(domain),
             );
         }
-        let condition = if formula.operation == "membership" {
-            let check = CellFormula {
-                operation: "membership-check".into(),
-                ..formula.clone()
-            };
-            let value = self.membership(&check, fetch)?;
-            let Value::Metric(plan) = value.value else {
-                return Err("membership check has no boolean expression".into());
-            };
-            Expr::Node(Box::new(Expression::Boolean {
-                meta: Default::default(),
-                operator: Operator::And,
-                left: present,
-                right: plan.expression,
-            }))
-        } else {
-            present
-        };
         let unit = Type::Base(super::super::identity::BaseIdentity::Builtin(
             super::super::identity::BuiltinKind::Unit,
         ));
-        let returns = if nullable || formula.operation == "membership" {
+        let returns = if nullable {
             unit.union(self.owned_builtins.require("Null")?)?
         } else {
             unit
@@ -135,7 +117,7 @@ impl Evaluator {
         let expression = Expr::Node(Box::new(Expression::Case {
             meta: Default::default(),
             branches: vec![crate::formula::Branch {
-                when: condition,
+                when: present,
                 then_value: Expr::Node(Box::new(Expression::Literal {
                     meta: Default::default(),
                     value: "unit".into(),
@@ -152,7 +134,7 @@ impl Evaluator {
                 formula: expression.clone(),
                 expression,
                 properties: crate::metric_create::Properties {
-                    nullable: nullable || formula.operation == "membership",
+                    nullable,
                     unused: false,
                     unused_origins: None,
                 },

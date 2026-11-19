@@ -215,8 +215,6 @@ pub(crate) enum LuaArgument {
 pub(crate) struct ArgumentReference {
     pub(crate) reference: DimensionInput,
     pub(crate) dimension: Option<DimensionInput>,
-    pub(crate) member_of: Option<DimensionInput>,
-    pub(crate) member: Option<DimensionInput>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -266,7 +264,8 @@ impl LuaArgument {
     pub(crate) fn inputs(&self, visit: &mut impl FnMut(&DimensionInput)) {
         match self {
             Self::Reference(reference) => {
-                for input in [Some(&reference.reference), reference.dimension.as_ref(), reference.member_of.as_ref(), reference.member.as_ref()].into_iter().flatten() { visit(input); }
+                visit(&reference.reference);
+                if let Some(dimension) = &reference.dimension { visit(dimension); }
             }
             Self::Dimension(dimension) => visit(&dimension.dimension),
             Self::Scalar(scalar) => { if let Some(dtype) = &scalar.dtype { visit(dtype); } }
@@ -315,7 +314,6 @@ pub(crate) enum SdkOperator {
     Defined { value: DimensionInput },
     Fact { value: DimensionInput },
     Witness { value: DimensionInput },
-    Membership { value: DimensionInput, target: MembershipTarget },
     BindingSource {
         domain: DimensionInput,
         storage: TableBinding,
@@ -350,12 +348,6 @@ pub(crate) struct ProductComponent {
     pub(crate) value: LuaArgument,
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct MembershipTarget {
-    pub(crate) dimension: DimensionInput,
-    pub(crate) reference: Option<DimensionInput>,
-}
-
 impl SdkOperator {
     pub(crate) fn name(&self) -> &'static str {
         match self {
@@ -372,7 +364,6 @@ impl SdkOperator {
             Self::Defined { .. } => "defined",
             Self::Fact { .. } => "fact",
             Self::Witness { .. } => "witness",
-            Self::Membership { .. } => "membership",
             Self::BindingSource { .. } => "binding_source",
             Self::BindingCatalog { .. } => "binding_catalog",
             Self::BindingRead { .. } => "binding_read",

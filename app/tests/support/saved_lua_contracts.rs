@@ -2,6 +2,58 @@
 use super::*;
 
 #[test]
+fn symbolic_support_uses_unit_and_keeps_false_as_an_observation() {
+    let source = r#"
+local tq=require('typeql')
+local raw=tq.use('witness_input')
+raw.Row=tq.dimension(tq.Number)
+local Row=raw.Row.with_namespace(raw)
+Row:declare('id',tq.Number,{inverse=true})
+Row:declare('flag',tq.Bool|nil)
+Row:declare('country',tq.String|nil)
+local stored=tq.catalog{schema=Row,rows={{id=1,flag=false,country='DE'},{id=2}}}
+local decoder=tq.file_namespace('decoded')
+Row:from(stored,function(read)
+  local source=read.with_namespace(stored.columns)
+  local target=read.with_namespace(decoder)
+  target.id=source.id
+  target.flag=source.flag
+  target.country=source.country
+  return target
+end,{identity='id'})
+local output=tq.file_namespace('witness_output')
+local shown=Row.with_namespace(output)
+shown.key=Row.id
+shown.support=tq.witness(Row.flag)
+shown.total=tq.witness(Row.id)
+shown.explicit=Row.country:is(tq.String):choose(tq.unit,nil)
+shown.any_support=Row.flag:is_not():and_(Row.flag:is(tq.Any)):choose(tq.unit,nil)
+shown.null_support=Row.flag:is_not():and_(Row.flag:is(nil)):choose(tq.unit,nil)
+return shown
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(report["attempt"]["barriers"], 0, "{report}");
+    let shown = display(&model, "demo/model.lua");
+    assert_eq!(column_names(&shown), ["any_support", "explicit", "key", "null_support", "support", "total"]);
+    for (index, nullable) in [(0, true), (1, true), (4, true), (5, false)] {
+        let column = &shown["columns"][index];
+        assert_eq!(column["nullable"], nullable, "{column}");
+        assert!(column["type"]["name"].as_str().unwrap().contains("Unit"), "{column}");
+    }
+    let result = aggregate_sql(&model, "demo/model.lua");
+    assert!(result["sql"].as_str().unwrap().contains("IS NOT NULL"), "{result}");
+    assert!(result["sql"].as_str().unwrap().contains("CASE"), "{result}");
+    assert_eq!(sql_execution::check(&json!({"tables":[],"queries":[{
+        "name":"symbolic unit support",
+        "sql":result["sql"], "parameters":result["parameters"],
+        "expected":[{"any_support":"unit","explicit":"unit","key":1,"null_support":null,"support":"unit","total":"unit"},
+                    {"any_support":null,"explicit":null,"key":2,"null_support":null,"support":null,"total":"unit"}]
+    }]}), false), 1);
+}
+
+#[test]
 fn defined_direct_member_removes_null_but_a_self_relation_does_not() {
     let source = r#"
 local tq=require('typeql')

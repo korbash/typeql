@@ -111,7 +111,7 @@ impl PublishedModel {
         }
         if request["kind"] == "explorer" {
             let packet = match request["args"][0].as_str() {
-                Some("--graph") => json!({"operation":"explorer","method":"graph"}),
+                Some("--graph") => json!({"method":"graph"}),
                 Some("--explorer") => serde_json::from_str::<Value>(
                     request["args"][1]
                         .as_str()
@@ -167,9 +167,7 @@ impl PublishedModel {
             };
             *engine.0.explorer.borrow_mut() =
                 crate::explorer::State::from_snapshot(snapshot.clone());
-            let mut packet = packet;
-            packet["operation"] = json!("explorer");
-            let result = engine.request(packet)?;
+            let result = engine.with(|| crate::explorer::evaluate(&packet))?;
             return Ok(json!({"result":result,"revision":store.read_revision()}));
         }
         // Current Name/Cell projections and their ephemeral SDK views belong
@@ -306,7 +304,7 @@ fn open_saved(store:&Store, engine:&crate::Engine, packet:Value)->Result<Value,C
             })
         }).collect::<Result<Vec<_>, CoreError>>()?;
     }
-    let mut projected=json!({"operation":"explorer","method":"open","document":doc,"objectUrl":address.url()});
+    let mut projected=json!({"method":"open","document":doc,"objectUrl":address.url()});
     for key in ["options","documentUrl"] {if let Some(value)=packet.get(key) {projected[key]=value.clone();}}
     let version=store.read_revision().to_string();
     *engine.0.explorer.borrow_mut()=crate::explorer::State::for_revision(version.clone());
@@ -746,9 +744,7 @@ fn describe(
                 if let Some(expression) =
                     native["formula"].as_u64().or(native["expression"].as_u64())
                 {
-                    if let Ok(formula) = engine.request(
-                        json!({"operation":"explorer","method":"formula","expression":expression}),
-                    ) {
+                    if let Ok(formula) = engine.with(|| crate::presentation::formula(expression as usize)) {
                         descriptor["formula"] = formula;
                     }
                 }

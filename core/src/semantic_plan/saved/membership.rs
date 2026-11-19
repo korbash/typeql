@@ -158,21 +158,6 @@ impl Evaluator {
             }),
         )
     }
-    pub(super) fn membership(
-        &mut self,
-        formula: &CellFormula,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    ) -> Result<Completed> {
-        let inputs = self.check_inputs(formula, fetch)?;
-        if inputs.len() != 2 {
-            return Err("contains expects a value and target dimension".into());
-        }
-        let value = self.check_operand(&inputs[0], fetch)?;
-        let target = &inputs[1];
-        let (dtype, population) = self.membership_target(target, fetch)?;
-        let output = kernel::apply(value, &dtype, population, &self.owned_builtins)?;
-        self.complete_check(output, &inputs)
-    }
     pub(super) fn membership_target(
         &mut self, target: &Input,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,

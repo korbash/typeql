@@ -1,33 +1,16 @@
-//! Inspection walks the same typed set engine, arena and plan catalog as SQL.
-//! Lua contributes only declaration paths and, afterwards, source coordinates.
-use crate::formula::{Expression as E, FormulaSource, Id};
-use serde::Deserialize;
+//! Formula labels for remaining native descriptors in the saved reader.
+use crate::formula::{Expression as E, Id};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
-#[derive(Default, Deserialize)]
-struct Labels {
-    #[serde(default)]
-    plans: HashMap<usize, String>,
-    #[serde(default)]
-    runtime: HashMap<u64, String>,
-}
-struct Renderer<'a> {
-    labels: &'a Labels,
+use std::collections::HashSet;
+struct Renderer {
     remaining: usize,
     dependencies: Vec<Value>,
     seen: HashSet<String>,
 }
-impl Renderer<'_> {
-    fn dep(&mut self, name: String, path: Option<String>) -> String {
-        if self
-            .seen
-            .insert(path.clone().unwrap_or_else(|| name.clone()))
-        {
-            let mut dependency = json!({"name":name});
-            if let Some(path) = path {
-                dependency["path"] = json!(path);
-            }
-            self.dependencies.push(dependency);
+impl Renderer {
+    fn dep(&mut self, name: String) -> String {
+        if self.seen.insert(name.clone()) {
+            self.dependencies.push(json!({"name":name}));
         }
         name
     }
@@ -72,19 +55,7 @@ impl Renderer<'_> {
                         .unwrap_or("source"),
                     field.map(|n| format!(".{n}")).unwrap_or_default()
                 );
-                let path = self
-                    .labels
-                    .plans
-                    .get(plan)
-                    .filter(|_| {
-                        field.is_none_or(|field| {
-                            plan_data
-                                .as_ref()
-                                .is_some_and(|p| p.schema.iter().any(|c| &c.name == field))
-                        })
-                    })
-                    .map(|p| format!("{p}{}", field.map(|n| format!(".{n}")).unwrap_or_default()));
-                self.dep(name, path)
+                self.dep(name)
             }
             E::Literal { value, .. } => {
                 if value.is_null() {
@@ -131,15 +102,7 @@ impl Renderer<'_> {
             ),
             E::Property { parent, name, .. } => {
                 let parent = self.render(*parent)?;
-                let path = match &m.source_type {
-                    Some(FormulaSource::Runtime { _runtime }) => self
-                        .labels
-                        .runtime
-                        .get(_runtime)
-                        .map(|p| format!("{p}.{name}")),
-                    _ => None,
-                };
-                self.dep(format!("{parent}.{name}"), path)
+                self.dep(format!("{parent}.{name}"))
             }
             E::MetricRelation { parent, value, .. } => {
                 if let Some(asof) = &m.asof {
@@ -156,15 +119,7 @@ impl Renderer<'_> {
                 } else {
                     let name = m.name.as_deref().unwrap_or("metric");
                     let parent = self.render(*parent)?;
-                    let path = match &m.source_type {
-                        Some(FormulaSource::Runtime { _runtime }) => self
-                            .labels
-                            .runtime
-                            .get(_runtime)
-                            .map(|p| format!("{p}.{name}")),
-                        _ => None,
-                    };
-                    self.dep(format!("{parent}.{name}"), path)
+                    self.dep(format!("{parent}.{name}"))
                 }
             }
             E::Relation { parent, target, .. } => {
@@ -297,205 +252,12 @@ impl Renderer<'_> {
         })
     }
 }
-fn formula(id: usize, labels: &Labels) -> Result<Value, crate::CoreError> {
+pub(crate) fn formula(id: usize) -> Result<Value, crate::CoreError> {
     let mut r = Renderer {
-        labels,
         remaining: 512,
         dependencies: Vec::new(),
         seen: HashSet::new(),
     };
     let code = r.render(id)?;
     Ok(json!({"code":code,"language":"typeql","dependencies":r.dependencies}))
-}
-fn structure(
-    engine: &crate::sets::TypeWire,
-    dtype: &str,
-    level: usize,
-    budget: &mut usize,
-) -> Result<Value, crate::CoreError> {
-    let n = engine.node(dtype)?;
-    let mut out = json!({"type":dtype,"operation":n.tag,"children":[]});
-    *budget = budget.saturating_sub(1);
-    if level >= 12 || *budget == 0 {
-        out["truncated"] = json!(true);
-        return Ok(out);
-    }
-    let parts: Vec<(String, Option<String>)> = match n.tag.as_str() {
-        "union" | "intersection" => n.parts.clone().into_iter().map(|p| (p, None)).collect(),
-        "product" => {
-            if n.fields.is_empty() {
-                vec![(n.left.clone(), None), (n.right.clone(), None)]
-            } else {
-                n.fields
-                    .clone()
-                    .into_iter()
-                    .map(|f| (f.dtype, Some(f.name)))
-                    .collect()
-            }
-        }
-        "refinement" | "not" => vec![(n.parent.clone(), None)],
-        "literal" => {
-            out["literal"] = n.value.clone();
-            vec![(n.primitive.clone(), None)]
-        }
-        _ => vec![],
-    };
-    let mut children = Vec::new();
-    for (p, field) in parts {
-        if *budget == 0 {
-            out["truncated"] = json!(true);
-            break;
-        }
-        let mut child = structure(engine, &p, level + 1, budget)?;
-        if let Some(field) = field {
-            child["field"] = json!(field)
-        }
-        children.push(child)
-    }
-    out["children"] = json!(children);
-    Ok(out)
-}
-fn lineage(
-    id: usize,
-    labels: &Labels,
-    visited: &mut HashSet<usize>,
-    remaining: &mut usize,
-    level: usize,
-) -> Result<Value, crate::CoreError> {
-    let p = crate::context::with(|c| c.catalog.borrow().plans.get(&(id as u64)))?
-        .ok_or("unknown construction plan")?;
-    let mut out = json!({"operation":p.tag,"name":p.name,"children":[]});
-    if let Some(path) = labels.plans.get(&id) {
-        out["reference"] = json!({"name":p.name,"path":path})
-    }
-    if !visited.insert(id) || *remaining == 0 || level >= 16 {
-        out["truncated"] = json!(true);
-        return Ok(out);
-    }
-    *remaining -= 1;
-    let mut expressions = Vec::new();
-    for id in &p.conditions {
-        expressions.push(
-            formula(*id, labels)?["code"]
-                .as_str()
-                .unwrap_or("")
-                .to_owned(),
-        );
-    }
-    if !expressions.is_empty() {
-        out["expression"] = json!(expressions.join(" and "))
-    }
-    let mut children = Vec::new();
-    let mut seen = HashSet::new();
-    for id in p
-        .input
-        .into_iter()
-        .chain(p.left)
-        .chain(p.right)
-        .chain(p.branches)
-    {
-        if !seen.insert(id) {
-            continue;
-        }
-        if *remaining == 0 {
-            out["truncated"] = json!(true);
-            break;
-        }
-        children.push(lineage(id, labels, visited, remaining, level + 1)?)
-    }
-    out["children"] = json!(children);
-    Ok(out)
-}
-fn source_lineage(
-    id: crate::sources::Id,
-    labels: &Labels,
-    visited: &mut HashSet<crate::sources::Id>,
-    remaining: &mut usize,
-    level: usize,
-) -> Result<Value, crate::CoreError> {
-    let record = crate::context::with(|c| c.catalog.borrow().sources.get(id))?;
-    if record.data.tag == "plan" {
-        if let Some(plan) = record.data.id {
-            return lineage(plan, labels, &mut HashSet::new(), remaining, level);
-        }
-    }
-    let mut out = json!({"operation":record.data.tag,"children":[]});
-    if !visited.insert(id) || *remaining == 0 || level >= 16 {
-        out["truncated"] = json!(true);
-        return Ok(out);
-    }
-    *remaining -= 1;
-    let mut expressions = Vec::new();
-    for id in record.data.conditions {
-        if let Some(expression) = crate::catalog::metric_data(id)?.expression {
-            expressions.push(
-                formula(expression, labels)?["code"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_owned(),
-            );
-        }
-    }
-    if let Some(expression) = record.data.dimension_filter {
-        expressions.push(
-            formula(expression, labels)?["code"]
-                .as_str()
-                .unwrap_or("")
-                .to_owned(),
-        );
-    }
-    if !expressions.is_empty() {
-        out["expression"] = json!(expressions.join(" and "))
-    }
-    let mut children = Vec::new();
-    for child in record
-        .input
-        .into_iter()
-        .chain(record.alternatives)
-        .chain(record.branches)
-    {
-        if *remaining == 0 {
-            out["truncated"] = json!(true);
-            break;
-        }
-        children.push(source_lineage(
-            child,
-            labels,
-            visited,
-            remaining,
-            level + 1,
-        )?);
-    }
-    out["children"] = json!(children);
-    Ok(out)
-}
-pub fn evaluate(request: &Value) -> Result<Value, crate::CoreError> {
-    let labels: Labels =
-        serde_json::from_value(request.get("labels").cloned().unwrap_or(json!({})))
-            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
-    if request["method"] == "formula" {
-        return formula(
-            request["expression"]
-                .as_u64()
-                .ok_or("missing formula handle")? as usize,
-            &labels,
-        );
-    }
-    let dtype = request["type"]
-        .as_str()
-        .ok_or("missing construction type")?;
-    let structure = crate::sets::with_wire(|e| structure(e, dtype, 0, &mut 96))?;
-    let plan = request["plan"].as_u64().map(|p| p as usize);
-    let construction = if let Some(metric) = request["metric"].as_u64() {
-        let metric = crate::catalog::metric_data(metric)?;
-        Some(if let Some(plan) = metric.plan {
-            lineage(plan as usize, &labels, &mut HashSet::new(), &mut 64, 0)?
-        } else {
-            source_lineage(metric.source_id, &labels, &mut HashSet::new(), &mut 64, 0)?
-        })
-    } else {
-        plan.map(|id| lineage(id, &labels, &mut HashSet::new(), &mut 64, 0))
-            .transpose()?
-    };
-    Ok(json!({"structure":structure,"construction":construction}))
 }

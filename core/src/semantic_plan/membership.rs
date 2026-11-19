@@ -113,14 +113,6 @@ pub(crate) fn build<I: Clone, P: Clone, S: Clone>(
         }
     })
 }
-pub(crate) fn apply<I: Clone, P: Clone, S: Clone, K: SourceKey>(
-    value: Operand<I, S, K>,
-    target: &Type,
-    population: Option<Population<I, P, S>>,
-    types: &crate::temporal::Types,
-) -> Result<super::BinaryValue<I, S, P, S>> {
-    apply_many(value, vec![(target.clone(), population)], false, types)
-}
 /// Each target is analyzed independently, so two Defined metrics sharing a
 /// domain retain their own populations. Combining checks needs no set union.
 pub(crate) fn apply_many<I: Clone, P: Clone, S: Clone, K: SourceKey>(

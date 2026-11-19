@@ -44,7 +44,7 @@ function M.symbol_declaration(state)
     if key=='value' or key=='type' or key=='internal' or key=='native_id' then require('typeql.runtime.declarations').materialize(value);return es[value][key] end
   end}))
   local ps=M.project_state(state.project)
-  ps.handles=ps.handles or {};if rawget(state,'native_id') then ps.handles[state.native_id]=value end;ps.symbolic=true
+  if rawget(state,'native_id') then ps.handles[state.native_id]=value end
   scope.register(value,{kind='metric',name=state.name,domain=state.domain,definition=state.definition})
   return value
 end
@@ -167,50 +167,6 @@ local function grouping(source)
 end
 M.group_info=grouping
 function M.group_branches(source) local branches=grouping(source);return branches end
-function M.declaration_visibility(decl,receiver)
-  local s=es[decl];local view=ds[receiver]
-  local owner=view or (es[receiver] and ds[es[receiver].source])
-  return {name=s and s.name,imported=view and view.imported_fields,masked=view and view.masked_fields,
-    result_local=s and s.result_local==true,catalog_members=owner and owner.catalog_members and owner.catalog_members[decl]==true}
-end
-function M.declaration_visible_on(decl,receiver)
-  local request=M.declaration_visibility(decl,receiver)
-  request.operation='metrics';request.method='visible'
-  return require('typeql.native').request(request)
-end
-function M.sync_declarations(project)
-  local ps=M.project_state(project)
-  if ps.symbolic then require('typeql.runtime.declarations').materialize(project) end
-  return ps
-end
-function M.matrix(receiver,context,options)
-  options=options or {};context=context or scope.capture()
-  local own=ds[receiver] or es[receiver]
-  local project=assert(own and own.project,'matrix requires a project')
-  local ps=M.sync_declarations(project)
-  local result=sets.request('matrix',M.type_of(receiver),nil,{project=ps.id})
-  local visible={}
-  if not options.global then
-    local captured={};for k,v in pairs(context) do captured[k]=v end
-    captured.values={};for k,v in pairs(context.values or {}) do captured.values[k]=v end
-    captured.values.__receiver=receiver
-    for _,entry in ipairs(scope.candidates(captured)) do visible[entry.value]=true end
-  end
-  local out={}
-  for _,entry in ipairs(result) do
-    local declaration=ps.handles[entry.id] or entry._record and require('typeql.runtime.declarations').record(entry._record)
-    entry._record=nil
-    if options.global or visible[declaration] and M.declaration_visible_on(declaration,receiver) then
-      entry.declaration=declaration;entry.result=sets.from_key(entry.result,result)
-      for _,projection in ipairs(entry.projections) do
-        projection.result=sets.from_key(projection.result,result);projection.domain=sets.from_key(projection.domain,result)
-      end
-      out[#out+1]=entry
-    end
-  end
-  return out
-end
-
 local function source_of(x)
   if sets.is(x) then return x end
   return es[x] and es[x].source
@@ -430,33 +386,15 @@ function methods:import(specification)
 end
 function M.catalog(t,catalog)
   ds[t].catalog=catalog
-  local members={};for _,decl in ipairs(catalog) do members[decl]=true end
-  ds[t].catalog_members=members
   scope.export(t,catalog)
   return t
 end
-function methods:get_matrix(context) return M.matrix(self,context) end
 function methods:interface(context,options) return require('typeql.runtime.declarations').interface(self,context,options) end
 -- Normalize a metric's support, never its truthiness. Bool false is defined.
 function M.witness(value)
   if value==nil then return nil end
   if not M.is(value) then return M.unit end
   return require('typeql.runtime.declarations').support('witness',value)
-end
-function M.membership(dimension,...)
-  assert(sets.is(dimension) or M.is_expr(dimension),'membership expects a dimension')
-  if select('#',...)==0 then return function(x) return M.membership(dimension,x) end end
-  local value=...
-  if value==nil then return nil end
-  if facts[value] then value=M.expression(value) end
-  if not M.is(value) then return M.check_literal(dimension,value) and M.unit or nil end
-  return require('typeql.runtime.declarations').support('membership',value,dimension)
-end
-function methods:membership(...)
-  if sets.is(self) then return M.membership(self,...) end
-  local value=...
-  if select('#',...)>0 then return M.witness(require('typeql.runtime.declarations').call(self,value)) end
-  return M.witness(self)
 end
 function methods:defined()
   return require('typeql.runtime.declarations').support('defined',self)

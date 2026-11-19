@@ -268,7 +268,6 @@ impl Graph {
             if name == "filter" { &[] } else { arguments },
         )?;
         let mut conditions = Vec::new();
-        let mut condition_types = Vec::new();
         if name == "filter" {
             for argument in arguments {
                 let mut raw = if let Some(reference) = argument.reference() {
@@ -309,13 +308,6 @@ impl Graph {
                             None,
                         )?)?
                     };
-                }
-                if let LuaArgument::Reference(reference) = argument {
-                    let member_of = reference.member_of.as_ref().map(|input| self.project_type(input.clone())).transpose()?;
-                    let same_receiver = reference.member.as_ref().map(|input| self.expression_for(input.clone())).transpose()?.is_some_and(|value| value.facade == receiver.facade);
-                    condition_types.push(json!({"member_of":member_of,"same_receiver":same_receiver}));
-                } else {
-                    condition_types.push(json!({"member_of":null,"same_receiver":false}));
                 }
                 conditions.push(raw);
             }
@@ -393,7 +385,7 @@ impl Graph {
         };
         let info = crate::rows::view(
             &json!({"receiver":receiver.raw,"result":raw,"name":name,"receiver_type":receiver.dtype,
-            "row_fields":owner["row_fields"]==true,"public_fields":public,"assigned":public,"rename":rename,"drop":drop,"masked":owner["masked_fields"].as_object().cloned().unwrap_or_default(),"imported":owner["imported_fields"],"conditions":condition_types}),
+            "row_fields":owner["row_fields"]==true,"public_fields":public,"assigned":public,"rename":rename,"drop":drop,"masked":owner["masked_fields"].as_object().cloned().unwrap_or_default(),"imported":owner["imported_fields"],"filtered":!conditions.is_empty()}),
         )?;
         self.row_output_at(
             &syntax.site, "", None, &syntax.scope,

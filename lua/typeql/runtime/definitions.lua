@@ -177,10 +177,7 @@ function M.get(id,implementation,target)
     if existing then restored[id]=existing;return existing end
     value=P.restore(spec.native_id,spec);restored[id]=value
     local ps=D.project_state(value)
-    ps.handles=setmetatable({}, {__mode='v',__index=function(_,native_id)
-      local target=spec.declarations[tostring(native_id)]
-      if target~=J.null then return M.get(target) end
-    end})
+    ps.handles=setmetatable({}, {__mode='v'})
   elseif spec.kind=='Dimension' then
     local declared=recorded and D.stored_owner(recorded)
     local canonical=S.from_key(spec.key)
@@ -216,8 +213,6 @@ function M.get(id,implementation,target)
       owner.masked_fields=clean(st.masked_fields);owner.imported_fields=clean(st.imported_fields);owner.declared_fields=clean(st.declared_fields)
       local catalog=J.object();for i,id in ipairs(st.catalog) do catalog['n:'..i]=id end
       owner.catalog=group(catalog)
-      local catalog_ids={};for _,id in ipairs(st.catalog) do catalog_ids[id]=true end
-      owner.catalog_members=setmetatable({}, {__index=function(_,decl) return (not owner.view or owner.row_fields) and catalog_ids[ids[decl]] or false end})
       local lifted=J.object();for name,id in pairs(st.lifted_fields) do lifted['s:'..name]=id end
       owner.lifted_fields=group(lifted)
       D.restore_owner(value,owner,id)
