@@ -6,6 +6,9 @@ require('constants')
 require('products')
 require('imports')
 require('money')
+require('nominal_identity')
+require('normalization')
+require('finite_actors')
 
 for _, mode in ipairs {'plain', 'filtered', 'archive'} do
   local namespace = 'sql.reverse_' .. mode

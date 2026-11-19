@@ -55,6 +55,23 @@ local function reverse(mode, expected)
   }
 end
 
+local function catalog_queries(group, expected)
+  local queries = {}
+  for name, rows in pairs(expected) do
+    queries[#queries+1] = {selector='sql.' .. group .. '.' .. name, expected=rows}
+  end
+  table.sort(queries, function(a,b) return a.selector < b.selector end)
+  return {tables={},queries=queries}
+end
+
+local human = {id='human',kind=null}
+local shared = {id='shared',kind=null}
+local interactive = {id='shared',kind='interactive'}
+local service = {id='service',kind=null}
+local bot = {id='bot',kind='worker'}
+local robot = {id='robot',kind='worker'}
+local historical = {id='historical',kind='worker'}
+
 return {
   project='spec/sql_models',
   groups={
@@ -70,6 +87,59 @@ return {
     products=require('spec.product_sql_fixtures'),
     imports=require('spec.import_sql_fixtures'),
     money=require('spec.money_sql_fixtures'),
+    nominal_identity={
+      tables={},
+      queries={
+        {selector='sql.nominal_identity.actors',expected={{kind=null},{kind='interactive'}}},
+        {selector='sql.nominal_identity.actor_values',expected={
+          {id='shared',kind=null},{id='shared',kind='interactive'},
+        }},
+        {selector='sql.nominal_identity.projected',expected={{id='shared',kind='interactive'}}},
+        {selector='sql.nominal_identity.references',expected={
+          {id=6,actor='shared',kind=null,comment=null,is_bot=false,has_actor=true},
+          {id=7,actor='shared',kind='interactive',comment='Requests',is_bot=true,has_actor=true},
+          {id=8,actor=null,kind=null,comment=null,is_bot=false,has_actor=false},
+        }},
+      },
+    },
+    normalization=catalog_queries('normalization', {
+      kinds={{kind='interactive'},{kind='worker'}},
+      kind_details={
+        {kind='interactive',name='Interactive',comment='Handles requests'},
+        {kind='worker',name='Worker',comment='Runs background jobs'},
+      },
+      flags={
+        {value=false,label='Off',enabled=false,amount=0,note=''},
+        {value=true,label='On',enabled=true,amount=1,note=null},
+      },
+      partial_names={{kind='interactive',name='Interactive'},{kind='worker',name='Worker'},{kind='unknown',name=null}},
+      actors={human,shared,bot,interactive},
+      nested={human,shared,bot,interactive,service},
+      filtered={bot,interactive},
+      references={{id=1,kind=null},{id=2,kind='worker'},{id=3,kind=null},{id=4,kind=null}},
+      reference_details={
+        {id=1,name=null,comment=null},{id=2,name='Worker',comment='Runs background jobs'},
+        {id=3,name=null,comment=null},{id=4,name=null,comment=null},
+      },
+      actor_names={{id='human',name=null},{id='shared',name=null},{id='bot',name='Worker'},{id='shared',name='Interactive'}},
+    }),
+    finite_actors=catalog_queries('finite_actors', {
+      bots={robot,interactive,historical},
+      actors={human,shared,robot,interactive,historical},
+      nested={human,shared,robot,interactive,historical,service},
+      references={
+        {id=1,kind=null,comment=null},{id=2,kind='worker',comment='Work'},{id=3,kind=null,comment=null},
+        {id=4,kind=null,comment=null},{id=5,kind='worker',comment='Old work'},
+        {id=6,kind=null,comment=null},{id=7,kind='interactive',comment='Requests'},
+      },
+      projected={{kind='worker'},{kind='interactive'},{kind='worker'}},
+      reference_flags={
+        {id=1,is_bot=false},{id=2,is_bot=true},{id=3,is_bot=null},{id=4,is_bot=false},
+        {id=5,is_bot=true},{id=6,is_bot=false},{id=7,is_bot=true},
+      },
+      bot_flags={{id='robot',is_bot=true},{id='shared',is_bot=true},{id='historical',is_bot=true}},
+      other={service,robot,interactive,historical},
+    }),
     set_union=require('spec.set_union_sql_fixtures'),
     reverse_sources=reverse('plain', {a,b,d,c,n,e}),
     reverse_sources_filtered=reverse('filtered', {a,d,c,e}),

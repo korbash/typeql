@@ -211,6 +211,14 @@ where
             return Err("cycle in owned expression inputs".into());
         }
         let (formula, value) = self.load(id)?;
+        let fact_domain = if self.physical.is_some() && formula.operation == "cube-axis" {
+            match &value.r#type {
+                super::values::StaticType::Metric(dtype) => bindings::nominal_domain(&dtype.result)?,
+                _ => None,
+            }
+        } else {
+            None
+        };
         let expression = match value.value {
             Value::Metric(plan) if matches!(plan.source, Source::Cube { .. })
                 && matches!(&plan.expression, Expr::Node(node) if matches!(node.as_ref(), crate::formula::Expression::Aggregate{..})) =>
@@ -237,6 +245,15 @@ where
             _ => return Err("expression input is not a metric or literal".into()),
         };
         let result = self.expression(id, &formula, expression)?;
+        let result = if let Some(domain) = fact_domain {
+            // An axis extracts a fact from a structural cube key. The carrier
+            // alone cannot recover the nominal type of that fact.
+            let mut projection = self.expressions.get(result).ok_or("missing cube axis projection")?.clone();
+            projection.meta_mut().fact_domain = Some(domain);
+            self.allocate(projection)?
+        } else {
+            result
+        };
         self.active.remove(id);
         if self.pullbacks.is_empty() {
             self.cells.insert(id.clone(), result);
@@ -697,7 +714,7 @@ where
             let mut receiver_base=&population;while let Source::Filter{input,..}=receiver_base{receiver_base=input;}
             let mut function_base=&from;while let Source::Filter{input,..}=function_base{function_base=input;}
             let separate_nominal=matches!((function_base,receiver_base),(Source::Nominal{domain:a},Source::Nominal{domain:b}) if a.hash()?!=b.hash()?);
-            if matches!(population,Source::Union(_)|Source::Product{..}) || separate_nominal {row=false;}
+            if matches!(receiver_base,Source::Union(_)|Source::Product{..}) || separate_nominal {row=false;}
         }
         let mut parent = self.cell(receiver)?;
         let mut source = self.source(receiver, &receiver_formula, &receiver_source)?;
@@ -1066,15 +1083,31 @@ where
                         } else {
                             let input=population.plan().ok_or("union component requires a bound plan")?;
                             let branch=self.plan("project",None,None,None,identity)?;
-                            self.plans[branch-1].input=Some(input);
-                            self.plans[branch-1].conditions=population.dimension_filter.into_iter().collect();
+                            let carrier_kind = self.plans[input - 1].schema.iter()
+                                .find(|column| Some(&column.name) == self.plans[input - 1].identity.as_ref())
+                                .map(|column| column.kind.clone());
+                            let project = &mut self.plans[branch - 1];
+                            project.input = Some(input);
+                            project.conditions = population.dimension_filter.into_iter().collect();
+                            if let Some(kind) = carrier_kind {
+                                project.schema[0].kind = kind;
+                            }
                             branch
                         };
                         branches.push(branch);
                     }
                     let identity=self.allocate(crate::formula::Expression::Null{meta:Default::default()})?;
                     let id=self.plan("union",None,None,None,identity)?;
-                    self.plans[id-1].branches=branches;
+                    let kinds = branches.iter().map(|id| self.plans[*id - 1].schema[0].kind.as_str())
+                        .collect::<BTreeSet<_>>();
+                    let carrier_kind = if kinds.len() == 1 {
+                        kinds.first().unwrap().to_string()
+                    } else {
+                        "any".into()
+                    };
+                    let union = &mut self.plans[id - 1];
+                    union.schema[0].kind = carrier_kind;
+                    union.branches = branches;
                     self.nominal_plans.insert(key,id);id
                 };
                 Ok(model::Source{tag:"plan".into(),id:Some(id),..Default::default()})

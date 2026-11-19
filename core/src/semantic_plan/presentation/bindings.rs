@@ -71,7 +71,7 @@ where
             formula: expression,
             unused: false,
             value_type: None,
-            type_key: None,
+            type_key: nominal_domain(&dtype.result)?,
             description: None,
         })
     }
@@ -178,6 +178,19 @@ where
             return Err("ambiguous physical implementations; select a single explicit from contract".into());
         }
         let (key, recovery) = candidates.pop().unwrap();
+        let resolved = super::super::values::resolve_source(population, formula, |id| {
+            let (formula, value) = self.load(id)?;
+            Ok((formula, value.value))
+        })?;
+        let mut base = &resolved;
+        while let Source::Filter { input, .. } = base {
+            base = input;
+        }
+        let fact_domain = if let Source::Nominal { domain } = base {
+            nominal_domain(domain)?.unwrap_or_else(|| cache.clone())
+        } else {
+            cache.clone()
+        };
         if !self.active_bindings.insert(key.clone()) {
             return Err("cycle in physical implementation without a terminal read".into());
         }
@@ -218,7 +231,7 @@ where
             name: "bound_dimension".into(),
             schema,
             identity,
-            fact_domain: Some(cache.clone()),
+            fact_domain: Some(fact_domain),
             table: None,
             rows: vec![],
             input: None,
@@ -241,4 +254,27 @@ where
             ..Default::default()
         }))
     }
+}
+
+pub(super) fn nominal_domain(dtype: &Type) -> Result<Option<String>> {
+    use super::super::identity::{BaseIdentity, BuiltinKind};
+    Ok(match dtype.carrier() {
+        Type::Base(base @ BaseIdentity::Declared(_)) => Some(base.key()?),
+        Type::Set(node) if node.tag == "literal" => nominal_domain(&node.primitive)?,
+        Type::Set(node) if node.tag == "union" => {
+            let mut domain = None;
+            for part in &node.parts {
+                if *part == Type::builtin(BuiltinKind::Null) {
+                    continue;
+                }
+                let Some(key) = nominal_domain(part)? else { return Ok(None); };
+                if domain.as_ref().is_some_and(|domain| *domain != key) {
+                    return Ok(None);
+                }
+                domain = Some(key);
+            }
+            domain
+        }
+        _ => None,
+    })
 }

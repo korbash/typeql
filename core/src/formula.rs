@@ -164,6 +164,9 @@ pub struct Metadata<E = Id, P = Id, S = FormulaSource> {
     pub value_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value_kind: Option<String>,
+    /// Nominal identity of a scalar projection, attached during SQL lowering.
+    #[serde(skip)]
+    pub fact_domain: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metric_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -435,6 +438,7 @@ impl<E, P, S> Default for Metadata<E, P, S> {
             description: None,
             value_type: None,
             value_kind: None,
+            fact_domain: None,
             metric_type: None,
             kind: None,
             inverse: None,
@@ -477,6 +481,7 @@ impl<E, P, S> Metadata<E, P, S> {
             description: self.description,
             value_type: self.value_type,
             value_kind: self.value_kind,
+            fact_domain: self.fact_domain,
             metric_type: self.metric_type,
             kind: self.kind,
             inverse: self.inverse,

@@ -3,10 +3,114 @@
 //! occurrences before any consumer can count, aggregate or navigate the union.
 use super::*;
 
-const FACT: &str = "__typeql_fact_identity";
+pub(super) const FACT: &str = "__typeql_fact_identity";
+pub(super) const KEY: &str = "__typeql_fact_key";
 const COUNT: &str = "__typeql_fact_variants";
 
+pub(super) fn has_fact_domain(plan: &Plan) -> bool {
+    plan.fact_domain.as_ref().is_some_and(|domain| {
+        domain.starts_with("base:") || domain.starts_with("read:")
+    })
+}
+
 impl Compiler {
+    /// Build the key of a typed fact without changing its projected value.
+    pub(super) fn fact_key(&mut self, id: Id) -> Result<Option<Id>> {
+        let expression = self.expr(id)?;
+        if let Some(domain) = &expression.meta().fact_domain {
+            return Ok(Some(self.tag_fact(id, domain.clone())?));
+        }
+        let expression = match expression {
+            Expression::Field { plan, name, .. } if name == FACT => {
+                let population = self.plan(plan)?;
+                if population.tag == "union" {
+                    Expression::Field {
+                        meta: Default::default(), plan, name: KEY.into(),
+                    }
+                } else if has_fact_domain(&population) {
+                    return Ok(Some(self.tag_fact(id, population.fact_domain.unwrap())?));
+                } else {
+                    return Ok(None);
+                }
+            }
+            Expression::Field { plan, name, .. } => {
+                return self.column_fact_key(plan, &name, id);
+            }
+            Expression::Property { meta, name, .. } => {
+                return match meta.target_plan {
+                    Some(plan) => self.column_fact_key(plan, &name, id),
+                    None => Ok(None),
+                };
+            }
+            Expression::Case { meta, mut branches, mut default } => {
+                let mut typed = false;
+                for branch in &mut branches {
+                    if let Some(key) = self.fact_key(branch.then_value)? {
+                        branch.then_value = key;
+                        typed = true;
+                    }
+                }
+                if let Some(key) = self.fact_key(default)? {
+                    default = key;
+                    typed = true;
+                }
+                if !typed { return Ok(None); }
+                Expression::Case { meta, branches, default }
+            }
+            Expression::MetricRelation { meta, parent, key, value, value_source } => {
+                let Some(value) = self.fact_key(value)? else { return Ok(None); };
+                Expression::MetricRelation { meta, parent, key, value, value_source }
+            }
+            Expression::Coalesce { meta, ref arguments } => {
+                let keys = arguments.iter().map(|id| self.fact_key(*id)).collect::<Result<Vec<_>>>()?;
+                if keys.iter().all(Option::is_none) { return Ok(None); }
+                let arguments = keys.into_iter().zip(arguments)
+                    .map(|(key, value)| key.unwrap_or(*value)).collect();
+                Expression::Coalesce { meta, arguments }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(self.graph.expressions.add(expression)?))
+    }
+
+    fn column_fact_key(&mut self, plan: Id, name: &str, value: Id) -> Result<Option<Id>> {
+        let domain = self.plan(plan)?.schema.into_iter().find(|column| column.name == name)
+            .and_then(|column| column.type_key)
+            .filter(|domain| domain.starts_with("base:"));
+        domain.map(|domain| self.tag_fact(value, domain)).transpose()
+    }
+
+    pub(super) fn fact_keys(&mut self, left: Id, right: Id, source: &Source) -> Result<(Id, Id)> {
+        let Some(left_key) = self.fact_key(left)? else { return Ok((left, right)); };
+        let right_key = match self.fact_key(right)? {
+            Some(key) => Some(key),
+            None => source.grouping().map(|group| self.group_fact_key(&group.dimensions)).transpose()?,
+        };
+        Ok(right_key.map_or((left, right), |key| (left_key, key)))
+    }
+
+    fn group_fact_key(&mut self, keys: &[Id]) -> Result<Id> {
+        let domain = self.fact_domain_label("group".into());
+        let tag = self.graph.expressions.add(Expression::Literal {
+            meta: Default::default(), value: domain.into(),
+        })?;
+        let mut arguments = vec![tag];
+        arguments.extend(keys);
+        self.graph.expressions.add(Expression::Call {
+            meta: Default::default(), name: "tuple".into(), arguments,
+        })
+    }
+
+    fn tag_fact(&mut self, value: Id, domain: String) -> Result<Id> {
+        let domain = self.fact_domain_label(domain);
+        let tag = self.graph.expressions.add(Expression::Literal {
+            meta: Default::default(), value: domain.into(),
+        })?;
+        self.graph.expressions.add(Expression::Call {
+            meta: Default::default(), name: KEY.into(), arguments: vec![tag, value],
+        })
+    }
+
     fn fact_domain_label(&mut self, key: String) -> String {
         let next = self.fact_domains.len() + 1;
         self.fact_domains
@@ -33,7 +137,7 @@ impl Compiler {
         columns
     }
 
-    fn compile_facts(&mut self, id: Id, required: BTreeSet<String>) -> Result<String> {
+    pub(super) fn compile_facts(&mut self, id: Id, required: BTreeSet<String>) -> Result<String> {
         let p = self.plan(id)?;
         self.fact_dependencies
             .entry(id)
@@ -83,16 +187,8 @@ impl Compiler {
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let domain =
-                self.fact_domain_label(p.fact_domain.clone().unwrap_or_else(|| "group".into()));
-            let mut arguments =
-                vec![self.graph.expressions.add(Expression::from_value(json!({
-                    "tag":"literal","value":domain
-                }))?)?];
-            arguments.extend(source.grouping().map_or(source.dimensions.as_slice(), |group| &group.dimensions));
-            let fact = self.graph.expressions.add(Expression::from_value(json!({
-                "tag":"call","name":"tuple","arguments":arguments
-            }))?)?;
+            let keys = source.grouping().map_or(source.dimensions.as_slice(), |group| &group.dimensions);
+            let fact = self.group_fact_key(keys)?;
             entries.push(Entry {
                 name: FACT.into(),
                 expression: fact,

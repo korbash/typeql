@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod facts;
+use facts::{has_fact_domain, FACT, KEY};
 
 type Id = usize;
 type Result<T> = std::result::Result<T, crate::CoreError>;
@@ -421,9 +422,16 @@ impl Compiler {
                 let e = self.expr(id)?;
                 if e.tag() == "field" && e.id(crate::formula::Field::Plan)? == plan {
                     let name=e.text(crate::formula::Field::Name)?;
-                    names.insert(if name=="__typeql_fact_identity" {
-                        self.plan(plan)?.identity.ok_or("logical fact has no bound identity")?
-                    }else{name.into()});
+                    let column = if name==KEY {
+                        FACT.into()
+                    } else if name==FACT {
+                        let population = self.plan(plan)?;
+                        if population.tag == "union" {
+                            names.insert(FACT.into());
+                        }
+                        population.identity.ok_or("logical fact has no bound identity")?
+                    }else{name.into()};
+                    names.insert(column);
                 } else if e.tag() == "property" {
                     if let Some(name) = self.local_property(id, plan)? {
                         names.insert(name);
@@ -481,7 +489,11 @@ impl Compiler {
                     identity,
                     fields,
                 } => {
-                    let sql = self.compile_plan(*plan, Some(fields.clone()))?;
+                    let sql = if identity == FACT {
+                        self.compile_facts(*plan, fields.clone())?
+                    } else {
+                        self.compile_plan(*plan, Some(fields.clone()))?
+                    };
                     format!(
                         "LEFT JOIN {} AS {} ON {parent} = {}.{}",
                         self.cte(&sql, None),
@@ -537,7 +549,9 @@ impl Compiler {
                         *plan
                     )
                 })?;
-                let name=if name=="__typeql_fact_identity" {
+                let name=if name==KEY {
+                    FACT.into()
+                } else if name==FACT {
                     self.plan(*plan)?.identity.ok_or("logical fact has no bound identity")?
                 }else{name.clone()};
                 format!("{}.{}", quote(alias), quote(&name))
@@ -635,12 +649,13 @@ impl Compiler {
                         .map_err(|e| crate::CoreError::Invalid(e.to_string()))?,
                 )
                 .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
-                let entries = vec![Entry { name: "__value".into(), expression: *candidate }];
+                let (value, candidate) = self.fact_keys(*value, *candidate, &source)?;
+                let entries = vec![Entry { name: "__value".into(), expression: candidate }];
                 let sql = self.compile_entries(entries, source)?;
                 let candidates = self.cte(&sql, Some("candidates"));
                 format!(
                     "({} IN (SELECT \"__value\" FROM {candidates}))",
-                    self.render(*value, r)?
+                    self.render(value, r)?
                 )
             }
             Expression::NullCheck { value, meta, .. } => {
@@ -780,6 +795,7 @@ impl Compiler {
             "to_timestamp" => format!("TO_TIMESTAMP_TZ({})", args.join(", ")),
             "convert_timezone" => format!("CONVERT_TIMEZONE({}, {})", arg(1), arg(0)),
             "tuple" => format!("ARRAY_CONSTRUCT({})", args.join(", ")),
+            KEY => format!("CASE WHEN {} IS NOT NULL THEN ARRAY_CONSTRUCT({}, {}) END", arg(1), arg(0), arg(1)),
             "compact_tuple" => format!("ARRAY_CONSTRUCT_COMPACT({})", args.join(", ")),
             "utc_date" => format!(
                 "TO_TIMESTAMP_TZ(TO_CHAR({}, 'YYYY-MM-DD') || ' 00:00:00 +00:00')",
@@ -894,7 +910,18 @@ impl Compiler {
             )
             .into());
         }
-        let rendered = self.render(e.id(crate::formula::Field::Parent)?, r)?;
+        let parent = e.id(crate::formula::Field::Parent)?;
+        let typed = if has_fact_domain(&plan) {
+            self.fact_key(parent)?
+        } else {
+            None
+        };
+        let rendered = self.render(typed.unwrap_or(parent), r)?;
+        let (identity, fields) = if typed.is_some() {
+            (FACT.to_string(), BTreeSet::new())
+        } else {
+            (identity.clone(), BTreeSet::from([identity]))
+        };
         let key = format!("{rendered}->semantic:{}", plan.id);
         let index = if let Some(index) = r.semantic.get(&key) {
             *index
@@ -905,8 +932,8 @@ impl Compiler {
                 plan: plan.id,
                 alias,
                 parent: rendered,
-                identity: identity.clone(),
-                fields: BTreeSet::from([identity]),
+                identity,
+                fields,
             });
             r.semantic.insert(key, index);
             index
@@ -978,7 +1005,16 @@ impl Compiler {
         Ok(format!("{}.{}", quote(&alias), quote(&target.column)))
     }
     fn metric_relation(&mut self, id: Id, e: &Expression, r: &mut Renderer) -> Result<String> {
-        let parent = self.render(e.id(crate::formula::Field::Parent)?, r)?;
+        let source: Source = serde_json::from_value(e.value(crate::formula::Field::ValueSource).clone())
+            .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
+        let parent = e.id(crate::formula::Field::Parent)?;
+        let key_expression = e.id(crate::formula::Field::Key)?;
+        let (parent, key_expression) = if e.text(crate::formula::Field::Asof)?.is_empty() {
+            self.fact_keys(parent, key_expression, &source)?
+        } else {
+            (parent, key_expression)
+        };
+        let parent = self.render(parent, r)?;
         let key = format!("{parent}->{}", self.key(id)?);
         let alias = if let Some(alias) = r.join_by_key.get(&key) {
             alias.clone()
@@ -990,13 +1026,10 @@ impl Compiler {
             };
             let alias = format!("{}_{}", label(name), r.joins.len() + 1);
             r.join_by_key.insert(key, alias.clone());
-            let source: Source =
-                serde_json::from_value(e.value(crate::formula::Field::ValueSource).clone())
-                    .map_err(|e| crate::CoreError::Invalid(e.to_string()))?;
             let entries = vec![
                 Entry {
                     name: "__key".into(),
-                    expression: e.id(crate::formula::Field::Key)?,
+                    expression: key_expression,
                 },
                 Entry {
                     name: "__value".into(),
@@ -1110,7 +1143,12 @@ pub(crate) fn compile_graph(graph:Graph) -> Result<Value> {
 }
 
 impl Compiler {
-    fn compile_plan(&mut self, id: Id, required: Option<BTreeSet<String>>) -> Result<String> {
+    fn compile_plan(&mut self, id: Id, mut required: Option<BTreeSet<String>>) -> Result<String> {
+        if let Some(required) = &mut required {
+            if required.remove(FACT) {
+                return self.compile_facts(id, std::mem::take(required));
+            }
+        }
         let p = self.plan(id)?;
         // A terminal implementation read has one execution-local row numbering
         // for this request. Different projections must share its complete CTE.

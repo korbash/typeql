@@ -23,6 +23,20 @@ function M.bind(target, storage, decode, identity)
   end, {identity=identity or 'id'})
 end
 
+function M.catalog(schema, namespace, name, id_type, properties, rows)
+  schema[name] = tq.dimension(id_type)
+  local dimension = schema[name]
+  local view = dimension.with_namespace(schema)
+  view:declare('id', id_type, {inverse=true})
+  for field, dtype in pairs(properties) do view:declare(field, dtype) end
+  local source = tq.catalog{schema=view, rows=rows}
+  M.bind(view, {source=source,namespace=namespace .. '.' .. name}, function(out, raw)
+    out.id = raw.id
+    for field in pairs(properties) do out[field] = raw[field] end
+  end)
+  return dimension, view
+end
+
 function M.storage(base, namespace, table_name, fields)
   local view = base.with_namespace(tq.namespace(namespace))
   for name, expr in pairs(fields) do view[name] = expr end

@@ -6,6 +6,7 @@ tq.use('example', { only = { 'amount', 'adjusted' }, prefix = 'example_' })
 tq.use('DimensionBroad', { only = { 'label' }, rename = { label = 'scope_label' } })
 tq.use('DimensionNarrow', { only = { 'label' }, rename = { label = 'scope_label' } })
 tq.use('DimensionCaller', { only = { 'raw_amount' } })
+tq.use('ActorNavigationDetails', { only = { 'title', 'comment' } })
 
 describe('Dimension and independent metric core', function()
   it('keeps inferred classification nodes available while decoding native responses',function()
@@ -123,37 +124,61 @@ describe('Dimension and independent metric core', function()
   -- Saved catalog SQL behavior is active in declarations_api; removed data-read,
   -- p:values or inferred-from-rows constructors are not a second public API.
 
-  it.skip('reuses variant declarations through nested sums and compiles reference navigation',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local f=require('spec.normalization_sql_fixtures')()
-    local Bot,Actor,AnyActor,Kind=f.Bot,f.Actor,f.AnyActor,f.Kind
-    local decl=core.state(Bot.bot_type).decl
-    assert.equal(core.state(Actor.bot_type).decl,decl)
-    assert.equal(core.state(AnyActor.bot_type).decl,decl)
-    local imported=core.scope.with({values={AnyActor=AnyActor}},function() return AnyActor.bot_type end)
-    assert.equal(core.state(imported).decl,decl)
-    assert.truthy(sets.equal(tq.type_of(AnyActor.bot_type),Kind| nil))
-    assert.truthy(sets.subtype(tq.type_of(Kind.name),tq.String))
-    assert.truthy(sets.equal(tq.type_of(Bot.bot_type.name),tq.type_of(Kind.name)))
-    assert.truthy(sets.equal(tq.type_of(Actor.bot_type.comment),tq.type_of(Kind.comment)| nil))
-    assert.raises('no metric or operation email',function() return Bot.email end)
-    local entries={}
-    for _,entry in ipairs(AnyActor:interface().metrics) do entries[entry.name]=entry end
-    assert.equal(entries.bot_type.domain,Bot)
-    assert.equal(entries.bot_type.rank,2)
-    for _,query in pairs(f.queries) do assert.truthy(tq.compile_sql(query)) end
+  it('reuses variant declarations through nested sums and compiles reference navigation',function()
+    local ns=tq.namespace('ActorNavigationDetails')
+    local fixture=require('spec.sql_models.support')
+    local function catalog(name, properties, rows)
+      return fixture.catalog(ns, 'actor_navigation', name, tq.String, properties, rows)
+    end
+    local Kind,kind=catalog('Kind',{title=tq.String,comment=tq.String},{{id='interactive',title='Interactive',comment='Requests'}})
+    local Bot,bot=catalog('Bot',{kind_key=tq.String},{{id='shared',kind_key='interactive'}})
+    local User=catalog('User',{email=tq.String},{{id='shared',email='shared@example.test'}})
+    local Service=catalog('Service',{},{{id='service'}})
+    local metrics=tq.file_namespace('actor_kind')
+    Bot.with_namespace(metrics).bot_type=kind.id:inverse(bot.kind_key)
+    local Actor=tq.one_of{User,Bot}
+    local AnyActor=tq.one_of{Actor,Service}
+    local assigned=Bot.with_namespace(metrics).bot_type
+    local selected=Actor.with_namespace(metrics).bot_type
+    local nested=AnyActor.with_namespace(metrics).bot_type
+    assert.truthy(sets.equal(tq.type_of(nested),Kind|nil))
+    assert.truthy(sets.equal(tq.type_of(assigned.title),tq.type_of(kind.title)|nil))
+    assert.truthy(sets.equal(tq.type_of(selected.comment),tq.type_of(kind.comment)|nil))
+    assert.raises('metric email is not applicable',function() return tq.type_of(Bot.with_namespace(ns).email) end)
+    local out=AnyActor.with_namespace(tq.file_namespace('actor_detail'))
+    out.title=nested.title
+    local compiled=tq.compile(out)
+    assert.equal(#compiled.inspection.columns,1)
+    assert.equal(compiled.inspection.columns[1].name,'title')
+    assert.contains(compiled.sql,'__typeql_fact_identity')
+    assert.contains(compiled.sql,'LEFT JOIN')
   end)
 
-  it.skip('infers literal result sets through finite actors, nested sums and projections',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local f=require('spec.finite_actor_sql_fixtures')()
-    local kinds=tq.type_of(f.Bot.bot_type)
+  it('infers literal result sets through finite actors, nested sums and projections',function()
+    local ns=tq.file_namespace('finite_actor_types')
+    local fixture=require('spec.sql_models.support')
+    local function catalog(name, properties, rows)
+      return fixture.catalog(ns,'finite_actor_types',name,tq.String,properties,rows)
+    end
+    local Bot,bot=catalog('Bot',{kind_key=tq.String},{{id='shared',kind_key='interactive'},{id='bot',kind_key='worker'}})
+    local User=catalog('User',{},{{id='shared'}})
+    local Service=catalog('Service',{},{{id='service'}})
+    local Actor=tq.one_of{Bot,User}
+    local AnyActor=tq.one_of{Actor,Service}
+    local metrics=tq.file_namespace('finite_bot_kind')
+    local public=Bot.with_namespace(metrics)
+    public.bot_type=bot.kind_key:case{{'interactive','interactive'},default='worker'}
+    local projected=Bot.with_namespace(metrics:rename{bot_type='kind'})
+    local actor=Actor.with_namespace(metrics)
+    local nested=AnyActor.with_namespace(metrics)
+    local kinds=tq.type_of(public.bot_type)
     assert.truthy(sets.subtype(kinds,tq.String))
     assert.truthy(sets.equal(kinds,sets.union(sets.literal('worker',tq.String),sets.literal('interactive',tq.String))))
-    assert.truthy(sets.equal(tq.type_of(f.projected.bot_type),kinds))
-    assert.truthy(sets.equal(tq.type_of(f.Actor.bot_type),kinds| nil))
-    assert.truthy(sets.equal(tq.type_of(f.AnyActor.bot_type),kinds| nil))
-    assert.equal(core.state(f.Actor.bot_type).decl,core.state(f.Bot.bot_type).decl)
-    assert.truthy(sets.equal(require('typeql.dimensions.set').scalar_result(kinds| nil).returns,kinds| nil))
-    for _,query in pairs(f.queries) do assert.truthy(tq.compile_sql(query)) end
+    assert.truthy(sets.equal(tq.type_of(projected.kind),kinds))
+    assert.truthy(sets.equal(tq.type_of(actor.bot_type),kinds|nil))
+    assert.truthy(sets.equal(tq.type_of(nested.bot_type),kinds|nil))
+    assert.truthy(sets.equal(sets.scalar_result(kinds|nil).returns,kinds|nil))
+    assert.contains(tq.compile_sql(projected),'AS "kind"')
   end)
 
   -- 5.1 disposition: uses explicit literal ids consistently before and after inclusion in a sum.
