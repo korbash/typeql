@@ -31,7 +31,7 @@ return {
       {sensor_key='s3'},
     }),
     table_seed('readings',{'row_key','id','sensor','value','at'},{
-      reading(1,1,'s1',10,day), reading(2,1,'s1',10,day), reading(3,2,'s1',20,next_day),
+      reading(1,1,'s1',10,day), reading(2,1,'s1',10,'2026-01-01T17:30:00Z'), reading(3,2,'s1',20,next_day),
       reading(4,3,'s2',7,day), reading(5,4,'s3',3,day), reading(6,5,nil,5,day),
     }),
   },
@@ -55,6 +55,10 @@ return {
     query('flags',{{enabled=false},{enabled=true},{enabled=null}}),
     query('parameter',{{value=3}}),
     query('sensors',{{value=4}}),
+    query('previous_calendar_day',{
+      {id=1,previous=null},{id=1,previous=null},{id=2,previous=20},
+      {id=3,previous=null},{id=4,previous=null},{id=5,previous=null},
+    }),
     query('cube',{
       {site='north',level='["site"]',value=40,__typeql_axis_1='"north"',__typeql_grouping_1=0},
       {site='south',level='["site"]',value=7,__typeql_axis_1='"south"',__typeql_grouping_1=0},

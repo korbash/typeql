@@ -216,6 +216,10 @@ editor gate возвращён. Исторические physical позиции
 parameters, `window:contains`, source-free Product/Union DTO, correlated variants,
 finite literal declarations) распределить по 5.1–5.4 в первой порции шага.
 
+Из исторических SQL-групп остались `imports`, `money`, `normalization` и
+`finite_actors`. Разбор проверенных сценариев и отличий прежнего вывода находится
+в [migration-test-decisions.md](migration-test-decisions.md#шаг-5-календарный-ключ-конечное-объединение-константы-и-произведения).
+
 Приёмка куба: отдельный dimension и обе стрелки ключей при `buyer: User` /
 `seller: User`; разные итоги одного пользователя; сохранение схемы, уровня и
 факта при перестановке именованных ролей; четыре значения метрики `level`,

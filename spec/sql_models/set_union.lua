@@ -67,3 +67,16 @@ tagged.tag_label = grid.tag.label
 local included = tq.defined(tagged.tag_label)
 count('product_count', tq.one_of{included,included})
 query('empty_projection', overlap, {})
+
+tags.Letter = tq.dimension(tq.String)
+local Letter = tags.Letter.with_namespace(tags)
+Letter:declare('id', tq.String, {inverse=true})
+local letters = tq.catalog{schema=Letter,rows={{id='a'},{id='b'},{id='c'}}}
+fixture.bind(Letter, {namespace='sql.union.letters',source=letters}, function(out,raw)
+  out.id = raw.id
+end)
+local ab = Letter:filter(Letter.id:lte('b'))
+local bc = Letter:filter(Letter.id:gte('b'))
+local finite = tq.one_of{ab,bc}
+query('finite_overlap', finite, {letter=Letter.id})
+count('finite_count', finite)

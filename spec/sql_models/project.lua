@@ -2,6 +2,8 @@ local tq = require('typeql')
 local recover = require('spec.reverse_source_model_fixture')
 require('sample')
 require('set_union')
+require('constants')
+require('products')
 
 for _, mode in ipairs {'plain', 'filtered', 'archive'} do
   local namespace = 'sql.reverse_' .. mode

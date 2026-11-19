@@ -87,6 +87,13 @@ query('flags', Flags, {enabled=Flags.enabled})
 query('parameter', tq.Unit, {value=Reading:filter(Reading.value:gte(tq.Number:parameter('minimum','Minimum reading value'))):count()})
 query('sensors', tq.Unit, {value=Reading:filter(sensor.id:is(tq.String:parameter('sensors','Selected sensors'))):count()})
 
+local day = Reading.timestamp:to_day()
+local key = sensor.id:coalesce('')
+local total = Reading.value:sum{by=tq.tuple{day=day,sensor=key}}
+query('previous_calendar_day', Reading, {
+  id=Reading.id, previous=total:at(tq.tuple{day=day-tq.days(1),sensor=key}),
+})
+
 local by_site = {site=site.id:cube()}
 local site_view = tq.namespace('sql.sample.by_site')
 local site_rows = tq.cube{namespace=site_view,by=by_site,metrics={value=Reading.value:sum{by=by_site}}}

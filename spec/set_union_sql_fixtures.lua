@@ -18,6 +18,8 @@ local expected = {
   cube_count={{value=2}},
   product_count={{value=3}},
   empty_projection={{1},{1},{1}},
+  finite_overlap={{letter='a'},{letter='b'},{letter='c'}},
+  finite_count={{value=3}},
 }
 local queries = {}
 local names = {}

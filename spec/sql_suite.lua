@@ -13,6 +13,11 @@ local current = {
   {event_uuid='new-only', created_at=day, units=10},
   {event_uuid='', created_at=day, units=0, note='', enabled=false},
 }
+local sample = require('spec.sql_fixtures')
+local readings = sample.tables[3]
+local gap_rows = {}
+for i, row in ipairs(readings.rows) do gap_rows[i] = row end
+gap_rows[#gap_rows + 1] = {row_key=7, id=6, sensor='s1', value=8, at='2026-01-04T12:00:00Z'}
 
 local function table_seed(name, columns, rows)
   local fields = {}
@@ -53,7 +58,16 @@ end
 return {
   project='spec/sql_models',
   groups={
-    sample=require('spec.sql_fixtures'),
+    sample=sample,
+    calendar_gap={
+      tables={sample.tables[1],sample.tables[2],{database=readings.database,name=readings.name,fields=readings.fields,rows=gap_rows}},
+      queries={{selector='sql.sample.previous_calendar_day',expected={
+        {id=1,previous=null},{id=1,previous=null},{id=2,previous=20},{id=3,previous=null},
+        {id=4,previous=null},{id=5,previous=null},{id=6,previous=null},
+      }}},
+    },
+    constants=require('spec.constants_sql_fixtures'),
+    products=require('spec.product_sql_fixtures'),
     set_union=require('spec.set_union_sql_fixtures'),
     reverse_sources=reverse('plain', {a,b,d,c,n,e}),
     reverse_sources_filtered=reverse('filtered', {a,d,c,e}),
