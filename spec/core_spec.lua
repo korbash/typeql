@@ -1,90 +1,84 @@
 local tq=require('typeql')
 local expect=require('spec.native_support')
-local D=require('typeql.dimensions.core')
-local E=require('typeql.metric')
-local T=require('typeql.types')
-local S=require('typeql.dimensions.set')
-describe('Canonical dimension representation',function()
-  it.skip('uses declaration dimensions directly in fields, results and storage plans',"step 5: transient native definition is unavailable through saved facade restoration; restore owned Cell/Name DTO projection",function()
-    local p=tq.project()
-    local User=p:dimension{name='CanonicalUser',identity=tq.Number}
-    local Event=p:dimension{name='CanonicalEvent',metrics={user=tq.returns(User| nil)}}
-    local exposed=Event.user
-    expect.truthy(E.is_metric(exposed))
-    expect.truthy(rawequal(exposed,D.unwrap(exposed)))
-    local raw=E.state(exposed)
-    expect.equal(raw.type,User)
-    expect.equal(raw.returns,User| nil)
-    expect.equal(S.scalar_result(User| nil).type,User)
-    expect.truthy(T.is_type(User))
-    expect.truthy(rawequal(raw.type,User))
-    expect.equal(D.from_legacy_type,nil);expect.equal(D.backend_type,nil)
-  end)
-  it.skip('keeps ordinary name, kind and property metric names available',"step 5: transient native definition is unavailable through saved facade restoration; restore owned Cell/Name DTO projection",function()
-    local p=tq.project()
-    local A=p:dimension{name='MetricNames',identity=tq.String,metrics={name=tq.returns(tq.String),kind=tq.returns(tq.Number),property=tq.returns(tq.Bool)}}
-    expect.equal(tq.type_of(A.name),tq.String)
-    expect.equal(tq.type_of(A.kind),tq.Number)
-    expect.equal(tq.type_of(A.property),tq.Bool)
-    A:from(p:table('MetricNamesStorage',{id=A.id,name=A.name,kind=A.kind,property=A.property},{database='test',table='names'}))
-    expect.contains(tq.compile_sql(A),'"PROPERTY"')
-  end)
-  -- 5.1 disposition: isolates identical finite dimensions across independent projects.
-  -- Saved catalog SQL behavior is active in declarations_api; removed data-read,
-  -- p:values or inferred-from-rows constructors are not a second public API.
+local native=require('typeql.native')
+local saved=require('spec.saved_support')
 
-  it.skip('records arithmetic without synchronous exchanges and reuses literal handles',"step 5: transient native definition is unavailable through saved facade restoration; restore owned Cell/Name DTO projection",function()
-    local p=tq.project()
-    local Item=p:dimension{name='AtomicItem',identity=tq.String,metrics={amount=tq.returns(tq.Number)}}
-    local amount=Item.amount
-    local warm=amount*2
-    local native=require('typeql.native')
-    local original=native.request
-    local calls={}
-    native.request=function(request) calls[#calls+1]=request.operation;return original(request) end
-    local ok,result=pcall(function() return amount*2 end)
-    native.request=original
-    if not ok then error(result) end
-    expect.equal(#calls,0)
-    local A=require('typeql.ast')
-    expect.equal(A.id(E.state(warm).expression.right),A.id(E.state(result).expression.right))
-    expect.truthy(tq.is_subtype(tq.type_of(result),tq.Number))
+describe('Canonical dimension representation',function()
+  it('uses named declaration dimensions directly as nullable property types',function()
+    local ns=tq.file_namespace('canonical')
+    ns.User=tq.dimension(tq.Number)
+    ns.Event=tq.dimension(tq.Number)
+    local Event=ns.Event.with_namespace(ns)
+    Event:declare('user',ns.User|nil)
+    expect.truthy(tq.is_metric(Event.user))
+    expect.equal(tq.type_of(Event.user),ns.User|nil)
   end)
-  it.skip('shares one return contract between schema and navigation',"step 5: transient native definition is unavailable through saved facade restoration; restore owned Cell/Name DTO projection",function()
-    local C=require('typeql.contract')
-    local c=tq.returns(tq.Number,{nullable=true,doc='Shared contract'})
-    local p=tq.project()
-    local Item=p:dimension{name='ContractItem',identity=tq.String,metrics={amount=c}}
-    local descriptor=T.property(Item,'amount')
-    expect.truthy(C.is_field(c));expect.truthy(rawequal(C.state(descriptor).contract,c))
-    expect.truthy(S.scalar_result(tq.type_of(Item.amount)).nullable)
-    expect.equal(descriptor.doc,'Shared contract')
+
+  it('keeps ordinary name, kind and property metric names available',function()
+    local ns=tq.file_namespace('ordinary_names')
+    ns.Row=tq.dimension(tq.String)
+    local Row=ns.Row.with_namespace(ns)
+    Row:declare('id',tq.String,{inverse=true})
+    Row:declare('name',tq.String)
+    Row:declare('kind',tq.Number)
+    Row:declare('property',tq.Bool)
+    saved.bind(Row,{'id','name','kind','property'},'ordinary_names')
+    local compiled=tq.compile(Row)
+    local columns={}
+    for _,column in ipairs(compiled.inspection.columns) do columns[column.name]=column end
+    expect.equal(columns.name.type.name,'String')
+    expect.equal(columns.kind.type.name,'Number')
+    expect.equal(columns.property.type.name,'false | true')
+    expect.contains(compiled.sql,'"PROPERTY"')
   end)
-  it.skip('keeps nested result fields when applying a local metric',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local Item=p:dimension{name='NestedMetricItem',identity=tq.String}
-    Item:from(p:table('NestedMetricItems',{id=Item.id}))
-    local summary=tq.result('Summary',{{'count',Item:count()}})
-    local report=tq.result('Report',{{'summary',summary}})
-    expect.equal(E.state(D.unwrap(report.summary)).shape,'row')
-    expect.truthy(tq.is_subtype(tq.type_of(report.summary.count),tq.Number))
-    expect.contains(tq.compile_sql(report.summary.count),'COUNT(')
+
+  it('records arithmetic without synchronous exchanges',function()
+    local before=native.transport_totals()
+    local first,second=native.construction_scope(function()
+      local ns=tq.file_namespace('arithmetic')
+      ns.Item=tq.dimension(tq.String)
+      local Item=ns.Item.with_namespace(ns)
+      Item:declare('amount',tq.Number)
+      return Item.amount*2,Item.amount*2
+    end)
+    local after=native.transport_totals()
+    expect.equal(after.synchronous_exchanges,before.synchronous_exchanges)
+    expect.equal(tq.type_of(first),tq.Number)
+    expect.equal(tq.type_of(second),tq.Number)
   end)
-  it.skip('keeps unused sibling fields out of a scalar dependency',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local Item=p:dimension{name='UnusedSiblingItem',identity=tq.String,metrics={hidden=tq.returns(tq.Number,{unused=true})}}
-    Item:from(p:table('UnusedSiblingItems',{id=Item.id}))
-    expect.truthy(tq.compile_sql(tq.result('Identity only',{{'id',Item.id}})))
-    expect.raises('unused',function() tq.result('Hidden',{{'hidden',Item.hidden}}) end)
+
+  it('keeps nested aggregate fields available through ordinary metric reads',function()
+    local ns=tq.file_namespace('summary_source')
+    ns.Item=tq.dimension(tq.String)
+    local Item=ns.Item.with_namespace(ns)
+    Item:declare('id',tq.String,{inverse=true})
+    saved.bind(Item,{'id'},'summary_source')
+    local out=tq.Unit.with_namespace(tq.file_namespace('summary'))
+    local count=Item:count()
+    collectgarbage('collect')
+    out.summary=tq.tuple{count=count,label='summary'}
+    expect.equal(tq.type_of(out.summary.count),tq.Integer|nil)
+    local display=tq.Unit.with_namespace(tq.file_namespace('summary_display'))
+    display.count=out.summary.count
+    expect.contains(tq.compile_sql(display),'COUNT(')
   end)
-  it.skip('retains public grouping handles after collecting temporary adapters',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local Item=p:dimension{name='GcGroupingItem',identity=tq.String,metrics={amount=tq.returns(tq.Number)}}
-    local amount=Item.amount:sum{by=Item.id}
-    local expression=E.state(amount).expression
-    collectgarbage('collect');collectgarbage('collect')
-    expect.truthy(rawequal(E.from_expression(expression),amount))
+
+  it('does not read an unselected property through the selected source',function()
+    local ns=tq.file_namespace('selected_source')
+    ns.Item=tq.dimension(tq.String)
+    local Item=ns.Item.with_namespace(ns)
+    Item:declare('id',tq.String,{inverse=true})
+    Item:declare('hidden',tq.Number)
+    local Selected=Item.with_namespace(ns:only{'id'})
+    saved.bind(Selected,{'id'},'selected_source')
+    local sql=tq.compile_sql(Selected)
+    expect.contains(sql,'"ID"')
+    expect.falsy(sql:find('"HIDDEN"',1,true))
+    local out=Item.with_namespace(tq.file_namespace('hidden_read'))
+    out.value=Item.hidden
+    expect.raises('metric hidden has no explicitly selected physical binding',function() return tq.compile_sql(out) end)
   end)
+
   it('does not expose removed constructors or a compatibility entry point',function()
     for _,name in ipairs{'project','base','model','schema','types','semantic_type','semantic_relation','semantic_sum','finite_relation','bind_type','bind_relation','extend_type','register_capability','conversion','source','sources','diagnostics'} do expect.equal(tq[name],nil,name) end
     expect.equal(package.searchpath('typeql.internal',package.path),nil)

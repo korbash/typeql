@@ -2800,3 +2800,61 @@ HTTP/worker, 2 CLI, 6 persistent model, A.8, 5 C.4 и 3 проверки H дл�
 предупреждение старой фоновой команды Explorer `--warmup`, которая не
 участвует в компиляции возвращённого измерения. Полный release gate,
 пять эталонов редактора и замеры локально не запускались.
+
+## Закрытие Lua-отсрочек шага 5, первая порция
+
+База gate 199. Снято 28 статических Lua-отсрочек: 14 переписаны в активные
+тесты, остальные 14 объединены с активными проверками или проверяли удалённый
+механизм. В этой порции остаются 58 статических Lua-отсрочек, три случая из
+динамической таблицы SQL-эталонов и одна отсрочка команды
+`typeql-check spec.sql_suite`. Эта команда содержит отдельные физические
+сценарии, которые требуют инвентаризации перед её включением.
+
+| Старый тест | Решение |
+|---|---|
+| `core_spec`: uses declaration dimensions directly in fields, results and storage plans | `uses named declaration dimensions directly as nullable property types`: публичная метрика, именованный целевой dimension и Null. Удалены raw aliases/handle assertions. |
+| `core_spec`: keeps ordinary name, kind and property metric names available | Включён. Типы из inspection компиляции и физическая колонка PROPERTY через явный decoder. |
+| `core_spec`: records arithmetic without synchronous exchanges and reuses literal handles | `records arithmetic without synchronous exchanges` проверяет две одинаковые формулы и их тип после построения. Канонические ячейки, а не ID Lua-литералов, проверяют `d1_named_bases_are_independent_and_computed_formulas_share` и `c2_created_declarations_recreate_the_canonical_cell_when_code_reverts`. |
+| `core_spec`: shares one return contract between schema and navigation | Nullable навигация в `infers optional explicitly declared keys through relation navigation`, точные типы физических полей в `keeps ordinary name, kind and property metric names available`, документация и метаданные в `saved_named_dimension_accepts_another_module_field_without_lua_replay`. Lua-идентичность contract удалена. |
+| `core_spec`: keeps nested result fields when applying a local metric; retains public grouping handles after collecting temporary adapters | `keeps nested aggregate fields available through ordinary metric reads` публикует кортеж на Unit после GC, выводит Integer \| Null и компилирует COUNT через поле кортежа. Исключены tq.result и обратное отображение выражения в Lua handle. |
+| `core_spec`: keeps unused sibling fields out of a scalar dependency | `does not read an unselected property through the selected source`. Чтение id успешно, hidden отсутствует в SQL, явное обращение к hidden диагностируется. Исправлено lowering: необеспеченное объявленное свойство ранее порождало ссылку на колонку, отсутствующую в CTE. |
+| `constants_spec`: accepts mixed tuples in either field order and binds constant declarations; requires an explicit domain when no field supplies rows | `includes mixed tuples in either field order and displays constants on an explicit domain`. Проекции литералов сохраняют точные значения, опубликованные метрики имеют скалярные типы, физический источник выбран явно, SQL без JOIN и WHERE. Проверка ошибки конструктора p:derive снята вместе с конструкцией. |
+| `inference_spec`: preserves missing referenced identities without a primitive cast | `infers optional explicitly declared keys through relation navigation`. Nullable String остаётся при точечной навигации по объявленному id и публикации результата. |
+| `inference_spec`: uses identity carrier types in aggregate lookups and record projections | `uses declared identity types in aggregate lookups and product projections`. Объявленные Day и структурный ключ, lookup Number \| Null, String после публикации проекции. |
+| `inference_spec`: infers declared formula metrics and retains explicit source contracts | `infers declared formulas while keeping declared source types`. Исходный Number \| Null и Bool, вычисленный nullable результат и non-null после проверки. Старые ошибки аннотаций вычисленного callback сняты вместе с p:metric. |
+| `inference_spec`: narrows guarded values without changing the source contract | Включены символьные ветви числового сравнения и проверки на null с исходным типом Number \| Null. Набор фактов свидетеля Unit проверяет `normalizes symbolic support to Unit and uses their defined facts`. Оставшаяся проверка вывода полей отфильтрованной записи относится к `narrows an entire record once and reports the narrowed type in its interface`. |
+| `inference_spec`: removes an unreachable case default only for exhaustive domains | Включён. Полное конечное множество исключает Null из результата, неполное и явная ветвь nil его сохраняют. |
+| `unit_cube_spec`: normalizes symbolic support to Unit and accepts witnesses in filters | `normalizes symbolic support to Unit and uses their defined facts`. Сохранены Unit, Unit \| Null, SQL IS NOT NULL и CASE. Множество фактов записывается как Defined, а filter использует Bool-предикат. |
+| `rust_core_spec`: interns equal derived plans while preserving explicit projection order and project ownership | ID native plan и порядок p:select сняты. Структурное CSE и независимость номинальных ключей проверяют `d1_named_bases_are_independent_and_computed_formulas_share` и `same_namespace_virtual_dimensions_conflict_and_distinct_namespaces_remain_nominal`. |
+| `rust_core_spec`: keeps the actual operand source when canonical sources have collected Lua aliases | Удалены создание raw alias и сравнение Lua source. Использование выражения после GC проверяет `keeps nested aggregate fields available through ordinary metric reads`. |
+| `rust_core_spec`: stores a column named _runtime as data | `compiles a physical column named _runtime as data`. Явно объявлен Number, отдельная проверка Snowflake-физического имени и отображаемого алиаса. |
+| `rust_core_spec`: registers plans at declaration time and compiles without Lua graph discovery | Проверки старого каталога и p:select удалены. `h_named_handle_survives_module_reopen_and_storage_edits_leave_logical_cells_identical` компилирует и исполняет сохранённый выбор после остановки владельца, проверяет переход на новую таблицу и прежние CellId. |
+| `rust_core_spec`: gets builtin method descriptors from Rust and binds every implementation | Raw descriptor, единичный вызов operations:interface и Lua closures сняты. Публичные числовые и временные методы проверяют `tracks rounding, arithmetic, nullability and conversions`, `keeps scalar temporal formats, units and arguments` и `symbolic_operation_uses_the_method_receiver_without_a_construction_read`. |
+| `warmup_spec`: keeps copied physical type metadata on the original declaration cells | Удалена проверка копий DTO. `h_named_handle_survives_module_reopen_and_storage_edits_leave_logical_cells_identical` сравнивает CellId объявленных id/amount и исполняет SQL до и после изменения binding. |
+| `warmup_spec`: records methods on restored metrics without synchronous exchanges | Удалено восстановление raw Lua-фасада. Символьное построение проверяют `records nested formula operators and dotted reads in one notification` и `symbolic_operation_uses_the_method_receiver_without_a_construction_read`. |
+| `warmup_spec`: includes resolved field cells in selection identity | Снято сравнение ID старого p:select. `d9_namespace_changes_refresh_columns_without_reexecuting_the_saved_reader` проверяет смену разрешённых полей в сохранённом представлении. |
+| `warmup_spec`: records explicit field and operation namespaces without synchronous exchanges | Удалены отдельные Row.fields/Row.ops и их восстановление. `public_membership_method_names_keep_unique_named_metric_precedence` проверяет приоритет именного свойства. `records nested formula operators and dotted reads in one notification` проверяет чтение и формулу без синхронного обмена. |
+| `warmup_spec`: records formula members, calls and operators without synchronous exchanges | `records nested formula operators and dotted reads in one notification` проверяет ноль синхронных обменов, одно уведомление, результирующий Number после построения. Форма вызова метрики заменена точкой. |
+| `warmup_spec`: uses one project in a model factory and independent stores outside it | Удалено сравнение native project IDs и выбор хранилища через p:. Изоляцию Lua-кода между командами проверяет `cli_commands_isolate_user_modules_globals_files_and_specs`. Сохранённая модель проверяет область проекта и неизменность построения при повторном запуске в `default_disk_model_serves_cli_and_restarted_lsp_without_reexecuting_modules`. |
+| `warmup_spec`: restores saved construction references without semantic queries | Удалён Lua restore. `f1_saved_namespace_callable_reopens_and_tracks_ordinary_code` читает сохранённую ссылку после перезапуска и отслеживает правку функции. `d7_hover_completion_definition_and_execution_share_domain_selection` проверяет сохранённые чтения общим способом. |
+| `warmup_spec`: combines ordinary resolution and application while keeping explicit apply available | Явная форма apply удалена. `selects full coverage then specificity through named receiver publications` и `d7_hover_completion_definition_and_execution_share_domain_selection` проверяют выбор и применение точкой в типах, редакторе и выполнении. |
+
+Наборы SQL-эталонов и исторические размеры 2k/20k сохранены. Native
+Arena/Catalog/Sources/Definition и старые пути `schema` и `--warmup` остаются
+документированными остатками. Перенос окон, top и SQL-фикстур выполнен
+частично только в прежних порциях. Необработанные legacy тела в этой порции
+сохранены для отдельного переноса.
+
+Локально: `cargo check --tests` для app, полный `declarations_api` — 90
+успешных тестов, `spec/run.lua` — 88 успешных, 62 пропущенных (один шаг 6).
+Длинный путь временного каталога внутри managed workspace превышал лимит
+Unix-сокета, поэтому Rust-тесты запущены с обычным TMPDIR и двумя потоками.
+Lua-тесты использовали TMPDIR в app/target. Полный release/editor gate
+локально не запускался.
+
+| `typeql-dev metrics` | Gate 199 | Первая порция |
+|---|---:|---:|
+| Production Rust LOC | 58 159 | 58 168 |
+| Test Rust LOC | 23 876 | 23 876 |
+| Lua SDK LOC | 5 937 | 5 937 |
+| Статические ignore/skip | 106 | 78 |

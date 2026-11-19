@@ -189,8 +189,17 @@ where
             let (formula,value)=self.load(id)?;
             if let (super::values::StaticType::Metric(dtype),Value::Metric(metric))=(value.r#type,value.value) {
                 let key=self.source_key(&metric.source,&formula)?;
+                let declared_field = matches!(formula.operation.as_str(),
+                    "source-field" | "identity-field" | "identity-representation");
+                if declared_field && !self.nominal_plans.contains_key(&key) {
+                    self.source(id, &formula, &metric.source)?;
+                }
                 if let Some((plan,name))=self.physical_columns.get(&(key,id.clone())).cloned() {
                     return self.physical_reference(&dtype.domain,plan,name);
+                }
+                if declared_field {
+                    let column = formula.literals["column"].as_str().unwrap_or("<unknown>");
+                    return Err(format!("metric {column} has no explicitly selected physical binding").into());
                 }
             }
         }

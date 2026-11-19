@@ -45,33 +45,6 @@ describe('Rust core boundary',function()
     expect.equal(native.request(request).values[1],before)
   end)
 
-  it.skip('interns equal derived plans while preserving explicit projection order and project ownership',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local Item=p:dimension{name='InternedPlanItem',identity=tq.Number,metrics={amount=tq.returns(tq.Number)}}
-    local D=require('typeql.dimensions.core')
-    local E=require('typeql.metric')
-    local function plan(value) return E.state(D.unwrap(value)).plan.id end
-    expect.equal(plan(Item:select{'id','amount'}),plan(Item:select{'id','amount'}))
-    expect.equal(plan(Item:select{'id','amount'})~=plan(Item:select{'amount','id'}),true)
-    local other=tq.project():dimension{name='InternedPlanItem',identity=tq.Number,metrics={amount=tq.returns(tq.Number)}}
-    expect.equal(plan(Item:select{'id','amount'})~=plan(other:select{'id','amount'}),true)
-  end)
-  it.skip('keeps the actual operand source when canonical sources have collected Lua aliases',"step 5: transient native definition is unavailable through saved facade restoration; restore owned Cell/Name DTO projection",function()
-    local p=tq.project()
-    local Item=p:dimension{name='SourceAliasItem',identity=tq.Number}
-    local E=require('typeql.metric')
-    local D=require('typeql.dimensions.core')
-    local original=E.state(D.unwrap(Item.id))
-    local plan=original.source
-    for i=1,64 do
-      E.build{project=p,source={_typeql_plan=true,id=plan.id,tag=plan.tag},
-        returns=tq.Number,expression=original.expression}
-    end
-    collectgarbage('collect')
-    local result=Item.id+1
-    expect.equal(E.state(D.unwrap(result)).source,original.source)
-    expect.equal((Item.id+2)~=nil,true)
-  end)
   it('shares one ordinary Lua function across namespace aliases',function()
     local identity=function(value) return value end
     local first,second=tq.namespace('CallableFirst'),tq.namespace('CallableSecond')
@@ -89,14 +62,17 @@ describe('Rust core boundary',function()
     expect.equal(address('CallableFirst','two').selector,key.selector)
     expect.equal(address('CallableSecond','three').selector,key.selector)
   end)
-  it.skip('stores a column named _runtime as data','step 5: this native column fixture queues physical construction and fails at command flush; restore the physical evaluator before materializing this case',function()
-    local p=tq.project()
-    local Item=p:dimension{name='RuntimeNamedField',identity=tq.String,metrics={_runtime=tq.returns(tq.Number)}}
-    Item:from(p:table('RuntimeNamedStorage',{id=Item.id,_runtime=Item._runtime}))
-    p:export{example={Item=Item}}
-    expect.equal(p:namespace('example').Item,Item)
-    expect.equal(Item._runtime~=nil,true)
-    require('typeql.runtime.declarations').flush()
+  it('compiles a physical column named _runtime as data',function()
+    local ns=tq.file_namespace('runtime_column')
+    ns.Item=tq.dimension(tq.String)
+    local Item=ns.Item.with_namespace(ns)
+    Item:declare('id',tq.String,{inverse=true})
+    Item:declare('_runtime',tq.Number)
+    require('spec.saved_support').bind(Item,{'id','_runtime'},'runtime_named_storage')
+    expect.equal(tq.type_of(Item._runtime),tq.Number)
+    local sql=tq.compile_sql(Item)
+    expect.contains(sql,'"_RUNTIME"')
+    expect.contains(sql,'AS "_runtime"')
   end)
   it('keeps false, Null, empty arrays and transport errors distinct',function()
     expect.equal(native.request{operation='metrics',method='same_source',left={tag='values',id=1},right={tag='values',id=2}},false)
@@ -267,18 +243,6 @@ describe('Rust core boundary',function()
     expect.contains(tq.compile_sql(union),'CAST(NULL AS NUMBER)')
   end)
 
-  it.skip('registers plans at declaration time and compiles without Lua graph discovery',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project()
-    local Item=p:catalog{name='RegisteredPlan',metrics={id=tq.returns(tq.Number),amount=tq.returns(tq.Number)},rows={{id=1,amount=5}}}
-    local view=Item:rename{amount='price'}:select{'price'}
-    local raw=require('typeql.dimensions.core').unwrap(view)
-    local sql,requests=trace(function() return require('typeql.compiler').compile(raw) end)
-    expect.contains(sql,'price')
-    expect.equal(count(requests,'catalog','register'),0)
-    expect.equal(count(requests,'arena','references'),0)
-    expect.raises('duplicate field',function() Item:rename{amount='id'} end)
-    expect.raises('absent field',function() require('typeql.metric').invoke(require('typeql.dimensions.core').unwrap(Item),'select',{'missing'}) end)
-  end)
   it.skip('infers builder results through the shared Rust public operation API',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local p=tq.project()
     local Item=p:catalog{name='PublicBuilder',metrics={id=tq.returns(tq.Number)},rows={{id=1}}}
@@ -301,20 +265,6 @@ describe('Rust core boundary',function()
     expect.equal(count(requests,'sets','equal'),0)
     local result=D.display_form(a|c,{values={Wider=Pair}})
     expect.equal(result.name,'"a" | "c"')
-  end)
-  it.skip('gets builtin method descriptors from Rust and binds every implementation',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local E=require('typeql.metric')
-    local p=tq.project()
-    local Row=p:catalog{name='BuiltinRegistry',metrics={id=tq.returns(tq.Number),text=tq.returns(tq.String)},rows={{id=1,text='hello'}}}
-    local raw=require('typeql.dimensions.core').unwrap(Row.id)
-    local interface,requests=trace(function() return E.builtin_interface(raw) end)
-    expect.equal(count(requests,'operations','interface'),1)
-    local names={}
-    for _,list in ipairs{interface.functions,interface.common_functions} do for _,item in ipairs(list) do
-      expect.equal(names[item.name],nil);names[item.name]=true;expect.equal(type(item.call),'function')
-    end end
-    expect.truthy(names['+']);expect.truthy(names.round);expect.truthy(names.eq)
-    expect.equal(names.lower,nil)
   end)
   -- 5.1 disposition: looks up catalogue data in Rust and preserves false values.
   -- Saved catalog SQL behavior is active in declarations_api; removed data-read,

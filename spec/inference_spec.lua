@@ -4,6 +4,7 @@ local tq = require('typeql')
 tq.use('InferenceConditional')
 tq.use('InferenceCoalesce')
 tq.use('NullConditionalInput')
+tq.use('ReferenceTypeSpec')
 
 describe('Automatic formula nullability', function()
   it('keeps conditional branches and null guards without dropping false zero or empty text',function()
@@ -51,33 +52,81 @@ describe('Automatic formula nullability', function()
     expect.truthy(require('typeql.dimensions.core').check_literal(tq.type_of(Row.coalesce_missing:coalesce(false)),false))
     expect.truthy(require('typeql.dimensions.core').check_literal(tq.type_of(Row.coalesce_missing:coalesce('')),''))
   end)
-  it.skip('preserves missing referenced identities without a primitive cast',"step 5: transient native definition is unavailable through saved facade restoration; restore owned Cell/Name DTO projection", function()
-    local p = tq.project()
-    local entity = p:dimension { name = 'OptionalIdentity', identity = tq.String }
-    local rows = p:dimension { name = 'OptionalIdentityRows', metrics = {
-      reference = tq.returns(entity | nil),
-    } }
-    expect.equal(tq.type_of(rows.reference.id), tq.String | nil)
-    local view = rows:assign { key = rows.reference.id }
-    expect.equal(tq.type_of(view.key), tq.String | nil)
+  it('infers optional explicitly declared keys through relation navigation',function()
+    local ns=tq.namespace('ReferenceTypeSpec')
+    ns.Entity=tq.dimension(tq.String)
+    ns.Row=tq.dimension(tq.Number)
+    local Entity=ns.Entity.with_namespace(ns)
+    Entity:declare('id',tq.String,{inverse=true})
+    local Row=ns.Row.with_namespace(ns)
+    Row:declare('reference',ns.Entity|nil)
+    local key=Row.reference.id
+    expect.equal(tq.type_of(key),tq.String|nil)
+    Row.key=key
+    expect.equal(tq.type_of(Row.key),tq.String|nil)
   end)
 
-  it.skip('uses identity carrier types in aggregate lookups and record projections',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
-    local p = tq.project()
-    local calendar = p:dimension { name = 'IdentityCalendar', identity = tq.Day }
-    local rows = p:catalog { name = 'IdentityDates', metrics = {
-      day = tq.returns(tq.Day), amount = tq.returns(tq.Number),
-    }, rows = { {day='2026-01-01',amount=4} } }
-    expect.equal(tq.type_of(calendar.id), tq.Day)
-    local total = rows.amount:sum { by = rows.day }
-    expect.equal(tq.type_of(total:at(calendar.id)), tq.Number)
-    local key = tq.product { source = tq.String, code = tq.String }
-    local event = p:dimension { name = 'IdentityEvent', identity = key }
-    expect.equal(tq.type_of(event.id.source), tq.String)
-    local read = p:derive { name = 'IdentityProjection', metrics = { code = event.id.code } }
-    expect.equal(tq.type_of(read.code), tq.String)
+  it('uses declared identity types in aggregate lookups and product projections',function()
+    local ns=tq.file_namespace('identity_types')
+    ns.Calendar=tq.dimension(tq.Day)
+    ns.Event=tq.dimension(tq.Number)
+    local Calendar=ns.Calendar.with_namespace(ns)
+    Calendar:declare('day',tq.Day,{inverse=true})
+    local Event=ns.Event.with_namespace(ns)
+    Event:declare('key',tq.product{source=tq.String,code=tq.String},{inverse=true})
+    Event:declare('day',tq.Day)
+    Event:declare('amount',tq.Number)
+    Calendar.total=Event.amount:sum{by=Event.day}:at(Calendar.day)
+    Event.code=Event.key.code
+    expect.equal(tq.type_of(Calendar.day),tq.Day)
+    expect.equal(tq.type_of(Calendar.total),tq.Number|nil)
+    expect.equal(tq.type_of(Event.key.source),tq.String)
+    expect.equal(tq.type_of(Event.code),tq.String)
   end)
 
+  it('infers declared formulas while keeping declared source types',function()
+    local ns=tq.file_namespace('formula_types')
+    ns.Row=tq.dimension(tq.Number)
+    local Row=ns.Row.with_namespace(ns)
+    Row:declare('amount',tq.Number|nil)
+    Row:declare('flag',tq.Bool)
+    Row.doubled=Row.amount*2
+    Row.present=Row.amount:is_not():choose(Row.amount,0)
+    expect.equal(tq.type_of(Row.amount),tq.Number|nil)
+    expect.equal(tq.type_of(Row.doubled),tq.Number|nil)
+    expect.equal(tq.type_of(Row.present),tq.Number)
+    expect.equal(tq.type_of(Row.flag),tq.Bool)
+  end)
+
+  it('narrows guarded values without changing the source contract',function()
+    local ns=tq.file_namespace('numeric_guard')
+    ns.Row=tq.dimension(tq.Number)
+    local Row=ns.Row.with_namespace(ns)
+    Row:declare('value',tq.Number|nil)
+    Row:declare('other',tq.Number)
+    Row:declare('flag',tq.Bool|nil)
+    local positive=Row.value:gt(0)
+    local nonnull=Row.value:is_not()
+    expect.equal(tq.type_of(positive:choose(Row.value*2,0)),tq.Number)
+    expect.equal(tq.type_of(positive:choose(0,Row.value)),tq.Number|nil)
+    expect.equal(tq.type_of(Row.flag:choose(Row.other,Row.value)),tq.Number|nil)
+    expect.equal(tq.type_of(nonnull:choose(Row.value,0)),tq.Number)
+    expect.equal(tq.type_of(Row.value),tq.Number|nil)
+  end)
+
+  it('removes an unreachable case default only for exhaustive domains',function()
+    local ns=tq.file_namespace('closed_case')
+    ns.Row=tq.dimension(tq.Number)
+    local Row=ns.Row.with_namespace(ns)
+    Row:declare('side',tq.type_of('buy')|tq.type_of('sell'))
+    local mapped=Row.side:case{{'buy','site'},{'sell','user'},default=nil}
+    local check=require('typeql.dimensions.core').check_literal
+    expect.falsy(check(tq.type_of(mapped),nil))
+    expect.truthy(check(tq.type_of(mapped),'site'))
+    expect.truthy(check(tq.type_of(mapped),'user'))
+    expect.truthy(check(tq.type_of(Row.side:case{{'buy','site'},default=nil}),nil))
+    expect.truthy(check(tq.type_of(Row.side:case{{'buy',nil},{'sell','user'},default=nil}),nil))
+  end)
   it.skip('keeps inferred literal types in derived fields and reverse bindings',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
     local p = tq.project()
     local status = p:dimension { name = 'LiteralStatus', one_of = { 'open', 'closed' } }
@@ -96,25 +145,6 @@ describe('Automatic formula nullability', function()
     item:from(raw, function(input) return input:assign { status = input.id:literal('open') } end)
     expect.contains(p:compile_sql(item), "'open'")
     expect.equal(tq.type_of(raw.id:literal(nil)), tq.type_of(nil))
-  end)
-
-  it.skip('infers declared formula metrics and retains explicit source contracts',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
-    local p = tq.project()
-    local rows = p:dimension { name = 'FormulaSource', metrics = {
-      amount = tq.returns(tq.Number | nil),
-    } }
-    local doubled = p:metric(rows, 'doubled', function(row) return row.amount * 2 end)
-    expect.equal(tq.type_of(doubled(rows)), tq.Number | nil)
-    local present = p:metric(rows, 'present', { doc = 'Defined amount.',
-      formula = function(row) return row.amount:is_not():choose(row.amount, 0) end })
-    expect.equal(tq.type_of(present(rows)), tq.Number)
-    local entity = p:dimension { name = 'FormulaEntity', identity = tq.String }
-    local required = p:metric(entity, 'source_flag', tq.Bool)
-    expect.equal(tq.type_of(required(entity)), tq.Bool)
-    expect.raises('source metric requires', function() p:metric(rows, 'unknown', {}) end)
-    expect.raises('incompatible result type', function()
-      p:metric(rows, 'wrong', tq.String, function(row) return row.amount end)
-    end)
   end)
 
   it.skip('infers nominal participants through membership guards without casts',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
@@ -147,37 +177,6 @@ describe('Automatic formula nullability', function()
     expect.equal(tq.type_of(rows.status), codes)
   end)
 
-  it.skip('narrows guarded values without changing the source contract',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
-    local p = tq.project()
-    local rows = p:dimension { name = 'GuardedRows', metrics = {
-      value = tq.returns(tq.Number | nil), other = tq.returns(tq.Number),
-      flag = tq.returns(tq.Bool | nil),
-    } }
-    expect.equal(tq.type_of(rows.value:is_not():choose(rows.value, 0)), tq.Number)
-    expect.equal(tq.type_of(rows.value:is():choose(0, rows.value)), tq.Number)
-    expect.equal(tq.type_of(rows.value:gt(0):choose(rows.value * 2, 0)), tq.Number)
-    expect.equal(tq.type_of(rows.flag:choose(rows.other, rows.value)), tq.Number | nil)
-    expect.equal(tq.type_of(rows.value), tq.Number | nil)
-    expect.equal(tq.type_of(rows.flag:choose(tq.unit, nil)), tq.Unit | nil)
-    expect.truthy(rows:filter(rows.flag:choose(tq.unit, nil)))
-    expect.equal(tq.type_of(rows:filter(rows.value:is_not()).value), tq.Number)
-    expect.equal(tq.type_of(rows:filter(rows.value:gt(0)).value), tq.Number)
-    expect.equal(tq.type_of(rows:filter(rows.value:gt(0):not_()).value), tq.Number)
-    expect.equal(tq.type_of(rows.value:gt(0):choose(0, rows.value)), tq.Number | nil)
-  end)
-
-  it.skip('removes an unreachable case default only for exhaustive domains',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
-    local p = tq.project()
-    local side = p:dimension { name = 'ClosedSide', one_of = { 'buy', 'sell' } }
-    local rows = p:dimension { name = 'MappedRows', metrics = { side = tq.returns(side) } }
-    local mapped = rows.side:case{{'buy','site'},{'sell','user'},default=nil}
-    expect.falsy(require('typeql.dimensions.core').check_literal(tq.type_of(mapped), nil))
-    expect.truthy(require('typeql.dimensions.core').check_literal(tq.type_of(mapped), 'site'))
-    expect.truthy(require('typeql.dimensions.core').check_literal(tq.type_of(mapped), 'user'))
-    expect.truthy(require('typeql.dimensions.core').check_literal(tq.type_of(rows.side:case{{'buy','site'},default=nil}), nil))
-    expect.truthy(require('typeql.dimensions.core').check_literal(tq.type_of(rows.side:case{{'buy',nil},{'sell','user'},default=nil}), nil))
-  end)
-
   it.skip('preserves explicit nominal targets and their optional properties',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection", function()
     local p = tq.project()
     local code = p:dimension { name = 'SourceCode', identity = tq.String }
@@ -196,6 +195,4 @@ describe('Automatic formula nullability', function()
     expect.equal(tq.type_of(nested), mechanic | nil)
     expect.equal(tq.type_of(nested.bonus), tq.Number | nil)
   end)
-
-  -- Exact Incoming and Outgoing branch checks run through the saved Operation fixture in declarations_api.
 end)

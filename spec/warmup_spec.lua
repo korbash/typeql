@@ -93,29 +93,6 @@ describe('Warmup caches',function()
     expect.contains(tq.compile_sql(Other),' / 100')
     expect.equal(Other:reverse_binding().mode,'manual')
   end)
-  it.skip('keeps copied physical type metadata on the original declaration cells',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local records=require('typeql.runtime.declarations')
-    local definitions=require('typeql.runtime.definitions')
-    local native=require('typeql.native')
-    local schema=require('examples.dimensions.schema')
-    local tables=require('examples.dimensions.storage')
-    local function saved(value)
-      local id=definitions.publish(value)
-      id=native.request{operation='module_graph',method='resolve',value=id}
-      return native.request{operation='storage',method='definition_get',id=id}
-    end
-    local expected={}
-    for _,value in ipairs{schema.Human,schema.Bot} do
-      records.materialize(value)
-      local body=saved(value);expected[body.key]=assert(body.cell)
-    end
-    local count=0
-    for _,id in ipairs(saved(tables.Users).shape.parts) do
-      local part=native.request{operation='storage',method='definition_get',id=id}
-      expect.equal(part.cell,expected[part.key]);count=count+1
-    end
-    expect.equal(count,2)
-  end)
   it.skip('records SDK rows, imports, grouping keys and results without synchronous exchanges',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local native=require('typeql.native')
     local records=require('typeql.runtime.declarations')
@@ -248,55 +225,6 @@ describe('Warmup caches',function()
     expect.raises("to_datetime requires unit",function()return Row.amount:to_datetime()end)
     expect.raises('unsupported date difference unit',function()return Row.at:diff(Row.at,'fortnight')end)
   end)
-  it.skip('records methods on restored metrics without synchronous exchanges',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local native=require('typeql.native')
-    local records=require('typeql.runtime.declarations')
-    local engine=require('typeql.metric')
-    local p=tq.project()
-    local Row=p:dimension{name='MetricMethodSyntax',identity=tq.Number,metrics={amount=tq.returns(tq.Number)}}
-    records.materialize(p)
-    local raw=engine.literal(p,5)
-    expect.truthy(engine.is_metric(raw) and not D.is(raw))
-    records.flush()
-    local before=native.transport_totals()
-    local rounded=raw:abs().ops:round(2):coalesce(0)
-    local scalar=engine.scalar_call(raw,'floor',tq.Number)
-    records.flush()
-    local after=native.transport_totals()
-    local methods={};for name,counts in pairs(after.methods) do local previous=before.methods[name] or {0,0};if counts[1]~=previous[1] then methods[name]={counts[1]-previous[1],counts[2]-previous[2]} end end
-    print('restored metric methods transport: '..require('typeql.json').encode(methods))
-    expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
-    expect.equal(after.notifications-before.notifications,1)
-    expect.equal(engine.type_of(rounded),tq.Number)
-    expect.equal(engine.type_of(scalar),tq.Number)
-    local method=raw.abs
-    records.materialize(method)
-    local id=native.request{operation='module_graph',method='resolve',value=records.symbol(method)}
-    local spec=native.request{operation='storage',method='definition_get',id=id}
-    expect.equal(spec.syntax.method_name,'abs')
-    expect.truthy(spec.syntax.method_receiver)
-    expect.equal(spec.syntax.raw_call,true)
-    expect.equal(engine.type_of(require('typeql.runtime.definitions').get(id)(raw)),tq.Number)
-  end)
-  it.skip('includes resolved field cells in selection identity',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local native=require('typeql.native')
-    local records=require('typeql.runtime.declarations')
-    local function selected(dtype)
-      local p=tq.project()
-      local Row=p:dimension{name='SelectionInput',identity=tq.Number,metrics={value=tq.returns(dtype)}}
-      local selection=Row:select{'value'}
-      records.materialize(selection)
-      local function cell(value)
-        local id=native.request{operation='module_graph',method='resolve',value=records.symbol(value)}
-        return native.request{operation='storage',method='definition_get',id=id}.cell
-      end
-      return cell(selection),cell(Row)
-    end
-    local number,number_domain=selected(tq.Number)
-    local boolean,boolean_domain=selected(tq.Bool)
-    expect.equal(number_domain,boolean_domain)
-    expect.truthy(number~=boolean)
-  end)
   it('publishes callable metadata without capturing Lua upvalue values',function()
     local definitions=require('typeql.runtime.definitions')
     local base=17
@@ -324,36 +252,6 @@ describe('Warmup caches',function()
     expect.raises('no metric sub',function() ns.capture_broken=text.sub end)
     expect.equal(tq.type_of(ns.CaptureRow.capture_text),tq.String)
   end)
-  it.skip('records explicit field and operation namespaces without synchronous exchanges',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local native=require('typeql.native')
-    local records=require('typeql.runtime.declarations')
-    local p=tq.project()
-    local Row=p:dimension{name='ExplicitMembers',identity=tq.Number,metrics={sum=tq.returns(tq.Number)}}
-    records.flush()
-    local before=native.transport_totals()
-    local fields,ops=Row.fields,Row.ops
-    local value=fields.sum
-    local count=ops:count()
-    records.flush()
-    local after=native.transport_totals()
-    local methods={};for name,counts in pairs(after.methods) do local previous=before.methods[name] or {0,0};if counts[1]~=previous[1] then methods[name]={counts[1]-previous[1],counts[2]-previous[2]} end end
-    print('explicit namespace transport: '..require('typeql.json').encode(methods))
-    expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
-    expect.equal(after.notifications-before.notifications,1)
-    expect.equal(tq.type_of(value),tq.Number)
-    expect.equal(tq.type_of(count),tq.Integer|nil)
-    local definitions=require('typeql.runtime.definitions')
-    local id=native.request{operation='module_graph',method='resolve',value=records.symbol(fields)}
-    local spec=native.request{operation='storage',method='definition_get',id=id}
-    expect.equal(spec.syntax.member_namespace,'fields')
-    expect.truthy(spec.syntax.namespace_receiver)
-    local operation_id=native.request{operation='module_graph',method='resolve',value=records.symbol(ops)}
-    local operation_spec=native.request{operation='storage',method='definition_get',id=operation_id}
-    expect.truthy(spec.cell~=operation_spec.cell)
-    local restored=definitions.get(id)
-    expect.equal(tq.type_of(restored.sum),tq.Number)
-    expect.equal(Row.fields.absent,nil)
-  end)
   -- 5.1 disposition: keeps finite set identity fields inside their population.
   -- Saved catalog SQL behavior is active in declarations_api; removed data-read,
   -- p:values or inferred-from-rows constructors are not a second public API.
@@ -380,43 +278,26 @@ describe('Warmup caches',function()
     expect.truthy(tq.is_subtype(tq.type_of(first),A))
     expect.truthy(tq.is_subtype(A,Population))
   end)
-  it.skip('records formula members, calls and operators without synchronous exchanges',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
+  it('records nested formula operators and dotted reads in one notification',function()
     local native=require('typeql.native')
     local records=require('typeql.runtime.declarations')
+    local ns=tq.file_namespace('symbolic_formula')
+    local dimension=tq.dimension(tq.Number)
+    ns.Row=dimension
+    local Row=dimension.with_namespace(ns)
+    Row:declare('amount',tq.Number)
     records.flush()
     local before=native.transport_totals()
-    local p=tq.project()
-    local Row=p:dimension('SymbolicFormula',tq.Number)
-    p:metric(Row,'amount',tq.Number)
-    local calculation=p:metric(Row,'calculation',function(row) return -(row.amount*2+1) end)
-    local applied=calculation(Row)
-    records.flush()
+    local applied=native.construction_scope(function()
+      Row.calculation=-(Row.amount*2+1)
+      local selected=Row.calculation
+      records.flush()
+      return selected
+    end)
     local after=native.transport_totals()
-    local methods={};for name,counts in pairs(after.methods) do local previous=before.methods[name] or {0,0};if counts[1]~=previous[1] then methods[name]={counts[1]-previous[1],counts[2]-previous[2]} end end
-    print('formula transport: '..require('typeql.json').encode(methods))
     expect.equal(after.synchronous_exchanges-before.synchronous_exchanges,0)
     expect.equal(after.notifications-before.notifications,1)
     expect.equal(tq.type_of(applied),tq.Number)
-    expect.equal(tq.type_of(calculation),tq.Number)
-  end)
-  it.skip('uses one project in a model factory and independent stores outside it',"step 5: legacy model-factory project/store identity predicate is unavailable through native facades",function()
-    local native=require('typeql.native')
-    local records=require('typeql.runtime.declarations')
-    local model=native.model_factory(function()
-      local p=tq.project{name='ModelStore'}
-      expect.equal(p,tq.project{name='AnotherLabel'})
-      records.materialize(p)
-      return p
-    end)
-    local again=native.model_factory(function() local p=tq.project();records.materialize(p);return p end)
-    -- Separate executions restore distinct Lua facades for the same saved project.
-    expect.equal(require('typeql.project').state(model).native_id,require('typeql.project').state(again).native_id)
-    local first,second=tq.project(),tq.project()
-    local a=first:dimension('IndependentName',tq.Number)
-    local b=second:dimension('IndependentName',tq.Number)
-    records.materialize(a);records.materialize(b)
-    expect.truthy(S.state(a).key~=S.state(b).key)
-    expect.raises('another project',function() first:metric(a,'foreign',b);records.flush() end)
   end)
   it.skip('retains anonymous type names and declared aliases when publishing member compositions',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
     local native=require('typeql.native')
@@ -457,39 +338,6 @@ describe('Warmup caches',function()
     local enum=definitions.get(representation.shape.fields[1].dtype)
     expect.equal(#S.state(enum).literal_variants,2)
     expect.equal(D.scope.entry(enum).name,'MemberEnum')
-  end)
-  it.skip('restores saved construction references without semantic queries',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local native=require('typeql.native')
-    local definitions=require('typeql.runtime.definitions')
-    local records=require('typeql.runtime.declarations')
-    local project=tq.project()
-    local Row=project:dimension{name='SavedConstructionReference',identity=tq.Number,
-      metrics={amount=tq.returns(tq.Number),text=tq.returns(tq.String)}}
-    local id=native.request{operation='module_graph',method='resolve',value=records.symbol(Row)}
-    records.materialize(project)
-    local spec=native.request{operation='storage',method='definition_get',id=id}
-    local return_id=spec.metadata.properties.text.returns
-    local request,return_reads=native.request,0
-    native.request=function(call)
-      if call.operation=='storage' and call.method=='definition_get' and call.id==return_id then return_reads=return_reads+1 end
-      return request(call)
-    end
-    local before=native.transport_totals().construction_barriers
-    local saved,result
-    local ok,failure=pcall(native.construction_scope,function()
-      saved=definitions.get_reference(id)
-      result=saved.fields.amount+1
-      records.flush()
-    end)
-    native.request=request
-    if not ok then error(failure,0) end
-    expect.equal(return_reads,0)
-    expect.equal(native.transport_totals().construction_barriers-before,0)
-    expect.equal(tq.type_of(result),tq.Number)
-    expect.equal(tq.type_of(saved.text),tq.String)
-    project:metric(saved,'later',tq.Number)
-    expect.equal(tq.type_of(saved.amount),tq.Number)
-    expect.equal(tq.type_of(saved.later),tq.Number)
   end)
   it('executes repeated constructor calls without hiding duplicate exports',function()
     local ns=tq.namespace('RepeatedConstructor')
@@ -737,16 +585,6 @@ describe('Warmup caches',function()
     expect.equal(missing,require('typeql.json').null);expect.equal(S.named_path(product,'_size'),missing)
     local after=S.cache_stats();expect.equal(after.named_path_misses-before.named_path_misses,4)
     expect.equal(after.named_path_hits-before.named_path_hits,0)
-  end)
-  it.skip('combines ordinary resolution and application while keeping explicit apply available',"step 5: native declaration/project publication cannot resolve its saved symbolic reference; restore owned construction and reference projection",function()
-    local p=tq.project();local Row=p:dimension{name='WarmCombinedRow',metrics={amount=tq.returns(tq.Number)}}
-    Row:from(p:table('WarmCombinedRows',{amount=Row.amount}))
-    local direct=D.scope.with({values={Row=Row}},function()return Row.amount end)
-    local decl=D.state(direct).decl
-    local expected=D.apply(decl,Row)
-    expect.equal(tq.type_of(direct),tq.type_of(expected))
-    expect.equal(require('typeql.namespaces').semantic_id(direct),require('typeql.namespaces').semantic_id(expected))
-    expect.equal(tq.compile_sql(direct),tq.compile_sql(expected))
   end)
 
   it.skip('decodes a resolved winner with its own result alias among same-name declarations',"step 5: transient native definition is unavailable through saved facade restoration; restore owned Cell/Name DTO projection",function()
